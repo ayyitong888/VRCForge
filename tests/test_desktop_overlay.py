@@ -33,6 +33,9 @@ class DesktopOverlayVisualTests(unittest.TestCase):
         self.assertIn("电脑", resolve_desktop_overlay_copy("zh-CN").title)
         self.assertIn("電腦", resolve_desktop_overlay_copy("zh-TW").title)
         self.assertIn("コンピューター", resolve_desktop_overlay_copy("ja-JP").title)
+        self.assertIn("Active", resolve_desktop_overlay_copy("en-US").detail)
+        self.assertIn("作用中", resolve_desktop_overlay_copy("zh-CN").detail)
+        self.assertEqual(resolve_desktop_overlay_copy("en-US").approve, "Approve")
 
     def test_custom_accent_overrides_palette_and_derives_companions(self) -> None:
         self.assertEqual(parse_overlay_accent("#8b5cf6"), (139, 92, 246))
@@ -78,6 +81,12 @@ class DesktopOverlayVisualTests(unittest.TestCase):
         self.assertGreaterEqual(stop_top, 0)
         self.assertLessEqual(stop_left + stop_width, at_144.banner[2])
         self.assertLessEqual(stop_top + stop_height, at_144.banner[3])
+        approve_left, approve_top, approve_width, approve_height = at_144.approve
+        self.assertGreaterEqual(approve_left, 0)
+        self.assertGreaterEqual(approve_top, 0)
+        self.assertLessEqual(approve_left + approve_width, at_144.banner[2])
+        self.assertLessEqual(approve_top + approve_height, at_144.banner[3])
+        self.assertLess(approve_left + approve_width, stop_left)
         self.assertEqual(at_144.top_glow[0], -1920)
 
         # Perimeter ring strips hug the virtual-screen edges on every DPI.
@@ -147,6 +156,11 @@ class DesktopOverlayVisualTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             build_edge_glow_pixels(width, height, color=color, peak_alpha=18, side="top")
+
+    def test_edge_glow_alpha_is_lower_than_active_top_glow(self) -> None:
+        palette = resolve_desktop_overlay_palette("light")
+        self.assertLess(round(palette.glow_peak_alpha * 0.55), palette.glow_peak_alpha)
+        self.assertGreaterEqual(round(palette.glow_peak_alpha * 0.55), 6)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Native overlay requires Win32")

@@ -45,6 +45,20 @@ class _RECT(ctypes.Structure):
     ]
 
 
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", _RECT),
+    ]
+
+
 class _MOUSEINPUT(ctypes.Structure):
     _fields_ = [
         ("dx", wintypes.LONG),
@@ -144,14 +158,21 @@ class WindowsDesktopController:
     DIB_RGB_COLORS = 0
     PW_RENDERFULLCONTENT = 0x00000002
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    GA_ROOT = 2
+    GA_ROOTOWNER = 3
+    GW_OWNER = 4
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    NATIVE_MENU_CLASS = "#32768"
+    NATIVE_DROPDOWN_CLASSES = {NATIVE_MENU_CLASS, "ComboLBox"}
+    DESKTOP_READOBJECTS = 0x0001
+    UOI_NAME = 2
 
+    SECURE_PROMPT_PROCESS_NAMES = {"consent.exe", "credentialuibroker.exe", "lockapp.exe", "logonui.exe", "winlogon.exe"}
     PROTECTED_PROCESS_NAMES = {
         "cmd.exe",
         "conhost.exe",
-        "credentialuibroker.exe",
         "keepass.exe",
         "keepassxc.exe",
-        "lockapp.exe",
         "msmpeng.exe",
         "powershell.exe",
         "pwsh.exe",
@@ -163,7 +184,9 @@ class WindowsDesktopController:
         "bitwarden.exe",
         "chatgpt.exe",
         "codex.exe",
-    }
+        "systemsettings.exe",
+        "systemsettingsadminflows.exe",
+    } | SECURE_PROMPT_PROCESS_NAMES
     PROTECTED_WINDOW_CLASSES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Credential Dialog Xaml Host"}
     SELF_PROCESS_NAMES = {"vrcforge.exe", "vrcforge_backend.exe"}
 
@@ -235,6 +258,7 @@ class WindowsDesktopController:
             raise DesktopExecutorError("The native desktop executor is available only on Windows.")
         self.capture_dir = capture_dir
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
         self.gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.apps = WindowsAppCatalog()
@@ -260,6 +284,28 @@ class WindowsDesktopController:
         self.user32.GetCursorPos.restype = wintypes.BOOL
         self.user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
         self.user32.GetWindowRect.restype = wintypes.BOOL
+        self.user32.WindowFromPoint.argtypes = [_POINT]
+        self.user32.WindowFromPoint.restype = wintypes.HWND
+        self.user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        self.user32.GetAncestor.restype = wintypes.HWND
+        self.user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        self.user32.GetWindow.restype = wintypes.HWND
+        self.user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+        self.user32.GetGUIThreadInfo.restype = wintypes.BOOL
+        self.user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.user32.OpenInputDesktop.restype = wintypes.HANDLE
+        self.user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
+        self.user32.GetThreadDesktop.restype = wintypes.HANDLE
+        self.user32.GetUserObjectInformationW.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
+        self.user32.GetUserObjectInformationW.restype = wintypes.BOOL
+        self.user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        self.user32.CloseDesktop.restype = wintypes.BOOL
+        self.dwmapi.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        self.dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
         self.user32.IsWindow.argtypes = [wintypes.HWND]
         self.user32.IsWindow.restype = wintypes.BOOL
         self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -363,6 +409,7 @@ class WindowsDesktopController:
         cancel_check: CancelCheck,
     ) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
+        params = self._bind_unity_scope(operation, params, action)
         if operation == "sequence":
             raw_steps = params.get("steps")
             if not isinstance(raw_steps, list) or not raw_steps:
@@ -402,6 +449,7 @@ class WindowsDesktopController:
                         for key in target_keys
                         if step_params.get(key) not in (None, "")
                     }
+                step_params = self._bind_unity_scope(step_operation, step_params, action)
                 self._validate_operation_params(step_operation, step_params)
                 normalized_steps.append((step_operation, step_params))
             results: list[dict[str, Any]] = []
@@ -434,6 +482,27 @@ class WindowsDesktopController:
             "wait": self._wait,
         }
         return handlers[operation](params, action, cancel_check)
+
+    @staticmethod
+    def _bind_unity_scope(operation: str, params: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+        scoped = {key: value for key, value in params.items() if key != "_requiredUnityProcessId"}
+        if "requiredUnityProcessId" not in action:
+            return scoped
+        process_id = action["requiredUnityProcessId"]
+        if type(process_id) is not int or process_id <= 0:
+            raise DesktopExecutorError("Desktop action has no valid host-bound Unity process.")
+        if operation in {"launch_app", "list_apps", "cursor_position"}:
+            raise DesktopExecutorError("This action is outside the authorized Unity window scope.")
+        if operation == "screenshot" and not any(
+            scoped.get(key) not in (None, "") for key in ("windowHandle", "hwnd", "titleContains", "windowTitle")
+        ):
+            raise DesktopExecutorError("An explicit Unity window is required for a scoped screenshot.")
+        for key in ("processId", "pid"):
+            if scoped.get(key) not in (None, "") and str(scoped[key]).strip() != str(process_id):
+                raise DesktopExecutorError("The specified process is outside the authorized Unity window scope.")
+        scoped["processId"] = process_id
+        scoped["_requiredUnityProcessId"] = process_id
+        return scoped
 
     def _validate_operation_params(self, operation: str, params: dict[str, Any]) -> None:
         has_window_target = (
@@ -468,24 +537,21 @@ class WindowsDesktopController:
             if element_target:
                 self._resolve_window(params)
             else:
-                self._point_from_params(params)
+                _, bounds = self._pixel_observation(params)
+                self._point_from_params(params, bounds)
             if operation == "click":
                 if str(params.get("button") or "left").strip().lower() not in {"left", "right", "middle"}:
                     raise DesktopExecutorError("click button must be left, right, or middle.")
                 int(params.get("clicks") or 1)
                 int(params.get("intervalMs") or 80)
         elif operation == "drag":
-            if not has_window_target:
-                raise DesktopExecutorError("drag requires a target window from list_apps or list_windows.")
-            self._drag_points(params)
+            _, bounds = self._pixel_observation(params)
+            self._drag_points(params, bounds)
             int(params.get("durationMs") or 500)
             int(params.get("steps") or 20)
         elif operation == "scroll":
-            if not has_window_target:
-                raise DesktopExecutorError("scroll requires a target window from list_apps or list_windows.")
-            if "x" not in params or "y" not in params:
-                raise DesktopExecutorError("scroll requires both x and y coordinates inside the target window.")
-            self._point_from_params(params)
+            _, bounds = self._pixel_observation(params)
+            self._point_from_params(params, bounds)
             int(params.get("scrollX") or params.get("scroll_x") or 0)
             int(params.get("scrollY") or params.get("scroll_y") or params.get("delta") or (int(params.get("notches") or -3) * self.WHEEL_DELTA))
         elif operation == "type_text":
@@ -578,7 +644,14 @@ class WindowsDesktopController:
         class_buffer = ctypes.create_unicode_buffer(256)
         self.user32.GetClassNameW(hwnd, class_buffer, len(class_buffer))
         process_id = wintypes.DWORD()
-        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+        thread_id = int(self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id)))
+        owner = int(self.user32.GetWindow(hwnd, self.GW_OWNER) or 0)
+        if not owner and thread_id and class_buffer.value == self.NATIVE_MENU_CLASS:
+            thread_info = _GUITHREADINFO()
+            thread_info.cbSize = ctypes.sizeof(thread_info)
+            if self.user32.GetGUIThreadInfo(thread_id, ctypes.byref(thread_info)):
+                owner = int(thread_info.hwndMenuOwner or 0)
+        root_owner = int(self.user32.GetAncestor(owner or hwnd, self.GA_ROOTOWNER) or owner or hwnd)
         process_path = self._process_path(int(process_id.value))
         return {
             "windowHandle": int(hwnd),
@@ -586,6 +659,9 @@ class WindowsDesktopController:
             "title": self._window_title(hwnd),
             "className": class_buffer.value,
             "processId": int(process_id.value),
+            "threadId": thread_id,
+            "ownerWindowHandle": owner or None,
+            "rootOwnerWindowHandle": root_owner,
             "processPath": process_path,
             "app": process_path or f"pid:{int(process_id.value)}",
             "rect": {
@@ -609,7 +685,10 @@ class WindowsDesktopController:
                     return True
                 title = self._window_title(hwnd)
                 if not title and not include_untitled:
-                    return True
+                    class_buffer = ctypes.create_unicode_buffer(256)
+                    self.user32.GetClassNameW(hwnd, class_buffer, len(class_buffer))
+                    if class_buffer.value not in self.NATIVE_DROPDOWN_CLASSES and not self.user32.GetWindow(hwnd, self.GW_OWNER):
+                        return True
                 info = self._window_info(hwnd)
                 rect = info["rect"]
                 if rect["width"] <= 0 or rect["height"] <= 0:
@@ -630,7 +709,7 @@ class WindowsDesktopController:
                 hwnd = int(str(handle_value), 0)
             except ValueError as exc:
                 raise DesktopExecutorError("windowHandle must be an integer or 0x-prefixed handle.") from exc
-            if not self.user32.IsWindow(hwnd):
+            if not self.user32.IsWindow(hwnd) or not self.user32.IsWindowVisible(hwnd):
                 raise DesktopExecutorError(f"Window handle {hwnd} is no longer valid.")
             return self._validate_window_identity(self._window_info(hwnd), params)
         title_contains = str(params.get("titleContains") or params.get("windowTitle") or "").strip().casefold()
@@ -672,7 +751,13 @@ class WindowsDesktopController:
         actual_app = str(window.get("processPath") or window.get("app") or "").strip()
         if expected_app and actual_app and expected_app.casefold() != actual_app.casefold():
             raise DesktopExecutorError("The window handle no longer belongs to the observed application.")
+        if params.get("_requiredUnityProcessId") is not None and not self._is_unity_window(window):
+            raise DesktopExecutorError("The window is outside the authorized Unity window scope.")
         return window
+
+    @staticmethod
+    def _is_unity_window(window: dict[str, Any]) -> bool:
+        return Path(str(window.get("processPath") or "")).name.casefold() == "unity.exe"
 
     def _protected_target_reason(self, window: dict[str, Any]) -> str:
         process_name = Path(str(window.get("processPath") or "")).name.casefold()
@@ -701,15 +786,23 @@ class WindowsDesktopController:
         reason = self._self_target_reason(window)
         if reason:
             raise DesktopExecutorError(reason)
+        if self._is_unity_window(window) and params.get("_requiredUnityProcessId") is None:
+            raise DesktopExecutorError("Unity input requires an action authorized for this project's Editor.")
         return window
 
     def _list_windows(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         title_contains = str(params.get("titleContains") or "").strip().casefold()
         limit = max(1, min(int(params.get("limit") or 50), 100))
-        windows = self._enumerate_windows(include_untitled=bool(params.get("includeUntitled")))
+        unity_scoped = params.get("_requiredUnityProcessId") is not None
+        windows = self._enumerate_windows(include_untitled=unity_scoped or bool(params.get("includeUntitled")))
         if title_contains:
             windows = [item for item in windows if title_contains in str(item.get("title") or "").casefold()]
+        if params.get("processId") not in (None, ""):
+            process_id = int(params["processId"])
+            windows = [item for item in windows if int(item.get("processId") or 0) == process_id]
+        if unity_scoped:
+            windows = [item for item in windows if self._is_unity_window(item)]
         windows = windows[:limit]
         return {"operation": "list_windows", "count": len(windows), "windows": windows, "summary": f"Found {len(windows)} visible windows."}
 
@@ -767,12 +860,15 @@ class WindowsDesktopController:
 
     def _launch_app(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
+        self._require_interactive_desktop()
         selector = str(params.get("app") or params.get("appId") or params.get("name") or "").strip()
         before = {int(item["windowHandle"]) for item in self._enumerate_windows(include_untitled=True)}
         try:
             candidate = self.apps.resolve_app(selector)
             process_name = Path(str(candidate.get("appId") or "")).name.casefold()
             display_name = str(candidate.get("name") or "").strip().casefold()
+            if process_name == "unity.exe" or display_name == "unity editor":
+                raise DesktopExecutorError("Use the project's Open Unity tool to launch its matching Editor.")
             if process_name in self.PROTECTED_PROCESS_NAMES or display_name in {
                 "command prompt",
                 "powershell",
@@ -892,7 +988,10 @@ class WindowsDesktopController:
 
     def _inspect_window(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
-        window = self._resolve_input_window(params)
+        window = self._resolve_read_window(params)
+        reason = self._self_target_reason(window)
+        if reason:
+            raise DesktopExecutorError(reason)
         limit = max(1, min(int(params.get("limit") or 120), 500))
         controls: list[dict[str, Any]] = []
         @_ENUMWINDOWSPROC
@@ -1060,6 +1159,9 @@ class WindowsDesktopController:
                 f"Snapshot {snapshot_id[:120]} is no longer cached (evicted or replaced); "
                 "call inspect_window again to capture a fresh snapshot and restart paging from offset 0."
             )
+        if params.get("_requiredUnityProcessId") is not None:
+            self._validate_window_identity(snapshot, params)
+            self._resolve_read_window({**params, "windowHandle": snapshot["windowHandle"]})
         try:
             offset = max(0, int(params.get("offset") or 0))
             limit = max(1, min(int(params.get("limit") or 80), 500))
@@ -1242,26 +1344,13 @@ class WindowsDesktopController:
             value = str(request.get("value") or "")
             element = result.get("element") if isinstance(result.get("element"), dict) else {}
             rect = element.get("rect") if isinstance(element.get("rect"), dict) else {}
-            window_rect = window.get("rect") if isinstance(window.get("rect"), dict) else {}
             width = int(rect.get("width") or 0)
             height = int(rect.get("height") or 0)
             if width <= 0 or height <= 0:
                 raise DesktopExecutorError("The editable UI Automation element has no clickable bounds.")
-            click_params = {
-                key: item
-                for key, item in params.items()
-                if key not in {"elementIndex", "automationId", "name", "controlType"}
-            }
-            self._click(
-                {
-                    **click_params,
-                    "x": int(rect.get("left") or 0) + width // 2 - int(window_rect.get("left") or 0),
-                    "y": int(rect.get("top") or 0) + height // 2 - int(window_rect.get("top") or 0),
-                    "button": "left",
-                    "clicks": 1,
-                },
-                {},
-                cancel_check,
+            self._send_pointer_click(
+                window, int(rect["left"]) + width // 2, int(rect["top"]) + height // 2,
+                "left", 1, 0, cancel_check,
             )
             self._key_press({**params, "key": "Control_L+a"}, {}, cancel_check)
             if value:
@@ -1284,16 +1373,10 @@ class WindowsDesktopController:
             raise DesktopExecutorError("GetCursorPos failed.")
         return {"operation": "cursor_position", "x": int(point.x), "y": int(point.y), "summary": "Read the current pointer position."}
 
-    def _point_from_params(self, params: dict[str, Any]) -> tuple[int, int]:
-        has_window = (
-            params.get("windowHandle") not in (None, "")
-            or params.get("hwnd") not in (None, "")
-            or bool(str(params.get("titleContains") or params.get("windowTitle") or "").strip())
-        )
+    def _point_from_params(self, params: dict[str, Any], bounds: dict[str, int]) -> tuple[int, int]:
         has_ratio = "xRatio" in params or "yRatio" in params
-        if has_ratio and not has_window:
-            raise DesktopExecutorError("xRatio and yRatio require windowHandle or titleContains.")
-        if has_ratio and params.get("relativeToWindow", True) is False:
+        relative = params.get("relativeToWindow", True) is not False
+        if has_ratio and not relative:
             raise DesktopExecutorError("Pointer ratios are always relative to the target window.")
         if has_ratio:
             if "xRatio" not in params or "yRatio" not in params:
@@ -1302,22 +1385,19 @@ class WindowsDesktopController:
             y_ratio = float(params["yRatio"])
             if not 0 <= x_ratio <= 1 or not 0 <= y_ratio <= 1:
                 raise DesktopExecutorError("Pointer ratios must be between 0 and 1.")
-            x = 0
-            y = 0
+            x = round(max(0, bounds["width"] - 1) * x_ratio)
+            y = round(max(0, bounds["height"] - 1) * y_ratio)
         else:
             if "x" not in params or "y" not in params:
                 raise DesktopExecutorError("Pointer operations require x/y or xRatio/yRatio coordinates.")
             x = int(params["x"])
             y = int(params["y"])
-        if has_window:
-            window = self._resolve_window(params)
-            if params.get("relativeToWindow", True):
-                rect = window["rect"]
-                if has_ratio:
-                    x = round(int(rect["width"]) * x_ratio)
-                    y = round(int(rect["height"]) * y_ratio)
-                x += int(rect["left"])
-                y += int(rect["top"])
+        left, top = bounds["left"], bounds["top"]
+        if relative:
+            x += left
+            y += top
+        if not (left <= x < left + bounds["width"] and top <= y < top + bounds["height"]):
+            raise DesktopExecutorError("Pointer coordinates are outside the observed screenshot.")
         screen = self._virtual_screen_rect()
         if x < screen["left"] or x >= screen["right"] or y < screen["top"] or y >= screen["bottom"]:
             raise DesktopExecutorError(f"Pointer coordinates ({x}, {y}) are outside the virtual desktop.")
@@ -1325,7 +1405,10 @@ class WindowsDesktopController:
 
     def _move_pointer(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
-        x, y = self._point_from_params(params)
+        window, bounds = self._pixel_observation(params)
+        x, y = self._point_from_params(params, bounds)
+        self._require_interactive_desktop()
+        self._require_pointer_hit(window, x, y)
         if not self.user32.SetCursorPos(x, y):
             raise DesktopExecutorError("SetCursorPos failed.")
         return {"operation": "move_pointer", "x": x, "y": y, "summary": f"Moved the pointer to ({x}, {y})."}
@@ -1372,33 +1455,19 @@ class WindowsDesktopController:
         return x, y, element
 
     def _click(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
-        self._focus_window(params, {}, cancel_check)
-        self._validate_screenshot_binding(params)
+        self._focus_pointer_window(params, cancel_check)
         element_target = any(params.get(key) not in (None, "") for key in ("elementIndex", "automationId", "name"))
         if element_target:
+            window = self._resolve_input_window(params)
             x, y, element = self._element_click_point(params, cancel_check)
         else:
-            x, y = self._point_from_params(params)
+            window, bounds = self._pixel_observation(params)
+            x, y = self._point_from_params(params, bounds)
             element = None
         button = str(params.get("button") or "left").strip().lower()
-        flags = {
-            "left": (self.MOUSEEVENTF_LEFTDOWN, self.MOUSEEVENTF_LEFTUP),
-            "right": (self.MOUSEEVENTF_RIGHTDOWN, self.MOUSEEVENTF_RIGHTUP),
-            "middle": (self.MOUSEEVENTF_MIDDLEDOWN, self.MOUSEEVENTF_MIDDLEUP),
-        }.get(button)
-        if flags is None:
-            raise DesktopExecutorError("click button must be left, right, or middle.")
         clicks = max(1, min(int(params.get("clicks") or 1), 3))
         interval = max(0, min(int(params.get("intervalMs") or 80), 1000)) / 1000
-        self._raise_if_cancelled(cancel_check)
-        if not self.user32.SetCursorPos(x, y):
-            raise DesktopExecutorError("SetCursorPos failed before click.")
-        for index in range(clicks):
-            self._raise_if_cancelled(cancel_check)
-            self._send_mouse(flags[0])
-            self._send_mouse(flags[1])
-            if index + 1 < clicks and interval:
-                time.sleep(interval)
+        self._send_pointer_click(window, x, y, button, clicks, interval, cancel_check)
         return {
             "operation": "click",
             "x": x,
@@ -1409,15 +1478,32 @@ class WindowsDesktopController:
             "summary": f"Clicked {button} at ({x}, {y}).",
         }
 
-    def _drag_points(self, params: dict[str, Any]) -> tuple[tuple[int, int], tuple[int, int]]:
-        common = {
-            key: params[key]
-            for key in ("windowHandle", "hwnd", "titleContains", "windowTitle", "processId", "pid", "app", "processPath", "relativeToWindow")
-            if key in params
-        }
+    def _send_pointer_click(
+        self, window: dict[str, Any], x: int, y: int, button: str, clicks: int, interval: float,
+        cancel_check: CancelCheck,
+    ) -> None:
+        flags = {
+            "left": (self.MOUSEEVENTF_LEFTDOWN, self.MOUSEEVENTF_LEFTUP),
+            "right": (self.MOUSEEVENTF_RIGHTDOWN, self.MOUSEEVENTF_RIGHTUP),
+            "middle": (self.MOUSEEVENTF_MIDDLEDOWN, self.MOUSEEVENTF_MIDDLEUP),
+        }.get(button)
+        if flags is None:
+            raise DesktopExecutorError("click button must be left, right, or middle.")
+        self._raise_if_cancelled(cancel_check)
+        self._require_pointer_hit(window, x, y)
+        if not self.user32.SetCursorPos(x, y):
+            raise DesktopExecutorError("SetCursorPos failed before click.")
+        for index in range(clicks):
+            self._raise_if_cancelled(cancel_check)
+            self._require_pointer_hit(window, x, y)
+            self._send_mouse(flags[0])
+            self._send_mouse(flags[1])
+            if index + 1 < clicks and interval:
+                time.sleep(interval)
 
+    def _drag_points(self, params: dict[str, Any], bounds: dict[str, int]) -> tuple[tuple[int, int], tuple[int, int]]:
         def point(prefix: str) -> tuple[int, int]:
-            candidate = dict(common)
+            candidate = {"relativeToWindow": params.get("relativeToWindow", True)}
             ratio_x = params.get(f"{prefix}XRatio")
             ratio_y = params.get(f"{prefix}YRatio")
             if ratio_x is not None or ratio_y is not None:
@@ -1426,17 +1512,19 @@ class WindowsDesktopController:
             else:
                 candidate["x"] = params.get(f"{prefix}X")
                 candidate["y"] = params.get(f"{prefix}Y")
-            return self._point_from_params(candidate)
+            return self._point_from_params(candidate, bounds)
 
         return point("from"), point("to")
 
     def _drag(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
-        self._focus_window(params, {}, cancel_check)
-        self._validate_screenshot_binding(params)
-        (from_x, from_y), (to_x, to_y) = self._drag_points(params)
+        self._focus_pointer_window(params, cancel_check)
+        window, bounds = self._pixel_observation(params)
+        (from_x, from_y), (to_x, to_y) = self._drag_points(params, bounds)
         duration_ms = max(50, min(int(params.get("durationMs") or 500), 5000))
         steps = max(2, min(int(params.get("steps") or max(4, duration_ms // 25)), 120))
         self._raise_if_cancelled(cancel_check)
+        self._require_pointer_hit(window, from_x, from_y)
+        self._require_pointer_hit(window, to_x, to_y)
         if not self.user32.SetCursorPos(from_x, from_y):
             raise DesktopExecutorError("SetCursorPos failed before drag.")
         self._send_mouse(self.MOUSEEVENTF_LEFTDOWN)
@@ -1446,6 +1534,7 @@ class WindowsDesktopController:
                 ratio = index / steps
                 x = round(from_x + (to_x - from_x) * ratio)
                 y = round(from_y + (to_y - from_y) * ratio)
+                self._require_pointer_hit(window, x, y)
                 if not self.user32.SetCursorPos(x, y):
                     raise DesktopExecutorError("SetCursorPos failed during drag.")
                 time.sleep(duration_ms / steps / 1000)
@@ -1463,12 +1552,13 @@ class WindowsDesktopController:
 
     def _scroll(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
-        self._focus_window(params, {}, cancel_check)
-        self._validate_screenshot_binding(params)
-        if "x" in params and "y" in params:
-            x, y = self._point_from_params(params)
-            if not self.user32.SetCursorPos(x, y):
-                raise DesktopExecutorError("SetCursorPos failed before scroll.")
+        self._focus_pointer_window(params, cancel_check)
+        window, bounds = self._pixel_observation(params)
+        x, y = self._point_from_params(params, bounds)
+        self._require_pointer_hit(window, x, y)
+        if not self.user32.SetCursorPos(x, y):
+            raise DesktopExecutorError("SetCursorPos failed before scroll.")
+        self._require_pointer_hit(window, x, y)
         has_axis_deltas = any(key in params for key in ("scrollX", "scroll_x", "scrollY", "scroll_y"))
         if has_axis_deltas:
             scroll_x = max(-12000, min(int(params.get("scrollX") or params.get("scroll_x") or 0), 12000))
@@ -1487,10 +1577,48 @@ class WindowsDesktopController:
         self._send_mouse(self.MOUSEEVENTF_WHEEL, delta & 0xFFFFFFFF)
         return {"operation": "scroll", "delta": delta, "scrollX": 0, "scrollY": -delta, "summary": f"Scrolled by {delta} wheel units."}
 
+    def _window_family_is_active(self, window: dict[str, Any]) -> bool:
+        foreground = int(self.user32.GetForegroundWindow() or 0)
+        if not foreground or window.get("minimized"):
+            return False
+        if foreground == window["windowHandle"]:
+            return True
+        foreground_window = self._window_info(foreground)
+        same_process = window.get("processId") == foreground_window.get("processId")
+        owner = window.get("rootOwnerWindowHandle")
+        same_owner = owner and owner == foreground_window.get("rootOwnerWindowHandle")
+        thread_id = window.get("threadId")
+        active_dropdown = (
+            window.get("className") in self.NATIVE_DROPDOWN_CLASSES
+            and thread_id and thread_id == foreground_window.get("threadId")
+        )
+        return bool(same_process and (same_owner or active_dropdown))
+
+    def _focus_pointer_window(self, params: dict[str, Any], cancel_check: CancelCheck) -> None:
+        window = self._resolve_input_window(params)
+        # Activating a popup, or its owner again, can dismiss the observed menu.
+        if self._window_family_is_active(window):
+            self._require_interactive_desktop()
+        else:
+            self._focus_window(params, {}, cancel_check)
+
+    def _require_pointer_hit(self, window: dict[str, Any], x: int, y: int) -> None:
+        hit = int(self.user32.WindowFromPoint(_POINT(x, y)) or 0)
+        target = int(window["windowHandle"])
+        if hit != target and (not hit or int(self.user32.GetAncestor(hit, self.GA_ROOT) or 0) != target):
+            raise DesktopExecutorError("A different window is at the observed pointer coordinate; inspect the visible target again.")
+        process_id = wintypes.DWORD()
+        self.user32.GetWindowThreadProcessId(hit, ctypes.byref(process_id))
+        if int(process_id.value) != window["processId"]:
+            raise DesktopExecutorError("A different process is at the observed pointer coordinate.")
+
     def _focus_window(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         window = self._resolve_input_window(params)
+        self._require_interactive_desktop()
         hwnd = int(window["windowHandle"])
+        if int(self.user32.GetForegroundWindow() or 0) == hwnd and not window.get("minimized"):
+            return {"operation": "focus_window", "window": window, "summary": f"Window already focused: {window.get('title') or hwnd}"}
         if window.get("minimized"):
             self.user32.ShowWindow(hwnd, self.SW_RESTORE)
         current_thread = int(self.kernel32.GetCurrentThreadId())
@@ -1515,6 +1643,33 @@ class WindowsDesktopController:
             raise DesktopExecutorError("Windows denied foreground focus for the target window.")
         updated = self._window_info(hwnd)
         return {"operation": "focus_window", "window": updated, "summary": f"Focused window: {updated.get('title') or hwnd}"}
+
+    def _desktop_name(self, desktop: int) -> str:
+        name = ctypes.create_unicode_buffer(256)
+        if desktop and self.user32.GetUserObjectInformationW(
+            desktop, self.UOI_NAME, name, ctypes.sizeof(name), None,
+        ):
+            return name.value.casefold()
+        return ""
+
+    def _require_interactive_desktop(self) -> None:
+        input_desktop = self.user32.OpenInputDesktop(0, False, self.DESKTOP_READOBJECTS)
+        blocked = "Windows is on a locked, secure, or unavailable input desktop. Handle it yourself before resuming."
+        if not input_desktop:
+            raise DesktopExecutorError(blocked)
+        try:
+            active_name = self._desktop_name(input_desktop)
+            thread_desktop = self.user32.GetThreadDesktop(self.kernel32.GetCurrentThreadId())
+            if not active_name or active_name in {"winlogon", "disconnect", "screen-saver"} or active_name != self._desktop_name(thread_desktop):
+                raise DesktopExecutorError(blocked)
+        finally:
+            self.user32.CloseDesktop(input_desktop)
+        foreground = int(self.user32.GetForegroundWindow() or 0)
+        if foreground:
+            process_id = wintypes.DWORD()
+            self.user32.GetWindowThreadProcessId(foreground, ctypes.byref(process_id))
+            if Path(self._process_path(int(process_id.value))).name.casefold() in self.SECURE_PROMPT_PROCESS_NAMES:
+                raise DesktopExecutorError("A Windows security or sign-in prompt is active. Handle it yourself before resuming.")
 
     def _send_key(self, virtual_key: int, *, key_up: bool = False, scan_code: int = 0, unicode_input: bool = False) -> None:
         flags = self.KEYEVENTF_KEYUP if key_up else 0
@@ -1560,12 +1715,13 @@ class WindowsDesktopController:
         blocked_keys = {"win", "windows", "meta", "cmd", "command", "super", "os"}
         if any(str(key).strip().lower().replace("_l", "").replace("_r", "") in blocked_keys for key in keys):
             raise DesktopExecutorError("Computer Use does not allow Windows, Meta, Command, Super, or OS key shortcuts.")
-        self._focus_window(params, {}, cancel_check)
+        target = int(self._focus_window(params, {}, cancel_check)["window"]["windowHandle"])
         virtual_keys = [self._virtual_key(item) for item in keys]
         repeat = max(1, min(int(params.get("repeat") or 1), 20))
         interval = max(0, min(int(params.get("intervalMs") or 50), 1000)) / 1000
         for index in range(repeat):
             self._raise_if_cancelled(cancel_check)
+            self._require_keyboard_focus(target)
             for virtual_key in virtual_keys:
                 self._send_key(virtual_key)
             for virtual_key in reversed(virtual_keys):
@@ -1580,17 +1736,22 @@ class WindowsDesktopController:
             raise DesktopExecutorError("type_text requires non-empty text.")
         if len(text) > 8000:
             raise DesktopExecutorError("type_text supports at most 8000 characters.")
-        self._focus_window(params, {}, cancel_check)
+        target = int(self._focus_window(params, {}, cancel_check)["window"]["windowHandle"])
         delay = max(0, min(int(params.get("delayMs") or 0), 250)) / 1000
         utf16 = text.encode("utf-16-le")
         units = [int.from_bytes(utf16[index : index + 2], "little") for index in range(0, len(utf16), 2)]
         for unit in units:
             self._raise_if_cancelled(cancel_check)
+            self._require_keyboard_focus(target)
             self._send_key(0, scan_code=unit, unicode_input=True)
             self._send_key(0, key_up=True, scan_code=unit, unicode_input=True)
             if delay:
                 time.sleep(delay)
         return {"operation": "type_text", "characterCount": len(text), "summary": f"Typed {len(text)} characters."}
+
+    def _require_keyboard_focus(self, window_handle: int) -> None:
+        if int(self.user32.GetForegroundWindow() or 0) != window_handle:
+            raise DesktopExecutorError("The keyboard target lost foreground focus before input.")
 
     def _wait(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         duration_ms = max(0, min(int(params.get("durationMs") or params.get("ms") or 500), 30_000))
@@ -1687,7 +1848,7 @@ class WindowsDesktopController:
         except OSError:
             pass
 
-    def _cache_screenshot_state(self, screenshot_id: str, window: dict[str, Any]) -> None:
+    def _cache_screenshot_state(self, screenshot_id: str, window: dict[str, Any], bounds: dict[str, int]) -> None:
         snapshots = getattr(self, "_screenshot_snapshots", None)
         if not isinstance(snapshots, dict):
             snapshots = {}
@@ -1698,15 +1859,16 @@ class WindowsDesktopController:
             "processId": int(window.get("processId") or 0),
             "processPath": str(window.get("processPath") or ""),
             "rect": dict(window.get("rect") or {}),
+            "captureRect": bounds,
         }
         if len(snapshots) > 20:
             oldest = min(snapshots, key=lambda key: float(snapshots[key].get("capturedAt") or 0))
             snapshots.pop(oldest, None)
 
-    def _validate_screenshot_binding(self, params: dict[str, Any]) -> None:
+    def _pixel_observation(self, params: dict[str, Any]) -> tuple[dict[str, Any], dict[str, int]]:
         screenshot_id = str(params.get("screenshotId") or "").strip()
-        if not screenshot_id:
-            return
+        if not screenshot_id or (not params.get("windowHandle") and not params.get("hwnd")):
+            raise DesktopExecutorError("Coordinate input requires windowHandle and screenshotId from the same window_state observation.")
         snapshot = getattr(self, "_screenshot_snapshots", {}).get(screenshot_id)
         if not isinstance(snapshot, dict) or time.monotonic() - float(snapshot.get("capturedAt") or 0) > 120:
             raise DesktopExecutorError("The screenshot id is missing or stale; refresh window_state before using its coordinates.")
@@ -1721,13 +1883,26 @@ class WindowsDesktopController:
         current_rect = window.get("rect") if isinstance(window.get("rect"), dict) else {}
         if any(int(observed_rect.get(key) or 0) != int(current_rect.get(key) or 0) for key in ("left", "top", "width", "height")):
             raise DesktopExecutorError("The target window moved or resized after the screenshot; refresh window_state.")
+        return window, snapshot["captureRect"]
+
+    def _capture_bounds(self, hwnd: int, bounds: dict[str, int], width: int, height: int) -> dict[str, int] | None:
+        visible = _RECT()
+        if self.dwmapi.DwmGetWindowAttribute(
+            hwnd, self.DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(visible), ctypes.sizeof(visible),
+        ) == 0 and (visible.right - visible.left, visible.bottom - visible.top) == (width, height):
+            return {"left": int(visible.left), "top": int(visible.top), "width": width, "height": height}
+        if (bounds["width"], bounds["height"]) == (width, height):
+            return {**bounds, "width": width, "height": height}
+        return None
 
     def _screenshot(self, params: dict[str, Any], action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         hwnd = 0
         window: dict[str, Any] | None = None
-        if params.get("windowHandle") not in (None, "") or str(params.get("titleContains") or "").strip():
+        if any(params.get(key) not in (None, "") for key in ("windowHandle", "hwnd", "titleContains", "windowTitle")):
             window = self._resolve_read_window(params)
+            if window.get("minimized"):
+                raise DesktopExecutorError("The target window is minimized; restore it with focus_window before taking a screenshot.")
             hwnd = int(window["windowHandle"])
             rect = window["rect"]
             left, top, width, height = rect["left"], rect["top"], rect["width"], rect["height"]
@@ -1745,13 +1920,18 @@ class WindowsDesktopController:
         self.capture_dir.mkdir(parents=True, exist_ok=True)
         capture_backend = "gdi_virtual_desktop"
         occlusion_safe = False
+        click_bounds = None
         if hwnd:
             filename = f"{timestamp}_{action_id}.png"
             path = self.capture_dir / filename
             try:
                 metadata = self.capture.capture_window(hwnd, path)
             except DesktopCaptureError as exc:
-                if not bool(params.get("allowLegacyCapture")):
+                if (
+                    not params.get("allowLegacyCapture")
+                    and not window.get("ownerWindowHandle")
+                    and window.get("className") not in self.NATIVE_DROPDOWN_CLASSES
+                ):
                     raise DesktopExecutorError(str(exc)) from exc
                 bitmap = self._capture_bitmap(left, top, width, height, hwnd=hwnd)
                 filename = f"{timestamp}_{action_id}.bmp"
@@ -1779,6 +1959,16 @@ class WindowsDesktopController:
             sample_color_count = int(metadata.get("sampleColorCount") or 0)
             frame_warning = str(metadata.get("frameWarning") or "")
             image_format = str(metadata.get("format") or path.suffix.lstrip("."))
+            if capture_backend == "windows_graphics_capture":
+                click_bounds = self._capture_bounds(hwnd, rect, width, height)
+            else:
+                click_bounds = rect
+            if click_bounds is None:
+                frame_warning = "capture_geometry_unverified"
+            else:
+                left, top = click_bounds["left"], click_bounds["top"]
+                if frame_warning == "uniform_frame":
+                    click_bounds = None
         else:
             bitmap = self._capture_bitmap(left, top, width, height)
             filename = f"{timestamp}_{action_id}.bmp"
@@ -1800,8 +1990,8 @@ class WindowsDesktopController:
             raise
         self._prune_capture_dir(keep_path=path)
         screenshot_id = filename
-        if window is not None:
-            self._cache_screenshot_state(screenshot_id, window)
+        if window is not None and click_bounds is not None:
+            self._cache_screenshot_state(screenshot_id, window, click_bounds)
         return {
             "operation": "screenshot",
             "format": image_format,
@@ -1815,6 +2005,7 @@ class WindowsDesktopController:
             "windowHandle": hwnd or None,
             "sampleColorCount": sample_color_count,
             "frameWarning": frame_warning,
+            "inputReady": click_bounds is not None,
             "captureBackend": capture_backend,
             "occlusionSafe": occlusion_safe,
             "summary": f"Captured a {width}x{height} desktop screenshot.",

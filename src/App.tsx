@@ -679,6 +679,7 @@ export default function App() {
         .join("|")}`;
   const showDoctorStartupPrompt =
     activeView !== "doctor" && dismissedDoctorPromptSignature !== doctorPromptSignature && (hasStartupIssue || hasEnvironmentAttention);
+  const unityBoundChat = activeProjectType === "unity";
   const slashCommands = useMemo(() => {
     const list: Array<{ name: string; title: string }> = [
       { name: "compact", title: t("chat.slashCompact") },
@@ -687,11 +688,11 @@ export default function App() {
       { name: "delegate", title: t("chat.slashDelegate") },
     ];
     list.push({ name: "handoff", title: t("chat.slashHandoff") });
-    if (developerOptionsEnabled && computerUseEnabled) {
+    if (unityBoundChat || (developerOptionsEnabled && computerUseEnabled)) {
       list.push({ name: "desktop", title: t("composerAction.desktop") });
     }
     return list;
-  }, [computerUseEnabled, developerOptionsEnabled, t]);
+  }, [computerUseEnabled, developerOptionsEnabled, t, unityBoundChat]);
   // Keep the last known project list visible while backend startup/refresh is still pending.
   const projectSnapshot = bootstrap?.health.projects ?? cachedProjectSnapshot ?? undefined;
   const projects = projectSnapshot?.projects ?? cachedProjectSnapshot?.projects ?? [];
@@ -719,7 +720,7 @@ export default function App() {
           description: t("composerAction.screenshotDesc"),
         });
       }
-      if (developerOptionsEnabled && computerUseEnabled) {
+      if (unityBoundChat || (developerOptionsEnabled && computerUseEnabled)) {
         actions.push({
           id: "desktop",
           label: t("composerAction.desktop"),
@@ -728,7 +729,7 @@ export default function App() {
       }
       return actions;
     },
-    [computerUseEnabled, developerOptionsEnabled, t, vrcForgeToolsReady],
+    [computerUseEnabled, developerOptionsEnabled, t, unityBoundChat, vrcForgeToolsReady],
   );
   const {
     showProjectModal,
@@ -3219,7 +3220,7 @@ export default function App() {
       return;
     }
     if (actionId === "desktop") {
-      if (!developerOptionsEnabled || !computerUseEnabled) {
+      if (!unityBoundChat && (!developerOptionsEnabled || !computerUseEnabled)) {
         setError(t("computerUse.disabled"));
         return;
       }
@@ -3527,7 +3528,7 @@ export default function App() {
       return;
     }
     if (message === "/desktop" || message.startsWith("/desktop ")) {
-      if (!developerOptionsEnabled || !computerUseEnabled) {
+      if (!unityBoundChat && (!developerOptionsEnabled || !computerUseEnabled)) {
         setError(t("computerUse.disabled"));
         return;
       }
@@ -3536,8 +3537,14 @@ export default function App() {
         setError(t("computerUse.taskRequired"));
         return;
       }
-      message = task;
-      computerUseRequested = true;
+      if (unityBoundChat) {
+        // Unity chats already carry the backend's scoped computer-use capability.
+        // Keep this as ordinary agent text, with an explicit cue and no legacy grant.
+        message = `${t("computerUse.unityCue")}\n\n${task}`;
+      } else {
+        message = task;
+        computerUseRequested = true;
+      }
     }
     const nextClientTurnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const ownerChatId = ensureActiveChat();

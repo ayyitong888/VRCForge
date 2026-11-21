@@ -319,7 +319,8 @@
     "cancel": "停止",
     "cancelling": "停止中",
     "disabled": "Computer Use はオフです。設定 > 開発者オプションで先に有効にしてください。",
-    "taskRequired": "/desktop の後に VRCForge に実行させる内容を入力してください。"
+    "taskRequired": "/desktop の後に VRCForge に実行させる内容を入力してください。",
+    "unityCue": "必要なら現在の Unity ウィンドウを使用してください。"
   },
   "composerAction": {
     "plan": "プランモード",
@@ -1173,6 +1174,7 @@
       "captureMultiSummary": "現在のシーンを前・左・右・後ろからキャプチャし、視覚レビューに使用します。",
       "captureMultiNotificationSummary": "現在のシーンを前・左・右・後ろからキャプチャして視覚レビューします。",
       "captureSingleTitle": "現在の Unity ビューをキャプチャ",
+      "unityDesktopInputTitle": "この Unity 操作を許可",
       "captureSingleSummary": "現在のシーンビューを 1 枚キャプチャし、視覚レビューに使用します。",
       "captureSingleNotificationSummary": "現在のシーンビューを 1 枚キャプチャして視覚レビューします。",
       "createObjectTitle": "「{{name}}」を作成",

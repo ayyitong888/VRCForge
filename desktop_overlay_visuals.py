@@ -29,6 +29,8 @@ class DesktopOverlayCopy:
     detail: str
     stop: str
     stopping: str
+    approve: str
+    approving: str
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class DesktopOverlayGeometry:
     dpi: int
     banner: Rect
     stop: Rect
+    approve: Rect
     top_glow: Rect
     left_edge_glow: Rect
     right_edge_glow: Rect
@@ -119,29 +122,37 @@ def resolve_desktop_overlay_copy(locale_name: str) -> DesktopOverlayCopy:
     if normalized.startswith(("zh-tw", "zh-hk", "zh-mo")):
         return DesktopOverlayCopy(
             title="VRCForge 正在使用你的電腦",
-            detail="電腦操作已啟用 · Ctrl+Shift+F12 可隨時停止",
+            detail="作用中 · 電腦操作已啟用 · Ctrl+Shift+F12 可隨時停止",
             stop="停止",
             stopping="正在停止",
+            approve="允許",
+            approving="已允許",
         )
     if normalized.startswith("zh"):
         return DesktopOverlayCopy(
             title="VRCForge 正在使用你的电脑",
-            detail="电脑操作已启用 · Ctrl+Shift+F12 可随时停止",
+            detail="作用中 · 电脑操作已启用 · Ctrl+Shift+F12 可随时停止",
             stop="停止",
             stopping="正在停止",
+            approve="允许",
+            approving="已允许",
         )
     if normalized.startswith("ja"):
         return DesktopOverlayCopy(
             title="VRCForge がコンピューターを操作中",
-            detail="コンピューター操作が有効です · Ctrl+Shift+F12 で停止",
+            detail="実行中 · コンピューター操作が有効です · Ctrl+Shift+F12 で停止",
             stop="停止",
             stopping="停止中",
+            approve="許可",
+            approving="許可済み",
         )
     return DesktopOverlayCopy(
         title="VRCForge is using your computer",
-        detail="Computer control is active · Ctrl+Shift+F12 stops it at any time",
+        detail="Active · Computer control is on · Ctrl+Shift+F12 stops it",
         stop="Stop",
         stopping="Stopping",
+        approve="Approve",
+        approving="Approved",
     )
 
 
@@ -171,6 +182,14 @@ def resolve_desktop_overlay_geometry(
         stop_width,
         stop_height,
     )
+    approve_width = round(98 * scale)
+    approve_gap = round(8 * scale)
+    approve = (
+        stop[0] - approve_gap - approve_width,
+        (banner_height - stop_height) // 2,
+        approve_width,
+        stop_height,
+    )
 
     top_height = min(max(round(180 * scale), 120), max(120, int(virtual_height * 0.28)))
     top_glow = (virtual_left, virtual_top, virtual_width, top_height)
@@ -186,6 +205,7 @@ def resolve_desktop_overlay_geometry(
         dpi=safe_dpi,
         banner=banner,
         stop=stop,
+        approve=approve,
         top_glow=top_glow,
         left_edge_glow=left_edge,
         right_edge_glow=right_edge,

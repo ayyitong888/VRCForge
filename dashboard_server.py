@@ -3299,7 +3299,9 @@ async def app_chat_title(request: ChatTitleRequest) -> dict[str, Any]:
 
 @app.post("/api/app/agent/message")
 async def app_agent_runtime_message(runtime_request: AgentRuntimeMessageRequest) -> dict[str, Any]:
-    return await _execute_app_agent_runtime_message(runtime_request, human_user_message=True, browser_available=True)
+    return await _execute_app_agent_runtime_message(
+        runtime_request, human_user_message=True, browser_available=True, desktop_foreground=True,
+    )
 
 
 async def _execute_app_agent_runtime_message(
@@ -3307,6 +3309,7 @@ async def _execute_app_agent_runtime_message(
     *,
     human_user_message: bool,
     browser_available: bool = False,
+    desktop_foreground: bool = False,
 ) -> dict[str, Any]:
     runtime_params = agent_runtime_request_payload(runtime_request)
     if runtime_request.session_id and (runtime_request.attachments or runtime_request.goal_delivery_id):
@@ -3421,6 +3424,7 @@ async def _execute_app_agent_runtime_message(
                 AGENT_GATEWAY.runtime_message,
                 runtime_params,
                 agent_name=runtime_request.agent_name,
+                **({"desktop_foreground": True} if desktop_foreground and not agent_relay and not browser_requested else {}),
                 **browser_options,
             )
         runtime_returned = True
@@ -4948,6 +4952,7 @@ async def app_agent_approve_and_execute(
 ) -> dict[str, Any]:
     if approval_id.startswith("mcpop_"):
         return await record_external_mcp_app_decision(approval_id, "approve", request)
+    AGENT_GATEWAY.desktop.dismiss_unity_desktop_confirmation(approval_id)
     expected_project_root = (request.expected_project_root if request else "") or ""
     global_only = bool(request.global_only if request else True)
 
@@ -5045,6 +5050,7 @@ async def app_agent_reject(
 ) -> dict[str, Any]:
     if approval_id.startswith("mcpop_"):
         return await record_external_mcp_app_decision(approval_id, "reject", request)
+    AGENT_GATEWAY.desktop.dismiss_unity_desktop_confirmation(approval_id)
     def reject_and_resume() -> dict[str, Any]:
         result = AGENT_GATEWAY.approval_transactions.reject(
             approval_id,
@@ -28912,12 +28918,64 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         AGENT_GATEWAY.run_browser_tool,
     )
+    def run_desktop_action(params: dict[str, Any]) -> dict[str, Any]:
+        desktop = AGENT_GATEWAY.desktop
+        task_context, _ = AGENT_GATEWAY.consume_runtime_task_link(params)
+        if desktop.unity_desktop_turn_active() and desktop.desktop_action_is_interactive(ensure_dict(params.get("params"))):
+            operations = desktop.desktop_action_operations(ensure_dict(params.get("params")))
+            if operations != ["focus_window"]:
+                result = AGENT_GATEWAY.approval_transactions.create_apply_request(
+                    {"targetTool": "vrcforge_apply_unity_desktop_input", "arguments": params,
+                     "reason": params.get("prompt") or "Operate a control in the current Unity window.",
+                     "agentName": ensure_dict(task_context).get("agentName") or "desktop-agent"},
+                    internal_wrapper=True, internal_runtime=True, task_context=task_context,
+                )
+                approval = ensure_dict(result.get("approval"))
+                approval_id = str(approval.get("id") or "")
+                project_root = str(ensure_dict(approval.get("arguments")).get("projectRoot") or "")
+                loop = EVENT_BUS._loop
+                if approval_id and project_root and approval.get("status") == "pending" and loop is not None and loop.is_running():
+                    scope = AgentApprovalScopeRequest(expectedProjectRoot=project_root, globalOnly=False)
+
+                    def decide(approved: bool) -> None:
+                        handler = app_agent_approve_and_execute if approved else app_agent_reject
+                        future = asyncio.run_coroutine_threadsafe(handler(approval_id, scope), loop)
+                        def report(completed: Any) -> None:
+                            if not completed.cancelled() and completed.exception() is not None:
+                                emit_log("error", "desktop", "Could not record the Unity desktop decision.",
+                                         {"approvalId": approval_id}, essential=True)
+                        future.add_done_callback(report)
+
+                    detail = str(ensure_dict(approval.get("preview")).get("summary") or params.get("prompt") or "Unity")
+                    desktop.show_unity_desktop_confirmation(approval_id, detail, decide)
+                return result
+        return desktop.request_turn_authorized_desktop_action_and_wait(params)
+
+    register_write_handler(
+        "vrcforge_apply_unity_desktop_input",
+        "When to use: apply one exact foreground Unity input that the user approved in the Desktop action request. "
+        "When NOT to use: background control, unknown targets, authoring without approval, or credential or security prompts. "
+        "Negative example: do not issue a click at a coordinate taken from a different window.",
+        "high", AGENT_GATEWAY.desktop.apply_unity_desktop_input,
+        request_preparer=AGENT_GATEWAY.desktop.prepare_unity_desktop_input,
+        manual_approval_resolver=lambda _args, _preview: "Approve this exact action in the current Unity window. A project checkpoint is created before input.",
+        checkpoint_prepare_handler=lambda root, _args: prepare_unity_checkpoint_sync(root),
+    )
     AGENT_GATEWAY.register_tool(
         "vrcforge_agent_desktop_action",
-        "Run an action only inside a user-started Computer Use turn. The call shape is {action: 'computer_use', params: {operation: 'list_apps'}}: action selects the desktop bridge and params.operation selects the bounded operation. Supported params.operation values are list_apps, launch_app, list_windows, get_window, window_state/get_window_state, inspect_window, screenshot, focus_window/activate_window, move_pointer, cursor_position, click, drag, scroll, type_text, key_press/press_key, focus_element, invoke_element, set_value, secondary_action/perform_secondary_action, wait, and sequence. Start with the read-only list_apps example, carry the returned window handle plus app/process identity, then use window_state for a bounded screenshot and/or UI Automation text. Input actions require and automatically activate a target window; click and value/secondary actions can use a fresh elementIndex. Never target terminals, authentication/security UI, password managers, ChatGPT/Codex, or Windows-key shortcuts. Before deleting, sending/submitting, uploading, installing, changing permissions/settings, or making financial/medical actions, call vrcforge_ask_user at action time unless the exact action was explicitly pre-approved and policy permits that. Execution stays visible, cancellable, and scoped to the explicit turn.",
+        "When to use: when the user wants an operation in the current Unity window that requires looking at or operating the UI, "
+        "including third-party windows, a menu, the Project panel, and controls without accessibility metadata. In a foreground Unity conversation, "
+        "start with {action: 'computer_use', params: {operation: 'list_windows'}}, then use window_state with the exact returned windowHandle. "
+        "If a menu or popup opens, list windows again and capture the actual new window. For click, drag, scroll, or pointer movement, "
+        "use a fresh screenshotId and window-local pixels or a fresh accessibility element where supported. "
+        "For any Unity input give a prompt naming the exact control, the intended effect, and any known other effects. The App requests approval for that input and checkpoints the project. "
+        "For a user-started Desktop Rescue task outside Unity: Start with the read-only list_apps example "
+        "{action: 'computer_use', params: {operation: 'list_apps'}}. "
+        "When NOT to use: planning, unattended work, arbitrary OS settings, terminal or password apps, administrator or authentication dialogs, "
+        "or to bypass a declined approval or a Unity tool with an exact preview and rollback. Hand off UAC, password entry, CAPTCHA, "
+        "and security or privacy prompts to the user. Negative example: if the user denies a click, do not execute it through Shell or a second window.",
         "supervised-write",
-        AGENT_GATEWAY.desktop.request_turn_authorized_desktop_action_and_wait,
-        write=True,
+        run_desktop_action,
         requires_user_activation=True,
     )
     AGENT_GATEWAY.register_tool(

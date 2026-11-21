@@ -55,6 +55,7 @@ class EmbeddedDesktopWorker:
         capture_dir: Path,
         *,
         on_actions_changed: Callable[[], None] | None = None,
+        on_turn_stopped: Callable[[dict[str, Any]], None] | None = None,
         controller_factory: Callable[[Path], DesktopController] | None = None,
         poll_interval_seconds: float = 0.2,
         heartbeat_interval_seconds: float = 10.0,
@@ -62,6 +63,7 @@ class EmbeddedDesktopWorker:
         self.broker = broker
         self.capture_dir = capture_dir
         self.on_actions_changed = on_actions_changed
+        self.on_turn_stopped = on_turn_stopped
         self._uses_default_controller = controller_factory is None
         self.controller_factory = controller_factory or (lambda path: WindowsDesktopController(path))
         self.poll_interval_seconds = max(0.05, poll_interval_seconds)
@@ -222,7 +224,7 @@ class EmbeddedDesktopWorker:
                 visual_theme = str(action_params.get("_visualTheme") or "light")
                 visual_accent = str(action_params.get("_visualAccent") or "")
                 self._activity_overlay.show(
-                    lambda: self._cancel_from_overlay(action_id),
+                    lambda: self._cancel_from_overlay(action),
                     theme=visual_theme,
                     accent=visual_accent,
                 )
@@ -262,14 +264,17 @@ class EmbeddedDesktopWorker:
                 self._current_action_id = ""
             self._notify_changed()
 
-    def _cancel_from_overlay(self, action_id: str) -> None:
+    def _cancel_from_overlay(self, action: dict[str, Any]) -> None:
+        action_id = str(action.get("actionId") or "")
         try:
             self.broker.request_desktop_action_cancel(
                 action_id,
-                {"reason": "User pressed Ctrl+Shift+F12."},
+                {"reason": "User stopped Computer Use from the desktop overlay."},
             )
         except DesktopActionBrokerError:
             pass
+        if action.get("turnId") and action.get("clientTurnId") and self.on_turn_stopped is not None:
+            self.on_turn_stopped({key: action[key] for key in ("turnId", "clientTurnId", "sessionId")})
         self._notify_changed()
 
     def _notify_changed(self) -> None:

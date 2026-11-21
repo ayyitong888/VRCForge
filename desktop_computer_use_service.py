@@ -15,12 +15,15 @@ from typing import Any, Callable, Iterator
 
 from agent_browser_service import BrowserService
 from desktop_executor import DesktopController
+from desktop_overlay import DesktopOverlayError, WindowsDesktopActivityOverlay
 from desktop_operations import (
     DESKTOP_INTERACTIVE_OPERATIONS,
     DESKTOP_REPLAY_SAFE_OPERATIONS,
     canonical_desktop_operation,
+    canonical_desktop_params,
 )
 from desktop_worker import DesktopActionBrokerError, EmbeddedDesktopWorker, desktop_executor_enabled
+from unity_editor_window_probe import resolve_unity_project_process_id
 
 
 AGENT_DESKTOP_ACTION_MAX_ITEMS = 120
@@ -29,6 +32,8 @@ DESKTOP_BRIDGE_ACTION_TYPES = {"desktop_rescue", "computer_use"}
 DESKTOP_ACTION_PARAMS_MAX_BYTES = 64 * 1024
 DESKTOP_ACTION_RESULT_MAX_BYTES = 128 * 1024
 DESKTOP_ACTION_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+UNITY_DESKTOP_OBSERVATIONS = {"list_windows", "get_window", "window_state", "inspect_window", "read_snapshot", "screenshot", "wait", "focus_window"}
+UNITY_DESKTOP_INPUTS = DESKTOP_INTERACTIVE_OPERATIONS - {"launch_app", "focus_window"}
 DESKTOP_ACTION_CLEARABLE_FIELDS = {
     "bridgeId",
     "bridgeName",
@@ -89,6 +94,7 @@ class DesktopComputerUsePorts:
         lambda detail, status: DesktopActionBrokerError(detail, status)
     )
     on_actions_changed: Callable[[], None] | None = None
+    on_turn_stopped: Callable[[dict[str, Any]], None] | None = None
     controller_factory: Callable[[Path], DesktopController] | None = None
 
 
@@ -112,11 +118,13 @@ class DesktopComputerUseService:
         self._runtime_computer_use_context = threading.local()
         self._desktop_action_condition = threading.Condition(self._lock)
         self._computer_use_turn_grants: dict[str, dict[str, str]] = {}
+        self._unity_confirmation: tuple[str, WindowsDesktopActivityOverlay, threading.Timer] | None = None
         self.browser = BrowserService()
         self._worker = EmbeddedDesktopWorker(
             self,
             capture_dir,
             on_actions_changed=ports.on_actions_changed,
+            on_turn_stopped=ports.on_turn_stopped,
             controller_factory=ports.controller_factory,
         )
 
@@ -150,6 +158,10 @@ class DesktopComputerUseService:
         return self._worker.start()
 
     def stop_embedded_worker(self) -> dict[str, Any]:
+        with self._lock:
+            confirmation_id = self._unity_confirmation[0] if self._unity_confirmation else ""
+        if confirmation_id:
+            self.dismiss_unity_desktop_confirmation(confirmation_id)
         return self._worker.stop()
 
     def embedded_worker_status(self) -> dict[str, Any]:
@@ -180,10 +192,14 @@ class DesktopComputerUseService:
         self, params: dict[str, Any], *, browser_requested: bool = False, browser_parent_turn_id: str = "",
         browser_adult_confirmed: bool = False, browser_click_target: str = "", browser_click_approved: bool = False,
         browser_available: bool = False, browser_open_decision: tuple[str, str, bool] | None = None,
+        desktop_foreground: bool = False,
+        desktop_user_instruction: str = "",
     ) -> Iterator[None]:
         context = self._runtime_computer_use_context
         previous = {
             "enabled": bool(getattr(context, "enabled", False)),
+            "unity_scope": bool(getattr(context, "unity_scope", False)),
+            "user_instruction": str(getattr(context, "user_instruction", "")),
             "visual_theme": str(getattr(context, "visual_theme", "light")),
             "visual_accent": str(getattr(context, "visual_accent", "")),
             "session_id": str(getattr(context, "session_id", "")),
@@ -212,6 +228,15 @@ class DesktopComputerUseService:
                 ),
             )
         context.enabled = computer_use_requested
+        context.unity_scope = (
+            desktop_foreground and params.get("_projectType") == "unity"
+            and params.get("planMode") is not True
+            and bool(params.get("projectPath") or params.get("projectRoot"))
+            and self._worker.available
+        )
+        context.user_instruction = self._text(
+            _ensure_dict(params.get("_humanUserMessageSource")).get("message") or desktop_user_instruction, 800,
+        )
         context.browser_requested = browser_requested
         context.browser_available = browser_available
         context.browser_open_decision = browser_open_decision
@@ -398,7 +423,8 @@ class DesktopComputerUseService:
         notices: list[str] = []
         for key in (
             "operation", "status", "summary", "count", "stepCount", "width", "height",
-            "windowHandle", "x", "y", "durationMs", "snapshotId",
+            "windowHandle", "x", "y", "left", "top", "durationMs", "snapshotId",
+            "frameWarning", "inputReady", "ownerWindowHandle", "rootOwnerWindowHandle", "minimized", "foreground",
             "elementOffset", "elementCount", "nextElementOffset",
             "textOffset", "documentTextLength", "nextTextOffset", "documentTextEndReached",
             "documentArtifactPath", "documentArtifactChars",
@@ -406,6 +432,8 @@ class DesktopComputerUseService:
             item = result.get(key)
             if item not in (None, ""):
                 parts.append(f"{key}={self._text(item, 240)}")
+        if result.get("operation") == "screenshot" and result.get("id"):
+            parts.append(f"screenshotId={self._text(result['id'], 160)}")
         snapshot_id = str(result.get("snapshotId") or "")
         page_hint = (
             f"page it with agent_desktop_action read_snapshot snapshotId={snapshot_id}"
@@ -494,6 +522,10 @@ class DesktopComputerUseService:
                             "className": self._text(item.get("className"), 80),
                             "processId": item.get("processId"),
                             "rect": item.get("rect"),
+                            "ownerWindowHandle": item.get("ownerWindowHandle"),
+                            "rootOwnerWindowHandle": item.get("rootOwnerWindowHandle"),
+                            "minimized": item.get("minimized"),
+                            "foreground": item.get("foreground"),
                         }
                         for item in windows
                     ],
@@ -547,6 +579,11 @@ class DesktopComputerUseService:
             nested = _ensure_dict(result.get(nested_key))
             if nested:
                 parts.append(f"{nested_key}=({self.desktop_action_observation(nested)})")
+        window = _ensure_dict(result.get("window"))
+        if window:
+            fields = ("windowHandle", "title", "className", "processId", "rect", "minimized", "foreground",
+                      "ownerWindowHandle", "rootOwnerWindowHandle")
+            parts.append("window=" + json.dumps({key: window[key] for key in fields if key in window}, ensure_ascii=False))
         observation = "; ".join(parts)
         if len(observation) > self.OBSERVATION_TOTAL_BUDGET:
             observation = observation[: self.OBSERVATION_TOTAL_BUDGET]
@@ -571,12 +608,17 @@ class DesktopComputerUseService:
         return {**row, **({"params": payload} if payload is not None else {})}
 
     def computer_use_turn_active(self) -> bool:
-        return bool(getattr(self._runtime_computer_use_context, "enabled", False))
+        return self.unity_desktop_turn_active() or bool(getattr(self._runtime_computer_use_context, "enabled", False))
+
+    def unity_desktop_turn_active(self) -> bool:
+        return bool(getattr(self._runtime_computer_use_context, "unity_scope", False))
 
     def computer_use_model_invocable(self, config: Any = None) -> bool:
         return not self.computer_use_activation_reason(config)
 
     def computer_use_activation_reason(self, config: Any = None) -> str:
+        if self.unity_desktop_turn_active():
+            return ""
         config = config or self._ports.ensure_config()
         if not config.developer_options_enabled or not config.computer_use_enabled:
             return "Computer Use is disabled. Enable it in Developer Options to use Desktop Rescue."
@@ -711,14 +753,10 @@ class DesktopComputerUseService:
         ) != self._ports.normalize_filesystem_path(project_root):
             raise self._error("Computer Use turn grant does not match this project.", 403)
 
-    def request_turn_authorized_desktop_action_and_wait(
-        self,
-        params: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        self.require_computer_use_enabled()
+    def _turn_desktop_request(self, params: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
         if not self.computer_use_turn_active():
             raise self._error(
-                "Computer Use can only run inside a user-started + > Desktop Rescue or /desktop task.",
+                "Computer Use requires a foreground Unity conversation or a user-started Desktop Rescue task.",
                 403,
             )
         request_params = dict(params or {})
@@ -754,16 +792,118 @@ class DesktopComputerUseService:
                 "Computer Use turn was cancelled before the desktop action started.",
                 409,
             )
-        action_params = dict(_ensure_dict(request_params.get("params")))
+        action_params = {key: value for key, value in _ensure_dict(request_params.get("params")).items()
+                         if isinstance(key, str) and not key.startswith("_")}
         action_params["_visualTheme"] = str(getattr(context, "visual_theme", "light"))
         action_params["_visualAccent"] = str(getattr(context, "visual_accent", ""))
         request_params["params"] = action_params
-        payload = self.request_desktop_action(request_params, runtime_turn_id=turn_id)
+        return request_params, turn_id
+
+    def _unity_desktop_process(self, project_root: str) -> int:
+        project = Path(project_root).resolve()
+        if not project_root or not (project / "ProjectSettings" / "ProjectVersion.txt").is_file():
+            raise self._error("Choose an existing Unity project in the current conversation.", 400)
+        try:
+            process_id = resolve_unity_project_process_id(project)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise self._error("Could not verify one running Unity Editor for the current project.", 409) from exc
+        if not process_id:
+            raise self._error("Open the current Unity project in its Editor, then try Computer Use again.", 409)
+        return process_id
+
+    def show_unity_desktop_confirmation(self, approval_id: str, detail: str, decide: Callable[[bool], None]) -> None:
+        """Expose the same approval on Windows without focusing the chat window."""
+        if not self._worker.status().get("nativeOverlay"):
+            return
+        context = self._runtime_computer_use_context
+        overlay = WindowsDesktopActivityOverlay()
+        expiry = threading.Timer(120, lambda: self.dismiss_unity_desktop_confirmation(approval_id))
+        expiry.daemon = True
+        with self._lock:
+            if self._unity_confirmation is not None:
+                return  # The additional request remains in the App's approval list.
+            self._unity_confirmation = (approval_id, overlay, expiry)
+
+        def choose(approved: bool) -> None:
+            if self.dismiss_unity_desktop_confirmation(approval_id):
+                decide(approved)
+
+        try:
+            overlay.show(lambda: choose(False), detail, theme=context.visual_theme, accent=context.visual_accent,
+                         confirm_callback=lambda: choose(True))
+        except (DesktopOverlayError, OSError):
+            self.dismiss_unity_desktop_confirmation(approval_id)
+            return
+        expiry.start()
+
+    def dismiss_unity_desktop_confirmation(self, approval_id: str) -> bool:
+        with self._lock:
+            pending = self._unity_confirmation
+            if pending is None or pending[0] != approval_id:
+                return False
+            self._unity_confirmation = None
+        pending[2].cancel()
+        pending[1].hide()
+        return True
+
+    def prepare_unity_desktop_input(self, params: dict[str, Any], _preview: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
+        if not self.unity_desktop_turn_active():
+            raise self._error("Unity input must originate in a foreground conversation for the selected project.", 403)
+        request, turn_id = self._turn_desktop_request(params)
+        if not all(request.get(key) for key in ("sessionId", "clientTurnId", "projectRoot")) or not turn_id:
+            raise self._error("The current Unity turn identity is unavailable.", 409)
+        operation = canonical_desktop_params(request["params"])
+        if canonical_desktop_operation(operation.get("operation")) not in UNITY_DESKTOP_INPUTS:
+            raise self._error("Request approval for one exact click, drag, key, scroll, or other Unity input action.", 400)
+        purpose = self._text(request.get("prompt"), 400)
+        if not purpose:
+            raise self._error("Describe the exact Unity control and the expected effect in prompt.", 400)
+        request = {key: request[key] for key in ("sessionId", "clientTurnId", "projectRoot")}
+        request.update(action="computer_use", params=operation, prompt=purpose, turnId=turn_id,
+                       userInstruction=self._runtime_computer_use_context.user_instruction,
+                       unityProcessId=self._unity_desktop_process(request["projectRoot"]), waitForCompletion=True)
+        preview = self.desktop_action_params_audit(operation)
+        return request, {"summary": purpose, "desktopInput": preview, "projectName": Path(request["projectRoot"]).name}
+
+    def apply_unity_desktop_input(self, request: dict[str, Any]) -> dict[str, Any]:
+        project_root = str(request.get("projectRoot") or "")
+        process_id = self._unity_desktop_process(project_root)
+        if process_id != request.get("unityProcessId"):
+            raise self._error("The selected Unity Editor changed after approval. Observe its window again.", 409)
+        owner = {
+            "session_id": str(request.get("sessionId") or ""),
+            "turn_id": str(request.get("turnId") or ""),
+            "client_turn_id": str(request.get("clientTurnId") or ""),
+        }
+        if self._ports.runtime_cancel_requested(**owner):
+            raise self._error("The Unity Computer Use turn was stopped before input started.", 409)
+        payload = self.request_desktop_action(
+            request, runtime_turn_id=owner["turn_id"], required_unity_process_id=process_id, approved_unity_input=True,
+        )
+        result = self._wait_for_desktop_action_payload(payload, request)
+        return {**result, "ok": result.get("status") == "completed"}
+
+    def request_turn_authorized_desktop_action_and_wait(
+        self, params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        unity_scope = self.unity_desktop_turn_active()
+        if not unity_scope:
+            self.require_computer_use_enabled()
+        request_params, turn_id = self._turn_desktop_request(params)
+        if unity_scope:
+            operations = self.desktop_action_operations(request_params["params"])
+            if not operations or any(operation not in UNITY_DESKTOP_OBSERVATIONS for operation in operations):
+                raise self._error("Observe the current Unity window first. Input requires the approved Unity desktop input route.", 403)
+            request_params["action"] = "computer_use"
+            process_id = self._unity_desktop_process(request_params["projectRoot"])
+        else:
+            process_id = None
+        payload = self.request_desktop_action(request_params, runtime_turn_id=turn_id, required_unity_process_id=process_id)
         action_id = str(payload.get("actionId") or "")
         if action_id and self._ports.runtime_cancel_requested(
-            session_id=session_id,
+            session_id=request_params["sessionId"],
             turn_id=turn_id,
-            client_turn_id=client_turn_id,
+            client_turn_id=request_params["clientTurnId"],
         ):
             self.request_desktop_action_cancel(
                 action_id,
@@ -773,6 +913,7 @@ class DesktopComputerUseService:
 
     def request_desktop_action(
         self, params: dict[str, Any] | None = None, *, runtime_turn_id: str = "",
+        required_unity_process_id: int | None = None, approved_unity_input: bool = False,
     ) -> dict[str, Any]:
         params = params or {}
         action = re.sub(
@@ -796,12 +937,14 @@ class DesktopComputerUseService:
         result: dict[str, Any] = {}
         error = ""
         action_id = ""
+        required_bridge_id = ""
         bridge_candidates: list[dict[str, Any]] = []
         action_params = self._ports.redact_sensitive(_ensure_dict(params.get("params")))
         params_size = len(json.dumps(action_params, ensure_ascii=False, sort_keys=True).encode("utf-8"))
         if params_size > DESKTOP_ACTION_PARAMS_MAX_BYTES:
             raise self._error("Desktop action params exceed the 64 KiB limit.", 413)
-        if action in DESKTOP_BRIDGE_ACTION_TYPES and self.desktop_action_is_interactive(action_params):
+        if (action in DESKTOP_BRIDGE_ACTION_TYPES and self.desktop_action_is_interactive(action_params)
+                and not approved_unity_input and not required_unity_process_id):
             config = self._ports.ensure_config()
             if self._ports.normalize_execution_mode(config.execution_mode) not in {
                 "auto",
@@ -824,10 +967,13 @@ class DesktopComputerUseService:
                 status = "failed"
                 error = str(exc)
         elif action in DESKTOP_BRIDGE_ACTION_TYPES:
+            if required_unity_process_id is not None:
+                required_bridge_id = str(self._worker.status().get("bridgeId") or "")
             capable = [
                 bridge
                 for bridge in self._live_desktop_bridges()
                 if action in set(bridge.get("capabilities") or [])
+                and (required_unity_process_id is None or bridge.get("bridgeId") == required_bridge_id)
             ]
             if capable:
                 action_id = (
@@ -863,6 +1009,8 @@ class DesktopComputerUseService:
             "sessionId": session_id,
             "clientTurnId": client_turn_id,
             **({"turnId": runtime_turn_id} if runtime_turn_id else {}),
+            **({"requiredUnityProcessId": required_unity_process_id} if required_unity_process_id else {}),
+            **({"requiredBridgeId": required_bridge_id} if required_bridge_id else {}),
             "projectRoot": project_root,
             "promptSummary": prompt,
             "paramsSummary": self.desktop_action_params_audit(action_params),
@@ -1416,6 +1564,8 @@ class DesktopComputerUseService:
             target = None
             for row in pending:
                 action_type = str(row.get("action") or "")
+                if row.get("requiredUnityProcessId") and row.get("requiredBridgeId") != bridge_id:
+                    continue
                 if requested_types and action_type not in requested_types:
                     continue
                 if action_type not in capabilities:

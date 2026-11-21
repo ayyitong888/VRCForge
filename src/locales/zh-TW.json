@@ -319,7 +319,8 @@
     "cancel": "停止",
     "cancelling": "停止中",
     "disabled": "Computer Use 已關閉。請先在設定 > 開發者選項中開啟。",
-    "taskRequired": "請在 /desktop 後說明需要 VRCForge 完成的任務。"
+    "taskRequired": "請在 /desktop 後說明需要 VRCForge 完成的任務。",
+    "unityCue": "如有需要，請使用目前的 Unity 視窗。"
   },
   "composerAction": {
     "plan": "計劃模式",
@@ -1173,6 +1174,7 @@
       "captureMultiSummary": "將擷取目前場景的前、左、右、後視角，用於視覺審核。",
       "captureMultiNotificationSummary": "擷取目前場景的前、左、右、後視角並進行視覺審核。",
       "captureSingleTitle": "擷取目前 Unity 視圖",
+      "unityDesktopInputTitle": "允許這次 Unity 操作",
       "captureSingleSummary": "將擷取一個目前場景視圖，用於視覺審核。",
       "captureSingleNotificationSummary": "擷取一個目前場景視圖並進行視覺審核。",
       "createObjectTitle": "建立「{{name}}」",

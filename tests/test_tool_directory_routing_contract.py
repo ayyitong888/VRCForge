@@ -185,7 +185,7 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_desktop", isolated.desktop)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "ensure_config", isolated.ensure_config)
     name = "agent_desktop_action"
-    owner = "project_environment/shell"
+    owner = "core"
     params = {"block": owner, "tools": [name], "exposureLayer": "execution"}
     config = isolated.ensure_config()
     config.computer_use_enabled = False

@@ -159,7 +159,9 @@ class WindowsDesktopActivityOverlay:
     MOD_SHIFT = 0x0004
     MOD_NOREPEAT = 0x4000
     VK_F12 = 0x7B
+    VK_RETURN = 0x0D
     HOTKEY_ID = 0x5646
+    CONFIRM_HOTKEY_ID = 0x5648
     PULSE_TIMER_ID = 0x5647
     PULSE_INTERVAL_MS = 250
     SPI_GETCLIENTAREAANIMATION = 0x1042
@@ -199,7 +201,9 @@ class WindowsDesktopActivityOverlay:
         self._ready = threading.Event()
         self._error = ""
         self._cancel_callback: Callable[[], None] | None = None
+        self._confirm_callback: Callable[[], None] | None = None
         self._cancel_requested = False
+        self._confirm_requested = False
         self._detail_override = ""
         self._palette = resolve_desktop_overlay_palette("light")
         self._copy = resolve_desktop_overlay_copy("en-US")
@@ -210,6 +214,7 @@ class WindowsDesktopActivityOverlay:
         self._timer_id = 0
         self._motion_enabled = True
         self._hotkey_available = False
+        self._confirm_hotkey_available = False
         self._accent_custom = False
         self._class_name = f"VRCForgeDesktopOverlay_{os.getpid()}_{id(self)}"
         self._wnd_proc_callback = _WNDPROC(self._wnd_proc)
@@ -341,12 +346,15 @@ class WindowsDesktopActivityOverlay:
         *,
         theme: str = "light",
         accent: str = "",
+        confirm_callback: Callable[[], None] | None = None,
     ) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._cancel_callback = cancel_callback
+            self._confirm_callback = confirm_callback
             self._cancel_requested = False
+            self._confirm_requested = False
             self._detail_override = str(message or "").strip()
             self._accent_custom = parse_overlay_accent(accent) is not None
             self._palette = resolve_desktop_overlay_palette(theme, accent=accent)
@@ -399,8 +407,11 @@ class WindowsDesktopActivityOverlay:
                 "hotkeyAvailable": self._hotkey_available,
                 "singleSurfaceStrategy": "native-for-embedded-bridge",
                 "stopping": self._cancel_requested,
+                "confirmationMode": self._confirm_callback is not None,
+                "confirmHotkeyAvailable": self._confirm_hotkey_available,
                 "bannerSize": list(geometry.banner[2:]) if geometry else [],
                 "stopHitTargetSize": list(geometry.stop[2:]) if geometry else [],
+                "approveHitTargetSize": list(geometry.approve[2:]) if geometry and self._confirm_callback else [],
             }
 
     def _request_cancel(self) -> None:
@@ -415,10 +426,28 @@ class WindowsDesktopActivityOverlay:
         if callback is not None:
             callback()
 
+    def _request_confirm(self) -> None:
+        with self._lock:
+            if self._confirm_requested or self._confirm_callback is None:
+                return
+            self._confirm_requested = True
+            callback = self._confirm_callback
+            banner = self._banner_hwnd
+        if banner:
+            self.user32.InvalidateRect(banner, None, True)
+        if callback is not None:
+            callback()
+
     def _point_in_stop(self, x: int, y: int) -> bool:
         if self._geometry is None:
             return False
         left, top, width, height = self._geometry.stop
+        return left <= x < left + width and top <= y < top + height
+
+    def _point_in_approve(self, x: int, y: int) -> bool:
+        if self._geometry is None or self._confirm_callback is None:
+            return False
+        left, top, width, height = self._geometry.approve
         return left <= x < left + width and top <= y < top + height
 
     def _wnd_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
@@ -439,11 +468,16 @@ class WindowsDesktopActivityOverlay:
                 self.user32.GetWindowRect(hwnd, ctypes.byref(window_rect))
                 screen_x = self._signed_word(int(lparam))
                 screen_y = self._signed_word(int(lparam) >> 16)
-                return self.HTCLIENT if self._point_in_stop(screen_x - window_rect.left, screen_y - window_rect.top) else self.HTTRANSPARENT
+                local_x, local_y = screen_x - window_rect.left, screen_y - window_rect.top
+                return self.HTCLIENT if self._point_in_stop(local_x, local_y) or self._point_in_approve(local_x, local_y) else self.HTTRANSPARENT
             if message == self.WM_MOUSEACTIVATE:
                 return self.MA_NOACTIVATE
             if message == self.WM_LBUTTONUP and int(hwnd) == int(self._banner_hwnd):
-                if self._point_in_stop(self._signed_word(int(lparam)), self._signed_word(int(lparam) >> 16)):
+                local_x = self._signed_word(int(lparam))
+                local_y = self._signed_word(int(lparam) >> 16)
+                if self._point_in_approve(local_x, local_y):
+                    self._request_confirm()
+                elif self._point_in_stop(local_x, local_y):
                     self._request_cancel()
                 return 0
             if message == self.WM_TIMER and int(wparam) == int(self._timer_id):
@@ -451,6 +485,9 @@ class WindowsDesktopActivityOverlay:
                 return 0
             if message == self.WM_HOTKEY and int(wparam) == self.HOTKEY_ID:
                 self._request_cancel()
+                return 0
+            if message == self.WM_HOTKEY and int(wparam) == self.CONFIRM_HOTKEY_ID:
+                self._request_confirm()
                 return 0
         except Exception as exc:  # noqa: BLE001 - user32 callbacks cannot propagate exceptions.
             with self._lock:
@@ -582,8 +619,10 @@ class WindowsDesktopActivityOverlay:
         peak = max(1, self._palette.glow_peak_alpha)
         low_ratio = max(0.4, min(self._palette.glow_rest_alpha / peak, 1.0))
         opacity = round(255 * (low_ratio + (1.0 - low_ratio) * wave))
+        # Keep the perimeter readable and calm; only the top active glow breathes.
+        # This preserves a persistent edge cue without making the whole desktop pulse.
         for surface in self._surfaces:
-            self._present_surface(surface, opacity)
+            self._present_surface(surface, opacity if surface.kind == "top-aurora" else 255)
 
     def _make_font(self, pixel_height: int, weight: int) -> int:
         return int(self.gdi32.CreateFontW(-max(10, pixel_height), 0, 0, 0, weight, 0, 0, 0, self.DEFAULT_CHARSET, 0, 0, self.CLEARTYPE_QUALITY, 0, "Segoe UI") or 0)
@@ -651,6 +690,21 @@ class WindowsDesktopActivityOverlay:
         self.gdi32.DeleteObject(dot_brush)
         self.gdi32.DeleteObject(dot_pen)
 
+        # A compact status beacon makes the active state recognizable at a glance.
+        # It sits beside the title rather than consuming a second status row.
+        status_dot = max(round(5 * scale), 4)
+        status_left = icon_left + icon_size + round(12 * scale)
+        status_top = round(15 * scale) - status_dot // 2
+        status_brush = self.gdi32.CreateSolidBrush(self._colorref(palette.accent))
+        status_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.surface))
+        old_brush = self.gdi32.SelectObject(hdc, status_brush)
+        old_pen = self.gdi32.SelectObject(hdc, status_pen)
+        self.gdi32.Ellipse(hdc, status_left, status_top, status_left + status_dot, status_top + status_dot)
+        self.gdi32.SelectObject(hdc, old_brush)
+        self.gdi32.SelectObject(hdc, old_pen)
+        self.gdi32.DeleteObject(status_brush)
+        self.gdi32.DeleteObject(status_pen)
+
         stop_left, stop_top, stop_width, stop_height = self._geometry.stop
         stop_surface = palette.icon_surface if self._cancel_requested else palette.stop_surface
         stop_color = palette.muted_text if self._cancel_requested else palette.stop
@@ -663,6 +717,21 @@ class WindowsDesktopActivityOverlay:
         self.gdi32.SelectObject(hdc, old_pen)
         self.gdi32.DeleteObject(stop_brush)
         self.gdi32.DeleteObject(stop_pen)
+
+        approve_color = palette.surface
+        if self._confirm_callback is not None:
+            approve_left, approve_top, approve_width, approve_height = self._geometry.approve
+            approve_surface = palette.icon_surface if self._confirm_requested else palette.accent
+            approve_color = palette.muted_text if self._confirm_requested else palette.surface
+            approve_brush = self.gdi32.CreateSolidBrush(self._colorref(approve_surface))
+            approve_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.accent))
+            old_brush = self.gdi32.SelectObject(hdc, approve_brush)
+            old_pen = self.gdi32.SelectObject(hdc, approve_pen)
+            self.gdi32.RoundRect(hdc, approve_left, approve_top, approve_left + approve_width, approve_top + approve_height, approve_height, approve_height)
+            self.gdi32.SelectObject(hdc, old_brush)
+            self.gdi32.SelectObject(hdc, old_pen)
+            self.gdi32.DeleteObject(approve_brush)
+            self.gdi32.DeleteObject(approve_pen)
 
         stop_icon = round(8 * scale)
         stop_icon_left = stop_left + round(12 * scale)
@@ -677,8 +746,8 @@ class WindowsDesktopActivityOverlay:
         detail_font = self._make_font(round(11 * scale), self.FW_NORMAL)
         stop_font = self._make_font(round(11 * scale), self.FW_SEMIBOLD)
         self.gdi32.SetBkMode(hdc, self.TRANSPARENT)
-        text_left = icon_left + icon_size + round(12 * scale)
-        text_right = stop_left - round(12 * scale)
+        text_left = icon_left + icon_size + round(22 * scale)
+        text_right = (self._geometry.approve[0] if self._confirm_callback else stop_left) - round(12 * scale)
         title_rect = _RECT(text_left, round(7 * scale), text_right, round(29 * scale))
         detail_rect = _RECT(text_left, round(27 * scale), text_right, height - round(6 * scale))
         for font, color, text, rect, flags in (
@@ -696,6 +765,11 @@ class WindowsDesktopActivityOverlay:
             stop_rect = _RECT(stop_icon_left + stop_icon + round(7 * scale), stop_top, stop_left + stop_width - round(8 * scale), stop_top + stop_height)
             self.user32.DrawTextW(hdc, copy.stopping if self._cancel_requested else copy.stop, -1, ctypes.byref(stop_rect), self.DT_CENTER | self.DT_VCENTER | self.DT_SINGLELINE | self.DT_END_ELLIPSIS)
             self.gdi32.SelectObject(hdc, previous_font)
+            if self._confirm_callback is not None:
+                approve_left, approve_top, approve_width, approve_height = self._geometry.approve
+                approve_rect = _RECT(approve_left, approve_top, approve_left + approve_width, approve_top + approve_height)
+                self.gdi32.SetTextColor(hdc, self._colorref(approve_color))
+                self.user32.DrawTextW(hdc, copy.approving if self._confirm_requested else copy.approve, -1, ctypes.byref(approve_rect), self.DT_CENTER | self.DT_VCENTER | self.DT_SINGLELINE | self.DT_END_ELLIPSIS)
         for font in (title_font, detail_font, stop_font):
             if font:
                 self.gdi32.DeleteObject(font)
@@ -757,6 +831,8 @@ class WindowsDesktopActivityOverlay:
             if not self._verify_capture_exclusion(self._banner_hwnd):
                 raise DesktopOverlayError("The Computer Use banner lost its desktop capture exclusion.")
             self._hotkey_available = bool(self.user32.RegisterHotKey(self._banner_hwnd, self.HOTKEY_ID, self.MOD_CONTROL | self.MOD_SHIFT | self.MOD_NOREPEAT, self.VK_F12))
+            if self._confirm_callback is not None:
+                self._confirm_hotkey_available = bool(self.user32.RegisterHotKey(self._banner_hwnd, self.CONFIRM_HOTKEY_ID, self.MOD_CONTROL | self.MOD_SHIFT | self.MOD_NOREPEAT, self.VK_RETURN))
             if self._motion_enabled:
                 self._timer_id = int(self.user32.SetTimer(self._banner_hwnd, self.PULSE_TIMER_ID, self.PULSE_INTERVAL_MS, None) or 0)
                 if not self._timer_id:
@@ -780,6 +856,8 @@ class WindowsDesktopActivityOverlay:
                 self.user32.KillTimer(self._banner_hwnd, self._timer_id)
             if self._hotkey_available and self._banner_hwnd:
                 self.user32.UnregisterHotKey(self._banner_hwnd, self.HOTKEY_ID)
+            if self._confirm_hotkey_available and self._banner_hwnd:
+                self.user32.UnregisterHotKey(self._banner_hwnd, self.CONFIRM_HOTKEY_ID)
             for hwnd in reversed(self._windows):
                 self.user32.DestroyWindow(hwnd)
             self._release_surfaces()
@@ -790,6 +868,7 @@ class WindowsDesktopActivityOverlay:
             self._geometry = None
             self._timer_id = 0
             self._hotkey_available = False
+            self._confirm_hotkey_available = False
             if registered:
                 self.user32.UnregisterClassW(self._class_name, instance)
             if previous_dpi_context and hasattr(self.user32, "SetThreadDpiAwarenessContext"):
@@ -797,3 +876,4 @@ class WindowsDesktopActivityOverlay:
             with self._lock:
                 self._thread_id = 0
                 self._cancel_callback = None
+                self._confirm_callback = None

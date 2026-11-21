@@ -547,6 +547,7 @@ WRAPPER_ONLY_WRITE_TARGETS = {
     "vrcforge_install_vpm_package",
     "vrcforge_repair_project_chat_store",
     "vrcforge_shell_execute",
+    "vrcforge_apply_unity_desktop_input",
 }
 # This handler already owns a typed no-write preparer that seals one vrc-get
 # binary, argv, package version, project identity, bounded process policy, and
@@ -1451,6 +1452,7 @@ class AgentGateway:
                     status,
                 ),
                 on_actions_changed=desktop_actions_changed,
+                on_turn_stopped=lambda scope: self.request_runtime_cancel(scope),
                 controller_factory=desktop_controller_factory,
             ),
         )
@@ -1465,6 +1467,7 @@ class AgentGateway:
                 "vrcforge_ask_user",
                 "vrcforge_call_user",
                 "vrcforge_browser",
+                "vrcforge_agent_desktop_action",
                 PROJECT_SELECTION_TOOL,
             }:
                 tool_params = dict(tool_params)
@@ -5516,6 +5519,7 @@ class AgentGateway:
         browser_available: bool = False,
         browser_requested: bool = False,
         browser_adult_confirmed: bool = False,
+        desktop_foreground: bool = False,
     ) -> dict[str, Any]:
         params = dict(params or {})
         params.pop("_runtimeAdmitted", None)
@@ -5535,6 +5539,7 @@ class AgentGateway:
                 with self._desktop.runtime_turn_context(
                     params, browser_available=browser_available, browser_requested=browser_requested,
                     browser_adult_confirmed=browser_adult_confirmed,
+                    desktop_foreground=desktop_foreground,
                 ):
                     result = self._runtime_message_impl(params, agent_name=agent_name, child_read_roots=child_read_roots)
                 if agent_name == "sub-agent":
@@ -5623,9 +5628,19 @@ class AgentGateway:
             return None
         self._signal_background_activity("approval_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
+        resume_unity_desktop = (
+            approval.get("targetTool") == "vrcforge_apply_unity_desktop_input"
+            and trusted_context is not None and not rejected and not revision_requested
+        )
+        if resume_unity_desktop:
+            params["_projectType"] = "unity"
         try:
             with self._bind_runtime_model(params) as metadata:
-                with self._desktop.runtime_turn_context(params):
+                with self._desktop.runtime_turn_context(
+                    params, desktop_foreground=resume_unity_desktop,
+                    desktop_user_instruction=str(ensure_dict(approval.get("arguments")).get("userInstruction") or "")
+                    if resume_unity_desktop else "",
+                ):
                     return self._runtime_message_impl(
                         params,
                         agent_name=agent_name,
@@ -7750,7 +7765,7 @@ class AgentGateway:
             })
             return planner_argument_failures >= RUNTIME_PLANNER_ARGUMENT_MAX_ATTEMPTS
 
-        if not read_only and not handoff_terminal and bool(params.get("_computerUseRequested")) and not self._runtime_session_state.desktop_bootstrap_completed(
+        if not read_only and not handoff_terminal and bool(params.get("_computerUseRequested")) and not self._desktop.unity_desktop_turn_active() and not self._runtime_session_state.desktop_bootstrap_completed(
             session_id
         ):
             bootstrap_tool = "vrcforge_agent_desktop_action"
@@ -9037,7 +9052,14 @@ class AgentGateway:
                     )
                     if native_turn.subagent_batch_call_ids:
                         step_params["_taskSeed"]["_nativeSubAgentBatchCallIds"] = list(native_turn.subagent_batch_call_ids)
-                if step_tool == "vrcforge_vision_audit_multi":
+                unity_desktop_input = (
+                    step_tool == "vrcforge_agent_desktop_action" and self._desktop.unity_desktop_turn_active()
+                    and self._desktop.desktop_action_is_interactive(ensure_dict(step_params.get("params")))
+                    and self._desktop.desktop_action_operations(ensure_dict(step_params.get("params"))) != ["focus_window"]
+                )
+                if unity_desktop_input:
+                    step_params["_runtimeTaskLinkAuthority"] = _RUNTIME_TASK_LINK_AUTHORITY
+                if step_tool == "vrcforge_vision_audit_multi" or unity_desktop_input:
                     step_params["_runtimeSessionId"] = session_id
                     step_params["_taskSeed"] = runtime_approval_seed(
                         tool_calls_used=tool_calls_used,
@@ -9045,6 +9067,7 @@ class AgentGateway:
                         requested_kind="skill",
                         requested_tool=step_tool,
                         requested_arguments=action_arguments,
+                        requested_action_id=occurrence_id,
                         provider_request_count=prior_provider_request_count + int(context_usage.get("requestCount") or 0),
                         provider_usage=task_seed_provider_usage(),
                         continue_after_approval=bool(plan.get("continueLoop")),
@@ -9569,8 +9592,10 @@ class AgentGateway:
                 == "pending"
                 and str(approval_result.get("status") or "").strip().casefold()
                 == "pending"
-                and str(approval_result.get("targetTool") or "").strip()
-                == task_record_tool
+                and str(approval_result.get("targetTool") or "").strip() == (
+                    "vrcforge_apply_unity_desktop_input"
+                    if action_kind == "skill" and unity_desktop_input else task_record_tool
+                )
             )
             if step_waits_for_approval and step_approval and approval_is_current:
                 # Preserve the live approval boundary as the current terminal.
@@ -12173,6 +12198,8 @@ class AgentGateway:
         exposure_layer = normalize_exposure_layer(exposure_layer)
         if tool.name == "vrcforge_browser":
             return self._desktop.browser_model_invocable()
+        if tool.name == "vrcforge_agent_desktop_action":
+            return exposure_layer == EXPOSURE_LAYER_EXECUTION and self._desktop.computer_use_model_invocable(config)
         if tool.advanced and not self.roslyn_available(config):
             return False
         if exposure_layer == EXPOSURE_LAYER_PLANNING and tool.write:

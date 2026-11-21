@@ -25,7 +25,12 @@ export function presentApproval(approval: AgentApproval, t: TFunction): Approval
   let notificationSummary: string;
   let rollback = t("approval.presentation.rollbackDepends");
 
-  if (approval.targetTool === "vrcforge_capture_multi_screenshot") {
+  if (approval.targetTool === "vrcforge_apply_unity_desktop_input") {
+    title = t("approval.presentation.unityDesktopInputTitle");
+    summary = readString(approval.preview || {}, "summary") || approval.reason || title;
+    notificationSummary = title;
+    rollback = t("approval.presentation.rollbackAvailable");
+  } else if (approval.targetTool === "vrcforge_capture_multi_screenshot") {
     title = t("approval.presentation.captureMultiTitle");
     summary = t("approval.presentation.captureMultiSummary");
     notificationSummary = t("approval.presentation.captureMultiNotificationSummary");

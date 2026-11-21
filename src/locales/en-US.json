@@ -321,7 +321,8 @@
     "cancel": "Stop",
     "cancelling": "Stopping",
     "disabled": "Computer Use is off. Enable it under Settings > Developer Options first.",
-    "taskRequired": "Describe what VRCForge should do after /desktop."
+    "taskRequired": "Describe what VRCForge should do after /desktop.",
+    "unityCue": "Use the current Unity window if needed."
   },
   "composerAction": {
     "plan": "Plan mode",
@@ -1180,6 +1181,7 @@
       "captureMultiSummary": "Captures the front, left, right, and back Scene views for visual review.",
       "captureMultiNotificationSummary": "Capture the current Scene from the front, left, right, and back for visual review.",
       "captureSingleTitle": "Capture the current Unity view",
+      "unityDesktopInputTitle": "Allow this action in Unity",
       "captureSingleSummary": "Captures one current Scene view for visual review.",
       "captureSingleNotificationSummary": "Capture one current Scene view for visual review.",
       "createObjectTitle": "Create “{{name}}”",

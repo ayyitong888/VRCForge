@@ -67,7 +67,7 @@ CANONICAL_TOOL_LEAVES: dict[str, dict[str, Any]] = {
     "project_environment/assets_packages": {"title": "Assets & Packages", "routing": _routing(("inspect local project templates or create, register, or select an exact Unity project", "find Unity assets by AssetDatabase query/type/folder, inspect one exact asset, read supported UTF-8 shader/preset/material/animation source, or inspect packages and imports"), ("ordinary filename search that belongs in Files, arbitrary shell commands, live Avatar component edits, material property inspection/tuning, or broad text dumps when a narrow literal search or page will answer",), ("host project setup, AssetDatabase asset search, exact asset metadata and supported UTF-8 source reads with bounded literal search and continuation, plus package inventory",), "read, inspect, and preview only", "approved project setup and asset/package writes")},
     "project_environment/conversations": {"title": "Conversations", "routing": _routing(("list or read conversation history, create an empty conversation, leave a queued message, or request a target turn in the trusted current project scope",), ("Unity assets, unrelated projects, copying complete chat history, or transferring approvals and write authority",), ("bounded public history and attributed agent messages between project-scoped sessions",), "bounded conversation listing and history reads", "create an empty conversation, queue an attributed note with send_message, or queue a separate turn with followup_task")},
     "project_environment/files": {"title": "Files", "routing": _routing(("read, search, or patch ordinary project files through a bounded root and relative path; discover installed Skills, support files, and supervised user Unity-tool installation",), ("Unity serialized scenes, prefabs, materials, arbitrary host paths, or command execution",), ("bounded file reads, installed Skill discovery/support, supervised Skill authoring, user Unity-tool installation, and atomic modular patch sets",), "read and search only", "approved atomic file writes and supervised Skill/tool installation only")},
-    "project_environment/shell": {"title": "Shell", "routing": _routing(("run a profiled local observation, user-started Computer Use action, or a specifically approved command needed by the workflow",), ("a purpose-built Tool exists, the command is unbounded, or planning mode would mutate state; do not activate desktop control automatically",), ("classified commands, user-started Computer Use actions, owned processes, and captured command receipts",), "observation profiles only", "approved controlled commands and explicitly activated desktop actions only")},
+    "project_environment/shell": {"title": "Shell", "routing": _routing(("run a profiled local observation or a specifically approved command needed by the workflow",), ("the active window calls for Computer Use, a purpose-built tool covers the operation, the command is unbounded, or planning mode would mutate state",), ("classified commands, owned processes, and captured command receipts",), "observation profiles only", "approved controlled commands")},
     "diagnostics_build/compile_logs": {"title": "Compile & Logs", "routing": _routing(("inspect compile errors, Console evidence, service health, runtime logs, bind or refresh an exact execution target, read an exact property, or discover and invoke user-defined Unity tools",), ("ordinary Avatar edits, material tuning, or file mutation",), ("compile, log, connector, runtime diagnostics, exact identity/property reads, and user-defined Unity tool discovery/invocation",), "read-only diagnostics and user-defined Unity tool planning", "read-only diagnostics plus approved user-defined Unity tool invocation")},
     "diagnostics_build/validation_performance": {"title": "Validation & Performance", "routing": _routing(("validate an Avatar, inspect performance, compare screenshots, inspect an attached image/archive, or verify a completed operation",), ("unverified mutation, package installation, or web research",), ("validation findings, visual evidence, performance analysis, managed attachment inspection, and approved project-materialization evidence",), "read-only validation and previews", "approved validation, managed capture, or project-materialization writes")},
     "diagnostics_build/checkpoints_history": {"title": "Checkpoints & History", "routing": _routing(("create or inspect recovery evidence, checkpoints, operation history, or receipts",), ("automatic rollback without approval or ordinary editing",), ("checkpoints, history, receipts, and explicit recovery",), "read history and preview recovery", "approved checkpoint or restore actions only")},
@@ -274,6 +274,7 @@ _CORE_TOOLS = frozenset(
         "vrcforge_progress_update",
         "vrcforge_progress_delete",
         "vrcforge_ask_user",
+        "vrcforge_agent_desktop_action",
         "vrcforge_call_user",
         "vrcforge_request_project_selection",
         "vrcforge_delegate_subagent",
@@ -305,7 +306,6 @@ _FILE_TOOLS = frozenset(
     }
 )
 _WEB_TOOLS = frozenset({"vrcforge_web_fetch", "vrcforge_web_search", "vrcforge_browser"})
-_DESKTOP_TOOLS = frozenset({"vrcforge_agent_desktop_action"})
 _SHELL_TOOLS = frozenset(
     {
         "vrcforge_classify_shell",
@@ -360,7 +360,6 @@ INTERNAL_GENERAL_TOOL_NAMES = frozenset(
     _CORE_TOOLS
     | _FILE_TOOLS
     | _WEB_TOOLS
-    | _DESKTOP_TOOLS
     | _SHELL_TOOLS
     | _ATTACHMENT_TOOLS
     | _DIAGNOSTIC_TOOLS
@@ -405,8 +404,6 @@ def internal_tool_block_for_name(name: str, tool_set: str) -> str:
         return "project_environment/files"
     if normalized_name in _WEB_TOOLS:
         return "research/web_research"
-    if normalized_name in _DESKTOP_TOOLS:
-        return "project_environment/shell"
     if normalized_name in _SHELL_TOOLS:
         return "project_environment/shell"
     if normalized_name in _ATTACHMENT_TOOLS:

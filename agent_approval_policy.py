@@ -57,7 +57,7 @@ def mandatory_write_confirmation(
     matched_restore_recovery: Mapping[str, Any] | None = None,
 ) -> tuple[str, bool]:
     """Return the mandatory reason and whether a matching recovery permits auto restore."""
-    if target == "vrcforge_install_user_unity_tools":
+    if target in {"vrcforge_install_user_unity_tools", "vrcforge_apply_unity_desktop_input"}:
         return handler_reason, False
     if target == "vrcforge_restore_checkpoint":
         if not full_permission or matched_restore_recovery is None:

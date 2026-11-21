@@ -29,26 +29,30 @@ _DESKTOP_ACTION_SCHEMA = {
         "params": {
             "type": "object",
             "description": (
-                "Desktop operation parameters. For a read-only app catalog call, use "
-                "{operation: 'list_apps'}. Other operation-specific fields are passed through."
+                "For the selected Unity project use list_windows, then window_state on the returned windowHandle. "
+                "Use the observed screenshotId and local pixel coordinates for pixel input. "
+                "For an explicitly started Desktop Rescue task outside Unity, list_apps discovers apps."
             ),
             "properties": {
                 "operation": {
                     "type": "string",
                     "enum": [
                         "list_apps", "launch_app", "list_windows", "get_window", "window_state",
-                        "get_window_state", "inspect_window", "cursor_position", "screenshot",
+                        "get_window_state", "inspect_window", "read_snapshot", "cursor_position", "screenshot",
                         "focus_window", "activate_window", "move_pointer", "move", "click", "drag",
                         "drag_pointer", "scroll", "type_text", "type", "key_press", "press_key",
                         "press", "focus_element", "invoke_element", "invoke", "set_value",
                         "set_element_value", "secondary_action", "perform_secondary_action", "wait",
                         "sleep", "sequence",
                     ],
-                    "description": "Bounded desktop operation; list_apps is read-only.",
-                }
+                    "description": "Bounded desktop operation. Unity input is approved one action at a time.",
+                },
+                "windowHandle": {"type": "integer", "description": "Exact currently observed window, including popup windows."},
+                "screenshotId": {"type": "string", "description": "Fresh screenshot from the same window for pixel input."},
             },
             "additionalProperties": True,
         },
+        "prompt": {"type": "string", "description": "For Unity input, explain the exact control, intended effect and any known other effects for the approval card."},
     },
     "additionalProperties": True,
 }

@@ -133,6 +133,172 @@ class DesktopExecutorTests(unittest.TestCase):
         self.assertEqual(normalized["button"], "right")
         self.assertEqual(normalized["screenshotId"], "frame.png")
 
+    def test_pixel_click_requires_explicit_window_and_observed_screenshot(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        for target in ({"titleContains": "Unity", "screenshotId": "frame.png"}, {"windowHandle": 42}):
+            with self.subTest(target=target), self.assertRaisesRegex(DesktopExecutorError, "windowHandle and screenshotId"):
+                controller._validate_operation_params("click", {"x": 10, "y": 10, **target})
+
+    def test_pixel_click_through_owned_popup_uses_its_observed_frame_without_reactivating_owner(self) -> None:
+        controller = self._pixel_controller(hit_handle=43)
+        controller._click({"windowHandle": 43, "screenshotId": "frame.png", "x": 10, "y": 20}, {}, lambda: False)
+        self.assertEqual(controller.user32.moves, [(112, 222)])
+        self.assertEqual(controller.sent_mouse, [controller.MOUSEEVENTF_LEFTDOWN, controller.MOUSEEVENTF_LEFTUP])
+
+    def test_pixel_click_rejects_a_foreign_window_at_the_observed_coordinate(self) -> None:
+        controller = self._pixel_controller(hit_handle=81)
+        with self.assertRaisesRegex(DesktopExecutorError, "different window"):
+            controller._click({"windowHandle": 43, "screenshotId": "frame.png", "x": 10, "y": 20}, {}, lambda: False)
+        self.assertEqual(controller.sent_mouse, [])
+
+    def test_absolute_coordinate_cannot_escape_observed_screenshot(self) -> None:
+        controller = self._pixel_controller(hit_handle=43)
+        with self.assertRaisesRegex(DesktopExecutorError, "outside the observed screenshot"):
+            controller._click(
+                {"windowHandle": 43, "screenshotId": "frame.png", "relativeToWindow": False, "x": 99, "y": 220},
+                {},
+                lambda: False,
+            )
+        self.assertEqual(controller.sent_mouse, [])
+
+    def test_pixel_click_rejects_screenshot_after_window_moves(self) -> None:
+        controller = self._pixel_controller(hit_handle=43)
+        controller.popup["rect"]["left"] += 10
+        with self.assertRaisesRegex(DesktopExecutorError, "moved or resized"):
+            controller._click({"windowHandle": 43, "screenshotId": "frame.png", "x": 10, "y": 20}, {}, lambda: False)
+        self.assertEqual(controller.sent_mouse, [])
+
+    def test_host_unity_scope_filters_windows_even_when_no_pid_is_supplied(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        candidates = [
+            {"windowHandle": 42, "processId": 8, "processPath": "C:/app/Unity.exe", "title": "Editor"},
+            {"windowHandle": 43, "processId": 8, "processPath": "C:/app/Unity.exe", "title": "", "ownerWindowHandle": 42},
+            {"windowHandle": 44, "processId": 9, "processPath": "C:/app/Unity.exe", "title": "Other project"},
+            {"windowHandle": 45, "processId": 8, "processPath": "C:/app/other.exe", "title": "Other app"},
+        ]
+        controller._enumerate_windows = lambda *, include_untitled: candidates if include_untitled else candidates[:1]
+        result = controller.execute(
+            {"requiredUnityProcessId": 8, "params": {"operation": "list_windows"}},
+            lambda: False,
+        )
+        self.assertEqual([item["windowHandle"] for item in result["windows"]], [42, 43])
+
+    def test_host_unity_scope_cannot_be_overridden_or_capture_full_desktop(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        for params in ({"operation": "list_windows", "processId": 9}, {"operation": "screenshot"}, {"operation": "list_apps"}):
+            with self.subTest(params=params), self.assertRaisesRegex(DesktopExecutorError, "scope|explicit Unity window"):
+                controller.execute({"requiredUnityProcessId": 8, "params": params}, lambda: False)
+
+    def test_host_unity_scope_rejects_cached_documents_from_another_pid(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        controller._uia_snapshots = {
+            42: {"snapshotId": "secret", "windowHandle": 42, "processId": 9, "processPath": "C:/app/Unity.exe"}
+        }
+        with self.assertRaisesRegex(DesktopExecutorError, "observed process"):
+            controller.execute(
+                {"requiredUnityProcessId": 8, "params": {"operation": "read_snapshot", "snapshotId": "secret"}},
+                lambda: False,
+            )
+
+    def test_general_desktop_action_cannot_grant_itself_unity_input(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        target = {"windowHandle": 42, "processId": 8, "processPath": "C:/app/Unity.exe"}
+        controller._resolve_window = lambda params: controller._validate_window_identity(target, params)
+        with self.assertRaisesRegex(DesktopExecutorError, "requires an action authorized"):
+            controller.execute(
+                {"params": {"operation": "focus_window", "windowHandle": 42, "_requiredUnityProcessId": 8}},
+                lambda: False,
+            )
+
+    def test_keyboard_stops_when_focus_changes_to_another_window(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        controller._focus_window = lambda *_: {"window": {"windowHandle": 42}}
+        focused = iter((42, 43))
+        controller.user32 = SimpleNamespace(GetForegroundWindow=lambda: next(focused))
+        typed = []
+        controller._send_key = lambda _key, *, scan_code, **__: typed.append(scan_code)
+        with self.assertRaisesRegex(DesktopExecutorError, "lost foreground focus"):
+            controller._type_text({"text": "ab", "windowHandle": 42}, {}, lambda: False)
+        self.assertEqual(typed, [ord("a"), ord("a")])
+
+    def test_secure_desktop_never_receives_input_and_open_handle_is_closed(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        closed = []
+        controller.user32 = SimpleNamespace(
+            OpenInputDesktop=lambda *_args: 10,
+            GetThreadDesktop=lambda _: 11,
+            CloseDesktop=lambda handle: closed.append(handle),
+        )
+        controller.kernel32 = SimpleNamespace(GetCurrentThreadId=lambda: 1)
+        controller._desktop_name = lambda handle: "winlogon" if handle == 10 else "default"
+        with self.assertRaisesRegex(DesktopExecutorError, "secure"):
+            controller._require_interactive_desktop()
+        self.assertEqual(closed, [10])
+
+    def test_minimized_window_requests_restore_before_any_capture(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        controller._resolve_read_window = lambda _params: {"windowHandle": 42, "minimized": True}
+        with self.assertRaisesRegex(DesktopExecutorError, "restore it with focus_window"):
+            controller._screenshot({"windowHandle": 42}, {}, lambda: False)
+
+    def test_uac_on_the_regular_desktop_is_also_blocked(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        def process_id(_hwnd, pid):
+            pid._obj.value = 19
+            return 33
+        controller.user32 = SimpleNamespace(
+            OpenInputDesktop=lambda *_args: 10,
+            GetThreadDesktop=lambda _: 11,
+            CloseDesktop=lambda _handle: True,
+            GetForegroundWindow=lambda: 42,
+            GetWindowThreadProcessId=process_id,
+        )
+        controller.kernel32 = SimpleNamespace(GetCurrentThreadId=lambda: 1)
+        controller._desktop_name = lambda _handle: "default"
+        controller._process_path = lambda _pid: "C:/Windows/System32/consent.exe"
+        with self.assertRaisesRegex(DesktopExecutorError, "security or sign-in prompt"):
+            controller._require_interactive_desktop()
+
+    @staticmethod
+    def _pixel_controller(*, hit_handle: int):
+        class FakeUser32:
+            def __init__(self):
+                self.moves = []
+
+            def GetForegroundWindow(self):
+                return 42
+
+            def WindowFromPoint(self, point):
+                return hit_handle
+
+            def GetAncestor(self, hwnd, _flag):
+                return hwnd
+
+            def GetWindowThreadProcessId(self, hwnd, process_id):
+                process_id._obj.value = 9 if hwnd in (42, 43) else 10
+                return 7
+
+            def SetCursorPos(self, x, y):
+                self.moves.append((x, y))
+                return True
+
+        controller = object.__new__(WindowsDesktopController)
+        controller.user32 = FakeUser32()
+        rect = {"left": 100, "top": 200, "width": 150, "height": 100, "right": 250, "bottom": 300}
+        owner = {"windowHandle": 42, "processId": 9, "processPath": "C:/EditorFixture/Unity.exe", "rootOwnerWindowHandle": 42}
+        controller.popup = {**owner, "windowHandle": 43, "ownerWindowHandle": 42, "rect": rect}
+        controller._resolve_input_window = lambda _params: controller.popup
+        controller._window_info = lambda hwnd: owner if hwnd == 42 else (
+            controller.popup if hwnd == 43 else {"windowHandle": hwnd, "processId": 10}
+        )
+        controller._virtual_screen_rect = lambda: {"left": 0, "top": 0, "right": 1024, "bottom": 768}
+        controller._focus_window = lambda *_args: (_ for _ in ()).throw(AssertionError("An active popup must keep its owner in focus"))
+        controller._require_interactive_desktop = lambda: None
+        controller._cache_screenshot_state("frame.png", controller.popup, {"left": 102, "top": 202, "width": 146, "height": 96})
+        controller.sent_mouse = []
+        controller._send_mouse = controller.sent_mouse.append
+        return controller
+
     def test_protected_windows_key_is_rejected_before_input(self) -> None:
         controller = object.__new__(WindowsDesktopController)
         with self.assertRaisesRegex(DesktopExecutorError, "does not allow Windows"):
@@ -194,7 +360,9 @@ class DesktopExecutorTests(unittest.TestCase):
         }
         controller._observed_element_expectations = lambda _window, _params: {}
         calls: list[tuple[str, dict[str, Any]]] = []
-        controller._click = lambda params, _action, _cancel: calls.append(("click", params)) or {}
+        controller._send_pointer_click = lambda window, x, y, button, count, interval, cancel: calls.append(
+            ("click", {"window": window["windowHandle"], "x": x, "y": y, "button": button, "count": count})
+        )
         controller._key_press = lambda params, _action, _cancel: calls.append(("key", params)) or {}
         controller._type_text = lambda params, _action, _cancel: calls.append(("type", params)) or {}
 
@@ -205,8 +373,7 @@ class DesktopExecutorTests(unittest.TestCase):
         )
 
         self.assertEqual(result["performed"], "keyboard_replace")
-        self.assertNotIn("elementIndex", calls[0][1])
-        self.assertEqual((calls[0][1]["x"], calls[0][1]["y"]), (130, 60))
+        self.assertEqual(calls[0][1], {"window": 42, "x": 230, "y": 260, "button": "left", "count": 1})
         self.assertEqual(calls[1][1]["key"], "Control_L+a")
         self.assertEqual(calls[2][1]["text"], "replacement")
 
@@ -428,6 +595,8 @@ class DesktopExecutorTests(unittest.TestCase):
             config = gateway.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
+            config.developer_options_enabled = True
+            config.computer_use_enabled = True
             gateway.save_config(config)
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -435,6 +604,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 "supervised-write",
                 gateway.desktop.request_desktop_action_and_wait,
                 write=True,
+                requires_user_activation=True,
             )
             worker = EmbeddedDesktopWorker(
                 gateway.desktop,
@@ -446,17 +616,22 @@ class DesktopExecutorTests(unittest.TestCase):
             worker.start()
             credential = worker._bridge_credential  # noqa: SLF001
             secret_text = "DESKTOP_SECRET_TEXT_78421"
+            scope = {"sessionId": "desktop-privacy", "clientTurnId": "desktop-privacy-1"}
+            grant = gateway.desktop.issue_computer_use_turn_grant(scope)
             try:
-                outcome = gateway.call_tool(
-                    "vrcforge_agent_desktop_action",
-                    {
-                        "action": "computer_use",
-                        "prompt": "type the supplied value",
-                        "params": {"operation": "type_text", "text": secret_text},
-                        "waitTimeoutMs": 3000,
-                    },
-                    agent_name="test-agent",
-                )
+                with gateway.desktop.runtime_turn_context({
+                    **scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
+                }):
+                    outcome = gateway.call_tool(
+                        "vrcforge_agent_desktop_action",
+                        {
+                            "action": "computer_use",
+                            "prompt": "type the supplied value",
+                            "params": {"operation": "type_text", "text": secret_text},
+                            "waitTimeoutMs": 3000,
+                        },
+                        agent_name="test-agent",
+                    )
                 result = outcome["result"]
             finally:
                 worker.stop()
@@ -670,7 +845,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 }
 
         controller.uia = FakeUia()
-        controller._resolve_input_window = lambda _params: {"windowHandle": 12, "processId": 3, "title": "BOOTH"}  # type: ignore[method-assign]
+        controller._resolve_read_window = lambda _params: {"windowHandle": 12, "processId": 3, "title": "BOOTH"}  # type: ignore[method-assign]
         with tempfile.TemporaryDirectory() as temp_dir:
             controller.capture_dir = Path(temp_dir)
             result = controller._inspect_window({"textLimit": 5000}, {}, lambda: False)  # noqa: SLF001
@@ -697,7 +872,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 }
 
         controller.uia = NameFallbackUia()
-        controller._resolve_input_window = lambda _params: {"windowHandle": 12, "processId": 3, "title": "Edit"}  # type: ignore[method-assign]
+        controller._resolve_read_window = lambda _params: {"windowHandle": 12, "processId": 3, "title": "Edit"}  # type: ignore[method-assign]
         with tempfile.TemporaryDirectory() as temp_dir:
             controller.capture_dir = Path(temp_dir)
             result = controller._inspect_window({}, {}, lambda: False)  # noqa: SLF001
