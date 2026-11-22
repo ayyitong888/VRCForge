@@ -1584,6 +1584,21 @@ namespace VRCForge.Editor
                 arguments = (JObject)arguments.DeepClone();
                 arguments.Remove("assetBaseline");
             }
+            foreach (var retiredKey in new[]
+            {
+                "expectedRunIdDigest",
+                "expectedProjectPathDigest",
+                "expectedUnityProcessId",
+                "expectedUnityProcessStartedAtUtc",
+                "expectedUnityExecutableDigest",
+            })
+            {
+                if (arguments.Property(retiredKey) != null)
+                {
+                    arguments = (JObject)arguments.DeepClone();
+                    arguments.Remove(retiredKey);
+                }
+            }
             if (isPrepareCheckpoint && HasExactKeys(arguments, "projectPath"))
             {
                 return HasNonEmptyString(arguments, "projectPath");

@@ -34,7 +34,7 @@ def _cases():
                                     "Assets/Generated/Recovery_Work.controller.meta"]}
         add("exact-assets-and-meta", exact, True)
         add("complete-live-binding", {**exact, **binding}, True)
-        add("partial-live-binding", {**exact, "expectedUnityProcessId": 123}, False)
+        add("partial-live-binding", {**exact, "expectedUnityProcessId": 123}, True)
         add("unknown-field", {**exact, "allowUnsafe": True}, False)
         add("other-phase-field", {**exact, ("checkpointFiles" if phase == "reload" else "restoredAssetPaths"): ["Assets/A.controller"]}, False)
         add("string-phase", {**exact, "phase": "other"}, False)

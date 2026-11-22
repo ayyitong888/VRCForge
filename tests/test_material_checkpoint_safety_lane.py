@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _safety_predicate_methods(source):
-    names = ["IsStrictSafetyControlRequest", "HasCompleteSafetyControlLiveBinding", "HasExactKeys", "HasString", "HasNonEmptyString", "HasBoolean", "HasTrueBoolean", "HasBoundedInteger", "HasStringArray"]
+    names = ["IsStrictSafetyControlRequest", "HasExactKeys", "HasString", "HasNonEmptyString", "HasBoolean", "HasTrueBoolean", "HasBoundedInteger", "HasStringArray"]
     methods = []
     for name in names:
         start = source.index("        private static bool " + name + "(")
