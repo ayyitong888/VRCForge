@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import i18n from "../../i18n";
+import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { chatRunErrorKey, isFinalAssistantTimelineEvent, projectRuntimeResponseForDisplay, runtimeToolLoopMessageKey } from "../../lib/chat-timeline-presentation";
@@ -812,13 +812,21 @@ function currentStreamingOperation(timeline: NonNullable<Extract<ConversationIte
 function UserMessageText({ text }: { text: string }) {
   const { t } = useTranslation();
   // Presentation only: the original item remains the source for copy/edit/history.
+  const [firstParagraph] = text.split("\n\n", 1);
+  const desktopCue = firstParagraph.length < text.length && SUPPORTED_LOCALES.some(({ code }) =>
+    i18n.getResource(code, "translation", "computerUse.unityCue") === firstParagraph,
+  ) ? firstParagraph : "";
+  const messageBody = <ChatMarkdown text={text} className={desktopCue
+    ? "[&>p:first-child]:text-blue-700 dark:[&>p:first-child]:text-blue-300"
+    : undefined} />;
   const longMessage = text.length > 600 || text.split("\n").length > 8;
-  if (!longMessage) return <ChatMarkdown text={text} />;
+  if (!longMessage) return messageBody;
   return (
     <details className="group/message min-w-0" data-user-message-disclosure>
       <summary className="cursor-pointer list-none rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
         <span className="mb-2 line-clamp-6 whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere] group-open/message:hidden">
-          {text.slice(0, 600)}{text.length > 600 ? "…" : ""}
+          {desktopCue ? <span className="text-blue-700 dark:text-blue-300">{desktopCue}</span> : null}
+          {text.slice(desktopCue.length, 600)}{text.length > 600 ? "…" : ""}
         </span>
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
           <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open/message:rotate-90" aria-hidden="true" />
@@ -826,7 +834,7 @@ function UserMessageText({ text }: { text: string }) {
           <span className="hidden group-open/message:inline">{t("common.collapse")}</span>
         </span>
       </summary>
-      <div className="mt-2 min-w-0"><ChatMarkdown text={text} /></div>
+      <div className="mt-2 min-w-0">{messageBody}</div>
     </details>
   );
 }

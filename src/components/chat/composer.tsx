@@ -40,6 +40,7 @@ function composerActionIcon(action: ComposerActionId): ReactNode {
 
 type ComposerFileInput = FileList | File[] | null;
 const LARGE_PASTE_CHAR_THRESHOLD = 1_000;
+const DESKTOP_DRAFT_PREFIX = "/desktop ";
 
 function isLargeTextPaste(text: string): boolean {
   if (text.length <= LARGE_PASTE_CHAR_THRESHOLD) return false;
@@ -167,7 +168,11 @@ export function Composer({
   }, [focusInput, onCancelReply]);
   const currentMode = (permission?.executionMode || "approval") as ExecutionMode;
   const currentModeVisual = permissionVisualState(permission, currentMode);
-  const canSubmit = !disabledReason && !submissionBlocked && (input.trim().length > 0 || attachments.length > 0);
+  const availableActions: ComposerAction[] = actions.length ? actions : [{ id: "attach", label: t("composerAction.attach"), description: t("composerAction.attachDesc") }];
+  const desktopDraft = !editing && !questionPromptVisible && input.startsWith(DESKTOP_DRAFT_PREFIX)
+    && availableActions.some((action) => action.id === "desktop" && !action.disabled);
+  const editorInput = desktopDraft ? input.slice(DESKTOP_DRAFT_PREFIX.length) : input;
+  const canSubmit = !disabledReason && !submissionBlocked && (editorInput.trim().length > 0 || (!desktopDraft && attachments.length > 0));
   const primaryAction = sending ? (queueAllowed && canSubmit ? "queue" : "stop") : "send";
   const primaryActionLabel = primaryAction === "queue"
     ? t("chat.queue")
@@ -175,7 +180,6 @@ export function Composer({
       ? t("chat.stop")
       : t("chat.send");
   const questionInputRow = attachments.length ? "row-start-2" : "row-start-1";
-  const availableActions: ComposerAction[] = actions.length ? actions : [{ id: "attach", label: t("composerAction.attach"), description: t("composerAction.attachDesc") }];
   const commandActions: ComposerSlashCommand[] = [...availableActions, ...(onPlanModeChange && !editing ? [{
     id: "plan" as const,
     label: t("composerAction.plan"),
@@ -202,7 +206,7 @@ export function Composer({
     }
   }
   const paletteOpen = actionMenuOpen || (!paletteDismissed && slashMatches.length > 0);
-  const suggestion = !attachments.length && !disabledReason
+  const suggestion = !desktopDraft && !attachments.length && !disabledReason
     && !sending && !editing && !questionPromptVisible && !paletteOpen ? inputSuggestion : undefined;
   const paletteCommands: ComposerSlashCommand[] = actionMenuOpen ? commandActions : slashMatches;
   const providerModelLabel = [providerLabel?.trim(), model?.trim()].filter(Boolean).join(" · ");
@@ -342,11 +346,12 @@ export function Composer({
                     if (input.startsWith("/plan")) setInput("");
                     return;
                   }
-                  setInput("");
+                  if (command.action.id !== "desktop" || slashQuery !== null) setInput("");
                   if (command.action.id === "attach" && !command.action.disabled) {
                     fileInputRef.current?.click();
                   } else {
                     onAction?.(command.action.id);
+                    if (command.action.id === "desktop") inputRef.current?.focus();
                   }
                   return;
                 }
@@ -371,12 +376,28 @@ export function Composer({
             <AttachmentStrip attachments={attachments} onRemove={onRemoveAttachment} inComposer />
           </div>
         ) : null}
+        {desktopDraft ? (
+          <button
+            type="button"
+            className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium text-blue-700 hover:bg-blue-600/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-300"
+            aria-label={`${t("attachments.remove")} ${t("settings.computerUse")}`}
+            data-composer-computer-use
+            onClick={() => {
+              setInput(editorInput);
+              inputRef.current?.focus();
+            }}
+          >
+            <MousePointer2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t("settings.computerUse")}</span>
+            <X className="h-3.5 w-3.5 shrink-0 opacity-65" aria-hidden="true" />
+          </button>
+        ) : null}
         <ComposerLinkInput
           inputRef={inputRef}
-          value={input}
+          value={editorInput}
           suggestion={suggestion}
           onDismissSuggestion={onDismissInputSuggestion}
-          onChange={(value) => { setPaletteDismissed(false); setInput(value); }}
+          onChange={(value) => { setPaletteDismissed(false); setInput(desktopDraft ? DESKTOP_DRAFT_PREFIX + value : value); }}
           className={cn(
             "w-full min-w-0 text-sm",
             questionPromptVisible && `col-start-2 ${questionInputRow}`,
@@ -386,6 +407,11 @@ export function Composer({
           disabled={Boolean(disabledReason)}
           onCompositionStart={onInputActivity}
           onKeyDown={(event) => {
+            if (desktopDraft && !editorInput && event.key === "Backspace" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              setInput("");
+              return;
+            }
             if (event.key === "Escape" && !paletteOpen) onDismissInputSuggestion?.();
             if (paletteOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
               event.preventDefault();
@@ -412,7 +438,7 @@ export function Composer({
                     if (input.startsWith("/plan")) setInput("");
                     return;
                   }
-                  setInput("");
+                  if (command.action.id !== "desktop" || slashQuery !== null) setInput("");
                   if (command.action.id === "attach") fileInputRef.current?.click();
                   else onAction?.(command.action.id);
                 } else setInput(`/${command.name} `);
@@ -421,7 +447,7 @@ export function Composer({
             }
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              if (submissionBlocked) return;
+              if (submissionBlocked || (desktopDraft && !canSubmit)) return;
               if (!sending) {
                 onSubmit();
               } else if (queueAllowed) {

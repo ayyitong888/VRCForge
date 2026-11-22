@@ -23,7 +23,7 @@ import { loadChatResourceImage, type ChatResourceImageContext as ChatResourceIma
 
 export const ChatResourceImageContext = createContext<ChatResourceImageRequestContext | null>(null);
 
-export function ChatMarkdown({ text, variant = "agent", allowImages = true }: { text?: string; variant?: "agent" | "user"; allowImages?: boolean }) {
+export function ChatMarkdown({ text, variant = "agent", allowImages = true, className }: { text?: string; variant?: "agent" | "user"; allowImages?: boolean; className?: string }) {
   const inverted = variant === "user";
   const resourceContext = useContext(ChatResourceImageContext);
   const components = useMemo(() => buildChatMarkdownComponents(inverted, allowImages), [allowImages, inverted]);
@@ -35,7 +35,7 @@ export function ChatMarkdown({ text, variant = "agent", allowImages = true }: { 
   }
   return (
     <div
-      className={cn("chat-markdown min-w-0 break-words leading-relaxed", inverted ? "text-primary-foreground" : "text-foreground")}
+      className={cn("chat-markdown min-w-0 break-words leading-relaxed", inverted ? "text-primary-foreground" : "text-foreground", className)}
       data-testid={`chat-markdown-${variant}`}
     >
       <ReactMarkdown

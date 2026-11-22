@@ -255,9 +255,21 @@ class AgentRuntimeSkillExecutor:
             )
             outcome_status = str(outcome["status"])
             approval_id = _result_approval_id(result)
+            status = "executed" if outcome_status == "ok" else outcome_status
+            if tool.name == "vrcforge_agent_desktop_action" and outcome_status == "needs_user_action" and approval_id:
+                approval = result.get("approval")
+                if (
+                    result.get("status") == "pending"
+                    and isinstance(approval, dict)
+                    and approval.get("id") == approval_id
+                    and approval.get("status") == "pending"
+                    and approval.get("targetTool") == "vrcforge_apply_unity_desktop_input"
+                ):
+                    # Keep the native call open until its Unity input approval callback.
+                    status = "approval_pending"
             payload = {
                 "ok": outcome_status != "failed",
-                "status": "executed" if outcome_status == "ok" else outcome_status,
+                "status": status,
                 "tool": tool.name,
                 "category": tool.category,
                 "write": tool.write,

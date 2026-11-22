@@ -1,5 +1,6 @@
 """Real CU handlers with isolated files and no connected desktop bridge."""
 from contextlib import nullcontext
+import json
 
 import pytest
 
@@ -25,6 +26,8 @@ def foreground_unity_turn(tmp_path, monkeypatch):
     project = tmp_path / "ProjectA"
     settings = project / "ProjectSettings"
     settings.mkdir(parents=True)
+    (project / "Assets").mkdir()
+    (project / "Packages").mkdir()
     (settings / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
     monkeypatch.setattr(EmbeddedDesktopWorker, "available", property(lambda self: True))
     monkeypatch.setattr("desktop_computer_use_service.resolve_unity_project_process_id", lambda root: 372)
@@ -111,20 +114,50 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", lambda _root: {"ok": True})
     dashboard_server.register_agent_gateway_tools()
     monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
     params = {"operation": operation}
     if operation == "click":
         params.update(windowHandle=101, screenshotId="screen-1", x=14, y=21)
     arguments = {"action": "computer_use", "params": params, "prompt": "Open the current Unity menu"}
+    delivered_inputs = []
+    observations = []
+
+    def dispatch_input(request, **scope):
+        assert scope["approved_unity_input"] is True
+        assert scope["required_unity_process_id"] == 372
+        assert request["params"].items() >= params.items()
+        delivered_inputs.append(request["params"]["operation"])
+        return {"status": "completed", "result": {"operation": "click", "windowHandle": 101}}
+
+    def observe_window(request):
+        observations.append(request["params"]["operation"])
+        if operation == "click":
+            assert delivered_inputs == ["click"]
+            assert gateway.desktop.computer_use_model_invocable()
+        return {"ok": True, "status": "completed", "result": {"operation": "list_windows", "count": 1,
+                                                               "windows": [{"windowHandle": 101, "processId": 372}]}}
+
+    def readback_after_approval(request):
+        receipt, = [json.loads(item["content"]) for item in request["messages"] if item.get("tool_call_id") == "desktop-1"]
+        if receipt.get("status") != "completed":
+            return {"role": "assistant", "content": "Waiting for the Unity approval."}
+        return call("desktop-readback", "agent_desktop_action", {
+            "action": "computer_use", "params": {"operation": "list_windows"}, "prompt": "Verify the Unity menu",
+        })
+
+    replies = [call("desktop-1", "agent_desktop_action", arguments)]
+    if operation == "click":
+        replies.append(readback_after_approval)
+    model = NativeModel([*replies, finish])
     gateway.bind_runtime_planner(RuntimePlannerService(
         catalog=dashboard_server._RuntimePlannerCatalog(), desktop=dashboard_server._RuntimePlannerDesktopObservation(),
-        model=NativeModel([call("desktop-1", "agent_desktop_action", arguments), finish]), turn=NativeTurn(),
+        model=model, turn=NativeTurn(),
     ))
-    monkeypatch.setattr(gateway.desktop, "request_turn_authorized_desktop_action_and_wait", lambda _params: {
-        "ok": True, "status": "completed", "result": {"operation": "list_windows", "count": 1,
-                                                       "windows": [{"windowHandle": 101, "processId": 372}]},
-    })
+    monkeypatch.setattr(gateway.desktop, "request_desktop_action", dispatch_input)
+    monkeypatch.setattr(gateway.desktop, "_wait_for_desktop_action_payload", lambda payload, _request: payload)
+    monkeypatch.setattr(gateway.desktop, "request_turn_authorized_desktop_action_and_wait", observe_window)
     message = "Use the current Unity window"
     result = gateway.runtime_message({**turn, "message": message, "_humanUserMessageSource": {
         "source": "app_user_message", "sessionId": turn["sessionId"], "clientTurnId": turn["clientTurnId"],
@@ -142,6 +175,23 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
         assert approval["arguments"]["userInstruction"] == message
         assert approval["taskContext"]["tool"] == "vrcforge_agent_desktop_action"
         assert approval["taskContext"]["_nativeConversation"]["messages"][-1]["tool_calls"][0]["id"] == "desktop-1"
+        calls_before_approval = len(model.requests)
+        assert not delivered_inputs and not observations
+        gateway.approval_transactions.approve(approval_id)
+        applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
+        assert applied["status"] == "applied", applied
+        resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+        assert resumed["plan"]["nextStep"] == "done", resumed["steps"]
+        assert calls_before_approval == 1
+        assert result["steps"][0]["status"] == "approval_pending"
+        assert result["steps"][0]["outcome"]["status"] == "needs_user_action"
+        assert gateway.resume_runtime_task_after_approval(approval, applied) is None
+        assert len(model.requests) == 3
+        assert delivered_inputs == ["click"]
+        assert observations == ["list_windows"]
+        assert [item["tool_call_id"] for item in model.requests[-1]["messages"] if item["role"] == "tool"] == [
+            "desktop-1", "desktop-readback",
+        ]
 
 
 def test_approved_unity_input_resumes_the_scoped_desktop_tool_for_readback(tmp_path, monkeypatch):
