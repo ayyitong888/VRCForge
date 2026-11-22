@@ -59,11 +59,11 @@ def test_poll_observation_failure_explains_existing_submission_and_exact_next_re
     from dataclasses import replace
     service._ports = replace(service._ports, poll_import=lost)
     result = service._wait_for_job(SimpleNamespace(unity_mcp_timeout_seconds=30),
-        {"ok":True,"pending":True,"status":"pending","jobId":"a"*32,"mutationStarted":True})
+        {"ok":True,"pending":True,"status":"pending","jobId":"a"*32,"mutationStarted":True,"projectPath":"Project"})
     assert result["commitState"] == "unknown"
     assert "already submitted" in result["error"]
-    assert "vrcforge_get_unitypackage_import_status" in result["nextAction"]
-    assert "a"*32 in result["nextAction"]
+    assert result["nextAction"] == {"tool": "vrcforge_get_unitypackage_import_status",
+                                    "arguments": {"projectPath": "Project", "jobId": "a"*32}}
     assert result["pending"] is True
     assert result["safeToRetry"] is False
     from agent_tool_result_contract import normalize_agent_tool_result
@@ -76,3 +76,68 @@ def test_poll_observation_failure_explains_existing_submission_and_exact_next_re
         assert outcome["error"]["code"] == "unity_editor_window_probe_failed"
         assert outcome["nextAction"] == result["nextAction"]
         assert outcome["commitState"] == "unknown"
+
+
+
+@pytest.mark.parametrize("poll_status,last_status", [("transport_error", "running"), ("timeout", "readback_pending")])
+def test_task_observes_only_the_existing_import_job(tmp_path, poll_status, last_status):
+    from agent_task_loop import AgentTaskLoop, approval_completion, TASK_APPROVAL_CONTEXT_SCHEMA
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    project, job_id = str(tmp_path / "Project"), "a" * 32
+    write = "vrcforge_import_outfit_package"
+    route = {"tool": "vrcforge_get_unitypackage_import_status", "arguments": {"projectPath": project, "jobId": job_id}}
+    receipt = {
+        "ok": False, "kind": "unitypackage_import", "status": poll_status, "failureLayer": "unity_core_job_polling",
+        "jobId": job_id, "unityJobState": {"jobId": job_id, "status": last_status}, "commitState": "unknown",
+        "requestMayHaveCommitted": True, "safeToRetry": False, "checkpointRecoveryRequired": True,
+        "nextAction": "Observe the previously submitted import." if poll_status == "transport_error" else route,
+    }
+    outcome = normalize_agent_tool_result(receipt, write=True, fallback_summary="Import observation failed")
+    assert outcome["status"] == "failed"
+    args = {"projectPath": project}
+    loop = AgentTaskLoop("Import package", project_root=project)
+    action = loop.record_action(kind="write", tool=write, arguments=args, raw_result={"result": receipt}, outcome=outcome)
+    assert action["status"] == "running"
+    assert loop.gate_terminal({"nextStep": "done"})["completionGate"]["pollTarget"] == route
+    assert action["outcome"]["safeToRetry"] is False
+    assert action["outcome"]["checkpointRecoveryRequired"] is True
+    restored = approval_completion({"schema": TASK_APPROVAL_CONTEXT_SCHEMA, "projectRoot": project, "tool": write},
+                                   raw_result=receipt, outcome=outcome)
+    assert restored["status"] == "running"
+    assert restored["outcome"]["nextAction"] == route
+
+    final = {"ok": True, "pending": False, "status": "completed", "jobId": job_id, "projectPath": project,
+             "committed": True, "commitState": "complete"}
+    read_outcome = normalize_agent_tool_result(final, write=False, fallback_summary="Package job completed")
+    for read_tool, read_args, raw in (
+        ("other_tool", route["arguments"], final),
+        (route["tool"], {**route["arguments"], "projectPath": str(tmp_path / "Other")}, final),
+        (route["tool"], route["arguments"], {**final, "jobId": "b" * 32}),
+        (route["tool"], route["arguments"], {**final, "projectPath": str(tmp_path / "Other")}),
+    ):
+        loop.record_action(kind="skill", tool=read_tool, arguments=read_args, raw_result=raw, outcome=read_outcome)
+        assert loop.gate_terminal({"nextStep": "done"})["completionGate"]["pollTarget"] == route
+    observed = loop.record_action(kind="skill", tool=route["tool"], arguments=route["arguments"],
+                                  raw_result=final, outcome=read_outcome)
+    original = next(row for row in loop.snapshot()["actions"] if row["actionId"] == action["actionId"])
+    assert original["status"] == "partial"
+    assert original["outcome"]["jobStatus"] == "completed"
+    assert original["outcome"]["commitState"] == "unknown"
+    assert original["completionReadActionId"] == observed["actionId"]
+
+    # Core omits projectPath from terminal error receipts. The status call still
+    # owns the exact project and job, so the ledger can stop polling.
+    loop.record_action(kind="write", tool=write, arguments=args, raw_result=receipt, outcome=outcome)
+    error = {"ok": False, "status": "error", "jobId": job_id, "pending": False}
+    loop.record_action(kind="skill", tool=route["tool"], arguments=route["arguments"], raw_result=error,
+                       outcome=normalize_agent_tool_result(error, write=False, fallback_summary="Import failed"))
+    original = next(row for row in loop.snapshot()["actions"] if row["actionId"] == action["actionId"])
+    assert original["status"] == "failed"
+    assert original["outcome"]["jobStatus"] == "error"
+
+    for change in ({"failureLayer": "unity_core_transport"}, {"jobId": "malformed"},
+                   {"unityJobState": {"jobId": "b" * 32, "status": "running"}},
+                   {"unityJobState": {"jobId": job_id, "status": "completed"}}):
+        failed = loop.record_action(kind="write", tool=write, arguments=args, raw_result={**receipt, **change}, outcome=outcome)
+        assert failed["status"] == "failed"

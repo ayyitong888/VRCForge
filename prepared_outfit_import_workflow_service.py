@@ -822,6 +822,8 @@ class PreparedOutfitImportApprovedWriteService:
         except Exception:  # noqa: BLE001 - minimal settings fakes are supported.
             pass
         deadline = self._ports.monotonic() + self._ports.timeout_seconds()
+        next_read = {"tool": "vrcforge_get_unitypackage_import_status",
+                     "arguments": {"projectPath": initial_payload["projectPath"], "jobId": job_id}}
         payload = initial_payload
         while payload.get("pending") is True and self._ports.monotonic() < deadline:
             self._ports.sleep(
@@ -859,7 +861,7 @@ class PreparedOutfitImportApprovedWriteService:
                     ),
                     "retryable": bool(getattr(exc, "retryable", False)),
                     "unityJobState": self._unity_job_state(payload),
-                    "nextAction": f"Read vrcforge_get_unitypackage_import_status for jobId={job_id} in the same project; do not resubmit the import or infer rollback from a failed status read.",
+                    "nextAction": next_read,
                     "error": f"Import job {job_id} was already submitted. Status polling failed; the import outcome remains unknown. Poll diagnostic: {exc}",
                     **_core_failure_diagnostics(exc),
                 }
@@ -882,7 +884,7 @@ class PreparedOutfitImportApprovedWriteService:
                 "unityJobState": unity_job_state,
                 "safeToRetry": False,
                 "requestMayHaveCommitted": True,
-                "nextAction": f"Read vrcforge_get_unitypackage_import_status for jobId={job_id} in the same project; resume observation without resubmitting the import.",
+                "nextAction": next_read,
                 "error": f"Import job {job_id} was already submitted; its terminal result was not observed before the polling timeout.",
             }
         return payload

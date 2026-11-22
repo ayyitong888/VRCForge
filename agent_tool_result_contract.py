@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 import math
+from os.path import normcase, normpath
 import re
 from typing import Any
 
@@ -128,6 +129,56 @@ def job_receipt(value: Any) -> Mapping[str, Any] | None:
     return next((view for view in _views(value)
         if isinstance(view.get("jobId", view.get("job_id")), str)
         and view.get("jobId", view.get("job_id")).strip()), None)
+
+
+def interrupted_import_poll(value: Any, project_path: str) -> dict[str, Any] | None:
+    """Recover the existing job observation after an approved import's poll failed."""
+    job = job_receipt(value)
+    if (not isinstance(project_path, str) or not project_path or not job or job.get("kind") != "unitypackage_import"
+            or job.get("failureLayer") != "unity_core_job_polling"
+            or job.get("status") not in {"transport_error", "timeout"}
+            or job.get("commitState") != "unknown" or job.get("safeToRetry") is not False
+            or job.get("requestMayHaveCommitted") is not True):
+        return None
+    job_id, last = job.get("jobId"), job.get("unityJobState")
+    if (not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id)
+            or not isinstance(last, Mapping) or last.get("jobId") != job_id
+            or last.get("status") not in {"pending", "queued", "running", "readback_pending"}):
+        return None
+    # Older receipts carried prose here. Resolve their arguments from the original
+    # write and its validated Core receipt, never from the diagnostic text.
+    route = job.get("nextAction")
+    if isinstance(route, Mapping):
+        args = route.get("arguments")
+        if (route.get("tool") != "vrcforge_get_unitypackage_import_status"
+                or not isinstance(args, Mapping) or args.get("jobId") != job_id
+                or not isinstance(args.get("projectPath"), str)
+                or normcase(normpath(args["projectPath"])) != normcase(normpath(project_path))):
+            return None
+        project_path = args["projectPath"]
+    return {"tool": "vrcforge_get_unitypackage_import_status",
+            "arguments": {"projectPath": project_path, "jobId": job_id}}
+
+
+def observed_import_job_status(value: Any, tool: str, arguments: Any, route: Any) -> str:
+    """Match the terminal package receipt to the read requested by the interrupted write."""
+    if (tool != "vrcforge_get_unitypackage_import_status" or not isinstance(route, Mapping)
+            or route.get("tool") != tool or not isinstance(expected := route.get("arguments"), Mapping)
+            or not isinstance(arguments, Mapping) or arguments.get("jobId") != expected.get("jobId")):
+        return ""
+    project = expected.get("projectPath")
+    if not isinstance(project, str) or not project:
+        return ""
+    project = normcase(normpath(project))
+    def same_project(path: Any) -> bool:
+        return isinstance(path, str) and normcase(normpath(path)) == project
+    if not same_project(arguments.get("projectPath")):
+        return ""
+    return next((_status(view["status"]) for view in _views(value, nested_keys=_CARRIER_KEYS)
+                 if view.get("jobId") == expected.get("jobId") and view.get("pending") is False
+                 and _status(view.get("status")) in TERMINAL_JOB_STATUSES
+                 and (same_project(view.get("projectPath"))
+                      or "projectPath" not in view and view.get("ok") is False)), "")
 
 
 def pending_execution_receipt(value: Any) -> Mapping[str, Any] | None:

@@ -18,8 +18,10 @@ from typing import Any
 from agent_tool_result_contract import (
     TERMINAL_JOB_STATUSES,
     completion_gate_plan,
+    interrupted_import_poll,
     job_receipt,
     normalize_agent_tool_result,
+    observed_import_job_status,
     pending_execution_receipt,
     runtime_observation_receipt,
 )
@@ -479,6 +481,8 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "committed",
         "commitState",
         "commitStateKnown",
+        "checkpointRecoveryRequired",
+        "requestMayHaveCommitted",
         "safeToRetry",
     ):
         if key in value:
@@ -808,10 +812,15 @@ def apply_declared_verification(
     outcome: Mapping[str, Any],
     *,
     verification_profile: str = "",
+    write_project: str = "",
 ) -> dict[str, Any]:
     """Apply a Runtime-owned postcondition profile, if one was declared."""
 
     bounded = _bounded_outcome(outcome)
+    if tool == "vrcforge_import_outfit_package" and bounded.get("status") == "failed":
+        if poll := interrupted_import_poll(raw_result, write_project):
+            bounded.update(status="pending", success=False, nextAction=poll, jobId=poll["arguments"]["jobId"],
+                           checkpointRecoveryRequired=True, requestMayHaveCommitted=True)
     declared_profile = _bounded_text(verification_profile, 80)
     profile = declared_profile or _TOOL_DEFAULT_VERIFICATION_PROFILE.get(
         str(tool or "").strip(),
@@ -1054,6 +1063,7 @@ def approval_completion(
         raw_result,
         outcome,
         verification_profile=_bounded_text(context.get("verificationProfile"), 80),
+        write_project=context.get("projectRoot"),
     )
     status = _status(verified.get("status"))
     if status == "ok" and verified.get("targetEffectVerified") is True:
@@ -1062,7 +1072,10 @@ def approval_completion(
     observation = runtime_observation_receipt(raw_result) if status == "pending" else None
     if status == "ok":
         task_status = "completed"
-    elif status == "pending" and (observation or pending_execution_receipt(raw_result)):
+    elif status == "pending" and (
+        observation or pending_execution_receipt(raw_result)
+        or tool == "vrcforge_import_outfit_package" and verified.get("checkpointRecoveryRequired") is True and verified.get("nextAction")
+    ):
         task_status = "running"
     elif status == "pending":
         task_status = status
@@ -1913,6 +1926,7 @@ class AgentTaskLoop:
             raw_result,
             outcome,
             verification_profile=requirement_profile,
+            write_project=(arguments.get("projectPath") or self.project_root) if kind == "write" and isinstance(arguments, Mapping) else "",
         )
         outcome_status = _status(effective.get("status"))
         if outcome_status == "needs_user_action" and tool in {"vrcforge_ask_user", "vrcforge_call_user"}:
@@ -2027,8 +2041,20 @@ class AgentTaskLoop:
                 for prior in self._actions.values():
                     if (isinstance(prior.get("outcome"), Mapping)
                             and prior["outcome"].get("jobId") == job_id and prior.get("status") == "running"):
-                        prior["status"] = lifecycle
-                        prior["outcome"] = effective
+                        prior_outcome = prior["outcome"]
+                        if prior_outcome.get("failureLayer") == "unity_core_job_polling" and prior.get("tool") == "vrcforge_import_outfit_package":
+                            observed_status = observed_import_job_status(raw_result, tool, arguments, prior_outcome.get("nextAction"))
+                            if kind != "skill" or not observed_status:
+                                continue
+                            # This job covers one package. Refresh, subsequent packages,
+                            # and the original approval's recovery remain independently owned.
+                            prior["status"] = "partial" if lifecycle == "completed" else lifecycle
+                            prior_outcome.update(status=prior["status"], operationStatus=prior["status"],
+                                                 jobStatus=observed_status)
+                            prior_outcome.pop("nextAction", None)
+                        else:
+                            prior["status"] = lifecycle
+                            prior["outcome"] = effective
                         prior["completionReadActionId"] = action_id
                         prior.pop("runtimeStatus", None)
         if observation and tool in {"vrcforge_start_runtime_observation", "vrcforge_get_runtime_observation"}:

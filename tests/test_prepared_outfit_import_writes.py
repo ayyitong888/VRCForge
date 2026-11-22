@@ -1050,6 +1050,7 @@ def test_unitypackage_event_binding_uses_the_actual_unity_event_name() -> None:
 
 def test_unitypackage_timeout_preserves_structured_readback_diagnostics() -> None:
     payload = {
+        "projectPath": "Project",
         "ok": True,
         "pending": True,
         "status": "readback_pending",
