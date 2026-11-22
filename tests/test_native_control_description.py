@@ -38,19 +38,20 @@ def test_native_control_schema_is_fixed_and_runtime_state_describes_allowed_acti
     assert 'ordinary tool operations; use call_tool instead' in control['description']
     assert 'never grants permissions' in control['description']
     assert 'enter execution through vrcforge_runtime_action' not in request['instructions']
-    assert 'current host state governs scope, available tools, permission and approval.' in request['instructions']
+    assert 'In user-selected Plan, inspect and deliver the plan.' in request['instructions']
     assert 'performs no write' in action['description']
     assert 'does not bypass approval' in action['description']
     if plan_mode:
-        assert 'Shell commands are unavailable.' in request['messages'][-1]['content']
+        assert 'Shell is unavailable.' in state['modeConstraint']
         assert 'do not use shell or enter_execution in user-selected Plan' in control['description']
     if layer == 'execution':
         assert 'enter_execution' not in state['allowedRuntimeActions']
 
 
-def test_permission_and_checkpoint_use_host_state_in_both_protocols():
+@pytest.mark.parametrize("execution_mode", ["approval", "auto", "roslyn_full_auto"])
+def test_permission_and_checkpoint_use_host_state_in_both_protocols(execution_mode):
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
-    observe = {"runtime": {"executionMode": "auto", "gatewayEnabled": False},
+    observe = {"runtime": {"executionMode": execution_mode, "gatewayEnabled": False},
                "checkpointChoice": {"mode": "skip", "quote": "omit actual user quote"}}
     request, _ = planner._build_native_plan_request(
         [], observe=observe, exposure_layer="planning", project_context_active=False, project_path=None,
@@ -58,8 +59,11 @@ def test_permission_and_checkpoint_use_host_state_in_both_protocols():
     )
     state = json.loads(request["messages"][-1]["content"].split(": ", 1)[1])
     legacy = planner._build_llm_plan_prompt("inspect", [], observe=observe, project_context_active=False)
-    assert state["executionMode"] == "auto"
+    assert state["executionMode"] == execution_mode
     assert state["checkpointChoice"] == {"mode": "skip"}
-    assert '"checkpointChoice":{"mode":"skip"},"executionMode":"auto"' in legacy
+    legacy_state = next(line for line in legacy.splitlines() if line.startswith("Current operation state (data): "))
+    assert json.loads(legacy_state.split(": ", 1)[1]) == {
+        "checkpointChoice": {"mode": "skip"}, "executionMode": execution_mode,
+    }
     assert "gatewayEnabled" not in request["messages"][-1]["content"]
     assert "omit actual user quote" not in legacy

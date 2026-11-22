@@ -137,6 +137,25 @@ def _run(gateway, tmp_path):
     })
 
 
+@pytest.mark.parametrize("native", [False, True], ids=["legacy", "native"])
+def test_tool_composition_workflow_reaches_model_on_every_step(tmp_path, native):
+    paths = ("index.txt", "asset.txt")
+    gateway, model, calls = _gateway_case(tmp_path, native=native, paths=paths, changing_results=False)
+    try:
+        _run(gateway, tmp_path)
+    finally:
+        gateway.shutdown_runtime_continuations(0)
+
+    assert calls == list(paths)
+    for request in model.requests:
+        prompt = request["instructions"] if native else request
+        assert "Use available tools for requested actions and for facts that depend on current state" in prompt
+        assert "Search for the unresolved step by operation and target" in prompt
+        assert "Pass exact paths, IDs, and cursors from prior results to the calls that need them" in prompt
+        assert "combine available tools for the remaining work" in prompt
+        assert "Authority and scope\n" not in prompt
+
+
 def _assert_stalled_without_question(gateway, result, *, session_id="observation-cycle-session"):
     plan = result["plan"]
     assert plan["nextStep"] == "loop_suppressed", result
