@@ -54,6 +54,10 @@ def is_single_fbx_folder(source_type: str, models: list[dict[str, Any]], *, mode
     )
 
 
+class _ScanByteLimit(tarfile.ReadError):
+    pass
+
+
 class _BoundedArchiveReader:
     def __init__(self, reader: Any, limit: int) -> None:
         self._reader = reader
@@ -66,7 +70,7 @@ class _BoundedArchiveReader:
         data = self._reader.read(size)
         self.bytes_read += len(data)
         if self.bytes_read > self._limit:
-            raise tarfile.ReadError("UnityPackage scan input byte limit exceeded")
+            raise _ScanByteLimit("UnityPackage scan input byte limit exceeded")
         return data
 
     def tell(self) -> int:
@@ -888,9 +892,7 @@ def _page_unitypackage_members(
                     unsafe_pathname_count += 1
                 else:
                     record["path"] = name
-    except tarfile.ReadError as exc:
-        if "scan input byte limit exceeded" not in str(exc):
-            raise
+    except _ScanByteLimit:
         scan_limit = "input_bytes"
     yield _summarize_unitypackage_members(
         records, package_path, scan_limit, member_count, pathname_count, unsafe_pathname_count,

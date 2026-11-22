@@ -18,6 +18,7 @@ from prepared_unity_execution import (
 )
 from outfit_package_inspector import TEXTURE_EXTENSIONS, unitypackage_member_parts
 from outfit_import_planner import select_loose_avatar_texture_assets
+from tool_failure_guidance import failure_guidance, instruction
 
 
 PreparedImportCall = tuple[str, dict[str, Any]]
@@ -843,6 +844,7 @@ class PreparedOutfitImportApprovedWriteService:
                     == "unity_core_starting"
                 ):
                     continue
+                error = f"Import job {job_id} was already submitted. Status polling failed; the import outcome remains unknown. Poll diagnostic: {exc}"
                 return {
                     "ok": False,
                     "failureLayer": "unity_core_job_polling",
@@ -862,7 +864,10 @@ class PreparedOutfitImportApprovedWriteService:
                     "retryable": bool(getattr(exc, "retryable", False)),
                     "unityJobState": self._unity_job_state(payload),
                     "nextAction": next_read,
-                    "error": f"Import job {job_id} was already submitted. Status polling failed; the import outcome remains unknown. Poll diagnostic: {exc}",
+                    "what": "The submitted import's status could not be observed.",
+                    "why": error,
+                    "next": {"action": "call_tool", **next_read},
+                    "error": error,
                     **_core_failure_diagnostics(exc),
                 }
             if str(payload.get("jobId") or "").strip().lower() != job_id:
@@ -871,6 +876,7 @@ class PreparedOutfitImportApprovedWriteService:
                 )
         if payload.get("pending") is True:
             unity_job_state = self._unity_job_state(payload)
+            error = f"Import job {job_id} was already submitted; its terminal result was not observed before the polling timeout."
             return {
                 "ok": False,
                 "failureLayer": "unity_core_job_polling",
@@ -885,12 +891,28 @@ class PreparedOutfitImportApprovedWriteService:
                 "safeToRetry": False,
                 "requestMayHaveCommitted": True,
                 "nextAction": next_read,
-                "error": f"Import job {job_id} was already submitted; its terminal result was not observed before the polling timeout.",
+                "what": "The submitted import's status observation timed out.",
+                "why": error,
+                "next": {"action": "call_tool", **next_read},
+                "error": error,
             }
         return payload
 
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        result = self._execute(arguments)
+        if result.get("ok") is False:
+            if result.get("temporaryCleanupRequired"):
+                route = "Inspect the reported temporary cleanup failure and release the temporary source once its consumer has finished."
+            elif result.get("commitState") == "not_started":
+                route = "Correct the reported preflight issue and prepare a new import plan for the same source and project."
+            else:
+                route = "Inspect the import receipt and the affected project paths before deciding on recovery. Do not resubmit the import."
+            result.update(failure_guidance([result], what="The import did not complete cleanly.",
+                why=result["error"], default_next=instruction(route)))
+        return result
+
+    def _execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
         imports: list[dict[str, Any]] = []
         write_started = False
         import_readback_pending = False
@@ -1046,14 +1068,6 @@ class PreparedOutfitImportApprovedWriteService:
                     "assetDatabaseRefresh": refresh,
                     **({"avatarTextureReadback": texture_readback} if avatar_textures else {}),
                     **({"modelReadback": model_readback} if model_readback is not None else {}),
-                    # An assembly-definition-only dependency import has no
-                    # outfit to bind; keep the next step a readback instead
-                    # of sending the agent into avatar authoring.
-                    "nextTool": (
-                        "vrcforge_preview_material_texture_assignment" if avatar_textures
-                        else "vrcforge_add_outfit" if prefab_assets
-                        else "vrcforge_get_asset_info"
-                    ),
                 }
             queue = evidence.get("queue")
             if (
@@ -1211,6 +1225,7 @@ class PreparedOutfitImportApprovedWriteService:
                         "jobId": payload.get("jobId"),
                         "status": payload.get("status"),
                         "errorCode": payload.get("errorCode"),
+                        **{key: payload[key] for key in ("what", "why", "next") if key in payload},
                         "nextAction": payload.get("nextAction"),
                         "requestMayHaveCommitted": payload.get(
                             "requestMayHaveCommitted"
@@ -1248,7 +1263,7 @@ class PreparedOutfitImportApprovedWriteService:
                         "jobId": payload.get("jobId"),
                         "status": payload.get("status"),
                         "errorCode": payload.get("errorCode"),
-                        **{key: payload[key] for key in ("failurePhase", "diagnostics") if key in payload},
+                        **{key: payload[key] for key in ("what", "why", "next", "failurePhase", "diagnostics") if key in payload},
                         "nextAction": payload.get("nextAction"),
                         "requestMayHaveCommitted": payload.get(
                             "requestMayHaveCommitted"
@@ -1386,7 +1401,6 @@ class PreparedOutfitImportApprovedWriteService:
             prefab_assets = [path for path in imported_assets if str(path).lower().endswith(".prefab")]
             material_assets = [path for path in imported_assets if str(path).lower().endswith(".mat")]
             texture_assets = [path for path in imported_assets if Path(path).suffix.lower() in TEXTURE_EXTENSIONS]
-            readback_asset = next(iter(material_assets or texture_assets or imported_assets), None)
             return {
                 "ok": True,
                 # Every entry in ``imports`` has passed _job_receipt and the
@@ -1406,9 +1420,6 @@ class PreparedOutfitImportApprovedWriteService:
                 "importedMaterialCount": len(material_assets),
                 "importedTextureCount": len(texture_assets),
                 "importedMaterialAssets": material_assets,
-                "nextTool": "vrcforge_add_outfit" if prefab_assets else "vrcforge_get_asset_info",
-                **({"nextAction": {"tool": "vrcforge_get_asset_info", "arguments": {"assetPath": readback_asset}}}
-                   if not prefab_assets and readback_asset else {}),
                 **({"contentReadback": content_readback} if content_readback is not None else {}),
             }
         except self._ports.handled_errors as exc:

@@ -26,6 +26,7 @@ using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using VRCForge.Core.MCP;
 static class SessionState {
     static readonly Dictionary<string, string> State = new Dictionary<string, string>();
     public static string GetString(string key, string fallback) => State.TryGetValue(key, out var value) ? value : fallback;
@@ -134,7 +135,7 @@ class Probe {
     compiled = subprocess.run(
         [str(dotnet), str(compilers[-1]), "-nologo", "-target:exe", "-nostdlib+", f"-out:{assembly}"]
         + [f"-r:{path}" for path in references[-1].glob("*.dll")]
-        + [f"-r:{newtonsoft}", str(source_file)],
+        + [f"-r:{newtonsoft}", str(source_file), str(root / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")],
         capture_output=True, text=True, timeout=60,
     )
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr

@@ -377,7 +377,7 @@ def test_pre_mutation_rejections_report_known_no_write_state() -> None:
     assert '["commitStateKnown"] = true' in RESULT_CONTRACT
     assert '"scene_unsaved_changes"' in COMPONENT_CRUD
     assert '"scene_precondition"' in COMPONENT_CRUD
-    assert 'Save or revert the selected scene' in COMPONENT_CRUD
+    assert 'ex is UnsavedSceneException' in COMPONENT_CRUD
 
 
 def test_core_error_diagnostics_use_only_fixed_machine_codes() -> None:
@@ -411,7 +411,7 @@ def test_core_error_diagnostics_use_only_fixed_machine_codes() -> None:
         "unitypackage_async_cancelled",
     ):
         assert f'"{code}"' in importer
-    assert "VRCForgeToolResult.Failed(failureCode)" in importer
+    assert "VRCForgeToolResult.FailedWithException(failureCode, exception.Message, exception)" in importer
 
 
 def test_unitypackage_import_poll_is_a_narrow_managed_app_lane() -> None:

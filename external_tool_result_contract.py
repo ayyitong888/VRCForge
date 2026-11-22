@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+from tool_failure_guidance import failure_guidance, instruction
 
 
 EXTERNAL_EXCEPTION_SCHEMA = "vrcforge.external_tool_exception.v1"
@@ -652,6 +653,7 @@ def build_external_tool_error(
     raw_result: Mapping[str, Any] | None = None,
     exception: BaseException | None = None,
     details: Mapping[str, Any] | None = None,
+    surface: str = "internal",
 ) -> dict[str, Any]:
     """Build the one lossless external rejection object.
 
@@ -1017,6 +1019,28 @@ def build_external_tool_error(
         result["exception"] = exception_details
     if raw:
         result["rawResult"] = raw
+    cause = result.get("failureCause") or {}
+    diagnosis = _source_error_message(cause) if isinstance(cause, Mapping) else ""
+    diagnosis = diagnosis or _source_error_message(result) or resolved_code
+    if operation_kind == "protocol":
+        route = instruction("Check the MCP request method, parameters and negotiated protocol version against the server response.")
+    elif result["toolRoutingStarted"] is False:
+        route = instruction("Check the rejected request against the tool's current schema and access requirements before submitting a corrected call.")
+    elif operation_kind == "write" and result["mutationStarted"] is False and result["commitState"] == "not_started":
+        route = instruction("Inspect the reported precondition and correct it before submitting a new write request.")
+    elif operation_kind == "write":
+        route = instruction("Inspect the checkpoint and read back the affected target before making another write.")
+    else:
+        route = instruction("Inspect the reported failure and the invoked tool's inputs and connection before making another call.")
+    # A wrapper created before the handler's no-write evidence was available
+    # cannot prescribe recovery for an unknown commit after the fact.
+    guidance_sources = [source for source in sources if not (
+        source is exception_error and source.get("commitState") == "unknown"
+        and result["commitState"] == "not_started" and result["mutationStarted"] is False)]
+    result.update(failure_guidance([*guidance_sources, merged_details, result],
+        what=f"{result['tool'] or operation_kind.capitalize()} request failed.", why=diagnosis,
+        default_next=route, surface=surface,
+        declared=raw if raw.get("schema") == EXTERNAL_TOOL_ERROR_SCHEMA else None))
     return result
 
 
@@ -1024,6 +1048,7 @@ def external_write_failure_view(error_object: Mapping[str, Any]) -> dict[str, An
     """Compatibility view derived from the canonical external error object."""
 
     keys = (
+        "what", "why", "next",
         "success",
         "status",
         "failureLayer",

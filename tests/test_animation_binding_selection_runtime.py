@@ -39,7 +39,8 @@ public class Probe {
  var clips=Enumerable.Range(0,32).Select(i=>new UnityEngine.AnimationClip{name="pair"+i,assetPath="Assets/Generated/Animation/"+i.ToString("D2")+new string('x',90)+".anim"}).ToList();
  var result=VRCForge.Editor.AnimationBindingReadSelection.Build(args,()=>clips);
  Console.WriteLine(new JObject{["ok"]=true,["result"]=result,["curveReads"]=UnityEditor.AnimationUtility.CurveReads,["referenceReads"]=UnityEditor.AnimationUtility.ReferenceReads}.ToString(Newtonsoft.Json.Formatting.None));
- }catch(Exception e){Console.WriteLine(new JObject{["ok"]=false,["error"]=e.Message,["curveReads"]=UnityEditor.AnimationUtility.CurveReads}.ToString(Newtonsoft.Json.Formatting.None));}return 0;
+ }catch(Exception e){var failure=VRCForge.Core.MCP.VRCForgeToolResult.FailedWithException(e.Message,e).ToStructuredContent();
+ Console.WriteLine(new JObject{["ok"]=false,["error"]=e.Message,["code"]=failure["code"],["curveReads"]=UnityEditor.AnimationUtility.CurveReads}.ToString(Newtonsoft.Json.Formatting.None));}return 0;
  }
 }
 """
@@ -63,7 +64,7 @@ def compiled_selection(tmp_path_factory):
  base,compiler,refs=sdk();folder=tmp_path_factory.mktemp('animation-selection');cs=folder/'Probe.cs';dll=folder/'Probe.dll'
  cs.write_text(SOURCE.read_text(encoding='utf-8')+'\n'+STUBS+gate_source()+RUNNER,encoding='utf-8')
  newtonsoft=compiler.parents[2]/'Newtonsoft.Json.dll'
- result=subprocess.run([str(base/'dotnet.exe'),str(compiler),'-nologo','-target:exe','-langversion:8.0',f'-out:{dll}',*[f'-r:{p}' for p in refs.glob('*.dll')],f'-r:{newtonsoft}',str(cs)],capture_output=True,text=True,timeout=60)
+ result=subprocess.run([str(base/'dotnet.exe'),str(compiler),'-nologo','-target:exe','-langversion:8.0',f'-out:{dll}',*[f'-r:{p}' for p in refs.glob('*.dll')],f'-r:{newtonsoft}',str(cs),str(ROOT/"Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")],capture_output=True,text=True,timeout=60)
  assert result.returncode==0,result.stdout+result.stderr
  shutil.copy2(newtonsoft,folder/'Newtonsoft.Json.dll');(folder/'Probe.runtimeconfig.json').write_text(json.dumps({'runtimeOptions':{'tfm':'net8.0','framework':{'name':'Microsoft.NETCore.App','version':'8.0.0'}}}))
  return base/'dotnet.exe',dll
@@ -122,7 +123,7 @@ def test_zero_matches_stale_and_bad_input(compiled_selection):
  r=run(compiled_selection,{'bindingView':'details','bindingSelectors':[{'path':'Bra'}]})
  assert r['result']['selection']['matchStatus']=='no_matches' and r['result']['summary']['matchedBindingCount']==0 and r['curveReads']==0
  r=run(compiled_selection,{'bindingView':'details','expectedSnapshotDigest':'a'*64})
- assert not r['ok'] and r['curveReads']==0 and 'snapshot changed' in r['error']
+ assert not r['ok'] and r['curveReads']==0 and r['code']=='snapshot_digest_mismatch'
 
 @pytest.mark.parametrize('extra',[{'bindingView':'bad'},{'bindingSelectors':[{}]},{'bindingSelectors':[{'componentType':'Renderer'}]},{'bindingSelectors':[{'path':'bra','prefix':True}]},{'bindingSelectors':[{'path':'bra'}]*33},{'bindingLimit':0},{'maxTotalKeys':4097},{'keyOffset':-1},{'bindingOffset':True},{'expectedSnapshotDigest':'bad'},{'outputPath':'Assets/out.json'},{'refreshAssets':True},{'unknown':1}])
 def test_real_core_read_gate_rejects_unsafe_or_invalid(compiled_selection,extra):
@@ -139,7 +140,7 @@ def test_real_unity_api_compile(tmp_path):
  managed=Path('E:/unity/Unity 2022.3.22f1/Editor/Data/Managed/UnityEngine')
  if not managed.exists():pytest.skip('Unity references unavailable')
  base,compiler,refs=sdk()
- result=subprocess.run([str(base/'dotnet.exe'),str(compiler),'-nologo','-target:library',f'-out:{tmp_path/"Api.dll"}',*[f'-r:{p}' for p in refs.glob('*.dll')],*[f'-r:{managed/p}' for p in ('UnityEngine.CoreModule.dll','UnityEditor.CoreModule.dll','UnityEngine.AnimationModule.dll')],f'-r:{compiler.parents[2]/"Newtonsoft.Json.dll"}',str(SOURCE)],capture_output=True,text=True,timeout=60)
+ result=subprocess.run([str(base/'dotnet.exe'),str(compiler),'-nologo','-target:library',f'-out:{tmp_path/"Api.dll"}',*[f'-r:{p}' for p in refs.glob('*.dll')],*[f'-r:{managed/p}' for p in ('UnityEngine.CoreModule.dll','UnityEditor.CoreModule.dll','UnityEngine.AnimationModule.dll')],f'-r:{compiler.parents[2]/"Newtonsoft.Json.dll"}',str(SOURCE),str(ROOT/"Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")],capture_output=True,text=True,timeout=60)
  assert result.returncode==0,result.stdout+result.stderr
 
 

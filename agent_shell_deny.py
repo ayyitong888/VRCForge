@@ -6,7 +6,7 @@ import ntpath
 import os
 import re
 import shlex
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from agent_command_safety import is_path_within, strip_quotes
@@ -116,10 +116,11 @@ def _protected_path(
 
 def destructive_shell_reason(
     command: str, cwd: Path, workspace_root: Path, registered_roots: tuple[str, ...],
-    find_project: Callable[[Path], Path | None], *, _depth: int = 0,
+    find_project: Callable[[Path], Path | None], *, segments: Iterable[list[str]] | None = None,
+    _depth: int = 0,
 ) -> str:
     roots = (workspace_root, *(Path(root) for root in registered_roots))
-    for words in _segments(command):
+    for words in segments if segments is not None else _segments(command):
         head = _name(words[0])
         args = words[1:]
         flags = {strip_quotes(word).casefold() for word in args}

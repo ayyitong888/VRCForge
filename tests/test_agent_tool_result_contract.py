@@ -470,6 +470,8 @@ def test_failed_outcome_replaces_model_completion_and_data_is_bounded() -> None:
         {
             "ok": False,
             "error": "read failed",
+            "what": "The state read failed.", "why": "The source was unavailable.",
+            "next": {"action": "follow_instruction", "instruction": "Inspect the source connection."},
             "data": {
                 "large": "x" * 1000,
                 "nested": {"one": {"two": {"three": {"secret": "not copied"}}}},
@@ -797,5 +799,8 @@ def test_paged_read_retains_cursor_and_snapshot_across_result_carriers():
         bounded = _bounded_outcome(outcome)
         assert bounded["status"] == "ok" and bounded["readbackState"] == "partial"
         assert {key: bounded[key] for key in page} == page
-    diagnostic = public_tool_receipt({"ok": False, "status": "failed", "errorDetails": page}, write=False, tool="read")
+    diagnostic = public_tool_receipt({"ok": False, "status": "failed", "errorDetails": page,
+        "what": "The page request failed.", "why": "The page was unavailable.",
+        "next": {"action": "follow_instruction", "instruction": "Inspect the retained source receipt."}},
+        write=False, tool="read")
     assert "hasMore" not in diagnostic["outcome"]

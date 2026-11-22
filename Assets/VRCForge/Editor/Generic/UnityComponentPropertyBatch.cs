@@ -62,6 +62,7 @@ namespace VRCForge.Editor
                 var rows = new JArray();
                 var successCount = 0;
                 var failureCount = 0;
+                JObject firstFailure = null;
                 for (var index = 0; index < queries.Count; index++)
                 {
                     var query = (JObject)queries[index];
@@ -90,14 +91,30 @@ namespace VRCForge.Editor
                         catch (Exception error)
                         {
                             value["ok"] = false;
-                            value["error"] = new JObject
+                            var arguments = new JObject
+                            {
+                                ["projectPath"] = CheckpointPrepareTool.ProjectRoot(),
+                                ["gameObjectPath"] = query["gameObjectPath"].DeepClone(),
+                            };
+                            if (identityError == null)
+                            {
+                                arguments["componentType"] = query["componentType"].DeepClone();
+                                arguments["componentIndex"] = query["componentIndex"].DeepClone();
+                                arguments["propertyPath"] = name.DeepClone();
+                            }
+                            var failure = new JObject
                             {
                                 ["code"] = identityError == null ? "property_read_failed" : "component_identity_mismatch",
                                 ["message"] = error.GetBaseException().Message,
+                                ["why"] = error.GetBaseException().Message,
+                                ["next"] = ToolFailureGuidance.Call(identityError == null ? "vrcforge_get_property" : "vrcforge_get_gameobject", arguments),
                                 ["nextAction"] = identityError != null
                                     ? $"Query {index} ('{query["gameObjectPath"]}', {query["componentType"]} index {query["componentIndex"]}) no longer matches its bound identity. Read vrcforge_get_gameobject and bind the current exact component before retrying this failed query; do not reuse stale IDs."
                                     : $"Query {index}, property '{name}' on '{query["gameObjectPath"]}' could not be read: {error.GetBaseException().Message} Correct the property name or use a bounded scalar vrcforge_get_property read for nested fields or collections, then retry only the failed properties."
                             };
+                            ToolFailureGuidance.Attach(failure, $"Query {index} could not read property '{name}'.", failure);
+                            value["error"] = failure;
+                            if (firstFailure == null) firstFailure = failure;
                             failureCount++;
                         }
                         values.Add(value);
@@ -126,9 +143,11 @@ namespace VRCForge.Editor
                             : "Keep the successful property values. Inspect results[].properties[].error for the exact failed query, property, cause and correction; rebind changed identities or correct unreadable fields, then retry only those failed queries/properties."
                     };
                 var summary = $"Component property batch completed: {successCount} succeeded, {failureCount} failed.";
-                return failureCount == 0
-                    ? VRCForgeToolResult.Completed(summary, payload)
-                    : VRCForgeToolResult.FailedWithCode("component_property_batch_incomplete", summary, payload);
+                if (firstFailure == null) return VRCForgeToolResult.Completed(summary, payload);
+                var incomplete = JObject.FromObject(payload);
+                incomplete["why"] = firstFailure["why"].DeepClone();
+                incomplete["next"] = firstFailure["next"].DeepClone();
+                return VRCForgeToolResult.FailedWithCode("component_property_batch_incomplete", summary, incomplete);
             }
             catch (Exception error)
             {

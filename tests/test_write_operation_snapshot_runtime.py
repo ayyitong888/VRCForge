@@ -14,9 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_core_snapshot_is_accepted_by_python_receipt_reader(tmp_path):
     path = Path(os.environ.get("VRCFORGE_WRITE_SNAPSHOT_SOURCE", ROOT / "Assets/VRCForge/Editor/EditorStateTools.cs"))
-    projection = method(path.read_text(encoding="utf-8-sig"), "private static JObject PublicMcpWriteSnapshot(")
+    source = path.read_text(encoding="utf-8-sig")
+    projection = method(source, "private static JObject PublicMcpWriteSnapshot(")
+    if "PublicWriteResult(record)" in projection:
+        projection += "\n" + method(source, "private static JToken PublicWriteResult(")
     program = r'''
 using System; using Newtonsoft.Json; using Newtonsoft.Json.Linq;
+using VRCForge.Core.MCP;
 class Probe {
  METHOD
  static void Main() {
@@ -41,7 +45,8 @@ class Probe {
     compiled = subprocess.run(
         [str(dotnet), str(compilers[-1]), "-nologo", "-target:exe", "-nostdlib+", f"-out:{dll}"]
         + [f"-r:{p}" for p in refs[-1].glob("*.dll")]
-        + [f"-r:{newtonsoft}", str(cs)], capture_output=True, text=True, timeout=60,
+        + [f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")],
+        capture_output=True, text=True, timeout=60,
     )
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     shutil.copy2(newtonsoft, tmp_path / "Newtonsoft.Json.dll")

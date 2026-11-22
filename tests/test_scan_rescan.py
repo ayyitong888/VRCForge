@@ -185,7 +185,7 @@ def test_digest_mismatch_expires_and_restarts_first_read_preserving_selection(se
     def scan(root, tool, arguments):
         calls.append(deepcopy(arguments))
         if "expectedSnapshotDigest" in arguments:
-            raise ValueError("Animation snapshot changed; restart the summary/index before continuing.")
+            raise rescan.SnapshotDigestMismatch("The original selection expired.")
         return deepcopy(step["result"])
     monkeypatch.setattr(rescan, "direct_scan", scan)
     reply = store.lookup("owner", "next", project, ref)
@@ -230,7 +230,7 @@ def test_avatar_items_digest_mismatch_expires_and_restarts_first_page(setup, mon
         if len(calls) == 1:
             assert arguments["offset"] == args["offset"]
             assert arguments["expectedSnapshotDigest"] == args["expectedSnapshotDigest"]
-            raise ValueError("Avatar snapshot changed; expectedSnapshotDigest mismatch")
+            raise rescan.SnapshotDigestMismatch("The original selection expired.")
         assert arguments == {"avatarPath": args["avatarPath"], "maxItems": 37,
                              "offset": 0, "outputPath": "", "refreshAssets": False}
         return deepcopy(step["result"])

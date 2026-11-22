@@ -21736,11 +21736,13 @@ def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any
     params = params or {}
     job_id = str(params.get("jobId") or params.get("job_id") or "").strip().lower()
     if len(job_id) != 32 or any(character not in "0123456789abcdef" for character in job_id):
+        reason = "jobId must be exactly 32 lowercase hexadecimal characters."
         return {
             "ok": False,
             "status": "invalid_request",
             "errorCode": "unitypackage_import_job_id_invalid",
-            "error": "jobId must be exactly 32 lowercase hexadecimal characters.",
+            "error": reason, "why": reason, "what": "The import status request was rejected.",
+            "next": {"action": "follow_instruction", "instruction": "Use the jobId from the submitted import receipt to query its status."},
         }
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(

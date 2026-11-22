@@ -21,6 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from tool_failure_guidance import instruction as next_instruction
+
 
 SHELL_SESSION_OUTPUT_LIMIT = 200_000
 SHELL_SESSION_POLL_LIMIT = 30_000
@@ -499,6 +501,7 @@ class _ShellSession:
     last_output_monotonic: float
     completion_context: dict[str, Any]
     on_finished: Callable[[dict[str, Any]], None]
+    temporary_script: Path | None = None
     output: str = ""
     output_base: int = 0
     output_end: int = 0
@@ -545,6 +548,7 @@ class ShellProcessSupervisor:
         cancel_requested: Callable[[], bool] | None = None,
         completion_context: dict[str, Any] | None = None,
         on_finished: Callable[[dict[str, Any]], None] | None = None,
+        temporary_script: Path | None = None,
     ) -> dict[str, Any]:
         owner = normalize_shell_owner(owner_id)
         env = validate_shell_environment(environment)
@@ -593,6 +597,7 @@ class ShellProcessSupervisor:
                 last_output_monotonic=self._ports.monotonic(),
                 completion_context=dict(completion_context or {}),
                 on_finished=on_finished or (lambda _event: None),
+                temporary_script=temporary_script,
                 output_spool=output_spool,
                 output_spool_failed=output_spool is None,
             )
@@ -628,7 +633,7 @@ class ShellProcessSupervisor:
             elif process is None and job_owner is not None:
                 job_owner.close()
             if session is not None and not registered:
-                self._close_output_spool_locked(session)
+                self._close_session_files(session)
             with self._lock:
                 self._pending_spawns -= 1
         assert session is not None
@@ -754,7 +759,7 @@ class ShellProcessSupervisor:
                 self._sessions.pop(session_id, None)
             session.job_owner.close()
             session.process.close()
-            self._close_output_spool_locked(session)
+            self._close_session_files(session)
             return {"ok": True, "action": action, "cleared": True, "sessionId": session_id}
         if action == "remove":
             removed_running = False
@@ -771,7 +776,7 @@ class ShellProcessSupervisor:
                 self._sessions.pop(session_id, None)
             session.job_owner.close()
             session.process.close()
-            self._close_output_spool_locked(session)
+            self._close_session_files(session)
             return {
                 "ok": True,
                 "action": action,
@@ -827,7 +832,7 @@ class ShellProcessSupervisor:
         for session in sessions:
             session.job_owner.close()
             with self._lock:
-                self._close_output_spool_locked(session)
+                self._close_session_files(session)
         pending = sum(1 for session in running if self._session_is_alive(session)) + pending_spawns
         return len(running) + initial_pending_spawns, terminated, pending
 
@@ -1087,6 +1092,7 @@ class ShellProcessSupervisor:
                 )
                 session.finished_at = self._ports.utc_now()
                 session.finished_monotonic = self._ports.monotonic()
+                self._release_script(session)
                 session.done.set()
                 output = self._source_text_locked(session)
                 completion_event = {
@@ -1199,7 +1205,19 @@ class ShellProcessSupervisor:
             return session.output
 
     @staticmethod
-    def _close_output_spool_locked(session: _ShellSession) -> None:
+    def _release_script(session: _ShellSession) -> None:
+        script = session.temporary_script
+        if script is not None:
+            try:
+                script.unlink(missing_ok=True)
+                session.temporary_script = None
+            except OSError:
+                # A reader can still hold the file at exit. Disposal retries.
+                pass
+
+    @staticmethod
+    def _close_session_files(session: _ShellSession) -> None:
+        ShellProcessSupervisor._release_script(session)
         spool = session.output_spool
         session.output_spool = None
         # A terminal session may still be inspected after shutdown; the
@@ -1223,7 +1241,7 @@ class ShellProcessSupervisor:
             session = self._sessions.pop(session_id)
             session.job_owner.close()
             session.process.close()
-            self._close_output_spool_locked(session)
+            self._close_session_files(session)
 
     def _evict_finished_for_capacity_locked(self) -> None:
         while len(self._sessions) + self._pending_spawns >= SHELL_SESSION_COUNT_LIMIT:
@@ -1238,7 +1256,29 @@ class ShellProcessSupervisor:
             self._sessions.pop(session.session_id, None)
             session.job_owner.close()
             session.process.close()
-            self._close_output_spool_locked(session)
+            self._close_session_files(session)
+
+
+def shell_failure_guidance(result: dict[str, Any]) -> dict[str, Any]:
+    if result.get("ok") is not False:
+        return {}
+    if result.get("terminationFailed"):
+        why = "The process owner could not confirm termination."
+        next_step = "Inspect the existing process and verify its effects before taking another action."
+    elif result.get("timedOut"):
+        why = "The process exceeded its execution timeout."
+        next_step = "Inspect retained output and any partial effects before deciding whether to continue."
+    elif result.get("cancelled"):
+        why = "Execution was cancelled."
+        next_step = "Respect the cancellation and report any observed partial effects."
+    elif type(result.get("exitCode")) is int and result["exitCode"] != 0:
+        why = f"The child process returned exit code {result.get('exitCode')}."
+        next_step = "Inspect the returned process output and verify any partial writes before correcting the command."
+    else:
+        why = "The terminal event did not confirm a successful process exit."
+        next_step = "Inspect the retained process status and output before acting on the result."
+    return {"what": "Shell execution did not complete successfully.", "why": why,
+            "next": next_instruction(next_step)}
 
 
 def normalize_shell_owner(value: str) -> str:

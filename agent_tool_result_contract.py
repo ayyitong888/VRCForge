@@ -13,6 +13,7 @@ import math
 from os.path import normcase, normpath
 import re
 from typing import Any
+from tool_failure_guidance import failure_guidance, instruction
 
 from external_tool_result_contract import (
     INCOMPLETE_OPERATION_STATES,
@@ -528,6 +529,7 @@ def normalize_agent_tool_result(
     *,
     fallback_summary: str,
     write: bool,
+    surface: str = "internal",
 ) -> dict[str, Any]:
     """Return one bounded semantic envelope without copying arbitrary dumps."""
 
@@ -901,6 +903,23 @@ def normalize_agent_tool_result(
     diagnostics = _internal_failure_diagnostics(views) if status == "failed" else None
     if diagnostics is not None:
         result["diagnostics"] = diagnostics
+    if error is not None or status in {"partial", "interrupted", "cancelled", "rolled_back"}:
+        if status == "needs_user_action":
+            route = instruction("Resolve the outstanding approval, input or verification recorded in the receipt.")
+        elif status in {"partial", "interrupted", "cancelled", "rolled_back"} or write:
+            route = instruction("Read back the affected target and inspect the recorded commit state before any further write.")
+        elif verification["state"] == "failed":
+            route = instruction("Inspect the failed verification checks and their evidence, then repeat the check after correcting the cause.")
+        else:
+            route = instruction("Inspect the reported diagnostic and the failed tool's declared inputs before choosing a corrected read.")
+        tool = _first_text(causal_views, ("tool", "toolName"))
+        diagnosis = _first_text([cause or {}], ("message",)) or result["summary"]
+        guidance_sources = [*causal_views, result]
+        if error:
+            guidance_sources.append(error)
+        result.update(failure_guidance(guidance_sources, what=f"{tool or 'Tool operation'}: {status}.",
+            why=diagnosis, default_next=route, surface=surface,
+            declared=receipt if receipt.get("schema") == TOOL_RESULT_SCHEMA else None))
     return result
 
 

@@ -7,6 +7,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
+using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
 {
@@ -100,7 +101,7 @@ namespace VRCForge.Editor
                 snapshot = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(new JArray(discovered.Select(c => new JObject {
                     ["path"] = AssetDatabase.GetAssetPath(c), ["localId"] = LocalId(c), ["dependencyHash"] = AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(c)).ToString() })).ToString(Formatting.None)))).Replace("-", "").ToLowerInvariant();
             if (args["expectedSnapshotDigest"] != null && args["expectedSnapshotDigest"].ToString() != snapshot)
-                throw new InvalidOperationException("Animation snapshot changed; restart the summary/index before continuing.");
+                throw new VRCForgeToolException("snapshot_digest_mismatch", "Animation snapshot changed; restart the summary/index before continuing.");
             var rows = new JArray();
             var keyCount = 0;
             var incompleteKeys = false;

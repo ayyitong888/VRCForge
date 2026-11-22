@@ -163,7 +163,7 @@ def test_registered_read_handler_returns_scope_without_getter_and_keeps_default_
         "internal static string ResolvePropertyPath(",
         "internal static FieldInfo ResolveSerializedRootField(",
         "internal static SerializedProperty ResolveSerializedProperty(",
-        "internal static string DedicatedConfigurationGuidance(",
+        "internal static JObject InspectFailedPropertyTarget(",
         "internal static string SafeExceptionMessage(",
         "private static Exception UnwrapException(",
     ))
@@ -179,6 +179,7 @@ class SerializedObject:IDisposable {
  public static int constructed;public SerializedObject(Component c){constructed++;}public void UpdateIfRequiredOrScript(){}public SerializedProperty FindProperty(string path)=>path=="settings.count"?new SerializedProperty{propertyPath=path}:null;public void Dispose(){}
 }
 RESULT_CONTRACT
+static class CheckpointPrepareTool {public static string ProjectRoot()=>"D:/Fixture";}
 static class UnityComponentPropertyBatch {public static int calls;public static object Handle(JObject p){calls++;return VRCForgeToolResult.Completed("batch",new{batch=true});}}
 static class ComponentCrudCore {
  public static int reads,scopes;public static bool rejectScope;public static GameObject go=new GameObject();
@@ -213,12 +214,12 @@ class Probe {
   var normal=Call(Args());Check((int)normal["propertyValue"]==7&&ComponentCrudCore.reads==2&&ComponentCrudCore.scopes==2&&normal["checkpointScope"]==null,"default read changed");
   ComponentCrudCore.rejectScope=true;var rejected=Call(p);Check(rejected["error"]!=null&&ComponentCrudCore.reads==2,"failed scope must never reach getter");
   Check((string)rejected["code"]=="component_property_read_failed"&&(string)rejected["diagnostics"]?["handlerException"]?["type"]=="System.InvalidOperationException","original exception type/code retained");
-  Check(rejected["nextAction"]!=null&&(string)rejected["componentType"]=="Component"&&(string)rejected["propertyPath"]=="value","correction keeps requested field");
+  Check(rejected["next"]!=null&&(string)rejected["componentType"]=="Component"&&(string)rejected["propertyPath"]=="value","correction keeps requested field");
   foreach(var typeName in new[]{"nadena.dev.modular_avatar.core.ModularAvatarMaterialSetter","ModularAvatarMaterialSetter","VF.Model.VRCFury","VRCFury"}){
    var plugin=Args();plugin["componentType"]=typeName;plugin["includeCheckpointScope"]=true;
-   var failure=Call(plugin);var action=(string)failure["nextAction"];
-   if(typeName.Contains("ModularAvatar"))Check(action.Contains("vrcforge_add_modular_avatar_component")&&action.Contains("action=update"),"MA rejection lacks dedicated existing-instance entry");
-   else Check(action.Contains("vrcforge_scan_vrcfury")&&action.Contains("vrcforge_preview_component_feature")&&action.Contains("unsupported"),"VRCFury rejection lacks accurate dedicated entry/capability gap");
+   var failure=Call(plugin);var next=failure["next"];
+   Check((string)next["tool"]=="vrcforge_get_gameobject"&&(string)next["arguments"]["gameObjectPath"]=="Caller/Component"
+     &&(string)next["arguments"]["projectPath"]=="D:/Fixture","inspection must bind the reported target independently of plugin or asset names");
   }
   var batch=new JObject{["queries"]=new JArray(),["includeCheckpointScope"]=true};Check(Call(batch)["error"]!=null&&UnityComponentPropertyBatch.calls==0,"batch silently ignored scope");
   batch.Remove("includeCheckpointScope");Check((bool)Call(batch)["batch"]&&UnityComponentPropertyBatch.calls==1,"default batch changed");

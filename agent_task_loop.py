@@ -457,6 +457,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
     }
     for key in (
         *OPERATION_PROGRESS_FIELDS,
+        "what", "why", "next",
         "coreActionBinding",
         "coreReadyBinding",
         "questionId",
@@ -487,7 +488,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "safeToRetry",
     ):
         if key in value:
-            executable_route = key == "nextRequest" or (
+            executable_route = key in {"next", "nextRequest"} or (
                 key == "nextAction" and isinstance(value[key], Mapping)
                 and isinstance(value[key].get("arguments"), Mapping)
             )
@@ -834,6 +835,9 @@ def apply_declared_verification(
     if declared_profile and profile not in _VERIFICATION_PROFILES:
         return {
             "status": "needs_user_action",
+            "what": "The declared verification could not run.",
+            "why": f"The runtime has no verifier registered for '{profile}'.",
+            "next": {"action": "follow_instruction", "instruction": "Select a registered verification profile and run the check."},
             "summary": f"The declared verification profile '{profile}' is not registered.",
             "error": {
                 "type": "verification",
@@ -879,6 +883,10 @@ def apply_declared_verification(
                 },
             } if corrective else {}),
             "status": "failed" if corrective else "needs_user_action",
+            "what": "The required verification did not pass.",
+            "why": "Required evidence is missing or differs from the expected value for " + ", ".join(failed) + ".",
+            "next": {"action": "follow_instruction", "instruction":
+                     "Inspect the failed checks and their recorded evidence before running verification again."},
             "summary": (
                 ("The visual audit did not pass its required checks: "
                  if profile == "multi_angle_visual" else
@@ -1114,6 +1122,9 @@ def rejected_approval_completion(
         "outcome": {
             "status": "needs_user_action",
             "summary": "The requested project change was rejected by the user.",
+            "what": "The project change was not approved.",
+            "why": "The user rejected the requested change.",
+            "next": {"action": "follow_instruction", "instruction": "Stop this write and report the decision."},
             "verification": {"state": "not_run", "checks": []},
         },
     }
@@ -1137,6 +1148,9 @@ def revision_requested_approval_completion(
         "outcome": {
             "status": "needs_user_action",
             "summary": summary,
+            "what": "The proposed change needs revision.",
+            "why": summary,
+            "next": {"action": "follow_instruction", "instruction": "Revise the proposal according to the user's requested changes."},
             "verification": {"state": "not_run", "checks": []},
         },
     }
@@ -1362,17 +1376,21 @@ def prepare_approval_task_continuation(
 
 
 def _shell_exit_receipt(event: Mapping[str, Any]) -> dict[str, Any]:
+    from agent_shell_process_supervisor import shell_failure_guidance
+
     cancelled = event.get("cancelled") is True or event.get("killed") is True
     success = (
         _status(event.get("status")) == "finished" and type(event.get("exitCode")) is int
         and event["exitCode"] == 0 and not cancelled
         and event.get("timedOut") is not True and event.get("terminationFailed") is not True
     )
-    return {
+    receipt = {
         "ok": success, "status": "executed" if success else "failed", "exitCode": event.get("exitCode"),
         "timedOut": event.get("timedOut") is True, "cancelled": cancelled,
         "terminationFailed": event.get("terminationFailed") is True,
     }
+    receipt.update(shell_failure_guidance(receipt))
+    return receipt
 
 
 def prepare_shell_task_continuation(
@@ -1488,6 +1506,14 @@ def prepare_sub_agent_task_continuation(
         raw_result["error"] = result_payload.get("error") or event.get("error") or (
             "The delegated sub-agent task did not complete successfully."
         )
+    if not success:
+        raw_result.update({
+            "what": f"The delegated task reported {task_status}.",
+            "why": _bounded_text(raw_result.get("error") or raw_result.get("summary") or raw_result.get("reason"), 600)
+                   or "The delegated task supplied no completion evidence.",
+            "next": {"action": "follow_instruction", "instruction":
+                     "Inspect the delegated task's last result before deciding whether to continue its remaining work."},
+        })
     outcome = normalize_agent_tool_result(
         raw_result,
         fallback_summary=(

@@ -850,6 +850,9 @@ def _blocked_recovery_failure_facts(applied: Mapping[str, Any]) -> dict[str, Any
     ]
     return {
         "errorCode": "blocked_by_interrupted_apply_recovery",
+        "what": "An interrupted write is blocking the requested operation.",
+        "why": error,
+        "next": {"action": "follow_instruction", "instruction": next_action},
         "failureLayer": "transaction_start",
         "failurePhase": "before_write_handler",
         "toolRoutingStarted": False,
@@ -2600,6 +2603,7 @@ class AgentApprovalTransactionService:
                 completion_outcome = {
                     "status": "failed",
                     "summary": f"{write_handler.description} failed.",
+                    **{key: write_failure[key] for key in ("what", "why", "next")},
                     "verification": {"state": "failed", "checks": []},
                 }
             completion_outcome.update(executionId=execution_id, targetEffectVerified=False)
@@ -5329,6 +5333,7 @@ class AgentApprovalTransactionService:
                 completion_outcome = {
                     "status": "failed",
                     "summary": f"{write_handler.description} failed.",
+                    **{key: write_failure[key] for key in ("what", "why", "next")},
                     "verification": {"state": "failed", "checks": []},
                 }
             payload = {

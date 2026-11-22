@@ -33,15 +33,11 @@ namespace UnityEditor {
   public static void ImportPackage(string p,bool i) {Imports++;}
  }
 }
-namespace UnityEditor.PackageManager {}
+namespace UnityEditor.PackageManager {public class PackageInfo {}}
 namespace VRCForge.Core.MCP {
  public class VRCForgeCommandAttribute:System.Attribute {public string Summary{get;set;} public VRCForgeCommandAttribute(string toolId){}}
  public class VRCForgeInputAttribute:System.Attribute {public bool IsRequired{get;set;} public VRCForgeInputAttribute(string description){}}
- public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message);
-  public static object Waiting(string m,double d,object o)=>o;
-  public static object Completed(string m,object o)=>o;
-  public static object Failed(string m)=>m;
- }
+
 }
 namespace VRCForge.Editor {
  public static class CheckpointPrepareTool {
@@ -125,7 +121,7 @@ class Runner {
    Jobs.Clear();T.GetField("activeJobId",Flags).SetValue(null,"");UnityEditor.SessionState.Values.Clear();
    var packagePath=System.IO.Path.Combine(System.IO.Path.GetTempPath(),System.Guid.NewGuid().ToString("N")+".unitypackage");var packageBytes=new byte[]{1,2,3};System.IO.File.WriteAllBytes(packagePath,packageBytes);
    string hash;using(var sha=System.Security.Cryptography.SHA256.Create())hash=System.BitConverter.ToString(sha.ComputeHash(packageBytes)).Replace("-","").ToLowerInvariant();
-   try { var request=new Newtonsoft.Json.Linq.JObject{{"unityPackagePath",packagePath},{"projectPath","D:/Fixture"},{"expectedSha256",hash},{"expectedSize",packageBytes.Length},{"expectedAssetPaths",new Newtonsoft.Json.Linq.JArray()}};var rejected=VRCForge.Editor.UnityPackageImporterTool.HandleCommand(request);Check((string)rejected=="unitypackage_identity_failed","empty inventory needs a clear preflight rejection"); }
+   try { var request=new Newtonsoft.Json.Linq.JObject{{"unityPackagePath",packagePath},{"projectPath","D:/Fixture"},{"expectedSha256",hash},{"expectedSize",packageBytes.Length},{"expectedAssetPaths",new Newtonsoft.Json.Linq.JArray()}};var rejected=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(request)).ToStructuredContent();Check((string)rejected["code"]=="unitypackage_identity_failed"&&((string)rejected["why"]).Contains("expectedAssetPaths")&&rejected["next"] is JObject,"empty inventory must carry the rejected field and the continuation"); }
    finally {System.IO.File.Delete(packagePath);}
    Check(UnityEditor.AssetDatabase.Imports==0&&Jobs.Count==0&&Active=="","empty inventory must be rejected before dispatch or job mutation");break;
   case "selected_unobserved":
@@ -142,7 +138,7 @@ class Runner {
   case "running_reload":
    string runningId=Id(j);Reload();j=Jobs[runningId];Put(j,"restoredUtc",System.DateTime.UtcNow.AddMinutes(-1));Exhaust(j);Check(Get(j,"result")==null&&Active==runningId,"running reload missing asset is not completed evidence");break;
   case "event_failure":
-   Call("OnImportFailed","fixture","failure");Check(Get(j,"result")!=null&&Active=="","Unity failed event remains terminal");break;
+   Call("OnImportFailed","fixture","Unexpected archive end");var failed=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(new JObject{{"jobId",Id(j)}})).ToStructuredContent();Check((string)failed["why"]=="Unexpected archive end"&&failed["data"]["next"] is JObject&&Active=="","Unity failure callback cause and guidance must survive a real poll");break;
   case "event_cancel":
    Call("OnImportCancelled","fixture");Check(Get(j,"result")!=null&&Active=="","Unity cancelled event remains terminal");break;
  }Check(UnityEditor.AssetDatabase.Imports==0,"poll/reload must not replay ImportPackage");System.Console.WriteLine(args[0]+":pass");return 0;}catch(System.Exception e){System.Console.Error.WriteLine(e);return 1;}}
@@ -171,7 +167,7 @@ def importer_probe(tmp_path_factory):
     cs = output / "Probe.cs"
     cs.write_text(production + STUBS + RUNNER, encoding="utf-8")
     dll = output / "Probe.dll"
-    command = [str(base / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:8.0", f"-out:{dll}", *[f"-r:{p}" for p in references[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs)]
+    command = [str(base / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:8.0", f"-out:{dll}", *[f"-r:{p}" for p in references[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     shutil.copy2(newtonsoft, output / newtonsoft.name)

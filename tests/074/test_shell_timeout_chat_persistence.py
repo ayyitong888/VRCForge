@@ -22,6 +22,9 @@ def test_source_task_loop_shell_failure_plan_has_explicit_field():
         "terminationFailed": False,
     })
     assert prepared is not None
+    outcome = prepared["taskContinuation"]["completion"]["outcome"]
+    assert "timeout" in outcome["why"]
+    assert outcome["next"]["action"] == "follow_instruction"
     plan = prepared["taskContinuation"]["terminalPlan"]
     assert plan["nextStep"] == "tool_failed"
     assert plan["shellNeeded"] is False

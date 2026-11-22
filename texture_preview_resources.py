@@ -22,10 +22,14 @@ MAX_PREVIEW_BYTES = 1024 * 1024
 INTERPRETATION = "Encoded source image RGBA thumbnail; not Unity importer, GPU, shader or material output."
 
 
+class SourceByteLimitExceeded(ValueError):
+    pass
+
+
 def _read_bounded(path, maximum):
     identity = _stat_identity(path, kind="Texture preview source file")
     if not 0 < identity["size"] <= maximum:
-        raise ValueError("Texture preview source exceeds its byte limit.")
+        raise SourceByteLimitExceeded("Texture preview source exceeds its byte limit.")
     with path.open("rb") as handle:
         opened = os.fstat(handle.fileno())
         if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (identity["device"], identity["inode"], identity["size"], identity["mtimeNs"]):

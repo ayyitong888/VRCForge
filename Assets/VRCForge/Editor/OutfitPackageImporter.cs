@@ -179,9 +179,9 @@ namespace VRCForge.Editor
                         }
                         AssetDatabase.ImportPackage(packagePath, parameters.interactive ?? false);
                     }
-                    catch
+                    catch (Exception exception)
                     {
-                        CompleteFailedJob(job, "unitypackage_import_start_failed");
+                        CompleteFailedJob(job, "unitypackage_import_start_failed", exception.Message);
                         throw;
                     }
                     finally
@@ -209,9 +209,9 @@ namespace VRCForge.Editor
                         BuildPendingPayload(job));
                 }
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                return VRCForgeToolResult.Failed(failureCode);
+                return VRCForgeToolResult.FailedWithException(failureCode, exception.Message, exception);
             }
         }
 
@@ -412,7 +412,7 @@ namespace VRCForge.Editor
             var job = ActiveJobForEvent(packageName);
             if (job != null)
             {
-                CompleteFailedJob(job, "unitypackage_async_failed");
+                CompleteFailedJob(job, "unitypackage_async_failed", errorMessage);
             }
         }
 
@@ -421,7 +421,7 @@ namespace VRCForge.Editor
             var job = ActiveJobForEvent(packageName);
             if (job != null)
             {
-                CompleteFailedJob(job, "unitypackage_async_cancelled");
+                CompleteFailedJob(job, "unitypackage_async_cancelled", "Unity reported that the package import was cancelled.");
             }
         }
 
@@ -439,7 +439,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void CompleteFailedJob(ImportJob job, string reason)
+        private static void CompleteFailedJob(ImportJob job, string reason, string message)
         {
             CompleteJob(job, "error", new JObject
             {
@@ -448,6 +448,7 @@ namespace VRCForge.Editor
                 ["status"] = "error",
                 ["jobId"] = job.jobId,
                 ["reason"] = reason,
+                ["error"] = message,
                 ["retryable"] = false,
                 ["mutationStarted"] = job.mutationStarted,
                 ["committed"] = job.mutationStarted,
@@ -607,14 +608,7 @@ namespace VRCForge.Editor
                 job.readbackAttemptedUtc = DateTime.UtcNow;
                 job.readbackFailureCode = code ?? "unitypackage_readback_pending";
                 job.readbackFailureReason = exception?.Message ?? "UnityPackage asset readback is incomplete.";
-                var prefix = "Expected imported asset readback failed for '";
-                if (job.readbackFailureReason.StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    var end = job.readbackFailureReason.IndexOf("':", prefix.Length, StringComparison.Ordinal);
-                    job.readbackFailurePath = end > prefix.Length
-                        ? job.readbackFailureReason.Substring(prefix.Length, end - prefix.Length)
-                        : "";
-                }
+                job.readbackFailurePath = (exception as AssetReadbackException)?.AssetPath ?? "";
                 if (job.importCompletedObserved
                     && !EditorApplication.isCompiling && !EditorApplication.isUpdating)
                 {
@@ -731,6 +725,17 @@ namespace VRCForge.Editor
             return paths;
         }
 
+        private sealed class AssetReadbackException : InvalidOperationException
+        {
+            internal string AssetPath { get; }
+
+            internal AssetReadbackException(string assetPath, string evidence)
+                : base($"Expected imported asset readback failed for '{assetPath}': {evidence}")
+            {
+                AssetPath = assetPath;
+            }
+        }
+
         private static List<object> ReadExpectedAssets(IEnumerable<string> expectedPaths)
         {
             var paths = (expectedPaths ?? Array.Empty<string>()).ToList();
@@ -747,16 +752,14 @@ namespace VRCForge.Editor
                     assetPath.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(absoluteAssetPath))
                 {
-                    throw new InvalidOperationException(
-                        $"Expected imported asset readback failed for '{assetPath}': fileExists=false, assetType=not_checked, guidLength=0.");
+                    throw new AssetReadbackException(assetPath, "fileExists=false, assetType=not_checked, guidLength=0.");
                 }
                 var assetType = AssetDatabase.GetMainAssetTypeAtPath(assetPath);
                 var guid = (AssetDatabase.AssetPathToGUID(assetPath) ?? string.Empty).Trim().ToLowerInvariant();
                 if (assetType == null || guid.Length != 32 || !IsLowerHex(guid))
                 {
-                    throw new InvalidOperationException(
-                        $"Expected imported asset readback failed for '{assetPath}': "
-                        + $"assetType={(assetType == null ? "missing" : assetType.FullName ?? assetType.Name)}, "
+                    throw new AssetReadbackException(assetPath,
+                        $"assetType={(assetType == null ? "missing" : assetType.FullName ?? assetType.Name)}, "
                         + $"guidLength={guid.Length}.");
                 }
                 receipts.Add(new { assetPath, guid, assetType = assetType.FullName ?? assetType.Name });

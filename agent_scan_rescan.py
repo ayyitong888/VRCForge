@@ -133,6 +133,10 @@ def _public_projection(tool: str, payload: dict) -> dict:
     return payload
 
 
+class SnapshotDigestMismatch(ValueError):
+    """The Core rejected an explicitly guarded continuation."""
+
+
 def direct_scan(project: str, tool: str, arguments: dict) -> dict:
     """One authenticated DirectRead; never load or write a latest artifact."""
     client = UnityMcpCoreClient(project, timeout_seconds=15, allow_previous_contract=True)
@@ -141,6 +145,8 @@ def direct_scan(project: str, tool: str, arguments: dict) -> dict:
     if envelope.get("isError") is True or not isinstance(structured, dict) \
             or structured.get("success") is not True or not isinstance(structured.get("data"), dict):
         message = str((structured or {}).get("message", "Read-only scan failed.")) if isinstance(structured, dict) else "Read-only scan failed."
+        if isinstance(structured, dict) and structured.get("code") == "snapshot_digest_mismatch":
+            raise SnapshotDigestMismatch(message)
         raise ValueError(message)
     return _public_projection(tool, structured["data"])
 
@@ -242,11 +248,10 @@ class ScanRescanVerifier:
         digest_mismatch = False
         try:
             fresh = direct_scan(project, step["tool"], arguments)
-        except Exception as exc:
+        except SnapshotDigestMismatch:
             # Guard rejection means the old selection is expired, not a valid
             # empty result. Restart the same selection from its first page.
-            if "expectedSnapshotDigest" not in arguments or "snapshot" not in str(exc).lower() \
-                    or not any(word in str(exc).lower() for word in ("changed", "mismatch", "match")):
+            if "expectedSnapshotDigest" not in arguments:
                 return {"reason": "comparison_unavailable"}
             arguments.pop("expectedSnapshotDigest")
             for key in ("offset", "clipOffset", "bindingOffset", "keyOffset"):
@@ -257,6 +262,8 @@ class ScanRescanVerifier:
                 fresh = direct_scan(project, step["tool"], arguments)
             except Exception:
                 return {"reason": "comparison_unavailable"}
+        except Exception:
+            return {"reason": "comparison_unavailable"}
         try:
             if not eligible({**step, "result": fresh}, arguments):
                 return {"reason": "comparison_unavailable"}

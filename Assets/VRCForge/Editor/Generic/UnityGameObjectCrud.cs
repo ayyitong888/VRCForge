@@ -477,6 +477,7 @@ namespace VRCForge.Editor
         {
             var p = (@params ?? new JObject()).ToObject<ReparentGameObjectParameters>() ?? new ReparentGameObjectParameters();
             var mutationStarted = false;
+            var readbackFailure = false;
             SavedSceneSnapshot beforeScene = null;
             GameObject target = null;
             Transform oldParent = null;
@@ -646,6 +647,7 @@ namespace VRCForge.Editor
                 }
                 if (readbackMismatches.Count > 0)
                 {
+                    readbackFailure = true;
                     throw new InvalidOperationException(
                         "The reparented GameObject persisted readback was not exact. Mismatches: "
                         + string.Join(", ", readbackMismatches)
@@ -716,9 +718,6 @@ namespace VRCForge.Editor
                 {
                     restored = false;
                 }
-                var readbackFailure = ex.Message.IndexOf(
-                    "persisted readback was not exact",
-                    StringComparison.OrdinalIgnoreCase) >= 0;
                 return VRCForgeToolResult.FailedWithException(readbackFailure ? "reparent_persisted_readback_mismatch" : "reparent_gameobject_failed",
                     $"Reparent GameObject failed: {ex.Message}",
                     ex,

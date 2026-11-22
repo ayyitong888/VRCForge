@@ -197,7 +197,8 @@ def external_rejection(
         temporary_cleanup_required=False if mutation_started is False else None,
         raw_result=raw_result,
         exception=exception,
-        details=details,
+        details={**(details or {}), **{key: compatibility[key] for key in ("nextAction", "recoveryToolCall", "recoveryToolCalls") if key in compatibility}},
+        surface="stdio",
     )
     error_field = error_object["error"]
     if isinstance(error_field, Mapping):
@@ -214,11 +215,13 @@ def external_rejection(
         "committed": error_object["committed"],
         "commitState": error_object["commitState"],
         **compatibility,
+        **{key: error_object[key] for key in ("what", "why", "next")},
     }
     payload["outcome"] = normalize_agent_tool_result(
         payload,
         fallback_summary=str(error_object.get("error") or error or status),
         write=operation_kind == "write",
+        surface="stdio",
     )
     return payload
 
@@ -1988,6 +1991,7 @@ def run_stdio_server(
     router_2026 = Mcp2026Router(
         lambda params: list_tools(params, stable=True),
         call_modern_tool,
+        surface="stdio",
         server_name=DEFAULT_SERVER_NAME,
         server_version=read_vrcforge_version(),
         server_instructions=STDIO_SERVER_INSTRUCTIONS,

@@ -1489,15 +1489,14 @@ namespace VRCForge.Editor
                 });
         }
 
-        internal static string DedicatedConfigurationGuidance(string componentType)
+        internal static JObject InspectFailedPropertyTarget(string path)
         {
-            var type = (componentType ?? string.Empty).Split(',')[0].Trim();
-            if (type.StartsWith("nadena.dev.modular_avatar.core.", StringComparison.Ordinal)
-                || type.StartsWith("ModularAvatar", StringComparison.Ordinal))
-                return "For MA configuration, use vrcforge_inspect_modular_avatar_component, then vrcforge_preview_add_modular_avatar_component and vrcforge_add_modular_avatar_component with action=update, the inspected componentIndex and expectedComponentGlobalObjectId for an existing instance. Do not add a duplicate to work around this rejection.";
-            if (type == "VRCFury" || type == "VF.Model.VRCFury" || type.StartsWith("VF.Component.", StringComparison.Ordinal))
-                return "Use vrcforge_scan_vrcfury to inspect the feature. For a NEW Toggle or Armature Link use vrcforge_preview_component_feature then vrcforge_create_component_feature. Editing/deleting existing VRCFury features is unsupported by that dedicated writer: report the capability gap; do not retry generic set_property or recreate/duplicate the feature.";
-            return null;
+            return string.IsNullOrWhiteSpace(path?.Trim('/', '\\'))
+                ? ToolFailureGuidance.Instruction("Select the exact GameObject hierarchy path whose component you want to inspect.")
+                : ToolFailureGuidance.Call("vrcforge_get_gameobject", new JObject
+                {
+                    ["projectPath"] = CheckpointPrepareTool.ProjectRoot(), ["gameObjectPath"] = path,
+                });
         }
 
         internal static string SafeExceptionMessage(Exception exception)
@@ -1661,9 +1660,7 @@ namespace VRCForge.Editor
                         componentIndex = p.componentIndex ?? 0,
                         propertyPath = p.propertyPath,
                         serializedPropertyPath = p.serializedPropertyPath,
-                        nextAction = ComponentCrudCore.DedicatedConfigurationGuidance(p.componentType) ?? (p.includeCheckpointScope == true
-                            ? "Use the reported checkpoint-owner or field reason to correct this request. Component callbacks require a project checkpoint, not an alternative avatar structure. If the loaded Core still rejects a valid serialized field, update the Core before retrying."
-                            : "Inspect the reported component/member, field type and requested path. Use serializedPropertyPath for serialized data; correct the specific cause in the exception before retrying."),
+                        next = ComponentCrudCore.InspectFailedPropertyTarget(p.gameObjectPath),
                     });
             }
         }
@@ -2886,9 +2883,7 @@ namespace VRCForge.Editor
                         cleanup,
                         mutationApplied);
                 }
-                var selectedSceneIsDirty = ex.Message.IndexOf(
-                    "unsaved changes",
-                    StringComparison.OrdinalIgnoreCase) >= 0;
+                var selectedSceneIsDirty = ex is UnsavedSceneException;
                 return VRCForgeToolResult.RejectedBeforeMutation(
                     selectedSceneIsDirty
                         ? "scene_unsaved_changes"
@@ -2907,9 +2902,9 @@ namespace VRCForge.Editor
                         serializedPropertyPath = serializedPath ? propertyPath : null,
                         exceptionType = ex.GetType().FullName,
                         reason = ex.Message,
-                        recommendedAction = selectedSceneIsDirty
-                            ? "Save or revert the selected scene, then retry the exact same tool call."
-                            : ComponentCrudCore.DedicatedConfigurationGuidance(p.componentType) ?? "Read the reported component field using vrcforge_get_property. Correct the exact path or value type in this request; for nested data and object references use serializedPropertyPath and the returned field type. Do not replace the avatar design to bypass a tool rejection."
+                        next = selectedSceneIsDirty
+                            ? ToolFailureGuidance.Instruction("Choose whether to save or revert the selected scene's pending changes in Unity.")
+                            : ComponentCrudCore.InspectFailedPropertyTarget(p.gameObjectPath)
                     },
                     exception: ex);
             }

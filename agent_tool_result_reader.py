@@ -534,6 +534,10 @@ def _unavailable_field_page(
         "jsonPointer": error.pointer,
         "errorCode": "result_pointer_unavailable",
         "error": "Requested result field is unavailable",
+        "what": "The requested result field could not be read.",
+        "why": "The supplied JSON pointer did not resolve to a retained field.",
+        "next": {"action": "call_tool", "tool": TOOL_NAME, "arguments": {
+            "resultRef": result_ref, "source": source, "jsonPointer": error.parent_pointer, "offset": 0}},
         "availableFields": fields,
         "interpretation": "Choose one of the bounded availableFields pointers and retry the same resultRef. No result values were returned.",
     }

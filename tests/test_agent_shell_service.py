@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import shutil
 import subprocess
 import threading
 import time
@@ -305,7 +306,8 @@ def test_rejected_unity_cwd_exposes_bounded_planner_recovery_details(tmp_path: P
     details = result["errorDetails"]["error"]
     assert details["code"] == "unity_project_shell_scope"
     assert details["likelyCauses"] == ["The effective Shell cwd is inside a registered Unity project."]
-    assert details["nextActions"] == ["Set an explicit host cwd outside registered Unity projects, or choose a project-scoped action."]
+    assert details["nextActions"] == [result["next"]["instruction"]]
+    assert "outside all Unity projects" in details["nextActions"][0]
     assert str(current) not in repr(details)
 
 
@@ -574,10 +576,9 @@ def test_environment_path_into_unity_project_is_protected_before_spawn(tmp_path:
         "env": {"TARGET": str(target)},
     }
     classification = shell.classify(params)
-    assert classification["risk"] == "high"
+    assert classification["risk"] == "reject"
     assert classification["projectRoot"] == str(project.resolve())
-    with pytest.raises(AgentShellError, match="environment override"):
-        shell.execute(params)
+    assert "environment override" in shell.execute(params)["why"]
     assert approvals.requests == []
     assert processes.processes == []
 
@@ -652,18 +653,62 @@ def test_unity_shell_approval_cannot_outlive_its_transaction(
     project = tmp_path / "UnityProject"
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)
-    with pytest.raises(AgentShellError, match="Unity-project shell"):
-        shell.execute(
-            {
-                "command": "Set-Content Assets/value.txt changed",
-                "projectRoot": str(project),
-                "cwd": str(project),
-                "workspace_root": str(project),
-                **extra,
-            }
-        )
+    result = shell.execute({
+        "command": "Set-Content Assets/value.txt changed", "projectRoot": str(project),
+        "cwd": str(project), "workspace_root": str(project), **extra,
+    })
+    assert result["errorCode"] == "unity_project_shell_transaction"
+    assert "policy" in result["why"]
+    assert "outside" in result["next"]["instruction"] and "import" in result["next"]["instruction"]
     assert approvals.requests == []
     assert processes.processes == []
+
+
+@pytest.mark.skipif(not (shutil.which("pwsh") or shutil.which("powershell")), reason="native PowerShell")
+def test_native_grammar_drives_scoped_classification(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
+    shell, approvals, processes, _ = service(tmp_path)
+    shell.bind_project_path_guard(lambda: UnityPathGuard([project], current_root=project))
+    command = "if($true){'name: '+$null}else{$false}"
+    assert not tokenize_command(command)
+    args = {"command": command, "cwd": str(project), "projectRoot": str(project)}
+    pending = shell.execute(args, unity_project_access=True)
+    assert pending["status"] == "pending_approval"
+    assert pending["classification"]["projectRoot"] == str(project.resolve())
+    assert approvals.requests[0].arguments["command"] == command
+    assert not processes.processes
+    invalid = shell.classify({**args, "command": "'unclosed"}, unity_project_access=True)
+    assert "PowerShell syntax error" in invalid["why"]
+    assert invalid["next"]["action"] == "follow_instruction"
+
+
+@pytest.mark.skipif(not (shutil.which("pwsh") or shutil.which("powershell")), reason="native PowerShell")
+@pytest.mark.parametrize("session", [False, True])
+def test_long_script_runs_from_external_temporary_file_and_is_removed(tmp_path: Path, session: bool) -> None:
+    shell, approvals, _, _ = service(tmp_path)
+    shell._process = agent_shell_service.default_shell_process_ports()
+    command = "# " + "x" * 4100 + "\nWrite-Output $PSCommandPath\nWrite-Output (Get-Location).Path"
+    if session:
+        expected_cwd = tmp_path
+        execution = shell.execute({"command": command, "cwd": str(expected_cwd), "yieldMs": 10000})
+        assert execution["status"] == "executed"
+        result = execution["result"]
+    else:
+        expected_cwd = tmp_path / "project"
+        for marker in ("Assets", "Packages", "ProjectSettings"):
+            (expected_cwd / marker).mkdir(parents=True)
+        args = {"command": command, "cwd": str(expected_cwd), "projectRoot": str(expected_cwd)}
+        assert shell.execute(args, unity_project_access=True)["status"] == "pending_approval"
+        payload = approvals.requests[0].arguments
+        assert payload["command"] == command and payload["projectRoot"] == str(expected_cwd)
+        result = shell.execute_payload(payload)
+    assert result["ok"], result
+    script, cwd = result["stdout"].strip().splitlines()
+    assert Path(script).suffix == ".ps1" and not Path(script).is_relative_to(tmp_path)
+    assert Path(cwd) == expected_cwd
+    assert not Path(script).exists()
 
 
 def test_high_risk_approval_binds_command_cwd_workspace_timeout_and_hashes(tmp_path: Path) -> None:

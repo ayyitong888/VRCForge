@@ -307,6 +307,7 @@ def _available_memory_items(observe: Mapping[str, object]) -> list[dict[str, obj
 def _planner_operation_facts(outcome):
     facts = {}
     for key in (
+        "what", "why", "next",
         "success",
         "status",
         *OPERATION_PROGRESS_FIELDS,

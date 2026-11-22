@@ -25,6 +25,7 @@ from agent_mcp_2026 import (
     is_jsonrpc_notification,
 )
 from external_tool_result_contract import build_external_tool_error
+from tool_failure_guidance import search_error
 from operation_context import public_tool_receipt
 from external_mcp_result_projection import RESOURCE_SELECTION, TOOL_SELECTION, project_prompt, project_resource, project_result, project_tool, resource_selection, resource_uri_without_selection, result_mode, result_resource_links, select_tools, tool_names
 from dashboard_foundation import read_vrcforge_version
@@ -88,6 +89,7 @@ def _error(
         failure_layer="external_mcp_protocol",
         failure_phase=failure_phase,
         operation_kind="protocol",
+        surface="stdio",
         tool_routing_started=tool_routing_started,
         mutation_started=mutation_started,
         committed=committed,
@@ -99,7 +101,7 @@ def _error(
     )
     # Preserve protocol-specific facts at their original data keys while the
     # same object also carries the canonical VRCForge rejection contract.
-    error["data"] = {**error_object, **context}
+    error["data"] = {**error_object, **context, **{k: error_object[k] for k in ("what", "why", "next")}}
     return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
@@ -349,7 +351,10 @@ class McpStandardRouter:
                 allowed = set(catalogue)
                 resolved_name = self._tool_name_resolver(name) if self._tool_name_resolver is not None else name
                 if name not in allowed and resolved_name not in allowed:
-                    raise McpStandardError(-32602, "Tool is not exposed by this MCP server")
+                    raise McpStandardError(-32602, "Tool is not exposed by this MCP server", {
+                        "what": "The requested tool could not be dispatched.",
+                        "why": f"{name} is absent from the exposed tool catalogue.",
+                        "next": search_error(name, "stdio")})
                 revision_before = (
                     self._tool_list_revision()
                     if self._tool_list_revision is not None
@@ -374,7 +379,7 @@ class McpStandardRouter:
                 )
                 raw_result = await _resolve(self._tool_call(str(resolved_name), dict(arguments)))
                 result = _strict_json_clone(
-                    public_tool_receipt(raw_result, write=is_write, tool=str(resolved_name))
+                    public_tool_receipt(raw_result, write=is_write, tool=str(resolved_name), surface="stdio")
                 )
                 revision_after = (
                     self._tool_list_revision()

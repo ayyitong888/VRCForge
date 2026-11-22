@@ -22,6 +22,7 @@ from texture_preview_resources import (
     MAX_PREVIEW_BYTES,
     MAX_SOURCE_BYTES,
     MAX_SOURCE_PIXELS,
+    SourceByteLimitExceeded,
     _read_bounded,
 )
 
@@ -143,9 +144,9 @@ def _read_file_limited(path: Path, limit: int) -> bytes:
         return _read_bounded(path, limit)
     except LocalImageReadError:
         raise
+    except SourceByteLimitExceeded as exc:
+        raise LocalImageReadError(f"Image source exceeds the {limit}-byte source limit.", reason="image_source_too_large") from exc
     except (OSError, ValueError) as exc:
-        if "exceeds its byte limit" in str(exc):
-            raise LocalImageReadError(f"Image source exceeds the {limit}-byte source limit.", reason="image_source_too_large") from exc
         raise LocalImageReadError("Image file could not be read.", reason="file_unreadable") from exc
 
 

@@ -1,0 +1,81 @@
+"""The actionable part of a failed tool receipt, shared by its transports."""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+import sys
+from typing import Any
+
+
+def instruction(text: str) -> dict:
+    return {"action": "follow_instruction", "instruction": text}
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def search_error(error: str, surface: str) -> dict:
+    if surface == "http":
+        return {**instruction(f"Call tools/list and search the returned catalogue using this error: {error}"),
+                "method": "tools/list", "query": error}
+    if surface == "stdio":
+        tool, arguments = "vrcforge_list_tool_blocks", {"query": error}
+    else:
+        tool, arguments = "load_internal_tool_block", {"query": error, "tools": []}
+    return {"action": "call_tool", "tool": tool, "arguments": arguments}
+
+
+def validate_failure_guidance(fields: Mapping, *, error: str, surface: str) -> dict:
+    what, why, route = _text(fields.get("what")), _text(fields.get("why")), fields.get("next")
+    valid = isinstance(route, Mapping) and (
+        route.get("action") == "call_tool" and _text(route.get("tool"))
+        and isinstance(route.get("arguments"), Mapping)
+        or route.get("action") == "follow_instruction" and _text(route.get("instruction"))
+    )
+    missing = [key for key, value in (("what", what), ("why", why), ("next", valid)) if not value]
+    if missing and (sys.flags.dev_mode or not getattr(sys, "frozen", False)):
+        raise ValueError(f"Incomplete tool failure guidance: {', '.join(missing)}")
+    diagnosis = why or _text(error) or what or "The tool did not report a cause."
+    return {"what": what or "Tool execution failed.", "why": diagnosis,
+            "next": deepcopy(route) if valid else search_error(diagnosis, surface)}
+
+
+def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
+                     default_next: Mapping | None, surface: str = "internal",
+                     declared: Mapping | None = None) -> dict:
+    """Use the originating producer's guidance before projecting older domain receipts."""
+    for source in (sources if declared is None else [declared]):
+        if source is declared or any(key in source for key in ("what", "why", "next")):
+            fields = validate_failure_guidance(source, error=why, surface=surface)
+            route = fields["next"]
+            # Core and gateway share facts with consumers that expose different catalogues.
+            if route.get("method") == "tools/list" and _text(route.get("query")):
+                fields["next"] = search_error(route["query"], surface)
+            elif route.get("tool") in {"vrcforge_list_tool_blocks", "vrcforge_load_internal_tool_block", "load_internal_tool_block"}:
+                args = route.get("arguments", {})
+                if _text(args.get("query")) and not (set(args) - {"query", "tools"}) and not args.get("tools"):
+                    fields["next"] = search_error(args["query"], surface)
+            return fields
+    # The source may offer several independently valid calls. Expose the first
+    # executable step and leave its siblings in the original receipt.
+    route = None
+    for source in sources:
+        for key in ("recoveryToolCall", "recoveryToolCalls", "loadCalls", "nextAction", "nextActions", "recommendedAction"):
+            item = source.get(key)
+            if key in {"recoveryToolCalls", "loadCalls"} and isinstance(item, list) and item:
+                item = item[0]
+            if isinstance(item, Mapping):
+                tool = _text(item.get("tool") or item.get("name"))
+                if tool and isinstance(item.get("arguments"), Mapping):
+                    route = {"action": "call_tool", "tool": tool, "arguments": item["arguments"]}
+                    break
+            if route is None:
+                if isinstance(item, (list, tuple)):
+                    item = " ".join(_text(part) for part in item).strip()
+                if _text(item):
+                    route = instruction(item)
+        if route:
+            break
+    return validate_failure_guidance({"what": what, "why": why, "next": route or default_next},
+                                     error=why, surface=surface)

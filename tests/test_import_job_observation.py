@@ -65,6 +65,7 @@ def test_poll_observation_failure_explains_existing_submission_and_exact_next_re
     assert result["nextAction"] == {"tool": "vrcforge_get_unitypackage_import_status",
                                     "arguments": {"projectPath": "Project", "jobId": "a"*32}}
     assert result["pending"] is True
+    assert result["what"] and result["why"] and result["next"] == {"action": "call_tool", **result["nextAction"]}
     assert result["safeToRetry"] is False
     from agent_tool_result_contract import normalize_agent_tool_result
     from agent_gateway import AgentGateway

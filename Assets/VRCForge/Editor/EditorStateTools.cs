@@ -856,8 +856,22 @@ namespace VRCForge.Editor
                 ["status"] = record["status"]?.DeepClone() ?? new JValue("unknown"),
                 ["toolName"] = record["tool"]?.DeepClone() ?? JValue.CreateNull(),
             };
-            if (string.Equals((string)record["status"], "done", StringComparison.Ordinal)) result["result"] = record["after"]?.DeepClone() ?? JValue.CreateNull();
+            if (string.Equals((string)record["status"], "done", StringComparison.Ordinal)) result["result"] = PublicWriteResult(record);
             if (record["error"] != null && record["error"].Type != JTokenType.Null) result["error"] = record["error"].DeepClone();
+            if (ToolFailureGuidance.IsFailure(result))
+                ToolFailureGuidance.Attach(result, "The Unity write outcome could not be confirmed.", result);
+            return result;
+        }
+
+        // A persisted receipt may have been created by an older Core.
+        private static JToken PublicWriteResult(JObject record)
+        {
+            var result = record["after"]?.DeepClone() ?? JValue.CreateNull();
+            if (!(result is JObject envelope) || envelope["isError"]?.Type != JTokenType.Boolean
+                || !(bool)envelope["isError"] || !(envelope["structuredContent"] is JObject failure)
+                || failure["next"] != null) return result;
+            ToolFailureGuidance.Attach(failure, (string)failure["error"] ?? "The Unity tool failed.", failure["data"] as JObject);
+            envelope["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = failure.ToString(Newtonsoft.Json.Formatting.None) });
             return result;
         }
 
@@ -902,13 +916,15 @@ namespace VRCForge.Editor
                 ["job_id"] = record["job_id"]?.DeepClone() ?? JValue.CreateNull(),
                 ["tool"] = record["tool"]?.DeepClone(),
                 ["before"] = record["before"]?.DeepClone() ?? new JObject(),
-                ["after"] = record["after"]?.DeepClone() ?? JValue.CreateNull(),
+                ["after"] = PublicWriteResult(record),
                 ["status"] = record["status"]?.DeepClone() ?? new JValue("failed"),
             };
             if (record["error"] != null && record["error"].Type != JTokenType.Null)
             {
                 payload["error"] = record["error"].DeepClone();
             }
+            if (ToolFailureGuidance.IsFailure(payload))
+                ToolFailureGuidance.Attach(payload, "The asynchronous Unity job did not complete successfully.", payload);
             return payload;
         }
 

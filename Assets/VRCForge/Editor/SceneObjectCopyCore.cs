@@ -429,7 +429,7 @@ namespace VRCForge.Editor
             var sceneMatch = matches[0];
             if (!allowDirtyScene && sceneMatch.isDirty)
             {
-                throw new SceneObjectCopyException("The selected scene has unsaved changes.");
+                throw new UnsavedSceneException();
             }
             return sceneMatch;
         }
@@ -1725,7 +1725,12 @@ namespace VRCForge.Editor
         }
     }
 
-    internal sealed class SceneObjectCopyException : InvalidOperationException
+    internal sealed class UnsavedSceneException : SceneObjectCopyException
+    {
+        internal UnsavedSceneException() : base("The selected scene has unsaved changes.") { }
+    }
+
+    internal class SceneObjectCopyException : InvalidOperationException
     {
         internal bool CheckpointRestoreRequired { get; }
 

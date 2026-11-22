@@ -20,12 +20,16 @@ def test_core_protocol_errors_keep_rpc_and_private_failures_distinct(tmp_path):
         "private static VRCForgeMcpMetadataError ValidateModernMetadata(",
         "private static JObject Error(",
     ))
+    guidance = method((Path(__file__).resolve().parents[1] /
+                       "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs").read_text(encoding="utf-8"),
+                      "internal static class ToolFailureGuidance")
     compile_probe(tmp_path, r'''
 using System;
 using System.Globalization;
 using System.Net.Sockets;
 using Newtonsoft.Json.Linq;
 
+GUIDANCE
 class Probe {
     private sealed class VRCForgeMcpProtocolException : Exception { }
     const string descriptorProjectId = "project", descriptorInstanceId = "instance";
@@ -103,4 +107,4 @@ class Probe {
         return failures == 0 ? 0 : 1;
     }
 }
-'''.replace("MEMBERS", members), 12)
+'''.replace("MEMBERS", members).replace("GUIDANCE", guidance), 12)

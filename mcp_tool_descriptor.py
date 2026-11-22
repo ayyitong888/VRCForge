@@ -145,6 +145,11 @@ def execution_target_recovery(
         next_action += " Prepare a fresh preview and obtain the required approval for the new binding."
     return {
         "recoveryAction": "rediscover_target",
+        "what": "The execution target could not be bound.",
+        "why": str(error.get("error") or error["errorCode"]),
+        "next": ({"action": "call_tool", "tool": "vrcforge_list_execution_targets",
+                  "arguments": {"projectPath": project, "scope": scope}} if project else
+                 {"action": "follow_instruction", "instruction": "Provide the intended projectPath and list the current execution targets."}),
         "safeToRetry": False,
         "nextAction": next_action if project else "Provide arguments.projectPath for the intended Unity project, then list and bind the exact candidate.",
         "recoveryTool": "vrcforge_list_execution_targets",
@@ -227,7 +232,16 @@ def _result_schema(write: bool) -> dict[str, Any]:
             "readbackState": {"type": "string"},
             "cleanupState": {"type": "string"},
             "retryable": {"type": "boolean"},
-            "nextAction": {"type": ["string", "null"]},
+            "what": {"type": "string", "minLength": 1},
+            "why": {"type": "string", "minLength": 1},
+            "next": {"type": "object", "oneOf": [
+                {"required": ["action", "tool", "arguments"], "properties": {
+                    "action": {"const": "call_tool"}, "tool": {"type": "string", "minLength": 1},
+                    "arguments": {"type": "object"}}},
+                {"required": ["action", "instruction"], "properties": {
+                    "action": {"const": "follow_instruction"}, "instruction": {"type": "string", "minLength": 1}}},
+            ]},
+            "nextAction": {"type": ["string", "object", "array", "null"]},
             "beforeResource": {"type": ["string", "null"]},
             "afterResource": {"type": ["string", "null"]},
             "diffResource": {"type": ["string", "null"]},

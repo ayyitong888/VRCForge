@@ -5304,6 +5304,7 @@ class AgentGateway:
             }
             if outcome_status == "failed":
                 response["error"] = outcome["summary"]
+                response.update({key: outcome[key] for key in ("what", "why", "next")})
                 if isinstance(result, Mapping):
                     # Project the same lossless rejection facts that the
                     # external MCP boundary exposes, while retaining the
@@ -5390,6 +5391,7 @@ class AgentGateway:
                 fallback_summary=tool.description,
                 write=tool.write,
             )
+            response.update({key: response["outcome"][key] for key in ("what", "why", "next")})
             if request_trace is not None:
                 response["requestTrace"] = request_trace
             return response
@@ -8960,6 +8962,9 @@ class AgentGateway:
                         failure_facts = {
                             "code": error_code,
                             "message": checkpoint_correction_block_reason,
+                            "what": "The checkpoint correction could not be applied.",
+                            "why": checkpoint_correction_block_reason,
+                            "next": {"action": "follow_instruction", "instruction": "Review the original checkpoint choice and obtain the user's decision for the requested scope."},
                             "toolRoutingStarted": False,
                             "mutationStarted": False,
                             "committed": False,
@@ -8979,6 +8984,7 @@ class AgentGateway:
                                 "status": correction_status,
                                 "summary": checkpoint_correction_block_reason,
                                 "error": dict(failure_facts),
+                                **{key: failure_facts[key] for key in ("what", "why", "next")},
                             },
                             **({"writeFailure": dict(failure_facts)} if checkpoint_correction_retryable else {}),
                         }

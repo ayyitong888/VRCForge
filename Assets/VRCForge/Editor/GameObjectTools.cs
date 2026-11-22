@@ -180,7 +180,7 @@ namespace VRCForge.Editor
             if (!string.IsNullOrWhiteSpace(expectedSnapshotDigest)
                 && !string.Equals(expectedSnapshotDigest, snapshotDigest, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException("Avatar item snapshot changed; restart the scan from offset 0 before continuing.");
+                throw new VRCForgeToolException("snapshot_digest_mismatch", "Avatar item snapshot changed; restart the scan from offset 0 before continuing.");
             }
 
             var page = PageItems(orderedItems, offset, maxItems);

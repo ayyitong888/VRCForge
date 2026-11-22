@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 from agent_tool_result_contract import normalize_agent_tool_result
+from tool_failure_guidance import search_error
 from external_tool_result_contract import (
     build_external_tool_error,
     canonical_result_facts,
@@ -138,6 +139,9 @@ class AgentRuntimeSkillExecutor:
                 payload["ok"] = False
                 payload["status"] = "failed"
                 payload.setdefault("error", outcome["summary"])
+        outcome = payload["outcome"]
+        if outcome.get("what"):
+            payload.update({key: outcome[key] for key in ("what", "why", "next")})
         return payload
 
     def _exception_evidence(self, tool: RuntimeSkillTool, error: Exception) -> dict[str, Any]:
@@ -201,6 +205,9 @@ class AgentRuntimeSkillExecutor:
                 "status": "blocked",
                 "tool": tool_name,
                 "error": f"Unknown skill: {tool_name}",
+                "what": "The requested skill could not be loaded.",
+                "why": f"No available skill is registered as {tool_name}.",
+                "next": search_error(tool_name, "internal"),
             }
             return payload
         user_activated_tool = bool(

@@ -450,6 +450,9 @@ def test_execute_rejects_file_entry_without_asset_payload_after_import(
     assert result["commitState"] == "partial"
     assert result["checkpointRecoveryRequired"] is True
     assert "asset payload is missing for file" in result["error"]
+    assert result["why"] == result["error"]
+    assert result["next"]["action"] == "follow_instruction"
+    assert "Do not resubmit" in result["next"]["instruction"]
 
 
 def test_preparer_seals_direct_unitypackage_and_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1143,11 +1146,8 @@ def test_preparer_rejects_empty_inventory_for_one_queued_package(tmp_path: Path)
         )
 
 
-@pytest.mark.parametrize("asset_suffix,next_tool", [
-    (".prefab", "vrcforge_add_outfit"),
-    (".mat", "vrcforge_get_asset_info"),
-])
-def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asset_suffix: str, next_tool: str) -> None:
+@pytest.mark.parametrize("asset_suffix", [".prefab", ".mat"])
+def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asset_suffix: str) -> None:
     project = _project(tmp_path)
     bundle = tmp_path / "bundle.zip"
     asset_path = "Assets/Outfits/Dress" + asset_suffix
@@ -1188,7 +1188,7 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["ok"] is True
-    assert result["nextTool"] == next_tool
+    assert "nextTool" not in result and "nextAction" not in result
     assert result["importedPrefabCount"] == int(asset_suffix == ".prefab")
     assert result["importedMaterialCount"] == int(asset_suffix == ".mat")
     assert not temporary_package.exists()
@@ -1206,7 +1206,7 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
     result = _approved().execute(prepared)
     assert result["ok"] is True
     assert result["importedPrefabCandidates"] == ["Assets/VRCForge/ImportedOutfits/Dress.prefab"]
-    assert result["nextTool"] == "vrcforge_add_outfit"
+    assert "nextTool" not in result
     assert (project / "Assets" / "VRCForge" / "ImportedOutfits" / "Dress.prefab").read_bytes() == b"prefab"
 
 
@@ -1433,7 +1433,7 @@ def test_new_avatar_texture_import_requires_streaming_readback(
     assert result["ok"] is (outcome == "verified")
     if outcome == "verified":
         assert result["avatarTextureReadback"] == rows
-        assert result["nextTool"] == "vrcforge_preview_material_texture_assignment"
+        assert "nextTool" not in result
     elif outcome == "missing_readback":
         assert result["checkpointRecoveryRequired"] is True
         assert result["failureLayer"] == "unity_avatar_texture_readback"

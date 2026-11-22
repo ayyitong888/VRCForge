@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 from dashboard_foundation import read_vrcforge_version
 from external_tool_result_contract import build_external_tool_error
+from tool_failure_guidance import search_error
 from operation_context import public_tool_receipt
 from mcp_tool_descriptor import identity_scope
 from external_mcp_result_projection import RESOURCE_SELECTION, TOOL_SELECTION, project_prompt, project_resource, project_result, project_tool, resource_selection, resource_uri_without_selection, result_mode, result_resource_links, select_tools, tool_names
@@ -122,6 +123,7 @@ def _error(
     data: Mapping[str, Any] | None = None,
     *,
     failure_phase: str = "protocol_request_validation",
+    surface: str = "http",
     tool_routing_started: bool | None = False,
     mutation_started: bool | None = False,
     committed: bool | None = False,
@@ -137,6 +139,7 @@ def _error(
         failure_layer="external_mcp_protocol",
         failure_phase=failure_phase,
         operation_kind="protocol",
+        surface=surface,
         tool_routing_started=tool_routing_started,
         mutation_started=mutation_started,
         committed=committed,
@@ -146,7 +149,7 @@ def _error(
         temporary_cleanup_required=False,
         details=context,
     )
-    body["error"]["data"] = {**error_object, **context}
+    body["error"]["data"] = {**error_object, **context, **{k: error_object[k] for k in ("what", "why", "next")}}
     return body
 
 
@@ -204,12 +207,16 @@ def _pre_routing_gateway_rejection(
                 "name": "vrcforge_list_execution_targets",
                 "arguments": {"projectPath": project_path, "scope": scope},
             }
+            recovery["next"] = {"action": "call_tool", "tool": "vrcforge_list_execution_targets",
+                                "arguments": recovery["recoveryToolCall"]["arguments"]}
         else:
             recovery["nextAction"] = (
                 "This call did not start. Provide arguments.projectPath for the intended Unity project, "
                 "then use vrcforge_list_execution_targets and bind the exact candidate in this MCP session."
             )
             recovery["requiredInput"] = "arguments.projectPath"
+            recovery["next"] = {"action": "follow_instruction", "instruction": recovery["nextAction"]}
+        recovery.update(what="The execution target belongs to another session.", why=str(exception))
         return recovery
     if cause_code in {
         "external_mcp_project_scope_ambiguous", "external_mcp_project_path_required",
@@ -229,6 +236,9 @@ def _pre_routing_gateway_rejection(
             **source,
             "tool": tool,
             "nextAction": "Provide arguments.projectPath for the intended Unity project, then retry the call.",
+            "what": "The intended project could not be resolved.",
+            "why": str(exception),
+            "next": {"action": "follow_instruction", "instruction": "Provide arguments.projectPath for the intended Unity project, then retry the call."},
         }
     if cause_code != "prompt_skill_provenance_mismatch":
         return None
@@ -538,6 +548,7 @@ class Mcp2026Router:
         server_name: str = "VRCForge",
         server_version: str = read_vrcforge_version(),
         server_instructions: str = TOOL_EXECUTION_GUIDANCE,
+        surface: str = "http",
         tool_list_revision: ToolListRevisionCallback | None = None,
         tool_name_resolver: ToolNameResolver | None = None,
         tool_call_catalogue: ToolCallCatalogueCallback | None = None,
@@ -556,6 +567,7 @@ class Mcp2026Router:
         self.server_name = server_name
         self.server_version = server_version
         self.server_instructions = server_instructions
+        self._surface = surface
         self._tool_list_revision = tool_list_revision
         self._tool_name_resolver = tool_name_resolver
         self._tool_call_catalogue = tool_call_catalogue
@@ -757,6 +769,7 @@ class Mcp2026Router:
                         return (
                             _error(
                                 request_id, -32602, str(exc), validation_error,
+                                surface=self._surface,
                                 failure_phase=validation_error["failurePhase"],
                                 tool_routing_started=False, mutation_started=False, committed=False,
                             ),
@@ -765,6 +778,7 @@ class Mcp2026Router:
                     return (
                         _error(
                             request_id, -32603, "Tool catalogue is unavailable", {"tool": str(tool_name)},
+                            surface=self._surface,
                             failure_phase="tool_catalogue_lookup",
                             tool_routing_started=False, mutation_started=False, committed=False,
                             exception=exc,
@@ -785,7 +799,10 @@ class Mcp2026Router:
                     else tool_name
                 )
                 if tool_name not in allowed_names and resolved_tool_name not in allowed_names:
-                    raise Mcp2026Error(-32602, "Unknown or unavailable tool")
+                    raise Mcp2026Error(-32602, "Unknown or unavailable tool", data={
+                        "what": "The requested tool could not be dispatched.",
+                        "why": f"{tool_name} is absent from the exposed tool catalogue.",
+                        "next": search_error(tool_name, self._surface)})
                 revision_before = (
                     self._tool_list_revision()
                     if self._tool_list_revision is not None
@@ -812,6 +829,7 @@ class Mcp2026Router:
                     await _resolve(self._tool_call(resolved_tool_name, dict(arguments))),
                     write=is_write,
                     tool=str(resolved_tool_name),
+                    surface=self._surface,
                 )
                 revision_after = (
                     self._tool_list_revision()
@@ -862,7 +880,7 @@ class Mcp2026Router:
                 return _success(request_id, result, server_name=self.server_name, server_version=self.server_version), 200
             raise Mcp2026Error(-32601, "MCP method not found", 404)
         except Mcp2026Error as exc:
-            return _error(request_id, exc.code, exc.message, exc.data), exc.http_status
+            return _error(request_id, exc.code, exc.message, exc.data, surface=self._surface), exc.http_status
         except Exception as exc:
             tool_name = ""
             if isinstance(params, Mapping):
@@ -880,6 +898,7 @@ class Mcp2026Router:
                         -32602,
                         str(exc),
                         validation_error,
+                        surface=self._surface,
                         failure_phase=validation_error["failurePhase"],
                         tool_routing_started=False,
                         mutation_started=False,
@@ -892,6 +911,7 @@ class Mcp2026Router:
                 request_id,
                 -32603,
                 "Internal MCP server error",
+                surface=self._surface,
                 failure_phase="protocol_router_internal",
                 tool_routing_started=None,
                 mutation_started=None,

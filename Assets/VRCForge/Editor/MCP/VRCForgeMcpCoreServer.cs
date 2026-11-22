@@ -719,6 +719,7 @@ namespace VRCForge.Editor
                     structured["failurePhase"] = "request_dispatch_exception";
                     structured["toolRoutingStarted"] = JValue.CreateNull();
                     structured["details"] = details;
+                    toolError["content"][0]["text"] = structured.ToString(Formatting.None);
                 }
                 return Result(id, toolError, true);
             }
@@ -1092,7 +1093,7 @@ namespace VRCForge.Editor
             }
             catch (KeyNotFoundException)
             {
-                return ToolError("unknown_tool", "Unknown VRCForge tool.", modern, true);
+                return ToolError("unknown_tool", "Unknown VRCForge tool: " + toolName, modern, true);
             }
 
             if (descriptor.Permission == VRCForgeCommandAccess.ReadOnly
@@ -1851,18 +1852,24 @@ namespace VRCForge.Editor
                 ["status"] = snapshot["status"]?.DeepClone() ?? new JValue("unknown"),
             };
             if (string.Equals((string)snapshot["status"], "queued", StringComparison.Ordinal)) response["retryAfterMs"] = 100;
+            if (ToolFailureGuidance.IsFailure(response))
+                ToolFailureGuidance.Attach(response, "The Unity write outcome could not be confirmed.", snapshot);
             return response;
         }
 
         private static JObject AsyncWriteUnknownResponse(string executionId, string jobId)
         {
-            return new JObject
+            var response = new JObject
             {
                 ["schema"] = "vrcforge.write-operation.v1",
                 ["jobId"] = jobId == null ? JValue.CreateNull() : new JValue(jobId),
                 ["executionId"] = executionId ?? string.Empty,
                 ["status"] = "unknown",
+                ["why"] = "The Core has no matching confirmed write receipt.",
+                ["next"] = ToolFailureGuidance.Instruction("Read the affected project state and the original operation receipt before deciding whether another write is needed."),
             };
+            ToolFailureGuidance.Attach(response, "The Unity write outcome could not be confirmed.", response);
+            return response;
         }
 
         private static bool IsInvocationStillAuthorized(
@@ -2604,6 +2611,11 @@ namespace VRCForge.Editor
                 : value == null ? JValue.CreateNull() : JToken.FromObject(value);
             var isError = commandResult != null && !commandResult.IsSuccessful;
             var structured = tokenValue as JObject ?? new JObject { ["result"] = tokenValue.DeepClone() };
+            if (commandResult == null && ToolFailureGuidance.IsFailure(structured))
+            {
+                isError = true;
+                ToolFailureGuidance.Require(structured, "The Unity tool reported a failure.");
+            }
             var result = new JObject
             {
                 ["content"] = new JArray
@@ -2699,11 +2711,12 @@ namespace VRCForge.Editor
                     0, Math.Min(800, (rootException.Message ?? message).Length));
                 structured["failedStep"] = "unity_tool_handler";
             }
+            ToolFailureGuidance.Attach(structured, message, structured);
             var result = new JObject
             {
                 ["content"] = new JArray
                 {
-                    new JObject { ["type"] = "text", ["text"] = message },
+                    new JObject { ["type"] = "text", ["text"] = structured.ToString(Newtonsoft.Json.Formatting.None) },
                 },
                 ["structuredContent"] = structured,
                 ["isError"] = true,
@@ -2882,10 +2895,9 @@ namespace VRCForge.Editor
         private static JObject Error(JToken id, int code, string message, JToken data = null)
         {
             var error = new JObject { ["code"] = code, ["message"] = message };
-            if (data != null)
-            {
-                error["data"] = data.DeepClone();
-            }
+            var details = data is JObject obj ? (JObject)obj.DeepClone() : new JObject();
+            ToolFailureGuidance.Attach(details, message, details);
+            error["data"] = details;
             return new JObject
             {
                 ["jsonrpc"] = "2.0",

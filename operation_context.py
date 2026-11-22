@@ -113,16 +113,16 @@ def ensure_operation_result(
     return result
 
 
-def public_tool_receipt(value: Any, *, write: bool, tool: str) -> dict[str, Any]:
+def public_tool_receipt(value: Any, *, write: bool, tool: str, surface: str = "http") -> dict[str, Any]:
     """Normalize the handler receipt before filling in public transport defaults."""
-    outcome = normalize_agent_tool_result(value, fallback_summary=tool, write=write)
+    outcome = normalize_agent_tool_result(value, fallback_summary=tool, write=write, surface=surface)
     result = ensure_operation_result(value, write=write)
     # The public envelope can establish an unrouted rejection from errorDetails.
     if outcome["operationStatus"] == "unknown" and result["operationStatus"] == "failed":
         outcome["operationStatus"] = "failed"
     previous = result.get("outcome")
     result["outcome"] = {**(previous if isinstance(previous, Mapping) else {}), **outcome}
-    for key in ("operationStatus", "completionKnown", "jobId", "jobStatus", "nextAction",
+    for key in ("what", "why", "next", "operationStatus", "completionKnown", "jobId", "jobStatus", "nextAction",
                 "commitState", "persistenceState", "readbackState"):
         if key in outcome:
             result[key] = outcome[key]

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -24,7 +25,9 @@ from agent_command_safety import (
     tokenize_command,
 )
 from agent_shell_deny import destructive_shell_reason
+from agent_shell_powershell import parse_powershell
 from approval_auto_review import ShellAutoReview
+from tool_failure_guidance import instruction as next_instruction
 from agent_shell_process_supervisor import (
     ManagedShellProcess,
     ShellProcessSupervisor,
@@ -34,11 +37,18 @@ from agent_shell_process_supervisor import (
     default_shell_session_ports,
     normalize_shell_environment_overrides,
     shell_control_input_text,
+    shell_failure_guidance,
 )
 
 
 SHELL_RUNNER_NATIVE = "native-win-process"
 SHELL_RUNNER_POWERSHELL = "powershell-fallback"
+SHELL_INLINE_LIMIT = 4000
+_STAGED_IMPORT = (
+    "For asset changes, prepare the package in a staging directory outside all Unity projects, "
+    "preview its exact packagePath with vrcforge_plan_outfit_import, then request "
+    "vrcforge_import_outfit_package for that project with approval and checkpoint."
+)
 # Match the process transport's UTF-8 decoder without changing file decoding.
 _POWERSHELL_UTF8_PREFIX = "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);\n"
 SHELL_NATIVE_BLOCK_PATTERN = re.compile(r"[|;&<>^`$%(){}\[\]#]|@\"|@'")
@@ -301,19 +311,30 @@ class AgentShellService:
             return self._classification(command, cwd, workspace_root, "reject", [policy_error])
 
         if not command:
-            return self._classification(command, cwd, workspace_root, "reject", ["Command is empty."])
-        if len(command) > 4000:
-            return self._classification(command, cwd, workspace_root, "reject", ["Command is too long."])
+            return self._classification(command, cwd, workspace_root, "reject", ["Command is empty."],
+                                        instruction="Supply a nonempty command for the requested operation.")
 
         tokens = tokenize_command(command)
-        if not tokens:
-            return self._classification(
-                command,
-                cwd,
-                workspace_root,
-                "reject",
-                ["Command could not be parsed."],
-            )
+        # shlex extracts simple argv; it does not define the PowerShell grammar.
+        # Delegate PowerShell expressions, compound commands and file bodies
+        # to the actual parser before applying path policy.
+        native_segments = None
+        if (not tokens or len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command
+                or SHELL_NATIVE_BLOCK_PATTERN.search(command)):
+            try:
+                syntax = parse_powershell(resolve_powershell_executable(), command, cwd)
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                return self._classification(
+                    command, cwd, workspace_root, "reject", [f"PowerShell syntax inspection failed: {exc}"],
+                    instruction="Restore the local PowerShell parser and retry the same scoped request.",
+                )
+            if syntax.error:
+                return self._classification(
+                    command, cwd, workspace_root, "reject", [f"PowerShell syntax error: {syntax.error}"],
+                    instruction="Correct the syntax reported by the local PowerShell parser and retry.",
+                )
+            native_segments = syntax.commands
+            tokens = [word for words in native_segments for word in words]
         requested_project_value = str(
             params.get("projectRoot")
             or params.get("project_root")
@@ -333,8 +354,17 @@ class AgentShellService:
             command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
             self._find_unity_project_root,
         )
+        if not denial and native_segments is not None:
+            denial = destructive_shell_reason(
+                command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
+                self._find_unity_project_root, segments=native_segments,
+            )
         if denial:
-            classification = self._classification(command, cwd, workspace_root, "reject", [denial])
+            classification = self._classification(
+                command, cwd, workspace_root, "reject", [denial],
+                instruction="Use the permitted operation in the Shell policy explanation. " + _STAGED_IMPORT,
+            )
+            classification["why"] = f"Shell's destructive-command policy blocked this operation. {denial}"
             classification["errorCode"] = "shell_destructive_command_blocked"
             return classification
         if guard is not None:
@@ -364,7 +394,12 @@ class AgentShellService:
                     command,
                     cwd="",
                 )
-                if cwd_in_registered_project and not command_references_registered_project:
+                if unity_project_access:
+                    likely_causes = [
+                        "Unity Shell requires a registered current project and restricts the working directory, "
+                        "project selector and registered project references to that project."
+                    ]
+                elif cwd_in_registered_project and not command_references_registered_project:
                     likely_causes = [
                         "The effective Shell cwd is inside a registered Unity project."
                     ]
@@ -381,34 +416,22 @@ class AgentShellService:
                     cwd,
                     workspace_root,
                     "reject",
-                    ["Ordinary Shell cannot enter or directly reference a registered Unity project."],
+                    ["Unity Shell is restricted to the selected registered project." if unity_project_access
+                     else "Ordinary Shell cannot enter or directly reference a registered Unity project."],
+                    instruction="For inspection, use the selected project's scoped tools. " + _STAGED_IMPORT,
                 )
                 classification["recovery"] = {
                     "likelyCauses": likely_causes,
-                    "nextActions": [
-                        "Set an explicit host cwd outside registered Unity projects, or choose a project-scoped action."
-                    ],
+                    "nextActions": [classification["next"]["instruction"]],
                 }
+                classification["why"] = "Project scope policy blocked this command. " + likely_causes[0]
                 return classification
             protected_project = (
                 Path(str(guard.current_root))
                 if unity_project_access and str(guard.current_root or "").strip()
                 else None
             )
-            read_only = self._command_is_read_only(command)
-            return self._classification(
-                command,
-                cwd,
-                workspace_root,
-                "high" if protected_project is not None and not read_only else "low",
-                [
-                    "Unity Shell may modify the current registered Unity project."
-                    if protected_project is not None and not read_only
-                    else "Shell execution is outside registered Unity project roots."
-                ],
-                project_root=protected_project,
-            )
-        if requested_project_value:
+        elif requested_project_value:
             try:
                 requested_project = Path(requested_project_value).expanduser().resolve()
             except (OSError, RuntimeError, ValueError):
@@ -427,9 +450,25 @@ class AgentShellService:
                     "reject",
                     ["The explicit Unity project root is not a valid Unity project."],
                 )
-        read_only = self._command_is_read_only(command)
-        protected_project = self._protected_unity_project_root(params, cwd, tokens, command)
-        if protected_project is not None and not read_only:
+        if guard is None:
+            protected_project = self._protected_unity_project_root(params, cwd, tokens, command)
+        if protected_project is not None and not self._command_is_read_only(command):
+            reason = ""
+            if self._environment_overrides(params):
+                reason = "Unity-project shell approvals cannot persist environment override values."
+            elif params.get("background") or params.get("pty") or "yieldMs" in params or "yield_ms" in params:
+                reason = "Unity-project shell writes must run in the foreground until the approval transaction finishes."
+            elif self._timeout_seconds(params) == 0:
+                reason = "Unity-project shell writes require a finite timeout."
+            if reason:
+                classification = self._classification(
+                    command, cwd, workspace_root, "reject", [reason], project_root=protected_project,
+                    instruction="Use foreground execution with a finite timeout and no yield, PTY or environment "
+                                "overrides for the approved project transaction. " + _STAGED_IMPORT,
+                )
+                classification["errorCode"] = "unity_project_shell_transaction"
+                classification["why"] = "The project approval and rollback policy requires a bounded foreground operation. " + reason
+                return classification
             return self._classification(
                 command,
                 cwd,
@@ -480,6 +519,7 @@ class AgentShellService:
                     "status": "rejected",
                     "classification": classification,
                     "error": "; ".join(classification["reasons"]),
+                    **{key: classification[key] for key in ("what", "why", "next")},
                 }
                 if classification.get("errorCode"):
                     response["errorCode"] = classification["errorCode"]
@@ -556,6 +596,12 @@ class AgentShellService:
                         "status": "rejected",
                         "classification": classification,
                         "error": error,
+                        "what": "The automatic review stopped Shell before execution.",
+                        "why": error,
+                        "next": next_instruction(
+                            "Revise the request within the review decision and the user's authorized scope."
+                            if denied else "Restore the independent reviewer before requesting automatic approval again."
+                        ),
                         "mutationStarted": False,
                         "errorDetails": {
                             "error": {
@@ -578,6 +624,8 @@ class AgentShellService:
                 poll_on_yield=poll_on_yield,
             )
             result = execution.get("result")
+            if isinstance(result, dict):
+                execution.update(shell_failure_guidance(result))
             self._ports.append_audit(
                 {
                     "event": "shell_executed",
@@ -777,6 +825,7 @@ class AgentShellService:
             }
         )
         if isinstance(result, dict):
+            result.update(shell_failure_guidance(result))
             return result
         return execution
 
@@ -812,6 +861,8 @@ class AgentShellService:
             worker_state = vars(self._thread_admission)
             previous_spawn_attempt = worker_state.get("scan_spawn_attempted", False)
             worker_state["scan_spawn_attempted"] = False
+            script_path = None
+            script_owned_by_session = False
 
             def finish_scan_mutation() -> None:
                 nonlocal scan_mutation_finished
@@ -823,6 +874,9 @@ class AgentShellService:
 
             def session_finished(event: dict[str, Any]) -> None:
                 nonlocal pending_completion
+                result = event.get("result")
+                if isinstance(result, dict):
+                    result.update(shell_failure_guidance(result))
                 if str(event.get("status") or "") != "termination_failed":
                     finish_scan_mutation()
                 with completion_lock:
@@ -844,9 +898,12 @@ class AgentShellService:
                 )
 
             try:
+                argv, script_path = self._prepare_process_argv(
+                    command, project_root=classification["projectRoot"], interactive=bool(params.get("pty")),
+                )
                 execution = self._sessions.execute(
                     command=command,
-                    argv=self._command_argv(command, interactive=bool(params.get("pty"))),
+                    argv=argv,
                     cwd=cwd,
                     environment=environment,
                     owner_id=owner_id,
@@ -866,7 +923,9 @@ class AgentShellService:
                         **({} if poll_on_yield else {"taskSeed": dict(task_context or {})}),
                     },
                     on_finished=session_finished,
+                    temporary_script=script_path,
                 )
+                script_owned_by_session = True
                 with completion_lock:
                     running = execution.get("status") == "running"
                     completion_owner = "inline"
@@ -921,6 +980,8 @@ class AgentShellService:
                 raise
             finally:
                 worker_state["scan_spawn_attempted"] = previous_spawn_attempt
+                if script_path is not None and not script_owned_by_session:
+                    script_path.unlink(missing_ok=True)
         result = self._run_command(
             command,
             cwd,
@@ -928,6 +989,7 @@ class AgentShellService:
             timeout_seconds=timeout_seconds,
             cancel_ids=_cancel_ids(params),
             environment_overrides=env_overrides,
+            project_root=classification["projectRoot"],
         )
         return {"ok": result["ok"], "status": "executed", "result": result}
 
@@ -1069,10 +1131,44 @@ class AgentShellService:
             argv.append("-NonInteractive")
         return [*argv, "-Command", _POWERSHELL_UTF8_PREFIX + command]
 
+    def _prepare_process_argv(
+        self, command: str, *, project_root: str, interactive: bool = False,
+    ) -> tuple[list[str], Path | None]:
+        if len(command) <= SHELL_INLINE_LIMIT:
+            return self._command_argv(command, interactive=interactive), None
+        # Only materialize the already-reviewed command at the actual spawn.
+        # The approved body and cwd remain the binding, not a mutable user file.
+        directory = Path(tempfile.gettempdir()).resolve()
+        guard = self._project_path_guard() if self._project_path_guard else None
+        if ((project_root and is_path_within(directory, Path(project_root)))
+                or self._find_unity_project_root(directory)
+                or (guard and not guard.is_write_allowed(directory))):
+            self._raise("The host temporary directory must be outside Unity projects for a long Shell script.")
+        script = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8-sig", newline="", dir=directory, prefix="vrcforge-", suffix=".ps1", delete=False,
+        )
+        path = Path(script.name)
+        try:
+            with script:
+                script.write(command)
+            argv = [resolve_powershell_executable(), "-NoLogo", "-NoProfile"]
+            if not interactive:
+                argv.append("-NonInteractive")
+            return [*argv, "-File", str(path)], path
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
     def _command_execution_binding(self, command: str, cwd: Path) -> dict[str, Any]:
         argv = self._command_argv(command)
         referenced_files: dict[str, str] = {}
-        candidates = [*argv[1:], *[strip_quotes(value) for value in tokenize_command(command)[1:]]]
+        tokens = tokenize_command(command)
+        if not tokens or len(command) > SHELL_INLINE_LIMIT:
+            syntax = parse_powershell(resolve_powershell_executable(), command, cwd)
+            tokens = [word for words in syntax.commands for word in words]
+        else:
+            tokens = tokens[1:]
+        candidates = [*argv[1:], *(strip_quotes(value) for value in tokens)]
         for value in candidates:
             if not value or value.startswith("-"):
                 continue
@@ -1129,10 +1225,16 @@ class AgentShellService:
         reasons: list[str],
         *,
         project_root: Path | None = None,
+        instruction: str = "Review the reported Shell policy and select a permitted local operation.",
     ) -> dict[str, Any]:
         resolved_project_root = str(project_root.resolve()) if project_root is not None else ""
         return {
             "ok": risk != "reject",
+            **({
+                "what": "Shell rejected the command before execution.",
+                "why": " ".join(reasons),
+                "next": next_instruction(instruction),
+            } if risk == "reject" else {}),
             "command": command,
             "commandHash": command_hash(command),
             "risk": risk,
@@ -1439,15 +1541,6 @@ class AgentShellService:
         session_id = str(params.get("session_id") or params.get("sessionId") or "").strip()
         turn_id = str(params.get("turn_id") or params.get("turnId") or "").strip()
         timeout_seconds = self._timeout_seconds(params)
-        environment_overrides = self._environment_overrides(params)
-        if environment_overrides:
-            self._raise("Unity-project shell approvals cannot persist environment override values.")
-        if params.get("background") or params.get("pty") or "yieldMs" in params or "yield_ms" in params:
-            self._raise(
-                "Unity-project shell writes must run in the foreground until the approval transaction finishes."
-            )
-        if timeout_seconds == 0:
-            self._raise("Unity-project shell writes require a finite timeout.")
         background = False
         pty = False
         yield_ms = 10_000
@@ -1578,11 +1671,13 @@ class AgentShellService:
         timeout_seconds: int = 120,
         cancel_ids: list[str] | None = None,
         environment_overrides: dict[str, str] | None = None,
+        project_root: str = "",
     ) -> dict[str, Any]:
         process: ShellProcess | None = None
         communicated = False
         cleanup_complete = False
         scan_spawn_attempted = False
+        script_path = None
         try:
             started = self._process.monotonic()
             started_at = self._process.utc_now()
@@ -1592,22 +1687,10 @@ class AgentShellService:
             )
             env["GIT_PAGER"] = "cat"
             env["GIT_EXTERNAL_DIFF"] = ""
-            native_argv = native_shell_argv(command)
-            if native_argv is not None:
-                runner = SHELL_RUNNER_NATIVE
-                process_args = native_argv
-            else:
-                runner = SHELL_RUNNER_POWERSHELL
-                process_args = [
-                    resolve_powershell_executable(),
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    _POWERSHELL_UTF8_PREFIX + command,
-                ]
+            process_args, script_path = self._prepare_process_argv(command, project_root=project_root)
+            runner = SHELL_RUNNER_POWERSHELL if script_path or native_shell_argv(command) is None else SHELL_RUNNER_NATIVE
+            if runner == SHELL_RUNNER_POWERSHELL and script_path is None:
+                process_args[-2:-2] = ["-ExecutionPolicy", "Bypass"]
             if cancel_ids and self._ports.cancellation_requested(
                 cancel_ids[0] if len(cancel_ids) > 0 else "",
                 cancel_ids[1] if len(cancel_ids) > 1 else "",
@@ -1694,6 +1777,8 @@ class AgentShellService:
             self._release_process(admission_id, process, cleanup_complete=cleanup_complete)
             if scan_spawn_attempted and (process is None or cleanup_complete):
                 self._ports.invalidate_scan_results("", "shell:finished")
+            if script_path is not None:
+                script_path.unlink(missing_ok=True)
 
     @contextmanager
     def _execution_admission(self) -> Iterator[int]:
@@ -1815,7 +1900,7 @@ def resolve_powershell_executable() -> str:
 
 
 def native_shell_argv(command: str) -> list[str] | None:
-    if "\n" in command or "\r" in command or SHELL_NATIVE_BLOCK_PATTERN.search(command):
+    if len(command) > SHELL_INLINE_LIMIT or "\n" in command or "\r" in command or SHELL_NATIVE_BLOCK_PATTERN.search(command):
         return None
     tokens = tokenize_command(command)
     if not tokens:

@@ -124,6 +124,11 @@ def toolchain():
 def compile_probe(tmp_path, extra_source, references=(), executable=True):
     base, compiler, refs, newtonsoft = toolchain()
     cs = tmp_path / "Probe.cs"
+    extra_source += '\nnamespace VRCForge.Editor {static class CheckpointPrepareTool {internal static string ProjectRoot()=>"D:/Fixture";}}'
+    if "class ToolFailureGuidance" not in extra_source:
+        from test_curve_fx_authoring_runtime_contract import method
+        contract = (ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs").read_text(encoding="utf-8")
+        extra_source += "\nnamespace VRCForge.Core.MCP {using System;using Newtonsoft.Json.Linq;" + method(contract, "internal static class ToolFailureGuidance") + "}"
     if "READ_ONLY_MEMBER" in extra_source:
         source = (ROOT / "Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs").read_text(encoding="utf-8")
         start = source.index("internal static object GetReadOnlyMemberValue(")
@@ -239,8 +244,13 @@ def test_batch_failures_keep_values_and_reach_internal_and_external_agents(tmp_p
     assert payloads["partial"]["results"][0]["properties"][0]["ok"] is True
     identity = payloads["missing"]["results"][0]["properties"][0]["error"]
     assert identity["code"] == "component_identity_mismatch"
+    assert identity["next"] == {"action": "call_tool", "tool": "vrcforge_get_gameobject",
+                                "arguments": {"projectPath": "D:/Fixture", "gameObjectPath": "Avatar/Part1"}}
+    assert receipts["partial"]["next"] == identity["next"]
     assert "Avatar/Part1" in identity["nextAction"] and "bind" in identity["nextAction"]
     field_errors = payloads["property"]["results"][0]["properties"]
+    assert field_errors[0]["error"]["why"] and field_errors[0]["error"]["what"]
+    assert field_errors[0]["error"]["next"]["arguments"]["propertyPath"] == "missing"
     assert "'missing'" in field_errors[0]["error"]["nextAction"]
     assert "getter failed" in field_errors[1]["error"]["message"]
     assert receipts["good"]["success"] is True and payloads["good"]["ok"] is True
