@@ -1,4 +1,4 @@
-"""Compaction recovery retains complete sanitized data, without promising a reader."""
+"""Compaction recovery retains the original sources and complete validated summary."""
 import hashlib
 import json
 
@@ -46,13 +46,13 @@ def test_complete_paged_source_is_retained_in_recovery():
     assert "fallbackReason" not in result
 
 
-def test_fallback_keeps_all_sanitized_source_without_provider_or_store():
+def test_fallback_keeps_original_source_without_provider_or_store():
     source = "ordinary source " * 1500 + TAIL + " password=PRIVATE_INPUT_SECRET"
     result = compact_context([{"role": "user", "text": source}], target_tokens=64,
                              real_context_limit=4_000)
     recovery = result["recovery"]
-    assert TAIL in recovery["sourceEntries"][0]["text"]
-    assert "PRIVATE_INPUT_SECRET" not in json.dumps(result)
+    assert recovery["sourceEntries"][0]["text"] == source
+    assert "PRIVATE_INPUT_SECRET" not in result["summary"]
     assert recovery["summary"] == result["summary"]
     assert recovery["summarySource"] == "fallback"
     assert result["fallbackReason"] == "provider_unavailable"

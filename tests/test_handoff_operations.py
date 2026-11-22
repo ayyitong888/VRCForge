@@ -234,7 +234,7 @@ def test_owned_package_receipt_recovers_only_its_exact_selector_after_compaction
         assert json.JSONDecoder().raw_decode(page["text"].split(":", 1)[1])[0] == expected
 
 
-def test_exact_package_selection_survives_redacted_compaction_recovery_and_restart(tmp_path):
+def test_exact_package_selection_survives_compaction_recovery_and_restart(tmp_path):
     from agent_native_history_store import NativeHistoryStore
     from agent_tool_result_reader import TOOL_NAME, bind_tool_result_context, read_tool_result
     from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
@@ -261,15 +261,16 @@ def test_exact_package_selection_survives_redacted_compaction_recovery_and_resta
     state.append_native_assistant("owner", binding="binding", message={"role": "assistant", "content": "Previewed."})
     before = state.native_conversation("owner", binding="binding")
     _source, blocks = state.native_handoff_projection(before, character_budget=2000)
-    recovery = compact_context([{"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([assistant, plan])}],
+    source = NATIVE_TRANSACTION_PREFIX + json.dumps([assistant, plan])
+    recovery = compact_context([{"role": "tool", "text": source}],
                                summarizer=lambda _prompt: "Reviewed the chosen outfit.", input_mode="native")["recovery"]
-    assert "{{project:" in recovery["sourceEntries"][0]["text"]
-    assert "maxEntries" in recovery["sourceEntries"][0]["text"]
+    assert recovery["sourceEntries"][0]["text"] == source
     state.replace_native_compacted_history(
         "owner", binding="binding", expected_snapshot=before, handoff_blocks=blocks,
         summary=MODEL_HANDOFF_PREFIX + "Reviewed the chosen outfit.", recovery=recovery,
     )
     reloaded = _state(store).native_conversation("owner", binding="binding")
+    assert reloaded["compactionRecovery"] == [recovery]
     assert not any(row["role"] == "tool" for row in reloaded["messages"])
     with bind_tool_result_context("owner", "turn", "project", [],
                                   handoff_lookup=lambda _kind, identity: lookup_native_handoff_receipt(reloaded, identity)):

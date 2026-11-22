@@ -13,15 +13,16 @@ _Fixture.__test__ = False
 def test_compacted_route_omitted_from_summary_is_searchable_and_readable_by_source(tmp_path):
     from tests.test_native_runtime_gateway import call, run, runtime_state, setup_gateway
 
+    source = r"  Original manual: Route C supports tracking from E:\fixture\Assets\Face.prefab. password=FIXTURE_VALUE"
     recovery = compact_context([
-        {"role": "tool", "text": "Original manual: Route C supports tracking on the standard variant only."},
+        {"role": "tool", "text": source},
         {"role": "assistant", "text": "There are two tracking routes, A and B."},
     ], summarizer=lambda _: "Two routes, A and B.")["recovery"]
 
     def search(request):
         catalog, = runtime_state(request)["compactionRecoveryInformation"]
         assert "historyQuery" in catalog and "Route C" not in catalog
-        return call("search-" + str(len(model.requests)), TOOL_NAME, {"historyQuery": "TRACKING"})
+        return call("search-" + str(len(model.requests)), TOOL_NAME, {"historyQuery": r"E:\fixture\Assets\Face.prefab"})
 
     def last_page(request):
         tool = next(msg for msg in reversed(request["messages"]) if msg["role"] == "tool")
@@ -39,7 +40,8 @@ def test_compacted_route_omitted_from_summary_is_searchable_and_readable_by_sour
             "archiveId": hit["archiveId"], "textOffset": hit["textOffset"]})
 
     def answer(request):
-        assert last_page(request)["text"] == recovery["sourceEntries"][0]["text"]
+        page = last_page(request)
+        assert page["text"] == source[page["textOffset"]:]
         return {"role": "assistant", "content": "The original manual also documents route C."}
 
     gateway, model, _ = setup_gateway(tmp_path, [search, open_source, answer] * 2)

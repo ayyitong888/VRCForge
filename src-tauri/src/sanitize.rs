@@ -77,7 +77,7 @@ pub(crate) fn sanitize_webview_response(mut value: serde_json::Value) -> serde_j
 }
 
 /// Sanitize the dedicated compaction response without rewriting the producer's
-/// already-redacted recovery payload or its matching top-level summary.
+/// digest-bound recovery payload or its matching top-level summary.
 ///
 /// This is intentionally scoped to the exact response shape emitted by
 /// `/api/app/agent/compact`; callers for ordinary backend responses must keep
@@ -103,7 +103,7 @@ pub(crate) fn sanitize_compaction_response(mut value: serde_json::Value) -> serd
             || !source_entries.iter().all(|entry| {
                 entry.as_object().is_some_and(|entry| {
                     entry.len() == 2
-                        && matches!(entry.get("role").and_then(|value| value.as_str()), Some("user" | "assistant" | "system" | "tool"))
+                        && matches!(entry.get("role").and_then(|value| value.as_str()), Some("user" | "assistant" | "system" | "tool" | "runtime"))
                         && entry.get("text").and_then(|value| value.as_str()).is_some_and(|value| !value.is_empty())
                 })
             })
@@ -164,7 +164,10 @@ mod compaction_sanitizer_tests {
 
     #[test]
     fn preserves_valid_backend_recovery_and_matching_summary_only() {
-        let source_entries = json!([{"role": "user", "text": "api_key=[REDACTED_SECRET]"}]);
+        let source_entries = json!([
+            {"role": "user", "text": "Read D:\\fixture\\manual.txt"},
+            {"role": "runtime", "text": "Recorded example: api_key=fixture-only-value"}
+        ]);
         let source_digest = Sha256::digest(serde_json::to_vec(&source_entries).unwrap());
         let source_digest = source_digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let summary = "Discussed api_key=[REDACTED_SECRET]";
@@ -211,8 +214,8 @@ mod compaction_sanitizer_tests {
 }
 
 /// Only for the authenticated, digest-assembled chat snapshot response.
-/// The backend recomputes this allowlist after validating both privacy and
-/// recovery digests. It is not accepted from stored chats or caller input.
+/// The backend recomputes the recovery allowlist from each archive's schema
+/// and digests. It is not accepted from stored chats or caller input.
 pub(crate) fn sanitize_chat_snapshot_response(mut value: serde_json::Value) -> serde_json::Value {
     let chat_digests = value
         .as_object_mut()

@@ -123,7 +123,7 @@ class ContextCompactionTests(unittest.TestCase):
             history,
             summarizer=lambda prompt: prompts.append(prompt) or "privacy-safe summary",
         )
-        serialized = json.dumps(result, ensure_ascii=False)
+        serialized = json.dumps({key: value for key, value in result.items() if key != "recovery"}, ensure_ascii=False)
 
         self.assertNotIn("alice", prompts[0])
         self.assertNotIn(raw_secret, prompts[0])
@@ -133,6 +133,7 @@ class ContextCompactionTests(unittest.TestCase):
         self.assertIn("{{avatar:", prompts[0])
         self.assertNotIn(raw_secret, serialized)
         self.assertNotIn(raw_avatar, serialized)
+        self.assertEqual(result["recovery"]["sourceEntries"], history)
         self.assertNotIn("history", result)
         self.assertGreaterEqual(result["redactions"]["paths"], 2)
         self.assertEqual(result["redactions"]["secrets"], 2)
@@ -359,7 +360,7 @@ class ContextCompactionTests(unittest.TestCase):
         self.assertTrue(result["completeness"]["sourceRecoveryComplete"])
         self.assertIn("Historical page", result["summary"])
 
-    def test_provider_retry_success_reports_stable_metadata_and_no_raw_input(self) -> None:
+    def test_provider_retry_success_preserves_original_source_and_projects_summary_input(self) -> None:
         raw_secret = "sk-proj-do-not-retain-123456"
         raw_avatar = "avtr_01234567-89ab-cdef-0123-456789abcdef"
         calls = 0
@@ -389,8 +390,6 @@ class ContextCompactionTests(unittest.TestCase):
             model="model-safe",
             sleep=lambda _delay: None,
         )
-        serialized = json.dumps(result, ensure_ascii=False)
-
         self.assertEqual(calls, 2)
         self.assertEqual(result["providerAttempts"], 2)
         self.assertEqual(result["fidelity"], "full")
@@ -399,11 +398,12 @@ class ContextCompactionTests(unittest.TestCase):
         self.assertEqual(result["entryCount"], 2)
         self.assertEqual(result["retainedEntryCount"], 2)
         self.assertEqual(len(result["summaryDigest"]), 64)
-        self.assertNotIn("sample", prompts[0])
-        self.assertNotIn(raw_secret, prompts[0])
-        self.assertNotIn(raw_avatar, prompts[0])
-        self.assertNotIn(raw_secret, serialized)
-        self.assertNotIn(raw_avatar, serialized)
+        for prompt in prompts:
+            self.assertNotIn("sample", prompt)
+            self.assertNotIn(raw_secret, prompt)
+            self.assertNotIn(raw_avatar, prompt)
+        self.assertIn(raw_secret, result["recovery"]["sourceEntries"][0]["text"])
+        self.assertIn(raw_avatar, result["recovery"]["sourceEntries"][0]["text"])
         self.assertNotIn("history", result)
 
     def test_schema_failure_falls_closed_after_fitted_input_without_leaking_provider_metadata(self) -> None:

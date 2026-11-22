@@ -250,8 +250,7 @@ def redact_user_context_text(value: str) -> str:
 
     A user's operational paths must remain usable, including paths that do not
     exist yet. This does not grant file access. Credentials and Avatar IDs use
-    the same scanner as the privacy-safe compaction archive; the default archive
-    scanner deliberately continues to alias every path.
+    the same scanner as compaction summaries.
     """
     return _Redactor().redact(value, preserve_user_paths=True)
 
@@ -267,13 +266,11 @@ def _canonical_digest(value: Any) -> str:
 
 
 def normalize_compaction_recovery(value: Any) -> dict[str, Any]:
-    """Validate and copy complete, privacy-safe compaction recovery data.
+    """Validate the complete historical source and its exact digest.
 
     Recovery is historical model context, so this boundary accepts only the
-    fields emitted by :func:`compact_context`.  It deliberately does not
-    truncate or silently accept structural changes: text is passed through
-    the existing privacy scanner, and supplied digests must cover that safe
-    payload.
+    fields emitted by :func:`compact_context`. Source text is copied as
+    stored, including in archives created by older versions.
     """
 
     if not isinstance(value, Mapping):
@@ -310,8 +307,7 @@ def normalize_compaction_recovery(value: Any) -> dict[str, Any]:
             raise ValueError("compaction recovery source role is invalid")
         if not isinstance(text, str) or not text:
             raise ValueError("compaction recovery source text is invalid")
-        safe_text = _redact_entry_text(text, role, _Redactor())
-        entries.append({"role": role, "text": safe_text})
+        entries.append({"role": role, "text": text})
 
     summary = value.get("summary")
     if not isinstance(summary, str) or not summary:
@@ -485,7 +481,7 @@ def _handoff_native_transaction(text: str) -> list[dict[str, Any]] | None:
 
 def _normalize_entries(
     history: Sequence[Mapping[str, Any]],
-    redactor: _Redactor,
+    redactor: _Redactor | None = None,
 ) -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
     for item in history:
@@ -494,20 +490,21 @@ def _normalize_entries(
         raw_text = item.get("text")
         if raw_text is None:
             raw_text = item.get("content")
-        text = str(raw_text or "").strip()
+        text = str(raw_text or "")
+        if redactor is not None:
+            text = text.strip()
         raw_role = str(item.get("role") or "user").strip().lower()
         if raw_role == "user" and not classify_history({**item, "role": raw_role}).is_human:
             raw_role = "runtime"
         role = _ROLE_ALIASES.get(raw_role, "assistant")
         skeleton = _tool_call_skeleton(item.get("tool_calls"))
-        if not text:
+        if not text.strip():
             if not skeleton:
                 continue
-            entries.append({"role": role, "text": redactor.redact(f"[tool calls: {skeleton}]")})
-            continue
-        if skeleton:
+            text = f"[tool calls: {skeleton}]"
+        elif skeleton:
             text = f"{text}\n[tool calls: {skeleton}]"
-        entries.append({"role": role, "text": _redact_entry_text(text, role, redactor)})
+        entries.append({"role": role, "text": _redact_entry_text(text, role, redactor) if redactor else text})
     return entries
 
 
@@ -1137,7 +1134,7 @@ def compact_context(
     prior_handoff: str | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Compact chat history without ever sending unredacted content to a provider."""
+    """Summarize history and retain the source text for session recovery."""
 
     if trigger not in {"manual", "auto"}:
         raise ContextCompactionInputError("trigger must be manual or auto")
@@ -1162,13 +1159,13 @@ def compact_context(
     if not entries:
         raise ContextCompactionInputError("history is empty; nothing to compact.")
 
-    archive_entries = entries if recovery_history is None else _normalize_entries(recovery_history, _Redactor())
+    archive_entries = _normalize_entries(history if recovery_history is None else recovery_history)
     computed_source_digest = _canonical_digest(archive_entries)
     summary_refs = {f"{computed_source_digest}:{i}" for i, row in enumerate(archive_entries)
                     if row["role"] == "assistant" and handoff_text_payload(row["text"])} if handoff else set()
     prior_source = next((f"{computed_source_digest}:{index}" for index, row in reversed(list(enumerate(archive_entries)))
-                         if row["role"] == "assistant" and comparable_prior
-                         and handoff_text_payload(row["text"]) == comparable_prior), "") if handoff else ""
+                         if row["role"] == "assistant" and prior_handoff
+                         and handoff_text_payload(row["text"]) == prior_handoff.strip()), "") if handoff else ""
     legacy_handoff_text = ""
     if prior_source and handoff_graph is None:
         decisions = _legacy_handoff_decisions(comparable_prior, prior_source)
@@ -1506,7 +1503,7 @@ def compact_context(
                      "maxProviderCalls": (len(pages) * MAX_PROVIDER_ATTEMPTS + MAX_PROVIDER_ATTEMPTS - 1 if handoff
                                           else MAX_PROVIDER_ATTEMPTS ** 2 if input_mode == "native" else len(pages) * MAX_PROVIDER_ATTEMPTS)},
         # Data returned to the existing caller, not a store or a reader promise.
-        # Source completeness means all accepted, normalized, redacted entries;
+        # Source completeness means all accepted source entries;
         # it does not mean every page reached and passed the summarizer.
         "recovery": {
             "schema": COMPACTION_RECOVERY_SCHEMA,

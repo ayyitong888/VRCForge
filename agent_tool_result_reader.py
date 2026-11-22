@@ -42,7 +42,7 @@ INPUT_SCHEMA = {
         "messageId": {"type": "string", "minLength": 1, "description": "Retrieve the original content of this session's handoff pointer. Use textOffset to continue."},
         "executionId": {"type": "string", "minLength": 1, "description": "Read the original execution receipt by the exact ID in the handoff. Follow it with the corresponding readback."},
         "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
-                         "description": "Find a literal term in this conversation's redacted pre-compaction source records. Returns one excerpt per matching record. Follow nextRequest for more records."},
+                         "description": "Find a literal term in this conversation's pre-compaction source records. Returns one excerpt per matching record. Follow nextRequest for more records."},
         "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",
                       "description": "Read a sourceDigest:recordIndex pointer from a handoff or historyQuery match. Use textOffset to start at its excerpt or continue."},
         "resultRef": {"type": "string", "pattern": "^result_[0-9a-f]{32}$",

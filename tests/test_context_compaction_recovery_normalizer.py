@@ -58,18 +58,15 @@ def test_recovery_accepts_only_existing_canonical_roles(role):
         normalize_compaction_recovery(value)
 
 
-def test_recovery_hashes_the_scanned_safe_payload_without_truncation():
-    value = _recovery(entries=[{"role": "user", "text": "password=SECRET_VALUE"}])
-    safe = "password=[REDACTED_SECRET]"
-    value["sourceDigest"] = hashlib.sha256(
-        __import__("json").dumps([{"role": "user", "text": safe}], sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    normalized = normalize_compaction_recovery(value)
-    assert normalized["sourceEntries"] == [{"role": "user", "text": safe}]
+def test_recovery_hashes_exact_source_and_rejects_a_digest_for_redacted_text():
+    original = _recovery(entries=[{"role": "tool", "text": r"Read E:\project\Assets\Face.prefab password=FIXTURE_VALUE"}])
+    assert normalize_compaction_recovery(original) == original
+    legacy = _recovery(entries=[{"role": "tool", "text": "Read {{path:abc123}} password=[REDACTED_SECRET]"}])
+    assert normalize_compaction_recovery(legacy) == legacy
 
-    raw = _recovery(entries=[{"role": "user", "text": "password=SECRET_VALUE"}])
+    mismatched = {**original, "sourceDigest": legacy["sourceDigest"]}
     with pytest.raises(ValueError):
-        normalize_compaction_recovery(raw)
+        normalize_compaction_recovery(mismatched)
 
 
 def test_recovery_requires_exact_entry_shape_and_string_fields():
