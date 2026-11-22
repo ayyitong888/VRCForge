@@ -662,6 +662,8 @@ try {
     Copy-Item -LiteralPath .\operation_context.py -Destination (Join-Path $payloadRoot "operation_context.py") -Force
     Copy-Item -LiteralPath .\execution_target.py -Destination (Join-Path $payloadRoot "execution_target.py") -Force
     Copy-Item -LiteralPath .\mcp_tool_descriptor.py -Destination (Join-Path $payloadRoot "mcp_tool_descriptor.py") -Force
+    Copy-Item -LiteralPath .\tool_effect.py -Destination (Join-Path $payloadRoot "tool_effect.py") -Force
+    Copy-Item -LiteralPath .\tool_failure_guidance.py -Destination (Join-Path $payloadRoot "tool_failure_guidance.py") -Force
     Copy-Item -LiteralPath .\internal_tool_blocks.py -Destination (Join-Path $payloadRoot "internal_tool_blocks.py") -Force
     Copy-Item -LiteralPath .\tool_discovery_search.py -Destination (Join-Path $payloadRoot "tool_discovery_search.py") -Force
     Copy-Item -LiteralPath .\agent_memory_tool_contract.py -Destination (Join-Path $payloadRoot "agent_memory_tool_contract.py") -Force
