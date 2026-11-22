@@ -34,15 +34,6 @@ mod commands;
 mod event_bridge;
 mod focused_webview_edit;
 #[cfg(windows)]
-#[allow(dead_code)]
-mod primitive_evidence_authority_client;
-#[cfg(windows)]
-#[allow(dead_code)]
-mod primitive_evidence_authority_windows;
-#[cfg(windows)]
-#[allow(dead_code)]
-mod primitive_evidence_controller_launcher_windows;
-#[cfg(windows)]
 mod restart_manager_windows;
 mod sanitize;
 mod telegram;
@@ -123,16 +114,7 @@ fn main() {
     configure_webview2_accessibility();
     #[cfg(windows)]
     let _ = bind_approval_notification_identity();
-    let primitive_live_bootstrap =
-        read_primitive_live_bootstrap_from_stdin().unwrap_or_else(|_| {
-            eprintln!("VRCForge primitive live bootstrap was rejected.");
-            std::process::exit(2);
-        });
-    env::remove_var(backend::PRIMITIVE_LIVE_STDIN_ENV);
-    let backend_state = match primitive_live_bootstrap {
-        Some(frame) => BackendState::with_primitive_live_bootstrap(Some(frame)),
-        None => BackendState::new(),
-    };
+    let backend_state = BackendState::new();
     let vsk_paths = PendingVskPaths::default();
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     vsk_paths.enqueue_args(env::args().skip(1), &cwd);
@@ -508,19 +490,18 @@ mod tests {
         approval_scope_body, begin_backend_start, begin_managed_backend_shutdown,
         developer_options_challenge_path, diagnostics_update_body, extract_challenge_signature,
         force_child_exit, hmac_sha256_hex, percent_encode_query_component, prepare_app_quit,
-        prepare_runtime_files, primitive_live_bootstrap_requested, provider_config_body,
+        prepare_runtime_files, provider_config_body,
         resolve_logs_folder, runtime_session_busy_error, runtime_session_probe_error,
         runtime_session_verification_error, sanitize_backend_event, sanitize_text_for_webview,
         sanitize_webview_response, send_backend_graceful_shutdown_request_to,
         stop_managed_backend_child, tauri_ipc_bridge_proof, try_ensure_agent_notes_file,
-        validate_local_folder_to_open, validate_primitive_live_bootstrap,
+        validate_local_folder_to_open,
         validate_project_folder_to_open, wait_for_child_exit, webview2_args_with_accessibility,
         webview_error_message, BackendSessionProbe, BackendState,
         DesktopAdvancedSettingsUpdateRequest, DesktopApprovalRevisionRequest,
         DesktopApprovalScopeRequest, DesktopDiagnosticsUpdateRequest,
         BACKEND_GRACEFUL_SHUTDOWN_METHOD, BACKEND_GRACEFUL_SHUTDOWN_PATH,
-        DESKTOP_AGENT_MESSAGE_TIMEOUT_MS, PRIMITIVE_LIVE_BOOTSTRAP_MAGIC,
-        PRIMITIVE_LIVE_BOOTSTRAP_SIZE, TRUSTED_LIVE_BOOTSTRAP_MAGIC, TRUSTED_LIVE_BOOTSTRAP_SIZE,
+        DESKTOP_AGENT_MESSAGE_TIMEOUT_MS,
     };
     use std::{
         env, fs,
@@ -626,51 +607,6 @@ mod tests {
             app_session_challenge_signature("session-token", "nonce-value"),
             app_session_challenge_signature("session-token", "other-nonce"),
         );
-    }
-
-    #[test]
-    fn primitive_live_bootstrap_binds_the_exact_desktop_bytes() {
-        let desktop = [0x44u8; 32];
-        let desktop_hex = desktop
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        let mut frame = vec![0u8; PRIMITIVE_LIVE_BOOTSTRAP_SIZE];
-        frame[..PRIMITIVE_LIVE_BOOTSTRAP_MAGIC.len()]
-            .copy_from_slice(PRIMITIVE_LIVE_BOOTSTRAP_MAGIC);
-        let desktop_offset = PRIMITIVE_LIVE_BOOTSTRAP_MAGIC.len() + 3 * 32;
-        frame[desktop_offset..desktop_offset + 32].copy_from_slice(&desktop);
-
-        assert!(validate_primitive_live_bootstrap(&frame, &desktop_hex).is_ok());
-        assert!(validate_primitive_live_bootstrap(&frame, &"45".repeat(32)).is_err());
-        assert!(
-            validate_primitive_live_bootstrap(&frame[..frame.len() - 1], &desktop_hex).is_err()
-        );
-        frame[0] ^= 1;
-        assert!(validate_primitive_live_bootstrap(&frame, &desktop_hex).is_err());
-
-        let mut trusted_frame = vec![0u8; TRUSTED_LIVE_BOOTSTRAP_SIZE];
-        trusted_frame[..TRUSTED_LIVE_BOOTSTRAP_MAGIC.len()]
-            .copy_from_slice(TRUSTED_LIVE_BOOTSTRAP_MAGIC);
-        trusted_frame[desktop_offset..desktop_offset + 32].copy_from_slice(&desktop);
-        assert!(validate_primitive_live_bootstrap(&trusted_frame, &desktop_hex).is_ok());
-        trusted_frame.pop();
-        assert!(validate_primitive_live_bootstrap(&trusted_frame, &desktop_hex).is_err());
-    }
-
-    #[test]
-    fn primitive_live_stdin_requires_both_private_signals() {
-        assert_eq!(primitive_live_bootstrap_requested(None, false), Ok(false));
-        assert_eq!(
-            primitive_live_bootstrap_requested(Some("1"), false),
-            Ok(false)
-        );
-        assert_eq!(
-            primitive_live_bootstrap_requested(Some("1"), true),
-            Ok(true)
-        );
-        assert!(primitive_live_bootstrap_requested(None, true).is_err());
-        assert!(primitive_live_bootstrap_requested(Some("0"), true).is_err());
     }
 
     #[test]

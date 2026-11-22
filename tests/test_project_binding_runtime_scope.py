@@ -49,7 +49,6 @@ def test_optional_project_read_schemas_are_known_and_project_bindable() -> None:
         'vrcforge_gesture_manager_status',
         'vrcforge_get_asset_info',
         'vrcforge_inspect_modular_avatar_component',
-        'vrcforge_inspect_primitive_basis_fixture',
         'vrcforge_inspect_skinned_mesh_bone_usage',
         'vrcforge_list_avatars',
         'vrcforge_list_directory',

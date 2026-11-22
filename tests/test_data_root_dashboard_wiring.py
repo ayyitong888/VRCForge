@@ -57,7 +57,6 @@ def test_log_and_artifacts_dirs_follow_data_dir_env(tmp_path: Path) -> None:
     env["LOCALAPPDATA"] = str(tmp_path / "localappdata")
     env.pop("VRCFORGE_LOG_DIR", None)
     env.pop("VRCFORGE_ARTIFACTS_DIR", None)
-    env.pop("VRCFORGE_PRIMITIVE_LIVE_STDIN", None)
 
     completed = subprocess.run(
         [sys.executable, "-c", probe, str(data_dir)],

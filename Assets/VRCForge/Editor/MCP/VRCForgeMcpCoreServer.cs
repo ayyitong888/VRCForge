@@ -1588,13 +1588,6 @@ namespace VRCForge.Editor
             {
                 return HasNonEmptyString(arguments, "projectPath");
             }
-            if (isPrepareCheckpoint && HasExactKeys(arguments,
-                    "projectPath", "expectedRunIdDigest", "expectedProjectPathDigest",
-                    "expectedUnityProcessId", "expectedUnityProcessStartedAtUtc", "expectedUnityExecutableDigest")
-                && HasCompleteSafetyControlLiveBinding(arguments))
-            {
-                return true;
-            }
             if (!string.Equals(toolName, "vrc_reload_after_checkpoint_restore", StringComparison.Ordinal)
                 || !HasNonEmptyString(arguments, "projectPath")
                 || !HasNonEmptyString(arguments, "phase"))
@@ -1604,11 +1597,7 @@ namespace VRCForge.Editor
             var phase = (string)arguments["phase"];
             if (string.Equals(phase, "prepare_restore", StringComparison.Ordinal))
             {
-                return HasExactKeys(arguments, "projectPath", "phase")
-                    || (HasExactKeys(arguments,
-                            "projectPath", "phase", "expectedRunIdDigest", "expectedProjectPathDigest",
-                            "expectedUnityProcessId", "expectedUnityProcessStartedAtUtc", "expectedUnityExecutableDigest")
-                        && HasCompleteSafetyControlLiveBinding(arguments));
+                return HasExactKeys(arguments, "projectPath", "phase");
             }
             if (!string.Equals(phase, "reload", StringComparison.Ordinal)
                 || !HasStringArray(arguments, "scenePaths")
@@ -1617,22 +1606,7 @@ namespace VRCForge.Editor
             {
                 return false;
             }
-            return HasExactKeys(arguments, "projectPath", "phase", "scenePaths", "activeScenePath", "refreshAssets")
-                || (HasExactKeys(arguments,
-                        "projectPath", "phase", "scenePaths", "activeScenePath", "refreshAssets",
-                        "expectedRunIdDigest", "expectedProjectPathDigest", "expectedUnityProcessId",
-                        "expectedUnityProcessStartedAtUtc", "expectedUnityExecutableDigest")
-                    && HasCompleteSafetyControlLiveBinding(arguments));
-        }
-
-        private static bool HasCompleteSafetyControlLiveBinding(JObject arguments)
-        {
-            return HasNonEmptyString(arguments, "projectPath")
-                && HasNonEmptyString(arguments, "expectedRunIdDigest")
-                && HasNonEmptyString(arguments, "expectedProjectPathDigest")
-                && HasBoundedInteger(arguments, "expectedUnityProcessId", 1, int.MaxValue)
-                && HasNonEmptyString(arguments, "expectedUnityProcessStartedAtUtc")
-                && HasNonEmptyString(arguments, "expectedUnityExecutableDigest");
+            return HasExactKeys(arguments, "projectPath", "phase", "scenePaths", "activeScenePath", "refreshAssets");
         }
 
         private static bool HasStrictRestoreBackupPreviewRequest(JObject arguments)

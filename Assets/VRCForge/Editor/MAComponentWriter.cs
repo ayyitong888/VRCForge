@@ -104,7 +104,6 @@ namespace VRCForge.Editor
                 var saveScene = saveSceneToken != null
                     && saveSceneToken.Type != JTokenType.Null
                     && saveSceneToken.ToObject<bool>();
-                PrimitiveBasisLiveGuard.RequireBoundRequest(@params);
 
                 if (string.IsNullOrWhiteSpace(gameObjectPath))
                 {
@@ -413,7 +412,6 @@ namespace VRCForge.Editor
                     ?? string.Empty);
                 var componentTypeInput = (@params["componentType"]?.ToString() ?? string.Empty).Trim();
                 var avatarPath = @params["avatarPath"]?.ToString() ?? string.Empty;
-                PrimitiveBasisLiveGuard.RequireBoundRequest(@params);
 
                 if (string.IsNullOrWhiteSpace(gameObjectPath))
                 {

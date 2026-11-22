@@ -22,10 +22,10 @@ EXPECTED_TOOL_NAMES = frozenset(
         "vrc_duplicate_scene_object", "vrc_duplicate_project_asset", "vrc_relocate_generated_assets", "vrc_duplicate_scene_asset", "vrc_ensure_animator_state", "vrc_ensure_expression_menu_control",
         "vrc_ensure_expression_parameter", "vrc_export_blendshapes", "vrc_export_vrm", "vrc_find_assets",
         "vrc_get_asset_info", "vrc_get_compile_errors", "vrc_get_ndmf_errors", "vrc_get_execution_targets", "vrc_get_gameobject", "vrc_get_property", "vrc_gesture_manager_enter_play_mode", "vrc_gesture_manager_set_parameter", "vrc_import_unitypackage",
-        "vrc_inspect_modular_avatar_component", "vrc_inspect_primitive_basis_fixture", "vrc_inspect_skinned_mesh_bone_usage", "vrc_inspect_skinned_mesh_deformation", "vrc_remap_skinned_mesh_bone", "vrc_instantiate_prefab",
+        "vrc_inspect_modular_avatar_component", "vrc_inspect_skinned_mesh_bone_usage", "vrc_inspect_skinned_mesh_deformation", "vrc_remap_skinned_mesh_bone", "vrc_instantiate_prefab",
         "vrc_manage_expression_menu", "vrc_manage_expression_parameters", "vrc_manage_fx_animator", "vrc_manage_wardrobe",
         "vrc_poll_job", "vrc_prepare_checkpoint", "vrc_read_avatar_descriptor", "vrc_read_vrchat_sdk_builder_alerts", "vrc_refresh_asset_database",
-        "vrc_reload_after_checkpoint_restore", "vrc_reload_primitive_basis_fixture", "vrc_remove_component",
+        "vrc_reload_after_checkpoint_restore", "vrc_remove_component",
         "vrc_rename_gameobject", "vrc_reparent_gameobject", "vrc_restore_safe_backup", "vrc_revert_removed_component", "vrc_rollback_avatar_parameters",
         "vrc_save_asset", "vrc_save_scene_object_as_prefab", "vrc_save_current_scene", "vrc_save_new_scene", "vrc_scene_save", "vrc_scene_transition", "vrc_select_scene_object", "vrc_scan_animation_bindings", "vrc_scan_avatar_controls", "vrc_scan_avatar_reference_diagnostics", "vrc_scan_avatar_items",
         "vrc_scan_avatar_materials", "vrc_scan_avatar_parameters", "vrc_scan_avatar_performance", "vrc_scan_fx_animator",
@@ -36,7 +36,7 @@ EXPECTED_TOOL_NAMES = frozenset(
     }
 )
 SCAN_SCOPE_TOOL_NAMES = frozenset({"vrc_capture_scan_scope", "vrc_validate_scan_scope"})
-EXPECTED_TOOL_COUNT = 105
+EXPECTED_TOOL_COUNT = 103
 
 # Contract revisions describe the discovered tool surface; protocol-range
 # negotiation decides whether the App and Core can communicate. Revision 195
@@ -65,7 +65,6 @@ READ_ONLY_TOOL_NAMES = frozenset(
         "vrc_inspect_skinned_mesh_bone_usage",
         "vrc_inspect_skinned_mesh_deformation",
         "vrc_inspect_modular_avatar_component",
-        "vrc_inspect_primitive_basis_fixture",
         "vrc_poll_job",
         "vrc_read_avatar_descriptor",
         "vrc_read_vrchat_sdk_builder_alerts",

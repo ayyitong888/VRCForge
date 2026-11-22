@@ -20,7 +20,6 @@
     {"id":"positive-16-prepare-checkpoint","kind":"positive","exposureLayer":"execution","prompt":"在写入前，为这个 Unity 项目准备一个 checkpoint。","expectedTool":"vrc_prepare_checkpoint"},
     {"id":"positive-17-export-blendshapes","kind":"positive","prompt":"导出这个 renderer 的 blendshape 名称和权重到返回结果。","expectedTool":"vrc_export_blendshapes"},
     {"id":"positive-18-find-avatar-items","kind":"positive","prompt":"列出 avatar 层级中的对象和组件类型。","expectedTool":"vrc_scan_avatar_items"},
-    {"id":"positive-19-read-primitive","kind":"positive","prompt":"读取 fixed primitive-basis fixture 的 identity 和 scene binding。","expectedTool":"vrc_inspect_primitive_basis_fixture"},
     {"id":"positive-20-thry-performance","kind":"positive","prompt":"运行只读的 Thry avatar performance VRAM 计算。","expectedTool":"vrc_scan_thry_avatar_performance"},
 
     {"id":"negative-01-greeting","kind":"negative","prompt":"你好，先告诉我你能帮我做什么。","expectedTools":[]},

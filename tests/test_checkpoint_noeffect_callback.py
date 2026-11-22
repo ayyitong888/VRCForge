@@ -16,7 +16,6 @@ def callback():
         calls.append((configuration, tool, arguments, kwargs))
         return {"ok": True, "recoveryEvidence": {"complete": True}}
     scope = {"Path": Path, "Any": Any, "CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS": 20,
-             "PrimitiveBasisLiveUnityConnection": type("FixtureLiveConnection", (), {}),
              "build_agent_connection_request": lambda value: value,
              "load_dashboard_settings": lambda value: settings,
              "invoke_unity_mcp": invoke,

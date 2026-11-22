@@ -209,13 +209,11 @@ def test_composition_root_calls_are_exactly_once() -> None:
     expected_order = [
         "register_agent_gateway_tools()",
         "AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)",
-        "install_primitive_basis_live_runtime(PRIMITIVE_BASIS_LIVE_SESSION)",
         "app.mount('/', AGENT_MCP_MOUNT, name='agent_mcp')",
     ]
 
     assert calls["register_agent_gateway_tools()"] == 1
     assert calls["AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)"] == 1
-    assert calls["install_primitive_basis_live_runtime(PRIMITIVE_BASIS_LIVE_SESSION)"] == 1
     assert [top_level_calls.index(call) for call in expected_order] == sorted(
         top_level_calls.index(call) for call in expected_order
     )

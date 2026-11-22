@@ -865,12 +865,6 @@ class AgentPermissionRequest(BaseModel):
     acknowledge_roslyn_risk: bool = Field(default=False)
 
 
-class PrimitiveBasisLiveStartRequest(BaseModel):
-    project_path: str = Field(alias="projectPath", min_length=1, max_length=4096)
-
-    model_config = {"populate_by_name": True}
-
-
 class AdvancedSettingsRequest(BaseModel):
     developer_options_enabled: bool = Field(default=False, alias="developerOptionsEnabled")
     computer_use_enabled: bool = Field(default=False, alias="computerUseEnabled")

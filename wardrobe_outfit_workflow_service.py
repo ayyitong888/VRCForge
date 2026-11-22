@@ -21,10 +21,6 @@ class ClothingFxLogPort(Protocol):
     ) -> None: ...
 
 
-class PrimitiveLiveComponentApplyPort(Protocol):
-    def apply_component(self, params: dict[str, Any]) -> dict[str, Any]: ...
-
-
 @dataclass(frozen=True, slots=True)
 class ClothingFxReadPorts:
     """Read-only capabilities for clothing discovery and FX blueprint shaping."""
@@ -1245,10 +1241,8 @@ class AddModularAvatarComponentPreviewService:
 
 @dataclass(frozen=True, slots=True)
 class AddModularAvatarComponentApprovedWritePorts:
-    """Registry-only fixed live Modular Avatar component capabilities."""
+    """Registry-only Modular Avatar component approved-write capabilities."""
 
-    primitive_live_connection: Callable[[], PrimitiveLiveComponentApplyPort | None]
-    primitive_live_guard_fields: Callable[[dict[str, Any]], dict[str, Any]]
     build_request: AddModularAvatarComponentRequestBuilder
     load_settings: Callable[[dict[str, Any]], Any]
     invoke_approved: Callable[[Any, dict[str, Any]], dict[str, Any]]
@@ -1263,12 +1257,6 @@ class AddModularAvatarComponentApprovedWriteService:
 
     def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         normalized = params or {}
-        live_connection = self._ports.primitive_live_connection()
-        if (
-            live_connection is not None
-            and self._ports.primitive_live_guard_fields(normalized)
-        ):
-            return live_connection.apply_component(normalized)
         request = self._ports.build_request(normalized, False)
         invalid = validate_add_modular_avatar_component_request(request)
         if invalid is not None:

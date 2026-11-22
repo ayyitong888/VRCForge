@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using VRCForge.Core.MCP;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -286,7 +288,7 @@ namespace VRCForge.Editor
         public const string ToolName = "vrc_get_compile_errors";
         private const int DefaultMaxErrors = 50;
         private const int MaxMaxErrors = 200;
-        private static PrimitiveBasisLiveGuard.ProcessIdentity currentProcessIdentity;
+        private static ProcessIdentity currentProcessIdentity;
 
         public class Parameters
         {
@@ -301,8 +303,7 @@ namespace VRCForge.Editor
         {
             try
             {
-                var identity = PrimitiveBasisLiveGuard.RequireBoundRequest(@params)
-                    ?? InspectCurrentProcessIdentity();
+                var identity = InspectCurrentProcessIdentity();
                 var parameters = (@params ?? new JObject()).ToObject<Parameters>() ?? new Parameters();
                 var maxErrors = Math.Max(1, Math.Min(parameters.maxErrors ?? DefaultMaxErrors, MaxMaxErrors));
                 var includeConsoleFallback = parameters.includeConsoleFallback ?? true;
@@ -319,7 +320,7 @@ namespace VRCForge.Editor
         private static object BuildPayload(
             int maxErrors,
             bool includeConsoleFallback,
-            PrimitiveBasisLiveGuard.ProcessIdentity identity)
+            ProcessIdentity identity)
         {
             var pipelineDiagnostics = CompileErrorMonitor.LoadEntries();
             var captureComplete = CompileErrorMonitor.CaptureComplete;
@@ -385,7 +386,7 @@ namespace VRCForge.Editor
             };
         }
 
-        private static PrimitiveBasisLiveGuard.ProcessIdentity InspectCurrentProcessIdentity()
+        private static ProcessIdentity InspectCurrentProcessIdentity()
         {
             if (currentProcessIdentity != null)
             {
@@ -399,16 +400,60 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The Unity process executable is unavailable.");
                 }
                 var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-                currentProcessIdentity = new PrimitiveBasisLiveGuard.ProcessIdentity
+                currentProcessIdentity = new ProcessIdentity
                 {
                     ProcessId = process.Id,
                     StartedAtUtc = process.StartTime.ToUniversalTime().ToString("O"),
-                    ExecutableDigest = PrimitiveBasisLiveGuard.Sha256File(executablePath),
-                    ProjectPathDigest = PrimitiveBasisLiveGuard.Sha256Text(
-                        PrimitiveBasisLiveGuard.NormalizeProjectRoot(projectRoot))
+                    ExecutableDigest = Sha256File(executablePath),
+                    ProjectPathDigest = Sha256Text(NormalizeProjectRoot(projectRoot))
                 };
                 return currentProcessIdentity;
             }
+        }
+
+        private sealed class ProcessIdentity
+        {
+            internal int ProcessId;
+            internal string StartedAtUtc;
+            internal string ExecutableDigest;
+            internal string ProjectPathDigest;
+        }
+
+        private static string Sha256File(string path)
+        {
+            using (var sha256 = SHA256.Create())
+            using (var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete))
+            {
+                var bytes = sha256.ComputeHash(stream);
+                return Hex(bytes);
+            }
+        }
+
+        private static string Sha256Text(string value)
+        {
+            using (var sha256 = SHA256.Create())
+            {
+                return Hex(sha256.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty)));
+            }
+        }
+
+        private static string NormalizeProjectRoot(string path)
+        {
+            return Path.GetFullPath(path)
+                .Replace("\\", "/")
+                .TrimEnd('/')
+                .ToLowerInvariant();
+        }
+
+        private static string Hex(byte[] bytes)
+        {
+            var builder = new StringBuilder(bytes.Length * 2);
+            foreach (var item in bytes) { builder.Append(item.ToString("x2")); }
+            return builder.ToString();
         }
 
         private static List<JObject> ReadConsoleCompileDiagnostics(

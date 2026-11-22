@@ -721,8 +721,6 @@ def test_dashboard_has_no_outfit_read_import_or_dead_wrapper_facades() -> None:
             assert binding.body.keywords[0].value.value is expected_preview
 
     flattened_source = " ".join(source.split())
-    assert "primitive_live_guard_fields=lambda params:" in flattened_source
-    assert "_primitive_live_guard_fields(" in flattened_source
     assert not any(
         isinstance(node, ast.ImportFrom)
         and any(
@@ -1242,8 +1240,6 @@ def test_modular_avatar_component_owners_separate_preview_and_approved_capabilit
     )
     approved_service = AddModularAvatarComponentApprovedWriteService(
         AddModularAvatarComponentApprovedWritePorts(
-            primitive_live_connection=lambda: None,
-            primitive_live_guard_fields=lambda _params: {},
             build_request=build_add_modular_avatar_component_request,
             load_settings=load_settings,
             invoke_approved=lambda actual_settings, request: (
@@ -1301,34 +1297,6 @@ def test_modular_avatar_component_owners_separate_preview_and_approved_capabilit
     ) in calls
 
 
-def test_modular_avatar_component_approved_live_shortcut_has_no_generic_unity_side_effects() -> None:
-    calls: list[str] = []
-
-    class LiveConnection:
-        def apply_component(self, _params: dict[str, Any]) -> dict[str, Any]:
-            calls.append("primitive-live")
-            return {"ok": True, "live": True}
-
-    service = AddModularAvatarComponentApprovedWriteService(
-        AddModularAvatarComponentApprovedWritePorts(
-            primitive_live_connection=LiveConnection,
-            primitive_live_guard_fields=lambda _params: {"sessionId": "live-1"},
-            build_request=lambda _params, _preview: (
-                calls.append("build") or {}
-            ),
-            load_settings=lambda _params: calls.append("settings"),
-            invoke_approved=lambda _settings, _request: calls.append("approved"),
-            log=lambda *_args, **_kwargs: calls.append("log"),
-        )
-    )
-
-    assert service.execute({"primitiveLive": {"sessionId": "live-1"}}) == {
-        "ok": True,
-        "live": True,
-    }
-    assert calls == ["primitive-live"]
-
-
 @pytest.mark.parametrize(
     ("params", "error"),
     [
@@ -1362,10 +1330,6 @@ def test_modular_avatar_component_validation_has_no_unity_side_effects(
     )
     approved_service = AddModularAvatarComponentApprovedWriteService(
         AddModularAvatarComponentApprovedWritePorts(
-            primitive_live_connection=lambda: None,
-            primitive_live_guard_fields=lambda _params: (
-                calls.append("live-check") or {}
-            ),
             build_request=build_add_modular_avatar_component_request,
             load_settings=lambda _params: calls.append("settings"),
             invoke_approved=lambda _settings, _request: calls.append("approved"),

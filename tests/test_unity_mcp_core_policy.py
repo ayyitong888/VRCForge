@@ -858,14 +858,13 @@ def test_setup_outfit_preview_is_managed_only_and_requires_confirm_false() -> No
     assert "IsStrictNoWritePayloadRead(toolName, arguments)" in SERVER
 
 
-def test_safety_lane_accepts_only_exact_app_or_complete_live_bound_shapes_and_rechecks_them() -> None:
+def test_safety_lane_accepts_only_exact_app_shapes_and_rechecks_them() -> None:
     predicate_start = SERVER.index("private static bool IsStrictSafetyControlRequest")
     predicate_end = SERVER.index("private static bool HasStrictRestoreBackupPreviewRequest", predicate_start)
     predicate = SERVER[predicate_start:predicate_end]
     assert '"vrc_prepare_checkpoint"' in predicate
     assert '"vrc_reload_after_checkpoint_restore"' in predicate
     assert 'isPrepareCheckpoint && HasExactKeys(arguments, "projectPath")' in predicate
-    assert 'isPrepareCheckpoint && HasExactKeys(arguments,' in predicate
     assert 'HasExactKeys(arguments, "projectPath")' in predicate
     assert 'HasExactKeys(arguments, "projectPath", "phase")' in predicate
     assert 'HasExactKeys(arguments, "projectPath", "phase", "scenePaths", "activeScenePath", "refreshAssets")' in predicate
@@ -874,17 +873,8 @@ def test_safety_lane_accepts_only_exact_app_or_complete_live_bound_shapes_and_re
     assert 'HasStringArray(arguments, "scenePaths")' in predicate
     assert 'HasString(arguments, "activeScenePath")' in predicate
     assert 'HasBoolean(arguments, "refreshAssets")' in predicate
-    for field_name in (
-        "projectPath",
-        "expectedRunIdDigest",
-        "expectedProjectPathDigest",
-        "expectedUnityProcessId",
-        "expectedUnityProcessStartedAtUtc",
-        "expectedUnityExecutableDigest",
-    ):
-        assert f'"{field_name}"' in predicate
-    assert 'HasBoundedInteger(arguments, "expectedUnityProcessId", 1, int.MaxValue)' in predicate
-    assert 'HasCompleteSafetyControlLiveBinding(arguments)' in predicate
+    assert 'HasBoundedInteger(arguments, "expectedUnityProcessId", 1, int.MaxValue)' not in predicate
+    assert 'HasCompleteSafetyControlLiveBinding' not in SERVER
     assert "arguments.Count == names.Length" in SERVER
     assert "string.IsNullOrWhiteSpace((string)arguments[name])" in SERVER
     assert "if (!IsStrictSafetyControlRequest(toolName, arguments))" in SERVER

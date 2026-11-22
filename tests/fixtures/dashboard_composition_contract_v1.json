@@ -653,46 +653,6 @@
       },
       {
         "kind": "APIRoute",
-        "name": "app_start_primitive_basis_model_part_live",
-        "path": "/api/app/primitive-basis/live/model-part/start",
-        "methods": [
-          "POST"
-        ]
-      },
-      {
-        "kind": "APIRoute",
-        "name": "app_primitive_basis_model_part_live_status",
-        "path": "/api/app/primitive-basis/live/model-part/status",
-        "methods": [
-          "GET"
-        ]
-      },
-      {
-        "kind": "APIRoute",
-        "name": "app_readback_primitive_basis_model_part_live",
-        "path": "/api/app/primitive-basis/live/model-part/readback",
-        "methods": [
-          "POST"
-        ]
-      },
-      {
-        "kind": "APIRoute",
-        "name": "app_prepare_primitive_basis_model_part_cleanup",
-        "path": "/api/app/primitive-basis/live/model-part/prepare-cleanup",
-        "methods": [
-          "POST"
-        ]
-      },
-      {
-        "kind": "APIRoute",
-        "name": "app_finalize_primitive_basis_model_part_live",
-        "path": "/api/app/primitive-basis/live/model-part/finalize",
-        "methods": [
-          "POST"
-        ]
-      },
-      {
-        "kind": "APIRoute",
         "name": "app_list_interrupted_apply_recoveries",
         "path": "/api/app/recoveries",
         "methods": [
@@ -2239,7 +2199,6 @@
       "ParameterApplyOptimizationRequest",
       "ParameterRollbackRequest",
       "PathToSkillCaptureRequest",
-      "PrimitiveBasisLiveStartRequest",
       "ProjectActionRequest",
       "ProjectIndexScanRequest",
       "ProjectInstallRequest",

@@ -272,10 +272,9 @@ def test_unity_compile_reader_captures_errors_warnings_and_completion_state() ->
         encoding="utf-8"
     )
     assert "CompilationPipeline.compilationFinished += OnCompilationFinished" in source
-    assert "PrimitiveBasisLiveGuard.RequireBoundRequest(@params)" in source
-    assert "?? InspectCurrentProcessIdentity()" in source
-    assert "PrimitiveBasisLiveGuard.Sha256File(executablePath)" in source
-    assert "PrimitiveBasisLiveGuard.NormalizeProjectRoot(projectRoot)" in source
+    assert "InspectCurrentProcessIdentity()" in source
+    assert "Sha256File(executablePath)" in source
+    assert "NormalizeProjectRoot(projectRoot)" in source
     assert "CompilerMessageType.Error && message.type != CompilerMessageType.Warning" in source
     assert '["severity"] = message.type == CompilerMessageType.Error ? "error" : "warning"' in source
     assert "captureComplete" in source

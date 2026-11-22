@@ -11543,35 +11543,6 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_add_modular_avatar_component")
         self.assertTrue(params["saveScene"])
 
-    @patch("dashboard_server.emit_log")
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
-    def test_add_modular_avatar_component_live_guard_uses_only_bound_connection(
-        self,
-        mock_load_settings,
-        mock_invoke,
-        mock_log,
-    ) -> None:
-        params = {"expectedRunIdDigest": "3" * 64}
-        connection = Mock()
-        connection.apply_component.return_value = {"ok": True, "live": True}
-
-        with patch.object(
-            dashboard_server,
-            "PRIMITIVE_BASIS_LIVE_CONNECTION",
-            connection,
-        ):
-            result = (
-                dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES
-                .add_modular_avatar_component(params)
-            )
-
-        self.assertEqual(result, {"ok": True, "live": True})
-        connection.apply_component.assert_called_once_with(params)
-        mock_load_settings.assert_not_called()
-        mock_invoke.assert_not_called()
-        mock_log.assert_not_called()
-
     @patch("dashboard_server.invoke_unity_mcp")
     @patch("dashboard_server.load_dashboard_settings")
     def test_inspect_modular_avatar_component_is_exact_read_forwarding(self, mock_load_settings, mock_invoke) -> None:
@@ -13342,10 +13313,6 @@ class DashboardServerTests(unittest.TestCase):
             source.index("AssetDatabase.Refresh", source.index("public static class CheckpointReloadTool")),
             source.index("VRCForgeMcpCoreServer.ScheduleInvocationPumpRegistration()"),
         )
-        self.assertEqual(
-            source.count("PrimitiveBasisLiveGuard.RequireBoundRequest(@params)"),
-            2,
-        )
 
         compile_source = (
             Path(__file__).resolve().parents[1]
@@ -13354,7 +13321,7 @@ class DashboardServerTests(unittest.TestCase):
             / "Editor"
             / "CompileErrorReader.cs"
         ).read_text(encoding="utf-8")
-        self.assertIn("PrimitiveBasisLiveGuard.RequireBoundRequest(@params)", compile_source)
+        self.assertIn("InspectCurrentProcessIdentity()", compile_source)
         for field in (
             "unityProcessId",
             "unityProcessStartedAtUtc",

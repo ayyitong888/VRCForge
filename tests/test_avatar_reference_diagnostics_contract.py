@@ -27,7 +27,7 @@ def test_avatar_reference_diagnostics_are_an_exact_read_only_planning_tool() -> 
     assert name in EXPECTED_TOOL_NAMES
     assert name in READ_ONLY_TOOL_NAMES
     assert name in PLANNING_TOOL_NAMES
-    assert EXPECTED_TOOL_COUNT == 105
+    assert EXPECTED_TOOL_COUNT == 103
     assert re.search(rf'\{{ "{name}", "VRCForge\.Editor\.UnityAvatarReferenceDiagnostics" \}}', contract)
     assert is_direct_read_call(name, {"avatarPath": "Avatar"})
     assert schema["required"] == ["avatarPath"]

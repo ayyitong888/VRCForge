@@ -238,7 +238,6 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_build_test_readiness",
             "vrcforge_capture_status",
             "vrcforge_get_build_test_status",
-            "vrcforge_inspect_primitive_basis_fixture",
             "vrcforge_read_vrchat_sdk_builder_alerts",
             "vrcforge_read_recent_logs",
             "vrcforge_read_unity_log",

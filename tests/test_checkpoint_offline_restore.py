@@ -40,7 +40,6 @@ def _known_other_editor(*, require_discovery_evidence: bool) -> list[dict[str, o
 
 def test_dashboard_restore_uses_disk_only_after_proving_editor_closed(tmp_path, monkeypatch):
     service, project, checkpoint = _checkpoint_fixture(tmp_path)
-    monkeypatch.setattr(dashboard_server, "PRIMITIVE_BASIS_LIVE_CONNECTION", None, raising=False)
     monkeypatch.setattr(dashboard_server, "list_running_unity_processes", _known_other_editor)
     monkeypatch.setattr(
         dashboard_server, "load_dashboard_settings",
@@ -81,7 +80,6 @@ def test_dashboard_restore_uses_disk_only_after_proving_editor_closed(tmp_path, 
 
 def test_dashboard_restore_does_not_treat_unknown_unity_process_as_offline(tmp_path, monkeypatch):
     service, project, checkpoint = _checkpoint_fixture(tmp_path)
-    monkeypatch.setattr(dashboard_server, "PRIMITIVE_BASIS_LIVE_CONNECTION", None, raising=False)
     monkeypatch.setattr(dashboard_server, "list_running_unity_processes", lambda **_: [{
         "processId": 7002, "commandLine": '"Unity.exe" -some-flag',
     }])
@@ -109,7 +107,6 @@ def test_dashboard_restore_does_not_treat_unknown_unity_process_as_offline(tmp_p
 
 def test_dashboard_restore_keeps_online_core_path_when_target_editor_is_running(tmp_path, monkeypatch):
     service, project, _checkpoint = _checkpoint_fixture(tmp_path)
-    monkeypatch.setattr(dashboard_server, "PRIMITIVE_BASIS_LIVE_CONNECTION", None, raising=False)
     monkeypatch.setattr(dashboard_server, "list_running_unity_processes", lambda **_: [{
         "processId": 7003,
         "commandLine": f'"Unity.exe" -projectPath "{project}"',

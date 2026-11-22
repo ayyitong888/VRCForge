@@ -85,15 +85,6 @@ def test_checkpoint_prepare_blocks_core_without_explicit_non_saving_capability(
         "invoke_unity_mcp",
         lambda *_args, **_kwargs: pytest.fail("incompatible Core reached checkpoint tool"),
     )
-    monkeypatch.setattr(
-        server,
-        "PRIMITIVE_BASIS_LIVE_CONNECTION",
-        SimpleNamespace(
-            prepare_checkpoint=lambda *_args: pytest.fail(
-                "incompatible Core reached primitive live checkpoint"
-            )
-        ),
-    )
 
     result = server.prepare_unity_checkpoint_sync(project, checkpoint_files=["Assets/Avatar.asset"])
 
@@ -120,7 +111,6 @@ def test_checkpoint_prepare_allows_explicit_non_saving_core_capability(
             return {"checkpointPrepareSavesDirtyAssets": False}
 
     monkeypatch.setattr(server, "UnityMcpCoreClient", Client)
-    monkeypatch.setattr(server, "PRIMITIVE_BASIS_LIVE_CONNECTION", None)
     monkeypatch.setattr(
         server,
         "load_dashboard_settings",

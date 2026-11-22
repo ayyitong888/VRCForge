@@ -75,18 +75,12 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact disk files in the production checkpoint; absent means full project.", IsRequired = false)] public string[] checkpointFiles { get; set; }
             [VRCForgeInput("Capture a complete read-only before/after witness for a failed restore; requires a non-empty exact checkpoint file scope.", IsRequired = false)] public bool recoveryEvidenceOnly { get; set; }
             [VRCForgeInput("Capture only exact clean material assets without saving scenes or assets.", IsRequired = false)] public bool materialBaselineOnly { get; set; }
-            [VRCForgeInput("Live-run SHA-256 digest when a bound fixture request is used.", IsRequired = false)] public string expectedRunIdDigest { get; set; } = "";
-            [VRCForgeInput("Expected Unity project-root SHA-256 digest.", IsRequired = false)] public string expectedProjectPathDigest { get; set; } = "";
-            [VRCForgeInput("Expected Unity process id.", IsRequired = false)] public int? expectedUnityProcessId { get; set; }
-            [VRCForgeInput("Expected Unity process start time in UTC.", IsRequired = false)] public string expectedUnityProcessStartedAtUtc { get; set; } = "";
-            [VRCForgeInput("Expected Unity executable SHA-256 digest.", IsRequired = false)] public string expectedUnityExecutableDigest { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
         {
             try
             {
-                var identity = PrimitiveBasisLiveGuard.RequireBoundRequest(@params);
                 ValidateProject(@params);
                 EnsureEditorReady();
                 if (@params?["recoveryEvidenceOnly"] != null
@@ -184,11 +178,7 @@ namespace VRCForge.Editor
                 {
                     ok = true, projectPath = ProjectRoot(), scenes, activeScenePath,
                     dirtyScenePaths, dirtyAssetPaths, blockingDirtyAssetPaths, ignoredTransientScenes, assetBaseline,
-                    saved = false, mutationStarted = false, snapshotIncludesUnsavedState = false,
-                    unityProcessId = identity?.ProcessId,
-                    unityProcessStartedAtUtc = identity?.StartedAtUtc,
-                    unityExecutableDigest = identity?.ExecutableDigest,
-                    projectPathDigest = identity?.ProjectPathDigest
+                    saved = false, mutationStarted = false, snapshotIncludesUnsavedState = false
                 });
             }
             catch (Exception ex)
@@ -816,11 +806,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact approved checkpoint disk footprint.", IsRequired = false)] public string[] checkpointFiles { get; set; }
             [VRCForgeInput("Actual restored disk files for targeted asset import.", IsRequired = false)] public string[] restoredAssetPaths { get; set; }
             [VRCForgeInput("Exact asset state captured by checkpoint preparation.", IsRequired = false)] public JArray assetBaseline { get; set; }
-            [VRCForgeInput("Live-run SHA-256 digest when a bound fixture request is used.", IsRequired = false)] public string expectedRunIdDigest { get; set; } = "";
-            [VRCForgeInput("Expected Unity project-root SHA-256 digest.", IsRequired = false)] public string expectedProjectPathDigest { get; set; } = "";
-            [VRCForgeInput("Expected Unity process id.", IsRequired = false)] public int? expectedUnityProcessId { get; set; }
-            [VRCForgeInput("Expected Unity process start time in UTC.", IsRequired = false)] public string expectedUnityProcessStartedAtUtc { get; set; } = "";
-            [VRCForgeInput("Expected Unity executable SHA-256 digest.", IsRequired = false)] public string expectedUnityExecutableDigest { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
@@ -837,7 +822,6 @@ namespace VRCForge.Editor
             var mutationStarted = false;
             try
             {
-                var identity = PrimitiveBasisLiveGuard.RequireBoundRequest(@params);
                 CheckpointPrepareTool.ValidateProject(@params);
                 CheckpointPrepareTool.EnsureEditorReady();
                 var phase = (@params?["phase"]?.ToString() ?? "reload").Trim();
@@ -986,10 +970,6 @@ namespace VRCForge.Editor
                             scenes = prepareScenes,
                             checkpointFiles,
                             activeScenePath = prepareActiveScenePath,
-                            unityProcessId = identity?.ProcessId,
-                            unityProcessStartedAtUtc = identity?.StartedAtUtc,
-                            unityExecutableDigest = identity?.ExecutableDigest,
-                            projectPathDigest = identity?.ProjectPathDigest,
                             transaction = BuildSceneTransaction(receipts, transactionHandle)
                         });
                 }
@@ -1233,10 +1213,6 @@ namespace VRCForge.Editor
                         refreshAssets,
                         assetBaselineVerified = assetReadback != null,
                         assetReadback,
-                        unityProcessId = identity?.ProcessId,
-                        unityProcessStartedAtUtc = identity?.StartedAtUtc,
-                        unityExecutableDigest = identity?.ExecutableDigest,
-                        projectPathDigest = identity?.ProjectPathDigest,
                         transaction = BuildSceneTransaction(receipts, transactionHandle)
                     });
             }

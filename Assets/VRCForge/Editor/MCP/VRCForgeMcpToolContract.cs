@@ -16,7 +16,7 @@ namespace VRCForge.Editor
         internal const string HandshakeProtocol = "vrcforge.core-handshake.v1";
         internal const string ProductVersion = "1.11.2-rc";
         internal const string ToolContractVersion = "196";
-        internal const int ToolCount = 107;
+        internal const int ToolCount = 105;
 
         private static readonly Dictionary<string, string> ExpectedTypes =
             new Dictionary<string, string>(StringComparer.Ordinal)
@@ -72,7 +72,6 @@ namespace VRCForge.Editor
                 { "vrc_inspect_skinned_mesh_bone_usage", "VRCForge.Editor.InspectSkinnedMeshBoneUsageTool" },
                 { "vrc_inspect_skinned_mesh_deformation", "VRCForge.Editor.InspectSkinnedMeshDeformationTool" },
                 { "vrc_inspect_modular_avatar_component", "VRCForge.Editor.MAComponentInspector" },
-                { "vrc_inspect_primitive_basis_fixture", "VRCForge.Editor.PrimitiveBasisFixtureInspector" },
                 { "vrc_instantiate_prefab", "VRCForge.Editor.InstantiatePrefabTool" },
                 { "vrc_manage_expression_menu", "VRCForge.Editor.ManageExpressionMenuTool" },
                 { "vrc_manage_expression_parameters", "VRCForge.Editor.ManageExpressionParametersTool" },
@@ -86,7 +85,6 @@ namespace VRCForge.Editor
                 { "vrc_remap_skinned_mesh_bone", "VRCForge.Editor.RemapSkinnedMeshBoneTool" },
                 { "vrc_refresh_asset_database", "VRCForge.Editor.AssetDatabaseRefreshTool" },
                 { "vrc_reload_after_checkpoint_restore", "VRCForge.Editor.CheckpointReloadTool" },
-                { "vrc_reload_primitive_basis_fixture", "VRCForge.Editor.PrimitiveBasisFixtureReloader" },
                 { "vrc_remove_component", "VRCForge.Editor.RemoveComponentTool" },
                 { "vrc_rename_gameobject", "VRCForge.Editor.RenameGameObjectTool" },
                 { "vrc_reparent_gameobject", "VRCForge.Editor.ReparentGameObjectTool" },
@@ -147,7 +145,6 @@ namespace VRCForge.Editor
                 "vrc_inspect_skinned_mesh_bone_usage",
                 "vrc_inspect_skinned_mesh_deformation",
                 "vrc_inspect_modular_avatar_component",
-                "vrc_inspect_primitive_basis_fixture",
                 "vrc_get_runtime_observation",
                 "vrc_poll_job",
                 "vrc_read_avatar_descriptor",

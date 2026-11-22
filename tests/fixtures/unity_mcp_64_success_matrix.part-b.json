@@ -102,15 +102,6 @@
       "cleanup": ["none"]
     },
     {
-      "id": "inspect-primitive-basis-fixture",
-      "tool": "vrc_inspect_primitive_basis_fixture",
-      "mode": "read_only",
-      "minimalArguments": { "expectedRunIdDigest": "${PRIMITIVE_LIVE_RUN_ID_SHA256_LOWER}" },
-      "requiredFixtures": ["The fixed primitive-basis live fixture is active, saved, clean and bound to ${PRIMITIVE_LIVE_RUN_ID_SHA256_LOWER}."],
-      "successFields": ["schema", "scenarioId", "primitiveId", "activeScenePath", "activeSceneGuid", "sceneDirty", "transformPaths", "rendererPath"],
-      "cleanup": ["none"]
-    },
-    {
       "id": "instantiate-prefab-preview",
       "tool": "vrc_instantiate_prefab",
       "mode": "preview",
@@ -198,16 +189,6 @@
       "minimalArguments": { "projectPath": "${PROJECT_ROOT}" },
       "requiredFixtures": ["Bound App/Core safety-control request.", "The approved rollback restored every currently open project scene from checkpoint bytes."],
       "successFields": ["projectPath", "scenes", "unityProcessId", "projectPathDigest"],
-      "cleanup": ["none"]
-    },
-    {
-      "id": "reload-primitive-basis-fixture",
-      "tool": "vrc_reload_primitive_basis_fixture",
-      "mode": "safety_control",
-      "minimalArguments": {},
-      "runtimeInjectedArguments": ["expectedRunIdDigest", "expectedProjectPathDigest", "expectedUnityProcessId", "expectedUnityProcessStartedAtUtc", "expectedUnityExecutableDigest"],
-      "requiredFixtures": ["The fixed primitive-basis live fixture is the active clean scene.", "The live runtime injects the one-shot bound process identity; callers must not fabricate it."],
-      "successFields": ["schema", "reloaded", "sceneDirty", "scenePath", "unityProcessId", "projectPathDigest"],
       "cleanup": ["none"]
     },
     {

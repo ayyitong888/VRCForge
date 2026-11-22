@@ -12,7 +12,6 @@ def test_registered_checkpoint_callback_keeps_default_and_exact_scope(tmp_path, 
 
     seen = []
     monkeypatch.setattr(server, 'UnityMcpCoreClient', Core)
-    monkeypatch.setattr(server, 'PRIMITIVE_BASIS_LIVE_CONNECTION', None)
     monkeypatch.setattr(server, 'build_agent_connection_request', lambda _args: {})
     monkeypatch.setattr(server, 'load_dashboard_settings', lambda _args: SimpleNamespace(unity_mcp_timeout_seconds=30))
     monkeypatch.setattr(server, 'invoke_unity_mcp', lambda _settings, _tool, args, **_kwargs: seen.append(args) or {'ok': True})

@@ -207,11 +207,6 @@ from generated_asset_relocation import (
     build_execution_plan as build_generated_asset_relocation_execution_plan,
 )
 from backend_owner_lease import BackendOwnerLease
-from backend_listener_adoption import (
-    BackendListenerAdoptionError,
-    backend_listener_adoption_requested,
-    load_backend_listener_adoption,
-)
 from background_goal_delivery import (
     BackgroundGoalDeliveryCoordinator,
     BackgroundGoalDeliveryError,
@@ -558,15 +553,6 @@ from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selec
 import outfit_package_inspector as outfit_package_inspector_domain
 from outfit_package_inspector import is_safe_archive_path, normalize_archive_name
 from path_to_skill import DEFAULT_MIN_VRCFORGE_VERSION, PathToSkillError
-from primitive_basis_live_attestation import (
-    PrimitiveBasisLiveSession,
-    load_packaged_live_session_from_stdin,
-)
-from primitive_basis_live_runtime import (
-    LiveRuntimeCallbacks,
-    ModelPartCompositionLiveRuntime,
-    PrimitiveBasisLiveRuntimeError,
-)
 from project_memory_index import scan_project_memory
 from runtime_settings_safety import (
     load_runtime_settings_safely,
@@ -770,12 +756,6 @@ AGENT_HARNESS_JOURNEY_RECEIPTS = RuntimeJourneyReceiptAuthority(
 )
 APP_DASHBOARD_SESSION_COOKIE = "vrcforge_dashboard_session"
 APP_INTERNAL_SHUTDOWN_PATH = "/api/app/runtime/shutdown"
-PRIMITIVE_BASIS_LIVE_SESSION = (
-    None
-    if backend_listener_adoption_requested()
-    else load_packaged_live_session_from_stdin()
-)
-PRIMITIVE_BASIS_LIVE_RUNTIME: ModelPartCompositionLiveRuntime | None = None
 APP_ALLOWED_ORIGINS = {
     "tauri://localhost",
     "http://tauri.localhost",
@@ -1134,7 +1114,6 @@ from dashboard_api_models import (
     AgentApprovalRevisionRequest,
     AgentApprovalScopeRequest,
     AgentPermissionRequest,
-    PrimitiveBasisLiveStartRequest,
     AdvancedSettingsRequest,
     AgentNotesRequest,
     ChatTranscriptsRequest,
@@ -2668,13 +2647,6 @@ async def on_shutdown() -> None:
             "Shell process shutdown had a warning.",
             {},
         )
-
-    live_session = PRIMITIVE_BASIS_LIVE_SESSION
-    if live_session is not None:
-        try:
-            live_session.close()
-        finally:
-            install_primitive_basis_live_runtime(None)
 
     try:
         await asyncio.to_thread(AGENT_GATEWAY.desktop.stop_embedded_worker)
@@ -4600,57 +4572,6 @@ async def app_request_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
         raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
     await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
     return payload
-
-
-def require_primitive_basis_live_runtime() -> ModelPartCompositionLiveRuntime:
-    if PRIMITIVE_BASIS_LIVE_RUNTIME is None:
-        raise HTTPException(status_code=404, detail="Packaged primitive live verification is not active.")
-    return PRIMITIVE_BASIS_LIVE_RUNTIME
-
-
-@app.post("/api/app/primitive-basis/live/model-part/start")
-async def app_start_primitive_basis_model_part_live(
-    request: PrimitiveBasisLiveStartRequest,
-) -> dict[str, Any]:
-    runtime = require_primitive_basis_live_runtime()
-    try:
-        return await asyncio.to_thread(runtime.start, request.project_path)
-    except PrimitiveBasisLiveRuntimeError as exc:
-        raise runtime_http_error("config_request_failed", 409, exc) from exc
-
-
-@app.get("/api/app/primitive-basis/live/model-part/status")
-def app_primitive_basis_model_part_live_status() -> dict[str, Any]:
-    return require_primitive_basis_live_runtime().status()
-
-
-@app.post("/api/app/primitive-basis/live/model-part/readback")
-async def app_readback_primitive_basis_model_part_live() -> dict[str, Any]:
-    runtime = require_primitive_basis_live_runtime()
-    try:
-        payload = await asyncio.to_thread(runtime.readback_and_request_restore)
-    except PrimitiveBasisLiveRuntimeError as exc:
-        raise runtime_http_error("config_request_failed", 409, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": AGENT_GATEWAY.approval_transactions.list_approvals()})
-    return payload
-
-
-@app.post("/api/app/primitive-basis/live/model-part/prepare-cleanup")
-async def app_prepare_primitive_basis_model_part_cleanup() -> dict[str, Any]:
-    runtime = require_primitive_basis_live_runtime()
-    try:
-        return await asyncio.to_thread(runtime.prepare_cleanup)
-    except PrimitiveBasisLiveRuntimeError as exc:
-        raise runtime_http_error("config_request_failed", 409, exc) from exc
-
-
-@app.post("/api/app/primitive-basis/live/model-part/finalize")
-async def app_finalize_primitive_basis_model_part_live() -> dict[str, Any]:
-    runtime = require_primitive_basis_live_runtime()
-    try:
-        return await asyncio.to_thread(runtime.finalize_after_cleanup)
-    except PrimitiveBasisLiveRuntimeError as exc:
-        raise runtime_http_error("config_request_failed", 409, exc) from exc
 
 
 @app.get("/api/app/recoveries")
@@ -10984,9 +10905,6 @@ def recycle_unity_project_sync(path: str) -> dict[str, Any]:
         if not any(matches(row.get("path")) and row.get("projectType", "unity") == "unity"
                    for row in known_projects):
             raise ValueError("Select a Unity project from the current project list.")
-        live_connection = globals().get("PRIMITIVE_BASIS_LIVE_CONNECTION")
-        if live_connection is not None and live_connection.is_frozen():
-            raise ValueError("Stop the active validation run before deleting projects.")
         require_closed_managers()
         for process in list_running_unity_processes(require_discovery_evidence=True):
             opened = extract_unity_project_path_from_command_line(process["commandLine"])
@@ -11069,16 +10987,6 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
 
 @app.post("/api/state")
 async def update_state(request: DashboardStateRequest) -> dict[str, Any]:
-    live_connection = globals().get("PRIMITIVE_BASIS_LIVE_CONNECTION")
-    if (
-        live_connection is not None
-        and hasattr(live_connection, "state_update_allowed")
-        and not live_connection.state_update_allowed(request)
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="The fixed live run has frozen the Unity project and transport.",
-        )
     if request.project_path is not None:
         try:
             selected_project_path = await asyncio.to_thread(
@@ -12223,9 +12131,6 @@ def restore_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 @app.post("/api/projects/install")
 async def install_project(request: ProjectInstallRequest) -> dict[str, Any]:
-    live_connection = globals().get("PRIMITIVE_BASIS_LIVE_CONNECTION")
-    if live_connection is not None and live_connection.is_frozen():
-        raise HTTPException(status_code=409, detail="Project installation is blocked during the fixed live run.")
     project_path = resolve_target_project(request.project_path)
     await emit_log_async("info", "project", "Installing VRCForge into Unity project.", {"projectPath": project_path})
     try:
@@ -12260,9 +12165,6 @@ _OPEN_UNITY_PROJECT_LOCK = Lock()
 
 
 def open_unity_project_sync(params: dict[str, Any], *, select_in_app: bool = False) -> dict[str, Any]:
-    live_connection = globals().get("PRIMITIVE_BASIS_LIVE_CONNECTION")
-    if live_connection is not None and live_connection.is_frozen():
-        raise AgentGatewayError("Opening another project is blocked during the fixed live run.", status_code=409)
     try:
         project_path = PROJECT_SNAPSHOT_SELECTION.canonical_selected_project_path(params.get("projectPath"))
     except ValueError as exc:
@@ -22200,9 +22102,6 @@ def prepare_unity_checkpoint_sync(project_root: Path, checkpoint_asset_paths: li
         return {"ok": False, "blocking": True, "code": "checkpoint_core_upgrade_required",
                 "error": "Install and load the current Core before preparing a non-saving checkpoint.",
                 "mutationStarted": False, "saved": False}
-    live_connection = globals().get("PRIMITIVE_BASIS_LIVE_CONNECTION")
-    if isinstance(live_connection, PrimitiveBasisLiveUnityConnection):
-        return live_connection.prepare_checkpoint(project_root, checkpoint_asset_paths, checkpoint_files=checkpoint_files)
     settings = load_dashboard_settings(build_agent_connection_request({}))
     settings.unity_mcp_timeout_seconds = max(int(settings.unity_mcp_timeout_seconds or 30), 180)
     result = invoke_unity_mcp(
@@ -22266,19 +22165,6 @@ def prepare_unity_checkpoint_restore_sync(project_root: Path, *, checkpoint_file
                 "readbackVerified": False, "editorReopenRequired": True,
                 "message": "No Unity Editor process is using this project; restore can proceed on disk. Reopen Unity afterward to reimport and verify."}
 
-    live_connection = globals().get("PRIMITIVE_BASIS_LIVE_CONNECTION")
-    if isinstance(live_connection, PrimitiveBasisLiveUnityConnection):
-        try:
-            result = live_connection.prepare_restore_checkpoint(project_root, checkpoint_files=checkpoint_files)
-        except Exception:
-            if _checkpoint_restore_editor_is_definitely_closed(project_root):
-                return disk_only_result()
-            raise
-        if result.get("ok") is True:
-            return result
-        if _checkpoint_restore_editor_is_definitely_closed(project_root):
-            return disk_only_result()
-        return result
     settings = load_dashboard_settings(build_agent_connection_request({}))
     settings.unity_mcp_timeout_seconds = min(
         max(int(settings.unity_mcp_timeout_seconds or 30), 1),
@@ -22398,17 +22284,6 @@ def reload_unity_checkpoint_sync(
                 "readbackVerified": False, "editorReopenRequired": True,
                 "message": "The Unity Editor remains closed; no Core reload or readback was attempted. Reopen this project to reimport and verify the restored files."}
 
-    live_connection = globals().get("PRIMITIVE_BASIS_LIVE_CONNECTION")
-    if isinstance(live_connection, PrimitiveBasisLiveUnityConnection):
-        try:
-            result = live_connection.reload_checkpoint(project_root, restore_prepare)
-        except Exception:
-            if _checkpoint_restore_editor_is_definitely_closed(project_root):
-                return disk_only_result()
-            raise
-        if result.get("ok") is True or not _checkpoint_restore_editor_is_definitely_closed(project_root):
-            return result
-        return disk_only_result()
     try:
         previous_connection = load_unity_mcp_core_connection(project_root)
     except UnityMcpCoreError:
@@ -25020,55 +24895,6 @@ def inspect_modular_avatar_component_sync(params: dict[str, Any]) -> dict[str, A
         }
     payload.setdefault("ok", True)
     return payload
-
-
-def inspect_primitive_basis_fixture_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    expected_run_id_digest = str(
-        params.get("expected_run_id_digest")
-        or params.get("expectedRunIdDigest")
-        or ""
-    ).strip()
-    if re.fullmatch(r"[0-9a-f]{64}", expected_run_id_digest) is None:
-        return {"ok": False, "error": "expectedRunIdDigest must be a lowercase SHA-256 digest."}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_inspect_primitive_basis_fixture",
-                {"expectedRunIdDigest": expected_run_id_digest},
-            )
-        ),
-        "inspect primitive basis fixture",
-    )
-    payload.setdefault("ok", True)
-    return payload
-
-
-def create_primitive_basis_restore_request_sync(checkpoint_id: str) -> dict[str, Any]:
-    preview = AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint_id})
-    if preview.get("ok") is not True:
-        raise PrimitiveBasisLiveRuntimeError("The fixed checkpoint is not restorable.")
-    checkpoint = ensure_dict(preview.get("checkpoint"))
-    arguments: dict[str, Any] = {
-        "checkpointId": checkpoint_id,
-        "confirmRestore": True,
-    }
-    if checkpoint.get("projectRoot"):
-        arguments["projectRoot"] = str(checkpoint["projectRoot"])
-    return AGENT_GATEWAY.approval_transactions.create_apply_request(
-        {
-            "target_tool": "vrcforge_restore_checkpoint",
-            "arguments": arguments,
-            "reason": "Restore the fixed primitive-basis fixture checkpoint.",
-            "preview": preview,
-            "agent_name": "primitive-basis-live-runner",
-            "never_auto_approve": True,
-            "requires_explicit_approval": True,
-        },
-        include_arguments_digest=True,
-    )
 
 
 def scan_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -29275,7 +29101,6 @@ def register_agent_gateway_tools() -> None:
         )
     AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: scan_addon_framework_sync("modular_avatar", params or {}), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_inspect_modular_avatar_component", "when-to-use: read a Modular Avatar component's presence, count, type, scene dirty state, references and writable nested field shapes before configuring it. For empty or unresolved references, read the intended root with vrcforge_read_avatar_descriptor, then check the target hierarchy with vrcforge_get_gameobject and the field value with vrcforge_get_property; reuse evidence already read. VCC installing the SDK does not attach a Descriptor to arbitrary objects. when-NOT-to-use: inspection does not write; for example, do not use it to apply a Bindings or Objects change.", "read/debug", inspect_modular_avatar_component_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_primitive_basis_fixture", "Read the fixed primitive-basis fixture identity and active-scene binding without writing.", "read/debug", inspect_primitive_basis_fixture_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_vrcfury", "Detect the VRCFury package and scan avatars for VRCFury components.", "read/debug", lambda params: scan_addon_framework_sync("vrcfury", params or {}), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_items", "Scan avatar hierarchy items including wardrobe-related objects and component types.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_items, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_fx_animator", "When to use: inspect the avatar FX controller, including Write Defaults. For a WD audit pass writeDefaultsOnly:true. Use writeDefaultsStatus, On/Off counts and state examples directly to answer whether WD is mixed. Read layers only if specific additional states are needed. When NOT to use: do not infer conventions in other controllers or modify states. Negative example: a mixed result does not authorize normalizing existing states.", "read/debug", scan_fx_animator_sync, write=False)
@@ -30806,10 +30631,6 @@ ADD_MODULAR_AVATAR_COMPONENT_PREVIEW = AddModularAvatarComponentPreviewService(
 ADD_MODULAR_AVATAR_COMPONENT_APPROVED_WRITE = (
     AddModularAvatarComponentApprovedWriteService(
         AddModularAvatarComponentApprovedWritePorts(
-            primitive_live_connection=lambda: PRIMITIVE_BASIS_LIVE_CONNECTION,
-            primitive_live_guard_fields=lambda params: _primitive_live_guard_fields(
-                params
-            ),
             build_request=build_owned_add_modular_avatar_component_request,
             load_settings=lambda params: load_dashboard_settings(
                 build_agent_connection_request(params)
@@ -31461,364 +31282,6 @@ RUNTIME_PLANNER = RuntimePlannerService(
 AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)
 
 
-def create_primitive_basis_live_runtime(
-    session: PrimitiveBasisLiveSession,
-    connection: PrimitiveBasisLiveUnityConnection,
-) -> ModelPartCompositionLiveRuntime:
-    return ModelPartCompositionLiveRuntime(
-        session,
-        LiveRuntimeCallbacks(
-            bind_connection=connection.bind,
-            validate_connection=connection.validate,
-            inspect_fixture=connection.inspect_fixture,
-            reload_fixture=connection.reload_fixture,
-            inspect_component=connection.inspect_component,
-            preview_component=connection.preview_component,
-            create_apply_request=lambda params: AGENT_GATEWAY.approval_transactions.create_apply_request(
-                params,
-                include_arguments_digest=True,
-            ),
-            read_compile_status=connection.read_compile_status,
-            create_restore_request=create_primitive_basis_restore_request_sync,
-            preview_checkpoint=lambda checkpoint_id: AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint(
-                {"checkpointId": checkpoint_id}
-            ),
-        ),
-    )
-
-
-class PrimitiveBasisLiveUnityConnection:
-    def __init__(self) -> None:
-        self._lock = RLock()
-        self._settings: Settings | None = None
-        self._project_root = ""
-        self._project_path_digest = ""
-        self._binding_digest = ""
-        self._settings_path = ""
-        self._core_port = 0
-        self._core_instance_id = ""
-        self._core_process_id = 0
-        self._core_project_id = ""
-
-    def is_frozen(self) -> bool:
-        with self._lock:
-            return self._settings is not None
-
-    def bind(self, params: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            if self._settings is not None:
-                raise PrimitiveBasisLiveRuntimeError("The fixed Unity connection is already frozen.")
-            project_root = normalize_path_string(str(params.get("projectPath") or ""))
-            selected = normalize_path_string(str(DASHBOARD_STATE.selected_project_path or ""))
-            if not project_root or selected != project_root:
-                raise PrimitiveBasisLiveRuntimeError("The fixed Unity project selection changed.")
-            request = ConnectionRequest(settings_path=str(DASHBOARD_STATE.settings_path))
-            settings = load_dashboard_settings(request)
-            try:
-                core = load_unity_mcp_core_connection(Path(project_root))
-            except UnityMcpCoreError as exc:
-                raise PrimitiveBasisLiveRuntimeError("The project-scoped VRCForge MCP Core is not ready.") from exc
-            settings.unity_mcp_command = []
-            settings.unity_mcp_host = "127.0.0.1"
-            settings.unity_mcp_port = 0
-            settings.unity_mcp_instance = ""
-            settings.unity_mcp_timeout_seconds = max(
-                int(settings.unity_mcp_timeout_seconds or 30), 180
-            )
-            project_path_digest = hashlib.sha256(
-                project_root.replace("\\", "/").rstrip("/").lower().encode("utf-8")
-            ).hexdigest()
-            binding_digest = hashlib.sha256(
-                json.dumps(
-                    {
-                        "projectPathDigest": project_path_digest,
-                        "transport": "vrcforge-mcp-core",
-                        "corePort": core.port,
-                        "coreInstanceId": core.instance_id,
-                        "coreProcessId": core.process_id,
-                        "coreProjectId": core.project_id,
-                    },
-                    ensure_ascii=True,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            ).hexdigest()
-            self._settings = settings
-            self._project_root = project_root
-            self._project_path_digest = project_path_digest
-            self._binding_digest = binding_digest
-            self._settings_path = str(DASHBOARD_STATE.settings_path)
-            self._core_port = core.port
-            self._core_instance_id = core.instance_id
-            self._core_process_id = core.process_id
-            self._core_project_id = core.project_id
-            return self._public_binding()
-
-    def validate(self, params: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            if self._settings is None:
-                raise PrimitiveBasisLiveRuntimeError("The fixed Unity connection is not frozen.")
-            expected = str(params.get("connectionBindingDigest") or "")
-            if expected and expected != self._binding_digest:
-                raise PrimitiveBasisLiveRuntimeError("The fixed Unity connection binding changed.")
-            self._validate_current_locked()
-            return self._public_binding()
-
-    def state_update_allowed(self, request: DashboardStateRequest) -> bool:
-        with self._lock:
-            if self._settings is None:
-                return True
-            project = (
-                normalize_path_string(request.project_path)
-                if request.project_path is not None
-                else self._project_root
-            )
-            return (
-                project == self._project_root
-                and str(resolve_local_path(request.settings_path)) == self._settings_path
-            )
-
-    def inspect_fixture(self, params: dict[str, Any]) -> dict[str, Any]:
-        return self._invoke_payload(
-            "vrc_inspect_primitive_basis_fixture",
-            {"expectedRunIdDigest": str(params.get("expectedRunIdDigest") or "")},
-            "primitive-basis fixture inspection",
-        )
-
-    def reload_fixture(self, params: dict[str, Any]) -> dict[str, Any]:
-        return self._invoke_payload(
-            "vrc_reload_primitive_basis_fixture",
-            dict(params),
-            "primitive-basis fixture reload",
-        )
-
-    def inspect_component(self, params: dict[str, Any]) -> dict[str, Any]:
-        request = build_inspect_modular_avatar_component_request(params)
-        request.update(_primitive_live_guard_fields(params))
-        return self._invoke_payload(
-            "vrc_inspect_modular_avatar_component",
-            request,
-            "primitive-basis component inspection",
-        )
-
-    def preview_component(self, params: dict[str, Any]) -> dict[str, Any]:
-        request = build_owned_add_modular_avatar_component_request(params, True)
-        request.update(_primitive_live_guard_fields(params))
-        return self._invoke_payload(
-            "vrc_add_modular_avatar_component",
-            request,
-            "primitive-basis component preview",
-        )
-
-    def apply_component(self, params: dict[str, Any]) -> dict[str, Any]:
-        request = build_owned_add_modular_avatar_component_request(params, False)
-        request.update(_primitive_live_guard_fields(params))
-        return self._invoke_payload(
-            "vrc_add_modular_avatar_component",
-            request,
-            "primitive-basis component apply",
-        )
-
-    def read_compile_status(self, params: dict[str, Any]) -> dict[str, Any]:
-        arguments = {"maxErrors": int(params.get("maxErrors") or 20)}
-        arguments.update(_primitive_live_guard_fields(params))
-        result = self._invoke_result("vrc_get_compile_errors", arguments)
-        payload = ensure_dict_payload(
-            extract_tool_result_payload(result),
-            "primitive-basis compile status",
-        )
-        return {
-            **payload,
-            "ok": result.exit_code == 0 and payload.get("ok") is not False,
-            "exitCode": result.exit_code,
-        }
-
-    def prepare_checkpoint(self, project_root: Path, checkpoint_asset_paths: list[str] | None = None, *, checkpoint_files: list[str] | None = None) -> dict[str, Any]:
-        return self._checkpoint_call("vrc_prepare_checkpoint", project_root,
-            {**({"checkpointAssetPaths": checkpoint_asset_paths} if checkpoint_asset_paths is not None else {}), **({"checkpointFiles": checkpoint_files} if checkpoint_files is not None else {})})
-
-    def prepare_restore_checkpoint(self, project_root: Path, *, checkpoint_files: list[str] | None = None) -> dict[str, Any]:
-        return self._checkpoint_call(
-            "vrc_reload_after_checkpoint_restore",
-            project_root,
-            {"phase": "prepare_restore", **({"checkpointFiles": checkpoint_files} if checkpoint_files is not None else {})},
-        )
-
-    def reload_checkpoint(
-        self,
-        project_root: Path,
-        restore_prepare: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        prepared = ensure_dict(restore_prepare)
-        return self._checkpoint_call(
-            "vrc_reload_after_checkpoint_restore",
-            project_root,
-            {
-                "phase": "reload",
-                "scenePaths": normalize_string_list(
-                    prepared.get("scenes") if isinstance(prepared.get("scenes"), list) else []
-                ),
-                "activeScenePath": str(prepared.get("activeScenePath") or "").strip(),
-                **({"restoredAssetPaths": normalize_string_list(prepared.get("restoredFiles"))} if prepared.get("checkpointFiles") and not prepared.get("deletedFiles") else {}),
-                **({"assetBaseline": prepared["assetBaseline"]} if "assetBaseline" in prepared else {}),
-                "refreshAssets": any(
-                    not str(path).replace("\\", "/").lower().endswith(".unity")
-                    for path in [
-                        *normalize_string_list(prepared.get("restoredFiles")),
-                        *normalize_string_list(prepared.get("deletedFiles")),
-                    ]
-                ),
-            },
-        )
-
-    def _checkpoint_call(
-        self,
-        tool_name: str,
-        project_root: Path,
-        extra_arguments: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        if normalize_path_string(str(project_root)) != self._project_root:
-            raise PrimitiveBasisLiveRuntimeError("The fixed checkpoint project changed.")
-        result = self._invoke_result(
-            tool_name,
-            {"projectPath": str(project_root), **ensure_dict(extra_arguments), **self._guard_fields()},
-            preserve_tool_error=True,
-        )
-        return normalize_unity_checkpoint_result(result, project_root)
-
-    def _guard_fields(self) -> dict[str, Any]:
-        runtime = PRIMITIVE_BASIS_LIVE_RUNTIME
-        if runtime is None:
-            return {}
-        return _primitive_live_guard_fields(runtime._component_arguments(preview=False))
-
-    def _invoke_payload(
-        self, tool_name: str, arguments: dict[str, Any], label: str
-    ) -> dict[str, Any]:
-        result = self._invoke_result(tool_name, arguments)
-        payload = ensure_dict_payload(
-            extract_tool_result_payload(result),
-            label,
-        )
-        call_audit = _primitive_live_call_audit(result, tool_name)
-        if call_audit:
-            # Keep only the existing non-sensitive Core audit projection.  In
-            # particular, this does not copy guarded arguments or their hash.
-            payload = {**payload, "_meta": {"io.vrcforge/callAudit": call_audit}}
-        payload.setdefault("ok", True)
-        return payload
-
-    def _invoke_result(
-        self,
-        tool_name: str,
-        arguments: dict[str, Any],
-        *,
-        preserve_tool_error: bool = True,
-    ) -> McpResult:
-        with self._lock:
-            settings = self._settings
-            if settings is None:
-                raise PrimitiveBasisLiveRuntimeError("The fixed Unity connection is not frozen.")
-            self._validate_current_locked()
-            result = invoke_unity_mcp(
-                settings,
-                tool_name,
-                arguments,
-                preserve_tool_error=preserve_tool_error,
-            )
-            self._validate_current_locked()
-            return result
-
-    def _validate_current_locked(self) -> None:
-        current_project = normalize_path_string(str(DASHBOARD_STATE.selected_project_path or ""))
-        try:
-            core = load_unity_mcp_core_connection(Path(self._project_root))
-        except UnityMcpCoreError as exc:
-            raise PrimitiveBasisLiveRuntimeError("The fixed project-scoped MCP Core is unavailable.") from exc
-        if (
-            current_project != self._project_root
-            or str(DASHBOARD_STATE.settings_path) != self._settings_path
-            or core.port != self._core_port
-            or core.instance_id != self._core_instance_id
-            or core.process_id != self._core_process_id
-            or core.project_id != self._core_project_id
-        ):
-            raise PrimitiveBasisLiveRuntimeError("The fixed Unity connection changed.")
-
-    def _public_binding(self) -> dict[str, Any]:
-        return {
-            "ok": True,
-            "schema": "vrcforge.primitive_basis_connection_binding.v1",
-            "frozen": True,
-            "projectPathDigest": self._project_path_digest,
-            "connectionBindingDigest": self._binding_digest,
-        }
-
-
-def _primitive_live_guard_fields(params: dict[str, Any]) -> dict[str, Any]:
-    names = (
-        "expectedRunIdDigest",
-        "expectedProjectPathDigest",
-        "expectedUnityProcessId",
-        "expectedUnityProcessStartedAtUtc",
-        "expectedUnityExecutableDigest",
-    )
-    return {name: params[name] for name in names if name in params}
-
-
-def _primitive_live_call_audit(result: McpResult, expected_tool: str) -> dict[str, Any]:
-    """Project the standard Core audit without retaining tool arguments."""
-    raw = result.payload if isinstance(result.payload, Mapping) else {}
-    metadata = raw.get("_meta") if isinstance(raw, Mapping) else None
-    audit = metadata.get("io.vrcforge/callAudit") if isinstance(metadata, Mapping) else None
-    if not isinstance(audit, Mapping) or audit.get("toolName") != expected_tool:
-        return {}
-    request_id = audit.get("requestId")
-    duration_ms = audit.get("durationMs")
-    result_summary = audit.get("resultSummary")
-    if (
-        type(request_id) is not int
-        or request_id <= 0
-        or not isinstance(duration_ms, (int, float))
-        or duration_ms < 0
-        or result_summary not in {"complete", "error", "pending"}
-    ):
-        return {}
-    return {
-        "requestId": request_id,
-        "toolName": expected_tool,
-        "resultSummary": result_summary,
-        "durationMs": duration_ms,
-    }
-
-
-PRIMITIVE_BASIS_LIVE_CONNECTION: PrimitiveBasisLiveUnityConnection | None = None
-
-
-def install_primitive_basis_live_runtime(
-    session: PrimitiveBasisLiveSession | None,
-) -> ModelPartCompositionLiveRuntime | None:
-    global PRIMITIVE_BASIS_LIVE_CONNECTION
-    global PRIMITIVE_BASIS_LIVE_RUNTIME
-    global PRIMITIVE_BASIS_LIVE_SESSION
-
-    if session is None:
-        PRIMITIVE_BASIS_LIVE_SESSION = None
-        PRIMITIVE_BASIS_LIVE_CONNECTION = None
-        PRIMITIVE_BASIS_LIVE_RUNTIME = None
-        AGENT_GATEWAY.approval_transactions.apply_lifecycle_observer = None
-        return None
-
-    connection = PrimitiveBasisLiveUnityConnection()
-    runtime = create_primitive_basis_live_runtime(session, connection)
-    PRIMITIVE_BASIS_LIVE_SESSION = session
-    PRIMITIVE_BASIS_LIVE_CONNECTION = connection
-    PRIMITIVE_BASIS_LIVE_RUNTIME = runtime
-    AGENT_GATEWAY.approval_transactions.apply_lifecycle_observer = runtime.observe_apply_lifecycle
-    return runtime
-
-
-install_primitive_basis_live_runtime(PRIMITIVE_BASIS_LIVE_SESSION)
 app.mount("/", AGENT_MCP_MOUNT, name="agent_mcp")
 
 
@@ -32025,8 +31488,7 @@ def main() -> int:
             exposure_layer=bridge.resolve_exposure_layer(args.exposure_layer),
         )
         return 0
-    adoption_requested = backend_listener_adoption_requested()
-    if not adoption_requested and backend_bind_target_occupied(args.host, args.port):
+    if backend_bind_target_occupied(args.host, args.port):
         print(
             f"VRCForge backend refused to start because {args.host}:{args.port} is already occupied.",
             file=sys.stderr,
@@ -32038,32 +31500,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    adopted = None
-    if adoption_requested:
-        try:
-            adopted = load_backend_listener_adoption()
-            if adopted is None:
-                raise BackendListenerAdoptionError("backend_adoption_missing")
-            install_primitive_basis_live_runtime(adopted.live_session)
-            adopted.acknowledge()
-        except Exception:
-            install_primitive_basis_live_runtime(None)
-            if adopted is not None:
-                adopted.close()
-            BACKEND_OWNER_LEASE.release()
-            print(
-                "VRCForge backend refused the protected listener adoption.",
-                file=sys.stderr,
-            )
-            return 1
     try:
         AGENT_GATEWAY._scan_results.reconcile_orphaned_mutations()
     except Exception:
-        if adopted is not None:
-            try:
-                adopted.close()
-            finally:
-                install_primitive_basis_live_runtime(None)
         BACKEND_OWNER_LEASE.release()
         print(
             "VRCForge backend refused to start because stale scan reconciliation failed.",
@@ -32072,21 +31511,7 @@ def main() -> int:
         return 1
     if getattr(sys, "frozen", False):
         install_standard_stream_capture(DIAGNOSTIC_LOGGER)
-    try:
-        if adopted is None:
-            run_owned_uvicorn_server(args.host, args.port)
-        else:
-            run_owned_uvicorn_server(
-                args.host,
-                args.port,
-                sockets=[adopted.listener_socket],
-            )
-    finally:
-        if adopted is not None:
-            try:
-                adopted.close()
-            finally:
-                install_primitive_basis_live_runtime(None)
+    run_owned_uvicorn_server(args.host, args.port)
     return 0
 
 

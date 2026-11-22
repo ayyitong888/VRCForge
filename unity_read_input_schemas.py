@@ -929,15 +929,6 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
             "avatarPath": {"type": "string", "minLength": 1, "description": "Exact scene hierarchy path to the avatar root."},
         },
     },
-    "vrcforge_inspect_primitive_basis_fixture": {
-        "type": "object", "additionalProperties": True, "required": [],
-        "anyOf": [{"required": ["expectedRunIdDigest"]}, {"required": ["expected_run_id_digest"]}],
-        "properties": {
-            "projectPath": _DIAGNOSTIC_TARGET_PROPERTIES["projectPath"],
-            "expectedRunIdDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Required expected fixture run identity, lowercase SHA-256."},
-            "expected_run_id_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Existing alias of expectedRunIdDigest."},
-        },
-    },
 })
 _AVATAR_ENCRYPTION_SCAN_PROPERTIES = {
     **_DIAGNOSTIC_TARGET_PROPERTIES,

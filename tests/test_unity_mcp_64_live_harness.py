@@ -700,18 +700,6 @@ def test_observed_restore_without_chain_evidence_is_blocked(live: ModuleType, tm
     assert "has not been observed" in record["error"]
 
 
-def test_primitive_report_file_cannot_count_as_catalog_success(live: ModuleType, tmp_path: Path) -> None:
-    harness = live.UnityMcp64LiveHarness(make_args(tmp_path, execute=True))
-    record = {
-        "tool": "vrc_reload_primitive_basis_fixture",
-        "successFields": {name: {"present": False, "value": None} for name in ("schema", "reloaded", "sceneDirty", "scenePath", "unityProcessId", "projectPathDigest")},
-        "status": "planned", "error": "", "coreAudit": None,
-    }
-    harness._run_special_or_block(record)  # noqa: SLF001
-    assert record["status"] == "blocked"
-    assert "fixed primitive live runtime" in record["error"]
-
-
 def test_profile_maps_the_exact_current_case_catalog_and_upload_is_reject_only(live: ModuleType, tmp_path: Path) -> None:
     harness = live.UnityMcp64LiveHarness(make_args(tmp_path))
     assert len(harness.cases) == EXPECTED_TOOL_COUNT
