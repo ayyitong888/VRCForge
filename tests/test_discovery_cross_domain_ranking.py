@@ -178,3 +178,39 @@ def test_original_overlay_search_surfaces_layer_binding_and_the_exact_enable_pre
         matches = search_tool_leaves(query, planning.visible_tools, {})["matches"]
         assert any(expected in row["toolNames"] for row in matches[:2]), query
         assert not any(row["requiredTools"] for row in matches)
+
+def test_composed_requests_retain_independently_loadable_actions_in_visible_catalog():
+    cases = (
+        ("material duplicate set texture mainTex renderer assign material", {
+            "planning": {"unity_preview_project_asset_duplicate", "unity_preview_material_texture_assignment", "unity_preview_renderer_material_slot"},
+            "execution": {"unity_duplicate_project_asset", "unity_set_material_texture", "unity_set_renderer_material_slot"},
+        }),
+        ("duplicate material edit shader float properties", {
+            "planning": {"unity_preview_project_asset_duplicate", "unity_preview_material_shader_assignment"},
+            "execution": {"unity_duplicate_project_asset", "unity_set_material_shader"},
+        }),
+        ("install VPM Gesture Manager package and instantiate its prefab", {
+            "execution": {"unity_package_install_request", "unity_instantiate_prefab"},
+        }),
+        ("查看衣服导入任务状态", {"planning": {"unity_get_unitypackage_import_status"}}),
+        ("import copy external asset file into project", {
+            "planning": {"unity_plan_outfit_import"},
+            "execution": {"unity_import_outfit_package"},
+        }),
+        ("Add Outfit requires an existing verified wardrobe. Approve vrcforge_create_wardrobe first, then retry.", {
+            "planning": {"unity_preview_create_wardrobe"},
+            "execution": {"unity_create_wardrobe"},
+        }),
+    )
+    for query, layers in cases:
+        for layer, expected in layers.items():
+            result = dashboard_server.load_internal_tool_block({
+                "query": query, "tools": [], "exposureLayer": layer, "projectContextActive": True,
+            })
+            names = {name for row in result["matches"] for name in row["toolNames"]}
+            assert expected <= names, (query, layer, expected - names, names)
+            if query == "duplicate material edit shader float properties":
+                assert result["matches"][0]["leafPath"] == "appearance/materials_shaders"
+                assert not any("animation_curve" in name for name in names)
+            if layer == "planning":
+                assert all(not row["requiredTools"] for row in result["matches"])

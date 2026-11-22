@@ -53,6 +53,7 @@ _QUERY_ALIASES = {
     "修改": "change", "调整": "change", "改": "change", "材质": "material", "贴图": "texture",
     "纹理": "texture", "动画": "animation", "菜单": "menu", "表情": "expression", "参数": "parameter",
     "衣柜": "wardrobe", "骨骼": "bone", "头像": "avatar", "混合形状": "blendshape",
+    "衣服": "outfit", "导入": "import", "任务": "job", "状态": "status",
     "材質": "material", "動畫": "animation", "選單": "menu", "參數": "parameter", "頭像": "avatar",
 }
 _QUERY_ALIAS_PATTERN = re.compile("|".join(sorted(_QUERY_ALIASES, key=len, reverse=True)))
@@ -181,6 +182,41 @@ def _is_write_intent(tokens):
     return bool(tokens & _WRITE_INTENT)
 
 
+def _composed_action_matches(records, tokens, relevance):
+    # Discover independently named operations from the visible catalog.
+    # Previews may order the same words differently from the writer.
+    actions = tokens & (_WRITE_INTENT | {"assign", "copy", "duplicate", "import", "install", "instantiate"})
+    if len(actions) < 2:
+        return []
+    by_signature = defaultdict(list)
+    description_hits = {}
+    for tool in records:
+        signature = frozenset(_terms(tool.name) - {"unity", "vrcforge", "preview", "set", "assignment"})
+        by_signature[signature].append(tool)
+        description = re.split(r"when not to use:|negative example:", tool.description, maxsplit=1, flags=re.I)[0]
+        words = _terms(description)
+        description_hits[tool.name] = sum(term in words or term + "s" in words
+                                          for term in tokens - actions - _QUERY_FILLER_WORDS)
+    subjects = tokens - _WRITE_INTENT - _READ_INTENT - _QUERY_FILLER_WORDS
+    remaining = set(subjects)
+    selected = []
+    while remaining:
+        candidates = [signature for signature in by_signature if signature & remaining and (
+            len(signature & subjects) >= 2 or signature & actions
+        )]
+        if not candidates:
+            break
+        def rank(signature):
+            return (len(signature & remaining), len(signature & subjects),
+                    max(description_hits[t.name] for t in by_signature[signature]),
+                    -len(signature - subjects - {"plan", "get", "inspect", "request", "status"}),
+                    max(relevance[t.name] for t in by_signature[signature]), tuple(sorted(signature)))
+        winner = max(candidates, key=rank)
+        selected.extend(by_signature[winner])
+        remaining -= winner
+    return selected if len(subjects - remaining) >= 2 else []
+
+
 def _same_action_input_schema(preview, write):
     if preview == write:
         return True
@@ -285,10 +321,23 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
                     )
                 )
             ]
-        else:
+        elif any(tool.write for tool in records):
             matched = []
     elif tokens & _READ_INTENT:
         matched = [tool for tool in matched if not tool.write]
+    if not direct_matches and not preview_command:
+        additions = _composed_action_matches(search_records, tokens, relevance)
+        if additions:
+            matched = additions
+        identifiers = set(re.findall(r"\b(?:vrcforge|unity)_\w+\b", query.casefold()))
+        if identifiers:
+            for tool in search_records:
+                runtime = tool.runtime_name
+                if (tool.name in identifiers or runtime in identifiers
+                        or (runtime.startswith("vrcforge_preview_")
+                            and runtime.replace("vrcforge_preview_", "vrcforge_", 1) in identifiers)):
+                    if tool not in matched:
+                        matched.append(tool)
     grouped = defaultdict(list)
     for tool in matched:
         grouped[tool.block].append(tool)
