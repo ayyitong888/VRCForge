@@ -34,6 +34,7 @@ import { ChatImagePreview } from "./chat-image-preview";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
+import { ComposerToolLabel } from "./composer-tool-label";
 import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection";
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
 import { AttachmentStrip } from "./composer";
@@ -303,10 +304,10 @@ export function ConversationCard({
           <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
           {imageAttachments.length ? <UserImageAttachments messageId={item.id} attachments={imageAttachments} /> : null}
           <UserSelectedTextAttachments attachments={otherAttachments} />
-          {text ? (
+          {text || item.planMode || item.unityCaptureRequested ? (
             <div className={cn("min-w-0 max-w-full rounded-2xl px-4 py-2 text-chat-body text-foreground [&_.chat-markdown]:[overflow-wrap:anywhere]",
               userMessageAuthor ? "bg-muted/70" : "bg-primary/[0.14] dark:bg-primary/20")} data-user-message-bubble data-chat-quote-content>
-              <UserMessageText text={text} />
+              <UserMessageText text={text} message={item} />
             </div>
           ) : null}
           {files.length ? (
@@ -666,9 +667,9 @@ function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor,
         <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
         {images.length ? <UserImageAttachments messageId={message.id} attachments={images} /> : null}
         <UserSelectedTextAttachments attachments={otherAttachments} />
-        {text ? (
+        {text || message.planMode || message.unityCaptureRequested ? (
           <div className="min-w-0 max-w-full rounded-2xl bg-primary/[0.14] px-4 py-2 text-chat-body text-foreground dark:bg-primary/20 [&_.chat-markdown]:[overflow-wrap:anywhere]" data-user-message-bubble data-chat-quote-content>
-            <UserMessageText text={text} />
+            <UserMessageText text={text} message={message} />
           </div>
         ) : null}
         {files.length ? (
@@ -809,33 +810,41 @@ function currentStreamingOperation(timeline: NonNullable<Extract<ConversationIte
   return undefined;
 }
 
-function UserMessageText({ text }: { text: string }) {
+function UserMessageText({ text, message }: { text: string; message: Extract<ConversationItem, { type: "user" }> }) {
   const { t } = useTranslation();
-  // Presentation only: the original item remains the source for copy/edit/history.
   const [firstParagraph] = text.split("\n\n", 1);
-  const desktopCue = firstParagraph.length < text.length && SUPPORTED_LOCALES.some(({ code }) =>
+  const hasUnityCue = firstParagraph.length < text.length && SUPPORTED_LOCALES.some(({ code }) =>
     i18n.getResource(code, "translation", "computerUse.unityCue") === firstParagraph,
-  ) ? firstParagraph : "";
-  const messageBody = <ChatMarkdown text={text} className={desktopCue
-    ? "[&>p:first-child]:text-blue-700 dark:[&>p:first-child]:text-blue-300"
-    : undefined} />;
-  const longMessage = text.length > 600 || text.split("\n").length > 8;
-  if (!longMessage) return messageBody;
+  );
+  // The Unity cue belongs to the agent prompt. The message shows the same label as the composer.
+  const body = hasUnityCue ? text.slice(firstParagraph.length + 2) : text;
+  const label = message.computerUse || hasUnityCue || message.unityCaptureRequested || message.planMode ? (
+    <div className="mb-1 flex flex-wrap gap-x-2">
+      {message.computerUse || hasUnityCue ? <ComposerToolLabel tool="desktop" /> : null}
+      {message.unityCaptureRequested ? <ComposerToolLabel tool="screenshot" /> : null}
+      {message.planMode ? <ComposerToolLabel tool="plan" /> : null}
+    </div>
+  ) : null;
+  const messageBody = body ? <ChatMarkdown text={body} /> : null;
+  const longMessage = body.length > 600 || body.split("\n").length > 8;
+  if (!longMessage) return <>{label}{messageBody}</>;
   return (
-    <details className="group/message min-w-0" data-user-message-disclosure>
-      <summary className="cursor-pointer list-none rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-        <span className="mb-2 line-clamp-6 whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere] group-open/message:hidden">
-          {desktopCue ? <span className="text-blue-700 dark:text-blue-300">{desktopCue}</span> : null}
-          {text.slice(desktopCue.length, 600)}{text.length > 600 ? "…" : ""}
-        </span>
-        <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open/message:rotate-90" aria-hidden="true" />
-          <span className="group-open/message:hidden">{t("common.expand")}</span>
-          <span className="hidden group-open/message:inline">{t("common.collapse")}</span>
-        </span>
-      </summary>
-      <div className="mt-2 min-w-0">{messageBody}</div>
-    </details>
+    <>
+      {label}
+      <details className="group/message min-w-0" data-user-message-disclosure>
+        <summary className="cursor-pointer list-none rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+          <span className="mb-2 line-clamp-6 whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere] group-open/message:hidden">
+            {body.slice(0, 600)}{body.length > 600 ? "…" : ""}
+          </span>
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 transition-transform group-open/message:rotate-90" aria-hidden="true" />
+            <span className="group-open/message:hidden">{t("common.expand")}</span>
+            <span className="hidden group-open/message:inline">{t("common.collapse")}</span>
+          </span>
+        </summary>
+        <div className="mt-2 min-w-0">{messageBody}</div>
+      </details>
+    </>
   );
 }
 

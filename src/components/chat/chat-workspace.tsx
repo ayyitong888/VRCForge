@@ -175,6 +175,7 @@ export function ChatWorkspace({
   onSwitchMode,
   planMode = false,
   onPlanModeChange,
+  onRemoveUnityCapture,
   commands,
   actions,
   onAction,
@@ -291,6 +292,7 @@ export function ChatWorkspace({
   onSteerQueuedTurn?: (turnId: string) => void;
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
+  onRemoveUnityCapture?: () => void;
   onSwitchMode: (mode: PermissionState["executionMode"]) => void;
   commands: Array<{ name: string; title: string }>;
   actions: ComposerAction[];
@@ -644,6 +646,7 @@ export function ChatWorkspace({
       onSwitchMode={onSwitchMode}
       planMode={planMode}
       onPlanModeChange={onPlanModeChange}
+      onRemoveUnityCapture={onRemoveUnityCapture}
       commands={commands}
       actions={actions}
       onAction={onAction}

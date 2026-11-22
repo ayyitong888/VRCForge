@@ -16,6 +16,7 @@ import { Button } from "../ui/button";
 import { hasTauriInternals } from "../../lib/api/http";
 import { ChatGptOAuthComposerReasoningControl } from "../../features/chatgpt-oauth/composer-reasoning-control";
 import { ComposerLinkInput } from "./composer-link-input";
+import { ComposerToolLabel } from "./composer-tool-label";
 
 function composerActionIcon(action: ComposerActionId): ReactNode {
   switch (action) {
@@ -70,6 +71,7 @@ export function Composer({
   onSwitchMode,
   planMode = false,
   onPlanModeChange,
+  onRemoveUnityCapture,
   commands = [],
   actions = [],
   onAction,
@@ -113,6 +115,7 @@ export function Composer({
   onSwitchMode: (mode: PermissionState["executionMode"]) => void;
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
+  onRemoveUnityCapture?: () => void;
   commands?: Array<{ name: string; title: string }>;
   actions?: ComposerAction[];
   onAction?: (action: ComposerActionId) => void | Promise<void>;
@@ -343,10 +346,10 @@ export function Composer({
                   if (command.action.id === "plan") {
                     onPlanModeChange?.(!planMode);
                     setPaletteDismissed(true);
-                    if (input.startsWith("/plan")) setInput("");
+                    if (!actionMenuOpen && input.startsWith("/plan")) setInput("");
                     return;
                   }
-                  if (command.action.id !== "desktop" || slashQuery !== null) setInput("");
+                  if (!actionMenuOpen && slashQuery !== null) setInput("");
                   if (command.action.id === "attach" && !command.action.disabled) {
                     fileInputRef.current?.click();
                   } else {
@@ -376,21 +379,16 @@ export function Composer({
             <AttachmentStrip attachments={attachments} onRemove={onRemoveAttachment} inComposer />
           </div>
         ) : null}
-        {desktopDraft ? (
-          <button
-            type="button"
-            className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium text-blue-700 hover:bg-blue-600/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-300"
-            aria-label={`${t("attachments.remove")} ${t("settings.computerUse")}`}
-            data-composer-computer-use
-            onClick={() => {
+        {desktopDraft || (onRemoveUnityCapture && !questionPromptVisible) ? (
+          <div className="mb-1 flex flex-wrap gap-x-2">
+            {desktopDraft ? <ComposerToolLabel tool="desktop" data-composer-computer-use onClick={() => {
               setInput(editorInput);
               inputRef.current?.focus();
-            }}
-          >
-            <MousePointer2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t("settings.computerUse")}</span>
-            <X className="h-3.5 w-3.5 shrink-0 opacity-65" aria-hidden="true" />
-          </button>
+            }} /> : null}
+            {onRemoveUnityCapture && !questionPromptVisible
+              ? <ComposerToolLabel tool="screenshot" data-composer-unity-capture onClick={onRemoveUnityCapture} />
+              : null}
+          </div>
         ) : null}
         <ComposerLinkInput
           inputRef={inputRef}
@@ -435,10 +433,10 @@ export function Composer({
                   if (command.action.id === "plan") {
                     onPlanModeChange?.(!planMode);
                     setPaletteDismissed(true);
-                    if (input.startsWith("/plan")) setInput("");
+                    if (!actionMenuOpen && input.startsWith("/plan")) setInput("");
                     return;
                   }
-                  if (command.action.id !== "desktop" || slashQuery !== null) setInput("");
+                  if (!actionMenuOpen && slashQuery !== null) setInput("");
                   if (command.action.id === "attach") fileInputRef.current?.click();
                   else onAction?.(command.action.id);
                 } else setInput(`/${command.name} `);
@@ -492,21 +490,15 @@ export function Composer({
             </button>
             {actionMenuOpen ? <div className="fixed inset-0 z-20" onClick={() => setActionMenuOpen(false)} /> : null}
             {planMode ? (
-              <button
-                type="button"
+              <ComposerToolLabel
+                tool="plan"
                 data-composer-plan-mode
                 aria-pressed="true"
+                aria-label={t("composerAction.planDisable")}
                 data-app-tooltip={t("composerAction.planDisable")}
-                className={cn(
-                  "flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary/10 px-2 text-sm text-primary",
-                  questionPromptVisible && `col-start-3 ${questionInputRow}`,
-                )}
+                className={cn("shrink-0 self-center", questionPromptVisible && `col-start-3 ${questionInputRow}`)}
                 onClick={() => onPlanModeChange?.(false)}
-              >
-                <ClipboardList className="h-4 w-4" />
-                <span>{t("composerAction.plan")}</span>
-                <X className="h-3.5 w-3.5" />
-              </button>
+              />
             ) : null}
             <div className={questionPromptVisible ? `static col-start-5 ${questionInputRow}` : "relative"}>
               <button

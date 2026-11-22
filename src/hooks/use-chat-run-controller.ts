@@ -68,6 +68,7 @@ export const MAX_BACKGROUND_TURNS_PER_SCOPE = 4;
 
 export type QueuedTurn = {
   planMode?: boolean;
+  unityCaptureRequested?: boolean;
   id: string;
   text: string;
   attachments: ChatAttachment[];
@@ -334,7 +335,7 @@ export function useChatRunController({
       const env = item.queueEnvelope;
       const staleBranch = !followsChatSession(chat, env.sessionId);
       if (staleBranch && !env.queueId) continue;
-      restored.push({ planMode: item.planMode === true, id: item.clientTurnId, text: item.text, attachments: item.attachments || [], provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "", model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId, projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType, computerUseRequested: env.computerUseRequested, computerUseVisualTheme: env.computerUseVisualTheme, computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId, queueLaneId: env.laneId || chat.id, queueSequence: env.sequence, staleBranch, queueStatus: staleBranch ? "paused" : item.queueStatus as QueuedTurn["queueStatus"] });
+      restored.push({ planMode: item.planMode === true, unityCaptureRequested: item.unityCaptureRequested, id: item.clientTurnId, text: item.text, attachments: item.attachments || [], provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "", model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId, projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType, computerUseRequested: env.computerUseRequested, computerUseVisualTheme: env.computerUseVisualTheme, computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId, queueLaneId: env.laneId || chat.id, queueSequence: env.sequence, staleBranch, queueStatus: staleBranch ? "paused" : item.queueStatus as QueuedTurn["queueStatus"] });
     }
     queueRef.current = restored;
     setQueued(restored);
@@ -396,6 +397,7 @@ export function useChatRunController({
           : entry.status === "paused" ? "paused" : "delivery_unverified";
         const turn: QueuedTurn = {
           planMode: (entry.planMode ?? savedItem?.planMode) === true,
+          unityCaptureRequested: savedItem?.unityCaptureRequested,
           id: entry.clientTurnId,
           text: savedItem?.text || entry.message || "",
           attachments,
@@ -864,6 +866,8 @@ export function useChatRunController({
               text: turn.text,
               planMode: turn.planMode === true,
               attachments: storedAttachments,
+              computerUse: turn.computerUseRequested || undefined,
+              unityCaptureRequested: turn.unityCaptureRequested,
               queuedFrom: true,
               queueStatus: "steering",
               clientTurnId: turn.id,
@@ -1128,6 +1132,8 @@ export function useChatRunController({
         id: existing?.id || `user-${turn.id}`,
         type: "user",
         text: turn.text,
+        computerUse: turn.computerUseRequested || undefined,
+        unityCaptureRequested: turn.unityCaptureRequested,
         planMode: turn.planMode === true,
         attachments: storedAttachments,
         queuedFrom: true,
@@ -1477,6 +1483,8 @@ export function useChatRunController({
         id: turn.goalDelivery?.userItemId || `user-${turn.id}`,
         type: "user",
         text: turn.text,
+        computerUse: turn.computerUseRequested || savedFollowupInput?.computerUse,
+        unityCaptureRequested: turn.unityCaptureRequested,
         planMode: turn.planMode === true,
         attachments: turn.attachments,
         clientTurnId: turn.id,

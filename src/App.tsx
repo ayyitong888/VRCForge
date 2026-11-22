@@ -883,7 +883,10 @@ export default function App() {
     initialChatState,
   });
   const pendingReplyQuestionId = pendingQuestionReply?.chatId === activeChatId ? pendingQuestionReply.questionId : "";
-  const { input, setInput, attachments, setAttachments, reserveAttachmentAppend, beginSubmission, beginRetainedSubmission } = useComposerDraft(
+  const {
+    input, setInput, attachments, setAttachments, reserveAttachmentAppend,
+    unityCaptureRequested, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission,
+  } = useComposerDraft(
     activeChatId,
     activeProjectPath,
     !activeChat || !isUnstartedChat(activeChat),
@@ -3119,6 +3122,7 @@ export default function App() {
         id: `edit-${Date.now()}-${Math.random().toString(16).slice(2)}`,
         text: nextText,
         planMode: item.planMode === true,
+        unityCaptureRequested: item.unityCaptureRequested,
         attachments: nextAttachments,
         providerLabel: providerSnapshot.providerLabel,
         provider: providerSnapshot.provider,
@@ -3188,6 +3192,7 @@ export default function App() {
       id: `retry-${Date.now()}-${Math.random().toString(16).slice(2)}`,
       text: userItem.text,
       planMode: userItem.planMode === true,
+      unityCaptureRequested: userItem.unityCaptureRequested,
       attachments: cloneChatAttachments(userItem.attachments || []),
       providerLabel: providerSnapshot.providerLabel,
       provider: providerSnapshot.provider,
@@ -3237,6 +3242,7 @@ export default function App() {
     const desktopAction =
       actionId === "screenshot" || actionId === "annotation" || actionId === "browser" ? actionId : "";
     if (desktopAction) {
+      const finishCapture = desktopAction === "screenshot" ? reserveUnityCapture() : undefined;
       try {
         const payload = await requestAgentDesktopAction(endpoint, {
           action: desktopAction,
@@ -3248,6 +3254,7 @@ export default function App() {
           projectRoot: activeRuntimeProjectPath || undefined,
           params: desktopAction === "screenshot" ? { projectPath: activeRuntimeProjectPath || undefined } : {},
         });
+        finishCapture?.(payload.ok && (payload.status === "executed" || payload.status === "recorded"));
         const message =
           payload.status === "executed"
             ? t("notice.desktopActionExecuted", { action: action.label })
@@ -3259,6 +3266,7 @@ export default function App() {
         }
         void refreshRuntimeRuns(false);
       } catch (cause) {
+        finishCapture?.(false);
         const message = actionErrorMessage("appActionError.runDesktopAction", cause, { action: action.label });
         setRuntimeNotice(message);
         setError(message);
@@ -3571,6 +3579,7 @@ export default function App() {
       model: providerSnapshot.model,
       contextLimit: turnContextLimit.known ? turnContextLimit.limit : undefined,
       computerUseRequested,
+      unityCaptureRequested,
       computerUseVisualTheme: computerUseRequested ? theme : undefined,
       computerUseVisualAccent: computerUseRequested ? resolveComputerUseAccentHex() || undefined : undefined,
       onCompletedReply: inputPredictionEnabled
@@ -4667,6 +4676,7 @@ export default function App() {
               lookupChatTitle={(chatId) => sidebarChats.find((chat) => chat.id === chatId)?.title}
               commands={slashCommands}
               planMode={displayChat?.planMode === true}
+              onRemoveUnityCapture={unityCaptureRequested ? removeUnityCapture : undefined}
               onPlanModeChange={(planMode) => {
                 if (!activeChatId) {
                   updateChat(ensureActiveChat(), (chat) => ({ ...chat, planMode }));

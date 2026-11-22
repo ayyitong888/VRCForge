@@ -2,7 +2,7 @@ import { useLayoutEffect, useReducer, useRef, type SetStateAction } from "react"
 import type { ChatAttachment } from "../lib/chat-types";
 import { normalizeProjectPathKey } from "../lib/project-path";
 
-type ComposerDraft = { input: string; attachments: ChatAttachment[] };
+type ComposerDraft = { input: string; attachments: ChatAttachment[]; unityCaptureRequested?: boolean };
 const PREFIX = "vrcforge_composer_draft:";
 const chatScope = (chatId: string) => `chat:${chatId}`;
 
@@ -31,6 +31,7 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
   const drafts = useRef(new Map<string, ComposerDraft>());
   const attachmentOrder = useRef({ next: 0, byAttachment: new WeakMap<ChatAttachment, number>() });
   const submissions = useRef(new Map<string, symbol>());
+  const pendingUnityCaptures = useRef(new Map<string, symbol>());
   const retainedSubmissions = useRef(new WeakSet<ComposerDraft>());
   const lastScope = useRef({ chatId, scope });
   const [, render] = useReducer((revision: number) => revision + 1, 0);
@@ -55,7 +56,8 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
       || !previous.scope.startsWith("new:") || !chatStarted) return;
     const pending = read(previous.scope);
     const target = read(scope);
-    if ((!pending.input && !pending.attachments.length) || target.input || target.attachments.length) return;
+    if ((!pending.input && !pending.attachments.length && !pending.unityCaptureRequested)
+      || target.input || target.attachments.length || target.unityCaptureRequested) return;
     // Move text entered while this same new chat was being started.
     if (writeDraftText(scope, pending.input) && readDraftText(previous.scope) === pending.input) {
       writeDraftText(previous.scope, "");
@@ -94,8 +96,24 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
     };
   }
 
+  function reserveUnityCapture() {
+    const capture = Symbol();
+    pendingUnityCaptures.current.set(scope, capture);
+    return (accepted: boolean) => {
+      if (pendingUnityCaptures.current.get(scope) !== capture) return;
+      pendingUnityCaptures.current.delete(scope);
+      if (accepted) update(scope, { ...read(scope), unityCaptureRequested: true });
+    };
+  }
+
+  function removeUnityCapture() {
+    pendingUnityCaptures.current.delete(scope);
+    update(scope, { ...read(scope), unityCaptureRequested: undefined });
+  }
+
   function beginSubmission() {
     const submitted = read(scope);
+    pendingUnityCaptures.current.delete(scope);
     const submission = Symbol();
     submissions.current.set(scope, submission);
     update(scope, { input: "", attachments: [] });
@@ -143,5 +161,5 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
     };
   }
 
-  return { ...draft, setInput, setAttachments, reserveAttachmentAppend, beginSubmission, beginRetainedSubmission };
+  return { ...draft, setInput, setAttachments, reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
 }
