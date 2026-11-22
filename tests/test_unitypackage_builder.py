@@ -67,12 +67,12 @@ RETIRED_GUIDS = {
     "8b2e3c74998c4021f894bb52f364203e",
     "38d1e11cad40830a19c7b4b3e8f0d418",
     "fe99b2166dd28b6ee9efae0066c039cf",
+    "80b878673ab4475ebea84c182651852f",
+    "990e1e58a5aa4913bb734a9cdd7eea3a",
 }
 
 FROZEN_SOURCE_META_GUIDS = {
     "Assets/VRCForge/Editor/MCP/VRCForgeMcpTrustedRelease.cs": "3e93945bf8684c27886af32aacb460ea",
-    "Assets/VRCForge/Editor/PrimitiveBasisFixtureInspector.cs": "80b878673ab4475ebea84c182651852f",
-    "Assets/VRCForge/Editor/PrimitiveBasisLiveGuard.cs": "990e1e58a5aa4913bb734a9cdd7eea3a",
 }
 
 RELEASE_PAIRING_ASSET_GUIDS = {

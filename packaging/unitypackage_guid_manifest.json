@@ -362,14 +362,6 @@
       "guid": "da602fa305224f098b12881af1a3dbfa"
     },
     {
-      "path": "Assets/VRCForge/Editor/PrimitiveBasisFixtureInspector.cs",
-      "guid": "80b878673ab4475ebea84c182651852f"
-    },
-    {
-      "path": "Assets/VRCForge/Editor/PrimitiveBasisLiveGuard.cs",
-      "guid": "990e1e58a5aa4913bb734a9cdd7eea3a"
-    },
-    {
       "path": "Assets/VRCForge/Editor/RendererComponentIdentity.cs",
       "guid": "2183a304fc67e7e32e2d875c6853d266"
     },

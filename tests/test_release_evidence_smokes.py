@@ -278,7 +278,7 @@ def test_packaged_backend_environment_removes_all_inherited_vrcforge_controls() 
             "PATH": "kept",
             "VRCFORGE_DISABLE_APP_AUTH": "1",
             "VRCFORGE_AGENT_START_RUNTIME": "1",
-            "VRCFORGE_PRIMITIVE_LIVE_STDIN": "1",
+            "VRCFORGE_EXTRA_CONTROL": "1",
             "vrcforge_untrusted_control": "1",
         },
     )

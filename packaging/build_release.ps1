@@ -9,13 +9,7 @@ param(
     [string]$UvDownloadSha256 = "ebc76197bf3e1a58f9dac6f70f49b0ebd3e6907ab35289ce228bce5ba8a3f201",
     [switch]$AllowDirty,
     [switch]$AllowUnpushed,
-    [switch]$AllowVersionMismatch,
-    [switch]$StrictEvidence,
-    [string]$ProtectedRuntimeProjectRoot = "",
-    [string]$ProtectedRuntimeUnityEditorPath = "",
-    [string]$ProtectedRuntimeEditorBuiltinsRoot = "",
-    [string]$ProtectedRuntimeServerTree = "",
-    [string[]]$ProtectedRuntimePackageRoot = @()
+    [switch]$AllowVersionMismatch
 )
 
 Set-StrictMode -Version Latest
@@ -503,72 +497,8 @@ try {
     Push-Location $repoRoot
     $locationPushed = $true
 
-    if ($StrictEvidence -and ($AllowDirty -or $AllowUnpushed -or $AllowVersionMismatch)) {
-        throw "Strict evidence builds cannot use local-acceptance relaxation switches."
-    }
     $strictSourceBuild = -not ($AllowDirty -or $AllowUnpushed -or $AllowVersionMismatch)
-    $strictEvidenceBuild = $strictSourceBuild -and [bool]$StrictEvidence
-    $strictReleaseBuild = $strictSourceBuild -and -not $strictEvidenceBuild
-    if ($strictEvidenceBuild) {
-        throw "Strict protected-runtime evidence is disabled until it is rebuilt against the bundled VRCForge MCP Core."
-    }
-    $protectedRuntimeInputs = @(
-        $ProtectedRuntimeProjectRoot,
-        $ProtectedRuntimeUnityEditorPath,
-        $ProtectedRuntimeEditorBuiltinsRoot,
-        $ProtectedRuntimeServerTree
-    )
-    if ($strictEvidenceBuild) {
-        if (
-            @($protectedRuntimeInputs | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -ne 0 -or
-            @($ProtectedRuntimePackageRoot).Count -eq 0
-        ) {
-            throw (
-                "Strict evidence builds require the protected-runtime project, Unity editor, " +
-                "editor built-ins, server tree, and complete package-root map."
-            )
-        }
-        if (
-            @($protectedRuntimeInputs | Where-Object { -not [System.IO.Path]::IsPathRooted($_) }).Count -ne 0 -or
-            -not (Test-Path -LiteralPath $ProtectedRuntimeProjectRoot -PathType Container) -or
-            -not (Test-Path -LiteralPath $ProtectedRuntimeUnityEditorPath -PathType Leaf) -or
-            -not (Test-Path -LiteralPath $ProtectedRuntimeEditorBuiltinsRoot -PathType Container) -or
-            -not (Test-Path -LiteralPath $ProtectedRuntimeServerTree -PathType Container)
-        ) {
-            throw "Strict evidence protected-runtime roots must be existing absolute paths of the required type."
-        }
-        $protectedRuntimeFixtureDescriptorRoot = Join-Path $ProtectedRuntimeProjectRoot "VRCForgeFixture\descriptors"
-        $protectedRuntimeFixtureRoot = Join-Path $ProtectedRuntimeProjectRoot "Assets\VRCForge\PrimitiveBasis"
-        foreach ($protectedRuntimeScenarioId in @(
-            "component_feature_application",
-            "parameter_optimization",
-            "cross_avatar_accessory_copy",
-            "model_part_composition"
-        )) {
-            if (
-                -not (Test-Path -LiteralPath (Join-Path $protectedRuntimeFixtureDescriptorRoot "$protectedRuntimeScenarioId.json") -PathType Leaf) -or
-                -not (Test-Path -LiteralPath (Join-Path $protectedRuntimeFixtureRoot $protectedRuntimeScenarioId) -PathType Container)
-            ) {
-                throw "Strict evidence requires all four materialized protected-runtime fixtures and descriptors."
-            }
-        }
-        foreach ($protectedPackageRoot in $ProtectedRuntimePackageRoot) {
-            $protectedPackageParts = @($protectedPackageRoot -split "=", 2)
-            if (
-                $protectedPackageParts.Count -ne 2 -or
-                [string]::IsNullOrWhiteSpace([string]$protectedPackageParts[0]) -or
-                -not [System.IO.Path]::IsPathRooted([string]$protectedPackageParts[1]) -or
-                -not (Test-Path -LiteralPath ([string]$protectedPackageParts[1]) -PathType Container)
-            ) {
-                throw "Strict evidence package roots must use id=absolute-existing-directory entries."
-            }
-        }
-    } elseif (
-        @($protectedRuntimeInputs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -ne 0 -or
-        @($ProtectedRuntimePackageRoot).Count -ne 0
-    ) {
-        throw "Protected-runtime source inputs are accepted only with -StrictEvidence."
-    }
+    $strictReleaseBuild = $strictSourceBuild
     if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = (Get-Content -LiteralPath "VERSION" -Raw).Trim()
     }
@@ -677,164 +607,13 @@ try {
 
     & .\packaging\check_third_party_licenses.ps1
 
-    if ($strictEvidenceBuild) {
-        $evidenceRunId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$([Guid]::NewGuid().ToString('N'))"
-        $evidenceBuildRoot = Join-Path $repoRoot "dist\evidence\$headCommit\$evidenceRunId"
-        $evidenceBuildRoot = New-SafeRepositoryDirectory -Path $evidenceBuildRoot
-        $payloadRoot = Join-Path $evidenceBuildRoot "VRCForge_Windows_x64"
-        $releaseRoot = Join-Path $evidenceBuildRoot "release"
-        $payloadRoot = New-SafeRepositoryDirectory -Path $payloadRoot
-        $releaseRoot = New-SafeRepositoryDirectory -Path $releaseRoot
-    } else {
-        $payloadRoot = Join-Path $repoRoot "dist\VRCForge_Windows_x64"
-        $releaseRoot = Join-Path $repoRoot "dist\release"
-        Remove-Item -LiteralPath $payloadRoot -Recurse -Force -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force -Path $payloadRoot | Out-Null
-        New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
-    }
+    $payloadRoot = Join-Path $repoRoot "dist\VRCForge_Windows_x64"
+    $releaseRoot = Join-Path $repoRoot "dist\release"
+    Remove-Item -LiteralPath $payloadRoot -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $payloadRoot | Out-Null
+    New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
     Build-TauriDesktopApp -DestinationExe (Join-Path $payloadRoot "VRCForge.exe")
     New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
-    $evidenceAttestor = $null
-    if ($strictEvidenceBuild) {
-        Write-Host "Building external evidence attestor..."
-        $cargoExe = Resolve-CargoExe
-        & $cargoExe build `
-            --manifest-path (Join-Path $repoRoot "src-tauri\Cargo.toml") `
-            --release `
-            --bin vrcforge_primitive_attestor
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build failed for the external evidence attestor."
-        }
-        $attestorBuildExe = Join-Path $repoRoot "src-tauri\target\release\vrcforge_primitive_attestor.exe"
-        if (-not (Test-Path -LiteralPath $attestorBuildExe -PathType Leaf)) {
-            throw "External evidence attestor build did not produce the expected executable."
-        }
-        $attestorItem = Get-Item -LiteralPath $attestorBuildExe -Force
-        if (($attestorItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "External evidence attestor build output must be a regular file."
-        }
-        $evidenceRelativePath = "artifacts/primitive-origin-tools/$headCommit/$evidenceRunId/vrcforge_primitive_attestor.exe"
-        $evidenceAttestorPath = Join-Path $repoRoot ($evidenceRelativePath.Replace("/", "\"))
-        $attestorCopy = Copy-SafeRepositoryFileCreateNew `
-            -SourcePath $attestorBuildExe `
-            -DestinationPath $evidenceAttestorPath
-        $evidenceAttestorDigest = $attestorCopy.sha256
-        $evidenceAttestor = [ordered]@{
-            repositoryRelativePath = $evidenceRelativePath
-            sha256 = $evidenceAttestorDigest
-            trustedBoundaryReady = $false
-        }
-
-        Write-Host "Building the non-installing evidence authority diagnostic bundle..."
-        $authorityBinNames = @(
-            "vrcforge_primitive_evidence_service",
-            "vrcforge_primitive_evidence_controller",
-            "vrcforge_primitive_evidence_install_helper",
-            "vrcforge_primitive_lifecycle_driver",
-            "vrcforge_primitive_bridge_launcher"
-        )
-        $authorityBuildArguments = @(
-            "build",
-            "--manifest-path",
-            (Join-Path $repoRoot "src-tauri\Cargo.toml"),
-            "--release"
-        )
-        foreach ($authorityBinName in $authorityBinNames) {
-            $authorityBuildArguments += @("--bin", $authorityBinName)
-        }
-        & $cargoExe @authorityBuildArguments
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build failed for the evidence authority diagnostic bundle."
-        }
-
-        $authorityRelativeRoot = "artifacts/primitive-evidence-authority/$headCommit/$evidenceRunId"
-        $authorityRoot = Join-Path $repoRoot ($authorityRelativeRoot.Replace("/", "\"))
-        $authorityFileMetadata = @{}
-        $authorityCopiedPaths = @{}
-        foreach ($authorityBinName in $authorityBinNames) {
-            $authorityFileName = "$authorityBinName.exe"
-            $authorityBuildExe = Join-Path $repoRoot "src-tauri\target\release\$authorityFileName"
-            if (-not (Test-Path -LiteralPath $authorityBuildExe -PathType Leaf)) {
-                throw "Evidence authority build did not produce $authorityFileName."
-            }
-            $authorityBuildItem = Get-Item -LiteralPath $authorityBuildExe -Force
-            if (($authorityBuildItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw "Evidence authority build output must be a regular file: $authorityFileName"
-            }
-            $authorityRelativePath = "$authorityRelativeRoot/$authorityFileName"
-            $authorityDestination = Join-Path $repoRoot ($authorityRelativePath.Replace("/", "\"))
-            $authorityCopy = Copy-SafeRepositoryFileCreateNew `
-                -SourcePath $authorityBuildExe `
-                -DestinationPath $authorityDestination
-            $authorityCopiedPaths[$authorityBinName] = $authorityCopy.path
-            $authorityFile = [ordered]@{
-                name = $authorityFileName
-                sha256 = $authorityCopy.sha256
-                length = $authorityCopy.length
-            }
-            $authorityFileMetadata[$authorityBinName] = $authorityFile
-        }
-
-        $authorityInstallHelperPath = $authorityCopiedPaths["vrcforge_primitive_evidence_install_helper"]
-        $authorityPlanLines = @(& $authorityInstallHelperPath --plan)
-        if ($LASTEXITCODE -ne 0) {
-            throw "Evidence authority install-helper plan was rejected."
-        }
-        try {
-            $authorityPlan = ($authorityPlanLines -join [Environment]::NewLine) | ConvertFrom-Json
-        } catch {
-            throw "Evidence authority install-helper plan was not valid JSON."
-        }
-        if (
-            $authorityPlan.schema -ne "vrcforge.primitive_evidence_authority_policy.v2" -or
-            $authorityPlan.mutationSupported -ne $false -or
-            $authorityPlan.trustedBoundaryReady -ne $false -or
-            $authorityPlan.candidatePayloadIncludesAuthority -ne $false -or
-            [string]::IsNullOrWhiteSpace([string]$authorityPlan.serviceSecuritySddl) -or
-            $authorityPlan.generationPathPolicy -ne "authority-generation-sha256-parent-create-new-never-reuse" -or
-            @($authorityPlan.blockers).Count -eq 0
-        ) {
-            throw "Evidence authority install-helper plan violated the fail-closed source policy."
-        }
-
-        $authorityGenerationPlaceholder = "{authority-generation-sha256-lower}"
-        $authorityExpectedBinaryBase = Join-Path `
-            ([string]$authorityPlan.layout.binaryAnchor) `
-            "VRCForgeEvidenceAuthority"
-        $authorityExpectedStateBase = Join-Path `
-            ([string]$authorityPlan.layout.stateAnchor) `
-            "VRCForgeEvidenceAuthority"
-        $authorityExpectedBinaryVersionRoot = Join-Path $authorityExpectedBinaryBase "v1"
-        $authorityExpectedStateVersionRoot = Join-Path $authorityExpectedStateBase "v1"
-        if (
-            [string]$authorityPlan.layout.binaryBase -cne $authorityExpectedBinaryBase -or
-            [string]$authorityPlan.layout.stateBase -cne $authorityExpectedStateBase -or
-            [string]$authorityPlan.layout.binaryVersionRoot -cne $authorityExpectedBinaryVersionRoot -or
-            [string]$authorityPlan.layout.stateVersionRoot -cne $authorityExpectedStateVersionRoot
-        ) {
-            throw "Evidence authority plan was not rooted directly below its Known Folder anchors."
-        }
-        $authorityGenerationBinaryPattern = Join-Path `
-            ([string]$authorityPlan.layout.binaryVersionRoot) `
-            (Join-Path "generations" $authorityGenerationPlaceholder)
-        $authorityGenerationStatePattern = Join-Path `
-            ([string]$authorityPlan.layout.stateVersionRoot) `
-            (Join-Path "generations" $authorityGenerationPlaceholder)
-        $authorityExpectedPatterns = [ordered]@{
-            generationBinaryRootPattern = $authorityGenerationBinaryPattern
-            generationStateRootPattern = $authorityGenerationStatePattern
-            serviceExecutablePattern = Join-Path $authorityGenerationBinaryPattern "vrcforge_primitive_evidence_service.exe"
-            controllerExecutablePattern = Join-Path $authorityGenerationBinaryPattern "vrcforge_primitive_evidence_controller.exe"
-            installHelperExecutablePattern = Join-Path $authorityGenerationBinaryPattern "vrcforge_primitive_evidence_install_helper.exe"
-            lifecycleDriverExecutablePattern = Join-Path $authorityGenerationBinaryPattern "vrcforge_primitive_lifecycle_driver.exe"
-            bridgeLauncherExecutablePattern = Join-Path $authorityGenerationBinaryPattern "vrcforge_primitive_bridge_launcher.exe"
-        }
-        foreach ($authorityPatternName in $authorityExpectedPatterns.Keys) {
-            if ([string]$authorityPlan.layout.$authorityPatternName -cne [string]$authorityExpectedPatterns[$authorityPatternName]) {
-                throw "Evidence authority plan layout pattern mismatch: $authorityPatternName"
-            }
-        }
-    }
 
     $legacyLauncherBuildRoot = Join-Path $repoRoot "dist\legacy-launcher-build"
     Remove-Item -LiteralPath $legacyLauncherBuildRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -1069,14 +848,11 @@ with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, strict_times
     }
 
     $buildPolicy = [ordered]@{
-        mode = if ($strictEvidenceBuild) { "strict-evidence" } elseif ($strictReleaseBuild) { "strict" } else { "local-acceptance" }
+        mode = if ($strictReleaseBuild) { "strict" } else { "local-acceptance" }
         releaseEligible = [bool]$strictReleaseBuild
         allowDirty = [bool]$AllowDirty
         allowUnpushed = [bool]$AllowUnpushed
         allowVersionMismatch = [bool]$AllowVersionMismatch
-    }
-    if ($strictEvidenceBuild) {
-        $buildPolicy.evidenceEligible = $true
     }
     $manifest = [ordered]@{
         version = $Version
@@ -1105,22 +881,6 @@ with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, strict_times
             @{ name = [System.IO.Path]::GetFileName($avatarSkillArchive); sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $avatarSkillArchive).Hash.ToLowerInvariant() }
         )
     }
-    if ($strictEvidenceBuild) {
-        foreach ($authorityBinName in $authorityBinNames) {
-            $authorityFinalPath = Resolve-SafeRepositoryPath -Path $authorityCopiedPaths[$authorityBinName]
-            $authorityFinalItem = Get-Item -LiteralPath $authorityFinalPath -Force -ErrorAction Stop
-            $authorityExpectedFile = $authorityFileMetadata[$authorityBinName]
-            if (
-                $authorityFinalItem.PSIsContainer -or
-                ($authorityFinalItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
-                [uint64]$authorityFinalItem.Length -ne [uint64]$authorityExpectedFile.length -or
-                (Get-FileHash -Algorithm SHA256 -LiteralPath $authorityFinalPath).Hash.ToLowerInvariant() -cne [string]$authorityExpectedFile.sha256
-            ) {
-                throw "Evidence authority input changed after its initial copy: $authorityBinName"
-            }
-        }
-        $manifest.evidenceAttestor = $evidenceAttestor
-    }
     $releaseManifestPath = Join-Path $releaseRoot "release-manifest.json"
     $releaseManifestJson = $manifest | ConvertTo-Json -Depth 7
     [System.IO.File]::WriteAllText(
@@ -1128,99 +888,6 @@ with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, strict_times
         $releaseManifestJson,
         [System.Text.UTF8Encoding]::new($false)
     )
-    if ($strictEvidenceBuild) {
-        $releaseManifestSha256BeforeAuthority = (
-            Get-FileHash -Algorithm SHA256 -LiteralPath $releaseManifestPath
-        ).Hash.ToLowerInvariant()
-        $authorityBundleTool = Join-Path $PSScriptRoot "build_protected_runtime_authority_bundle.py"
-        $authorityBundleArguments = @(
-            $authorityBundleTool,
-            "--authority-root", $authorityRoot,
-            "--repository-relative-root", $authorityRelativeRoot,
-            "--version", $Version,
-            "--source-commit", $finalHeadCommit,
-            "--authority-service", $authorityCopiedPaths["vrcforge_primitive_evidence_service"],
-            "--authority-controller", $authorityCopiedPaths["vrcforge_primitive_evidence_controller"],
-            "--authority-install-helper", $authorityCopiedPaths["vrcforge_primitive_evidence_install_helper"],
-            "--driver", $authorityCopiedPaths["vrcforge_primitive_lifecycle_driver"],
-            "--bridge-launcher", $authorityCopiedPaths["vrcforge_primitive_bridge_launcher"],
-            "--desktop", (Join-Path $payloadRoot "VRCForge.exe"),
-            "--backend", (Join-Path $payloadRoot "backend\vrcforge_backend.exe"),
-            "--unity", $ProtectedRuntimeUnityEditorPath,
-            "--bridge-listener", (Join-Path $bridgeTargetRoot "vrcforge_bridge_target.exe"),
-            "--bridge-tree", $bridgeTargetRoot,
-            "--bridge-manifest", $bridgeTargetManifestPath,
-            "--strict-release-manifest", $releaseManifestPath,
-            "--portable-archive", $payloadZip,
-            "--unity-package", $UnityPackagePath,
-            "--backend-tree", (Join-Path $payloadRoot "backend"),
-            "--vrcforge-core-tree", $vrcforgeCorePayloadRoot,
-            "--server-tree", $ProtectedRuntimeServerTree,
-            "--project-root", $ProtectedRuntimeProjectRoot,
-            "--editor-builtins-root", $ProtectedRuntimeEditorBuiltinsRoot
-        )
-        foreach ($protectedPackageRoot in $ProtectedRuntimePackageRoot) {
-            $authorityBundleArguments += @("--package-root", $protectedPackageRoot)
-        }
-        $authorityBundleLines = @(& $pythonExe @authorityBundleArguments 2>&1)
-        if ($LASTEXITCODE -ne 0) {
-            throw "The protected-runtime private authority bundle finalization failed."
-        }
-        try {
-            $authorityBundleReceipt = (
-                $authorityBundleLines -join [Environment]::NewLine
-            ) | ConvertFrom-Json
-        } catch {
-            throw "The protected-runtime private authority receipt was not valid JSON."
-        }
-        if (
-            $authorityBundleReceipt.ok -ne $true -or
-            [string]$authorityBundleReceipt.schema -cne "vrcforge.primitive_evidence_authority_bundle_receipt.v3" -or
-            [string]$authorityBundleReceipt.bundleSchema -cne "vrcforge.primitive_evidence_authority_bundle.v3" -or
-            [uint64]$authorityBundleReceipt.previewPayloadCount -ne 6
-        ) {
-            throw "The protected-runtime private authority receipt was inconsistent."
-        }
-        foreach ($authorityDigestName in @(
-            "sidecarSha256",
-            "dependencySetSha256",
-            "runtimeSourceManifestSha256",
-            "strictReleaseManifestSha256",
-            "generation"
-        )) {
-            if ([string]$authorityBundleReceipt.$authorityDigestName -cnotmatch '^[0-9a-f]{64}$') {
-                throw "The protected-runtime private authority digest was not canonical: $authorityDigestName"
-            }
-        }
-        $releaseManifestSha256AfterAuthority = (
-            Get-FileHash -Algorithm SHA256 -LiteralPath $releaseManifestPath
-        ).Hash.ToLowerInvariant()
-        if (
-            $releaseManifestSha256AfterAuthority -cne $releaseManifestSha256BeforeAuthority -or
-            [string]$authorityBundleReceipt.strictReleaseManifestSha256 -cne $releaseManifestSha256BeforeAuthority
-        ) {
-            throw "The final release manifest changed during private authority finalization."
-        }
-        $authorityPrivateDigests = [ordered]@{
-            "protected-runtime-dependency-set.json" = [string]$authorityBundleReceipt.dependencySetSha256
-            "protected-runtime-source-manifest.json" = [string]$authorityBundleReceipt.runtimeSourceManifestSha256
-            "authority-bundle.json" = [string]$authorityBundleReceipt.sidecarSha256
-        }
-        foreach ($authorityPrivateFileName in $authorityPrivateDigests.Keys) {
-            $authorityPrivatePath = Resolve-SafeRepositoryPath -Path (
-                Join-Path $authorityRoot $authorityPrivateFileName
-            )
-            $authorityPrivateItem = Get-Item -LiteralPath $authorityPrivatePath -Force -ErrorAction Stop
-            if (
-                $authorityPrivateItem.PSIsContainer -or
-                ($authorityPrivateItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
-                [uint64]$authorityPrivateItem.Length -eq 0 -or
-                (Get-FileHash -Algorithm SHA256 -LiteralPath $authorityPrivatePath).Hash.ToLowerInvariant() -cne [string]$authorityPrivateDigests[$authorityPrivateFileName]
-            ) {
-                throw "The protected-runtime private authority output was invalid: $authorityPrivateFileName"
-            }
-        }
-    }
 
     Write-Host "Release payload built: $payloadRoot"
     Write-Host "Release artifacts: $releaseRoot"
