@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
-from tool_failure_guidance import failure_guidance, instruction
+from tool_failure_guidance import failure_guidance, instruction, search_error
 
 
 EXTERNAL_EXCEPTION_SCHEMA = "vrcforge.external_tool_exception.v1"
@@ -1031,7 +1031,7 @@ def build_external_tool_error(
     elif operation_kind == "write":
         route = instruction("Inspect the checkpoint and read back the affected target before making another write.")
     else:
-        route = instruction("Inspect the reported failure and the invoked tool's inputs and connection before making another call.")
+        route = search_error(diagnosis, surface)
     # A wrapper created before the handler's no-write evidence was available
     # cannot prescribe recovery for an unknown commit after the fact.
     guidance_sources = [source for source in sources if not (

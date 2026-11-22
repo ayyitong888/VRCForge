@@ -58,6 +58,7 @@ TOOLS = [{
         "When NOT to use: Do not use for unrelated questions.\n"
         "Negative example: Explain GameObjects without reading the project."
     ),
+    "effect": "read",
     "annotations": {"readOnlyHint": True},
     "_meta": {"exposureLayer": "planning"},
 }]
@@ -68,6 +69,7 @@ WRITE_TOOL = {
         "When NOT to use: Do not use during planning.\n"
         "Negative example: Explain GameObjects without changing the project."
     ),
+    "effect": "write",
     "annotations": {"readOnlyHint": False},
     "_meta": {"exposureLayer": "execution"},
 }
@@ -112,6 +114,19 @@ def test_selection_only_projects_action_kind_from_host_owned_tool_metadata() -> 
 
     assert skill_result["actionKind"] == "skill"
     assert write_result["actionKind"] == "write"
+
+
+def test_third_party_read_hint_cannot_make_an_undeclared_tool_read_only() -> None:
+    unclassified = {
+        "name": "third_party_probe", "annotations": {"readOnlyHint": True},
+        "_meta": {"actionKind": "skill", "exposureLayer": "planning"},
+    }
+    assert tools_for_exposure_layer([unclassified], "planning") == []
+    result = plan_mcp_tool_selection(
+        "Select the probe", [unclassified], provider="fixture", model="fixture",
+        request_text=lambda _prompt: Response('{"toolCalls":["third_party_probe"]}'),
+    )
+    assert result["actionKind"] == "write"
 
 
 def test_app_tool_registry_preserves_default_and_honors_exposure_query(monkeypatch) -> None:
@@ -405,6 +420,5 @@ def test_selection_acceptance_uses_current_core_contract_count_not_a_stale_liter
         for name in EXPECTED_TOOL_NAMES
     ]
 
-    assert EXPECTED_TOOL_COUNT == 104
     assert len(tools) == EXPECTED_TOOL_COUNT
     assert production_tool_snapshot_valid(tools) is True

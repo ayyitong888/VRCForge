@@ -63,6 +63,7 @@ def normalize_visible_tools(value: Sequence[Mapping[str, Any]] | None, matrix: M
                     "When NOT to use: Do not use for unrelated or no-tool requests.\n"
                     f"Negative example: Mention {name} without asking to inspect or change the project."
                 ),
+                "effect": "read" if tool_layers[name] == "planning" else "write",
                 "_meta": {"exposureLayer": tool_layers[name]},
                 "annotations": {"readOnlyHint": tool_layers[name] == "planning"},
             }

@@ -230,10 +230,12 @@ def test_approval_handoff_stops_original_resources_without_cancelling_other_turn
     gateway.bind_runtime_subagent_control(active_parent_task_ids=active_ids, cancel_task=cancel_task)
     monkeypatch.setattr(type(gateway.shell), "cancel_owner", lambda self, owner: shell_owners.append(owner) or [])
     state = gateway._runtime_session_state
-    assert state.begin_turn(session_id="s", turn_id="unrelated", client_turn_id="other")
+    # Native turns are exclusive within a session. This fixture keeps another
+    # conversation active so the synchronous approval continuation can be admitted.
+    assert state.begin_turn(session_id="unrelated-session", turn_id="unrelated", client_turn_id="other")
     # The public endpoint must not gain a bypass for stale/partially matching IDs.
     with pytest.raises(AgentGatewayError) as rejected:
-        gateway.request_runtime_cancel({"sessionId": "s", "turnId": "prepare-turn", "clientTurnId": "c"})
+        gateway.request_runtime_cancel({"sessionId": "unrelated-session", "turnId": "prepare-turn", "clientTurnId": "c"})
     assert rejected.value.status_code == 409
     assert not cancelled and not shell_owners
 
@@ -253,8 +255,8 @@ def test_approval_handoff_stops_original_resources_without_cancelling_other_turn
     handoff = state.user_adjustment("s", str(tmp_path))
     assert (handoff["turnId"], handoff["clientTurnId"]) == ("prepare-turn", "c")
     assert handoff["cancellation"]["subAgentCancelPartialFailure"] is bool(stop_failure)
-    assert state.owns_turn(session_id="s", turn_id="unrelated", client_turn_id="other")
-    assert not state.consume_cancel_request(session_id="s", turn_id="unrelated", client_turn_id="other")
+    assert state.owns_turn(session_id="unrelated-session", turn_id="unrelated", client_turn_id="other")
+    assert not state.consume_cancel_request(session_id="unrelated-session", turn_id="unrelated", client_turn_id="other")
     if stop_failure:
         assert result["plan"]["completionGate"]["reason"] == "user_adjustment_stop_unconfirmed"
         assert "Finish the manual adjustment" not in result["plan"]["reply"]
@@ -265,4 +267,4 @@ def test_approval_handoff_stops_original_resources_without_cancelling_other_turn
         assert shell_owners == [original_owner, original_owner]
         assert cancelled == (["owned"] if stop_failure == "lookup" else ["owned", "owned"])
         assert state.user_adjustment("s", str(tmp_path))["cancellation"]["subAgentCancelPartialFailure"] is False
-        assert not state.consume_cancel_request(session_id="s", turn_id="unrelated", client_turn_id="other")
+        assert not state.consume_cancel_request(session_id="unrelated-session", turn_id="unrelated", client_turn_id="other")

@@ -2,6 +2,8 @@
 import pytest
 from jsonschema import Draft202012Validator
 
+from agent_gateway import _external_project_input_schema
+
 NAMES = 'diagnose_package_install_errors export_interrupted_apply_incident_bundle list_checkpoints package_manager_status scan_modular_avatar scan_vrcfury unity_status unity_tools core_upgrade_status create_project install_unity_core project_catalog_registration_status project_create_plan register_project register_project_catalog restore_unity_core rollback_project_catalog_registration rollback_project_lifecycle scan_project_index select_project'.split()
 @pytest.fixture(scope='module')
 def catalog():
@@ -14,7 +16,8 @@ def test_registered_public_parameters_and_parity(catalog, suffix):
     name='vrcforge_'+suffix
     schema=tools[name]['inputSchema']
     assert set(schema['properties'])-{'promptSkillProvenance','executionTarget'}
-    assert schema == gateway.shared_agent_tool_descriptor(name,write=name in gateway._write_handlers)['inputSchema']
+    internal = gateway.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)['inputSchema']
+    assert schema == _external_project_input_schema(name, internal)
     assert not {'settings_path','unity_host','unity_port','unity_instance','api_key','model'} & schema['properties'].keys()
     Draft202012Validator.check_schema(schema)
 

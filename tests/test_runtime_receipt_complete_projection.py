@@ -88,3 +88,15 @@ def test_shared_outlet_small_payload_is_not_duplicated():
     step.update(retain_model_information("session", "turn", "", step, {"text": complete}, sanitize_planner_observation_text))
     assert planner._llm_loop_step_observation(step) == complete
     assert complete.count("Unique answer.") == 1
+
+
+def test_native_success_receipt_has_structured_selectors_and_summary_even_for_old_outcomes():
+    planner = RuntimePlannerService.__new__(RuntimePlannerService)
+    step = {"kind": "skill", "status": "executed", "tool": "vrcforge_get_asset_info",
+            "outcome": {"status": "ok", "summary": "Found the asset. Extra details.\nOriginal third line."},
+            "result": {"ok": True, "assetPath": "Assets/One  Two.asset",
+                       "assetGuid": "e" * 32, "fileId": 6}}
+    receipt = planner.native_result_observation(step)
+    assert receipt["summary"] == "Found the asset."
+    assert receipt["references"] == {"assetPath": step["result"]["assetPath"],
+                                     "assetGuid": step["result"]["assetGuid"], "fileId": 6}

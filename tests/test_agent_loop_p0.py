@@ -73,6 +73,13 @@ class AgentLoopP0Tests(unittest.TestCase):
             ),
         )
         self.fixture_provider_config_mock = self.fixture_provider_config.start()
+        # Planner calls are mocked below, including turns with a provider override.
+        # Resolve their metadata without contacting an unrelated provider catalogue.
+        fixture_catalog = patch.object(
+            dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=None
+        )
+        fixture_catalog.start()
+        self.addCleanup(fixture_catalog.stop)
         # TestClient shutdown closes the process-owned Provider planner. Each
         # unittest method models a fresh live App process, so reopen that owner
         # explicitly instead of weakening production shutdown fail-closed.
@@ -380,7 +387,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         original_execute = AgentRuntimeSkillExecutor.execute
 
-        def fake_execute(executor, tool, params, agent_name, owner_id=""):
+        def fake_execute(executor, tool, params, agent_name, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             if tool == "vrcforge_scan_avatar_items":
                 return {
                     "ok": True,
@@ -393,7 +400,8 @@ class AgentLoopP0Tests(unittest.TestCase):
                         "verification": {"state": "not_required", "checks": []},
                     },
                 }
-            return original_execute(executor, tool, params, agent_name, owner_id)
+            return original_execute(executor, tool, params, agent_name, owner_id,
+                                    read_scope=read_scope, restored_absent_paths=restored_absent_paths)
 
         with patch.object(
             dashboard_server._RUNTIME_PLANNER_MODEL,
@@ -832,7 +840,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             type(gateway.runtime_skills),
             "execute",
             autospec=True,
-            side_effect=lambda _owner, tool, params, agent_name=None, owner_id="": fake_skill(tool, params, agent_name),
+            side_effect=lambda _owner, tool, params, agent_name=None, owner_id="", *,
+            read_scope=None, restored_absent_paths=frozenset(): fake_skill(tool, params, agent_name),
         ):
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
@@ -1026,7 +1035,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 initial["task"]["taskId"],
             )
 
-            with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+            with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1)), patch(
                 "dashboard_server.invoke_unity_mcp",
                 side_effect=invoke_with_bound_execution,
             ) as mock_invoke:
@@ -1213,7 +1222,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 approval_id = initial["approval_id"]
                 approval = gateway._approvals[approval_id]
                 self.assertEqual(approval["taskContext"]["sessionId"], session_id)
-                self.assertEqual(approval["arguments"]["executionTarget"], public_reference)
+                self.assertEqual(approval["arguments"]["executionTarget"], target)
                 approved = client.post(
                     f"/api/app/agent/approvals/{approval_id}/approve",
                     json={"expectedProjectRoot": project_root, "globalOnly": False},
@@ -1627,7 +1636,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         executed: list[str] = []
 
-        def execute_skill(_owner, tool, _params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, _params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             executed.append(tool)
             if tool == "fixture-guidance":
                 return {
@@ -1785,7 +1794,10 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(len(observed), 1)
         evidence = observed[0]["readEvidence"]
         self.assertIn("TAIL_EVIDENCE", evidence["stdout"])
-        self.assertNotIn("secret-fixture", json.dumps(evidence))
+        self.assertIn("secret-fixture", evidence["stdout"])
+        exported = dashboard_server._redact_dashboard_text(evidence["stdout"])
+        self.assertNotIn("secret-fixture", exported)
+        self.assertIn("TAIL_EVIDENCE", exported)
         self.assertNotIn("stdout", observed[0])
         self.assertNotIn("TAIL_EVIDENCE", json.dumps(self.gateway.runtime_runs.list_runs(limit=50)))
 
@@ -1865,7 +1877,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     gateway._in_flight_apply_writes.pop("other-write", None)
             blocked_approval_status = gateway._approvals[approval_id]["status"]
 
-            with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+            with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1)), patch(
                 "dashboard_server.invoke_unity_mcp",
                 side_effect=invoke_with_bound_execution,
             ) as invoke:
@@ -1964,7 +1976,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             type(gateway.runtime_skills),
             "execute",
             autospec=True,
-            side_effect=lambda _owner, tool, params, agent_name=None, owner_id="": fake_skill(tool, params, agent_name),
+            side_effect=lambda _owner, tool, params, agent_name=None, owner_id="", *,
+            read_scope=None, restored_absent_paths=frozenset(): fake_skill(tool, params, agent_name),
         ):
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
@@ -2059,6 +2072,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             *,
             task_context=None,
             unity_project_access=False,
+            poll_on_yield=False,
         ):
             calls.append({**params, "agentName": agent_name, "taskContext": task_context})
             return {
@@ -2138,6 +2152,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             *,
             task_context=None,
             unity_project_access=False,
+            poll_on_yield=False,
         ):
             captured_task_context.append(dict(task_context or {}))
             return {
@@ -2330,6 +2345,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             *,
             task_context=None,
             unity_project_access=False,
+            poll_on_yield=False,
         ):
             assert task_context is not None
             return {
@@ -2352,8 +2368,10 @@ class AgentLoopP0Tests(unittest.TestCase):
                 }
             )
 
-        self.assertEqual(original["plan"]["nextStep"], "completion_unverified")
-        self.assertEqual(original["task"]["status"], "completion_unverified")
+        self.assertEqual(original["plan"]["nextStep"], "done")
+        self.assertEqual(original["task"]["status"], "completed")
+        self.assertEqual(len(original["task"]["requirements"]), 1)
+        self.assertEqual(len(original["task"]["actions"]), 1)
         requirement = original["task"]["requirements"][0]
         completed = original["task"]["actions"][-1]
         self.assertEqual(requirement["actionId"], completed["actionId"])
@@ -2420,6 +2438,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             *,
             task_context=None,
             unity_project_access=False,
+            poll_on_yield=False,
         ):
             self.assertIsNotNone(task_context)
             return {
@@ -3230,7 +3249,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 raise value
             return value
 
-        def fake_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def fake_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             skill_calls.append(tool)
             return {
                 "tool": tool,
@@ -3307,7 +3326,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
 
-        def fake_skill(_owner, tool, _params, agent_name=None, owner_id=""):
+        def fake_skill(_owner, tool, _params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             return {
                 "ok": True,
                 "tool": tool,
@@ -3385,7 +3404,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
 
-        def fake_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def fake_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             return {
                 "ok": False,
                 "tool": tool,
@@ -3520,7 +3539,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
 
-        def fake_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def fake_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             if tool == "vrcforge_scan_materials":
                 return {
                     "ok": False,
@@ -3613,7 +3632,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         health_attempts = 0
 
-        def fake_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def fake_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             nonlocal health_attempts
             if tool == "vrcforge_scan_materials":
                 summary = "material scan failed"
@@ -3744,7 +3763,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
 
-        def execute_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             assert tool == "vrcforge_scan_materials"
             failed = params.get("avatarPath") == "MissingAvatar"
             return {
@@ -4175,6 +4194,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 params,
                 agent_name=None,
                 owner_id="",
+                *,
+                read_scope=None,
+                restored_absent_paths=frozenset(),
             ):
                 self.assertEqual(tool_name, "vrcforge_vision_audit_multi")
                 self.assertEqual(params["captureReceipt"], "managed-visual-receipt")
@@ -4300,7 +4322,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "nextStep": "done",
             }
 
-        def failed_visual_audit(_owner, tool_name, _params, agent_name=None, owner_id=""):
+        def failed_visual_audit(_owner, tool_name, _params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             assert tool_name == "vision_audit_multi"
             return {
                 "tool": tool_name,
@@ -4368,7 +4390,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                      "completionClaim": {"satisfied": False}, "continueLoop": False, "nextStep": "done"},
                 ])
 
-                def execute(_owner, tool_name, _params, agent_name=None, owner_id=""):
+                def execute(_owner, tool_name, _params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
                     raw = ({"ok": True, "overallStatus": "clipping", "visualVerified": False,
                             "coverageComplete": True, "captureEvidenceVerified": True,
                             "results": [{"angle": "back", "status": "clipping"}], "captureReceipt": "capture"}
@@ -4410,7 +4432,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "continueLoop": True, "nextStep": "call_skill",
             }
 
-        def visual_audit(_owner, tool_name, _params, agent_name=None, owner_id=""):
+        def visual_audit(_owner, tool_name, _params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             first = len(plans) == 1
             return {
                 "tool": tool_name, "status": "executed",
@@ -4558,6 +4580,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 params,
                 agent_name=None,
                 owner_id="",
+                *,
+                read_scope=None,
+                restored_absent_paths=frozenset(),
             ):
                 self.assertEqual(tool_name, "vrcforge_vision_audit_multi")
                 self.assertEqual(params["captureReceipt"], "managed-rejected-visual-receipt")
@@ -4890,7 +4915,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             prompts.append(str(args[1]))
             return next(responses)
 
-        def execute_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             self.assertEqual(tool, "vrcforge_scan_materials")
             executed.append(dict(params))
             return {
@@ -5015,7 +5040,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             prompts.append(str(args[1]))
             return SimpleNamespace(text=json.dumps(next(responses)), usage={}, reasoning={})
 
-        def execute_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             return {"ok": True, "tool": tool, "status": "executed", "result": {}, "outcome": {"status": "ok", "summary": tool + " completed", "verification": {"state": "not_required", "checks": []}}}
 
         with patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_llm), patch.object(
@@ -5071,7 +5096,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
 
-        def execute_skill(_owner, tool, _params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, _params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             if tool == "vrcforge_scan_materials":
                 return {
                     "ok": False,
@@ -5524,7 +5549,9 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertIn("errorCode=unity_project_shell_scope", observations[0])
         self.assertIn("unity_project_shell_scope", observations[0])
         self.assertIn("effective Shell cwd is inside a registered Unity project", observations[0])
-        self.assertIn("Set an explicit host cwd outside registered Unity projects", observations[0])
+        self.assertIn("For inspection, use the selected project's scoped tools", observations[0])
+        self.assertIn("in a staging directory outside all Unity projects", observations[0])
+        self.assertIn("vrcforge_plan_outfit_import", observations[0])
 
     def test_runtime_injected_task_seed_does_not_defeat_repeated_failure_suppression(self) -> None:
         gateway = self.gateway
@@ -5606,7 +5633,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "nextStep": "call_skill",
             }
 
-        def execute_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             return {
                 "ok": True,
                 "tool": tool,
@@ -5732,8 +5759,13 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(write_calls, ["vrcforge_refresh_asset_database"])
         self.assertEqual(result["steps"][0]["result"]["blockingRecoveries"][0]["id"], recovery["id"])
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
-        self.assertIn("vrcforge_preview_interrupted_apply_recovery", result["plan"]["reply"])
-        self.assertIn("Do not retry this blocked write.", result["plan"]["reply"])
+        next_step = result["steps"][0]["outcome"]["next"]
+        self.assertEqual(next_step["action"], "follow_instruction")
+        self.assertIn("vrcforge_preview_interrupted_apply_recovery", next_step["instruction"])
+        self.assertIn(recovery["id"], next_step["instruction"])
+        self.assertIn("Do not retry this blocked write.", next_step["instruction"])
+        self.assertEqual(result["plan"]["reply"],
+                         "Preview the interrupted recovery and resolve it before trying this write again.")
 
     def test_runtime_injected_skill_context_does_not_change_action_identity(self) -> None:
         gateway = self.gateway
@@ -5828,7 +5860,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         captured: dict[str, object] = {}
 
-        def execute_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             captured.update(params)
             return {
                 "ok": True,
@@ -5985,7 +6017,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
 
-        def execute_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             avatar_path = params["avatarPath"]
             return {
                 "ok": True,

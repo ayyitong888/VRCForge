@@ -12,7 +12,7 @@ TOOLS=['vrcforge_resolve_interrupted_apply_recovery','vrcforge_preview_interrupt
 def ports(tmp_path,monkeypatch):
  svc=d.AGENT_GATEWAY.checkpoint_recovery
  records=[{'id':'A','checkpointId':'CA','status':'applying'},{'id':'B','checkpointId':'CB','status':'applying'}]
- finish=Mock(side_effect=lambda r,**k:{**r,**k});write=Mock();preview=Mock(return_value={'ok':True})
+ finish=Mock(side_effect=lambda r,**k:{**r,**k});write=Mock(wraps=domain.atomic_write_json);preview=Mock(return_value={'ok':True})
  monkeypatch.setattr(domain.AgentCheckpointRecoveryService,'_coalesced_apply_recoveries',lambda self,**kw:records)
  monkeypatch.setattr(domain.AgentCheckpointRecoveryService,'preview_restore_checkpoint',lambda self,p:preview(p))
  monkeypatch.setattr(svc,'_ports',SimpleNamespace(approval=SimpleNamespace(apply_recovery_blocks_writes=lambda r:r['status']=='applying',finish_apply_recovery=finish),recent_audit_logs=lambda **k:[],audit_dir=lambda:tmp_path,append_audit=Mock()))
@@ -38,7 +38,10 @@ def test_latest_and_consistent_exact_selectors_preserved(ports,name,args):
  assert result['ok'] is True
  if name==TOOLS[0]:assert finish.call_args.args[0]['id']=='A'
  elif name==TOOLS[1]:assert result['recovery']['id']=='A'
- else:assert result['bundle']['recovery']['id']=='A' and write.call_count==1
+ else:
+  assert result['bundle']['recovery']['id']=='A' and write.call_count==1
+  assert result['persistedReadback'] is True and result['commitState']=='complete'
+  assert result['readback']['path']==result['path'] and result['readback']['recoveryId']=='A'
 
 
 def test_checkpoint_first_match_semantics_not_expanded(ports):

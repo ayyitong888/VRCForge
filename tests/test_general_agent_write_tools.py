@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -59,8 +60,10 @@ def test_write_edit_and_guard_context(tmp_path):
     path = tmp_path / "note.txt"
     receipt = write_file(path, "one", path_guard=guard, capability="write", current_project="p")
     assert receipt["readbackVerified"] and target_effect_verified(receipt)
+    assert receipt["readback"] == {"path": str(path), "bytes": 3, "sha256": sha256(b"one").hexdigest()}
     receipt = edit_file(path, "two", path_guard=guard, capability="write", current_project="p")
     assert receipt["readbackVerified"] and target_effect_verified(receipt)
+    assert receipt["readback"] == {"path": str(path), "bytes": 3, "sha256": sha256(b"two").hexdigest()}
     assert path.read_text() == "two"
     assert [item[1] for item in calls] == ["write_file", "edit_file"]
     assert all(item[2:] == ("write", "p") for item in calls)
@@ -84,6 +87,8 @@ def test_move_refuses_overwrite_unless_explicit(tmp_path):
         move_path(source, destination, path_guard=guard)
     receipt = move_path(source, destination, path_guard=guard, overwrite=True)
     assert receipt["readbackVerified"] and target_effect_verified(receipt)
+    assert receipt["readback"] == {"sourcePath": str(source), "destinationPath": str(destination),
+                                   "sourceAbsent": True, "sameIdentity": True}
     assert destination.read_text() == "a"
     assert not source.exists()
 
@@ -94,6 +99,7 @@ def test_delete_only_file_or_empty_directory(tmp_path):
     write_file(file_path, "x", path_guard=guard)
     receipt = delete_path(file_path, path_guard=guard)
     assert receipt["readbackVerified"] and target_effect_verified(receipt)
+    assert receipt["readback"] == {"path": str(file_path), "exists": False}
     empty = tmp_path / "empty"
     empty.mkdir()
     delete_path(empty, path_guard=guard)
@@ -111,6 +117,7 @@ def test_apply_patch_valid_and_malformed_is_atomic(tmp_path):
     valid = "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"
     receipt = apply_patch(path, valid, path_guard=guard)
     assert receipt["readbackVerified"] and target_effect_verified(receipt)
+    assert receipt["readback"] == {"path": str(path), "bytes": 4, "sha256": sha256(b"a\nc\n").hexdigest()}
     assert path.read_text() == "a\nc\n"
     with pytest.raises(ValueError):
         apply_patch(path, "@@ malformed\n-bad\n+new\n", path_guard=guard)
@@ -132,6 +139,7 @@ def test_write_does_not_verify_if_published_bytes_change(tmp_path, monkeypatch):
     receipt = write_file(path, "expected", path_guard=guard)
     assert receipt["readbackVerified"] is False and not target_effect_verified(receipt)
     assert receipt["commitState"] == "unknown"
+    assert "readback" not in receipt
     assert path.read_text(encoding="utf-8") == "competing writer"
 
 

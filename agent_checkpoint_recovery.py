@@ -998,8 +998,27 @@ class AgentCheckpointRecoveryService:
         filename = f"{recovery.get('id') or 'recovery'}-{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.json"
         bundle_path = bundle_dir / filename
         atomic_write_json(bundle_path, bundle)
-        self._ports.append_audit({"event": "apply_recovery_incident_bundle_exported", "recoveryId": recovery.get("id"), "path": str(bundle_path)})
-        return {"ok": True, "schema": bundle["schema"], "path": str(bundle_path), "bundle": bundle}
+        try:
+            persisted = json.loads(bundle_path.read_text(encoding="utf-8")) == bundle
+        except (OSError, ValueError):
+            persisted = False
+        if persisted:
+            self._ports.append_audit({"event": "apply_recovery_incident_bundle_exported", "recoveryId": recovery.get("id"), "path": str(bundle_path)})
+        return {
+            "ok": persisted, "schema": bundle["schema"], "status": "written" if persisted else "failed",
+            "path": str(bundle_path), "bundle": bundle, "recoveryId": recovery.get("id"),
+            "summary": "Exported the interrupted write's local incident bundle." if persisted
+                       else "The local incident bundle write could not be verified.",
+            "commitState": "complete" if persisted else "unknown",
+            "committed": True if persisted else None,
+            "mutationStarted": True,
+            "mutationApplied": True if persisted else None,
+            "persistedReadback": persisted,
+            "readback": {"path": str(bundle_path), "recoveryId": recovery.get("id"),
+                         "generatedAt": generated_at, "verified": persisted},
+            **({} if persisted else {"error": "The incident bundle could not be verified after writing.",
+                                     "nextAction": "Inspect the local bundle at path before exporting another copy."}),
+        }
 
     def resolve_interrupted_apply_recovery(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}

@@ -126,4 +126,8 @@ def public_tool_receipt(value: Any, *, write: bool, tool: str, surface: str = "h
                 "commitState", "persistenceState", "readbackState"):
         if key in outcome:
             result[key] = outcome[key]
+    if outcome.get("status") == "ok":
+        for key in ("summary", "references", "referencesTruncated", "readbackEvidence"):
+            if key in result["outcome"]:
+                result[key] = result["outcome"][key]
     return result

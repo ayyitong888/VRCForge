@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from project_memory_index import scan_project_memory
+from project_memory_index import scan_project_memory, read_index
 
 
 def make_unity_project(root: Path) -> None:
@@ -106,3 +106,17 @@ def test_same_size_and_mtime_metadata_edit_refreshes_hash_and_guid(tmp_path: Pat
     unchanged = scan_project_memory(project, index_root)
     assert unchanged["summary"]["hashesComputed"] == 0
     assert meta_reads == [meta]
+
+
+def test_project_index_reports_verified_path_and_structured_identity(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    (project / "Assets").mkdir(parents=True)
+    (project / "Assets" / "test.txt").write_text("test", encoding="utf-8")
+
+    receipt = scan_project_memory(project, tmp_path / "index-cache")
+
+    assert receipt["ok"] is True and receipt["persistedReadback"] is True
+    assert receipt["commitState"] == "complete"
+    assert receipt["readback"]["path"] == receipt["indexPath"]
+    assert receipt["readback"]["projectId"] == receipt["projectId"]
+    assert read_index(Path(receipt["indexPath"]))["scannedAt"] == receipt["readback"]["scannedAt"]

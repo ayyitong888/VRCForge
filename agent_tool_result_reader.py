@@ -45,7 +45,7 @@ INPUT_SCHEMA = {
         "receiptId": {"type": "string", "pattern": RECEIPT_ID_PATTERN,
                       "description": "Read the exact historical tool receipt ID from a history match or a handoff fact. Use textOffset to continue."},
         "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
-                         "description": "Find literal keywords in this conversation's archives and retained tool receipts. Each whitespace-separated keyword must occur in the same record, in any order. Returns one excerpt per record. Follow nextRequest for more."},
+                         "description": "Find literal keyword substrings in this conversation's archives and retained tool receipts. All whitespace-separated keywords must match the same record in any order. Review the excerpts, then open a receiptId for full text only if needed. Follow the page-level nextRequest for more matches."},
         "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",
                       "description": "Read a sourceDigest:recordIndex pointer from a handoff or historyQuery match. Use textOffset to start at its excerpt or continue."},
         "resultRef": {"type": "string", "pattern": "^result_[0-9a-f]{32}$",
@@ -776,10 +776,10 @@ def _search_history(archives: Sequence[Mapping[str, Any]], receipts: Iterable[Ma
             return page
         start = max(0, match.start() - 64)
         ids = {key: entry[key] for key in ("archiveId", "receiptId") if key in entry}
-        selector = "archiveId" if "archiveId" in ids else "receiptId"
+        reader = {"receiptId": receipt_id} if receipt_id else {"archiveId": ids["archiveId"], "textOffset": start}
         page["items"].append({**ids, "role": entry["role"], "textOffset": start,
                               "excerpt": entry["text"][start:match.end() + 64],
-                              "nextRequest": {"tool": TOOL_NAME, "arguments": {selector: ids[selector], "textOffset": start}}})
+                              "nextRequest": {"tool": TOOL_NAME, "arguments": reader}})
     return page
 
 

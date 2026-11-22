@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from runtime_planner_service import parse_llm_plan_response
+from tool_effect import ToolEffect, descriptor_tool_effect
 
 
 class SelectionReceiptAuthority:
@@ -198,16 +199,7 @@ def _selection_action_kind(
     )
     if selected is None:
         raise RuntimeError("selection action kind requires a known tool")
-    metadata = selected.get("_meta") if isinstance(selected.get("_meta"), Mapping) else {}
-    explicit = str(metadata.get("actionKind") or "").strip().lower()
-    if explicit in {"skill", "write"}:
-        return explicit
-    annotations = (
-        selected.get("annotations")
-        if isinstance(selected.get("annotations"), Mapping)
-        else {}
-    )
-    return "write" if annotations.get("readOnlyHint") is False else "skill"
+    return "write" if descriptor_tool_effect(selected) is ToolEffect.WRITE else "skill"
 
 
 def tools_for_exposure_layer(
@@ -226,13 +218,12 @@ def tools_for_exposure_layer(
         PLANNING_TOOL_NAMES = frozenset()
     for tool in tools:
         name = str(tool.get("name") or "")
-        if name in EXPECTED_TOOL_NAMES:
-            if name in PLANNING_TOOL_NAMES:
-                planning.append(tool)
+        if descriptor_tool_effect(tool) is ToolEffect.WRITE:
             continue
         metadata = tool.get("_meta") if isinstance(tool.get("_meta"), Mapping) else {}
-        annotations = tool.get("annotations") if isinstance(tool.get("annotations"), Mapping) else {}
-        if metadata.get("exposureLayer") == "planning" or annotations.get("readOnlyHint") is True:
+        if name in EXPECTED_TOOL_NAMES and name not in PLANNING_TOOL_NAMES:
+            continue
+        if metadata.get("exposureLayer") != "execution":
             planning.append(tool)
     return planning
 

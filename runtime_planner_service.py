@@ -2382,6 +2382,7 @@ class RuntimePlannerService:
     def native_result_observation(self, step: Mapping[str, object], *, project_context_active: bool = False, retained_tool_definitions: Mapping[str, Mapping[str, object]] | None = None) -> dict[str, object]:
         """Use the established bounded, trust-labelled observation/readback projection."""
         from agent_handoff_operations import native_handoff_receipt_fields
+        from agent_tool_result_contract import native_success_receipt
 
         result = ensure_dict(step.get("result"))
         outcome = ensure_dict(step.get("outcome"))
@@ -2389,12 +2390,13 @@ class RuntimePlannerService:
                 **({"runtimeTool": sanitize_planner_observation_text(step.get("tool"), 180)}
                    if step.get("tool") != "native_batch" else {}),
                 **({"admissionError": sanitize_planner_observation_text(result.get("summary"), 600),
-                    "code": "planner_invalid_response", "toolRoutingStarted": False,
-                    **{key: redact_sensitive(outcome[key]) for key in ("what", "why", "next") if key in outcome}}
+                    "code": "planner_invalid_response", "toolRoutingStarted": False}
                    if result.get("code") == "planner_invalid_response" else {}),
+                **{key: redact_sensitive(outcome[key]) for key in ("what", "why", "next") if key in outcome},
                 "outcome": {key: sanitize_planner_observation_text(outcome[key], 80)
                             for key in ("status", "readbackState") if key in outcome},
                 "observation": RuntimePlannerService._llm_loop_step_observation(self, dict(step), native_contract=True)}
+        observation.update(redact_sensitive(native_success_receipt(step)))
         if recovery_receipt := native_handoff_receipt_fields(step):
             observation["handoffReceipt"] = recovery_receipt
         if step.get("tool") == "vrcforge_plan_outfit_import":
@@ -5598,8 +5600,6 @@ class RuntimePlannerService:
                 candidate.runtime_name == "vrcforge_load_internal_tool_block" for candidate in catalog.visible_tools
             ):
                 continue
-            if tool.effect is None:
-                continue
             if read_only and (tool.effective_effect is ToolEffect.WRITE or tool.runtime_name in CONVERSATION_HANDOFF_TOOLS):
                 continue
             if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
@@ -5972,8 +5972,6 @@ class RuntimePlannerService:
 
         if len(calls) != 1:
             return reject("parallel_calls_unsupported", "Choose one tool at a time; none of these calls was executed.")
-        if tool is not None and tool.effect is None:
-            return reject("tool_effect_not_declared", "This tool has no effect declaration; no tool was executed.")
         if name == "call_tool" and tool is not None:
             try:
                 envelope = json.loads(raw) if isinstance(raw, str) else None
@@ -6048,8 +6046,6 @@ class RuntimePlannerService:
                 if len(summary + suffix) <= 600:
                     summary += suffix
             return reject("tool_not_visible", summary)
-        if tool.effect is None:
-            return reject("tool_effect_not_declared", "This tool has no effect declaration; no tool was executed.")
         try:
             arguments = json.loads(raw) if isinstance(raw, str) else None
         except json.JSONDecodeError:
@@ -6071,7 +6067,7 @@ class RuntimePlannerService:
                 arguments["reply"] = receipt["content"]
             if arguments.get("action") == "correct":
                 target = next((item for item in tools if item.name == arguments.get("tool") and item.name not in {name, "call_tool"}), None)
-                if target is None or target.effect is None or not arguments.get("correction_for_action_id"):
+                if target is None or not arguments.get("correction_for_action_id"):
                     return reject("invalid_correction", "Correction requires a currently visible tool and the exact failed action ID.")
                 kind = "write" if target.write else "skill"
                 return {"action": kind, f"{kind}_tool": target.name,

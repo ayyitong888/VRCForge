@@ -378,3 +378,27 @@ def test_non_dict_tool_result_is_wrapped():
     )
     assert result["result"] == {"value": "plain-text"}
     assert sub_agent_delegate._DELEGATE_CONTROL_KEYS >= {"toolName", "skillParams", "skillArguments"}
+
+
+def test_fixed_project_index_role_can_refresh_its_cache_but_generic_delegate_cannot(tmp_path):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    calls = []
+    tool = "vrcforge_scan_project_index"
+    gateway.register_tool(
+        tool, "Refresh the App-owned project index.", "read/debug",
+        lambda args: calls.append(args) or {"ok": True, "summary": {"changed": False}},
+        write=False, effect="write",
+    )
+    owned = str(tmp_path / "parent-project")
+    unrelated = str(tmp_path / "outside")
+    payload = {"projectPath": owned, "skillParams": {"projectPath": unrelated}}
+
+    result = run_project_index_review(gateway.runtime_skills, payload, _idle_event())
+    assert result["ok"] is True
+    assert calls == [{"projectPath": owned, "maxFiles": 100000}]
+
+    with pytest.raises(RuntimeError, match="cannot run directly"):
+        run_skill_delegate(gateway.runtime_skills, {
+            "toolName": tool, "projectPath": owned, "skillParams": {"projectPath": owned},
+        }, _idle_event())
+    assert len(calls) == 1

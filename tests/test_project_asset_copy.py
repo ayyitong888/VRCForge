@@ -357,6 +357,24 @@ def test_validated_copy_receipt_reaches_external_transaction_verification() -> N
     assert receipt["readback"]["data"] == payload
     assert result["result"]["payload"]["data"] == payload
 
+    from agent_tool_result_contract import normalize_agent_tool_result, native_success_receipt
+    from operation_context import public_tool_receipt
+
+    outcome = normalize_agent_tool_result(receipt, fallback_summary="Verified the asset copy.", write=True)
+    native = native_success_receipt({"kind": "write", "outcome": outcome, "result": result})
+    external = public_tool_receipt(receipt, write=True, tool="copy_asset")
+    for surface in (native, external):
+        observed = surface["readbackEvidence"]["readback"]
+        assert observed["persisted"] is True
+        readback = observed["data"]["after"]
+        expected = payload["target"]
+        assert readback["assetPath"] == expected["assetPath"]
+        assert readback["guid"] == expected["guid"]
+        assert readback["fileDigest"] == expected["fileDigest"]
+        references = surface["references"]["readback"]["data"]["after"]
+        assert references["assetPath"] == expected["assetPath"]
+        assert references["guid"] == expected["guid"]
+
 
 def test_strict_project_asset_copy_preserves_structured_core_failure() -> None:
     failure = {

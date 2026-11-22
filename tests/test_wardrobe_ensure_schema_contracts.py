@@ -2,6 +2,9 @@
 import pytest
 from jsonschema import Draft202012Validator
 
+from agent_gateway import _external_project_input_schema
+from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
+
 FIELDS = {
     "create_wardrobe": "projectPath avatarPath parameterName menuName defaultControlName layerName assetDir writeDefaults saved networkSynced",
     "add_wardrobe_outfit": "projectPath avatarPath parameterName outfitName objectPaths offObjectPaths addMenuToggle setObjectsDefaultOff subMenuOverflow subMenuName clipOutputDir value writeDefaults",
@@ -25,8 +28,10 @@ def test_registered_fields_and_preview_write_parity(descriptors, suffix, preview
     name = "vrcforge_" + ("preview_" if preview else "") + suffix
     schema = catalog[name]["inputSchema"]
     assert set(FIELDS[suffix].split()) <= schema["properties"].keys()
-    assert schema == gateway.shared_agent_tool_descriptor(name, write=not preview)["inputSchema"]
-    assert schema == catalog["vrcforge_" + suffix]["inputSchema"]
+    internal = gateway.shared_agent_tool_descriptor(name, write=not preview)["inputSchema"]
+    assert schema == _external_project_input_schema(name, internal)
+    if preview:
+        assert_preview_matches_write_inputs(schema, catalog["vrcforge_" + suffix]["inputSchema"])
     assert not {"settings_path", "unity_host", "unity_port", "api_key"} & schema["properties"].keys()
     Draft202012Validator.check_schema(schema)
 
@@ -34,7 +39,7 @@ def test_registered_fields_and_preview_write_parity(descriptors, suffix, preview
 def test_creation_keeps_default_and_legacy_paths_and_order_are_accepted(descriptors):
     import wardrobe_outfit_workflow_service as workflow
     _, catalog = descriptors
-    identity = {"executionTarget": {"schema": "vrcforge.execution_target.v1", "namespace": {}, "scope": {}, "project": {}, "editor": {}}}
+    identity = {"projectPath": "X:/FixtureProject", "executionTarget": {"schema": "vrcforge.execution_target.v1", "namespace": {}, "scope": {}, "project": {}, "editor": {}}}
     creation = catalog["vrcforge_create_wardrobe"]["inputSchema"]
     Draft202012Validator(creation).validate(identity)
     assert creation["properties"]["parameterName"]["default"] == "Clothes"
@@ -53,7 +58,7 @@ def test_creation_keeps_default_and_legacy_paths_and_order_are_accepted(descript
 def test_ensure_aliases_keep_defaults_except_write_defaults(descriptors):
     import dashboard_server as server
     _, catalog = descriptors
-    identity = {"executionTarget": {"schema": "vrcforge.execution_target.v1", "namespace": {}, "scope": {}, "project": {}, "editor": {}}}
+    identity = {"projectPath": "X:/FixtureProject", "executionTarget": {"schema": "vrcforge.execution_target.v1", "namespace": {}, "scope": {}, "project": {}, "editor": {}}}
     args = {**identity, "projectPath": "X:/FixtureProject", "layer_name": "Wardrobe", "state_name": "Dress", "parameter_name": "Clothes"}
     schema = catalog["vrcforge_preview_ensure_animator_state"]["inputSchema"]
     Draft202012Validator(schema).validate(args)

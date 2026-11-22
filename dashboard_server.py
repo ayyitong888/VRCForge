@@ -18234,7 +18234,7 @@ class _RuntimePlannerCatalog:
             _runtime_planner_tool(tool, projection, gateway_config=gateway_config)
             for projection in projections
             for tool in [AGENT_GATEWAY._tools.get(projection.internal_name)]
-            if tool is not None and tool.effect is not None
+            if tool is not None
             if tool.name != "vrcforge_browser" or AGENT_GATEWAY._tool_runtime_visible(tool, gateway_config, layer)
         ) + routable_write_tools
         skill_payloads = AGENT_GATEWAY.skills.build_skill_registry(

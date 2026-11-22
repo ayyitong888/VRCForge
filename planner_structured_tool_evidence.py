@@ -61,8 +61,51 @@ def _identity_key(name: object) -> bool:
     return normalized.endswith((
         "id", "ids", "guid", "guids", "path", "paths", "name", "names",
         "digest", "digests", "cursor", "cursors", "fingerprint", "fingerprints",
-        "handle", "handles", "selector", "selectors",
+        "handle", "handles", "selector", "selectors", "ref", "refs",
     )) or normalized in {"defaultstate", "sourcestate", "destinationstate"}
+
+
+def project_tool_references(
+    value: object, *, sanitize_text: Callable[[object, int], str], max_chars: int = 2000,
+) -> dict[str, Any]:
+    """Keep exact returned IDs/GUIDs/paths with their source collection names."""
+    reference_words = {"id", "ids", "guid", "guids", "path", "paths", "ref", "refs", "cursor", "cursors"}
+    camel_reference = re.compile(r"(?:Id|ID|Guid|GUID|Path|Ref|Cursor)(?:s|S)?$")
+    source_truncated = False
+
+    def collect(node: object, depth: int = 0) -> Any:
+        nonlocal source_truncated
+        if depth >= 8:
+            source_truncated |= isinstance(node, (Mapping, list)) and bool(node)
+            return None
+        if isinstance(node, list):
+            source_truncated |= len(node) > 24
+            rows = [row for item in node[:24] if (row := collect(item, depth + 1)) is not None]
+            return rows or None
+        if not isinstance(node, Mapping):
+            return None
+        selected = {}
+        for name, item in node.items():
+            if (_private_or_opaque(name, item) or str(name).startswith("_")
+                    or _key(name) in {"request", "inputs", "outcome", "references", "readbackevidence"}):
+                continue
+            name = str(name)
+            if name.rsplit("_", 1)[-1].lower() in reference_words or camel_reference.search(name):
+                if type(item) is int or isinstance(item, str) and item:
+                    selected[name] = item
+                    continue
+                if isinstance(item, list) and all(type(part) is int or isinstance(part, str) and part for part in item):
+                    if item:
+                        selected[name] = item
+                    continue
+            if (nested := collect(item, depth + 1)) is not None:
+                selected[name] = nested
+        return selected or None
+
+    source = collect(value)
+    evidence = project_structured_tool_evidence(source or {}, sanitize_text=sanitize_text, max_chars=max_chars)
+    evidence["truncated"] |= source_truncated
+    return evidence
 
 
 def project_structured_tool_evidence(

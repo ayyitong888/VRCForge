@@ -804,3 +804,60 @@ def test_paged_read_retains_cursor_and_snapshot_across_result_carriers():
         "next": {"action": "follow_instruction", "instruction": "Inspect the retained source receipt."}},
         write=False, tool="read")
     assert "hasMore" not in diagnostic["outcome"]
+
+
+def test_success_exposes_verbatim_references_from_structured_results_on_both_surfaces() -> None:
+    from operation_context import public_tool_receipt
+
+    source = {
+        "ok": True,
+        "summary": "Found two assets. Extra commentary.\nPrivate detail",
+        "results": [
+            {"assetPath": "Assets/Two  spaces/Face.asset", "assetGuid": "a" * 32, "fileID": 42},
+            {"assetPath": "Assets/second.asset", "assetGuid": "b" * 32, "fileID": 516},
+        ],
+        "arguments": {"assetPath": "Assets/unexecuted.asset"},
+        "executionTargetHandle": "outside-success-contract",
+        "stdout": [{"assetPath": "Assets/from-opaque-output.asset"}],
+    }
+    expected = {"results": source["results"]}
+    internal = normalize_agent_tool_result(source, fallback_summary="Read assets", write=False)
+    external = public_tool_receipt(source, write=False, tool="read_assets")
+    assert internal["summary"] == external["summary"] == "Found two assets."
+    assert internal["references"] == external["references"] == expected
+
+
+def test_successful_write_exposes_independent_readback_without_promoting_request_arguments() -> None:
+    from operation_context import public_tool_receipt
+
+    actual = {"assetPath": "Assets/target.asset", "assetGuid": "a" * 32, "value": 5}
+    receipt = {
+        "ok": True, "commitState": "committed", "committed": True, "saved": True, "verified": True,
+        "readback": actual,
+        "arguments": {"assetPath": "Assets/wrong.asset", "value": 9},
+    }
+    internal = normalize_agent_tool_result(receipt, fallback_summary="Saved the target.", write=True)
+    external = public_tool_receipt(receipt, write=True, tool="write_asset")
+    assert internal["readbackEvidence"] == external["readbackEvidence"] == {"readback": actual}
+    assert internal["references"] == {"readback": {"assetPath": actual["assetPath"], "assetGuid": actual["assetGuid"]}}
+    unverified = normalize_agent_tool_result({key: value for key, value in receipt.items() if key != "readback"},
+                                              fallback_summary="Saved the target.", write=True)
+    assert "readbackEvidence" not in unverified
+    assert unverified["targetEffectVerified"] is False
+
+
+def test_success_reference_projection_preserves_exact_path_text_and_excludes_private_subtrees() -> None:
+    value = {
+        "ok": True,
+        "assetGUID": "f" * 32,
+        "privateData": {"assetPath": "Assets/private.asset"},
+        "data": {"AssetIDs": ["one", "two"], "folder_path": "Assets/Exact  Folder"},
+        "candidatePaths": ["Assets/A", "Assets/B"],
+        "invalid": True,
+    }
+    receipt = normalize_agent_tool_result(value, fallback_summary="Read fixture", write=False)
+    assert receipt["references"] == {
+        "assetGUID": "f" * 32,
+        "data": {"AssetIDs": ["one", "two"], "folder_path": "Assets/Exact  Folder"},
+        "candidatePaths": ["Assets/A", "Assets/B"],
+    }

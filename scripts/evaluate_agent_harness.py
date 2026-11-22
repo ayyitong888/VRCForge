@@ -172,6 +172,8 @@ def main() -> int:
                     "name": str(item.get("name") or ""),
                     "description": str(item.get("description") or ""),
                     "inputSchema": item.get("inputsSchema") or {"type": "object"},
+                    "effect": item.get("effect", "write"),
+                    "effectDeclared": item.get("effectDeclared", False),
                     "_meta": {
                         "exposureLayer": "execution" if write else "planning",
                         "actionKind": "write" if write else "skill",

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -100,7 +101,7 @@ def _authorize(
     return path
 
 
-def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> bool:
+def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> dict[str, Any] | None:
     if path.exists() and not overwrite:
         raise FileExistsError(str(path))
     if not path.parent.is_dir():
@@ -117,11 +118,15 @@ def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> bool:
         os.replace(temporary, path)
         try:
             if path.is_symlink():
-                return False
+                return None
             with path.open("rb") as handle:
-                return os.path.samestat(written, os.fstat(handle.fileno())) and handle.read(len(data) + 1) == data
+                if os.path.samestat(written, os.fstat(handle.fileno())):
+                    actual = handle.read(len(data) + 1)
+                    if actual == data:
+                        return {"path": str(path), "bytes": len(actual), "sha256": sha256(actual).hexdigest()}
         except OSError:
-            return False
+            return None
+        return None
     finally:
         try:
             os.unlink(temporary)
@@ -129,14 +134,17 @@ def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> bool:
             pass
 
 
-def _file_write_receipt(verified: bool) -> dict[str, Any]:
+def _file_write_receipt(readback: dict[str, Any] | None, summary: str) -> dict[str, Any]:
     # The filesystem call returned before the independent target readback.
+    verified = readback is not None
     return {
         "operationStatus": "success" if verified else "unknown",
         "mutationStarted": True,
         "committed": True if verified else None,
         "commitState": "complete" if verified else "unknown",
         "readbackVerified": verified,
+        "summary": summary if verified else "The filesystem change could not be verified.",
+        **({"readback": readback} if verified else {}),
     }
 
 
@@ -153,9 +161,9 @@ def write_file(
     """Create a file atomically; refuses to overwrite unless requested."""
     target = _authorize(path, operation=TOOL_WRITE_FILE, path_guard=path_guard, capability=capability, current_project=current_project)
     data = content if isinstance(content, bytes) else content.encode(encoding)
-    verified = _atomic_write(target, data, overwrite=overwrite)
+    readback = _atomic_write(target, data, overwrite=overwrite)
     return {"path": str(target), "operation": TOOL_WRITE_FILE, "bytes": len(data), "overwritten": overwrite,
-            **_file_write_receipt(verified)}
+            **_file_write_receipt(readback, "Wrote and verified the file.")}
 
 
 def edit_file(
@@ -172,8 +180,9 @@ def edit_file(
     if not target.is_file():
         raise FileNotFoundError(str(target))
     data = content if isinstance(content, bytes) else content.encode(encoding)
-    verified = _atomic_write(target, data, overwrite=True)
-    return {"path": str(target), "operation": TOOL_EDIT_FILE, "bytes": len(data), **_file_write_receipt(verified)}
+    readback = _atomic_write(target, data, overwrite=True)
+    return {"path": str(target), "operation": TOOL_EDIT_FILE, "bytes": len(data),
+            **_file_write_receipt(readback, "Replaced and verified the file.")}
 
 
 def delete_path(
@@ -193,7 +202,9 @@ def delete_path(
         kind = "file"
     else:
         raise FileNotFoundError(str(target))
-    return {"path": str(target), "operation": TOOL_DELETE_PATH, "kind": kind, **_file_write_receipt(_absent(target))}
+    readback = {"path": str(target), "exists": False} if _absent(target) else None
+    return {"path": str(target), "operation": TOOL_DELETE_PATH, "kind": kind,
+            **_file_write_receipt(readback, "Deleted the target and verified its absence.")}
 
 
 def _absent(path: Path) -> bool:
@@ -230,13 +241,18 @@ def move_path(
             raise FileExistsError(str(dst))
         raise IsADirectoryError(str(dst))
     os.replace(src, dst) if overwrite else os.rename(src, dst)
+    readback = None
     try:
-        source_moved = dst.resolve(strict=True).name == dst.name if src == dst else _absent(src)
-        verified = os.path.samestat(moved, dst.lstat()) and source_moved
+        source_absent = src != dst and _absent(src)
+        source_moved = dst.resolve(strict=True).name == dst.name if src == dst else source_absent
+        same_identity = os.path.samestat(moved, dst.lstat())
+        if same_identity and source_moved:
+            readback = {"sourcePath": str(src), "destinationPath": str(dst),
+                        "sourceAbsent": source_absent, "sameIdentity": same_identity}
     except OSError:
-        verified = False
+        pass
     return {"source": str(src), "destination": str(dst), "operation": TOOL_MOVE_PATH,
-            "overwritten": overwrite, **_file_write_receipt(verified)}
+            "overwritten": overwrite, **_file_write_receipt(readback, "Moved the target and verified its identity.")}
 
 
 def _apply_unified_patch(original: str, patch: str) -> str:
@@ -307,8 +323,9 @@ def apply_patch(
     original = target.read_text(encoding=encoding)
     updated = _apply_unified_patch(original, patch)
     data = updated.encode(encoding)
-    verified = _atomic_write(target, data, overwrite=True)
-    return {"path": str(target), "operation": TOOL_APPLY_PATCH, "bytes": len(data), **_file_write_receipt(verified)}
+    readback = _atomic_write(target, data, overwrite=True)
+    return {"path": str(target), "operation": TOOL_APPLY_PATCH, "bytes": len(data),
+            **_file_write_receipt(readback, "Applied the patch and verified the file.")}
 
 
 __all__ = [

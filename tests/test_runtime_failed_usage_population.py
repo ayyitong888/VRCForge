@@ -4,9 +4,11 @@ import json
 
 import pytest
 
+from agent_runtime_native_turn import NativeRuntimeTurn
 from tests.native_planner_fixture import NativePlannerFixture
-from runtime_planner_service import PlannerModelResult
-from tests.test_runtime_planner_service import FakeModel, NativeModel, native_call, service
+from tests.test_agent_runtime_session_state import make_state
+from runtime_planner_service import PlannerCatalogSnapshot, PlannerModelResult, PlannerTool
+from tests.test_runtime_planner_service import FakeCatalog, FakeModel, NativeModel, native_call, native_tool_call, service
 
 
 USAGE = {
@@ -86,17 +88,27 @@ def test_parse_failure_records_one_successful_receipt_without_duplicate_unknown_
 
 def test_queued_native_receipt_does_not_count_as_provider_attempt():
     context: dict[str, object] = {}
-    message = native_call("read_file")
-    message["tool_calls"].append(native_call("read_file", call_id="call-two")["tool_calls"][0])
+    message = native_tool_call("read_file", {})
+    message["tool_calls"].append(native_tool_call("read_file", {}, call_id="call-two")["tool_calls"][0])
     model = NativeModel(message)
-    native = NativePlannerFixture([{"role": "user", "content": "continue"}])
-    planner = service(model=model)
-    first = planner.plan_agent_turn("continue", {}, {}, context_usage=context, native_turn=native)
+    read = PlannerTool("read_file", "Read a file.", "read/debug", block="files", write=False)
+    catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(read,), routable_tools=(read,)))
+    planner = service(model=model, catalog=catalog)
+    state, _ = make_state()
+    loop_state = []
+    native = NativeRuntimeTurn(state, planner, "session", "turn", "binding", "continue",
+                               loop_state, None, None, None)
+    params = {"_internalToolBlocks": ["files"], "_internalToolSelections": {"files": ["read_file"]}}
+    first = planner.plan_agent_turn("continue", params, {}, context_usage=context, native_turn=native)
     assert first["nativeCallIds"] == ["call-read"]
+    assert first["skillTool"] == "read_file"
     before = dict(context)
 
-    second = planner.plan_agent_turn("continue", {}, {}, context_usage=context, native_turn=native)
+    loop_state.append({"tool": "read_file", "status": "ok", "result": {"ok": True}})
+    native.settle()
+    second = planner.plan_agent_turn("continue", params, {}, context_usage=context, native_turn=native)
 
     assert second["nativeCallIds"] == ["call-two"]
+    assert second["skillTool"] == "read_file"
     assert len(model.requests) == 1
     assert context == before

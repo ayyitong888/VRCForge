@@ -385,7 +385,9 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
     scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
     gateway.replace_agent_progress({**scope, "items": [{"id": "item", "title": "Observe the result"}]})
     gateway._tools["vrcforge_read_text_file"].handler = lambda arguments: (
-        {"ok": False, "error": "Image reader unavailable"} if arguments["path"] == "missing.png"
+        {"ok": False, "error": "Image reader unavailable",
+         "recoveryToolCall": {"tool": "load_internal_tool_block", "arguments": {"query": "image reader unavailable", "tools": []}}}
+        if arguments["path"] == "missing.png"
         else {"text": "prior evidence"}
     )
     gateway.register_tool(
@@ -401,7 +403,12 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
     from tests.test_native_runtime_continuations import _binding
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(tmp_path))
     replies = {m["tool_call_id"]: json.loads(m["content"]) for m in snapshot["messages"] if m["role"] == "tool"}
-    assert replies["failed-read"]["observations"][0]["outcome"]["status"] == "failed"
+    failed_receipt = replies["failed-read"]["observations"][0]
+    assert failed_receipt["outcome"]["status"] == "failed"
+    assert failed_receipt["what"] and failed_receipt["why"]
+    assert failed_receipt["next"]["action"] == "call_tool"
+    assert failed_receipt["next"]["tool"] == "load_internal_tool_block"
+    assert failed_receipt["next"]["arguments"]["query"]
     assert replies["progress"]["observations"][0]["outcome"]["status"] == "ok"
     assert gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path), exact_scope=True)["items"][0]["status"] != "completed"
 

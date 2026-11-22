@@ -2,6 +2,9 @@
 import pytest
 from jsonschema import Draft202012Validator
 
+from agent_gateway import _external_project_input_schema
+from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
+
 
 @pytest.fixture(scope="module")
 def descriptors():
@@ -36,8 +39,9 @@ def test_prefab_preview_reuses_exact_registered_write_input(descriptors):
     preview_name = "vrcforge_preview_scene_object_prefab"
     schema = catalog[preview_name]["inputSchema"]
     assert {"projectPath", "sourceScenePath", "sourceObjectPath", "prefabAssetPath"} <= schema["properties"].keys()
-    assert schema == catalog["vrcforge_save_scene_object_as_prefab"]["inputSchema"]
-    assert schema == gateway.shared_agent_tool_descriptor(preview_name, write=False)["inputSchema"]
+    assert_preview_matches_write_inputs(schema, catalog["vrcforge_save_scene_object_as_prefab"]["inputSchema"])
+    internal = gateway.shared_agent_tool_descriptor(preview_name, write=False)["inputSchema"]
+    assert schema == _external_project_input_schema(preview_name, internal)
 
 
 def test_read_only_checkpoint_preview_does_not_require_restore_confirmation(descriptors):

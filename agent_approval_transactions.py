@@ -1226,6 +1226,8 @@ class AgentApprovalTransactionService:
         external_mcp_capability: str = "",
         pre_write_checkpoint_required: PreWriteCheckpointPolicy = True,
         closed_project_archive_check: Callable[[Path], bool] | None = None,
+        *,
+        effect_declared: bool = True,
     ) -> None:
         bounded_verification_profile = str(verification_profile or "").strip()[:80]
         if bounded_verification_profile and (
@@ -1253,6 +1255,7 @@ class AgentApprovalTransactionService:
             external_mcp_capability=str(external_mcp_capability or "").strip(),
             pre_write_checkpoint_required=pre_write_checkpoint_required,
             closed_project_archive_check=closed_project_archive_check,
+            effect_declared=effect_declared,
         )
 
     def registered_write_target_names(self) -> set[str]:
@@ -1628,6 +1631,7 @@ class AgentApprovalTransactionService:
         )
         always_manual_reason, auto_restore = mandatory_write_confirmation(
             target_tool, full_permission_auto, mandatory_manual_approval_reason, matching_recovery,
+            effect_declared=write_handler.effect_declared,
         )
         if auto_restore:
             arguments["_vrcforge_incident_restore_auto"] = True
@@ -4393,6 +4397,7 @@ class AgentApprovalTransactionService:
         )
         always_manual_reason, auto_restore = mandatory_write_confirmation(
             normalized_target, full_permission, mandatory_confirmation_reason, matching_recovery,
+            effect_declared=write_handler.effect_declared,
         )
         if auto_restore:
             arguments["_vrcforge_incident_restore_auto"] = True
@@ -4544,7 +4549,8 @@ class AgentApprovalTransactionService:
         execution_target = handler_arguments.pop("executionTarget", None)
         if not write_handler.requires_approved_execution_context:
             with bind_operation_context(operation_id, execution_target if isinstance(execution_target, Mapping) else None):
-                with (nullcontext() if arguments.get("preview") is True else self._scan_mutation(
+                preview = arguments.get("preview") is True and write_handler.effect_declared
+                with (nullcontext() if preview else self._scan_mutation(
                     extract_project_root(handler_arguments), target_tool, recovery
                 )):
                     return write_handler.handler(handler_arguments)
@@ -4891,13 +4897,21 @@ class AgentApprovalTransactionService:
                     arguments,
                     expected_execution_target_digest,
                 )
+            if not write_handler.effect_declared and (
+                project_root is None or not self._ports.is_unity_project_root(project_root)
+            ):
+                raise AgentGatewayError(
+                    "Provide the exact existing Unity project root as projectPath.",
+                    status_code=409,
+                    cause_code="external_mcp_project_binding_missing",
+                )
             if (
-                (write_handler.requires_approved_execution_context or bool(write_handler.external_mcp_capability))
+                (not write_handler.effect_declared or write_handler.requires_approved_execution_context
+                 or bool(write_handler.external_mcp_capability))
                 and _requires_pre_write_checkpoint(write_handler, arguments)
                 and checkpoint_policy is None
-                and arguments.get("preview") is not True
-                and (extract_project_root(arguments) is not None)
-                and extract_project_root(arguments).is_dir()
+                and (arguments.get("preview") is not True or not write_handler.effect_declared)
+                and project_root is not None and project_root.is_dir()
             ):
                 failure_layer = "checkpoint"
                 with self._ports.state.checkpoint_storage_lock:
@@ -4933,7 +4947,7 @@ class AgentApprovalTransactionService:
                         arguments,
                         checkpoint,
                     )
-            if checkpoint_policy is not None and arguments.get("preview") is not True:
+            if checkpoint_policy is not None and (arguments.get("preview") is not True or not write_handler.effect_declared):
                 checkpoint_skip_receipt = {
                     "checkpointSkipped": True,
                     "sourceQuote": checkpoint_policy["sourceQuote"],

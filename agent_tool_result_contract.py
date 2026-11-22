@@ -13,7 +13,7 @@ import math
 from os.path import normcase, normpath
 import re
 from typing import Any
-from tool_failure_guidance import failure_guidance, instruction
+from tool_failure_guidance import failure_guidance, instruction, search_error
 
 from external_tool_result_contract import (
     INCOMPLETE_OPERATION_STATES,
@@ -524,6 +524,76 @@ def _internal_failure_diagnostics(views: list[Mapping[str, Any]]) -> dict[str, A
     }
 
 
+def _receipt_text(value: object, limit: int | None) -> str:
+    """Scrub credentials while preserving exact local executable selectors."""
+    from credential_redaction import redact_credential_text
+
+    text = redact_credential_text(str(value or ""))
+    return text[:limit] if limit is not None else text
+
+
+def _one_line_success_summary(text: str) -> str:
+    line = next((line.strip() for line in text.splitlines() if line.strip()), "Tool completed.")
+    return re.split(r"(?<=[.!?])\s|(?<=[。！？])", line, maxsplit=1)[0][:240]
+
+
+def _success_receipt_fields(
+    value: Any, outcome: Mapping[str, Any], *, write: bool,
+) -> dict[str, Any]:
+    if outcome.get("status") != "ok":
+        return {}
+    from planner_structured_tool_evidence import project_structured_tool_evidence, project_tool_references
+
+    result: dict[str, Any] = {"summary": _one_line_success_summary(_receipt_text(outcome.get("summary"), None))}
+    references = project_tool_references(value, sanitize_text=_receipt_text)
+    if references["data"]:
+        result["references"] = references["data"]
+    if references["truncated"]:
+        result["referencesTruncated"] = True
+    if not write or outcome.get("readbackState") != "verified":
+        return result
+
+    # An observed readback is owned by the receipt that reports verification.
+    # Approval/request parameters and an unrelated nested payload cannot be it.
+    for view in _views(value, nested_keys=(*_CARRIER_KEYS, "payload", "completionVerification")):
+        if (view.get("verified") is False or view.get("readbackVerified") is False
+                or view.get("persistedReadback") is False or view.get("preview") is True):
+            continue
+        attested = view.get("persistedReadback") is True or view.get("readbackVerified") is True
+        readback = view.get("readback")
+        if isinstance(readback, (Mapping, list)) and readback and (attested or view.get("verified") is True):
+            evidence = project_structured_tool_evidence(
+                {"readback": readback}, sanitize_text=_receipt_text, max_chars=2000)
+            if evidence["data"].get("readback"):
+                result["readbackEvidence"] = evidence["data"]
+                if evidence["truncated"]:
+                    result["readbackEvidence"]["truncated"] = True
+                break
+        if attested and "readbackEvidence" not in result:
+            # Older producers recorded the fact of readback without its body.
+            # Preserve the attestation as stated, and keep looking for details.
+            result["readbackEvidence"] = {
+                key: True for key in ("readbackVerified", "persistedReadback") if view.get(key) is True
+            }
+    return result
+
+
+def native_success_receipt(step: Mapping[str, Any]) -> dict[str, Any]:
+    """Add structured, bounded success fields to the model's native receipt."""
+    outcome = step.get("outcome")
+    if not isinstance(outcome, Mapping) or outcome.get("status") != "ok":
+        return {}
+    source = step.get("result")
+    # Retained old/replayed results can precede the shared receipt projection.
+    fields = _success_receipt_fields(
+        source, outcome, write=step.get("kind") in {"write", "shell"} or "targetEffectVerified" in outcome,
+    )
+    for key in ("references", "referencesTruncated", "readbackEvidence"):
+        if key in outcome:
+            fields[key] = deepcopy(outcome[key])
+    return fields
+
+
 def normalize_agent_tool_result(
     value: Any,
     *,
@@ -904,6 +974,7 @@ def normalize_agent_tool_result(
     if diagnostics is not None:
         result["diagnostics"] = diagnostics
     if error is not None or status in {"partial", "interrupted", "cancelled", "rolled_back"}:
+        diagnosis = _first_text([cause or {}], ("message",)) or result["summary"]
         if status == "needs_user_action":
             route = instruction("Resolve the outstanding approval, input or verification recorded in the receipt.")
         elif status in {"partial", "interrupted", "cancelled", "rolled_back"} or write:
@@ -911,15 +982,15 @@ def normalize_agent_tool_result(
         elif verification["state"] == "failed":
             route = instruction("Inspect the failed verification checks and their evidence, then repeat the check after correcting the cause.")
         else:
-            route = instruction("Inspect the reported diagnostic and the failed tool's declared inputs before choosing a corrected read.")
+            route = search_error(diagnosis, surface)
         tool = _first_text(causal_views, ("tool", "toolName"))
-        diagnosis = _first_text([cause or {}], ("message",)) or result["summary"]
         guidance_sources = [*causal_views, result]
         if error:
             guidance_sources.append(error)
         result.update(failure_guidance(guidance_sources, what=f"{tool or 'Tool operation'}: {status}.",
             why=diagnosis, default_next=route, surface=surface,
             declared=receipt if receipt.get("schema") == TOOL_RESULT_SCHEMA else None))
+    result.update(_success_receipt_fields(value, result, write=write))
     return result
 
 

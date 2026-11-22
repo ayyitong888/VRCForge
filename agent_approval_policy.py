@@ -55,8 +55,12 @@ def mandatory_write_confirmation(
     full_permission: bool,
     handler_reason: str,
     matched_restore_recovery: Mapping[str, Any] | None = None,
+    *,
+    effect_declared: bool = True,
 ) -> tuple[str, bool]:
     """Return the mandatory reason and whether a matching recovery permits auto restore."""
+    if not effect_declared:
+        return "This tool has not declared its effects and requires approval as a write.", False
     if target in {"vrcforge_install_user_unity_tools", "vrcforge_apply_unity_desktop_input"}:
         return handler_reason, False
     if target == "vrcforge_restore_checkpoint":

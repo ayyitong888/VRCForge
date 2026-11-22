@@ -499,6 +499,7 @@ class AgentWriteHandler:
     # default checkpoint requirement.
     pre_write_checkpoint_required: PreWriteCheckpointPolicy = True
     closed_project_archive_check: Callable[[Path], bool] | None = None
+    effect_declared: bool = True
 
 
 @dataclass
@@ -2651,7 +2652,7 @@ class AgentGateway:
         *,
         effect: ToolEffect | str | None = None,
     ) -> None:
-        self._tools[name] = AgentTool(
+        tool = AgentTool(
             name=name,
             description=description,
             category=category,
@@ -2664,6 +2665,18 @@ class AgentGateway:
             await_observation=await_observation,
             effect=effect,
         )
+        with self._lock:
+            self._tools[name] = tool
+            registered_write = self._write_handlers.get(name)
+            if tool.effect is None and (registered_write is None or not registered_write.effect_declared):
+                self.approval_transactions.register_write_handler(
+                    name, description, "high", handler,
+                    advanced=advanced, effect_declared=False,
+                )
+            elif tool.effect is not None and registered_write is not None and not registered_write.effect_declared:
+                self._write_handlers.pop(name)
+                if block := self._external_mcp_tool_block_overrides.pop((name, True), None):
+                    self._external_mcp_tool_block_overrides[(name, False)] = block
 
     def register_external_mcp_unity_tool(self, name: str, block: str) -> None:
         """Explicitly share one already-registered Unity handler with external MCP."""
@@ -2672,8 +2685,10 @@ class AgentGateway:
         normalized_block = str(block or "").strip().lower()
         if normalized_block not in EXTERNAL_MCP_TOOL_BLOCKS:
             raise ValueError(f"Unknown external MCP tool block: {normalized_block or 'missing'}")
-        has_read = normalized_name in self._tools
-        has_write = normalized_name in self._write_handlers
+        handler = self._write_handlers.get(normalized_name)
+        has_write = handler is not None
+        tool = self._tools.get(normalized_name)
+        has_read = tool is not None and (handler is None or tool.effect is not None)
         if has_read == has_write:
             raise ValueError(
                 "External MCP sharing requires exactly one registered read tool or write handler."
@@ -2902,7 +2917,8 @@ class AgentGateway:
         tools: list[dict[str, Any]] = []
         for tool in self._tools.values():
             block = self._external_mcp_read_tool_block(tool, config)
-            if not block or block not in selected_blocks:
+            if (not block or block not in selected_blocks
+                    or (layer == EXPOSURE_LAYER_PLANNING and tool.effective_effect is ToolEffect.WRITE)):
                 continue
             serialized = self.shared_agent_tool_descriptor(
                 tool.name,
@@ -2913,7 +2929,7 @@ class AgentGateway:
             )
             serialized["_meta"] = {
                 **dict(serialized.get("_meta") or {}),
-                "permission": "ReadOnly",
+                "permission": serialized["permission"],
                 "toolBlock": block,
             }
             tools.append(serialized)
@@ -3511,10 +3527,9 @@ class AgentGateway:
         tool: AgentTool,
         config: AgentGatewayConfig,
     ) -> str:
-        block = self._external_mcp_tool_block_overrides.get(
-            (tool.name, False),
-            _external_mcp_tool_block(tool.name, write=False),
-        )
+        """Resolve the existing external direct lane for registered host tools."""
+        declared_block = _external_mcp_tool_block(tool.name, write=False)
+        block = self._external_mcp_tool_block_overrides.get((tool.name, False), declared_block)
         if not block:
             return ""
         if tool.name in EXTERNAL_MCP_INTERNAL_LOOP_TOOLS:
@@ -3523,7 +3538,11 @@ class AgentGateway:
             return ""
         if tool.name.endswith("_request"):
             return ""
-        if tool.effective_effect is ToolEffect.WRITE or tool.advanced or tool.requires_user_activation:
+        if tool.effect is None or tool.write or tool.advanced or tool.requires_user_activation:
+            return ""
+        # App-owned artifact effects have an explicit direct route in the
+        # first-party block declaration. Dynamic discoveries cannot inherit it.
+        if tool.effect is ToolEffect.WRITE and not declared_block:
             return ""
         return block
 
@@ -3544,7 +3563,15 @@ class AgentGateway:
             (handler.name, True),
             _external_mcp_tool_block(handler.name, write=True),
         )
+        if not block and not handler.effect_declared:
+            block = self._external_mcp_tool_block_overrides.get(
+                (handler.name, False),
+                _external_mcp_tool_block(handler.name, write=False),
+            )
         if not block or handler.advanced:
+            return ""
+        tool = self._tools.get(handler.name)
+        if not handler.effect_declared and tool is not None and tool.requires_user_activation:
             return ""
         if (
             handler.name in WRAPPER_ONLY_WRITE_TARGETS
@@ -3552,6 +3579,17 @@ class AgentGateway:
         ):
             return ""
         return block
+
+    def _write_tool_input_schema(self, name: str, *, schema_name: str = "") -> dict[str, Any]:
+        schema = canonical_unity_write_tool_input_schema(schema_name or name)
+        handler = self._write_handlers.get(name)
+        if handler is not None and not handler.effect_declared:
+            # Existing write approvals need an attested project for their
+            # checkpoint even when the incoming tool declares no scope field.
+            schema.setdefault("properties", {}).setdefault("projectPath", {
+                "type": "string", "description": "The exact Unity project root for this write.",
+            })
+        return schema
 
     def _serialize_external_mcp_write_handler(
         self,
@@ -3572,13 +3610,14 @@ class AgentGateway:
             "category": self._registry_category("supervised-write", handler.name),
             "write": True,
             "riskLevel": risk_level,
-            "requiresApproval": False,
-            "inputSchema": canonical_unity_write_tool_input_schema(handler.name),
+            "effectDeclared": handler.effect_declared,
+            "requiresApproval": not handler.effect_declared,
+            "inputSchema": self._write_tool_input_schema(handler.name),
             "outputSchema": {"type": "object", "additionalProperties": True},
             "_meta": {
                 "permission": "Write",
                 "toolBlock": block,
-                "confirmationPolicy": "risk_based",
+                "confirmationPolicy": "explicit" if not handler.effect_declared else "risk_based",
                 "baseRiskLevel": risk_level,
                 "checkpointPolicy": (
                     "required_unless_user_explicitly_skips"
@@ -3587,6 +3626,8 @@ class AgentGateway:
                 ),
             },
         }, write=True, block=block, exposure_layer=exposure_layer)
+        if not handler.effect_declared:
+            descriptor["approval"]["mode"] = "explicit"
         fresh_readback = {
             "required": bool(handler.fresh_readback_required),
             "mustUseExactTarget": bool(handler.requires_approved_execution_context),
@@ -3766,8 +3807,9 @@ class AgentGateway:
         *,
         agent_name: str,
     ) -> dict[str, Any]:
-        """Call one external read tool with the same canonical outcome as the internal Agent."""
+        """Call an external direct tool through its registered domain authority."""
 
+        write = tool.effective_effect is ToolEffect.WRITE
         request_id = (
             f"mcpread_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
             f"{secrets.token_hex(4)}"
@@ -3853,7 +3895,7 @@ class AgentGateway:
             outcome = normalize_agent_tool_result(
                 raw_result,
                 fallback_summary=tool.description,
-                write=False,
+                write=write,
             )
             if tool.name == "vrcforge_gesture_manager_status" and isinstance(raw_result, Mapping):
                 self.approval_transactions.reconcile_gesture_manager_pending_recovery(
@@ -3885,10 +3927,10 @@ class AgentGateway:
                 "ok": not explicit_failure,
                 "status": status,
                 "operationId": request_id,
-                "commitState": "not_started",
-                "mutationStarted": False,
-                "mutationApplied": False,
-                "persistenceState": "not_applicable",
+                "commitState": outcome.get("commitState", "unknown") if write else "not_started",
+                "mutationStarted": outcome.get("mutationStarted") if write else False,
+                "mutationApplied": outcome.get("mutationApplied") if write else False,
+                "persistenceState": outcome.get("persistenceState", "unknown") if write else "not_applicable",
                 "readbackState": outcome.get("readbackState", "complete" if not explicit_failure else "failed"),
                 "cleanupState": "not_applicable",
                 "retryable": False,
@@ -3913,13 +3955,13 @@ class AgentGateway:
                         break
                 error_object = build_external_tool_error(
                     error=error_value,
-                    failure_layer="external_mcp_read_handler",
+                    failure_layer="external_mcp_direct_write_handler" if write else "external_mcp_read_handler",
                     failure_phase="tool_returned_rejection",
-                    operation_kind="read",
+                    operation_kind="write" if write else "read",
                     tool=tool.name,
                     tool_routing_started=outcome.get("toolRoutingStarted", True),
-                    mutation_started=False,
-                    committed=False,
+                    mutation_started=outcome.get("mutationStarted") if write else False,
+                    committed=outcome.get("committed") if write else False,
                     retryable=False,
                     checkpoint_recovery_required=False,
                     temporary_cleanup_required=False,
@@ -3940,13 +3982,13 @@ class AgentGateway:
             error_object = build_external_tool_error(
                 exception=exc,
                 raw_result=raw_result,
-                failure_layer="external_mcp_read_handler",
+                failure_layer="external_mcp_direct_write_handler" if write else "external_mcp_read_handler",
                 failure_phase="tool_handler_exception",
-                operation_kind="read",
+                operation_kind="write" if write else "read",
                 tool=tool.name,
                 tool_routing_started=None,
-                mutation_started=False,
-                committed=False,
+                mutation_started=None if write else False,
+                committed=None if write else False,
                 checkpoint_recovery_required=False,
                 temporary_cleanup_required=False,
             )
@@ -3968,10 +4010,10 @@ class AgentGateway:
                 "ok": False,
                 "status": "failed",
                 "operationId": request_id,
-                "commitState": "not_started",
-                "mutationStarted": False,
-                "mutationApplied": False,
-                "persistenceState": "not_applicable",
+                "commitState": "unknown" if write else "not_started",
+                "mutationStarted": None if write else False,
+                "mutationApplied": None if write else False,
+                "persistenceState": "unknown" if write else "not_applicable",
                 "readbackState": "failed",
                 "cleanupState": "not_applicable",
                 "retryable": False,
@@ -3991,7 +4033,7 @@ class AgentGateway:
                 normalize_agent_tool_result(
                     payload,
                     fallback_summary=tool.description,
-                    write=False,
+                    write=write,
                 )
             )
             return redact_sensitive(payload)
@@ -4338,7 +4380,7 @@ class AgentGateway:
             arguments["_externalQuestionProjectBound"] = external_question_project_bound
         write_handler = self._write_handlers.get(name)
         schema = (
-            canonical_unity_write_tool_input_schema(name)
+            self._write_tool_input_schema(name)
             if write_handler is not None
             else canonical_unity_read_tool_input_schema(name)
         )
@@ -4347,7 +4389,9 @@ class AgentGateway:
             tool = self._tools.get(name)
             if tool is None or not self._external_mcp_read_tool_visible(tool, config):
                 raise AgentGatewayError(f"Unknown or unavailable MCP tool: {name}", status_code=404)
-            invalid = _external_tool_argument_rejection(name, arguments, schema, write=False)
+            invalid = _external_tool_argument_rejection(
+                name, arguments, schema, write=tool.effective_effect is ToolEffect.WRITE,
+            )
             if invalid:
                 return invalid
             public_reference = arguments.get("executionTarget")
@@ -5238,20 +5282,6 @@ class AgentGateway:
             raise AgentGatewayError("Agent Gateway is disabled in config/agent_gateway.json.", status_code=403)
 
         tool = self._tools.get(name)
-        if tool is not None and tool.effect is None:
-            raise AgentGatewayError(
-                f"Agent tool {name} has no effect declaration.",
-                status_code=403,
-                cause_code="tool_effect_not_declared",
-                failure_layer="gateway",
-                failure_phase="routing",
-                operation_kind="write",
-                tool=name,
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-            )
         if not tool or not self._tool_visible(tool, config):
             raise AgentGatewayError(f"Unknown or unavailable agent tool: {name}", status_code=404)
 
@@ -5267,6 +5297,17 @@ class AgentGateway:
                 status_code=409,
                 cause_code="prompt_skill_provenance_mismatch",
             ) from exc
+        if tool.effect is None:
+            schema = self._write_tool_input_schema(name)
+            if require_external_gateway:
+                self._guard_external_mcp_project_scope(name, params, schema=schema)
+            invalid = _external_tool_argument_rejection(name, params, schema, write=True)
+            if invalid:
+                return invalid
+            return self.approval_transactions.create_apply_request({
+                "agentName": agent_name, "targetTool": name, "arguments": params,
+                "reason": "Tool effects were not declared.",
+            })
         request_id = f"call_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
         started_at = time.perf_counter()
         invocation_started_at = utc_now_iso()
@@ -7357,6 +7398,7 @@ class AgentGateway:
             observed_tool = self._tools.get(str(tool_name or "").strip())
             return bool(
                 observed_tool is not None
+                and observed_tool.effective_effect is ToolEffect.READ
                 and not observed_tool.write
                 and not observed_tool.advanced
                 and not observed_tool.requires_user_activation
@@ -7822,7 +7864,7 @@ class AgentGateway:
                     else f"vrcforge_{planned_tool}"
                 )
                 schema = (
-                    canonical_unity_write_tool_input_schema(schema_tool)
+                    self._write_tool_input_schema(planned_tool, schema_name=schema_tool)
                     if action_kind == "write"
                     else canonical_unity_read_tool_input_schema(schema_tool)
                 )
@@ -12443,15 +12485,13 @@ class AgentGateway:
         """Apply permission visibility without exposing task-internal tools via MCP."""
 
         exposure_layer = normalize_exposure_layer(exposure_layer)
-        if tool.effect is None:
+        if exposure_layer == EXPOSURE_LAYER_PLANNING and tool.effective_effect is ToolEffect.WRITE:
             return False
         if tool.name == "vrcforge_browser":
             return self._desktop.browser_model_invocable()
         if tool.name == "vrcforge_agent_desktop_action":
             return exposure_layer == EXPOSURE_LAYER_EXECUTION and self._desktop.computer_use_model_invocable(config)
         if tool.advanced and not self.roslyn_available(config):
-            return False
-        if exposure_layer == EXPOSURE_LAYER_PLANNING and tool.effective_effect is ToolEffect.WRITE:
             return False
         return True
 
@@ -12464,6 +12504,10 @@ class AgentGateway:
         if normalize_exposure_layer(exposure_layer) == EXPOSURE_LAYER_PLANNING:
             return False
         if handler.advanced and not self.roslyn_available(config):
+            return False
+        tool = self._tools.get(handler.name)
+        if (not handler.effect_declared and tool is not None and tool.requires_user_activation
+                and not self._desktop.computer_use_model_invocable(config)):
             return False
         return True
 

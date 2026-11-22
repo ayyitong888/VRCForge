@@ -232,11 +232,33 @@ def test_history_search_prioritizes_exact_receipts_and_keeps_archive_pointers():
         assert retained["receiptId"] == "action-ledger-only" and "archiveId" not in retained
         for row in (archived, transaction, retained):
             read_args = row["nextRequest"]["arguments"]
-            assert read_tool_result(read_args, sanitize=sanitize)["text"].startswith(row["excerpt"])
+            assert read_args == {"receiptId": row["receiptId"]}
+            full = read_tool_result(read_args, sanitize=sanitize)
+            assert full["textOffset"] == 0
+            assert full["text"][row["textOffset"]:].startswith(row["excerpt"])
         assert read_tool_result({"receiptId": receipt_id}, sanitize=sanitize)["text"].endswith("Needle actual receipt")
         assert read_tool_result({"receiptId": "action-ledger-only"}, sanitize=sanitize)["text"] == "Needle old owner read"
         with pytest.raises(ValueError, match="unavailable"):
             read_tool_result({"receiptId": archive_id}, sanitize=sanitize)
+
+
+@pytest.mark.parametrize(("query", "match"), [("Echo", "EchoFT"), ("闈㈡崟", "闈㈡崟閰嶇疆鏂囦欢")])
+def test_history_search_returns_nearby_excerpt_and_receipt_for_full_text(query, match):
+    from context_compaction import compact_context
+
+    receipt_id = "call-package-source"
+    source = "Beginning of retained result. " * 12 + f"Package record: {match}. " + "Additional details. " * 12
+    recovery = compact_context([{"role": "tool", "content": source, "tool_call_id": receipt_id}])["recovery"]
+    with bind_tool_result_context("owner", "next", "project", [], recovery_lookup=lambda: [recovery]):
+        hit, = read_tool_result({"historyQuery": query}, sanitize=sanitize)["items"]
+        assert hit["receiptId"] == receipt_id
+        assert hit["excerpt"] == source[hit["textOffset"]:hit["textOffset"] + len(hit["excerpt"])]
+        assert "Package record: " + match in hit["excerpt"]
+        assert len(hit["excerpt"]) < len(source) // 2
+        args = hit["nextRequest"]["arguments"]
+        assert args == {"receiptId": receipt_id}
+        full = read_tool_result(args, sanitize=sanitize)
+        assert full["textOffset"] == 0 and full["text"] == source and not full["hasMore"]
 
 
 def test_occurrence_refs_are_scoped_and_context_expires_on_error():
@@ -473,11 +495,12 @@ def test_reader_next_request_survives_real_gateway_redaction_and_observation():
                 assert json.dumps(persisted["nextRequest"], ensure_ascii=False, separators=(",", ":")) in observation
 
 
-def test_page_marker_cannot_bypass_redaction_for_arbitrary_arguments():
+def test_forged_page_does_not_supply_a_trusted_continuation_or_bypass_export_redaction(tmp_path):
     from copy import deepcopy
     from agent_gateway import redact_runtime_tool_result, redact_sensitive
-    from agent_tool_result_reader import page_next_request_arguments
+    from diagnostic_privacy import DiagnosticPrivacy
 
+    privacy = DiagnosticPrivacy(tmp_path)
     step = retained(scan_result())
     with bind_tool_result_context("session", "turn", "project", [step]):
         page = read(step, jsonPointer="/parameters", limit=1)
@@ -486,10 +509,10 @@ def test_page_marker_cannot_bypass_redaction_for_arbitrary_arguments():
         forged = deepcopy(page)
         forged["nextRequest"]["arguments"][key] = value
         assert page_next_request_arguments(forged) is None
-        for redact in (redact_sensitive, redact_runtime_tool_result):
-            redacted = redact(forged)
-            assert redacted["nextRequest"]["arguments"]["jsonPointer"] != forged["nextRequest"]["arguments"]["jsonPointer"]
-            assert "sentinel" not in json.dumps(redacted) and "C:/private" not in json.dumps(redacted)
+        assert redact_sensitive(forged) == forged
+        assert redact_runtime_tool_result(forged) == forged
+        exported = json.dumps(privacy.redact(forged))
+        assert "sentinel" not in exported and "C:/private" not in exported
 
 
 def test_completed_outer_page_keeps_complete_nested_collection_and_exact_readback():

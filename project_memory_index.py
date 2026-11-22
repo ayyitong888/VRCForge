@@ -126,7 +126,7 @@ def scan_project_memory(project_path: str | Path, index_root: str | Path, max_fi
         "lastSummaries": ensure_dict(previous.get("lastSummaries")),
         "checkpointFiles": ensure_dict(previous.get("checkpointFiles")),
     }
-    write_json(index_path, next_index)
+    persisted = write_json(index_path, next_index)
 
     summary = {
         "firstScan": not bool(previous_files),
@@ -144,12 +144,24 @@ def scan_project_memory(project_path: str | Path, index_root: str | Path, max_fi
         "scannerFamilies": scanner_families,
     }
     return {
-        "ok": True,
+        "ok": persisted,
         "schema": INDEX_SCHEMA,
+        "status": "written" if persisted else "failed",
         "projectId": stable_project_id(project_root),
         "projectName": project_root.name,
         "indexPath": str(index_path),
         "summary": summary,
+        "message": f"Refreshed the local index for {len(current_files)} project files." if persisted
+                   else "The local project index write could not be verified.",
+        "commitState": "complete" if persisted else "unknown",
+        "committed": True if persisted else None,
+        "mutationStarted": True,
+        "mutationApplied": True if persisted else None,
+        "persistedReadback": persisted,
+        "readback": {"path": str(index_path), "projectId": next_index["projectId"],
+                     "scannedAt": scanned_at, "verified": persisted},
+        **({} if persisted else {"error": "The local index could not be verified after writing.",
+                                 "nextAction": "Inspect the local index file at indexPath before refreshing the index again."}),
         "changes": {
             "added": summarize_paths(added, current_files),
             "modified": summarize_paths(modified, current_files),
@@ -296,9 +308,14 @@ def read_index(path: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) and payload.get("schema") == INDEX_SCHEMA else {}
 
 
-def write_json(path: Path, payload: dict[str, Any]) -> None:
+def write_json(path: Path, payload: dict[str, Any]) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+    expected = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+    path.write_text(expected, encoding="utf-8")
+    try:
+        return path.read_text(encoding="utf-8") == expected
+    except (OSError, UnicodeError):
+        return False
 
 
 def empty_summary() -> dict[str, Any]:

@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from tests.test_texture_patch_mask_runtime import SOURCE, STUBS
+from tests.test_texture_patch_mask_runtime import ROOT, SOURCE, STUBS
 
 
 PROBE = r'''
@@ -79,7 +79,7 @@ def compiled_snapshot(tmp_path_factory):
     compiler = compilers[-1]
     newtonsoft = compiler.parents[2] / "Newtonsoft.Json.dll"
     command = [dotnet, str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}", f"-r:{newtonsoft}"]
-    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture)]
+    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
     built = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stdout + built.stderr
     shutil.copy2(newtonsoft, folder / "Newtonsoft.Json.dll")

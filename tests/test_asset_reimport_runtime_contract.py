@@ -18,7 +18,14 @@ namespace UnityEditor {
  public class InitializeOnLoadAttribute:System.Attribute {}
  [System.Flags] public enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
  public static class EditorApplication { public static bool isCompiling,isUpdating; public static double timeSinceStartup; public static event System.Action update; public static void Tick()=>update?.Invoke(); }
- public static class SessionState { public static System.Collections.Generic.Dictionary<string,string> Values=new(); public static void SetString(string k,string v)=>Values[k]=v; public static string GetString(string k,string f)=>Values.TryGetValue(k,out var v)?v:f; public static void EraseString(string k)=>Values.Remove(k); }
+ public static class SessionState {
+  public static System.Collections.Generic.Dictionary<string,string> Values=new();
+  public static void SetString(string key,string value)=>Values[key]=value;
+  public static string GetString(string key,string fallback)=>Values.TryGetValue(key,out var value)?value:fallback;
+  public static void EraseString(string key)=>Values.Remove(key);
+  public static bool GetBool(string key,bool fallback)=>bool.TryParse(GetString(key,""),out var value)?value:fallback;
+  public static void SetBool(string key,bool value)=>SetString(key,value.ToString());
+ }
  public class MonoScript:UnityEngine.Object { public static Type LoadedClass=typeof(UnityEditor.AssetImporters.ScriptedImporter); public Type GetClass()=>LoadedClass; }
  public class MonoImporter:AssetImporter {}
  public class AssetImporter { public static AssetImporter GetAtPath(string path){AssetDatabase.ImporterLookups++; if(AssetDatabase.DropInstanceOnSecondLookup&&AssetDatabase.ImporterLookups>1) AssetDatabase.MissingInstance=true; return (AssetDatabase.ReadbackMissing||AssetDatabase.MissingInstance||path==AssetDatabase.MissingInstancePath||(AssetDatabase.RestoreMissingBeforeImport&&AssetDatabase.Imports==0&&path.EndsWith(".lilcontainer")))?null:(path.EndsWith(".cs")?new MonoImporter():(path.EndsWith(".lilcontainer")?new UnityEditor.AssetImporters.ScriptedImporter():(path.EndsWith(".png")?new TextureImporter(path):new AssetImporter())));} }
@@ -56,7 +63,21 @@ namespace UnityEditor {
  }
 }
 namespace UnityEditor.AssetImporters { public class ScriptedImporter:UnityEditor.AssetImporter {} }
-namespace UnityEditor.PackageManager { public static class Client { public static object Resolve()=>null; } }
+namespace UnityEditor.PackageManager {
+ public static class Client { public static object Resolve()=>null; }
+ public enum PackageSource { Registry, Local, Embedded }
+ public struct DependencyInfo { public string name,version; }
+ public sealed class Error { public string message {get;set;} }
+ public sealed class PackageInfo {
+  public string name,version,packageId,resolvedPath;
+  public bool isDirectDependency;
+  public PackageSource source;
+  public Error[] errors=Array.Empty<Error>();
+  public DependencyInfo[] resolvedDependencies=Array.Empty<DependencyInfo>();
+  public DependencyInfo[] dependencies=Array.Empty<DependencyInfo>();
+  public static PackageInfo[] GetAllRegisteredPackages()=>Array.Empty<PackageInfo>();
+ }
+}
 namespace UnityEngine { public class Object {} public class Texture2D:Object { public int mipmapCount; public bool streamingMipmaps; } public static class Debug { public static void Log(object x){} public static void LogError(object x){} } }
 namespace VRCForge.Core.MCP {
  public class VRCForgeInputAttribute:System.Attribute { public bool IsRequired{get;set;} public VRCForgeInputAttribute(string description){} }
@@ -114,7 +135,7 @@ class Runner {
   else if(a[0]=="preflight"){var bad=Item("Assets/Missing.asset",hash);var r=(JObject)T.GetMethod("HandleCommand").Invoke(null,new object[]{new JObject{{"reimportAssets",new JArray(item,bad)}}});Check((string)r["status"]=="failed","batch should fail preflight");Check(UnityEditor.AssetDatabase.Imports==0,"failed preflight imported an item");}
   else if(a[0]=="drift"){var id=Start(new JObject{{"reimportAssets",new JArray(item)}});File.WriteAllText(file,"drift");var done=Finish(id);Check((string)done["status"]=="failed","drift must fail");Check(UnityEditor.AssetDatabase.Imports==0,"drift imported despite queued identity");}
   else if(a[0]=="readback"||a[0]=="changed_type"||a[0]=="changed_registration"){var id=Start(new JObject{{"reimportAssets",new JArray(item)}});if(a[0]=="readback")UnityEditor.AssetDatabase.FailAfterImport=true;else if(a[0]=="changed_type") UnityEditor.AssetDatabase.WrongTypeAfterImport=true;else UnityEditor.AssetDatabase.RegistrationDrift=true;var done=Finish(id);Check((string)done["status"]=="failed","readback mismatch must fail: "+done);Check(UnityEditor.AssetDatabase.Imports==1,"readback case must import once");Check((string)done["error"]["code"]=="asset_database_reimport_readback_failed","wrong readback code: "+done);}
-  else if(a[0]=="legacy"){var id=Start(new JObject());var done=Finish(id);Check((string)done["status"]=="done","legacy route not done");Check(UnityEditor.AssetDatabase.Imports==0&&UnityEditor.AssetDatabase.Saves==1&&UnityEditor.AssetDatabase.Refreshes==1,"legacy SaveAssets+Refresh missing");}
+  else if(a[0]=="legacy"){var id=Start(new JObject());var done=Finish(id);Check((string)done["status"]=="done","legacy route not done");Check(UnityEditor.AssetDatabase.Imports==0&&UnityEditor.AssetDatabase.Saves==0&&UnityEditor.AssetDatabase.Refreshes==1,"unscoped refresh must refresh without saving or reimporting individual assets");}
   else if(a[0].StartsWith("avatar_texture")){
    foreach(var name in new[]{"Avatar.png","NoMip.png"}){
     var path=Path.Combine(root,"Assets",name);
@@ -163,7 +184,7 @@ def refresh_probe(tmp_path_factory):
     marker = '    [VRCForgeCommand(\n        toolId: "vrc_refresh_asset_database"'
     start = source.index(marker)
     production = source[start:source.rfind("\n    }\n}") + len("\n    }")]
-    header = "using System; using System.IO; using System.Linq; using System.Collections.Generic; using System.Security.Cryptography; using System.Text; using Newtonsoft.Json.Linq; using UnityEditor; using UnityEngine; using UnityEditor.PackageManager; using VRCForge.Core.MCP;\n"
+    header = "using System; using System.IO; using System.Linq; using System.Collections.Generic; using System.Security.Cryptography; using System.Text; using Newtonsoft.Json.Linq; using UnityEditor; using UnityEngine; using UnityEditor.PackageManager; using UpmPackageInfo = UnityEditor.PackageManager.PackageInfo; using VRCForge.Core.MCP;\n"
     cs = out / "Probe.cs"; cs.write_text(header + "namespace VRCForge.Editor {\n" + production + "\n}\n" + STUBS + RUNNER, encoding="utf-8")
     dll = out / "Probe.dll"
     cmd = [str(dotnet_root / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:9.0", f"-out:{dll}", *[f"-r:{p}" for p in refs[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]

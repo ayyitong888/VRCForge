@@ -104,7 +104,10 @@ def _dispatch(
     """
     arguments = {key: value for key, value in params.items() if not key.startswith("_")}
     scope = _delegated_read_scope(str(task_payload.get("projectPath") or ""), task_payload.get("_generalReadRoots", ()))
-    envelope = gateway.execute(tool_name, arguments, agent_name, read_scope=scope)
+    return _dispatched_result(gateway.execute(tool_name, arguments, agent_name, read_scope=scope), tool_name)
+
+
+def _dispatched_result(envelope: dict[str, Any], tool_name: str) -> dict[str, Any]:
     status = str(envelope.get("status") or "")
     if status == "blocked" or not envelope.get("ok"):
         raise RuntimeError(str(envelope.get("error") or f"Skill was not executable: {tool_name}"))
@@ -121,13 +124,14 @@ def run_project_index_review(
     project_path = str(payload.get("projectPath") or "").strip()
     if not project_path:
         raise RuntimeError("project_index_review requires projectPath (or projectRoot/project_path).")
-    result = _dispatch(
-        gateway,
-        "vrcforge_scan_project_index",
+    # The fixed role owns only the App's index cache for its bound project.
+    # User-selected tools and argument overrides still use the read-only lane.
+    index_tool = "vrcforge_scan_project_index"
+    result = _dispatched_result(gateway.execute(
+        index_tool,
         {"projectPath": project_path, "maxFiles": payload.get("maxFiles") or 100000},
         "sub-agent:project_index_review",
-        payload,
-    )
+    ), index_tool)
     summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
     changed = bool(summary.get("changed"))
     scanner_families = result.get("summary", {}).get("scannerFamilies") if isinstance(result.get("summary"), dict) else []

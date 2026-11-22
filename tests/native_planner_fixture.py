@@ -74,6 +74,9 @@ class NativePlannerFixture:
     def cancelled(self):
         return False
 
+    def session_is_read_only(self):
+        return False
+
     @property
     def has_queued_calls(self):
         return bool(self._queued_calls)

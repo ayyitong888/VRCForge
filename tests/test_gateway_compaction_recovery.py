@@ -129,7 +129,7 @@ def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
                 if not page.get("hasMore"):
                     assert json.loads("".join(archive_parts)) == recovery
                     return {"planner": "llm", "reply": "Recovered prior context.", "nextStep": "done",
-                            "completionClaim": {"satisfied": True, "evidenceActionIds": []}}
+                            "completionClaim": {"satisfied": True, "evidenceActionIds": [state[-1]["actionId"]]}}
                 request = page["nextRequest"]
         assert request["tool"] in {TOOL_NAME, "read_tool_result"}
         return {"planner": "llm", "skillNeeded": True, "skillTool": TOOL_NAME,
@@ -141,6 +141,7 @@ def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
                 response = gateway.runtime_message({"message": "Recall the earlier facts",
                     "session_id": "recovery-reader", "compactionRecovery": [recovery]})
                 assert response["plan"]["nextStep"] == "done"
+                assert response["plan"]["taskCompletion"]["evidenceActionIds"] == [response["steps"][-1]["actionId"]]
                 assert all(row["tool"] != "runtime_context_information" for row in response.get("steps", []))
         assert len(set(references)) == 2
     finally:
@@ -177,7 +178,7 @@ def test_gateway_state_has_one_bounded_catalog_and_all_twenty_entries_are_pageab
             if not page.get("hasMore"):
                 assert len(catalog_entries) == 20
                 return {"planner": "llm", "reply": "catalog read", "nextStep": "done",
-                        "completionClaim": {"satisfied": True, "evidenceActionIds": []}}
+                        "completionClaim": {"satisfied": True, "evidenceActionIds": [state[-1]["actionId"]]}}
             request = page["nextRequest"]
         assert request["tool"] in {TOOL_NAME, "read_tool_result"}
         return {"planner": "llm", "skillNeeded": True, "skillTool": TOOL_NAME,
@@ -188,6 +189,7 @@ def test_gateway_state_has_one_bounded_catalog_and_all_twenty_entries_are_pageab
             response = gateway.runtime_message({"message": "Read the recovery catalog", "session_id": "catalog-reader",
                                                 "compactionRecovery": recoveries})
             assert response["plan"]["nextStep"] == "done"
+            assert response["plan"]["taskCompletion"]["evidenceActionIds"] == [response["steps"][-1]["actionId"]]
         assert state_lengths and state_lengths[0] < 5000
     finally:
         fixture.tearDown()

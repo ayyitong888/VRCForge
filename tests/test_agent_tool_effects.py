@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 import ast
-import json
 from pathlib import Path
 
 import pytest
 
 import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from agent_gateway import AgentGateway
 from agent_mcp_2026 import PROTOCOL_VERSION, Mcp2026Router
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
-from runtime_planner_service import PlannerTool, RuntimePlannerService
 from tool_effect import ToolEffect
 
 
@@ -69,35 +67,93 @@ def test_session_changes_have_a_separate_effect_from_reads_and_approved_writes()
     assert tools["vrcforge_execute_shell"].effect is ToolEffect.WRITE
 
 
-def test_missing_effect_cannot_reach_a_handler_or_an_external_read_block(tmp_path: Path) -> None:
-    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+@pytest.mark.parametrize("mode", ["approval", "auto", "roslyn_full_auto"])
+def test_missing_effect_uses_the_existing_write_approval(mode: str, tmp_path: Path) -> None:
+    from tests.test_native_permission_modes import _set_mode
+    from tests.test_native_runtime_gateway import call, run, setup_gateway
+
+    name = "vrcforge_unclassified_fixture"
+    project = tmp_path / "UnityProject"
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir(parents=True)
+    gateway, _, _ = setup_gateway(
+        tmp_path, [call("unclassified", name, {"value": "exact"})],
+    )
+    _set_mode(gateway, mode)
     handled = []
-    name = "vrcforge_find_assets"
-    gateway.register_tool(name, "Fixture", "read/debug", lambda args: handled.append(args))
+    gateway.register_tool(name, "Fixture", "read/debug", lambda args: handled.append(args) or {
+        "ok": True, "status": "written", "committed": True, "persistedReadback": True,
+    })
     tool = gateway._tools[name]
     config = gateway.ensure_config()
     assert tool.effect is None
     assert tool.write is True
     assert tool.effective_effect is ToolEffect.WRITE
     assert not gateway._tool_runtime_visible(tool, config, "planning")
-    assert not gateway._tool_runtime_visible(tool, config, "execution")
+    assert gateway._tool_runtime_visible(tool, config, "execution")
     assert not gateway._external_mcp_read_tool_block(tool, config)
-    with pytest.raises(AgentGatewayError) as rejected:
-        gateway._call_registered_tool(name, {}, "fixture")
-    assert rejected.value.cause_code == "tool_effect_not_declared"
     assert gateway.runtime_skills.execute(name, {}, "fixture")["status"] == "blocked"
-    assert not handled
 
-    planner_tool = PlannerTool("find_assets", "Fixture", "read/debug")
-    dispatcher = PlannerTool("call_tool", "Fixture", "runtime/dispatch", effect="session",
-                             input_schema={"type": "object"})
-    call = {"tool_calls": [{"function": {"name": "call_tool", "arguments": json.dumps({
-        "tool": "find_assets", "arguments": {},
-    })}}]}
-    assert planner_tool.effective_effect is ToolEffect.WRITE
-    action, rejection = RuntimePlannerService._native_action_payload(call, [dispatcher, planner_tool])
-    assert action is None
-    assert rejection["issues"][0]["code"] == "tool_effect_not_declared"
+    result = run(gateway, project, message="Use the fixture write", maxAgenticTurns=1)
+    assert result["write"]["status"] == "approval_pending"
+    assert not handled
+    approval_id = result["approval_id"]
+    approval = gateway._approvals[approval_id]
+    assert approval["targetTool"] == name and approval["requiresExplicitApproval"]
+    assert approval["arguments"]["projectPath"] == str(project)
+
+    gateway.approval_transactions.approve(approval_id)
+    applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
+    assert applied["status"] == "applied"
+    assert applied["checkpoint"]["ok"] is True
+    assert len(handled) == 1 and handled[0]["value"] == "exact"
+
+
+def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Path) -> None:
+    from tests.external_mcp_approval_support import review_external_proposal
+    from tests.test_native_permission_modes import _set_mode
+
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    _set_mode(gateway, "roslyn_full_auto")
+    project = tmp_path / "UnityProject"
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir(parents=True)
+    handled = []
+    name = "vrcforge_unclassified_fixture"
+    gateway.register_tool(name, "Fixture", "read/debug", lambda args: handled.append(args) or {
+        "ok": True, "status": "written", "committed": True, "persistedReadback": True,
+    })
+    gateway.register_external_mcp_unity_tool(name, "avatar")
+    descriptor = next(tool for tool in gateway.build_external_mcp_tools(
+        "execution", tool_blocks=["avatar"],
+    ) if tool["name"] == name)
+    assert descriptor["effect"] == "write"
+    assert descriptor["effectDeclared"] is False
+    assert descriptor["requiresApproval"] is True
+    assert name not in {tool["name"] for tool in gateway.build_external_mcp_tools(
+        "planning", tool_blocks=["avatar"],
+    )}
+
+    # An unclassified tool cannot turn its write into a trusted preview.
+    args = {"projectPath": str(project), "value": "exact", "preview": True}
+    direct = gateway.call_tool(name, args, agent_name="fixture")
+    assert direct["status"] == "pending"
+    assert direct["approval"]["requiresExplicitApproval"] is True
+    assert not handled
+    proposal = gateway.call_external_mcp_tool(name, args)
+    assert proposal["status"] == "user_confirmation_required"
+    assert not handled
+    rejected = gateway.call_external_mcp_tool(
+        name, {**args, "confirmation": {**proposal["confirmation"], "decision": "approve"}},
+    )
+    assert rejected["status"] == "user_confirmation_required" and not handled
+
+    confirmation = review_external_proposal(gateway, proposal)
+    applied = gateway.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
+    assert applied["status"] == "executed"
+    assert applied["checkpointId"] == applied["checkpoint"]["id"]
+    assert applied["checkpoint"]["status"] in {"created", "ready"}
+    assert len(handled) == 1 and handled[0]["value"] == "exact"
 
 
 @pytest.mark.parametrize("surface", ["2026", "stdio"])
@@ -129,3 +185,37 @@ def test_external_mcp_hints_require_an_explicit_read_declaration(surface: str) -
     assert {name: tool["annotations"]["readOnlyHint"] for name, tool in listed.items()} == {
         "observe": True, "progress": False, "change": False, "unclassified": False,
     }
+
+
+@pytest.mark.parametrize("name,block", [
+    ("vrcforge_scan_project_index", "project"),
+    ("vrcforge_export_interrupted_apply_incident_bundle", "checkpoint"),
+])
+def test_external_app_artifact_tools_keep_their_existing_direct_lane(name: str, block: str, tmp_path: Path) -> None:
+    from tests.test_native_permission_modes import _set_mode
+
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    _set_mode(gateway, "approval")
+    registered = dashboard_server.AGENT_GATEWAY._tools[name]
+    calls = []
+    gateway.register_tool(name, registered.description, registered.category, lambda args: calls.append(args) or {
+        "ok": True, "message": "The App artifact was written.",
+        "commitState": "complete", "committed": True, "persistedReadback": True,
+    }, write=registered.write, effect=registered.effect)
+
+    descriptor = next(tool for tool in gateway.build_external_mcp_tools(
+        "execution", tool_blocks=[block],
+    ) if tool["name"] == name)
+    assert descriptor["effect"] == "write"
+    assert descriptor["_meta"]["permission"] == "Write"
+    assert name not in {tool["name"] for tool in gateway.build_external_mcp_tools(
+        "planning", tool_blocks=[block],
+    )}
+
+    arguments = {"projectPath": str(tmp_path)} if block == "project" else {"recoveryId": "fixture"}
+    result = gateway.call_external_mcp_tool(name, arguments)
+    assert result["ok"] is True
+    assert result["status"] == "ok" and result["commitState"] == "complete"
+    assert calls == [arguments]
+    assert not gateway.approval_transactions.list_approvals()
+    assert not gateway.list_external_mcp_pending_confirmations()

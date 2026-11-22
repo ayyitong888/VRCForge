@@ -525,12 +525,6 @@ class AgentRuntimeSkillExecutor:
                 return payload
             tool_name = str(step.get("tool") or "")
             registered_tool = self._ports.tool_for_name(tool_name)
-            if registered_tool is not None and registered_tool.effect is None:
-                payload.update({
-                    "ok": False, "status": "blocked", "failedStep": index,
-                    "error": f"Tool {tool_name} has no effect declaration.",
-                })
-                break
             arguments = step.get("arguments", {})
             if not isinstance(arguments, dict):
                 payload.update(

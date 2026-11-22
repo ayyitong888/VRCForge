@@ -114,3 +114,28 @@ def test_stdio_errors_deliver_an_executable_next(transport, monkeypatch):
         assert route == assert_guidance(receipt["outcome"]) == assert_guidance(json.loads(result["content"][0]["text"]))
         assert request("tools/call", name=route["tool"], arguments=route["arguments"])["result"]["isError"] is False
     assert bridge.calls == []
+
+
+@pytest.mark.parametrize("surface", ["internal", "stdio", "http"])
+def test_generic_failed_read_returns_an_invocable_catalogue_search(surface):
+    from tool_failure_guidance import search_error
+
+    raw = {"ok": False, "status": "failed", "error": "Unity scene reference could not be resolved."}
+    for receipt in (
+        normalize_agent_tool_result(raw, fallback_summary="Read scene.", write=False, surface=surface),
+        build_external_tool_error(raw_result=raw, tool="read_scene", operation_kind="read",
+                                  tool_routing_started=True, mutation_started=False, committed=False, surface=surface),
+    ):
+        assert receipt["why"] == raw["error"]
+        assert receipt["next"] == search_error(raw["error"], surface)
+
+
+def test_specific_failed_read_route_wins_over_catalogue_fallback():
+    raw = {"ok": False, "error": "Unity scene reference could not be resolved.",
+           "nextAction": {"tool": "read_scene", "arguments": {"path": "Assets/Scene.unity"}}}
+    for receipt in (
+        normalize_agent_tool_result(raw, fallback_summary="Read scene.", write=False),
+        build_external_tool_error(raw_result=raw, tool="read_scene", operation_kind="read",
+                                  tool_routing_started=True),
+    ):
+        assert receipt["next"] == {"action": "call_tool", **raw["nextAction"]}

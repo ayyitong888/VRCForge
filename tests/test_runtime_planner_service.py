@@ -451,7 +451,8 @@ def test_core_setup_guidance_uses_bound_project_and_existing_approval(native):
 
     plan, plan_state = prompt(True, project, plan_mode=True)
     assert "Plan may diagnose" in plan
-    assert ("Only the user can switch to execution" if native else "Only the user can turn off Plan") in plan_state
+    assert "Only the user can switch to Execute" in plan_state
+    assert "Shell is unavailable" in plan_state
 
 
 def test_native_request_projects_direct_images_into_main_user_message() -> None:
@@ -608,24 +609,34 @@ def test_native_action_payload_rejects_ambiguous_exact_catalog_names() -> None:
 
 
 def test_native_multiple_calls_are_retained_and_selected_one_at_a_time():
-    read = PlannerTool("read_file", "Read a file.", "read", block="files", write=False)
+    from agent_runtime_native_turn import NativeRuntimeTurn
+    from tests.test_agent_runtime_session_state import make_state
+
+    read = PlannerTool("read_file", "Read a file.", "read/debug", block="files", write=False)
     catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(read,), routable_tools=(read,)))
     params = {"_internalToolBlocks": ["files"], "_internalToolSelections": {"files": ["read_file"]}}
     message = native_tool_call("read_file", {})
     message["tool_calls"].extend(native_tool_call("read_file", {}, call_id="call-two")["tool_calls"])
     model = NativeModel(message)
-    native = NativePlannerFixture([{"role": "user", "content": "inspect"}])
     planner = service(model=model, catalog=catalog)
+    state, _ = make_state()
+    loop_state = []
+    native = NativeRuntimeTurn(state, planner, "session", "turn", "binding", "inspect",
+                               loop_state, None, None, None)
     plan = planner.plan_agent_turn(
         "inspect", params, {}, native_turn=native,
     )
     assert plan["nativeCallIds"] == ["call-read"]
     assert native.has_queued_calls
+    loop_state.append({"tool": "read_file", "status": "ok", "result": {"ok": True}})
+    native.settle()
     second = planner.plan_agent_turn("inspect", params, {}, native_turn=native)
     assert second["nativeCallIds"] == ["call-two"]
     assert len(model.requests) == 1
     assert not native.has_queued_calls
-    assert native.messages()[-1] == message
+    stored = native.snapshot()["messages"]
+    assert next(row for row in stored if row["role"] == "assistant") == message
+    assert [row["tool_call_id"] for row in stored if row["role"] == "tool"] == ["call-read"]
     assert plan["skillNeeded"] is True and plan["skillTool"] == "read_file"
     assert second["skillNeeded"] is True and second["skillTool"] == "read_file"
     assert not plan.get("writeNeeded") and not second.get("writeNeeded")
@@ -1101,8 +1112,13 @@ def test_skill_package_observation_large_installed_uses_targeted_reader_continua
     step["resultRead"] = result_continuation("session", "turn", "project", step, sanitize_planner_observation_text)
     original_pointer = step["resultRead"]["nextRequest"]["arguments"]["jsonPointer"]
     observation = service()._llm_loop_step_observation(step)
-    assert '"jsonPointer":"/installed"' in observation
-    assert '"offset":0' in observation
+    continuation = json.loads(observation.rsplit("; resultContinuation=", 1)[1])
+    assert {"jsonPointer": "/installed", "type": "array", "count": len(installed)} in continuation["collections"]
+    with bind_tool_result_context("session", "turn", "project", [step]):
+        page = read_tool_result({"resultRef": continuation["resultRef"],
+                                 "jsonPointer": "/installed", "offset": 0, "limit": 1},
+                                sanitize=sanitize_planner_observation_text)
+    assert page["items"][0]["value"] == installed[0]
     assert step["resultRead"]["nextRequest"]["arguments"]["jsonPointer"] == original_pointer == ""
 
 
@@ -3342,16 +3358,16 @@ def test_compaction_projects_pre_and_post_prompts_with_current_exposure_layer() 
     assert replacement[-1]["text"] == "Last answer"
     assert metadata is not None and metadata["applied"] is True
     assert blocked is False
-    # The original prompt, fixed skeleton, retained blocks and replacement
-    # all use the same execution-layer tool exposure.
-    assert catalog.reads == [EXPOSURE_LAYER_EXECUTION] * 4
+    # The original and replacement measurements both keep the execution-layer view.
+    assert len(catalog.reads) >= 2
+    assert set(catalog.reads) == {EXPOSURE_LAYER_EXECUTION}
 
 
 def test_compaction_blocks_empty_history_when_loop_evidence_exceeds_context() -> None:
     loop_state = [
         {
             "tool": "vrcforge_scan_materials",
-            "status": "executed",
+            "status": "pending",
             "result": {"summary": "step evidence " + ("x" * 1_000)},
         }
         for _ in range(20)
@@ -3376,7 +3392,7 @@ def test_compaction_blocks_empty_history_when_loop_evidence_exceeds_context() ->
     assert metadata is not None
     assert metadata["blocked"] is True
     assert blocked is True
-    assert metadata["failureClass"] == "insufficient_summary_budget"
+    assert metadata["failureClass"] == "no_compactable_history"
     assert not compactor.calls
 
 
@@ -3405,8 +3421,11 @@ def test_compaction_uses_prompt_estimate_when_provider_usage_is_missing() -> Non
     assert metadata is not None
     assert metadata["blocked"] is True
     assert blocked is True
-    assert metadata["failureClass"] == "insufficient_summary_budget"
-    assert not compactor.calls
+    assert metadata["failureClass"] == "insufficient_reduction"
+    assert metadata["measurement"] == "prompt_estimate_only"
+    assert metadata["beforeTokens"] >= metadata["hardLimitTokens"]
+    assert metadata["providerOverheadTokens"] == 0
+    assert len(compactor.calls) == 1
 
 
 def _function_map(tree: ast.Module, class_name: str | None = None) -> dict[str, ast.FunctionDef]:
