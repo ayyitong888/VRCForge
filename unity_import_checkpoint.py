@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 import zipfile
 
+from execution_target import is_lexical_path_within, same_lexical_path
 from prepared_archive_imports import _entry_manifest, _opened_source_matches
 from prepared_file_imports import verify_directory, verify_regular_file
 from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
@@ -23,7 +24,7 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
         evidence = prepared_evidence(arguments)
         calls = build_prepared_execution_plan(arguments)
         project = verify_project(evidence["projectIdentity"])
-        if Path(project).resolve() != project_root.resolve():
+        if not same_lexical_path(project, project_root):
             raise ValueError("The sealed import targets another project.")
         plan = evidence.get("plan") or {}
         if evidence.get("kind") != plan.get("kind"):
@@ -39,15 +40,8 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                     or any(x in {"", ".", ".."} for x in name.split("/"))):
                 raise ValueError("Import rollback requires canonical Assets/ destinations.")
             target = project_root / name
-            # Check every existing ancestor before resolving, including junctions.
-            cursor = target
-            while cursor != project_root:
-                if cursor.exists() or cursor.is_symlink():
-                    attributes = int(getattr(cursor.lstat(), "st_file_attributes", 0))
-                    if cursor.is_symlink() or attributes & 0x400:
-                        raise ValueError("Import rollback destination contains a linked path.")
-                cursor = cursor.parent
-            target.resolve().relative_to(project_root.resolve())
+            if not is_lexical_path_within(target, project_root):
+                raise ValueError("Import rollback destination escapes project.")
             return target
 
         def include(name, *, folder=False):
@@ -88,7 +82,7 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 if canonical(name + ".meta").exists():
                     raise ValueError("An approved new avatar texture's destination metadata already exists.")
             verify_directory(loose["sourceRoot"], label="Import source")
-            if verify_directory(loose["project"], label="Unity project").resolve() != project_root.resolve():
+            if not same_lexical_path(verify_directory(loose["project"], label="Unity project"), project_root):
                 raise ValueError("The loose import project changed.")
             verify_directory(loose["assets"], label="Unity Assets")
             for item in loose["files"]:

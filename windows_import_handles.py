@@ -88,11 +88,20 @@ def _win_error(message: str) -> WindowsImportHandleError:
     return WindowsImportHandleError(f"{message} (winerror={ctypes.get_last_error()})")
 
 
+def _has_reparse_ancestor(path: Path) -> bool:
+    for candidate in (path, *path.parents):
+        try:
+            st = candidate.lstat()
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or (int(getattr(st, "st_file_attributes", 0) or 0) & _REPARSE_POINT):
+            return True
+    return False
+
+
 def _identity(path: Path, *, directory: bool) -> dict[str, Any]:
-    metadata = path.lstat()
+    metadata = path.stat()
     attributes = int(getattr(metadata, "st_file_attributes", 0) or 0)
-    if stat.S_ISLNK(metadata.st_mode) or attributes & _REPARSE_POINT:
-        raise WindowsImportHandleError(f"Prepared path became a symlink or reparse point: {path}")
     if directory and not stat.S_ISDIR(metadata.st_mode):
         raise WindowsImportHandleError(f"Prepared directory is no longer a directory: {path}")
     if not directory and not stat.S_ISREG(metadata.st_mode):
@@ -144,16 +153,16 @@ def _open_directory(path: Path, *, delete_access: bool) -> int:
         _FILE_SHARE_READ | _FILE_SHARE_WRITE,
         None,
         _OPEN_EXISTING,
-        _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+        _FILE_FLAG_BACKUP_SEMANTICS,
         None,
     )
     if handle == _INVALID_HANDLE_VALUE:
         raise _win_error(f"Could not hold prepared directory: {path}")
     try:
         info = _handle_info(handle)
-        if not info.dwFileAttributes & _FILE_ATTRIBUTE_DIRECTORY or info.dwFileAttributes & _REPARSE_POINT:
-            raise WindowsImportHandleError(f"Prepared directory handle is invalid or reparse-backed: {path}")
-        if _handle_path(handle) != os.path.normcase(os.path.abspath(path)):
+        if not info.dwFileAttributes & _FILE_ATTRIBUTE_DIRECTORY:
+            raise WindowsImportHandleError(f"Prepared directory handle is invalid: {path}")
+        if not _has_reparse_ancestor(path) and _handle_path(handle) != os.path.normcase(os.path.abspath(path)):
             raise WindowsImportHandleError(f"Prepared directory handle escaped its exact path: {path}")
         return int(handle)
     except Exception:
@@ -330,16 +339,16 @@ def _create_target_handle(target: Path) -> int:
         0,
         None,
         _CREATE_NEW,
-        _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+        _FILE_ATTRIBUTE_NORMAL,
         None,
     )
     if handle == _INVALID_HANDLE_VALUE:
         raise _win_error(f"Could not create approval-bound target: {target}")
     info = _handle_info(handle)
-    if info.dwFileAttributes & (_FILE_ATTRIBUTE_DIRECTORY | _REPARSE_POINT):
+    if info.dwFileAttributes & _FILE_ATTRIBUTE_DIRECTORY:
         _close_handle(handle)
         raise WindowsImportHandleError("Approval-bound target handle is not a regular file.")
-    if _handle_path(handle) != os.path.normcase(os.path.abspath(target)):
+    if not _has_reparse_ancestor(target) and _handle_path(handle) != os.path.normcase(os.path.abspath(target)):
         _close_handle(handle)
         raise WindowsImportHandleError("Approval-bound target handle escaped its exact path.")
     return int(handle)
@@ -489,12 +498,12 @@ def secure_cleanup_owned(target: Path | None, ownership: dict[str, Any]) -> str:
             0,
             None,
             _OPEN_EXISTING,
-            _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+            _FILE_ATTRIBUTE_NORMAL,
             None,
         )
         if target_handle == _INVALID_HANDLE_VALUE:
             return str(_win_error(f"target cleanup could not lock exact output: {target}"))
-        if _handle_path(target_handle) != os.path.normcase(os.path.abspath(target)):
+        if not _has_reparse_ancestor(target) and _handle_path(target_handle) != os.path.normcase(os.path.abspath(target)):
             return f"target cleanup refused escaped output: {target}"
         target_fd = msvcrt.open_osfhandle(target_handle, os.O_BINARY | os.O_RDONLY)
         with os.fdopen(target_fd, "rb", closefd=False) as target_file:

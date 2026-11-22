@@ -938,12 +938,6 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("The source PNG does not exist: " + assetPath);
             }
-
-            var attributes = File.GetAttributes(absolutePath);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                throw new InvalidOperationException("Source PNG must not be a reparse point.");
-            }
         }
 
         private static void EnsureNewTargetPng(string targetTexturePath, string absoluteTargetPath)

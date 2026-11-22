@@ -57,13 +57,14 @@ def test_apply_binds_scene_identity_and_material_evidence_with_persisted_readbac
     assert 'VerifySlots' in tool
 
 
-def test_material_path_is_assets_mat_main_persistent_and_reparse_checked():
+def test_material_path_is_assets_mat_main_persistent_and_containment_checked():
     tool = read(TOOL)
     assert 'p.StartsWith("Assets/"' in tool
     assert 'p.EndsWith(".mat"' in tool
     assert 'AssetDatabase.IsMainAsset' in tool
     assert 'EditorUtility.IsPersistent' in tool
-    assert 'FileAttributes.ReparsePoint' in tool
+    assert 'escaped the project root' in tool
+    assert 'FileAttributes.ReparsePoint' not in tool
     assert 'FileAttributes.ReadOnly' not in tool
 
 

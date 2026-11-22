@@ -61,14 +61,14 @@ def normalize_project_root(value: Any) -> str:
     if not raw:
         raise ExecutionTargetError("project_root_missing", "ExecutionTarget requires project.root.")
     try:
-        path = Path(raw).expanduser().resolve(strict=False)
-    except (OSError, RuntimeError) as exc:
+        path = Path(os.path.abspath(os.path.expanduser(raw)))
+    except (OSError, RuntimeError, ValueError) as exc:
         raise ExecutionTargetError("project_root_invalid", "ExecutionTarget project root is invalid.") from exc
     if not path.is_absolute():
         raise ExecutionTargetError("project_root_not_absolute", "ExecutionTarget project root must be absolute.")
-    # Preserve the normalized absolute spelling because Unity Core derives its
-    # project id from that exact UTF-8 path.  Path comparisons below remain
-    # case-insensitive on Windows through normcase.
+    # Preserve the lexical absolute spelling because Unity Core derives its
+    # project id from that exact UTF-8 path (and OneDrive/UPM junctions must not
+    # be resolved away). Path comparisons below remain case-insensitive on Windows.
     return str(path)
 
 
@@ -100,12 +100,29 @@ def _mapping(value: Any, field: str) -> Mapping[str, Any]:
     return value
 
 
+def lexical_abspath(value: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(os.path.expanduser(str(value or ""))))
+
+
+def is_lexical_path_within(target: Path | str, root: Path | str) -> bool:
+    try:
+        root_norm = lexical_abspath(root)
+        target_norm = lexical_abspath(target)
+        return os.path.commonpath([target_norm, root_norm]) == root_norm
+    except ValueError:
+        return False
+
+
+def same_lexical_path(left: Path | str | None, right: Path | str | None) -> bool:
+    if not left or not right:
+        return False
+    return lexical_abspath(left) == lexical_abspath(right)
+
+
 def _under_root(value: Any, root: str, field: str) -> str:
     path = normalize_project_root(value)
-    try:
-        Path(path).relative_to(Path(root))
-    except ValueError as exc:
-        raise ExecutionTargetError("identity_path_outside_project", f"ExecutionTarget {field} is outside the bound project.") from exc
+    if not is_lexical_path_within(path, root):
+        raise ExecutionTargetError("identity_path_outside_project", f"ExecutionTarget {field} is outside the bound project.")
     return path
 
 

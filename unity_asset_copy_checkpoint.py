@@ -6,6 +6,7 @@ import os
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
+from execution_target import is_lexical_path_within, same_lexical_path
 from project_asset_copy import GENERATED_ROOT, TOOL_NAME
 
 
@@ -35,7 +36,7 @@ def prepare_asset_copy_checkpoint(
     approved.pop("_vrcforge_user_constraints", None)
     if approved.get("toolName") != TOOL_NAME:
         return reject("The approved write is not the project asset-copy tool.")
-    if _resolved_path(approved.get("projectPath")) != project_root.resolve():
+    if not same_lexical_path(approved.get("projectPath"), project_root):
         return reject("The approved asset copy targets another Unity project.")
     try:
         refreshed, _preview = revalidate(deepcopy(approved), None)
@@ -47,7 +48,7 @@ def prepare_asset_copy_checkpoint(
     nested = refreshed.get("arguments")
     if not isinstance(nested, dict):
         return reject("The canonical asset-copy arguments are missing.")
-    if _resolved_path(nested.get("expectedProjectPath")) != project_root.resolve():
+    if not same_lexical_path(nested.get("expectedProjectPath"), project_root):
         return reject("The canonical asset copy project changed before checkpointing.")
     if nested.get("preview") is not False or nested.get("overwrite") is not False:
         return reject("The canonical asset copy is not create-new only.")
@@ -62,7 +63,8 @@ def prepare_asset_copy_checkpoint(
         absent_directories = sorted(set(directories))
         for name in [*absent_files, *absent_directories]:
             target = project_root.joinpath(*PurePosixPath(name).parts)
-            target.resolve().relative_to(project_root.resolve())
+            if not is_lexical_path_within(target, project_root):
+                raise ValueError(f"Asset copy destination escapes project: {name}")
             if os.path.lexists(target):
                 raise ValueError(f"The approved absent asset-copy destination appeared: {name}")
     except (OSError, RuntimeError, ValueError) as exc:
@@ -81,11 +83,6 @@ def prepare_asset_copy_checkpoint(
         },
         "archiveScopeReason": "revalidated_project_asset_copy_create_new_footprint",
     }
-
-
-def _resolved_path(value: Any) -> Path | None:
-    text = str(value or "").strip()
-    return Path(text).resolve() if text and Path(text).is_absolute() else None
 
 
 def _asset_path(value: Any, *, destination: bool) -> str:

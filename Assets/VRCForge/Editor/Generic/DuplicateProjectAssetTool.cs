@@ -126,10 +126,6 @@ namespace VRCForge.Editor
             }
             ValidateGeneratedSourceType(sourcePath, sourceType.FullName ?? sourceType.Name);
             var source = SceneObjectCopyCore.ReadStableAssetEvidence(sourcePath, "project asset copy source");
-            if (source.File.LinkCount != 1 || source.Meta.LinkCount != 1)
-            {
-                throw new ProjectAssetCopyException("The source asset must be backed by single-link files.");
-            }
 
             var anchorGuid = SceneObjectCopyCore.ReadAssetGuid(AnchorRoot, "generated asset anchor");
             var anchorIdentity = SceneObjectCopyCore.ReadDirectoryIdentity(AnchorRoot, "generated asset anchor");
@@ -256,8 +252,6 @@ namespace VRCForge.Editor
                 var destinationType = AssetDatabase.GetMainAssetTypeAtPath(snapshot.DestinationPath);
                 var destinationObjectLayoutDigest = ComputeObjectLayoutDigest(snapshot.DestinationPath);
                 if (createdEvidence.Guid == snapshot.SourceEvidence.Guid
-                    || createdEvidence.File.LinkCount != 1
-                    || createdEvidence.Meta.LinkCount != 1
                     || destinationType == null
                     || !string.Equals(
                         destinationType.FullName ?? destinationType.Name,

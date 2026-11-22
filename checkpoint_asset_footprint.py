@@ -40,21 +40,25 @@ def _paths(value: Any, label: str, *, nonempty: bool = False) -> list[str]:
 
 
 def _regular_path(project: Path, name: str, *, directory: bool = False) -> Path:
-    project = Path(os.path.abspath(project))
-    target = project.joinpath(*PurePosixPath(name).parts)
-    # lstat every existing ancestor before resolving; resolve alone hides links.
+    project_abs = os.path.abspath(project)
+    project_norm = os.path.normcase(project_abs)
+    project_path = Path(project_abs)
+    target = project_path.joinpath(*PurePosixPath(name).parts)
+    target_norm = os.path.normcase(os.path.abspath(target))
+    try:
+        within = os.path.commonpath([project_norm, target_norm]) == project_norm
+    except ValueError:
+        within = False
+    if not within:
+        raise ValueError(f"Checkpoint target escapes project: {name}")
     for path in [*reversed(target.parents), target]:
-        if not os.path.lexists(path):
+        if not path.exists():
             continue
-        info = path.lstat()
-        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError(f"Linked/reparse checkpoint path is forbidden: {name}")
+        info = path.stat()
         if path != target and not stat.S_ISDIR(info.st_mode):
             raise ValueError(f"Checkpoint ancestor is not a directory: {name}")
         if path == target and not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
             raise ValueError(f"Checkpoint target has the wrong file type: {name}")
-    if not target.resolve().is_relative_to(project.resolve()):
-        raise ValueError(f"Checkpoint target escapes project: {name}")
     return target
 
 

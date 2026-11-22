@@ -30,7 +30,6 @@ namespace VRCForge.Editor
         private const uint FileShareWrite = 0x00000002;
         private const uint OpenExisting = 3;
         private const uint FileFlagBackupSemantics = 0x02000000;
-        private const uint FileFlagOpenReparsePoint = 0x00200000;
 
         internal static object Success(object payload)
         {
@@ -626,13 +625,6 @@ namespace VRCForge.Editor
             {
                 throw new SceneObjectCopyException("The moved project asset metadata changed.");
             }
-            if (staged.File.LinkCount != 1
-                || final.File.LinkCount != 1
-                || staged.Meta.LinkCount != 1
-                || final.Meta.LinkCount != 1)
-            {
-                throw new SceneObjectCopyException("The moved project asset is not single-link.");
-            }
         }
 
         internal static bool DeleteOwnedAsset(
@@ -741,7 +733,7 @@ namespace VRCForge.Editor
                     FileShareRead | FileShareWrite,
                     IntPtr.Zero,
                     OpenExisting,
-                    FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+                    FileFlagBackupSemantics,
                     IntPtr.Zero))
                 {
                     if (handle == null || handle.IsInvalid)
@@ -1310,11 +1302,6 @@ namespace VRCForge.Editor
             if (Application.platform == RuntimePlatform.WindowsEditor)
             {
                 var information = ReadNativeHandleInformation(stream.SafeFileHandle, label);
-                if (information.NumberOfLinks != 1)
-                {
-                    throw new SceneObjectCopyException(
-                        "A required project file is not a single-link file.");
-                }
                 return new FileHandleEvidence
                 {
                     Identity = NativeIdentity(information),
@@ -1466,48 +1453,6 @@ namespace VRCForge.Editor
                 && !target.StartsWith(root + Path.DirectorySeparatorChar, comparison))
             {
                 throw new SceneObjectCopyException("The project path escaped its allowed root.");
-            }
-
-            RejectReparsePointIfPresent(root);
-            if (string.Equals(target, root, comparison))
-            {
-                return;
-            }
-            var relative = target.Substring(root.Length)
-                .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var current = root;
-            foreach (var segment in relative.Split(new[]
-            {
-                Path.DirectorySeparatorChar,
-                Path.AltDirectorySeparatorChar
-            }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                current = Path.Combine(current, segment);
-                if (!Directory.Exists(current) && !File.Exists(current))
-                {
-                    break;
-                }
-                RejectReparsePointIfPresent(current);
-            }
-        }
-
-        private static void RejectReparsePointIfPresent(string path)
-        {
-            try
-            {
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                {
-                    throw new SceneObjectCopyException(
-                        "A project path contains a reparse point and cannot be written safely.");
-                }
-            }
-            catch (SceneObjectCopyException)
-            {
-                throw;
-            }
-            catch
-            {
-                throw new SceneObjectCopyException("A project path could not be verified.");
             }
         }
 

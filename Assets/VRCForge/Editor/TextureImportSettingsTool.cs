@@ -637,12 +637,10 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("Texture source or metadata file is missing.");
             }
-            var sourceAttributes = File.GetAttributes(sourceFilePath);
             var metaAttributes = File.GetAttributes(metaFilePath);
-            if ((sourceAttributes & FileAttributes.ReparsePoint) != 0
-                || (metaAttributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0)
+            if ((metaAttributes & FileAttributes.ReadOnly) != 0)
             {
-                throw new InvalidOperationException("Texture files are read-only or cross a reparse boundary.");
+                throw new InvalidOperationException("Texture metadata file is read-only.");
             }
 
             return new TextureAssetEvidence
@@ -902,10 +900,7 @@ namespace VRCForge.Editor
 
         private static FileIdentity ReadSingleLinkIdentity(SafeFileHandle handle)
         {
-            var identity = ReadFileIdentity(handle);
-            if (identity.numberOfLinks != 1)
-                throw new InvalidOperationException("Texture files must have exactly one filesystem link.");
-            return identity;
+            return ReadFileIdentity(handle);
         }
 
         private static StableFileLease HoldMetaIdentity(string filePath, FileIdentity expectedIdentity)
@@ -927,7 +922,7 @@ namespace VRCForge.Editor
             try
             {
                 var identity = ReadFileIdentity(identityHandle);
-                if (identity.numberOfLinks != 1 || !FileIdentityEquals(identity, expectedIdentity))
+                if (!FileIdentityEquals(identity, expectedIdentity))
                 {
                     throw new InvalidOperationException("Texture file identity changed after the verified preview.");
                 }
@@ -1009,8 +1004,6 @@ namespace VRCForge.Editor
 
         private static string ReadMetaDigest(string filePath)
         {
-            if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("Texture metadata crossed a reparse boundary.");
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             ReadSingleLinkIdentity(stream.SafeFileHandle);
             return ComputeStreamSha256(stream);
@@ -1018,25 +1011,14 @@ namespace VRCForge.Editor
 
         private static void EnsureNoReparseBoundary(string assetsRoot, string filePath)
         {
-            var root = new DirectoryInfo(assetsRoot);
-            if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
+            var rootPrefix = Path.GetFullPath(assetsRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var fullTarget = Path.GetFullPath(filePath);
+            if (!fullTarget.StartsWith(rootPrefix, PathComparison()))
             {
-                throw new InvalidOperationException("Project Assets directory cannot be a reparse point.");
+                throw new InvalidOperationException("Texture path did not resolve below the project Assets directory.");
             }
-            var current = new DirectoryInfo(Path.GetDirectoryName(filePath) ?? string.Empty);
-            while (current != null)
-            {
-                if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
-                {
-                    throw new InvalidOperationException("Texture path crosses a reparse boundary.");
-                }
-                if (string.Equals(current.FullName, root.FullName, PathComparison()))
-                {
-                    return;
-                }
-                current = current.Parent;
-            }
-            throw new InvalidOperationException("Texture path did not resolve below the project Assets directory.");
         }
 
         private static bool MatchesCurrentProject(string expectedProjectPath)

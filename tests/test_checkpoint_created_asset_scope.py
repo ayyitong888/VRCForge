@@ -154,7 +154,7 @@ def test_invalid_manifest_fails_without_full_project_fallback(tmp_path, bad):
     assert (project / "Assets/Unrelated.txt").read_bytes() == b"keep"
 
 
-def test_linked_parent_is_rejected_without_touching_link_target(tmp_path):
+def test_linked_parent_remains_containment_checked_without_touching_outside(tmp_path):
     service, project, record = case(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -162,8 +162,10 @@ def test_linked_parent_is_rejected_without_touching_link_target(tmp_path):
         (project / "Assets/New").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("Symlink creation unavailable for this Windows account")
-    result = service._create_archive_checkpoint(project, record)
-    assert not result["ok"]
+    # Existing directory cannot satisfy archiveAbsentDirectories, and traversal out fails lexically.
+    assert service._create_archive_checkpoint(project, record)["ok"] is False
+    record["archiveAbsentFiles"] = ["Assets/../outside/A.txt"]
+    assert service._create_archive_checkpoint(project, record)["ok"] is False
     assert list(outside.iterdir()) == []
 
 

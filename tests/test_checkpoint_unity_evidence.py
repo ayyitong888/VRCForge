@@ -41,7 +41,7 @@ def test_invalid_evidence_is_rejected(tmp_path, field, value):
         validate_evidence_reference(tmp_path, {**ref, field: value})
 
 
-def test_symlink_directory_does_not_escape_project(tmp_path):
+def test_symlink_directory_is_allowed_within_project(tmp_path):
     from checkpoint_unity_evidence import validate_evidence_reference
     outside = tmp_path / 'outside'
     _, ref = evidence(outside)
@@ -51,8 +51,7 @@ def test_symlink_directory_does_not_escape_project(tmp_path):
         (project / 'Library').symlink_to(outside / 'Library', target_is_directory=True)
     except OSError:
         pytest.skip('Creating symlinks needs OS privileges')
-    with pytest.raises(ValueError):
-        validate_evidence_reference(project, ref)
+    assert validate_evidence_reference(project, ref) == ref
 
 
 def test_prepare_failure_registers_refs_and_manual_close_cleans(tmp_path):

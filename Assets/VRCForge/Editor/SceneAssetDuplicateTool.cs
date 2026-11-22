@@ -195,10 +195,6 @@ namespace VRCForge.Editor
             var sourceEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(
                 sourcePath,
                 "source scene asset");
-            if (sourceEvidence.File.LinkCount != 1 || sourceEvidence.Meta.LinkCount != 1)
-            {
-                throw new SceneObjectCopyException("The source scene must be backed by single-link files.");
-            }
 
             var loaded = CheckpointPrepareTool.LoadedScenes();
             var sourceLoaded = loaded.FirstOrDefault(scene => string.Equals(
@@ -276,8 +272,6 @@ namespace VRCForge.Editor
                 || destinationAsset == null
                 || destinationType != typeof(SceneAsset)
                 || createdEvidence.Guid == snapshot.SourceEvidence.Guid
-                || createdEvidence.File.LinkCount != 1
-                || createdEvidence.Meta.LinkCount != 1
                 || createdEvidence.File.Digest != snapshot.SourceEvidence.File.Digest)
             {
                 throw new SceneObjectCopyException(

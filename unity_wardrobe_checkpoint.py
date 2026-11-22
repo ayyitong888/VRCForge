@@ -1,7 +1,7 @@
 """Preview-bound wardrobe creation calls and their exact asset rollback footprint."""
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
-from execution_target import execution_target_identity
+from execution_target import execution_target_identity, same_lexical_path
 
 from checkpoint_asset_footprint import validate_asset_footprint
 from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls, prepared_evidence
@@ -65,7 +65,7 @@ def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, p
         avatar, project, scene, editor = (target[key] for key in ("avatar", "project", "scene", "editor"))
         if (target.get("schema") != "vrcforge.execution_target.v1" or target.get("scope") != "avatar"
                 or target.get("ambiguous") is True or target.get("resolutionCandidateCount") != 1
-                or not Path(project["root"]).is_absolute() or Path(project["root"]).resolve() != project_root.resolve()
+                or not Path(project["root"]).is_absolute() or not same_lexical_path(project["root"], project_root)
                 or not project.get("projectId") or not avatar.get("globalObjectId")
                 or not editor.get("unityPid") or not editor.get("processStartTime") or not editor.get("coreInstanceId")
                 or not scene.get("guid")):

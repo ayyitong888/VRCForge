@@ -701,9 +701,7 @@ namespace VRCForge.Editor
             }
             if (stable == null
                 || stable.File == null
-                || stable.Meta == null
-                || stable.File.LinkCount != 1
-                || (approval == null && priorScene == null && stable.Meta.LinkCount != 1))
+                || stable.Meta == null)
             {
                 throw new ComponentFeatureWriteException(
                     "The selected scene stable file evidence is invalid.");
@@ -1483,9 +1481,9 @@ namespace VRCForge.Editor
 
         private static void EnsureOrdinaryFile(string path, string label)
         {
-            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.Directory) != 0)
             {
-                throw new ComponentFeatureWriteException("The " + label + " is missing or linked.");
+                throw new ComponentFeatureWriteException("The " + label + " is missing or invalid.");
             }
         }
 

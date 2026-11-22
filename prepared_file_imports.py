@@ -37,12 +37,10 @@ def prepared_source_read_scope() -> Iterator[None]:
 
 def _stat_identity(path: Path, *, kind: str) -> dict[str, Any]:
     try:
-        metadata = path.lstat()
+        metadata = path.stat()
     except OSError as exc:
         raise ValueError(f"{kind} is unavailable: {path}") from exc
     attributes = int(getattr(metadata, "st_file_attributes", 0) or 0)
-    if stat.S_ISLNK(metadata.st_mode) or attributes & _REPARSE_POINT:
-        raise ValueError(f"{kind} may not be a symlink or reparse point: {path}")
     if kind.endswith("directory") and not stat.S_ISDIR(metadata.st_mode):
         raise ValueError(f"{kind} is not a directory: {path}")
     if kind.endswith("file") and not stat.S_ISREG(metadata.st_mode):
@@ -175,13 +173,13 @@ def prepare_project_asset_target(project_root: Path, target_folder: str, filenam
         target.relative_to(assets)
     except ValueError as exc:
         raise ValueError("Import target escapes Unity Assets.") from exc
-    if target.exists() or target.is_symlink():
+    if target.exists():
         raise ValueError("The approval-bound import target already exists.")
     parent_identities: list[dict[str, Any]] = []
     absent_parent_relative_paths: list[str] = []
     cursor = target.parent
     while cursor != assets:
-        if cursor.exists() or cursor.is_symlink():
+        if cursor.exists():
             parent_identities.append(capture_directory(cursor, label="Import target parent"))
         else:
             absent_parent_relative_paths.append(cursor.relative_to(project).as_posix())

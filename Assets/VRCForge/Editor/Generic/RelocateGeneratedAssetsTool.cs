@@ -191,7 +191,6 @@ namespace VRCForge.Editor
             RejectDirtyAsset(source);
             var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(source, "generated source asset");
             if (!MatchesExpected(input, evidence)) throw new InvalidOperationException("source GUID or byte hashes do not match the expected binding.");
-            if (evidence.File.LinkCount != 1 || evidence.Meta.LinkCount != 1) throw new InvalidOperationException("hard-linked source or metadata is not allowed.");
             return new Binding { Input = new Entry { sourceAssetPath = source, destinationAssetPath = destination, expectedGuid = input.expectedGuid.ToLowerInvariant(), expectedAssetSha256 = input.expectedAssetSha256.ToLowerInvariant(), expectedMetaSha256 = input.expectedMetaSha256.ToLowerInvariant() } };
         }
 
@@ -199,8 +198,7 @@ namespace VRCForge.Editor
         {
             return evidence != null && string.Equals(evidence.Guid, input.expectedGuid, StringComparison.OrdinalIgnoreCase)
                 && evidence.File != null && string.Equals(evidence.File.Digest, input.expectedAssetSha256, StringComparison.OrdinalIgnoreCase)
-                && evidence.Meta != null && string.Equals(evidence.Meta.Digest, input.expectedMetaSha256, StringComparison.OrdinalIgnoreCase)
-                && evidence.File.LinkCount == 1 && evidence.Meta.LinkCount == 1;
+                && evidence.Meta != null && string.Equals(evidence.Meta.Digest, input.expectedMetaSha256, StringComparison.OrdinalIgnoreCase);
         }
 
         private static void RejectDirtyAsset(string path)
@@ -229,7 +227,7 @@ namespace VRCForge.Editor
             {
                 if (SceneObjectCopyCore.AssetOrMetaExists(binding.Input.sourceAssetPath)) throw new InvalidOperationException("source path remains after relocation.");
                 var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.destinationAssetPath, "relocated asset readback");
-                if (!MatchesExpected(binding.Input, evidence) || evidence.File.LinkCount != 1 || evidence.Meta.LinkCount != 1) throw new InvalidOperationException("relocated asset readback does not match exact expected evidence.");
+                if (!MatchesExpected(binding.Input, evidence)) throw new InvalidOperationException("relocated asset readback does not match exact expected evidence.");
                 binding.VerificationState = "verified";
             }
         }

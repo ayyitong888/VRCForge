@@ -164,8 +164,6 @@ namespace VRCForge.Editor
                 var root = Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRCForge/agentic-app/artifacts/dashboard/latest/runtime-observations"));
                 var output = Path.GetFullPath(args.Value<string>("outputDirectory") ?? "");
                 if (!string.Equals(output, Path.Combine(root, id), StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Only the exact managed observation artifact directory is allowed.");
-                for (var parent = new DirectoryInfo(root); parent != null; parent = parent.Parent)
-                    if (parent.Exists && (parent.Attributes & FileAttributes.ReparsePoint) != 0) throw new ArgumentException("Managed output cannot traverse links.");
                 if (Directory.Exists(output) || File.Exists(output)) throw new IOException("Observation artifact destination already exists.");
                 var position = Vector(args["cameraPosition"]); var target = Vector(args["targetPosition"]); var up = Vector(args["upVector"]);
                 if ((target - position).sqrMagnitude < .000001f || Vector3.Cross(target - position, up).sqrMagnitude < .000001f) throw new ArgumentException("Camera basis is degenerate.");

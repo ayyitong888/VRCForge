@@ -1,6 +1,7 @@
 """Optional offline inspection of Unity text assets, never an execution gate."""
 from __future__ import annotations
 
+import os
 from collections import Counter
 from pathlib import Path
 import re
@@ -19,9 +20,17 @@ _HEADER = re.compile(r"^--- !u!([0-9]+) &(-?[0-9]+)(?: stripped)?[ \t]*\r?$", re
 
 
 def inspect_unity_yaml(params: dict[str, Any], resolve_project: Callable[[str], str]) -> dict[str, Any]:
-    root = Path(resolve_project(str(params["projectPath"]))).resolve()
-    path = (root / str(params["assetPath"])).resolve()
-    if not path.is_relative_to(root):
+    root = Path(os.path.abspath(resolve_project(str(params["projectPath"]))))
+    raw_asset_path = str(params["assetPath"] or "")
+    rel_parts = [part for part in raw_asset_path.replace("\\", "/").split("/") if part]
+    has_parent_escape = ".." in rel_parts
+    is_absolute_or_drive = os.path.isabs(raw_asset_path) or Path(raw_asset_path).is_absolute() or bool(os.path.splitdrive(raw_asset_path)[0])
+    path = Path(os.path.abspath(root / raw_asset_path))
+    try:
+        within = os.path.commonpath([os.path.normcase(str(root)), os.path.normcase(str(path))]) == os.path.normcase(str(root))
+    except ValueError:
+        within = False
+    if has_parent_escape or is_absolute_or_drive or not within:
         raise ValueError("assetPath must remain inside the selected project.")
     try:
         text = path.read_text(encoding="utf-8-sig")

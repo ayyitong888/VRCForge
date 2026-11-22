@@ -169,7 +169,7 @@ def test_embedded_upm_shader_include_rejects_traversal_and_keeps_meta_assets_onl
         )
 
 
-def test_embedded_upm_shader_include_rejects_reparse_packages_parent_when_supported(tmp_path):
+def test_embedded_upm_shader_include_allows_reparse_packages_parent_when_supported(tmp_path):
     outside = tmp_path / "outside"
     package = outside / "jp.lilxyzw.liltoon"
     (package / "Shader" / "Includes").mkdir(parents=True)
@@ -187,11 +187,11 @@ def test_embedded_upm_shader_include_rejects_reparse_packages_parent_when_suppor
         "assetPath": "Packages/jp.lilxyzw.liltoon/Shader/Includes/x.hlsl",
         "guid": "e" * 32, "assetType": "UnityEditor.ShaderInclude",
     }
-    with pytest.raises(ValueError, match="symlink or reparse"):
-        publish_asset_text(McpResourceRegistry(tmp_path / "reparse-parent"), {"projectPath": str(root)}, info)
+    published = publish_asset_text(McpResourceRegistry(tmp_path / "reparse-parent"), {"projectPath": str(root)}, info)
+    assert published["resourceUri"].startswith("vrcforge://unity-asset-text/")
 
 
-def test_embedded_upm_shader_include_rejects_reparse_manifest_when_supported(tmp_path):
+def test_embedded_upm_shader_include_allows_reparse_manifest_when_supported(tmp_path):
     root, info = _embedded_shader_project(tmp_path)
     manifest = root / "Packages" / "jp.lilxyzw.liltoon" / "package.json"
     outside = tmp_path / "manifest.json"
@@ -201,8 +201,8 @@ def test_embedded_upm_shader_include_rejects_reparse_manifest_when_supported(tmp
         manifest.symlink_to(outside)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"file symlink unavailable: {exc}")
-    with pytest.raises(ValueError, match="symlink or reparse"):
-        publish_asset_text(McpResourceRegistry(tmp_path / "reparse-manifest"), {"projectPath": str(root)}, info)
+    published = publish_asset_text(McpResourceRegistry(tmp_path / "reparse-manifest"), {"projectPath": str(root)}, info)
+    assert published["resourceUri"].startswith("vrcforge://unity-asset-text/")
 
 
 def test_public_schema_requires_project_for_text_and_bounds_line_options():

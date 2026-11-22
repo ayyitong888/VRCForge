@@ -138,13 +138,12 @@ def _confined_asset(root: Path, asset_path: str, asset_info: dict[str, Any] | No
         is_mono_script = asset_type == "UnityEditor.MonoScript"
         if len(parts) < 3 or not _PACKAGE_ID_RE.fullmatch(parts[1]):
             raise ValueError("UPM text read requires an exact embedded package id.")
+        root = Path(os.path.abspath(root))
         package_root = root / "Packages" / parts[1]
         package_manifest = package_root / "package.json"
         packages_root = root / "Packages"
-        if not packages_root.is_dir() or packages_root.is_symlink():
-            raise ValueError("UPM Packages ancestor may not be a symlink or reparse point.")
-        if package_root.is_symlink() or package_manifest.is_symlink():
-            raise ValueError("UPM package path may not be a symlink or reparse point.")
+        if not packages_root.is_dir():
+            raise ValueError("UPM Packages directory is unavailable.")
         if not package_root.is_dir() or not package_manifest.is_file():
             raise ValueError("UPM text read requires a real embedded package with package.json.")
         package_ancestors = [
@@ -173,6 +172,7 @@ def _confined_asset(root: Path, asset_path: str, asset_info: dict[str, Any] | No
             raise ValueError("UPM MonoScript reads require a .cs file." if is_mono_script else "UPM text read requires a shader include file.")
         allowed_root = package_root
     else:
+        root = Path(os.path.abspath(root))
         allowed_root = root / "Assets"
     target = root.joinpath(*parts)
     try:

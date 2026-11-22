@@ -192,8 +192,12 @@ namespace VRCForge.Editor
         }
         internal static MaterialEvidence ReadMaterial(string path, string label)
         {
-            var full = Path.GetFullPath(Path.Combine(Directory.GetParent(Application.dataPath).FullName, path));
-            RejectReparse(full);
+            var root = Path.GetFullPath(Directory.GetParent(Application.dataPath).FullName)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var full = Path.GetFullPath(Path.Combine(root, path));
+            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(label + " escaped the project root.");
             var material = AssetDatabase.LoadAssetAtPath<Material>(path);
             if (material == null || !AssetDatabase.IsMainAsset(material))
                 throw new InvalidOperationException(label + " is not a persistent main material asset.");
@@ -213,7 +217,6 @@ namespace VRCForge.Editor
         {
             return material == null ? "null" : ReadMaterialAsset(material, "renderer slot material").Identity;
         }
-        private static void RejectReparse(string path) { var current = Directory.GetParent(Application.dataPath).FullName; foreach (var part in path.Substring(current.Length).TrimStart('\\', '/').Split('\\', '/')) { current = Path.Combine(current, part); if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) throw new InvalidOperationException("A material path contains a reparse point."); } }
         private static void RequireApplyFields(JObject p, Target t, SavedSceneSnapshot s, string id, int slot, MaterialEvidence before, MaterialEvidence next)
         {
             var nullEvidence = p["expectedBeforeMaterialIsNull"];

@@ -722,9 +722,9 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("Material file does not exist on disk.");
             }
             var fileAttributes = File.GetAttributes(filePath);
-            if ((fileAttributes & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0)
+            if ((fileAttributes & FileAttributes.ReadOnly) != 0)
             {
-                throw new InvalidOperationException("Material file is read-only or crosses a reparse boundary.");
+                throw new InvalidOperationException("Material file is read-only.");
             }
 
             var assetGuid = NormalizeHex(AssetDatabase.AssetPathToGUID(normalizedPath), 32, allowEmpty: false);
@@ -739,28 +739,14 @@ namespace VRCForge.Editor
 
         internal static void EnsureNoReparseBoundary(string assetsRoot, string filePath)
         {
-            var rootAttributes = File.GetAttributes(assetsRoot);
-            if ((rootAttributes & FileAttributes.ReparsePoint) != 0)
+            var rootPrefix = Path.GetFullPath(assetsRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var fullTarget = Path.GetFullPath(filePath);
+            if (!fullTarget.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException("Project Assets directory cannot be a reparse point.");
+                throw new InvalidOperationException("Material path did not resolve below the project Assets directory.");
             }
-
-            var current = new DirectoryInfo(Path.GetDirectoryName(filePath) ?? string.Empty);
-            var root = new DirectoryInfo(assetsRoot);
-            while (current != null)
-            {
-                if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
-                {
-                    throw new InvalidOperationException("Material path crosses a reparse boundary.");
-                }
-                if (string.Equals(current.FullName, root.FullName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-                current = current.Parent;
-            }
-
-            throw new InvalidOperationException("Material path did not resolve below the project Assets directory.");
         }
 
         internal static string ComputeFileSha256(string filePath)
@@ -1414,9 +1400,9 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("Texture source resolved outside the project Assets directory.");
             }
             MaterialShaderTool.EnsureNoReparseBoundary(assetsRoot, filePath);
-            if (!File.Exists(filePath) || (File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+            if (!File.Exists(filePath))
             {
-                throw new InvalidOperationException("Texture source is missing or crosses a reparse boundary.");
+                throw new InvalidOperationException("Texture source is missing.");
             }
         }
 

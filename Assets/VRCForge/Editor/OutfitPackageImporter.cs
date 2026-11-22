@@ -1072,7 +1072,7 @@ namespace VRCForge.Editor
             if (parts.Length < 3 || !path.EndsWith(".cs", StringComparison.Ordinal))
                 throw new InvalidOperationException("Only C# scripts in physical embedded packages can be reimported.");
             var manifest = Path.Combine(root, "Packages", parts[1], "package.json");
-            if ((File.GetAttributes(manifest) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            if ((File.GetAttributes(manifest) & FileAttributes.Directory) != 0)
                 throw new InvalidOperationException("Embedded package manifest must be an ordinary file.");
             JObject package;
             string manifestHash;
@@ -1093,7 +1093,7 @@ namespace VRCForge.Editor
         private static void EnsureOrdinarySource(string path)
         {
             foreach (var file in new[] { path, path + ".meta" })
-                if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.Directory) != 0)
                     throw new InvalidOperationException("Reimport source and metadata must be ordinary files.");
         }
 
@@ -1121,7 +1121,7 @@ namespace VRCForge.Editor
                 if (extension != ".png" && extension != ".jpg" && extension != ".jpeg")
                     throw new InvalidOperationException($"Avatar texture must be a PNG or JPEG: {path}");
                 var absolute = Path.GetFullPath(Path.Combine(assetsRoot, path.Substring("Assets/".Length)));
-                if (!File.Exists(absolute) || (File.GetAttributes(absolute) & FileAttributes.ReparsePoint) != 0)
+                if (!File.Exists(absolute))
                     throw new InvalidOperationException($"New avatar texture file is unavailable: {path}");
                 MaterialShaderTool.EnsureNoReparseBoundary(assetsRoot, absolute);
                 if (imported || File.Exists(absolute + ".meta"))

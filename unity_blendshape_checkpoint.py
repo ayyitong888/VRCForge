@@ -1,7 +1,7 @@
 """Resolve the exact saved scene owner for a sealed blendshape write."""
 from pathlib import Path
 from typing import Any, Callable
-from execution_target import scene_identity_matches
+from execution_target import same_lexical_path, scene_identity_matches
 
 
 def prepare_blendshape_checkpoint(
@@ -40,7 +40,7 @@ def prepare_blendshape_checkpoint(
             or target.get("scope") not in {"avatar", "object", "component"}
             or target.get("ambiguous") is True
             or target.get("resolutionCandidateCount") not in (None, 1)
-            or Path(str(project.get("root") or "")).resolve() != project_root.resolve()
+            or not same_lexical_path(project.get("root"), project_root)
             or not avatar.get("globalObjectId")
             or not avatar.get("exactHierarchyPath")
             or not scene.get("assetPath") or not scene.get("guid")):

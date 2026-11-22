@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import stat
 from collections.abc import Mapping
@@ -24,14 +25,18 @@ _REDACT_SECRET = re.compile(r"(?i)(?:bearer\s+|token[=:]\s*|api[_-]?key[=:]\s*)[
 def _evidence_path(project_root: Path, reference: str) -> Path:
     if not _REFERENCE.fullmatch(reference):
         raise ValueError("Invalid checkpoint evidence reference.")
-    root = project_root.resolve(strict=True)
-    current = root
-    for part in PurePosixPath(reference).parts:
-        current = current / part
-        info = current.lstat()
-        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-            raise ValueError("Checkpoint evidence must not traverse links or reparse points.")
-    if not current.is_file() or root not in current.resolve(strict=True).parents:
+    root = Path(os.path.abspath(project_root))
+    if not root.is_dir():
+        raise FileNotFoundError(f"Unity project root not found: {root}")
+    current = root.joinpath(*PurePosixPath(reference).parts)
+    os.stat(current)
+    root_norm = os.path.normcase(os.path.abspath(root))
+    current_norm = os.path.normcase(os.path.abspath(current))
+    try:
+        within = os.path.commonpath([root_norm, current_norm]) == root_norm
+    except ValueError:
+        within = False
+    if not current.is_file() or not within:
         raise ValueError("Checkpoint evidence is outside the selected project.")
     return current
 
@@ -146,11 +151,6 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _is_reparse_or_symlink(path: Path) -> bool:
-    info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
-
-
 def capture_project_disk_snapshot(project_root: Path) -> dict[str, Any]:
     """Hash the complete user project surface used by checkpoint restore.
 
@@ -158,7 +158,7 @@ def capture_project_disk_snapshot(project_root: Path) -> dict[str, Any]:
     read-only probe; Library and diagnostic evidence are intentionally outside
     the snapshot because they are generated runtime material.
     """
-    root = project_root.resolve()
+    root = Path(os.path.abspath(project_root))
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     try:
@@ -166,55 +166,67 @@ def capture_project_disk_snapshot(project_root: Path) -> dict[str, Any]:
             return {"valid": False, "error": "Unity project root is unavailable.", "roots": []}
         for name in _PROJECT_DISK_ROOTS:
             base = root / name
+            if not os.path.lexists(base):
+                rows.append({"path": name, "exists": False, "kind": "missing"})
+                continue
             try:
-                base_reparse = _is_reparse_or_symlink(base)
-            except FileNotFoundError:
-                base_reparse = False
+                base_stat = base.stat()
             except OSError as exc:
                 rows.append({"path": name, "exists": True, "kind": "invalid"})
                 errors.append(f"{name}: {type(exc).__name__}")
                 continue
-            if base_reparse:
-                rows.append({"path": name, "exists": True, "kind": "link"})
-                errors.append(f"{name}: linked paths are not admissible")
-                continue
-            if not base.exists():
-                rows.append({"path": name, "exists": False, "kind": "missing"})
-                continue
-            if _is_reparse_or_symlink(base) or not base.is_dir():
+            if not stat.S_ISDIR(base_stat.st_mode):
                 rows.append({"path": name, "exists": True, "kind": "invalid"})
                 errors.append(f"{name}: expected a regular directory")
                 continue
             rows.append({"path": name, "exists": True, "kind": "directory"})
-            for path in sorted(base.rglob("*")):
-                relative = path.relative_to(root).as_posix()
-                try:
-                    reparse = _is_reparse_or_symlink(path)
-                except OSError as exc:
-                    rows.append({"path": relative, "exists": True, "kind": "invalid"})
-                    errors.append(f"{relative}: {type(exc).__name__}")
-                    continue
-                if reparse:
-                    rows.append({"path": relative, "exists": True, "kind": "link"})
-                    errors.append(f"{relative}: linked paths are not admissible")
-                    continue
-                if path.is_dir():
-                    rows.append({"path": relative, "exists": True, "kind": "directory"})
-                    continue
-                if not path.is_file():
-                    rows.append({"path": relative, "exists": True, "kind": "invalid"})
-                    errors.append(f"{relative}: unsupported filesystem entry")
-                    continue
-                try:
-                    rows.append({
-                        "path": relative,
-                        "exists": True,
-                        "kind": "file",
-                        "bytes": path.stat().st_size,
-                        "sha256": _sha256_file(path),
-                    })
-                except OSError as exc:
-                    errors.append(f"{relative}: {type(exc).__name__}")
+            visited_dirs: set[tuple[int, int]] = {(int(base_stat.st_dev), int(base_stat.st_ino))}
+            for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=True):
+                dirnames.sort()
+                filenames.sort()
+                kept_dirs: list[str] = []
+                for dname in dirnames:
+                    dpath = Path(dirpath) / dname
+                    drel = dpath.relative_to(root).as_posix()
+                    try:
+                        dstat = dpath.stat()
+                    except OSError as exc:
+                        rows.append({"path": drel, "exists": True, "kind": "invalid"})
+                        errors.append(f"{drel}: {type(exc).__name__}")
+                        continue
+                    if not stat.S_ISDIR(dstat.st_mode):
+                        rows.append({"path": drel, "exists": True, "kind": "invalid"})
+                        errors.append(f"{drel}: unsupported filesystem entry")
+                        continue
+                    rows.append({"path": drel, "exists": True, "kind": "directory"})
+                    key = (int(dstat.st_dev), int(dstat.st_ino))
+                    if key not in visited_dirs:
+                        visited_dirs.add(key)
+                        kept_dirs.append(dname)
+                dirnames[:] = kept_dirs
+                for fname in filenames:
+                    fpath = Path(dirpath) / fname
+                    frel = fpath.relative_to(root).as_posix()
+                    try:
+                        fstat = fpath.stat()
+                    except OSError as exc:
+                        rows.append({"path": frel, "exists": True, "kind": "invalid"})
+                        errors.append(f"{frel}: {type(exc).__name__}")
+                        continue
+                    if not stat.S_ISREG(fstat.st_mode):
+                        rows.append({"path": frel, "exists": True, "kind": "invalid"})
+                        errors.append(f"{frel}: unsupported filesystem entry")
+                        continue
+                    try:
+                        rows.append({
+                            "path": frel,
+                            "exists": True,
+                            "kind": "file",
+                            "bytes": fstat.st_size,
+                            "sha256": _sha256_file(fpath),
+                        })
+                    except OSError as exc:
+                        errors.append(f"{frel}: {type(exc).__name__}")
     except OSError as exc:
         errors.append(f"snapshot: {type(exc).__name__}")
     rows.sort(key=lambda item: str(item.get("path") or ""))
@@ -292,7 +304,7 @@ def _load_witness_reference(project_root: Path | None, value: Any) -> dict[str, 
                 or not witness_identity["unityProcessStartedAtUtc"]
                 or not _DIGEST.fullmatch(str(witness_identity.get("projectPathDigest") or ""))):
             raise ValueError("recovery witness live identity is incomplete")
-        expected_project_digest = hashlib.sha256(project_root.resolve().as_posix().encode("utf-8")).hexdigest()
+        expected_project_digest = hashlib.sha256(Path(os.path.abspath(project_root)).as_posix().encode("utf-8")).hexdigest()
         if witness_identity["projectPathDigest"] != expected_project_digest:
             raise ValueError("recovery witness project identity differs")
         for item in [*dirty_assets, *scenes]:

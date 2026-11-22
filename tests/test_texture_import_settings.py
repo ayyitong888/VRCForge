@@ -417,7 +417,8 @@ def test_csharp_domain_module_keeps_preview_zero_write_and_apply_exact() -> None
     assert "HoldMetaIdentity" in source
     assert "FileAccess.Read, FileShare.Read" in source
     assert "LeaseFileObjectMatches(metaLease)" in source
-    assert "numberOfLinks != 1" in source
+    assert "numberOfLinks != 1" not in source
+    assert "ReparsePoint" not in source
     assert "expectedSourceFileVersion" in source
     assert "expectedMetaFileVersion" in source
     assert "checkpointRestoreRequired" in source

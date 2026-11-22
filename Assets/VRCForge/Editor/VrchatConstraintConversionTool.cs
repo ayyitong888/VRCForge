@@ -207,10 +207,10 @@ namespace VRCForge.Editor
             }
 
             var scene = SceneObjectCopyCore.ResolveSavedScene(scenePath, "constraint conversion scene");
-            var stable = SceneObjectCopyCore.ReadStableAssetEvidence(scene.Path, "constraint conversion scene");
-            if (stable.File.LinkCount != 1 || stable.Meta.LinkCount != 1 || scene.Scene.isDirty)
+            SceneObjectCopyCore.ReadStableAssetEvidence(scene.Path, "constraint conversion scene");
+            if (scene.Scene.isDirty)
             {
-                throw new InvalidOperationException("The constraint scene must be uniquely linked, saved, and clean before conversion.");
+                throw new InvalidOperationException("The constraint scene must be saved and clean before conversion.");
             }
             var avatar = VrchatAvatarUploadShared.ResolveExactAvatar(avatarPath);
             if (avatar.gameObject.scene.handle != scene.Scene.handle)
@@ -427,8 +427,6 @@ namespace VRCForge.Editor
                     || !AssetDatabase.IsMainAsset(clip) || !AssetDatabase.IsOpenForEdit(clip) || EditorUtility.IsDirty(clip))
                     throw new InvalidOperationException("Referenced conversion clips must be clean writable standalone Assets/*.anim files: " + path);
                 var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "constraint animation preflight");
-                if (evidence.File.LinkCount != 1 || evidence.Meta.LinkCount != 1)
-                    throw new InvalidOperationException("Constraint animation assets must be uniquely linked.");
                 edits.Add(new ClipEdit { Clip = clip, Path = path, Before = evidence,
                     ExpectedCurves = CurveState(clip, mapped) });
             }

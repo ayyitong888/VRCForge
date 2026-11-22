@@ -139,7 +139,7 @@ namespace VRCForge.Editor
                     var layout = DuplicateProjectAssetTool.ComputeObjectLayoutDigest(snapshot.DestinationPath);
                     var guidAvailable = !guids.Contains(current.Guid);
                     if (!SceneObjectCopyCore.StableAssetEvidenceMatches(owned[snapshot.DestinationPath], current, true) || !guids.Add(current.Guid)
-                        || current.File.LinkCount != 1 || current.Meta.LinkCount != 1 || type == null || (type.FullName ?? type.Name) != snapshot.SourceMainAssetType || layout != snapshot.SourceObjectLayoutDigest)
+                        || type == null || (type.FullName ?? type.Name) != snapshot.SourceMainAssetType || layout != snapshot.SourceObjectLayoutDigest)
                     {
                         failureDetails = DescribeReadbackFailure(owned[snapshot.DestinationPath], current, guidAvailable,
                             snapshot.SourceMainAssetType, type == null ? null : (type.FullName ?? type.Name), snapshot.SourceObjectLayoutDigest, layout);
@@ -219,8 +219,6 @@ namespace VRCForge.Editor
                 before["guidUniqueAgainstSourcesAndPriorCopies"] = true;
                 after["guidUniqueAgainstSourcesAndPriorCopies"] = guidAvailable.Value;
                 if (!guidAvailable.Value) failed.Add("guidUniqueAgainstSourcesAndPriorCopies");
-                if (actual?.File?.LinkCount != 1) failed.Add("fileSingleLink");
-                if (actual?.Meta?.LinkCount != 1) failed.Add("metaSingleLink");
                 before["mainAssetType"] = expectedType; after["mainAssetType"] = actualType;
                 before["objectLayoutDigest"] = expectedLayout; after["objectLayoutDigest"] = actualLayout;
                 if (actualType == null || actualType != expectedType) failed.Add("mainAssetType");

@@ -25,6 +25,7 @@ from agent_command_safety import (
     looks_like_absolute_path,
     normalize_filesystem_path,
 )
+from execution_target import is_lexical_path_within
 from agent_gateway import (
     ADJUSTMENT_CHECKPOINT_TARGETS,
     APPLY_RECOVERY_SCHEMA,
@@ -2163,15 +2164,16 @@ class AgentCheckpointRecoveryService:
                 return record
         requested_files = ensure_string_list(exact_files if exact_files is not None else record.get("archiveFiles"))
         archive_files: list[str] = []
+        project_base = Path(os.path.abspath(project_root))
         if footprint_scope is not None:
             archive_files = list(footprint_scope["archiveFiles"])
         elif requested_files:
             expected_files: list[str] = []
             for name in requested_files:
                 normalized = str(PurePosixPath(name.replace("\\", "/")))
-                target = (project_root / Path(*PurePosixPath(normalized).parts)).resolve()
+                target = Path(os.path.abspath(project_base.joinpath(*PurePosixPath(normalized).parts)))
                 if (not normalized.startswith("Assets/") or normalized != name.replace("\\", "/")
-                        or ".." in PurePosixPath(normalized).parts or not is_path_within(target, project_root)):
+                        or ".." in PurePosixPath(normalized).parts or not is_lexical_path_within(target, project_base)):
                     archive_files = []
                     break
                 meta = Path(str(target) + ".meta")
@@ -2211,12 +2213,9 @@ class AgentCheckpointRecoveryService:
                 temp_path.unlink()
             with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive:
                 sources = (
-                    [(project_root / Path(*PurePosixPath(name).parts), name) for name in archive_files]
+                    [(project_base / Path(*PurePosixPath(name).parts), name) for name in archive_files]
                     if archive_files or footprint else
-                    [(source, source.relative_to(project_root).as_posix())
-                     for name in pathspecs
-                     for source in sorted((project_root / name).rglob("*"))
-                     if source.is_file()]
+                    self._iter_archive_project_files(project_base, pathspecs)
                 )
                 for source, relative in sources:
                     archive.write(
@@ -2642,8 +2641,46 @@ class AgentCheckpointRecoveryService:
             return {"ok": False, "checkpoint": checkpoint, "status": "restore_preflight_failed",
                     "error": f"Cannot verify checkpoint scene availability before restore: {exc}"}
 
+    @staticmethod
+    def _iter_archive_project_files(project_root: Path, pathspecs: list[str]) -> list[tuple[Path, str]]:
+        root = Path(os.path.abspath(project_root))
+        collected: list[tuple[Path, str]] = []
+        visited_dirs: set[tuple[int, int]] = set()
+        for name in pathspecs:
+            base = root / name
+            if not base.is_dir():
+                continue
+            try:
+                base_stat = base.stat()
+                visited_dirs.add((int(base_stat.st_dev), int(base_stat.st_ino)))
+            except OSError:
+                continue
+            for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=True):
+                dirnames.sort()
+                filenames.sort()
+                kept_dirs: list[str] = []
+                for dname in dirnames:
+                    dpath = Path(dirpath) / dname
+                    try:
+                        dstat = dpath.stat()
+                    except OSError:
+                        continue
+                    if not stat.S_ISDIR(dstat.st_mode):
+                        continue
+                    key = (int(dstat.st_dev), int(dstat.st_ino))
+                    if key not in visited_dirs:
+                        visited_dirs.add(key)
+                        kept_dirs.append(dname)
+                dirnames[:] = kept_dirs
+                for fname in filenames:
+                    fpath = Path(dirpath) / fname
+                    if fpath.is_file():
+                        collected.append((fpath, fpath.relative_to(root).as_posix()))
+        collected.sort(key=lambda item: item[1])
+        return collected
+
     def _restore_archive_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
-        project_root = Path(str(checkpoint["projectRoot"])).resolve()
+        project_root = Path(os.path.abspath(str(checkpoint["projectRoot"])))
         archive_path = self._resolve_checkpoint_archive_path(checkpoint, "archive")
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
         allowed = set(UNITY_PROJECT_CHECKPOINT_SCOPE)
@@ -2674,20 +2711,20 @@ class AgentCheckpointRecoveryService:
                     current = footprint_current
                 elif archive_files:
                     for name in archive_files:
-                        target = (project_root / Path(*PurePosixPath(name).parts)).resolve()
-                        if not name.startswith("Assets/") or not is_path_within(target, project_root):
+                        target = Path(os.path.abspath(project_root.joinpath(*PurePosixPath(name).parts)))
+                        if (not name.startswith("Assets/") or ".." in PurePosixPath(name).parts
+                                or not is_lexical_path_within(target, project_root)):
                             raise ValueError(f"Unsafe restore target: {target}")
                         if target.is_file():
                             current[name] = target
                 else:
                     for name in pathspecs:
-                        target = (project_root / name).resolve()
+                        target = Path(os.path.abspath(project_root / name))
                         if target.parent != project_root or target.name not in allowed:
                             raise ValueError(f"Unsafe restore target: {target}")
                         target.mkdir(parents=True, exist_ok=True)
-                        for source in target.rglob("*"):
-                            if source.is_file():
-                                current[source.relative_to(project_root).as_posix()] = source
+                    for source, rel in self._iter_archive_project_files(project_root, pathspecs):
+                        current[rel] = source
 
                 restored, deleted = self._publish_project_archive_restore(
                     archive, archived, current, project_root
@@ -2737,8 +2774,8 @@ class AgentCheckpointRecoveryService:
         try:
             for relative in sorted(set(archived) | set(current)):
                 info = archived.get(relative)
-                target = (project_root / Path(*PurePosixPath(relative).parts)).resolve()
-                if not is_path_within(target, project_root):
+                target = Path(os.path.abspath(project_root.joinpath(*PurePosixPath(relative).parts)))
+                if not is_lexical_path_within(target, project_root):
                     raise ValueError(f"Unsafe restore target: {target}")
                 if target.exists() and not target.is_file():
                     raise ValueError(f"Restore target is not a regular file: {target}")

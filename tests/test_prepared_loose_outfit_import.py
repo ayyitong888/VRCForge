@@ -158,19 +158,22 @@ def test_partial_failure_cleans_only_owned_outputs(tmp_path: Path) -> None:
     assert not (project / "Assets/VRCForge/Imported/Dress.prefab").exists()
 
 
-def test_size_and_file_limits_and_reparse_source_are_rejected(tmp_path: Path) -> None:
+def test_size_and_file_limits_and_linked_source_dir(tmp_path: Path) -> None:
     project, source = _project(tmp_path), _source(tmp_path)
     with pytest.raises(ValueError, match="file-count"):
         prepare_loose_outfit_import(source_root=source, project_root=project, target_folder="Assets/Imported", max_files=1)
     with pytest.raises(ValueError, match="total-size"):
         prepare_loose_outfit_import(source_root=source, project_root=project, target_folder="Assets/Imported", max_total_bytes=1)
+    outside = tmp_path / "LinkedTarget"
+    outside.mkdir()
+    (outside / "Extra.mat").write_bytes(b"mat")
     link = source / "link"
     try:
-        link.symlink_to(source / "nested", target_is_directory=True)
+        link.symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("Symlink creation is unavailable on this Windows test host.")
-    with pytest.raises(ValueError, match="symlink or reparse"):
-        prepare_loose_outfit_import(source_root=source, project_root=project, target_folder="Assets/Imported")
+    plan = prepare_loose_outfit_import(source_root=source, project_root=project, target_folder="Assets/Imported")
+    assert any(item["target"]["targetRelativePath"].endswith("Extra.mat") for item in plan["files"])
 
 
 def test_owned_copy_cleanup_refuses_same_path_foreign_replacement(tmp_path: Path) -> None:

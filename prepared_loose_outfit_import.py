@@ -30,19 +30,24 @@ DEFAULT_MAX_FILES = 5_000
 DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 
 
-def _walk_regular_files(root: Path) -> Iterable[Path]:
-    """Walk without following a symlink/junction, rejecting it instead."""
+def _walk_regular_files(root: Path, _seen_dirs: set[tuple[int, int]] | None = None) -> Iterable[Path]:
+    """Walk source files, following directory symlinks/junctions with cycle protection."""
     capture_directory(root, label="Loose outfit source root")
+    if _seen_dirs is None:
+        root_stat = os.stat(root)
+        _seen_dirs = {(root_stat.st_dev, root_stat.st_ino)}
     with os.scandir(root) as entries:
         for entry in sorted(entries, key=lambda item: item.name.lower()):
             path = Path(entry.path)
-            if entry.is_symlink():
-                raise ValueError(f"Loose outfit source contains a symlink or reparse point: {path}")
-            if entry.is_dir(follow_symlinks=False):
-                # capture_directory checks the Windows reparse attribute too.
+            if entry.is_dir(follow_symlinks=True):
                 capture_directory(path, label="Loose outfit source directory")
-                yield from _walk_regular_files(path)
-            elif entry.is_file(follow_symlinks=False):
+                dir_stat = os.stat(path)
+                key = (dir_stat.st_dev, dir_stat.st_ino)
+                if key in _seen_dirs:
+                    continue
+                _seen_dirs.add(key)
+                yield from _walk_regular_files(path, _seen_dirs)
+            elif entry.is_file(follow_symlinks=True):
                 yield path
             else:
                 raise ValueError(f"Loose outfit source contains a non-regular entry: {path}")

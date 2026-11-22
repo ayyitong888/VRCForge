@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
-from execution_target import execution_target_identity
+from execution_target import execution_target_identity, is_lexical_path_within, lexical_abspath, same_lexical_path
 from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
 
 
@@ -59,7 +59,7 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
                 or owner["scenePath"] != scene["assetPath"]
                 or parent["scenePath"] != scene["assetPath"]
                 or parent["globalObjectId"] != bound_parent["globalObjectId"]
-                or Path(evidence["projectIdentity"]["projectPath"]).resolve() != project_root.resolve()
+                or not same_lexical_path(evidence["projectIdentity"]["projectPath"], project_root)
                 or not asset["assetPath"].startswith("Assets/")
                 or ".." in Path(asset["assetPath"]).parts
                 or not asset["assetPath"].endswith(".prefab")
@@ -151,10 +151,11 @@ def prepare_scene_workflow_checkpoint(
     scene_path = scene.get("assetPath")
     absolute_scene_path = scene.get("absolutePath")
     try:
-        expected_absolute_scene_path = (project_root / str(scene_path)).resolve()
-        target_project_root = Path(str(project.get("root") or "")).resolve()
-        target_absolute_scene_path = Path(str(absolute_scene_path or "")).resolve()
-        expected_absolute_scene_path.relative_to(project_root.resolve())
+        expected_absolute_scene_path = Path(lexical_abspath(Path(project_root) / str(scene_path)))
+        target_project_root = str(project.get("root") or "")
+        target_absolute_scene_path = str(absolute_scene_path or "")
+        if not is_lexical_path_within(expected_absolute_scene_path, project_root):
+            raise ValueError("scene outside project")
     except (OSError, RuntimeError, ValueError):
         return reject("The approved write does not identify a saved scene inside the project.")
     valid_scene_path = (
@@ -168,14 +169,14 @@ def prepare_scene_workflow_checkpoint(
         scope in {"scene", "avatar", "object", "component"}
         and target.get("ambiguous") is not True
         and target.get("resolutionCandidateCount") in (None, 1)
-        and target_project_root == project_root.resolve()
+        and same_lexical_path(target_project_root, project_root)
         and bool(project.get("projectId"))
         and type(editor.get("unityPid")) is int
         and editor.get("unityPid", 0) > 0
         and bool(editor.get("processStartTime"))
         and bool(editor.get("coreInstanceId"))
         and valid_scene_path
-        and target_absolute_scene_path == expected_absolute_scene_path
+        and same_lexical_path(target_absolute_scene_path, expected_absolute_scene_path)
         and bool(scene.get("guid"))
     )
     if not valid_identity:
@@ -212,15 +213,11 @@ def prepare_scene_workflow_checkpoint(
         return reject("The approved workflow must contain exactly one matching Core scene call.")
     request = calls[0][1]
     if checkpoint_target == "vrcforge_create_component_feature":
-        try:
-            expected_project = Path(str(request.get("expectedProjectPath") or "")).resolve()
-        except (OSError, RuntimeError, ValueError):
-            expected_project = None
         if (scope not in {"object", "component"}
                 or request.get("scenePath") != scene_path
                 or request.get("expectedSceneGuid") != scene.get("guid")
                 or request.get("expectedHostObjectId") != obj.get("globalObjectId")
-                or expected_project != project_root.resolve()):
+                or not same_lexical_path(request.get("expectedProjectPath"), project_root)):
             return reject("The frozen component feature call does not match its exact scene, project, and host identities.")
     archive_scene_path = scene_path
     if checkpoint_target == "vrcforge_duplicate_scene_object":

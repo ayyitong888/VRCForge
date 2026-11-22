@@ -1,6 +1,7 @@
 """Bind property checkpoint files to a fresh read-only Core owner proof."""
 from pathlib import Path
 from typing import Any, Callable
+from execution_target import same_lexical_path
 
 
 def prepare_component_property_checkpoint(
@@ -32,7 +33,7 @@ def prepare_component_property_checkpoint(
     if bool(direct_path) == bool(serialized_path):
         return rejected('The approved property write must identify one direct property or serialized property path.')
     scene_path = scene.get('assetPath')
-    if (Path(str(project.get('root') or '')).resolve() != project_root.resolve()
+    if (not same_lexical_path(project.get('root'), project_root)
             or not obj.get('globalObjectId') or not component.get('globalObjectId')
             or request.get('gameObjectPath') != obj.get('exactHierarchyPath')
             or not isinstance(scene_path, str) or not scene_path.startswith('Assets/')

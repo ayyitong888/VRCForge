@@ -443,7 +443,6 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
             "AssetDatabase.CreateFolder",
             "RandomNumberGenerator.Create",
             "EditorSceneManager.SaveScene",
-            "FileAttributes.ReparsePoint",
             "GetFileInformationByHandle",
             "NumberOfLinks",
             "ReadStableAssetEvidence",
@@ -465,6 +464,8 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
     assert "GenerateUniqueAssetPath" not in source
     assert "ReserveStagingPath" not in source
     assert "FileMode.CreateNew" not in source
+    assert "FileAttributes.ReparsePoint" not in source
+    assert "NumberOfLinks != 1" not in source
 
 
 def test_disposable_fixture_covers_atomic_snapshot_and_structured_failures() -> None:
