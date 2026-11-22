@@ -51,9 +51,17 @@ export function PendingApprovalsStrip({ approvals, actions, loading, onApprove, 
   }
 
   return (
-    <div ref={panelRef} data-runtime-approval-panel className="max-h-[40vh] shrink-0 space-y-3 overflow-auto border-t border-amber-500/20 bg-amber-500/5 py-3">
-      {onClose ? <div className="flex justify-end"><Button variant="ghost" onClick={onClose}>{t("common.close")}</Button></div> : null}
-      <div className="text-sm font-semibold text-foreground">{t("approval.requestTitle")}</div>
+    <div ref={panelRef} data-runtime-approval-panel className="mb-3 space-y-2">
+      <div className="flex min-h-8 items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-foreground">{t("approval.requestTitle")}</h2>
+        {onClose ? (
+          <Button type="button" variant="ghost"
+            className="h-8 w-8 p-0 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onClose} aria-label={t("common.close")} data-app-tooltip={t("common.close")}>
+            <X className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        ) : null}
+      </div>
       {visibleApprovals.map((approval) => (
         <ApprovalCard
           key={approval.id}
@@ -96,42 +104,50 @@ function ApprovalCard({
     && !approval.goalDeliveryId?.trim() && approval.taskContext && approval.taskContext.approvalRevisionUsed !== true;
 
   return (
-    <section data-approval-id={approval.id} className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 shadow-panel">
-      <div className="flex min-w-0 items-center gap-2">
-        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+    <section data-approval-id={approval.id} className="rounded-xl border border-amber-500/30 bg-card shadow-panel">
+      <div className="flex min-w-0 items-center gap-2 px-3 pt-3">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
         {onOpenConversation && approval.approvalChannel !== "external_mcp_confirmation" ? (
           <button type="button" className="truncate rounded-sm text-left text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-app-tooltip={t("chat.openConversation")} onClick={() => onOpenConversation(approval)}>{presentation.title}</button>
         ) : <div className="truncate text-sm font-semibold">{presentation.title}</div>}
       </div>
       {approval.approvalChannel === "external_mcp_confirmation" ? (
-        <div className="mt-1 text-xs text-muted-foreground">{t("workspace.externalAgent")}</div>
+        <div className="mt-1 px-3 text-xs text-muted-foreground">{t("workspace.externalAgent")}</div>
       ) : null}
-      <div className="mt-4 grid gap-3">
-        <p className="text-sm text-muted-foreground">{presentation.summary}</p>
-        {typeof approval.taskContext?.objective === "string" && approval.taskContext.objective.trim() ? (
-          <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">{t("approval.contextReason")}: </span>
-            {approval.taskContext.objective.trim()}
-          </p>
-        ) : null}
-        <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
-          <dt className="text-muted-foreground">{t("approval.presentation.project")}</dt>
-          <dd className="min-w-0 break-words font-medium">{presentation.project}</dd>
-          <dt className="text-muted-foreground">{t("approval.presentation.rollback")}</dt>
-          <dd className="min-w-0 break-words font-medium">{presentation.rollback}</dd>
-        </dl>
+      <div
+        className="app-scrollbar mt-2 max-h-[clamp(5rem,27vh,14rem)] overflow-y-auto overscroll-contain px-3 pb-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        role="region" aria-label={presentation.title} tabIndex={0}
+      >
+        <div className="grid gap-2">
+          {presentation.summary !== presentation.title ? (
+            <p className="break-words text-sm text-muted-foreground">{presentation.summary}</p>
+          ) : null}
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+            <dt className="text-muted-foreground">{t("approval.presentation.project")}</dt>
+            <dd className="min-w-0 break-words font-medium">{presentation.project}</dd>
+            <dt className="text-muted-foreground">{t("approval.presentation.rollback")}</dt>
+            <dd className="min-w-0 break-words font-medium">{presentation.rollback}</dd>
+          </dl>
+          {typeof approval.taskContext?.objective === "string" && approval.taskContext.objective.trim() ? (
+            <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{t("approval.contextReason")}: </span>
+              {approval.taskContext.objective.trim()}
+            </p>
+          ) : null}
+          <details className="rounded-lg border border-border bg-background/70 px-3 py-2 text-xs">
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-muted-foreground">
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              {t("approval.contextDetails")}
+            </summary>
+            <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+              {formatApprovalDetails(presentation.technicalDetails)}
+            </pre>
+          </details>
+        </div>
       </div>
-      <details className="mt-3 rounded-lg border border-border bg-background/70 px-3 py-2 text-xs">
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-muted-foreground">
-          <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-          {t("approval.contextDetails")}
-        </summary>
-        <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
-          {formatApprovalDetails(presentation.technicalDetails)}
-        </pre>
-      </details>
-      <div className="mt-4 flex flex-wrap justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-1.5 border-t border-border px-3 py-2"
+        data-approval-decisions>
         <Button variant="outline" className="shrink-0 whitespace-nowrap" disabled={loading} onClick={() => onReject(approval.id)}>
           <X className="h-4 w-4 shrink-0" />
           {t("approval.reject")}

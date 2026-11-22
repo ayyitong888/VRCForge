@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Pencil, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { AlertTriangle, ChevronDown, Pencil, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { presentApproval } from "../../lib/approval-presentation";
 import type { AgentApproval } from "../../lib/api";
@@ -13,16 +13,19 @@ type ScopedPendingApprovalCardProps = {
   approvals: AgentApproval[];
   actions: Record<string, ApprovalActionState>;
   disabled: boolean;
+  expandByDefault?: boolean;
   reveal?: { approvalId: string } | null;
   onApprove: (approvalId: string, allowFutureCategory?: boolean) => void;
   onReject: (approvalId: string) => void;
   onModifyApproval: (approval: AgentApproval, revisionReason?: string, denyReasonCode?: string) => void;
 };
 
-export function ScopedPendingApprovalCard({ approvals, actions, disabled, reveal, onApprove, onReject, onModifyApproval }: ScopedPendingApprovalCardProps) {
+export function ScopedPendingApprovalCard({ approvals, actions, disabled, expandByDefault = true, reveal, onApprove, onReject, onModifyApproval }: ScopedPendingApprovalCardProps) {
   const { t } = useTranslation();
   const [editingApprovalId, setEditingApprovalId] = useState("");
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(!expandByDefault);
+  const titleId = useId();
+  const detailsId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const visibleApprovals = approvals.filter(
     (approval) => approval.status === "pending" && !["approve", "reject"].includes(actions[approval.id] || ""),
@@ -30,8 +33,11 @@ export function ScopedPendingApprovalCard({ approvals, actions, disabled, reveal
   const visibleApprovalIds = visibleApprovals.map(({ id }) => id).join("\n");
 
   useEffect(() => {
-    setCollapsed(false);
-  }, [reveal, visibleApprovalIds]);
+    setCollapsed(!expandByDefault);
+  }, [expandByDefault, visibleApprovalIds]);
+  useEffect(() => {
+    if (reveal) setCollapsed(false);
+  }, [reveal]);
   useEffect(() => {
     if (!reveal || collapsed) return;
     const cards = sectionRef.current?.querySelectorAll<HTMLElement>("[data-approval-id]");
@@ -46,32 +52,34 @@ export function ScopedPendingApprovalCard({ approvals, actions, disabled, reveal
   if (visibleApprovals.length === 0) {
     return null;
   }
-  if (collapsed) {
-    return <button type="button" className="mb-2 w-full rounded-xl border border-border bg-card px-4 py-3 text-left text-sm hover:bg-muted/50" onClick={() => setCollapsed(false)} data-approval-reopen>{t("approval.blockingTitle")} · {visibleApprovals.length}</button>;
-  }
-
   return (
     <section
       ref={sectionRef}
-      className="mb-2 overflow-hidden rounded-2xl border border-border bg-card shadow-panel"
-      data-scoped-pending-approval
-      aria-labelledby="scoped-pending-approval-title"
-      aria-live="polite"
+      className="mb-2 overflow-hidden rounded-xl border border-border bg-card shadow-panel"
+      data-scoped-pending-approval={collapsed ? undefined : ""}
+      aria-labelledby={titleId}
     >
-      <div className="flex min-w-0 items-start gap-3 px-4 pb-3 pt-4">
-        <div className="min-w-0 flex-1">
-          <div id="scoped-pending-approval-title" className="truncate text-sm font-semibold">
-            {t("approval.blockingTitle")}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">{t("approval.blockingDescription")}</p>
+      <div className="flex min-w-0 items-center gap-2 px-3 py-2">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+        <div id={titleId} className="min-w-0 flex-1 text-sm font-medium" aria-live="polite">
+          {t("approval.blockingTitle")}
         </div>
         {visibleApprovals.length > 1 ? (
-          <Badge tone="warn" className="shrink-0">
-            {visibleApprovals.length}
-          </Badge>
+          <Badge tone="warn" className="shrink-0">{visibleApprovals.length}</Badge>
         ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-8 shrink-0 px-2 text-xs text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-expanded={!collapsed}
+          aria-controls={detailsId}
+          onClick={() => setCollapsed((current) => !current)}
+          data-approval-reopen={collapsed ? "" : undefined}
+        >
+          {t(collapsed ? "approval.reviewRequest" : "approval.collapseRequest")}
+        </Button>
       </div>
-      <div className="space-y-3 border-t border-border px-4 py-3">
+      <div id={detailsId} hidden={collapsed} className="app-scrollbar max-h-[min(44vh,24rem)] space-y-3 overflow-y-auto border-t border-border px-3 py-3">
         {visibleApprovals.map((approval) => {
           const action = actions[approval.id];
           const busy = disabled || Boolean(action);

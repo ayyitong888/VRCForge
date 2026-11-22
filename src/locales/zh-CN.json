@@ -1123,6 +1123,8 @@
     "approve": "同意执行",
     "approveOnce": "仅允许一次",
     "allowFuture": "以后允许此类操作",
+    "reviewRequest": "查看请求",
+    "collapseRequest": "收起请求",
     "blockingTitle": "继续前需要审批",
     "blockingDescription": "请逐项查看请求的变更，聊天会在审批完成后继续。",
     "notificationTitle": "VRCForge 需要审批",

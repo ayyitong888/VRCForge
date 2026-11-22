@@ -277,14 +277,29 @@ export function pendingApprovalFromReceipt(receipt: unknown): AgentApproval | un
 
 export function projectApprovalWaitDialogue(response: AgentRuntimeResponse): AgentRuntimeResponse {
   if (response.plan?.completionGate?.reason !== "approval_pending" || !response.plan.summary) return response;
-  // Older multi-step plans promoted the approval receipt's summary to reply.
-  // Correlate that copy to its own pending action before suppressing it. Model
-  // messages can also end at an approval boundary.
+  // The host could promote receipt text or its own tool-call fallback to dialogue.
+  // Preserve provider-authored text and correlate any suppressed copy to the pending action.
   const summary = response.plan.summary.trim();
-  const copiedFromReceipt = [response.result, response.write?.result, response.shell?.result, response.skill?.result]
-    .some(value => value && typeof value === "object" && "message" in value
-      && typeof value.message === "string" && value.message.trim() === summary && pendingApprovalFromReceipt(value));
-  if (!copiedFromReceipt) return response;
+  if (response.plan.publicMessages?.some(message => message.text?.trim() === summary)
+    || response.timeline?.some(event => event.kind === "assistant" && event.payload?.messageId
+      && event.payload.summary?.trim() === summary)) return response;
+
+  const outerApprovalId = response.approvalId || response.approval_id;
+  const hostText = [
+    { result: response.result, tool: response.plan.skillTool },
+    { result: response.write?.result, tool: response.write?.tool },
+    { result: response.shell?.result },
+    { result: response.skill?.result, tool: response.skill?.tool },
+    ...(response.steps ?? []),
+  ].some(({ result, tool }) => {
+    const approval = pendingApprovalFromReceipt(result);
+    if (!approval || (outerApprovalId && approval.id !== outerApprovalId)) return false;
+    if (result && typeof result === "object" && "message" in result
+      && typeof result.message === "string" && result.message.trim() === summary) return true;
+    return tool && (summary === `调用 ${tool} 处理该请求。`
+      || summary === `调用 ${tool.replace(/^vrcforge_/, "")} 处理该请求。`);
+  });
+  if (!hostText) return response;
   return {
     ...response,
     plan: {

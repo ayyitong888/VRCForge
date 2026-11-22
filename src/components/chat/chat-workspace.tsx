@@ -714,16 +714,17 @@ export function ChatWorkspace({
       ) : null}
     </section>
   ) : null;
-  const liveApprovals = scopedPendingApprovals.filter((approval) => {
+  const hasLiveApproval = scopedPendingApprovals.some((approval) => {
     const owner = approval.taskContext;
     return isLiveTurn(turnOrigins.get(owner?.clientTurnId || "") || turnOrigins.get(owner?.turnId || ""));
   });
-  const approvalCard = !pendingReplyQuestion && liveApprovals.length ? (
+  const approvalCard = !pendingReplyQuestion && scopedPendingApprovals.length > 0 ? (
     <ScopedPendingApprovalCard
-      approvals={liveApprovals}
+      approvals={scopedPendingApprovals}
       actions={approvalActions}
       disabled={sending}
-      reveal={approvalReveal}
+      expandByDefault={hasLiveApproval}
+      reveal={hasLiveApproval ? approvalReveal : null}
       onApprove={onApprove}
       onReject={onReject}
       onModifyApproval={onModifyApproval}

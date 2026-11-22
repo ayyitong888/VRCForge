@@ -1125,6 +1125,8 @@
     "approve": "Approve",
     "approveOnce": "Allow once",
     "allowFuture": "Always allow this category",
+    "reviewRequest": "Review request",
+    "collapseRequest": "Collapse request",
     "blockingTitle": "Approval required before continuing",
     "blockingDescription": "Review each requested change before the chat can continue.",
     "notificationTitle": "VRCForge approval required",

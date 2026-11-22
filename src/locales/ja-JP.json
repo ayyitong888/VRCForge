@@ -1118,6 +1118,8 @@
     "approve": "承認して実行",
     "approveOnce": "今回のみ許可",
     "allowFuture": "このカテゴリを今後許可",
+    "reviewRequest": "申請を確認",
+    "collapseRequest": "申請を折りたたむ",
     "blockingTitle": "続行するには承認が必要です",
     "blockingDescription": "要求された変更を確認してください。承認が終わるまでチャットは続行しません。",
     "notificationTitle": "VRCForge の承認が必要です",

@@ -20,6 +20,7 @@ const approval = replay?.approval ?? {
   targetTool: "vrcforge_restore_checkpoint",
   arguments: { checkpointId: "saved-checkpoint" },
   allowFutureEligible: false,
+  taskContext: { objective: "Confirm the requested project operation. ".repeat(150) },
 };
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
@@ -172,7 +173,7 @@ const browser = await chromium.launch({
 });
 try {
   for (const hasHistory of [true, false]) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 960, height: 520 } });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const requests = [];
@@ -203,7 +204,17 @@ try {
     const approvalEntry = page.locator('[data-vrcforge-status="approval"]');
     await approvalEntry.waitFor();
     assert.equal(await card.count(), 0, "settled approval stays collapsed until the right-side button is used");
-    assert.equal(await page.locator("[data-chat-composer-dock] [data-scoped-pending-approval]").count(), 0);
+    const composerDock = page.locator("[data-chat-composer-dock]");
+    assert.equal(await composerDock.locator("[data-scoped-pending-approval]").count(), 0);
+    const review = composerDock.getByRole("button", { name: "Review request", exact: true });
+    await review.press("Enter");
+    await composerDock.getByRole("button", { name: "Allow once", exact: true }).waitFor();
+    assert.equal(requests.length, 0, "reviewing the pending request does not approve it");
+    const collapse = composerDock.getByRole("button", { name: "Collapse request", exact: true });
+    assert.ok(await collapse.evaluate((button) => button === document.activeElement),
+      "the review toggle retains focus as keyboard users expand it");
+    await collapse.click();
+    assert.equal(await composerDock.getByRole("button", { name: "Allow once", exact: true }).count(), 0);
     assert.equal(await page.locator("[data-composer-input-suggestion]").innerText(), "Check the result");
     assert.equal(await page.locator("[data-composer-send]").isDisabled(), true, "prediction does not permit sending past approval");
     await input.fill("Keep this draft");
@@ -219,6 +230,10 @@ try {
     await approvalEntry.evaluate((button) => button.click());
     const approve = card.getByRole("button", { name: "Allow once", exact: true });
     await approve.waitFor({ timeout: 4000 });
+    const panel = await card.boundingBox();
+    const decision = await approve.boundingBox();
+    assert.ok(panel && decision && decision.y + decision.height <= Math.min(panel.y + panel.height, page.viewportSize().height),
+      "approval controls remain in the viewport before scrolling a long sidebar request");
     const pendingState = await inputState();
     if (pendingState.attached) {
       assert.equal(await page.locator("[data-composer-send]").isDisabled(), true);

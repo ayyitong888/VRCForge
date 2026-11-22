@@ -54,6 +54,30 @@ genuine.response.plan.summary = genuineText;
 genuine.response.timeline.find(item => item.kind === "assistant"
   && item.payload.status === "needs_user_action").payload.summary = genuineText;
 
+const desktopFallback = "调用 agent_desktop_action 处理该请求。";
+const desktopApproval = {
+  id: "desktop-approval", status: "pending", targetTool: "vrcforge_apply_unity_desktop_input",
+};
+const desktopReceipt = { status: "pending", approval: desktopApproval, message: "Review the click on the Unity folder." };
+const desktop = {
+  ...fixture,
+  response: {
+    ...fixture.response,
+    approvalId: desktopApproval.id,
+    result: desktopReceipt,
+    plan: { ...fixture.response.plan, summary: desktopFallback, reply: desktopFallback },
+    steps: [{ kind: "skill", tool: "vrcforge_agent_desktop_action", actionId: "click", status: "approval_pending", result: desktopReceipt }],
+    timeline: [
+      event(0, "assistant", { phase: "commentary", status: "progress", summary: "已定位 Unity 项目窗口。", messageId: "desktop-progress" }),
+      event(1, "tool_call", { actionId: "click", tool: "vrcforge_agent_desktop_action", status: "started" }),
+      event(2, "tool_result", { actionId: "click", tool: "vrcforge_agent_desktop_action", status: "needs_user_action", summary: desktopReceipt.message }),
+      event(3, "assistant", { phase: "final_answer", status: "needs_user_action", summary: desktopFallback }),
+    ],
+  },
+};
+const authoredDesktop = structuredClone(desktop);
+authoredDesktop.response.timeline.at(-1).payload.messageId = "desktop-provider-final";
+
 const baselineFiles = {
   "conversation-card.tsx": "src/components/chat/conversation-card.tsx",
   "conversation-timeline.tsx": "src/components/chat/conversation-timeline.tsx",
@@ -80,6 +104,11 @@ const bundle = await build({
         <ConversationCard item={child} sharedProcess={{...resolved, first: false, last: true}} runtimeActive /></>);
       createRoot(document.getElementById("pending")).render(<ConversationCard item={waiting} sharedProcess={resolved} approval={approval} />);
       createRoot(document.getElementById("historic")).render(<ConversationCard item={waiting} sharedProcess={resolved} />);
+      createRoot(document.getElementById("desktop")).render(
+        <ConversationCard item={${JSON.stringify(desktop)}} sharedProcess={resolved} approval={${JSON.stringify(desktopApproval)}} />);
+      createRoot(document.getElementById("authored-desktop")).render(
+        <ConversationCard item={${JSON.stringify(authoredDesktop)}} sharedProcess={resolved} />);
+
       createRoot(document.getElementById("genuine")).render(<ConversationCard item={${JSON.stringify(genuine)}} sharedProcess={resolved} />);
       createRoot(document.getElementById("approved")).render(<ConversationCard item={waiting} sharedProcess={resolved} approvalRuns={[
         {approvalId: approval.id, event: "approval_applied", status: "needs_user_action", completionStatus: "needs_user_action"},
@@ -105,6 +134,7 @@ const server = createServer((_request, response) => {
   response.end(`<!DOCTYPE html><meta charset="utf-8">
     <section id="resolved"></section><section id="pending"></section><section id="historic"></section>
     <section id="genuine"></section><section id="approved"></section>
+    <section id="desktop"></section><section id="authored-desktop"></section>
     <script>${bundle.outputFiles[0].text.replaceAll("</script", "<\\/script")}</script>`);
 });
 let browser;
@@ -131,6 +161,11 @@ try {
   assert.doesNotMatch(historic, /需要审批|正在等待审批|已执行/);
   assert.match(await page.locator("#approved").innerText(), /已批准/);
   assert.doesNotMatch(await page.locator("#approved").innerText(), /已执行/);
+  const desktopReply = await page.locator("#desktop").innerText();
+  assert.ok(desktopReply.includes("已定位 Unity 项目窗口。"));
+  assert.ok(!desktopReply.includes(desktopFallback), "the app-owned tool invocation filler is replaced by its approval receipt");
+  assert.ok((await page.locator("#authored-desktop").innerText()).includes(desktopFallback),
+    "provider-authored final text is preserved even if it matches the generated template");
   const genuineReply = await page.locator("#genuine").innerText();
   assert.ok(genuineReply.includes(genuineText) && genuineReply.includes(wait.response.model));
   for (const text of await page.evaluate(() => window.spoken)) {

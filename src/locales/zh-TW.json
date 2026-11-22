@@ -1118,6 +1118,8 @@
     "approve": "同意執行",
     "approveOnce": "僅允許一次",
     "allowFuture": "以後允許此類操作",
+    "reviewRequest": "查看請求",
+    "collapseRequest": "收合請求",
     "blockingTitle": "繼續前需要核准",
     "blockingDescription": "請逐項檢視請求的變更，聊天會在核准完成後繼續。",
     "notificationTitle": "VRCForge 需要核准",
