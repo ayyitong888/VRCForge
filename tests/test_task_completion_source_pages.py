@@ -1,0 +1,104 @@
+import json
+
+import pytest
+
+from tests.test_native_runtime_gateway import call, run, setup_gateway
+from agent_task_loop import AgentTaskLoop
+from agent_tool_result_contract import normalize_agent_tool_result
+
+
+@pytest.mark.parametrize("unrelated_first", [True, False])
+def test_unrelated_complete_read_cannot_finish_an_unread_manual(tmp_path, unrelated_first):
+    tool = "vrcforge_read_text_file"
+    requested = "author-manual.txt"
+    other = "unrelated.txt"
+    cursor = {"path": requested, "textOffset": 20}
+    seen = []
+
+    def read(arguments):
+        seen.append((arguments["path"], arguments.get("textOffset", 0)))
+        if arguments["path"] == other:
+            return {"ok": True, "text": "Unrelated text."}
+        if arguments.get("textOffset", 0) == 0:
+            return {"ok": True, "text": "First page only.", "hasMore": True,
+                    "nextRequest": {"tool": tool, "arguments": cursor}}
+        assert arguments["textOffset"] == cursor["textOffset"]
+        return {"ok": True, "text": "Use the supported variant.", "hasMore": False}
+
+    def claim_from(call_id):
+        def reply(request):
+            message = next(m for m in request["messages"] if m.get("tool_call_id") == call_id)
+            receipt, = json.loads(message["content"])["observations"]
+            return call("final-" + call_id, "vrcforge_runtime_action", {
+                "action": "reply", "reply": "Read the entire manual.", "completion_claim": {
+                    "satisfied": True, "evidence_action_ids": [receipt["actionId"]]}})
+        return reply
+
+    reads = [call("unrelated", tool, {"path": other}), call("target", tool, {"path": requested})]
+    if not unrelated_first:
+        reads.reverse()
+    gateway, model, _ = setup_gateway(tmp_path, [
+        *reads, claim_from("unrelated"), call("continued", tool, cursor), claim_from("continued"),
+    ])
+    gateway.register_tool(tool, "When to use: read a file. When NOT to use: writes.", "read/debug", read)
+    result = run(gateway, tmp_path, message=f"Read all pages of {requested} and report its last constraint.")
+    assert seen[-1] == (requested, 20)
+    assert result["plan"]["taskCompletion"]["status"] == "completed"
+    assert len(model.requests) == 5
+
+
+@pytest.mark.parametrize(("objective", "completed", "optional", "required", "done"), [
+    (r"请完整读取D:\Docs\Author-Manual.txt的内容", "d:/docs/author-manual.txt", "d:/docs/notes.txt", False, True),
+    ("Read the selected document", "selected.txt", "notes.txt", True, True),
+    ("Read long-manual.txt", "manual.txt", "notes.txt", False, False),
+    ("Read the selected document", "selected.txt", "notes.txt", False, False),
+])
+def test_optional_page_requires_evidence_for_the_requested_source(objective, completed, optional, required, done):
+    loop = AgentTaskLoop(objective)
+    tool = "vrcforge_read_text_file"
+    args = {"path": completed, "projectPath": "shared"}
+    if required:
+        loop.require_action(kind="skill", tool=tool, arguments=args)
+    complete = {"ok": True, "text": "Whole first file.", "hasMore": False}
+    cited = loop.record_action(kind="skill", tool=tool, arguments=args, raw_result=complete,
+                               outcome=normalize_agent_tool_result(complete, write=False, fallback_summary="Read source"))
+    cursor = {"tool": tool, "arguments": {"path": optional, "textOffset": 10}}
+    page = {"ok": True, "status": "partial", "hasMore": True, "nextRequest": cursor}
+    loop.record_action(kind="skill", tool=tool, arguments={"path": optional, "projectPath": "shared"}, raw_result=page,
+                       outcome=normalize_agent_tool_result(page, write=False, fallback_summary="First page"))
+    result = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "Checked",
+                                 "completionClaim": {"satisfied": True, "evidenceActionIds": [cited["actionId"]]}})
+    if done:
+        assert result["taskCompletion"]["status"] == "completed"
+    else:
+        assert result["completionGate"]["nextRequest"] == cursor
+
+
+def test_read_continuation_can_be_served_by_another_tool():
+    loop = AgentTaskLoop("Read the complete source")
+    cursor = {"tool": "read_source_page", "arguments": {"source": "original", "offset": 10}}
+    page = {"ok": True, "status": "partial", "hasMore": True, "nextRequest": cursor}
+    first = loop.record_action(kind="skill", tool="open_source", arguments={}, raw_result=page,
+                               outcome=normalize_agent_tool_result(page, write=False, fallback_summary="First page"))
+    final = {"ok": True, "hasMore": False}
+    last = loop.record_action(kind="skill", tool=cursor["tool"], arguments=cursor["arguments"], raw_result=final,
+                              outcome=normalize_agent_tool_result(final, write=False, fallback_summary="Last page"))
+    result = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "Checked",
+                                 "completionClaim": {"satisfied": True, "evidenceActionIds": [last["actionId"]]}})
+    assert result["taskCompletion"]["status"] == "completed"
+    assert next(a for a in result["task"]["actions"] if a["actionId"] == first["actionId"])["continuedBy"] == last["actionId"]
+
+
+def test_missing_cursor_keeps_a_known_partial_source_unverified():
+    loop = AgentTaskLoop("Read the whole user guide")
+    for path, result in [("other", {"ok": True, "text": "Complete"}),
+                         ("user guide", {"ok": True, "text": "First portion", "hasMore": True})]:
+        action = loop.record_action(kind="skill", tool="read", arguments={"path": path}, raw_result=result,
+                                    outcome=normalize_agent_tool_result(result, write=False, fallback_summary="Read"))
+        if path == "other":
+            unrelated_id = action["actionId"]
+    result = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "Whole guide read",
+                                 "completionClaim": {"satisfied": True, "evidenceActionIds": [unrelated_id]}})
+    assert result["nextStep"] == "completion_unverified"
+    assert result["completionGate"]["reason"] == "source_read_incomplete"
+    assert "taskCompletion" not in result

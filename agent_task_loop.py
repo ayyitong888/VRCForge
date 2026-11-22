@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import copy
 import hashlib
 import json
+import re
 from typing import Any
 
 from agent_tool_result_contract import (
@@ -2089,10 +2090,10 @@ class AgentTaskLoop:
         # the tool actually requested, including intermediate partial pages.
         if kind == "skill" and outcome_status in {"ok", "partial"}:
             for prior in self._actions.values():
-                if prior is record or prior["kind"] != kind or prior["tool"] != tool:
+                if prior is record or prior["kind"] != kind:
                     continue
                 previous = prior["outcome"]
-                continuation = previous.get("nextRequest")
+                continuation = previous.get("nextRequest") or previous.get("nextAction")
                 if (previous.get("hasMore") is not True or not isinstance(continuation, Mapping)
                         or continuation.get("tool") != tool or not isinstance(continuation.get("arguments"), Mapping)
                         or _action_identity_arguments(continuation["arguments"]) != _action_identity_arguments(arguments)):
@@ -2333,7 +2334,8 @@ class AgentTaskLoop:
             and (action.get("outcome") or {}).get("targetEffectVerified") is False
         )
 
-    def _requirement_matched(self, requirement: Mapping[str, Any]) -> bool:
+    def _requirement_matched(self, requirement: Mapping[str, Any], *, actions=None) -> bool:
+        candidates = self._actions.values() if actions is None else actions
         required_action_id = str(requirement.get("actionId") or "")
         if requirement.get("verificationProfile") == "core_upgrade_ready":
             expected = requirement.get("target") or {}
@@ -2341,7 +2343,7 @@ class AgentTaskLoop:
                 return False
             return any(action["tool"] == requirement["tool"] and self._action_completion_confirmed(action)
                        and all((action["outcome"].get("coreReadyBinding") or {}).get(k) == v
-                               for k, v in expected.items()) for action in self._actions.values())
+                               for k, v in expected.items()) for action in candidates)
         return any(
             self._action_completion_confirmed(action)
             and (
@@ -2359,7 +2361,7 @@ class AgentTaskLoop:
                 not required_action_id
                 or str(action.get("actionId") or "") == required_action_id
             )
-            for action in self._actions.values()
+            for action in candidates
         )
 
     def pending_obligations(self) -> list[dict[str, Any]]:
@@ -2509,6 +2511,49 @@ class AgentTaskLoop:
                 return True
         return False
 
+    def _unfinished_source_page(self, actions, claim):
+        def unfinished(action):
+            result = action["outcome"]
+            return (not action.get("continuedBy") and action["status"] in {"completed", "partial"}
+                    and result.get("hasMore") is True and result.get("readbackState") == "partial")
+
+        pages = [action for action in actions if unfinished(action)]
+        if not pages:
+            return None
+        evidence = (claim.get("evidenceActionIds") or claim.get("evidence_action_ids")) if isinstance(claim, Mapping) else None
+        cited = []
+        if isinstance(evidence, list):
+            for key in evidence:
+                action = self._actions.get(key) if isinstance(key, str) else None
+                if action and self._action_completion_confirmed(action) and action["outcome"].get("readbackState") != "partial":
+                    cited.append(action)
+        requirements = [r for r in self._requirements.values() if r["tool"] != "*"]
+        bound = bool(requirements) and all(self._requirement_matched(r, actions=cited) for r in requirements)
+        objective = self.objective.replace("\\", "/")
+
+        def subjects(action):
+            return [value for key, selector in (action.get("target") or {}).items()
+                    if key.casefold() not in {"projectpath", "projectroot"}
+                    for value in (selector if isinstance(selector, list) else [selector]) if isinstance(value, str) and value]
+
+        def named(selectors):
+            # Match an exact host-recorded selector. Sharing a directory, basename
+            # fragment or the active project confers no evidence about another source.
+            for value in selectors:
+                flags = re.ASCII
+                if value[1:3] == ":/" or value.startswith("//"):
+                    flags |= re.IGNORECASE
+                if re.search(r"(?<![\w./-])" + re.escape(value) + r"(?![\w/-]|\.\w)", objective, flags):
+                    return True
+            return False
+
+        cited_subject = any(named(subjects(action)) for action in cited)
+        for page in reversed(pages):
+            selectors = subjects(page)
+            if named(selectors) or not (bound or (selectors and cited_subject)):
+                return page
+        return None
+
     def gate_terminal(
         self, plan: Mapping[str, Any], *, require_completion_claim: bool = False,
         read_continuation_allowed: Callable[[str], bool] | None = None,
@@ -2532,23 +2577,17 @@ class AgentTaskLoop:
                     **pending_question_plan(gated, outcome.get("summary") or "", outcome.get("questionId") or ""),
                     "task": self.snapshot(),
                 }
-        # A fresh partial page or inconclusive operation can provide an exact
-        # follow-up. Historical optional reads do not obligate a later turn.
         latest = self._actions.get(self._latest_action_id, {})
         outcome = latest.get("outcome", {})
         state = latest.get("status")
         claim = gated.get("completionClaim")
-        page_incomplete = outcome.get("readbackState") == "partial" and outcome.get("hasMore") is True
-        # An optional page need not be exhausted when an independent completed
-        # action already establishes the user's requested outcome.
-        evidence_ids = (claim.get("evidenceActionIds") or claim.get("evidence_action_ids")) if isinstance(claim, Mapping) else None
-        independent_evidence = (
-            isinstance(evidence_ids, list) and bool(evidence_ids)
-            and all(isinstance(key, str) and key != self._latest_action_id and key in self._actions
-                    and self._action_completion_confirmed(self._actions[key]) for key in evidence_ids)
-        )
-        if page_incomplete and not independent_evidence:
-            state = "partial"
+        followup_action_id = self._latest_action_id
+        page = None
+        if next_step == "done" and state != "unknown":
+            if page := self._unfinished_source_page(actions, claim):
+                outcome, state, followup_action_id = page["outcome"], "partial", page["actionId"]
+            elif state == "partial" and outcome.get("readbackState") == "partial" and outcome.get("hasMore") is True:
+                state = None
         if next_step == "done" and state in {"partial", "unknown"}:
             for route in (outcome.get("nextRequest"), outcome.get("nextAction")):
                 if (isinstance(route, Mapping) and isinstance(route.get("tool"), str) and route["tool"]
@@ -2561,10 +2600,15 @@ class AgentTaskLoop:
                         "nextStep": "paused",
                         "completionGate": {
                             "status": state, "reason": "tool_continuation_required",
-                            "actionId": self._latest_action_id, "nextRequest": dict(route),
+                            "actionId": followup_action_id, "nextRequest": dict(route),
                         },
                         "task": self.snapshot("paused"),
                     }
+            if page and isinstance(claim, Mapping) and claim.get("satisfied") is True:
+                return {**gated, "nextStep": "completion_unverified", "continueLoop": False, "summary": "",
+                        "reply": "源数据仍有未读部分，当前回执未提供可用的只读续查入口。",
+                        "completionGate": {"status": "partial", "reason": "source_read_incomplete", "actionId": followup_action_id},
+                        "task": self.snapshot("completion_unverified")}
         for action in actions:
             status = _status(action.get("status"))
             if status == "superseded":
