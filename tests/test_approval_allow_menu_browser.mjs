@@ -28,7 +28,10 @@ const fixture = await build({
     });
     window.setApprovalLocale = (language) => i18n.changeLanguage(language);
     window.approvals = [];
-    const approval = { id: "fixture", status: "pending", allowFutureEligible: true };
+    const approval = {
+      id: "fixture", status: "pending", allowFutureEligible: true,
+      taskContext: { objective: "Check the exact target before granting access. ".repeat(40) },
+    };
     const approvalProps = {
       approvals: [approval], actions: {}, onApprove: (...args) => window.approvals.push(args), onReject: () => {},
     };
@@ -99,13 +102,18 @@ try {
   assert.equal(await page.getByRole("menu").count(), 0, "click outside dismisses the menu");
   assert.deepEqual(await page.evaluate(() => window.approvals), []);
 
-  const strip = page.locator(sidebar).locator(".overflow-auto").first();
-  await strip.evaluate(el => {
-    const button = el.querySelector('button[aria-haspopup="menu"]');
-    el.scrollTop += button.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
+  const details = page.locator(sidebar).locator('[data-approval-id="fixture"]').getByRole("region");
+  const beforeScroll = await trigger(sidebar).boundingBox();
+  const scrollTop = await details.evaluate(element => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
   });
+  assert.ok(scrollTop > 0, "the long request scrolls in its details region");
+  assert.deepEqual(await trigger(sidebar).boundingBox(), beforeScroll, "scrolling the details keeps the decision anchored");
   await open(sidebar);
-  await assertVisibleMenu("status sidebar scrolled near the top of the approval list");
+  await assertVisibleMenu("status sidebar with scrolled approval details");
+  assert.equal(await trigger(sidebar).evaluate(element => document.activeElement === element), true,
+    "opening the menu preserves the trigger's keyboard focus");
   await page.mouse.click(560, 700);
 
   await page.locator(sidebar).evaluate(el => el.style.width = "320px");
