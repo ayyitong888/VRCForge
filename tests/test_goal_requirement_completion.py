@@ -37,11 +37,11 @@ def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, exist
         {"role": "assistant", "content": "Verified."},
     ])
     gateway.register_tool(read, "When to use: read a file. When NOT to use: write.", "read/debug",
-                          lambda p: read_text_file(p["path"], allowed_roots=[tmp_path]))
+                          lambda p: read_text_file(p["path"], allowed_roots=[tmp_path]), write=False)
     for name, handler in (("vrcforge_get_goal", gateway.goal.get_current_agent_goal),
                           ("vrcforge_create_goal", gateway.goal.create_agent_goal_from_agent),
                           ("vrcforge_update_goal", gateway.goal.update_agent_goal_from_agent)):
-        gateway.register_tool(name, "When to use: manage the explicit Goal. When NOT to use: write assets.", "plan/preview", handler)
+        gateway.register_tool(name, "When to use: manage the explicit Goal. When NOT to use: write assets.", "plan/preview", handler, write=False)
     if existing is not None:
         monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
         client = TestClient(dashboard.app)

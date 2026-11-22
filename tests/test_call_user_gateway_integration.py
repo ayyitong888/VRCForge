@@ -37,6 +37,7 @@ def _gateway(tmp_path: Path) -> AgentGateway:
         "when-to-use: request human visual acceptance. when-NOT-to-use: routine checks.",
         "plan/preview",
         gateway.call_user,
+        effect="session",
     )
     return gateway
 

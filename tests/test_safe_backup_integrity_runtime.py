@@ -18,7 +18,6 @@ def test_restore_rejects_damaged_backup_before_writing(tmp_path, damaged, failur
 namespace UnityEngine {public static class Application {public static string dataPath;}}
 namespace UnityEditor {public static class AssetDatabase {public static void Refresh(){}}}
 namespace VRCForge.Core.MCP {
-class VRCForgeCommandAttribute:System.Attribute {public VRCForgeCommandAttribute(string toolId){} public string Summary{get;set;}}
 class VRCForgeInputAttribute:System.Attribute {public VRCForgeInputAttribute(string text){} public bool IsRequired{get;set;}}
 }
 namespace VRCForge.Editor {
@@ -96,7 +95,7 @@ using var locked=new System.IO.FileStream(second,System.IO.FileMode.Open,System.
     dotnet = shutil.which('dotnet')
     (tmp_path / 'Probe.cs').write_text(source + stubs, encoding='utf-8')
     dll = tmp_path / 'Probe.dll'
-    command = [dotnet, str(compiler), '-nologo', '-target:exe', '-nostdlib+', f'-out:{dll}', f'-r:{newtonsoft}'] + [f'-r:{p}' for p in refs.glob('*.dll')] + [str(tmp_path / 'Probe.cs')]
+    command = [dotnet, str(compiler), '-nologo', '-target:exe', '-nostdlib+', f'-out:{dll}', f'-r:{newtonsoft}'] + [f'-r:{p}' for p in refs.glob('*.dll')] + [str(tmp_path / 'Probe.cs'), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
     built = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stdout + built.stderr
     shutil.copy2(newtonsoft, tmp_path / 'Newtonsoft.Json.dll')

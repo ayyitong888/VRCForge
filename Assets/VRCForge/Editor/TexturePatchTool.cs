@@ -13,6 +13,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_texture_patch",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or apply a rectangular or grayscale-mask RGB patch from an existing project PNG to a new PNG. when-NOT-to-use: never overwrite an asset, change source alpha, or generate image content."
     )]
     public static class TexturePatchTool

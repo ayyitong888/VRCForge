@@ -14,6 +14,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_apply_clothing_fx",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Author simple clothing toggle FX assets via a predefined VRCForge tool."
     )]
     public static class ClothingFxAuthor

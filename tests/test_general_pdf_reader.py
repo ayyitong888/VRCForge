@@ -152,7 +152,7 @@ def test_chat_pdf_uses_existing_vault_attachment_reference(tmp_path, monkeypatch
         finish_native_turn,
     ])
     gateway.register_tool(name, "When to use: inspect a chat attachment. When NOT to use: read other files.",
-                          "plan/preview", handler)
+                          "plan/preview", handler, write=False)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
     with TestClient(dashboard.app) as client:
         response = client.post("/api/app/agent/message", json={

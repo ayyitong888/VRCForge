@@ -113,6 +113,7 @@ def _gateway_case(tmp_path, *, native: bool, paths: tuple[str, ...], changing_re
         "When to use: read a text fixture. When NOT to use: write files.",
         "plan/preview",
         read_file,
+        write=False,
     )
     model = _Model(native=native, paths=paths, changing_results=changing_results)
     planner = RuntimePlannerService(

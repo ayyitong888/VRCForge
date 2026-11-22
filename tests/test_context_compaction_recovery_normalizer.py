@@ -58,6 +58,18 @@ def test_recovery_accepts_only_existing_canonical_roles(role):
         normalize_compaction_recovery(value)
 
 
+def test_recovery_hashes_native_tool_receipt_id_without_changing_legacy_shape():
+    history = [{"role": "tool", "content": "safe", "tool_call_id": "call_native-record"}]
+    recovery = compact_context(history)["recovery"]
+    assert recovery["sourceEntries"] == [{"role": "tool", "text": "safe", "receiptId": "call_native-record"}]
+    assert normalize_compaction_recovery(recovery) == recovery
+    tampered = {**recovery, "sourceEntries": [{**recovery["sourceEntries"][0], "receiptId": "changed"}]}
+    with pytest.raises(ValueError, match="sourceDigest"):
+        normalize_compaction_recovery(tampered)
+    with pytest.raises(ValueError, match="tool receipt ID"):
+        normalize_compaction_recovery(_recovery(entries=[{"role": "user", "text": "safe", "receiptId": "guessed"}]))
+
+
 def test_recovery_hashes_exact_source_and_rejects_a_digest_for_redacted_text():
     original = _recovery(entries=[{"role": "tool", "text": r"Read E:\project\Assets\Face.prefab password=FIXTURE_VALUE"}])
     assert normalize_compaction_recovery(original) == original

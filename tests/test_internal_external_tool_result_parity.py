@@ -255,6 +255,7 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
         "Inspect one synthetic result for internal/external result parity.",
         "read/debug",
         synthetic_handler,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)

@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_avatar_controls",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Scan a VRChat avatar expression menu, expression parameters, and scene clothing-like objects via a predefined VRCForge tool."
     )]
     public static class AvatarControlScanner
@@ -480,6 +481,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_toggle_scene_object",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Toggle a scene GameObject active state by transform path via a predefined VRCForge tool."
     )]
     public static class SceneObjectToggler

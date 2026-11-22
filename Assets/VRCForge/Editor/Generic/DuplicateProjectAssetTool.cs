@@ -15,6 +15,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_duplicate_project_asset",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Create-new copy one supported Unity authoring asset into Assets/VRCForgeGenerated or a classified subfolder without overwriting the source or destination. Supports preview."
     )]
     public static class DuplicateProjectAssetTool

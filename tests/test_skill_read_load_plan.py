@@ -9,19 +9,19 @@ class Catalog:
     def read(self, layer, *, project_context_active=True):
         assert layer == "planning"
         loader = PlannerTool("load_internal_tool_block", "Load", "read",
-                             runtime_name="vrcforge_load_internal_tool_block")
-        tools = [loader, PlannerTool("resident", "Read", "read")]
+                             runtime_name="vrcforge_load_internal_tool_block", effect="session")
+        tools = [loader, PlannerTool("resident", "Read", "read", write=False)]
         if project_context_active:
             tools += [
-                PlannerTool("descriptor", "Read", "read", runtime_name="vrcforge_descriptor", block="avatar/hierarchy"),
-                PlannerTool("controls", "Read", "read", runtime_name="vrcforge_controls", block="avatar/hierarchy"),
-                PlannerTool("fx", "Read", "read", runtime_name="vrcforge_fx", block="behavior/animation"),
+                PlannerTool("descriptor", "Read", "read", runtime_name="vrcforge_descriptor", block="avatar/hierarchy", write=False),
+                PlannerTool("controls", "Read", "read", runtime_name="vrcforge_controls", block="avatar/hierarchy", write=False),
+                PlannerTool("fx", "Read", "read", runtime_name="vrcforge_fx", block="behavior/animation", write=False),
                 PlannerTool("write", "Write", "write", write=True, block="behavior/animation"),
-                PlannerTool("advanced", "Read", "read", advanced=True, block="advanced"),
-                PlannerTool("activated", "Read", "read", requires_user_activation=True, block="desktop"),
+                PlannerTool("advanced", "Read", "read", advanced=True, block="advanced", write=False),
+                PlannerTool("activated", "Read", "read", requires_user_activation=True, block="desktop", write=False),
             ]
         return PlannerCatalogSnapshot(visible_tools=tuple(tools), routable_tools=(
-            *tools, PlannerTool("hidden", "Hidden", "read", block="hidden")))
+            *tools, PlannerTool("hidden", "Hidden", "read", block="hidden", write=False)))
 
 
 def skill_step():
@@ -61,8 +61,8 @@ def test_no_recipes_outside_successful_visible_skill_read(mode):
 def test_ambiguous_alias_and_missing_loader_do_not_invent_recipes():
     from skill_tool_load_plan import skill_read_loads
     ambiguous = (
-        PlannerTool("one", "Read", "read", runtime_name="shared", block="a"),
-        PlannerTool("two", "Read", "read", runtime_name="shared", block="b"),
+        PlannerTool("one", "Read", "read", runtime_name="shared", block="a", write=False),
+        PlannerTool("two", "Read", "read", runtime_name="shared", block="b", write=False),
     )
     loader = Catalog().read("planning").visible_tools[0]
     assert skill_read_loads({"allowedTools": ["shared"]}, PlannerCatalogSnapshot(visible_tools=(loader, *ambiguous))) == []
@@ -97,7 +97,7 @@ def test_real_gateway_emits_advice_once_without_loading_or_rewriting_history(tmp
         def read(self, layer, *, project_context_active=True):
             snapshot = Catalog().read("planning", project_context_active=project_context_active)
             reader = PlannerTool("read_installed_skill", "Read Skill", "read",
-                                 runtime_name="vrcforge_read_installed_skill")
+                                 runtime_name="vrcforge_read_installed_skill", write=False)
             return PlannerCatalogSnapshot(visible_tools=(*snapshot.visible_tools, reader),
                                           routable_tools=(*snapshot.routable_tools, reader))
 
@@ -107,7 +107,7 @@ def test_real_gateway_emits_advice_once_without_loading_or_rewriting_history(tmp
         {"role": "assistant", "content": "Continued"},
     ])
     gateway.register_tool("vrcforge_read_installed_skill", "When to use: read Skill. When NOT to use: write.",
-                          "read/debug", lambda args: skill_step()["result"])
+                          "read/debug", lambda args: skill_step()["result"], write=False)
     gateway.runtime_planner._catalog = RuntimeCatalog()
     run(gateway, tmp_path, _projectContextActive=active, maxAgenticTurns=2)
     assert len(model.requests) == 2

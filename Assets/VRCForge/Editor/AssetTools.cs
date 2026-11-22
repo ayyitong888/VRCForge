@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_animation_bindings",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Scan AnimationClip bindings for object toggles, blendshapes, material properties, and unsupported asset-reference writes."
     )]
     public static class AssetTools

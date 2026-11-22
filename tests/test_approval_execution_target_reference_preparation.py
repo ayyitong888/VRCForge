@@ -70,7 +70,7 @@ def import_gateway(tmp_path, monkeypatch):
     gateway.register_tool(OUTFIT_IMPORT_PLAN_TOOL, "Preview outfit imports.", "plan/preview", lambda arguments: {
         "ok": True, "preview": True, "schema": IMPORT_PLAN_SCHEMA,
         "plan": {"readyToApply": True, "writeTarget": OUTFIT_IMPORT_TOOL},
-    })
+    }, write=False)
     arguments = {
         "projectPath": str(project), "packagePath": str(tmp_path / "Outfit.unitypackage"),
         "selectedPrefab": "Assets/Urban/Color 18.prefab", "dependencyMode": "selected_only",

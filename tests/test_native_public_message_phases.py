@@ -144,7 +144,7 @@ def test_terminal_blocked_final_retains_visible_original_message(tmp_path):
     gateway, model, invoked = setup_gateway(tmp_path, [receipt([], [read]), receipt([
         message("blocked", "The read failed; I cannot complete this task.", "final_answer")])])
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
-                          "plan/preview", lambda args: {"ok": False, "error": "fixture-read-failed"})
+                          "plan/preview", lambda args: {"ok": False, "error": "fixture-read-failed"}, write=False)
     result = run(gateway, tmp_path)
     assert len(model.requests) == 2
     assert result["plan"]["nextStep"] != "done"

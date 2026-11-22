@@ -12,9 +12,9 @@ def test_registry_uses_runtime_profile_and_layer_despite_model_arguments(tmp_pat
     })])
     received = []
     gateway.register_tool("vrcforge_tool_registry", "Inspect registry.", "read/debug",
-                          lambda params: received.append(dict(params)) or {"ok": True, "tools": []})
+                          lambda params: received.append(dict(params)) or {"ok": True, "tools": []}, write=False)
     tool = PlannerTool("tool_registry", "Inspect registry.", "read/debug",
-                       runtime_name="vrcforge_tool_registry")
+                       runtime_name="vrcforge_tool_registry", write=False)
     gateway.runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(
         visible_tools=(tool,), routable_tools=(tool,),
     ))

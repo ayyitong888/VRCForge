@@ -119,7 +119,7 @@ def test_real_gateway_issues_current_turn_ref_and_reader_recovers_tail_parameter
     fixture.setUp()
     gateway = fixture.gateway
     name = "vrcforge_test_rich_scan"
-    gateway.register_tool(name, "When to use: inspect fixture. When NOT to use: writes.", "read/debug", lambda _: scan_result())
+    gateway.register_tool(name, "When to use: inspect fixture. When NOT to use: writes.", "read/debug", lambda _: scan_result(), effect="read")
     seen = []
 
     def planner(*args, **kwargs):
@@ -169,7 +169,7 @@ def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
             assert tool.block == "core" and not tool.write
             assert set(tool.input_schema["properties"]) - {"promptSkillProvenance"} == {
                 "resultRef", "messageId", "executionId", "source", "jsonPointer", "offset", "limit",
-                "textOffset", "matchNameOrPath", "historyQuery", "archiveId",
+                "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId",
             }
             prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._build_llm_plan_prompt(
                 "Read omitted data", [], exposure_layer=layer, project_context_active=project, internal_tool_blocks=["core"])
@@ -203,6 +203,40 @@ def test_archive_search_pages_colliding_literal_matches_and_scopes_exact_reads()
         assert read_tool_result({"historyQuery": literal}, sanitize=sanitize)["items"] == []
         with pytest.raises(ValueError, match="unavailable"):
             read_tool_result(args, sanitize=sanitize)
+
+
+def test_history_search_prioritizes_exact_receipts_and_keeps_archive_pointers():
+    from context_compaction import NATIVE_TRANSACTION_PREFIX, compact_context
+
+    receipt_id = "call-kept-source"
+    grouped_text = "Grouped evidence includes the needle"
+    grouped = [{"role": "assistant", "tool_calls": [{"id": "call-grouped-source"}]},
+               {"role": "tool", "content": grouped_text, "tool_call_id": "call-grouped-source"}]
+    recovery = compact_context([
+        *[{"role": "tool", "text": "needle anonymous source"} for _ in range(9)],
+        {"role": "tool", "content": "a" * 200 + "Needle actual receipt", "tool_call_id": receipt_id},
+        {"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps(grouped)},
+    ])["recovery"]
+    archive_id = f"{recovery['sourceDigest']}:9"
+    lookup = lambda _identity: [{"receiptId": "action-ledger-only", "role": "tool", "text": "Needle old owner read"}]
+    with bind_tool_result_context("owner", "next", "project", [],
+                                  recovery_lookup=lambda: [recovery], receipt_lookup=lookup):
+        page = read_tool_result({"historyQuery": "receipt needle"}, sanitize=sanitize)
+        archived, = page["items"]
+        assert archived["receiptId"] == receipt_id
+        assert "Needle actual receipt" in archived["excerpt"]
+        page = read_tool_result({"historyQuery": "needle"}, sanitize=sanitize)
+        archived, transaction, retained = page["items"][:3]
+        assert (archived["receiptId"], archived["archiveId"]) == (receipt_id, archive_id)
+        assert transaction["receiptId"] == "call-grouped-source" and transaction["excerpt"] == grouped_text
+        assert retained["receiptId"] == "action-ledger-only" and "archiveId" not in retained
+        for row in (archived, transaction, retained):
+            read_args = row["nextRequest"]["arguments"]
+            assert read_tool_result(read_args, sanitize=sanitize)["text"].startswith(row["excerpt"])
+        assert read_tool_result({"receiptId": receipt_id}, sanitize=sanitize)["text"].endswith("Needle actual receipt")
+        assert read_tool_result({"receiptId": "action-ledger-only"}, sanitize=sanitize)["text"] == "Needle old owner read"
+        with pytest.raises(ValueError, match="unavailable"):
+            read_tool_result({"receiptId": archive_id}, sanitize=sanitize)
 
 
 def test_occurrence_refs_are_scoped_and_context_expires_on_error():
@@ -374,7 +408,7 @@ def test_live_reader_schema_exposes_executable_bounds_and_rejects_r2_mistakes():
     schema = canonical_unity_read_tool_input_schema(TOOL_NAME)
     assert schema["additionalProperties"] is False
     assert [branch["required"] for branch in schema["oneOf"]] == [
-        ["resultRef"], ["messageId"], ["executionId"], ["historyQuery"], ["archiveId"],
+        ["resultRef"], ["messageId"], ["executionId"], ["receiptId"], ["historyQuery"], ["archiveId"],
     ]
     assert schema["properties"]["limit"]["minimum"] == 1
     assert "maximum" not in schema["properties"]["limit"]

@@ -53,7 +53,7 @@ def test_native_scope_checks_current_linked_todo_before_certifying(tmp_path):
         call("verify", "vrcforge_read_text_file", {"path": "verification.txt"}), finish,
     ])
     gateway.register_tool(tool, "When to use: add a TODO. When NOT to use: edit Unity.",
-                          "plan/preview", gateway.create_agent_progress)
+                          "plan/preview", gateway.create_agent_progress, write=False)
     seed_graph(gateway, "native-session", str(tmp_path), ("fit", "goal", QUOTE))
 
     result = run(gateway, tmp_path)

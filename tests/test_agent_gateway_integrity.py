@@ -336,7 +336,7 @@ def test_history_log_discovery_read_and_receipt_use_registered_handler(tmp_path:
     manager = DiagnosticLogManager(tmp_path / "logs", tmp_path / "diagnostics.json", privacy)
     monkeypatch.setattr(dashboard_server, "DIAGNOSTIC_LOGGER", manager)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    gateway.register_tool(name, registered.description, registered.category, registered.handler)
+    gateway.register_tool(name, registered.description, registered.category, registered.handler, write=False)
     log = tmp_path / "logs" / "vrcforge_2026-09-12_01-02-03_1.log"
     log.parent.mkdir(parents=True)
     log.write_text('2026-09-12 01:02:03.000+00:00 [INFO] [runtime] historical startup | data={"token":"fixture-secret-token"}\n', encoding="utf-8")
@@ -458,6 +458,7 @@ def test_external_block_expansion_lists_names_without_loading_definitions(tmp_pa
         "Preview one material shader assignment.",
         "plan/preview",
         lambda _params: {"ok": True},
+        write=False,
     )
     gateway.approval_transactions.register_write_handler(
         "vrcforge_set_material_shader",
@@ -545,6 +546,7 @@ def test_external_read_returns_raw_result_and_same_normalized_outcome_as_interna
         "Read one exact Unity result.",
         "unity",
         lambda _args: raw,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool("vrcforge_external_raw_read", "diagnostics")
 
@@ -585,6 +587,7 @@ def test_successful_gameobject_layer_and_phase_are_not_failure_cause_fields(
         "Read one exact GameObject result.",
         "unity",
         lambda _args: raw,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool(
         "vrcforge_external_gameobject_read",
@@ -632,6 +635,7 @@ def test_external_read_returns_exact_failure_result_and_reason(tmp_path: Path) -
         "Return one exact Unity read failure.",
         "unity",
         lambda _args: raw,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool("vrcforge_external_failed_read", "diagnostics")
 
@@ -671,7 +675,7 @@ def test_read_rejection_preserves_core_routing_in_internal_and_external_receipts
     }
     raw = {"ok": False, "result": core} if nested else core
     name = "vrcforge_external_routing_fixture"
-    gateway.register_tool(name, "Return a recorded routing rejection.", "unity", lambda _args: raw)
+    gateway.register_tool(name, "Return a recorded routing rejection.", "unity", lambda _args: raw, write=False)
     gateway.register_external_mcp_unity_tool(name, "diagnostics")
     external = _external_mcp_call(
         create_agent_mcp_app(gateway), "tools/call",
@@ -711,6 +715,7 @@ def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
         "Inspect one exact skinned mesh bone usage result.",
         "unity",
         lambda _args: raw,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool(
         "vrcforge_inspect_skinned_mesh_bone_usage", "avatar"
@@ -757,6 +762,7 @@ def test_nested_read_failure_has_identical_internal_and_external_outcome(tmp_pat
         "Return one nested Unity read failure.",
         "unity",
         lambda _args: raw,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool(
         "vrcforge_external_nested_failed_read",
@@ -812,6 +818,7 @@ def test_external_read_exception_preserves_raw_core_result_and_cause_chain(tmp_p
         "Raise one exact Unity read exception.",
         "unity",
         fail,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool("vrcforge_external_exception_read", "diagnostics")
 
@@ -875,6 +882,7 @@ def test_external_local_read_preserves_exact_causal_values(
         "Return one structured rejection containing secret sentinels.",
         "unity",
         lambda _args: raw_result,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool(
         "vrcforge_external_sensitive_read",
@@ -923,12 +931,14 @@ def test_external_catalogue_shares_only_explicit_unity_tools_and_blocks(tmp_path
         "Read Unity compile errors.",
         "unity",
         lambda _args: {"ok": True},
+        write=False,
     )
     gateway.register_tool(
         "vrcforge_skill_manifest",
         "Read internal Agent skills.",
         "skill",
         lambda _args: {"ok": True},
+        write=False,
     )
     gateway.approval_transactions.register_write_handler(
         "vrcforge_create_gameobject",
@@ -965,7 +975,7 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
         "vrcforge_inspect_modular_avatar_component",
         "vrcforge_scan_inbound_reference_closure",
     ):
-        gateway.register_tool(name, "Inspect Unity state.", "unity", lambda _args: {"ok": True})
+        gateway.register_tool(name, "Inspect Unity state.", "unity", lambda _args: {"ok": True}, write=False)
 
     external = {
         tool["name"]: tool
@@ -1242,6 +1252,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
         "Read Gesture Manager status.",
         "read/debug",
         lambda _arguments: status_payload,
+        write=False,
     )
     gateway.register_external_mcp_unity_tool(
         "vrcforge_gesture_manager_status", "integrations/gesture-manager"
@@ -2624,6 +2635,7 @@ def test_gateway_projects_nested_failure_and_unverified_write_without_false_succ
             "ok": True,
             "result": {"ok": False, "status": "failed", "error": "inner failed"},
         },
+        write=False,
     )
     gateway.register_tool(
         "unverified-write",

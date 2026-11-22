@@ -36,7 +36,9 @@ HANDOFF_EDIT_CONTRACT = (
     'Refer to the existing host-owned tool task node for the exact matching tool and selectors. '
     'A task without a matching TODO has status pending, in_progress, or abandoned. '
     'Attempt status: success or failure, with reason explaining the method and outcome. '
-    'Issue status: open or closed, with facts explaining the obstacle. Decisions with scope "graph" apply to the full graph. '
+    'Issue status: open or closed, with facts explaining the obstacle. '
+    'Use "facts":[{"text":"one fact","evidence":[{"type":"receipt","id":"exact receipt ID"}]}] for distinct findings. '
+    'Decisions with scope "graph" apply to the full graph. '
     'To represent a phase, create a task with group=true, omit status, and use belongs_to for its member tasks. Its completion comes from its members. '
     'For an agreed order, update the source-linked decision with order={before:[task or group IDs],after:[task or group IDs],reason:"reason the named phases must be ordered"}. '
     'Name every task subject to the order. Use an ordered group only when all its members belong on that same side of the order. '
@@ -118,7 +120,7 @@ def _valid_node(node: dict[str, Any]) -> bool:
         return False
     if ("scope" in node and (kind != "decision" or node["scope"] != "graph")
             or ((kind == "attempt" or "reason" in node) and not _is_text(node.get("reason")))
-            or ((kind == "issue" or "facts" in node) and not _is_text(node.get("facts")))):
+            or ((kind == "issue" or "facts" in node) and not _valid_facts(node.get("facts")))):
         return False
     evidence = node.get("evidence", [])
     if not _valid_evidence(evidence):
@@ -143,6 +145,15 @@ def _valid_evidence(evidence: Any) -> bool:
     return isinstance(evidence, list) and all(
         isinstance(pointer, dict) and _is_text(pointer.get("type")) and _is_text(pointer.get("id"))
         for pointer in evidence
+    )
+
+
+def _valid_facts(facts: Any) -> bool:
+    if _is_text(facts):
+        return True  # Compatibly read older and host-authored issue nodes.
+    return isinstance(facts, list) and bool(facts) and all(
+        isinstance(fact, dict) and set(fact) == {"text", "evidence"} and _is_text(fact["text"])
+        and bool(fact["evidence"]) and _valid_evidence(fact["evidence"]) for fact in facts
     )
 
 
@@ -535,6 +546,10 @@ def map_handoff_graph_text(
         for key in ("text", "reason", "facts"):
             if isinstance(control.get(key), str):
                 control[key] = transform(control[key])
+        if isinstance(control.get("facts"), list):
+            control["facts"] = [{"text": transform(fact["text"]),
+                                 "evidence": transform_properties({"evidence": fact["evidence"]})["evidence"]}
+                                for fact in control["facts"]]
         if "evidence" in control:
             control["evidence"] = transform_properties({"evidence": control["evidence"]})["evidence"]
         properties = {key: value for key, value in node.items() if key not in _NODE_CONTROLS}

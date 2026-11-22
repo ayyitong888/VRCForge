@@ -102,7 +102,7 @@ def test_http_gateway_interleaved_sessions_keep_current_state_and_share_history(
     gateway = _external_gateway(tmp_path)
     name = "vrcforge_context_fixture"
     gateway.register_tool(name, "When to use: inspect fixture. When NOT to use: writes.", "unity",
-                          lambda _: {"ok": True, "executionTarget": target(gateway._mcp_resource_context.get())})
+                          lambda _: {"ok": True, "executionTarget": target(gateway._mcp_resource_context.get())}, write=False)
     gateway.register_external_mcp_unity_tool(name, "diagnostics")
     app = create_agent_mcp_app(gateway)
     async def run():

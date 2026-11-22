@@ -160,7 +160,7 @@ def test_expired_deadline_does_not_admit_or_charge_a_provider_attempt(monkeypatc
 
 def test_gateway_cancel_restores_window_but_keeps_compaction_cost(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_test_read", "Read fixture", "read/debug", lambda _: {"ok": True})
+    gateway.register_tool("vrcforge_test_read", "Read fixture", "read/debug", lambda _: {"ok": True}, write=False)
     def plan(_):
         return {"text": json.dumps({"action": "skill", "skill_tool": "vrcforge_test_read", "skill_params": {}, "summary": "read"}),
                 "usage": {"exact": True, "inputTokens": 18000, "outputTokens": 10, "cacheReadTokens": 0}}

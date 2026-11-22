@@ -26,6 +26,7 @@ from agent_mcp_2026 import (
 )
 from external_tool_result_contract import build_external_tool_error
 from tool_failure_guidance import search_error
+from tool_effect import ToolEffect, descriptor_tool_effect
 from operation_context import public_tool_receipt
 from external_mcp_result_projection import RESOURCE_SELECTION, TOOL_SELECTION, project_prompt, project_resource, project_result, project_tool, resource_selection, resource_uri_without_selection, result_mode, result_resource_links, select_tools, tool_names
 from dashboard_foundation import read_vrcforge_version
@@ -371,12 +372,7 @@ class McpStandardRouter:
                     else None
                 )
                 descriptor = catalogue.get(str(resolved_name)) or catalogue.get(str(name)) or {}
-                descriptor_meta = descriptor.get("_meta") if isinstance(descriptor.get("_meta"), Mapping) else {}
-                is_write = bool(
-                    descriptor.get("write")
-                    or descriptor.get("requiresApproval")
-                    or str(descriptor_meta.get("permission") or "").strip().casefold() == "write"
-                )
+                is_write = descriptor_tool_effect(descriptor) is ToolEffect.WRITE
                 raw_result = await _resolve(self._tool_call(str(resolved_name), dict(arguments)))
                 result = _strict_json_clone(
                     public_tool_receipt(raw_result, write=is_write, tool=str(resolved_name), surface="stdio")

@@ -37,6 +37,7 @@ def test_invalid_native_block_projects_frozen_legal_blocks_without_dispatch(tmp_
         input_schema=planner_tool_input_schema(
             "vrcforge_load_internal_tool_block", tool_block_ids=expected_enum
         ),
+        effect="session",
     )
     read = PlannerTool(
         "read_text_file",
@@ -44,6 +45,7 @@ def test_invalid_native_block_projects_frozen_legal_blocks_without_dispatch(tmp_
         "read",
         runtime_name="vrcforge_read_text_file",
         block="files",
+        write=False,
     )
     gateway.runtime_planner._catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
@@ -55,6 +57,7 @@ def test_invalid_native_block_projects_frozen_legal_blocks_without_dispatch(tmp_
         "When to use: load. When NOT to use: write.",
         "read/debug",
         lambda args: invoked.append(args) or {"ok": True},
+        effect="session",
     )
 
     run(gateway, tmp_path, maxAgenticTurns=2)

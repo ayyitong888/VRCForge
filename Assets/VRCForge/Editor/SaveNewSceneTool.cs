@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_save_new_scene",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or CreateNew-save the one active unsaved scene without replacing its contents or overwriting an asset."
     )]
     public static class SaveNewSceneTool
@@ -366,6 +367,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_save_current_scene",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or save the one active dirty saved scene in place after explicit user approval. when-NOT-to-use: do not use for clean, unsaved, multiple, or non-active scenes. Negative example: do not call merely because another tool reports a dirty scene."
     )]
     public static class SaveCurrentSceneTool

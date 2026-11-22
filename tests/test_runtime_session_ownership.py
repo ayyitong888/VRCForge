@@ -259,7 +259,7 @@ def test_two_native_gateway_requests_keep_first_tool_receipt_until_owner_release
             assert release.wait(5)
         return {"text": "actual receipt " + params["path"]}
 
-    gateway.register_tool("vrcforge_read_text_file", "When to use: read fixture. When NOT to use: write.", "plan/preview", read)
+    gateway.register_tool("vrcforge_read_text_file", "When to use: read fixture. When NOT to use: write.", "plan/preview", read, write=False)
     with ThreadPoolExecutor(max_workers=2) as workers:
         first = workers.submit(gateway.runtime_message, {"message": "read a", "sessionId": "s", "clientTurnId": "ca", "maxAgenticTurns": 4})
         assert started.wait(5)

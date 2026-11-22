@@ -11,6 +11,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_duplicate_scene_object",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or CreateNew-duplicate one saved scene hierarchy beneath an exact saved-scene parent."
     )]
     public static class DuplicateSceneObjectTool

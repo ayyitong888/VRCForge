@@ -16,7 +16,7 @@ CORE_NAMES = (
 class Catalog:
     def read(self, _layer, *, project_context_active=True):
         return PlannerCatalogSnapshot(visible_tools=tuple(
-            PlannerTool(name=name, runtime_name="vrcforge_" + name, description="Core tool", category="core") for name in CORE_NAMES
+            PlannerTool(name=name, runtime_name="vrcforge_" + name, description="Core tool", category="core", write=False) for name in CORE_NAMES
         ))
 
 

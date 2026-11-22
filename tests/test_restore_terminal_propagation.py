@@ -38,6 +38,7 @@ def _restore_failure_gateway(tmp_path, replies, *, manual_approval=True):
         "When to use: read a text file. When NOT to use: write a file.",
         "read/fixture",
         lambda arguments: invoked.append(dict(arguments)) or {"text": "must-not-run"},
+        write=False,
     )
     if manual_approval:
         gateway.approval_transactions.register_write_handler(

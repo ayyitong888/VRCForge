@@ -21,7 +21,7 @@ def test_control_preserves_public_content_without_duplicate_or_final_overwrite(a
         [], observe={}, exposure_layer="execution", project_context_active=False,
         project_path=None, internal_tool_blocks=None, global_instructions="", project_instructions="")
     tools.append(PlannerTool("fixture_read_record", "Read-only fixture", "plan/preview",
-        input_schema={"type":"object","properties":{"recordId":{"type":"string"}},"required":["recordId"]}))
+        input_schema={"type":"object","properties":{"recordId":{"type":"string"}},"required":["recordId"]}, write=False))
     args = {"action": action}
     if action == "correct":
         args.update(tool="fixture_read_record", arguments={"recordId":"sample-103"},

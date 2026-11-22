@@ -15,6 +15,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_create_safe_backup",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Create a local VRCForge backup snapshot for selected Unity assets before asset-writing actions."
     )]
     public static class ConsoleTools

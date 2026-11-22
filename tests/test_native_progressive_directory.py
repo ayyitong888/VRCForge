@@ -161,16 +161,16 @@ def test_actual_native_requests_browse_load_and_execute_without_global_directory
     gateway, model, invoked = setup_gateway(tmp_path, [])
     leaf = "project_environment/files"
     tools = (
-        PlannerTool("list_internal_tool_blocks", "Browse.", "read", runtime_name="vrcforge_list_internal_tool_blocks"),
-        PlannerTool("load_internal_tool_block", "Browse or load.", "read", runtime_name="vrcforge_load_internal_tool_block"),
-        PlannerTool("read_text_file", "Read.", "read", runtime_name="vrcforge_read_text_file", block=leaf),
+        PlannerTool("list_internal_tool_blocks", "Browse.", "read", runtime_name="vrcforge_list_internal_tool_blocks", write=False),
+        PlannerTool("load_internal_tool_block", "Browse or load.", "read", runtime_name="vrcforge_load_internal_tool_block", effect="session"),
+        PlannerTool("read_text_file", "Read.", "read", runtime_name="vrcforge_read_text_file", block=leaf, write=False),
     )
     leaves = [{"name": "read_text_file", "block": leaf, "mode": "read"}]
     monkeypatch.setattr(d, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(d, "_internal_tool_block_leaves", lambda *args, **kwargs: deepcopy(leaves))
     gateway.register_tool("vrcforge_list_internal_tool_blocks", "When to use: browse. When NOT to use: write.", "read/debug",
-                          lambda args: raw_directory(leaves, args.get("block")))
-    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: browse or load. When NOT to use: write.", "read/debug", d.load_internal_tool_block)
+                          lambda args: raw_directory(leaves, args.get("block")), write=False)
+    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: browse or load. When NOT to use: write.", "read/debug", d.load_internal_tool_block, effect="session")
     gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
     selectors = [leaf] if direct_leaf else [None, "project_environment", leaf]
     replies = [call(f"browse-{i}", "load_internal_tool_block",

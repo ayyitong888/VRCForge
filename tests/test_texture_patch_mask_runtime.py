@@ -42,7 +42,6 @@ namespace UnityEditor {
  }
 }
 namespace VRCForge.Core.MCP {
- [AttributeUsage(AttributeTargets.Class)]public class VRCForgeCommandAttribute:Attribute {public string Summary{get;set;}public VRCForgeCommandAttribute(string toolId){}}
  [AttributeUsage(AttributeTargets.Property)]public class VRCForgeInputAttribute:Attribute {public bool IsRequired{get;set;}public VRCForgeInputAttribute(string text){}}
  public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload);
   public static object Completed(string message,object data)=>new {success=true,message,data};
@@ -107,7 +106,7 @@ def test_production_texture_tool_mask_and_receipts(tmp_path):
     fixture.write_text(STUBS, encoding="utf-8")
     dll = tmp_path / "Probe.dll"
     command = [dotnet, str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}", f"-r:{newtonsoft}"]
-    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture)]
+    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
     built = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stdout + built.stderr
     shutil.copy2(newtonsoft, tmp_path / "Newtonsoft.Json.dll")

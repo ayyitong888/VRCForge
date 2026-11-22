@@ -186,6 +186,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
         "When to use: resume an idle child with a new task. When NOT to use: retry a new child.",
         "plan/preview",
         server.resume_sub_agent_runtime,
+        effect="session",
     )
     old_gateway, old_service = server.AGENT_GATEWAY, server.SUB_AGENT_COLLABORATION
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)

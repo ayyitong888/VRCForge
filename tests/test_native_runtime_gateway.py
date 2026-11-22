@@ -86,7 +86,7 @@ def setup_gateway(tmp_path, replies):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     invoked = []
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
-                          "plan/preview", lambda params: invoked.append(params) or {"text": "fixture-body"})
+                          "plan/preview", lambda params: invoked.append(params) or {"text": "fixture-body"}, write=False)
     model = NativeModel(replies)
     planner = RuntimePlannerService(catalog=_TestRuntimePlannerCatalog(gateway),
                                     desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn())
@@ -145,9 +145,10 @@ def test_native_mixed_batch_keeps_schema_error_on_its_call(tmp_path, invalid_ind
     gateway._tools["vrcforge_read_text_file"].category = "read/debug"
     result = run(gateway, tmp_path)
 
-    assert [item["path"] for item in invoked] == [f"{i}.txt" for i in range(5) if i != invalid_index]
+    assert sorted(item["path"] for item in invoked) == [f"{i}.txt" for i in range(5) if i != invalid_index]
     receipts = {msg["tool_call_id"]: json.loads(msg["content"])
                 for msg in model.requests[-1]["messages"] if msg["role"] == "tool"}
+    assert list(receipts) == [f"read-{i}" for i in range(5)]
     for index in range(5):
         observation, = receipts[f"read-{index}"]["observations"]
         if index == invalid_index:
@@ -490,7 +491,7 @@ def test_native_control_recovery_does_not_clear_real_tool_failure(tmp_path):
         {"role": "assistant", "content": "The read is complete."},
     ])
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
-                          "plan/preview", lambda args: invoked.append(args) or {"ok": False, "error": "fixture-read-failed"})
+                          "plan/preview", lambda args: invoked.append(args) or {"ok": False, "error": "fixture-read-failed"}, write=False)
     result = run(gateway, tmp_path)
     assert len(invoked) == 1
     assert result["plan"]["nextStep"] != "done"
@@ -529,7 +530,7 @@ def test_native_gateway_failure_reaches_model_without_success_claim(tmp_path):
     gateway, model, invoked = setup_gateway(tmp_path, [call("failed", "vrcforge_read_text_file", {"path": "a.txt"}),
                                                        {"role": "assistant", "content": "Read failed"}])
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview",
-                          lambda args: {"ok": False, "error": "fixture-read-failed"})
+                          lambda args: {"ok": False, "error": "fixture-read-failed"}, write=False)
     result = run(gateway, tmp_path)
     assert "fixture-read-failed" in budgeted_request_history(model.requests[1])[-1]["content"]
     assert result["plan"]["nextStep"] != "done"
@@ -611,7 +612,7 @@ def test_native_read_only_missing_result_closes_in_background(tmp_path):
         call("lookup", tool, {"path": "missing.txt"}), {"role": "assistant", "content": reply},
     ])
     gateway.register_tool(tool, "When to use: read. When NOT to use: write.", "plan/preview",
-                          lambda _: {"ok": False, "error": "file_not_found"})
+                          lambda _: {"ok": False, "error": "file_not_found"}, write=False)
     turn = run(gateway, tmp_path)
     plan = turn["plan"]
     assert plan["reply"] == reply
@@ -680,6 +681,7 @@ def test_native_read_observation_notfound_create_verified_then_targeted_read_fin
             if created and args.get("executionTarget")
             else {"ok": False, "error": "gameobject_not_found"}
         ),
+        write=False,
     )
     model.replies = iter([
         call("wrong-tool", "unity_agent_message", {"message": "not advertised here"}),
@@ -895,7 +897,7 @@ def test_native_tool_time_steer_reaches_immediate_next_request(tmp_path):
         assert gateway._runtime_session_state.submit_steer(session_id="native-session", target_client_turn_id="native-turn",
                                                           input_id="during-tool", message="Change direction now")["accepted"]
         return {"text": "fixture-body"}
-    gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview", read)
+    gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview", read, write=False)
     run(gateway, tmp_path)
     assert budgeted_request_history(model.requests[1])[-1] == {"role": "user", "content": "Change direction now"}
 
@@ -920,7 +922,7 @@ def test_native_scope_denial_does_not_block_a_new_user_turn(tmp_path):
                                                {"role": "assistant", "content": "New request accepted"}])
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview",
                           lambda args: {"ok": False, "status": "needs_user_action", "error": "Scope denied",
-                                        "errorCode": "authorization_scope_denied"})
+                                        "errorCode": "authorization_scope_denied"}, write=False)
     first = run(gateway, tmp_path)
     assert first["plan"]["nextStep"] == "needs_user_action"
     second = run(gateway, tmp_path, clientTurnId="second-turn", message="Just reply")
@@ -941,6 +943,7 @@ def test_native_llm_reconsiders_explicit_no_write_failure_once_without_replaying
                 "mutationStarted": False, "saved": False, "safeToRetry": True,
                 "committed": False, "commitState": "not_started",
         },
+        write=False,
     )
 
     result = run(gateway, tmp_path)

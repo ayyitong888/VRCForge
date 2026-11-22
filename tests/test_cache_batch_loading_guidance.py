@@ -60,9 +60,9 @@ def test_independent_leaf_loads_share_one_model_response_and_survive_restart(tmp
         PlannerTool("load_internal_tool_block", "Load.", "read",
                     runtime_name="vrcforge_load_internal_tool_block", input_schema={
                         "type": "object", "properties": {"block": {"type": "string"},
-                        "tools": {"type": "array", "items": {"type": "string"}}}}),
-        PlannerTool("read_a", "Read A.", "read", block="a"),
-        PlannerTool("read_b", "Read B.", "read", block="b"),
+                        "tools": {"type": "array", "items": {"type": "string"}}}}, effect="session"),
+        PlannerTool("read_a", "Read A.", "read", block="a", write=False),
+        PlannerTool("read_b", "Read B.", "read", block="b", write=False),
     )
     receipt = call("load-a", "load_internal_tool_block", {"block": "a", "tools": ["read_a"]})
     receipt["tool_calls"].extend(call("load-b", "load_internal_tool_block", {
@@ -75,7 +75,7 @@ def test_independent_leaf_loads_share_one_model_response_and_survive_restart(tmp
         gateway.runtime_sessions.load_internal_tool_block_selected(args["sessionId"], args["block"], args["tools"])
         return {"ok": True, "status": "loaded"}
 
-    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.", "read/debug", load)
+    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.", "read/debug", load, effect="session")
     gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
     run(gateway, tmp_path, maxAgenticTurns=2)
     assert loaded == ["a", "b"]

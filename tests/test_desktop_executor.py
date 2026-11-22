@@ -477,6 +477,7 @@ class DesktopExecutorTests(unittest.TestCase):
 
             gateway.register_tool(
                 "vrcforge_capture_screenshot", "Capture a fixture screenshot.", "read/debug", capture,
+                write=False,
             )
             path = "/api/app/agent/desktop-actions"
             request = {"action": "screenshot", "params": {"mode": "window"}}

@@ -19,6 +19,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_atomic_reference_rename",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or atomically migrate one fixed-schema avatar object or parameter reference set."
     )]
     public static class AtomicReferenceRenameTool

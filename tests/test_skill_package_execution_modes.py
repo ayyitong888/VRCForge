@@ -107,8 +107,8 @@ def install_signed(
     source: Path,
 ) -> tuple[SkillPackageService, AgentGateway, object]:
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_first", "First read.", "read/debug", lambda _params: {"ok": True})
-    gateway.register_tool("vrcforge_second", "Second read.", "read/debug", lambda _params: {"ok": True})
+    gateway.register_tool("vrcforge_first", "First read.", "read/debug", lambda _params: {"ok": True}, write=False)
+    gateway.register_tool("vrcforge_second", "Second read.", "read/debug", lambda _params: {"ok": True}, write=False)
     gateway.register_tool(
         "vrcforge_write_target", "Approved write.", "supervised-write",
         lambda _params: {"ok": True}, write=True,
@@ -247,10 +247,12 @@ def test_runtime_executes_the_signed_read_sequence_in_exact_order(tmp_path: Path
     gateway.register_tool(
         "vrcforge_first", "First read.", "read/debug",
         lambda params: calls.append(("first", params)) or {"ok": True},
+        write=False,
     )
     gateway.register_tool(
         "vrcforge_second", "Second read.", "read/debug",
         lambda params: calls.append(("second", params)) or {"ok": True},
+        write=False,
     )
 
     result = gateway.runtime_skills.execute(
@@ -285,7 +287,8 @@ def test_runtime_stops_before_write_without_bypassing_approval_or_checkpoint(
     _, gateway, _ = install_signed(tmp_path, source)
     calls: list[str] = []
     gateway.register_tool(
-        "vrcforge_first", "First read.", "read/debug", lambda _params: calls.append("read") or {"ok": True}
+        "vrcforge_first", "First read.", "read/debug", lambda _params: calls.append("read") or {"ok": True},
+        write=False,
     )
     gateway.register_tool(
         "vrcforge_write_target", "Write.", "supervised-write",
@@ -296,7 +299,8 @@ def test_runtime_stops_before_write_without_bypassing_approval_or_checkpoint(
         lambda _params: calls.append("WRITE") or {"ok": True},
     )
     gateway.register_tool(
-        "vrcforge_second", "Second read.", "read/debug", lambda _params: calls.append("late") or {"ok": True}
+        "vrcforge_second", "Second read.", "read/debug", lambda _params: calls.append("late") or {"ok": True},
+        write=False,
     )
 
     result = gateway.runtime_skills.execute("deterministic-skill", {}, "test-agent")
@@ -348,10 +352,12 @@ def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkp
     )
     calls: list[str] = []
     gateway.register_tool(
-        "vrcforge_first", "First read.", "read/debug", lambda _params: calls.append("read-first") or {"ok": True}
+        "vrcforge_first", "First read.", "read/debug", lambda _params: calls.append("read-first") or {"ok": True},
+        write=False,
     )
     gateway.register_tool(
-        "vrcforge_second", "Second read.", "read/debug", lambda _params: calls.append("read-second") or {"ok": True}
+        "vrcforge_second", "Second read.", "read/debug", lambda _params: calls.append("read-second") or {"ok": True},
+        write=False,
     )
     gateway.approval_transactions.checkpoint_prepare_handler = (
         lambda _root: calls.append("checkpoint") or {"ok": True}
@@ -405,7 +411,7 @@ def test_runtime_rejects_signed_plan_changed_after_installation(tmp_path: Path) 
 def test_runtime_refuses_tampered_registry_execution_identity(tmp_path: Path) -> None:
     source = make_source(tmp_path)
     service, gateway, _ = install_signed(tmp_path, source)
-    gateway.register_tool("vrcforge_first", "First read.", "read/debug", lambda _params: {"ok": True})
+    gateway.register_tool("vrcforge_first", "First read.", "read/debug", lambda _params: {"ok": True}, write=False)
     registry = json.loads(service.registry_path.read_text(encoding="utf-8"))
     registry["skills"]["community.tests.deterministic-skill"]["execution"] = "agentic"
     registry["skills"]["community.tests.deterministic-skill"]["executionMode"] = "agentic"

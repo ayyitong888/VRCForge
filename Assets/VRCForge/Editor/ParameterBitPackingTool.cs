@@ -24,6 +24,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_build_parameter_bit_packed_clone",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or build one verified parameter-packed avatar clone through the public avatar preprocess pipeline."
     )]
     public static class ParameterBitPackingTool

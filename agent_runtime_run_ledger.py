@@ -526,7 +526,7 @@ class AgentRuntimeRunLedger:
             and row.get("sessionId") and row.get("turnId")
         }
 
-    def _exact_run_events(self, session_id: str, client_turn_id: str):
+    def _exact_run_events(self, session_id: str, client_turn_id: str, *, contains: str = ""):
         """Stream the owned ledger with exact identity filtering before paging.
 
         The request owns this read handle. Do not recover runs here: a read
@@ -535,6 +535,8 @@ class AgentRuntimeRunLedger:
         try:
             with self.log_path.open("r", encoding="utf-8") as source:
                 for line in source:
+                    if contains and contains not in line:
+                        continue
                     try:
                         event = json.loads(line)
                     except json.JSONDecodeError:
@@ -546,6 +548,39 @@ class AgentRuntimeRunLedger:
             return
         except OSError as exc:
             raise self._ports.error_factory("Runtime timeline is temporarily unavailable.", 503) from exc
+
+    def iter_history_receipts(self, *, session_id: str, project_root: str, receipt_id: str | None = None):
+        """Read exact-scope historical receipts using already retained model evidence."""
+        if not session_id or not project_root:
+            return
+        project = self._ports.normalize_path(project_root)
+        seen = set()
+        for event in self._exact_run_events(session_id, "", contains=receipt_id or '"runtime_turn_completed"'):
+            event_project = event.get("projectRoot")
+            if (event.get("event") != "runtime_turn_completed" or not isinstance(event_project, str)
+                    or not event_project or self._ports.normalize_path(event_project) != project):
+                continue
+            for step in _ensure_list(event.get("steps")):
+                if not isinstance(step, dict) or step.get("historical") is True:
+                    continue
+                identity = step.get("actionId")
+                if (not isinstance(identity, str) or not identity or identity in seen
+                        or (receipt_id and identity != receipt_id)):
+                    continue
+                model = _ensure_dict(step.get("modelInformation"))
+                descriptor = _ensure_dict(step.get("modelInformationRead"))
+                payload = model.get("payload") if (model.get("retainedBy") == "agent_tool_result_reader"
+                                                  and descriptor.get("source") == "owner_model") else None
+                body = payload.get("text") if isinstance(payload, dict) else payload
+                if not isinstance(body, str) or not body:
+                    # Keep the exact action addressable when only its public outcome was retained.
+                    fields = {key: step[key] for key in ("tool", "kind", "status", "summary") if isinstance(step.get(key), str)}
+                    fields["resultDetail"] = "Unavailable in retained history"
+                    body = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+                seen.add(identity)
+                yield {"receiptId": identity, "role": "tool", "text": body}
+                if receipt_id:
+                    return
 
     def read_timeline(
         self, *, session_id: str, client_turn_id: str,

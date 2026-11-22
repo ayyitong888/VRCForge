@@ -337,6 +337,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_write_avatar_descriptor",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or apply explicitly approved descriptor edits, including copying settings from another scene avatar with internal-reference remapping. when-NOT-to-use: do not use for inspection or assume matching hierarchy paths imply user approval. Negative example: reading a descriptor does not authorize overwriting it."
     )]
     public static class WriteAvatarDescriptorTool
@@ -870,6 +871,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_write_animation_curve",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Edit one AnimationClip binding, one clip curves batch, or bounded existing clips batch. When to use: exact curve authoring or lossless binding migration. When NOT to use: workflow planning or silent destination overwrite. Supports preview."
     )]
     public static class WriteAnimationCurveTool
@@ -1430,6 +1432,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_manage_expression_parameters",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Manage existing VRCExpressionParameters entries: update, delete, rename, or reorder. Use vrc_ensure_expression_parameter for first-time create. Supports preview."
     )]
     public static class ManageExpressionParametersTool
@@ -1643,6 +1646,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_manage_expression_menu",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Manage VRCExpressionsMenu controls: create, update, delete, or reorder controls in a root menu or submenu. Supports preview."
     )]
     public static class ManageExpressionMenuTool
@@ -2133,6 +2137,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_manage_fx_animator",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Manage one FX AnimatorController edit or an ordered edits batch on one existing controller. When to use: exact state and transition authoring. When NOT to use: multiple controllers, deleting referenced parameters, or silently creating batch motion assets. Supports preview."
     )]
     public static class ManageFxAnimatorTool

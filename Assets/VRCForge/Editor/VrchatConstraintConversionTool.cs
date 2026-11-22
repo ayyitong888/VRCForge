@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_convert_unity_constraint",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or convert one exact Unity IConstraint on one saved-scene avatar to the SDK-equivalent VRChat constraint, including SDK animation rebinding. when-NOT-to-use: do not bulk-convert an avatar, infer a component selector, convert an already-VRChat constraint, or run while animation preview is active. Negative example: do not call it merely because the SDK panel shows an unrelated warning."
     )]
     public static class VrchatConstraintConversionTool

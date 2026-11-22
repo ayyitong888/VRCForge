@@ -36,4 +36,5 @@ def register_channel_project_selection(gateway: Any, request_selection: Callable
         "When to use: request the channel user to choose an authorized project before a project-specific edit or Unity operation when the current turn has no project context. When NOT to use: ordinary chat, general file questions, already-selected projects, or questions about which tools exist. Negative example: never use this tool to accept a filesystem path or to authorize a write.",
         "plan/preview",
         handler,
+        effect="session",
     )

@@ -12,6 +12,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_apply_parameter_optimization",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Apply selected VRCExpressionParameters type optimizations via a predefined VRCForge tool."
     )]
     public static class AvatarParameterOptimizationApplier
@@ -216,6 +217,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_rollback_avatar_parameters",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Restore VRCExpressionParameters from a dashboard snapshot via a predefined VRCForge tool."
     )]
     public static class AvatarParameterRollbackTool

@@ -68,6 +68,7 @@ namespace VRCForge.Editor
     // All writes support preview and Undo. Asset deletion is opt-in.
     [VRCForgeCommand(
         toolId: "vrc_manage_wardrobe",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Manage an existing int-exclusive wardrobe: remove/rename/reorder outfits, set the default int value, or delete wardrobe bindings. Supports preview; destructive object/asset deletion is opt-in."
     )]
     public static class WardrobeManagerWriter

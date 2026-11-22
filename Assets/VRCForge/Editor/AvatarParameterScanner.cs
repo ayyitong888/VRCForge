@@ -15,6 +15,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_scan_avatar_parameters",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Read VRChat avatar expression parameters and build simple optimization suggestions via a predefined VRCForge tool."
     )]
     public static class AvatarParameterScanner

@@ -265,6 +265,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_reload_primitive_basis_fixture",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Reload the fixed live primitive-basis scene from its saved bytes after validating the one-shot process binding."
     )]
     public static class PrimitiveBasisFixtureReloader

@@ -40,7 +40,7 @@ def test_unrelated_complete_read_cannot_finish_an_unread_manual(tmp_path, unrela
     gateway, model, _ = setup_gateway(tmp_path, [
         *reads, claim_from("unrelated"), call("continued", tool, cursor), claim_from("continued"),
     ])
-    gateway.register_tool(tool, "When to use: read a file. When NOT to use: writes.", "read/debug", read)
+    gateway.register_tool(tool, "When to use: read a file. When NOT to use: writes.", "read/debug", read, write=False)
     result = run(gateway, tmp_path, message=f"Read all pages of {requested} and report its last constraint.")
     assert seen[-1] == (requested, 20)
     assert result["plan"]["taskCompletion"]["status"] == "completed"

@@ -66,7 +66,7 @@ def test_registered_tool_description_carries_guidance_through_real_projection(tm
     config = gateway.ensure_config()
     config.enabled = True
     gateway.save_config(config)
-    gateway.register_tool(tool, description, "plan/preview", lambda params: {})
+    gateway.register_tool(tool, description, "plan/preview", lambda params: {}, write=False)
     descriptor = gateway.shared_agent_tool_descriptor(tool, write=False, config=config)
     assert "everyday language" in descriptor["description"]
     assert descriptor["whenToUse"] and descriptor["whenNotToUse"]

@@ -21,7 +21,7 @@ def test_external_blackbox_handshake_list_generation_and_planning_write_lock():
     state = {"layer": "planning", "generation": 0}
     calls: list[str] = []
     tools = {
-        "vrcforge_read_probe": {"name": "vrcforge_read_probe", "description": "When to use: read. When NOT to use: write. Negative example: write.", "inputSchema": {"type": "object"}},
+        "vrcforge_read_probe": {"name": "vrcforge_read_probe", "effect": "read", "description": "When to use: read. When NOT to use: write. Negative example: write.", "inputSchema": {"type": "object"}},
         "vrcforge_write_probe": {"name": "vrcforge_write_probe", "write": True, "description": "When to use: write. When NOT to use: plan. Negative example: plan.", "inputSchema": {"type": "object"}, "_meta": {"permission": "Write"}},
     }
 
@@ -93,7 +93,7 @@ def test_gateway_read_and_supervised_write_return_operation_and_fresh_readback_c
     config.execution_mode = "auto"
     gateway.save_config(config)
 
-    gateway.register_tool("vrcforge_stage1_read", "Read one exact value.", "unity", lambda _args: {"ok": True, "value": 1})
+    gateway.register_tool("vrcforge_stage1_read", "Read one exact value.", "unity", lambda _args: {"ok": True, "value": 1}, write=False)
     gateway.register_external_mcp_unity_tool("vrcforge_stage1_read", "diagnostics")
     read_result = gateway.call_external_mcp_tool("vrcforge_stage1_read", {})
     assert read_result["operationId"].startswith("mcpread_")

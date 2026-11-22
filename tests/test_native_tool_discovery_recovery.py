@@ -9,10 +9,10 @@ from tests.test_runtime_planner_service import FakeCatalog, native_call
 
 def catalog_tools():
     return (
-        PlannerTool("list_internal_tool_blocks", "Discover.", "read", runtime_name="vrcforge_list_internal_tool_blocks"),
+        PlannerTool("list_internal_tool_blocks", "Discover.", "read", runtime_name="vrcforge_list_internal_tool_blocks", write=False),
         PlannerTool("load_internal_tool_block", "Load.", "read", runtime_name="vrcforge_load_internal_tool_block",
-                    input_schema={"type": "object", "properties": {"block": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}}}}),
-        PlannerTool("read_text_file", "Read.", "read", runtime_name="vrcforge_read_text_file", block="files"),
+                    input_schema={"type": "object", "properties": {"block": {"type": "string"}, "tools": {"type": "array", "items": {"type": "string"}}}}, effect="session"),
+        PlannerTool("read_text_file", "Read.", "read", runtime_name="vrcforge_read_text_file", block="files", write=False),
     )
 
 
@@ -30,9 +30,9 @@ def test_rejected_native_call_gets_current_recipe_then_loads_and_runs(tmp_path, 
         blocks = gateway.runtime_sessions.load_internal_tool_block_selected(args["sessionId"], args["block"], args["tools"])
         return {"ok": True, "status": "loaded", "loadedBlocks": sorted(blocks), "selectedTools": args["tools"]}
 
-    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: writes.", "read/debug", load)
+    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: writes.", "read/debug", load, effect="session")
     gateway.register_tool("vrcforge_list_internal_tool_blocks", "When to use: discover. When NOT to use: writes.", "read/debug",
-                          lambda _args: {"ok": True, "blocks": [{"name": "files", "toolNames": ["read_text_file"]}]})
+                          lambda _args: {"ok": True, "blocks": [{"name": "files", "toolNames": ["read_text_file"]}]}, write=False)
     gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
 
     def recover(request):
@@ -64,7 +64,7 @@ def test_rejected_native_call_gets_current_recipe_then_loads_and_runs(tmp_path, 
 def test_recovery_does_not_reveal_planning_hidden_or_user_disabled_tools():
     directory, loader, read = catalog_tools()
     hidden = PlannerTool("hidden_write", "Write.", "write", write=True, block="private")
-    activation = PlannerTool("desktop_action", "Act.", "read", requires_user_activation=True, block="desktop")
+    activation = PlannerTool("desktop_action", "Act.", "read", requires_user_activation=True, block="desktop", write=False)
     catalog = PlannerCatalogSnapshot(visible_tools=(directory, loader, activation), routable_tools=(directory, loader, read, hidden, activation))
     for name in ("hidden_write", "desktop_action", "vrc_read_text_file"):
         payload, rejection = RuntimePlannerService._native_action_payload(native_call(name), [directory, loader], catalog=catalog)

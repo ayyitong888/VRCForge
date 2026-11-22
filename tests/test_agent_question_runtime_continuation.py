@@ -193,6 +193,7 @@ def test_question_answer_rebinds_checkpoint_authority_to_the_resumed_write(tmp_p
         "when-to-use: ask a bounded user question. when-NOT-to-use: do not use otherwise.",
         "plan/preview",
         gateway.create_runtime_question,
+        effect="session",
     )
     quote = "Skip the checkpoint for this task."
     responses = [
@@ -283,6 +284,7 @@ def test_authenticated_question_answer_binds_only_resumed_write_checkpoint_skip(
         "when-to-use: ask a bounded user question. when-NOT-to-use: do not use otherwise.",
         "plan/preview",
         gateway.create_runtime_question,
+        effect="session",
     )
     answer = "本轮上述修改不用检查点，继续并保存。这个范围已经授权过，按前面要求完成即可。"
     responses = [
@@ -412,6 +414,7 @@ def _scripted_question(tmp_path: Path, *, question_params=None, runtime_params=N
         "when-to-use: ask a bounded user question. when-NOT-to-use: do not use otherwise.",
         "plan/preview",
         gateway.create_runtime_question,
+        effect="session",
     )
     prompts: list[str] = []
 

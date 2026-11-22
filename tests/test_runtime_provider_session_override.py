@@ -122,7 +122,7 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
     gateway.runtime_planner._model = model
     gateway.runtime_planner._turn = binding
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
-                          "plan/preview", gateway.create_runtime_question)
+                          "plan/preview", gateway.create_runtime_question, effect="session")
     replies = ([call("question", "vrcforge_ask_user", {"question": "Which one?"})] if suspension == "question"
                else [call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
                      call("write", "fixture_write", {"value": "x"})])

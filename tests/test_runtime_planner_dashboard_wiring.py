@@ -416,6 +416,7 @@ def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_l
         description="Inspect Unity status.",
         category="read/debug",
         block="diagnostics_build/compile_logs",
+        write=False,
     )
     snapshot = PlannerCatalogSnapshot(
         visible_tools=(visible,),
@@ -427,6 +428,7 @@ def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_l
                 description="Unavailable in this layer.",
                 category="read/debug",
                 block="diagnostics_build/compile_logs",
+                write=False,
             ),
         ),
     )

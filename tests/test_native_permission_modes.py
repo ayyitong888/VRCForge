@@ -68,7 +68,7 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
         tool_name, original.description, original.category,
         workflow.request_install, write=True,
     )
-    gateway.register_tool(loader.name, loader.description, loader.category, loader.handler)
+    gateway.register_tool(loader.name, loader.description, loader.category, loader.handler, write=False)
     gateway.approval_transactions.register_write_handler(
         "vrcforge_install_vpm_package", "Install the fixture package.", "medium",
         lambda args: installed.append((args["packageId"], args["preferredManager"])) or {"ok": True},
@@ -114,6 +114,7 @@ def _question_gateway(tmp_path: Path, replies: list[object]) -> tuple[AgentGatew
         "When to use: ask one bounded user question. When NOT to use: otherwise.",
         "plan/preview",
         gateway.create_runtime_question,
+        effect="session",
     )
     return gateway, model
 

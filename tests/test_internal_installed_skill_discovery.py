@@ -106,7 +106,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
 
 def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():
     catalog = PlannerCatalogSnapshot(
-        visible_tools=(PlannerTool(name="read_installed_skill", runtime_name="vrcforge_read_installed_skill", description="Read", category="read/debug"),),
+        visible_tools=(PlannerTool(name="read_installed_skill", runtime_name="vrcforge_read_installed_skill", description="Read", category="read/debug", write=False),),
         skills=tuple(
             PlannerSkill(name=name, source="user", skill_type="package", **flags)
             for name, flags in (
@@ -164,16 +164,16 @@ def test_shared_skill_runtime_names_route_through_registered_internal_alias(inst
 
 @pytest.mark.parametrize("requested,visible", [
     ("vrcforge_hidden", ()),
-    ("vrcforge_unknown", (PlannerTool(name="unknown", description="read", category="read/debug"),)),
+    ("vrcforge_unknown", (PlannerTool(name="unknown", description="read", category="read/debug", write=False),)),
     ("vrcforge_shared", (
-        PlannerTool(name="one", runtime_name="vrcforge_shared", description="read", category="read/debug"),
-        PlannerTool(name="two", runtime_name="vrcforge_shared", description="read", category="read/debug"),
+        PlannerTool(name="one", runtime_name="vrcforge_shared", description="read", category="read/debug", write=False),
+        PlannerTool(name="two", runtime_name="vrcforge_shared", description="read", category="read/debug", write=False),
     )),
     ("vrcforge_write", (PlannerTool(name="write_alias", runtime_name="vrcforge_write", description="write", category="write", write=True),)),
 ])
 def test_runtime_alias_never_exposes_hidden_inferred_ambiguous_or_write_tools(requested, visible):
     catalog = PlannerCatalogSnapshot(visible_tools=visible, routable_tools=(
-        PlannerTool(name="hidden", runtime_name="vrcforge_hidden", description="hidden", category="read/debug"),
+        PlannerTool(name="hidden", runtime_name="vrcforge_hidden", description="hidden", category="read/debug", write=False),
     ))
     planner = RuntimePlannerService(
         catalog=SimpleNamespace(read=lambda *_args, **_kwargs: catalog), desktop=SimpleNamespace(),

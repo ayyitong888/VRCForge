@@ -656,7 +656,7 @@ namespace VRCForge.Editor
         }
         internal sealed class ParameterStep { internal double TimeSeconds; internal string Name, Type; internal float Value; internal object Parameter; }
     }
-    [VRCForgeCommand(toolId: "vrc_start_runtime_observation", Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
+    [VRCForgeCommand(toolId: "vrc_start_runtime_observation", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "Start one finite GM parameter observation with real frame artifacts.", UsesContinuation = true, ContinuationAction = "vrc_get_runtime_observation", ContinuationTimeoutSeconds = 12)]
     public static class RuntimeObservationStartTool
     {
         public class Parameters

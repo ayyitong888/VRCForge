@@ -112,7 +112,7 @@ def test_native_child_project_read_rejects_foreign_alias_or_missing_parent_proje
     ])
     scans = []
     gateway.register_tool(tool_name, "Inspect a fixture project.", "read/debug",
-                          lambda params: scans.append(params) or {"ok": True})
+                          lambda params: scans.append(params) or {"ok": True}, write=False)
 
     with pytest.raises(AgentGatewayError, match="runtime-bound projectRoot|parent project"):
         _run(gateway, tmp_path, project_path=str(selected_project) if has_project else "")
@@ -131,7 +131,7 @@ def test_native_child_can_inspect_own_project_or_global_catalog(tmp_path, tool_n
     ])
     scans = []
     gateway.register_tool(tool_name, "Inspect project facts.", "read/debug",
-                          lambda params: scans.append(params) or {"ok": True})
+                          lambda params: scans.append(params) or {"ok": True}, write=False)
     assert _run(gateway, tmp_path, project_path=str(tmp_path) if has_project else "")["ok"]
     assert len(scans) == 1
     assert "project_path" not in scans[0]
@@ -160,7 +160,7 @@ def test_delegated_child_uses_parent_general_read_scope_not_model_text(tmp_path,
         reads.append(result)
         return result
 
-    child.register_tool("vrcforge_read_text_file", "Read scoped file.", "plan/preview", scoped_read)
+    child.register_tool("vrcforge_read_text_file", "Read scoped file.", "plan/preview", scoped_read, write=False)
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "children", gateway=child, lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers,
@@ -183,6 +183,7 @@ def test_delegated_child_uses_parent_general_read_scope_not_model_text(tmp_path,
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     gateway.register_tool(
         "vrcforge_delegate_subagent", "Delegate scoped read.", "plan/preview", server.delegate_sub_agent_runtime,
+        effect="session",
     )
     try:
         import asyncio
@@ -223,7 +224,7 @@ def test_parent_omitting_role_runs_general_readonly_child_without_project(tmp_pa
         fetches.append(arguments["url"])
         return {"ok": True, "url": url, "text": source_excerpt}
 
-    child.register_tool("vrcforge_web_fetch", "Read public documentation.", "read/debug", fetch)
+    child.register_tool("vrcforge_web_fetch", "Read public documentation.", "read/debug", fetch, write=False)
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "children", gateway=child, lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers,
@@ -236,6 +237,7 @@ def test_parent_omitting_role_runs_general_readonly_child_without_project(tmp_pa
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     parent.register_tool(
         "vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", server.delegate_sub_agent_runtime,
+        effect="session",
     )
     try:
         parent_result = parent.runtime_message({
@@ -293,7 +295,7 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
             return {"ok": False, "error": "Unreadable fixture package."}
         return inspect_outfit_package(arguments["packagePath"], max_entries=arguments["maxEntries"])
 
-    child.register_tool(inspect_tool, "When to use: inspect. When NOT to use: import.", "read/debug", inspect)
+    child.register_tool(inspect_tool, "When to use: inspect. When NOT to use: import.", "read/debug", inspect, write=False)
     request = {
         "role": "outfit_package_inspection",
         "displayName": "素材复核",
@@ -333,6 +335,7 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     parent.register_tool(
         "vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", server.delegate_sub_agent_runtime,
+        effect="session",
     )
     try:
         parent.runtime_message({
@@ -445,7 +448,7 @@ def test_package_child_continues_owner_scoped_source_and_delivers_latest_invento
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server.runtime_paths, "USER_DATA_DIR", tmp_path / "profile")
     gateway.register_tool(tool, "When to use: inspect the package. When NOT to use: import.",
-                          "read/debug", server.WARDROBE_OUTFIT_WORKFLOWS.inspect_outfit_package)
+                          "read/debug", server.WARDROBE_OUTFIT_WORKFLOWS.inspect_outfit_package, write=False)
     result = run_outfit_package_inspection(gateway, {
         **initial, "roleId": "outfit_package_inspection", "task": "Count all the materials.",
         "childSessionId": "child", "parentSessionId": "parent", "_taskSeed": {"turnId": "linked"},
@@ -504,7 +507,7 @@ def test_readonly_child_cannot_start_another_worker_even_with_full_permission(tm
     ])
     invoked = []
     _set_mode(gateway, "roslyn_full_auto")
-    gateway.register_tool(tool, "Delegate read-only work.", "plan/preview", lambda args: invoked.append(args))
+    gateway.register_tool(tool, "Delegate read-only work.", "plan/preview", lambda args: invoked.append(args), write=False)
 
     result = _run(gateway, tmp_path, allowed_tools=(tool,))
     assert not invoked
@@ -517,6 +520,7 @@ def _register_second_read_tool(gateway, invoked):
     gateway.register_tool(
         "vrcforge_search_text", "When to use: search selected text. When NOT to use: write.",
         "plan/preview", lambda params: invoked.append(("search", params)) or {"matches": []},
+        write=False,
     )
 
 
@@ -559,7 +563,7 @@ def test_scoped_child_can_follow_its_scan_receipt_without_reopening_the_package(
     gateway, model, _ = _child_gateway(tmp_path, [
         call("scan", tool, arguments), read_receipt, _finish,
     ])
-    gateway.register_tool(tool, "When to use: inspect. When NOT to use: import.", "read/debug", inspect)
+    gateway.register_tool(tool, "When to use: inspect. When NOT to use: import.", "read/debug", inspect, write=False)
     result = run_outfit_package_inspection(gateway, {
         **arguments, "roleId": "outfit_package_inspection", "task": "Inspect the selected package.",
         "childSessionId": "inspection-owner", "model": "fixture-child-model", "maxSteps": 4,

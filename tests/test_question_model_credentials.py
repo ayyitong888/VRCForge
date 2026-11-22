@@ -81,6 +81,7 @@ def test_answer_reaches_production_planner_model_port_without_credentials(tmp_pa
         "vrcforge_ask_user",
         "when-to-use: request a fixture answer. when-NOT-to-use: do not modify assets.",
         "plan/preview", gateway.create_runtime_question,
+        effect="session",
     )
 
     def model(prompt):

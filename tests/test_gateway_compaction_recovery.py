@@ -51,6 +51,40 @@ def test_compacted_route_omitted_from_summary_is_searchable_and_readable_by_sour
     assert len(model.requests) == 6
 
 
+def test_native_gateway_can_follow_history_hit_to_exact_ledger_receipt(tmp_path):
+    from tests.test_native_runtime_gateway import call, run, setup_gateway
+
+    source = "Archive original line: Product_ExtraVariant.unitypackage"
+    receipt_id = "action_exact_history_fixture"
+
+    def search(_request):
+        return call("search-owned-receipt", TOOL_NAME, {"historyQuery": "ExtraVariant Product"})
+
+    def page(request):
+        tool = next(message for message in reversed(request["messages"]) if message["role"] == "tool")
+        observation, = json.loads(tool["content"])["observations"]
+        return json.loads(observation["observation"].split("; retainedResultPage=", 1)[1])
+
+    def read(request):
+        hit, = page(request)["items"]
+        assert hit["receiptId"] == receipt_id
+        assert hit["nextRequest"]["arguments"]["receiptId"] == receipt_id
+        return call("read-owned-receipt", TOOL_NAME, {"receiptId": hit["receiptId"]})
+
+    def answer(request):
+        assert page(request)["text"] == source
+        return {"role": "assistant", "content": "Recovered by exact receipt ID."}
+
+    gateway, _, _ = setup_gateway(tmp_path, [search, read, answer])
+    gateway.runtime_runs.append({"event": "runtime_turn_completed", "sessionId": "history-lookup", "projectRoot": str(tmp_path),
+        "turnId": "original", "clientTurnId": "old", "steps": [{"actionId": receipt_id, "tool": "shell",
+            "modelInformation": {"retainedBy": "agent_tool_result_reader", "payload": {"text": source}},
+            "modelInformationRead": {"source": "owner_model"},
+        }]})
+    response = run(gateway, tmp_path, message="Recall the older package", sessionId="history-lookup")
+    assert response["plan"]["reply"] == "Recovered by exact receipt ID."
+
+
 def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
     fixture = _Fixture("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()

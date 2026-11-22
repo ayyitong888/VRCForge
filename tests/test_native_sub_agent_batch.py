@@ -138,6 +138,7 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         "vrcforge_delegate_subagent",
         "When to use: delegate a read. When NOT to use: write.",
         "plan/preview", delegate,
+        effect="session",
     )
     try:
         identity = {"sessionId": "batch-parent", "clientTurnId": "batch-input"}
@@ -283,6 +284,7 @@ def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeyp
         "When to use: attempt binding. When NOT to use: write.",
         "read/debug",
         lambda _args: {"ok": False, "status": "failed", "error": binding_error},
+        effect="session",
     )
     delivered = []
     release = threading.Event()
@@ -314,6 +316,7 @@ def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeyp
     gateway.register_tool(
         "vrcforge_delegate_subagent", "When to use: delegate a read. When NOT to use: write.",
         "plan/preview", server.delegate_sub_agent_runtime,
+        effect="session",
     )
     try:
         original = gateway.runtime_message({

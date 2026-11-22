@@ -53,7 +53,6 @@ namespace UnityEditor {
  }
 }
 namespace VRCForge.Core.MCP {
- [AttributeUsage(AttributeTargets.Class)] public sealed class VRCForgeCommandAttribute:Attribute {public VRCForgeCommandAttribute(string toolId){} public string Summary{get;set;}}
  [AttributeUsage(AttributeTargets.Property)] public sealed class VRCForgeInputAttribute:Attribute {public VRCForgeInputAttribute(string text){} public bool IsRequired{get;set;} public string DefaultLiteral{get;set;}}
  public sealed class VRCForgeToolResult { public string Kind,Code,Message;public object Payload; private VRCForgeToolResult(string k,string c,string m,object p){Kind=k;Code=c;Message=m;Payload=p;}
   public static VRCForgeToolResult Completed(string m,object p=null)=>new VRCForgeToolResult("completed","",m,p);
@@ -110,7 +109,7 @@ class Probe {
     output = tmp_path / "Probe.dll"
     command = [dotnet, str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{output}"]
     command += [f"-r:{path}" for path in packs[-1].glob("*.dll")]
-    command += [f"-r:{newtonsoft}", str(cs)]
+    command += [f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
     compiled = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     shutil.copy2(newtonsoft, tmp_path / "Newtonsoft.Json.dll")

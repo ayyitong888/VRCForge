@@ -21,6 +21,7 @@ def _catalog() -> tuple[PlannerTool, ...]:
             block=BLOCK,
             runtime_name="vrcforge_read_fx_state",
             input_schema={"type": "object", "properties": {"avatarPath": {"type": "string"}}},
+            write=False,
         ),
         PlannerTool(
             "read_fx_parameters",
@@ -29,6 +30,7 @@ def _catalog() -> tuple[PlannerTool, ...]:
             block=BLOCK,
             runtime_name="vrcforge_read_fx_parameters",
             input_schema={"type": "object", "properties": {"avatarPath": {"type": "string"}}},
+            write=False,
         ),
     )
 
@@ -137,6 +139,7 @@ def test_same_name_definition_change_is_reprojected() -> None:
         block=BLOCK,
         runtime_name="vrcforge_read_fx_state",
         input_schema={"type": "object", "properties": {"avatarPath": {"type": "string"}, "fresh": {"type": "boolean"}}},
+        write=False,
     )
     planner = _planner((changed, tools[1]))
     second = planner.native_result_observation(
@@ -154,6 +157,7 @@ def test_retained_projection_does_not_reexpose_tool_after_activation_permission_
         block=BLOCK,
         runtime_name="vrcforge_desktop_capture",
         requires_user_activation=True,
+        write=False,
     )
     snapshot = PlannerCatalogSnapshot(
         visible_tools=(hidden,),
@@ -192,6 +196,7 @@ def test_reload_after_history_definition_loss_rehydrates_and_call_tool_still_exe
     gateway.register_tool(
         "read_fx_state", "Read fixture FX state.", "read/debug",
         lambda params: invoked.append(params) or {"ok": True, "state": "fixture"},
+        write=False,
     )
     result = gateway.call_tool("read_fx_state", {"avatarPath": "Avatar"})
     assert result["ok"] is True

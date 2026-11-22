@@ -110,7 +110,7 @@ def test_native_progress_tool_maps_live_todo_before_next_model_request(tmp_path)
         {"role": "assistant", "content": "I added the fit task."},
     ])
     gateway.register_tool(tool, "When to use: add a TODO. When NOT to use: change the project.",
-                          "plan/preview", gateway.create_agent_progress)
+                          "plan/preview", gateway.create_agent_progress, write=False)
     seed_graph(gateway, "session", project, ("fit", "goal", "Adjust the fit"))
     assert "requirementIds" in UNITY_READ_TOOL_INPUT_SCHEMAS[tool]["properties"]
     gateway.runtime_message({"message": "Continue", "sessionId": "session", "clientTurnId": "turn",
@@ -135,7 +135,7 @@ def test_legacy_progress_tool_maps_decision_on_the_next_plan(tmp_path):
     graph = seed_graph(gateway, "general", "", ("check-first", "decision", "Check before mounting"))
     tool = "vrcforge_progress_replace"
     gateway.register_tool(tool, "When to use: replace TODOs. When NOT to use: change the project.",
-                          "plan/preview", gateway.replace_agent_progress)
+                          "plan/preview", gateway.replace_agent_progress, write=False)
     gateway.replace_agent_progress({"sessionId": "general", "projectRoot": str(tmp_path),
                                     "items": [{"id": "other-project", "title": "Unrelated project task"}]})
 

@@ -12,11 +12,11 @@ from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 class Catalog:
     def read(self, layer, *, project_context_active=True):
         tools = (
-            PlannerTool("read_installed_skill", "Read guide", "read", runtime_name="vrcforge_read_installed_skill"),
-            PlannerTool("load_internal_tool_block", "Load leaf", "read", runtime_name="vrcforge_load_internal_tool_block"),
-            PlannerTool("descriptor", "Read descriptor", "read", block="avatar/hierarchy"),
-            PlannerTool("controls", "Read controls", "read", block="avatar/hierarchy"),
-            PlannerTool("fx", "Read FX", "read", block="behavior/animation"),
+            PlannerTool("read_installed_skill", "Read guide", "read", runtime_name="vrcforge_read_installed_skill", write=False),
+            PlannerTool("load_internal_tool_block", "Load leaf", "read", runtime_name="vrcforge_load_internal_tool_block", effect="session"),
+            PlannerTool("descriptor", "Read descriptor", "read", block="avatar/hierarchy", write=False),
+            PlannerTool("controls", "Read controls", "read", block="avatar/hierarchy", write=False),
+            PlannerTool("fx", "Read FX", "read", block="behavior/animation", write=False),
         )
         return PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools)
 
@@ -27,7 +27,7 @@ def make_gateway(root, replies):
     gateway.runtime_planner._catalog = Catalog()
     gateway.register_tool("vrcforge_read_installed_skill", "When to use: guide. When NOT to use: write.",
                           "read/debug", lambda args: {"ok": True, "schema": "vrcforge.installed_skill.v1",
-                              "name": "fixture", "allowedTools": ["descriptor", "controls", "fx"]})
+                              "name": "fixture", "allowedTools": ["descriptor", "controls", "fx"]}, write=False)
 
     def load(args):
         loaded.append(deepcopy(args))
@@ -35,10 +35,10 @@ def make_gateway(root, replies):
         return {"ok": True, "status": "loaded", "block": args["block"],
                 "selectedTools": args["tools"], "exposureLayer": args.get("exposureLayer", "planning")}
 
-    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: scan.", "read/debug", load)
+    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: scan.", "read/debug", load, effect="session")
     for name in ("descriptor", "controls", "fx"):
         gateway.register_tool(name, "When to use: read fixture. When NOT to use: write.", "read/debug",
-                              lambda args, name=name: scanned.append(name) or {"ok": True, "summary": name + " verified"})
+                              lambda args, name=name: scanned.append(name) or {"ok": True, "summary": name + " verified"}, write=False)
     return gateway, model, loaded, scanned
 
 

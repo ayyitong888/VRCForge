@@ -179,3 +179,22 @@ def test_legacy_history_needs_project_proof_before_cross_provider_adoption(tmp_p
     with pytest.raises(ValueError, match="does not belong"):
         state.prepare_project_history("s", foreign, "new-route", "b" * 64, frozen=old, scoped_source=True)
     assert owner(tmp_path).native_conversation("s", binding=binding)["messages"] == old["messages"]
+
+
+def test_restart_distinguishes_parallel_reads_from_unstarted_write(tmp_path):
+    state = owner(tmp_path)
+    state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
+    state.append_native_assistant("s", binding="b", message={"role": "assistant", "tool_calls": [
+        {"id": identity, "type": "function", "function": {"name": "fixture", "arguments": "{}"}}
+        for identity in ("read-c", "read-b", "read-a", "write")
+    ]})
+    state.mark_native_dispatch("s", binding="b", call_id="read-c")
+    state.mark_native_parallel_reads("s", binding="b", call_ids=["read-b", "read-a"])
+    state.settle_native_call("s", binding="b", call_id="read-c", content='{"status":"ok"}')
+    state.mark_native_dispatch("s", binding="b", call_id="read-b")
+
+    fresh = owner(tmp_path).begin_native_turn("s", binding="b", turn_id="next", message="continue")
+    results = [(item["tool_call_id"], json.loads(item["content"])["status"])
+               for item in fresh["messages"] if item["role"] == "tool"]
+    assert results == [("read-c", "ok"), ("read-b", "execution_unknown"),
+                       ("read-a", "execution_unknown"), ("write", "not_executed")]

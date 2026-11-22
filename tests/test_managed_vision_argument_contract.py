@@ -129,9 +129,9 @@ def test_native_invalid_audit_can_correct_and_finish(tmp_path, multi):
     dispatched = []
     if multi:
         gateway.register_tool("vrcforge_capture_multi_screenshot", "When to use: capture. When NOT to use: audit.",
-                              "read/debug", lambda params: {"ok": True, "captureReceipt": "fixture-capability"})
+                              "read/debug", lambda params: {"ok": True, "captureReceipt": "fixture-capability"}, write=False)
     gateway.register_tool(audit_tool, "When to use: audit. When NOT to use: capture.",
-                          "read/debug", lambda params: dispatched.append(params) or {"ok": True, "audit": {"status": "pass"}})
+                          "read/debug", lambda params: dispatched.append(params) or {"ok": True, "audit": {"status": "pass"}}, write=False)
     result = run(gateway, tmp_path, message="Audit the latest managed screenshot")
     assert len(dispatched) == 1, str((result["plan"], result["steps"]))
     assert "prompt" not in dispatched[0]

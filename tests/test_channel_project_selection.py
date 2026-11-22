@@ -6,7 +6,9 @@ from channel_project_selection import register_channel_project_selection, TOOL_N
 
 class G:
     def __init__(self): self.tools={}
-    def register_tool(self,n,d,c,h): self.tools[n]=(d,c,h)
+    def register_tool(self,n,d,c,h,*,effect):
+        assert effect == "session"
+        self.tools[n]=(d,c,h)
     def consume_runtime_task_link(self,p):
         if p.pop("ok",False): return ({"sessionId":"s","clientTurnId":"t","projectRoot":""},"s")
         return None,""
@@ -62,7 +64,7 @@ def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     # App bootstrap owns this standard tool; the registry always adds its Unity alias.
     def unexpected_shell(_params):
         raise AssertionError("project selection must not execute a shell")
-    gateway.register_tool("vrcforge_execute_shell", "Test-only shell sentinel.", "read/debug", unexpected_shell)
+    gateway.register_tool("vrcforge_execute_shell", "Test-only shell sentinel.", "read/debug", unexpected_shell, write=False)
     gateway.config_path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(host, "_RUNTIME_PROFILED_TOOL_REGISTRY", host._build_runtime_profiled_tool_registry())

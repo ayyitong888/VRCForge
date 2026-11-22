@@ -49,10 +49,10 @@ def test_original_core_error_reaches_next_native_request_and_external_caller(tmp
 
     handler = dashboard.read_component_property_sync if lane == "scalar" else throw
     if lane == "entrypoint_exception":
-        gateway.register_tool("fixture_leaf", "When to use: read. When NOT to use: write.", "plan/preview", throw)
+        gateway.register_tool("fixture_leaf", "When to use: read. When NOT to use: write.", "plan/preview", throw, write=False)
         handler = lambda values: gateway.runtime_skills._execute_skill_entrypoint(
             {"allowedTools": ["fixture_leaf"]}, "fixture_leaf", values, "replay", gateway.ensure_config(), "")
-    gateway.register_tool(name, "When to use: read. When NOT to use: write.", "plan/preview", handler)
+    gateway.register_tool(name, "When to use: read. When NOT to use: write.", "plan/preview", handler, write=False)
     with patch.object(dashboard, "load_dashboard_settings", lambda *_args, **_kwargs: _settings(tmp_path)), \
          patch.object(agent, "UnityMcpCoreClient", CoreClient), \
          patch.object(agent, "probe_unity_reload_dialog", lambda *_args: {}):
@@ -80,7 +80,7 @@ def test_exception_raw_evidence_uses_existing_model_result_paging(tmp_path):
             cause_code="unity_core_tool_rejected", raw_result=raw)
     gateway, model, _ = setup_gateway(tmp_path, [call("read", "fixture_exception", {}),
         {"role": "assistant", "content": "The missing field must be corrected."}])
-    gateway.register_tool("fixture_exception", "When to use: read. When NOT to use: write.", "plan/preview", throw)
+    gateway.register_tool("fixture_exception", "When to use: read. When NOT to use: write.", "plan/preview", throw, write=False)
     result = run(gateway, tmp_path, maxAgenticTurns=3)
     receipt = next(m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "read")
     assert len(receipt["content"]) < 30000
@@ -101,7 +101,7 @@ def test_typed_parameter_error_details_and_correction_reach_next_request(tmp_pat
         raise error
     gateway, model, _ = setup_gateway(tmp_path, [call("invalid", "fixture_validation", {"componentIndex": -1}),
         {"role": "assistant", "content": "Correct componentIndex before retrying."}])
-    gateway.register_tool("fixture_validation", "When to use: inspect. When NOT to use: write.", "plan/preview", reject)
+    gateway.register_tool("fixture_validation", "When to use: inspect. When NOT to use: write.", "plan/preview", reject, write=False)
     assert gateway.runtime_skills.execute("fixture_validation", {"componentIndex": -1}, "internal")["outcome"]["cause"]["category"] == "ValueError"
     run(gateway, tmp_path, maxAgenticTurns=3)
     message = next(m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "invalid")

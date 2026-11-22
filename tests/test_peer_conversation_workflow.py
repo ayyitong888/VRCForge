@@ -192,11 +192,13 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
             "When NOT to use: access another scope.",
             "plan/preview" if method != "read_conversation" else "read/debug",
             lambda params, name=method: tool(name, params),
+            write=False,
         )
 
     gateway.register_tool(
         "vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.",
         "read/debug", host.load_internal_tool_block,
+        effect="session",
     )
     gateway.runtime_planner._catalog = host._RuntimePlannerCatalog()
 

@@ -265,7 +265,7 @@ def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_
                                   ({"controllerIndex": 1, "layerIndex": 0, "layerName": "Target"},))
 
     name = "vrcforge_runtime_observation_selector_fixture"
-    gateway.register_tool(name, "Selector error fixture.", "unity", reject)
+    gateway.register_tool(name, "Selector error fixture.", "unity", reject, write=False)
     gateway.register_external_mcp_unity_tool(name, "diagnostics")
     response = _external_mcp_call(create_agent_mcp_app(gateway), "tools/call",
                                   {"name": name, "arguments": {}},

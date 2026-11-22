@@ -6,6 +6,7 @@ from typing import Any, Callable, Protocol
 
 from agent_tool_result_contract import normalize_agent_tool_result
 from tool_failure_guidance import search_error
+from tool_effect import ToolEffect
 from external_tool_result_contract import (
     build_external_tool_error,
     canonical_result_facts,
@@ -63,6 +64,8 @@ class RuntimeSkillTool(Protocol):
     description: str
     category: str
     write: bool
+    effect: ToolEffect | None
+    effective_effect: ToolEffect
     advanced: bool
     requires_user_activation: bool
     handler: Callable[[dict[str, Any]], Any]
@@ -215,8 +218,11 @@ class AgentRuntimeSkillExecutor:
         )
         direct_write_tool = tool.name in self._ports.direct_write_tools
         if (
-            tool.name in self._ports.blocked_skills
-            or (read_scope is not None and (tool.write or tool.requires_user_activation or direct_write_tool))
+            tool.effect is None
+            or tool.name in self._ports.blocked_skills
+            or (read_scope is not None and (
+                tool.effective_effect is ToolEffect.WRITE or tool.requires_user_activation or direct_write_tool
+            ))
             or (tool.write and not user_activated_tool and not direct_write_tool)
             or (
                 tool.category not in self._ports.direct_categories
@@ -519,6 +525,12 @@ class AgentRuntimeSkillExecutor:
                 return payload
             tool_name = str(step.get("tool") or "")
             registered_tool = self._ports.tool_for_name(tool_name)
+            if registered_tool is not None and registered_tool.effect is None:
+                payload.update({
+                    "ok": False, "status": "blocked", "failedStep": index,
+                    "error": f"Tool {tool_name} has no effect declaration.",
+                })
+                break
             arguments = step.get("arguments", {})
             if not isinstance(arguments, dict):
                 payload.update(
@@ -676,9 +688,14 @@ class AgentRuntimeSkillExecutor:
                 "error": "Entrypoint requires approval or is not callable directly.",
             }
         if (
-            tool.name in self._ports.blocked_skills
+            tool.effect is None
+            or tool.name in self._ports.blocked_skills
             or tool.write
-            or (read_scope is not None and (tool.requires_user_activation or tool.name in self._ports.direct_write_tools))
+            or (read_scope is not None and (
+                tool.effective_effect is ToolEffect.WRITE
+                or tool.requires_user_activation
+                or tool.name in self._ports.direct_write_tools
+            ))
             or tool.category not in self._ports.direct_categories
         ):
             return {

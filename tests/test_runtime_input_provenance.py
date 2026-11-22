@@ -45,7 +45,7 @@ def test_only_actual_human_input_grants_scope_and_is_retained_as_user(tmp_path, 
         reads.append(result)
         return result
 
-    gateway.register_tool("vrcforge_read_text_file", "Read scoped file.", "plan/preview", inspect)
+    gateway.register_tool("vrcforge_read_text_file", "Read scoped file.", "plan/preview", inspect, write=False)
     try:
         if source in {"approval", "question-wrapper", "question-reply"}:
             continuation = {"source": "approval_finished" if source == "approval" else "question_answered"}

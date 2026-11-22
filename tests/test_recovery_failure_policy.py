@@ -312,7 +312,7 @@ def test_native_restore_failure_stops_before_second_provider_call(tmp_path):
         lambda _: (_ for _ in ()).throw(AssertionError("Automatic retry/model continuation occurred")),
     ])
     gateway.register_tool("vrcforge_restore_checkpoint", "When to use: restore. When NOT to use: read.",
-                          "plan/preview", lambda _: receipt)
+                          "plan/preview", lambda _: receipt, write=False)
     result = run(gateway, tmp_path, message="Restore this checkpoint", exposureLayer="execution")
     assert len(model.requests) == 1
     assert result["plan"]["continueLoop"] is False

@@ -76,7 +76,7 @@ def test_skill_delegate_reads_only_parent_granted_fixture_files(tmp_path):
         read_results.append(result["text"])
         return result
 
-    gateway.register_tool("vrcforge_read_text_file", "Read test files.", "read/debug", read_fixture)
+    gateway.register_tool("vrcforge_read_text_file", "Read test files.", "read/debug", read_fixture, write=False)
     payload = {"toolName": "vrcforge_read_text_file", "projectPath": str(parent),
                "_generalReadRoots": (str(parent),)}
     result = run_skill_delegate(gateway.runtime_skills, {
@@ -100,7 +100,7 @@ def test_skill_delegate_does_not_dispatch_runtime_controls(tmp_path, tool_name, 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     dispatched = []
     gateway.register_tool(tool_name, "Fixture control.", "plan/preview",
-                          lambda params: dispatched.append(params) or {"ok": True})
+                          lambda params: dispatched.append(params) or {"ok": True}, write=False)
     requested_tool = tool_name
     if wrapped:
         requested_tool = "read-only-wrapper"

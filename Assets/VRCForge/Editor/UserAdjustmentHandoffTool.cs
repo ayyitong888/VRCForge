@@ -14,6 +14,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_user_adjustment_handoff",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: prepare, finalize, or abort one exact supervised user-drag proxy. when-NOT-to-use: never resolve by hierarchy path or continue after Scene, Avatar, target, or proxy identity drift.")]
     public static class UserAdjustmentHandoffTool
     {

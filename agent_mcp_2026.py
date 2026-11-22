@@ -30,6 +30,7 @@ from external_tool_result_contract import build_external_tool_error
 from tool_failure_guidance import search_error
 from operation_context import public_tool_receipt
 from mcp_tool_descriptor import identity_scope
+from tool_effect import ToolEffect, descriptor_tool_effect
 from external_mcp_result_projection import RESOURCE_SELECTION, TOOL_SELECTION, project_prompt, project_resource, project_result, project_tool, resource_selection, resource_uri_without_selection, result_mode, result_resource_links, select_tools, tool_names
 
 
@@ -387,11 +388,8 @@ def _normalise_tool(tool: Mapping[str, Any]) -> JsonObject:
     elif schema.get("type") != "object":
         raise Mcp2026Error(-32603, "Tool catalogue inputSchema must be an object schema", 500)
     supplied_meta = tool.get("_meta") if isinstance(tool.get("_meta"), Mapping) else {}
-    is_write = bool(
-        tool.get("write")
-        or tool.get("requiresApproval")
-        or str(supplied_meta.get("permission") or "").strip().casefold() == "write"
-    )
+    effect = descriptor_tool_effect(tool)
+    is_write = effect is ToolEffect.WRITE
     summary = str(tool.get("description") or name).strip()
     if not all(section in summary for section in ("When to use:", "When NOT to use:", "Negative example:")):
         when_not = (
@@ -411,6 +409,7 @@ def _normalise_tool(tool: Mapping[str, Any]) -> JsonObject:
         "name": str(name),
         "description": summary,
         "inputSchema": dict(schema),
+        "effect": effect.value,
     }
     title = tool.get("title")
     if _is_nonempty_string(title):
@@ -419,16 +418,17 @@ def _normalise_tool(tool: Mapping[str, Any]) -> JsonObject:
     if isinstance(output_schema, Mapping):
         normalised["outputSchema"] = dict(output_schema)
     normalised["annotations"] = {
-        "readOnlyHint": not is_write,
+        "readOnlyHint": effect is ToolEffect.READ,
         "destructiveHint": False,
         "openWorldHint": False,
     }
     normalised["_meta"] = {
         **dict(supplied_meta),
-        "permission": str(supplied_meta.get("permission") or ("Write" if is_write else "ReadOnly")),
+        "effect": effect.value,
+        "permission": "Write" if is_write else "Session" if effect is ToolEffect.SESSION else "ReadOnly",
     }
     for key in (
-        "canonicalName", "mcpName", "legacyAliases", "domain", "effect", "whenToUse",
+        "canonicalName", "mcpName", "legacyAliases", "domain", "whenToUse",
         "whenNotToUse", "negativeExamples", "permission", "sideEffects", "idempotency",
         "syncMode", "requiredIdentity", "requiredResources", "producedResources", "approval",
         "checkpoint", "rollback", "freshReadback", "errorModel", "catalogGeneration",
@@ -819,12 +819,7 @@ class Mcp2026Router:
                     else None
                 )
                 descriptor = catalogue.get(str(resolved_tool_name)) or catalogue.get(str(tool_name)) or {}
-                descriptor_meta = descriptor.get("_meta") if isinstance(descriptor.get("_meta"), Mapping) else {}
-                is_write = bool(
-                    descriptor.get("write")
-                    or descriptor.get("requiresApproval")
-                    or str(descriptor_meta.get("permission") or "").strip().casefold() == "write"
-                )
+                is_write = descriptor_tool_effect(descriptor) is ToolEffect.WRITE
                 callback_result = public_tool_receipt(
                     await _resolve(self._tool_call(resolved_tool_name, dict(arguments))),
                     write=is_write,

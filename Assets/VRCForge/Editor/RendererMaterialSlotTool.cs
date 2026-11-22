@@ -12,6 +12,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_set_renderer_material_slot",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or replace exactly one Renderer.sharedMaterials slot with one persistent Assets/*.mat asset. Use for one generic renderer slot; do not use for batch or hierarchy-only targeting.")]
     public static class RendererMaterialSlotTool
     {

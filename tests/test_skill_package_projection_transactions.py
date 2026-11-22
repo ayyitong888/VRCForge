@@ -412,7 +412,7 @@ def test_package_enable_toggle_preserves_signed_projection_and_audit_identity(
     package = service.export_release(source, tmp_path / "toggle.vsk", key_pair.private_key_pem).package_path
     service.trust_signer(key_pair.fingerprint)
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True})
+    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True}, write=False)
     controller = _controller(service, _projection(gateway))
 
     imported = controller.import_package(

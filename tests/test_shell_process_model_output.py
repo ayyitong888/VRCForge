@@ -183,7 +183,7 @@ def test_poll_correction_requests_existing_tool_block_before_invocation(native):
     from tests.test_native_runtime_gateway import call
     from tests.test_runtime_planner_service import FakeModel, PlannerModelResult
 
-    loader = PlannerTool("load_internal_tool_block", "", "read", runtime_name="vrcforge_load_internal_tool_block")
+    loader = PlannerTool("load_internal_tool_block", "", "read", runtime_name="vrcforge_load_internal_tool_block", effect="session")
     process = PlannerTool("shell_process", "", "write", runtime_name="vrcforge_shell_process", write=True,
                           block="project_environment/shell")
     catalog = PlannerCatalogSnapshot(visible_tools=(loader, process))
@@ -193,7 +193,7 @@ def test_poll_correction_requests_existing_tool_block_before_invocation(native):
         desktop=None, model=FakeModel(PlannerModelResult(json.dumps(payload))),
     )
     if native:
-        control = PlannerTool("vrcforge_runtime_action", "", "control")
+        control = PlannerTool("vrcforge_runtime_action", "", "control", effect="session")
         receipt = call("wrong-poll", control.name, payload)
         admission, rejected = planner._native_action_payload(receipt, [control, loader], catalog=catalog)
         assert admission is None

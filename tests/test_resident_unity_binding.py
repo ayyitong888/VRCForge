@@ -11,7 +11,7 @@ from tests.test_runtime_planner_service import FakeCatalog
 
 def tool(description="When to use: bind. When NOT to use: approve. Negative example: binding never authorizes writes."):
     return PlannerTool("unity_bind_execution_target", description, "read",
-                       runtime_name="vrcforge_bind_execution_target", block="diagnostics_build/compile_logs")
+                       runtime_name="vrcforge_bind_execution_target", block="diagnostics_build/compile_logs", effect="session")
 
 
 def planner(tools):
@@ -69,7 +69,7 @@ def test_real_native_dispatch_can_bind_before_any_discovery(tmp_path):
     gateway, model, _ = setup_gateway(tmp_path, [call("bind", "unity_bind_execution_target", {}), finish])
     invoked = []
     gateway.register_tool("vrcforge_bind_execution_target", "When to use: bind. When NOT to use: approve.",
-                          "read/debug", lambda args: invoked.append(args) or {"ok": True})
+                          "read/debug", lambda args: invoked.append(args) or {"ok": True}, effect="session")
     catalog = PlannerCatalogSnapshot(visible_tools=(tool(),), routable_tools=(tool(),))
     gateway._runtime_planner._catalog = FakeCatalog(planning=catalog, execution=catalog)
     result = run(gateway, tmp_path)

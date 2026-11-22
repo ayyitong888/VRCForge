@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_prepare_checkpoint",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Inspect saved project state before VRCForge creates a disk rollback checkpoint. Never saves unsaved editor state. Internal safety tool."
     )]
     public static class CheckpointPrepareTool
@@ -800,6 +801,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_reload_after_checkpoint_restore",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Reload restored project scenes and refresh assets after VRCForge rollback. Internal safety tool."
     )]
     public static class CheckpointReloadTool

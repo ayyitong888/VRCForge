@@ -73,7 +73,7 @@ def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, e
     gateway.register_tool(start, "When to use: start once. When NOT to use: poll.", "write", begin, write=True)
     gateway.approval_transactions.register_write_handler(start, "Start observation", "medium", begin,
                                                          pre_write_checkpoint_required=False)
-    gateway.register_tool(poll, "When to use: poll. When NOT to use: start.", "plan/preview", read, polling=True)
+    gateway.register_tool(poll, "When to use: poll. When NOT to use: start.", "plan/preview", read, polling=True, write=False)
     clock = [0.0]
 
     def wait(seconds, **_):
@@ -126,7 +126,7 @@ def test_native_pending_start_without_route_can_use_registered_status_read(tmp_p
         return receipt('completed' if calls.count('poll') == 2 else 'pending')
     gateway.register_tool(start,'When to use: start observation. When NOT to use: poll.','write',begin,write=True)
     gateway.approval_transactions.register_write_handler(start,'Start observation','medium',begin,pre_write_checkpoint_required=False)
-    gateway.register_tool(poll,'When to use: poll observation. When NOT to use: start.','plan/preview',read,polling=True)
+    gateway.register_tool(poll,'When to use: poll observation. When NOT to use: start.','plan/preview',read,polling=True, write=False)
     monkeypatch.setattr(gateway, "_wait_for_provider_retry", lambda *_args, **_kwargs: True)
     result=gateway.runtime_message({'message':'Observe once and inspect the result','sessionId':'observation-session','clientTurnId':'observation-turn',
         'projectRoot':str(project),'maxAgenticTurns':5})

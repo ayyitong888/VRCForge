@@ -121,6 +121,7 @@ class _TestRuntimePlannerCatalog:
             description=str(value.description),
             category=str(value.category),
             write=bool(value.write),
+            effect=value.effect,
             advanced=bool(value.advanced),
             requires_user_activation=bool(value.requires_user_activation),
         )
@@ -4657,6 +4658,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Read a bounded test value.",
                 "read/debug",
                 lambda _params: {"ok": True, "status": "ready"},
+                write=False,
             )
             prompts: list[str] = []
             read_action_id = canonical_action_id("skill", "vrcforge_test_read", {})
@@ -4757,6 +4759,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Read a bounded test value.",
                 "read/debug",
                 lambda _params: {"ok": True},
+                write=False,
             )
             planner_calls = 0
 
@@ -4812,12 +4815,14 @@ class DashboardServerTests(unittest.TestCase):
                 "Read the first bounded test value.",
                 "read/debug",
                 lambda _params: {"ok": True, "status": "alpha"},
+                write=False,
             )
             gateway.register_tool(
                 "vrcforge_test_read_beta",
                 "Read the second bounded test value.",
                 "read/debug",
                 lambda _params: {"ok": True, "status": "beta"},
+                write=False,
             )
             planner_calls = 0
             compactor_calls = 0
@@ -4876,6 +4881,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Read a bounded test value.",
                 "read/debug",
                 lambda _params: {"ok": True, "status": "ready"},
+                write=False,
             )
             planner_calls = 0
 
@@ -5116,7 +5122,7 @@ class DashboardServerTests(unittest.TestCase):
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
                     "/api/app/doctor/fix/unity.mcp.package",
-                    json={"mode": "safe", "projectPath": r"C:\Unity\SelectedAvatar"},
+                    json={"mode": "safe", "projectPath": r"C:\FixtureProjects\SelectedAvatar"},
                 )
 
         self.assertEqual(response.status_code, 200)
@@ -5124,7 +5130,7 @@ class DashboardServerTests(unittest.TestCase):
         service.fix.assert_called_once_with(
             "unity.mcp.package",
             "safe",
-            {"selected_project_path": r"C:\Unity\SelectedAvatar"},
+            {"selected_project_path": r"C:\FixtureProjects\SelectedAvatar"},
         )
 
     def test_generic_doctor_fix_endpoint_emits_terminal_audit_for_service_errors(self) -> None:
@@ -5191,14 +5197,14 @@ class DashboardServerTests(unittest.TestCase):
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
                     "/api/app/doctor/fix/session.storage",
-                    json={"mode": "safe", "projectPath": r"C:\Unity\ActiveAvatar"},
+                    json={"mode": "safe", "projectPath": r"C:\FixtureProjects\ActiveAvatar"},
                 )
 
         self.assertEqual(response.status_code, 200)
         service.fix.assert_called_once_with(
             "session.storage",
             "safe",
-            {"selected_project_path": r"C:\Unity\ActiveAvatar"},
+            {"selected_project_path": r"C:\FixtureProjects\ActiveAvatar"},
         )
 
     def test_doctor_mcp_core_check_is_read_only_and_never_requests_a_package(self) -> None:
@@ -7261,6 +7267,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Must not run after Stop.",
                 "read/debug",
                 lambda _params: calls.append(next_tool) or {"ok": True, "status": "executed"},
+                write=False,
             )
             config = gateway.ensure_config()
             config.execution_mode = "roslyn_full_auto"
@@ -7391,12 +7398,14 @@ class DashboardServerTests(unittest.TestCase):
                 "Repeatable read fixture.",
                 "read/debug",
                 lambda _params: calls.append(first_tool) or {"ok": True, "status": "executed"},
+                write=False,
             )
             gateway.register_tool(
                 second_tool,
                 "Observation boundary fixture.",
                 "read/debug",
                 lambda _params: calls.append(second_tool) or {"ok": True, "status": "executed"},
+                write=False,
             )
             plans = iter(
                 [
@@ -7479,6 +7488,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Consecutive success fixture.",
                 "read/debug",
                 lambda _params: calls.append(tool) or {"ok": True, "status": "executed"},
+                write=False,
             )
             bind_test_runtime_planner(gateway, repeat_plan)
 
@@ -7577,7 +7587,7 @@ class DashboardServerTests(unittest.TestCase):
             def fail_tool(_params: dict) -> dict:
                 raise RuntimeError("bounded failure")
 
-            gateway.register_tool("vrcforge_test_bounded_failure", "Test failure.", "read/debug", fail_tool)
+            gateway.register_tool("vrcforge_test_bounded_failure", "Test failure.", "read/debug", fail_tool, write=False)
             repeated_plan = {
                 "summary": "retry the failed read",
                 "reply": "retrying",
@@ -7605,7 +7615,7 @@ class DashboardServerTests(unittest.TestCase):
             def fail_tool(_params: dict) -> dict:
                 raise RuntimeError("bounded failure")
 
-            gateway.register_tool("vrcforge_test_distinct_failure", "Test failure.", "read/debug", fail_tool)
+            gateway.register_tool("vrcforge_test_distinct_failure", "Test failure.", "read/debug", fail_tool, write=False)
             plans = [
                 {
                     "summary": "try a distinct input",
@@ -7659,6 +7669,7 @@ class DashboardServerTests(unittest.TestCase):
                     "Tool-call budget fixture.",
                     "read/debug",
                     lambda _params, current=name: calls.append(current) or {"ok": True},
+                    write=False,
                 )
                 plans.append(
                     {
@@ -7724,6 +7735,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Explicit model-turn budget fixture.",
                 "read/debug",
                 lambda params: calls.append(int(params["index"])) or {"ok": True},
+                write=False,
             )
             plan_index = 0
 
@@ -7765,6 +7777,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Explicit failed action fixture.",
                 "read/debug",
                 lambda _params: {"ok": False, "status": "failed", "error": "fixture failed"},
+                write=False,
             )
             bind_test_runtime_planner(
                 gateway,
@@ -7801,6 +7814,7 @@ class DashboardServerTests(unittest.TestCase):
                     "Budget visibility fixture.",
                     "read/debug",
                     lambda _params: {"ok": True},
+                    write=False,
                 )
                 planner = bind_test_runtime_planner(gateway, lambda _prompt: {})
                 gateway.runtime_observe = lambda **_kwargs: {
@@ -7860,12 +7874,13 @@ class DashboardServerTests(unittest.TestCase):
             def native_failure(_params):
                 raise RuntimeError("native inspection failed")
 
-            gateway.register_tool("vrcforge_test_native_failure", "Native failure fixture.", "read/debug", native_failure)
+            gateway.register_tool("vrcforge_test_native_failure", "Native failure fixture.", "read/debug", native_failure, write=False)
             gateway.register_tool(
                 "vrcforge_test_read_evidence",
                 "Read evidence fixture.",
                 "read/debug",
                 lambda _params: {"logs": "backend startup completed"},
+                write=False,
             )
             planner = bind_test_runtime_planner(gateway, lambda _prompt: {})
             plans = iter(
@@ -7925,6 +7940,7 @@ class DashboardServerTests(unittest.TestCase):
                     "Steer fixture.",
                     "read/debug",
                     lambda _params, current=name: calls.append(current) or {"ok": True},
+                    write=False,
                 )
 
             plans = iter(
@@ -8012,8 +8028,8 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(release_tool.wait(2))
                 return {"ok": True}
 
-            gateway.register_tool("vrcforge_test_running_tool", "Steer fixture.", "read/debug", running_tool)
-            gateway.register_tool("vrcforge_test_after_steer", "Steer fixture.", "read/debug", lambda _params: {"ok": True})
+            gateway.register_tool("vrcforge_test_running_tool", "Steer fixture.", "read/debug", running_tool, write=False)
+            gateway.register_tool("vrcforge_test_after_steer", "Steer fixture.", "read/debug", lambda _params: {"ok": True}, write=False)
             plans = iter([
                 {"summary": "run", "reply": "running", "planner": "test", "nextStep": "call_skill", "skillNeeded": True, "skillTool": "vrcforge_test_running_tool", "skillParams": {}, "continueLoop": True},
                 {"summary": "steered", "reply": "updated", "planner": "test", "nextStep": "call_skill", "skillNeeded": True, "skillTool": "vrcforge_test_after_steer", "skillParams": {}, "continueLoop": True},
@@ -8114,6 +8130,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Desktop bootstrap fixture.",
                 "read/debug",
                 lambda _params: calls.append("bootstrap") or {"applications": [], "windows": []},
+                write=False,
             )
             plans = []
             for index in range(3):
@@ -8123,6 +8140,7 @@ class DashboardServerTests(unittest.TestCase):
                     "Post-bootstrap budget fixture.",
                     "read/debug",
                     lambda _params, current=name: calls.append(current) or {"ok": True},
+                    write=False,
                 )
                 plans.append(
                     {
@@ -8173,6 +8191,7 @@ class DashboardServerTests(unittest.TestCase):
                 "Desktop bootstrap fixture.",
                 "read/debug",
                 lambda _params: calls.append("bootstrap") or {"applications": [], "windows": []},
+                write=False,
             )
             terminal = {
                 "summary": "done",

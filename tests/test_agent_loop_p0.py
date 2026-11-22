@@ -1169,6 +1169,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "context": gateway._mcp_resource_context.get(),
                 "target": copy.deepcopy(arguments["executionTarget"]),
             }) or {"ok": True, "data": {"executionTarget": copy.deepcopy(arguments["executionTarget"])}},
+            write=False,
         )
         plan_calls = []
 
@@ -2527,7 +2528,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 receipt.update(status="partial", nextRequest={"tool": tool, "arguments": {"offset": end}})
             return receipt
 
-        gateway.register_tool(tool, "Read a page of the fixture file.", "read/debug", read_page)
+        gateway.register_tool(tool, "Read a page of the fixture file.", "read/debug", read_page, write=False)
         self.addCleanup(gateway._tools.pop, tool)
 
         def plan(_message, _params, _observe, _history=None, *, loop_state=None, **_kwargs):

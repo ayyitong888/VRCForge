@@ -51,7 +51,7 @@ def test_same_child_resumes_two_tool_history_and_role_scope_is_applied(tmp_path)
     ])
     gateway.runtime_planner._turn = RoutedTurn()
     gateway.register_tool("vrcforge_read_other_file", "When to use: read. When NOT to use: write.",
-                          "plan/preview", lambda params: {"text": "outside role scope"})
+                          "plan/preview", lambda params: {"text": "outside role scope"}, write=False)
 
     first = _run(gateway, tmp_path, task="Initial child question", turn_id="initial-turn")
     assert first["ok"] is True

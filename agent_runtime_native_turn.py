@@ -189,6 +189,9 @@ class NativeRuntimeTurn:
         self._on_steer_consumed = on_steer_consumed
         self._queued_calls: list[dict[str, Any]] = []
         self._queued_failure_scopes: dict[str, str] = {}
+        self.on_call_settled: Callable[[Mapping[str, Any], str, str], None] | None = None
+        self.buffered_read_content: Callable[[str], str | None] | None = None
+        self._local_read_proposals: dict[str, tuple[str, dict[str, Any]] | None] = {}
         self.receipt_call_id = ""
         self.subagent_batch_call_ids: tuple[str, ...] = ()
         self._parked_subagent_calls = False
@@ -525,7 +528,7 @@ class NativeRuntimeTurn:
                 }
 
     def admit(self, receipt: dict[str, Any], *, tool_names: Iterable[str] = ()) -> None:
-        """Record one provider receipt; execution remains serial in the existing dispatcher."""
+        """Record one provider receipt before the dispatcher may admit any call."""
         if not self._binding:
             return
         self._state.append_native_assistant(self._session_id, binding=self._binding, message=receipt)
@@ -538,6 +541,7 @@ class NativeRuntimeTurn:
         self._queued_calls = copy.deepcopy(receipt.get("tool_calls") or [])
         self.receipt_call_id = self._queued_calls[0]["id"] if self._queued_calls else ""
         self._queued_failure_scopes.clear()
+        self._local_read_proposals.clear()
         public_content = receipt.get("content")
         self._queued_public_content = public_content if isinstance(public_content, str) else None
         self._queued_public_messages = public_assistant_messages(receipt)
@@ -569,7 +573,7 @@ class NativeRuntimeTurn:
         # Persist the dispatch marker before the call runs so a crash while the
         # tool executes settles as execution_unknown, never not_executed.
         self._state.mark_native_dispatch(self._session_id, binding=self._binding, call_id=str(call["id"]))
-        self._native_decision = {"ids": [call["id"]], "cursor": len(self._loop_state)}
+        self._native_decision = {"ids": [call["id"]], "calls": [call], "cursor": len(self._loop_state)}
         public_content = self._queued_public_content
         self._queued_public_content = None
         public_messages = self._queued_public_messages
@@ -588,13 +592,26 @@ class NativeRuntimeTurn:
 
     def reject_queued_receipt(self) -> None:
         """Bind one whole-receipt admission failure to every unexecuted call."""
-        self._native_decision = {"ids": [call["id"] for call in self._queued_calls], "cursor": len(self._loop_state)}
+        self._native_decision = {"ids": [call["id"] for call in self._queued_calls],
+                                 "calls": self._queued_calls.copy(), "cursor": len(self._loop_state)}
         self._queued_calls.clear()
 
     def classify_queued_calls(self, tools) -> None:
-        for call in self._queued_calls:
+        active_calls = self._native_decision.get("calls", ()) if self._native_decision else ()
+        for call in (*active_calls, *self._queued_calls):
             if call["id"] not in self._queued_failure_scopes:
                 self._queued_failure_scopes[call["id"]] = self._planner.queued_call_failure_scope(call, tools)
+                self._local_read_proposals[call["id"]] = self._planner.queued_local_read(call, tools)
+
+    def parallel_read_prefix(self):
+        if self._local_read_proposals.get(self.active_call_id) is not None:
+            for call in self._queued_calls[:3]:
+                if (proposal := self._local_read_proposals.get(call["id"])) is None:
+                    break
+                yield call["id"], *proposal
+
+    def mark_parallel_reads(self, call_ids: list[str]) -> None:
+        self._state.mark_native_parallel_reads(self._session_id, binding=self._binding, call_ids=call_ids)
 
     def prepare_admitted_batch(self, tools) -> None:
         self.classify_queued_calls(tools)
@@ -613,8 +630,33 @@ class NativeRuntimeTurn:
             if self._queued_failure_scopes.get(call["id"]) in keep_scopes:
                 remaining.append(call)
                 continue
-            self._state.settle_native_call(self._session_id, binding=self._binding, call_id=call["id"],
-                content=json.dumps({"status": "not_executed", "reason": reason, "observations": []}))
+            if self.buffered_read_content is not None and (content := self.buffered_read_content(call["id"])):
+                self._state.settle_native_call(self._session_id, binding=self._binding, call_id=call["id"], content=content)
+                continue
+            from agent_tool_result_contract import normalize_agent_tool_result
+
+            why = {
+                "batch_contains_invalid_call": "Another call in this model reply failed admission checks.",
+                "predecessor_not_successful": "A preceding call failed and this call was not independent of it.",
+            }.get(reason, f"The runtime ended this batch ({reason}).")
+            outcome = normalize_agent_tool_result(
+                {"ok": False, "error": {
+                    "type": "dependency", "code": reason,
+                    "summary": why,
+                    "nextActions": ["Inspect the preceding receipt. Reissue this call with any required evidence after resolving the failure."],
+                }},
+                fallback_summary=why, write=False,
+            )
+            self._state.settle_native_call(
+                self._session_id, binding=self._binding, call_id=call["id"],
+                content=json.dumps({
+                    "callId": call["id"], "status": "not_executed", "reason": reason,
+                    "what": "The runtime did not dispatch this call.", "why": outcome["why"],
+                    "next": outcome["next"], "observations": [],
+                }, ensure_ascii=False),
+            )
+            if self.on_call_settled is not None:
+                self.on_call_settled(call, "not_executed", reason)
         self._queued_calls = remaining
 
     def settle(self, terminal: Mapping[str, Any] | None = None, *, flush_steers: bool = True) -> None:
@@ -728,7 +770,8 @@ class NativeRuntimeTurn:
                     self._session_id,
                     binding=self._binding,
                     call_id=call_id,
-                    content=json.dumps(result, ensure_ascii=False),
+                    content=(self.buffered_read_content(call_id) if self.buffered_read_content is not None else None)
+                    or json.dumps(result, ensure_ascii=False),
                 )
             if not self._native_decision["ids"] and observations:
                 self._state.append_native_user(
@@ -740,6 +783,16 @@ class NativeRuntimeTurn:
                         + json.dumps(result, ensure_ascii=False)
                     ),
                 )
+            if self.on_call_settled is not None:
+                last = observations[-1] if observations else {}
+                last_outcome = last.get("outcome")
+                last_result = last.get("result")
+                outcome_status = last_outcome.get("status") if isinstance(last_outcome, Mapping) else None
+                status = str(outcome_status or last.get("status") or result.get("status") or "completed")
+                reason = str(last_result.get("code") or "") if isinstance(last_result, Mapping) else ""
+                for call in self._native_decision.get("calls", ()):
+                    self.on_call_settled(call, status, reason)
+            failed_scope = self._queued_failure_scopes.get(self.active_call_id)
             self._native_decision = None
             if any(
                 str((item.get("outcome") or {}).get("status") or item.get("status") or "")
@@ -757,6 +810,10 @@ class NativeRuntimeTurn:
                 keep_scopes = ("validation", "delegation", "local_read")
                 if admission_error:
                     keep_scopes += ("discovery", "project_read")
+                if failed_scope in {"local_read", "project_read"} and not terminal_map and not self.cancelled():
+                    # This read could not mutate project state. The owned progress
+                    # route still verifies its explicitly supplied prior receipts.
+                    keep_scopes += ("project_read", "progress_update")
                 self._settle_unexecuted("predecessor_not_successful", keep_scopes=keep_scopes)
         if terminal is not None:
             self._settle_unexecuted(str(terminal.get("nextStep") or "terminal"))

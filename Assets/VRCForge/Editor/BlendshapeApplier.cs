@@ -11,6 +11,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_apply_blendshapes",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Apply explicit blendshape weights to scene avatar renderers via a predefined VRCForge tool."
     )]
     public static class BlendshapeApplier

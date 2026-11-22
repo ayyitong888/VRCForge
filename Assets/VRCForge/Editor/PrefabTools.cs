@@ -13,6 +13,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_restore_safe_backup",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or restore files from a VRCForge-created backup snapshot with project identity and overwrite checks."
     )]
     public static class PrefabTools

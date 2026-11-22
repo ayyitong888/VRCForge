@@ -119,9 +119,9 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
     schema = planner_tool_input_schema('vrcforge_load_internal_tool_block')
     tools = (
         PlannerTool('load_internal_tool_block', 'Discover or load.', 'read',
-                    runtime_name='vrcforge_load_internal_tool_block', input_schema=schema),
-        PlannerTool('read_text_file', 'Read.', 'read', runtime_name='vrcforge_read_text_file', block=leaf),
-        PlannerTool('unused_read', 'Unrelated read.', 'read', runtime_name='vrcforge_unused_read', block=leaf),
+                    runtime_name='vrcforge_load_internal_tool_block', input_schema=schema, effect="session"),
+        PlannerTool('read_text_file', 'Read.', 'read', runtime_name='vrcforge_read_text_file', block=leaf, write=False),
+        PlannerTool('unused_read', 'Unrelated read.', 'read', runtime_name='vrcforge_unused_read', block=leaf, write=False),
     )
     monkeypatch.setattr(dashboard_server, 'AGENT_GATEWAY', gateway)
     monkeypatch.setattr(dashboard_server, '_internal_tool_block_leaves', lambda *args, **kwargs: [
@@ -132,7 +132,7 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
     def load(args):
         dispatched.append(args)
         return dashboard_server.load_internal_tool_block(args)
-    gateway.register_tool('vrcforge_load_internal_tool_block', 'When to use: browse. When NOT to use: write.', 'read/debug', load)
+    gateway.register_tool('vrcforge_load_internal_tool_block', 'When to use: browse. When NOT to use: write.', 'read/debug', load, effect="session")
     gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
     model.replies = iter([
         call('missing', 'load_internal_tool_block', {'block': leaf}),

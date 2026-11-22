@@ -27,6 +27,7 @@ def test_public_agent_gateway_tools_list_exposes_preview_and_write(tmp_path: Pat
         "Preview flattening one exact material variant.",
         "materials/preview",
         lambda _params: {"ok": True},
+        write=False,
     )
     gateway._write_handlers["vrcforge_flatten_material_variant"] = AgentWriteHandler(
         name="vrcforge_flatten_material_variant",

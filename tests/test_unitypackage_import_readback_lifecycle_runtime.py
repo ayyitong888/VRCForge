@@ -35,7 +35,6 @@ namespace UnityEditor {
 }
 namespace UnityEditor.PackageManager {public class PackageInfo {}}
 namespace VRCForge.Core.MCP {
- public class VRCForgeCommandAttribute:System.Attribute {public string Summary{get;set;} public VRCForgeCommandAttribute(string toolId){}}
  public class VRCForgeInputAttribute:System.Attribute {public bool IsRequired{get;set;} public VRCForgeInputAttribute(string description){}}
 
 }
@@ -167,7 +166,7 @@ def importer_probe(tmp_path_factory):
     cs = output / "Probe.cs"
     cs.write_text(production + STUBS + RUNNER, encoding="utf-8")
     dll = output / "Probe.dll"
-    command = [str(base / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:8.0", f"-out:{dll}", *[f"-r:{p}" for p in references[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
+    command = [str(base / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:8.0", f"-out:{dll}", *[f"-r:{p}" for p in references[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs"), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     shutil.copy2(newtonsoft, output / newtonsoft.name)

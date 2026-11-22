@@ -11,6 +11,7 @@ namespace VRCForge.Editor.Generic
 {
     [VRCForgeCommand(
         toolId: "vrc_save_asset",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "When to use: explicitly save one existing project asset by its Assets/... path after a user-requested edit. When NOT to use: never save all assets, save implicitly, or use for scenes; use vrc_scene_save for scenes. Negative example: do not call this merely because an asset is dirty.")]
     public static class UnityAssetSaveTool
     {

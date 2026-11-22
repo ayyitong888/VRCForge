@@ -16,7 +16,7 @@ def test_load_schema_exposes_optional_unique_exact_tool_names():
 
 def fixture():
     schema = {"type": "object", "properties": {"avatarPath": {"type": "string"}}, "required": ["avatarPath"]}
-    tools = tuple(PlannerTool(name=name, runtime_name="vrcforge_" + name, description=name + " description", category="read", block=block, input_schema=schema)
+    tools = tuple(PlannerTool(name=name, runtime_name="vrcforge_" + name, description=name + " description", category="read", block=block, input_schema=schema, write=False)
                   for name, block in [("core_probe", "core"), ("wanted_inspect", "domain/read"), ("other_inspect", "domain/read"), ("unloaded_inspect", "domain/other")])
     return service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools)))
 
@@ -65,7 +65,7 @@ def test_runtime_owned_parameter_selection_reaches_model_without_mutating_observ
 
 def test_selection_cannot_expose_tools_outside_visible_catalog_or_activation_gate():
     hidden = PlannerTool(name="hidden_probe", runtime_name="vrcforge_hidden_probe", description="hidden probe description",
-        category="read", block="domain/read", requires_user_activation=True)
+        category="read", block="domain/read", requires_user_activation=True, write=False)
     planner = service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(hidden,), computer_use_model_invocable=False)))
     prompt = planner._build_llm_plan_prompt("inspect", [], internal_tool_blocks=["domain/read"],
         observe={"internalToolSelections": {"domain/read": ["hidden_probe", "unregistered_write"]}})

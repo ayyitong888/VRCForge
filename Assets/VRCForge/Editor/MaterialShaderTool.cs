@@ -14,6 +14,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_set_material_shader",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or assign persistent project materials to named shaders, preserving authored render queue and override tags. When to use: one exact material selector, bounded pure asset assignments, keywordChanges, or declared scalar propertyChanges on one saved independent material. When NOT to use: renderer batches, mixed edit modes, or a material without persistent Assets identity."
     )]
     public static class MaterialShaderTool
@@ -1148,6 +1149,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_set_material_texture",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or assign an existing project Texture2D, optionally its textureScale/textureOffset, to exact persistent Material texture properties. When to use: verified Assets materials and shader texture properties, with optional finite x/y UV transforms. When NOT to use: do not edit pixels, shader vectors, mix batch and single selectors, create assets, or change a shader. Batches support 1..128 assignments with one checkpoint; single transforms use the same one-row batch receipt."
     )]
     public static class MaterialTextureTool

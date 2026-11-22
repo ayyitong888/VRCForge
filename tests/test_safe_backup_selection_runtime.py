@@ -20,7 +20,6 @@ def test_restore_missing_explicit_assets_replays_real_owner_before_any_copy(tmp_
 namespace UnityEngine {public static class Application {public static string dataPath;}}
 namespace UnityEditor {public static class AssetDatabase {public static void Refresh(){}}}
 namespace VRCForge.Core.MCP {
-class VRCForgeCommandAttribute:System.Attribute {public VRCForgeCommandAttribute(string toolId){} public string Summary{get;set;}}
 class VRCForgeInputAttribute:System.Attribute {public VRCForgeInputAttribute(string text){} public bool IsRequired{get;set;}}
 }
 namespace VRCForge.Editor {
@@ -78,7 +77,7 @@ static void Main(string[] args){
     base, compiler, refs, newtonsoft = toolchain()
     dll = tmp_path / "Probe.dll"
     command = [str(base / "dotnet.exe"), str(compiler), "/nologo", "/target:exe", f"/out:{dll}",
-               f"/r:{newtonsoft}", str(cs), *[f"/r:{p}" for p in refs.glob("*.dll")]]
+               f"/r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs"), *[f"/r:{p}" for p in refs.glob("*.dll")]]
     built = subprocess.run(command, capture_output=True, text=True, timeout=30)
     assert built.returncode == 0, built.stdout + built.stderr
     shutil.copy2(newtonsoft, tmp_path / newtonsoft.name)
@@ -142,7 +141,7 @@ static void Main(string[] args){
             {"role": "assistant", "content": "Correct the backup request before retrying."},
         ])
         gateway.register_tool("vrcforge_preview_restore_backup", "When to use: preview. When NOT to use: restore.",
-                              "plan/preview", lambda _, value=payload: value)
+                              "plan/preview", lambda _, value=payload: value, write=False)
         result = run(gateway, tmp_path, maxAgenticTurns=3)
         message = next(m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "preview")
         observation = json.loads(message["content"])["observations"][0]
@@ -152,7 +151,7 @@ static void Main(string[] args){
     config = gateway.ensure_config()
     config.enabled = True
     gateway.save_config(config)
-    gateway.register_tool(TOOL_NAME, "Inspect the real restore selection error.", "read/debug", lambda args: failures[args["case"]])
+    gateway.register_tool(TOOL_NAME, "Inspect the real restore selection error.", "read/debug", lambda args: failures[args["case"]], write=False)
     gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)
     for case, payload in failures.items():

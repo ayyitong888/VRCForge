@@ -20,10 +20,10 @@ def _tools():
     return (
         PlannerTool("unity_scan_materials", "Read avatar materials and their semantic properties.",
                     "read", runtime_name="vrcforge_scan_materials",
-                    block="appearance/materials_shaders"),
+                    block="appearance/materials_shaders", write=False),
         PlannerTool("unity_avatar_upload_readiness", "Inspect avatar upload readiness.",
                     "read", runtime_name="vrcforge_avatar_upload_readiness",
-                    block="diagnostics_build/build_runtime"),
+                    block="diagnostics_build/build_runtime", write=False),
     )
 
 
@@ -45,7 +45,7 @@ def test_native_admission_accepts_overlong_query_before_search_normalization():
     args = {"query": QUERY, "tools": []}
     assert validate_planner_tool_arguments(schema, args)["ok"]
     loader = PlannerTool("load_internal_tool_block", "Load a tool leaf.", "read",
-                         runtime_name="vrcforge_load_internal_tool_block", input_schema=schema)
+                         runtime_name="vrcforge_load_internal_tool_block", input_schema=schema, effect="session")
     action, error = RuntimePlannerService._native_action_payload(
         call("actual-overlong-search", "load_internal_tool_block", args), (loader,)
     )

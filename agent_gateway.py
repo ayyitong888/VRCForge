@@ -25,6 +25,7 @@ from external_mcp_tool_blocks import (
 import base64
 import asyncio
 import contextvars
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 from itertools import count
@@ -180,6 +181,7 @@ from general_agent_tools import (
     host_scope_roots,
 )
 from runtime_planner_service import RuntimePlannerService, validate_planner_tool_arguments
+from tool_effect import ToolEffect, declared_tool_effect
 from background_goal_runtime import (
     RepeatedFailureGuard,
     classify_runtime_step_failure,
@@ -451,12 +453,22 @@ class AgentTool:
     description: str
     category: str
     handler: ToolHandler
-    write: bool = False
+    write: bool | None = None
     advanced: bool = False
     requires_user_activation: bool = False
     polling: bool = False
     progress_diagnostic_fields: tuple[str, ...] = ()
     await_observation: Callable[[Callable, Callable], tuple[dict[str, Any], bool]] | None = None
+    effect: ToolEffect | str | None = None
+
+    def __post_init__(self) -> None:
+        self.effect = declared_tool_effect(self.effect, self.write)
+        if self.write is None:
+            self.write = self.effective_effect is ToolEffect.WRITE
+
+    @property
+    def effective_effect(self) -> ToolEffect:
+        return self.effect or ToolEffect.WRITE
 
 
 @dataclass
@@ -1575,14 +1587,16 @@ class AgentGateway:
 
         self.register_tool(
             RESULT_READER_TOOL,
-            "When to use: page retained data by resultRef and jsonPointer, look up an exact member with matchNameOrPath, recover a compacted message by messageId or an execution receipt by executionId, or search this conversation's compacted sources by historyQuery and read a match by archiveId. Honor scope and freshness. Owned expired references return needs_rescan. When NOT to use: do not read another session/project, files, credentials, or rerun a mutation. Negative example: guessing an ID cannot grant access. Legacy Unity result references remain current_turn only.",
+            "When to use: page retained data by resultRef and jsonPointer, look up an exact member with matchNameOrPath, recover a compacted message by messageId or a receipt by receiptId or executionId, or search this conversation by historyQuery and follow the match's nextRequest. Honor scope and freshness. Owned expired references return needs_rescan. When NOT to use: do not read another session/project, files, credentials, or rerun a mutation. Negative example: guessing an ID cannot grant access. Legacy Unity result references remain current_turn only.",
             "read/debug",
             lambda params: read_tool_result(params, sanitize=planner_policy.sanitize_planner_observation_text),
+            write=False,
         )
         self.register_tool(
             "vrcforge_exit_skill",
             "When to use: explicitly leave the exact active instruction Skill before returning to the original task or another Skill. Give its name and exit reason. When NOT to use: pending approvals/jobs, claiming a failed repair succeeded, or changing task permissions. Negative example: exiting cannot approve a write or complete the user's task.",
             "plan/preview", self._exit_runtime_skill,
+            effect="session",
         )
         if self._project_selection_request is not None:
             register_channel_project_selection(self, self._project_selection_request)
@@ -2628,12 +2642,14 @@ class AgentGateway:
         description: str,
         category: str,
         handler: ToolHandler,
-        write: bool = False,
+        write: bool | None = None,
         advanced: bool = False,
         requires_user_activation: bool = False,
         polling: bool = False,
         progress_diagnostic_fields: tuple[str, ...] = (),
         await_observation: Callable[[Callable, Callable], tuple[dict[str, Any], bool]] | None = None,
+        *,
+        effect: ToolEffect | str | None = None,
     ) -> None:
         self._tools[name] = AgentTool(
             name=name,
@@ -2646,6 +2662,7 @@ class AgentGateway:
             polling=polling,
             progress_diagnostic_fields=progress_diagnostic_fields,
             await_observation=await_observation,
+            effect=effect,
         )
 
     def register_external_mcp_unity_tool(self, name: str, block: str) -> None:
@@ -3301,6 +3318,7 @@ class AgentGateway:
         return self._stamp_shared_tool_definition(standardize_tool_descriptor(
             self._serialize_tool(tool, config),
             write=bool(tool.write),
+            effect=tool.effective_effect,
             block=owner_block,
             exposure_layer=layer,
         ))
@@ -3395,22 +3413,9 @@ class AgentGateway:
                 status_code=400,
             )
 
-        def counts(block: str) -> tuple[int, int]:
-            read_count = sum(
-                1
-                for tool in self._tools.values()
-                if self._external_mcp_read_tool_block(tool, config) == block
-            )
-            write_count = sum(
-                1
-                for handler in self._write_handlers.values()
-                if self._external_mcp_write_handler_block(handler, config) == block
-            )
-            return read_count, write_count
-
         def compact_tools(block: str) -> list[dict[str, str]]:
             items = [
-                {"name": tool.name, "shortName": tool.name.removeprefix("vrcforge_"), "mode": "read"}
+                {"name": tool.name, "shortName": tool.name.removeprefix("vrcforge_"), "mode": tool.effective_effect.value}
                 for tool in self._tools.values()
                 if self._external_mcp_read_tool_block(tool, config) == block
             ]
@@ -3421,26 +3426,26 @@ class AgentGateway:
             )
             return sorted(items, key=lambda item: item["name"])
 
+        def counts(items: list[dict[str, str]]) -> dict[str, int]:
+            return {f"{effect.value}ToolCount": sum(item["mode"] == effect.value for item in items) for effect in ToolEffect}
+
         children: list[dict[str, Any]] = []
         for index, block in enumerate(EXTERNAL_MCP_TOOL_BLOCK_ROOTS, start=1):
             descendants = EXTERNAL_MCP_TOOL_BLOCK_BRANCHES.get(block, ())
             if descendants:
                 branch_children = []
-                total_read = 0
-                total_write = 0
+                branch_items = []
                 for child_index, child in enumerate(descendants, start=1):
-                    read_count, write_count = counts(child)
-                    total_read += read_count
-                    total_write += write_count
+                    items = compact_tools(child)
+                    branch_items.extend(items)
                     branch_children.append(
                         {
                             "index": f"external.{index}.{child_index}",
                             "block": child,
                             "description": descriptions[child],
-                            "readToolCount": read_count,
-                            "writeToolCount": write_count,
-                            "toolNames": [item["name"] for item in compact_tools(child)],
-                            **({"tools": compact_tools(child)} if requested_block == child else {}),
+                            **counts(items),
+                            "toolNames": [item["name"] for item in items],
+                            **({"tools": items} if requested_block == child else {}),
                             "loadWith": {"method": "tools/list", "toolBlocks": [child]},
                         }
                     )
@@ -3449,22 +3454,20 @@ class AgentGateway:
                         "index": f"external.{index}",
                         "block": block,
                         "description": descriptions[block],
-                        "readToolCount": total_read,
-                        "writeToolCount": total_write,
+                        **counts(branch_items),
                         "children": branch_children,
                     }
                 )
                 continue
-            read_count, write_count = counts(block)
+            items = compact_tools(block)
             children.append(
                 {
                     "index": f"external.{index}",
                     "block": block,
                     "description": descriptions[block],
-                    "readToolCount": read_count,
-                    "writeToolCount": write_count,
-                    "toolNames": [item["name"] for item in compact_tools(block)],
-                    **({"tools": compact_tools(block)} if requested_block == block else {}),
+                    **counts(items),
+                    "toolNames": [item["name"] for item in items],
+                    **({"tools": items} if requested_block == block else {}),
                     "loadWith": {"method": "tools/list", "toolBlocks": [block]},
                 }
             )
@@ -3520,7 +3523,7 @@ class AgentGateway:
             return ""
         if tool.name.endswith("_request"):
             return ""
-        if tool.write or tool.advanced or tool.requires_user_activation:
+        if tool.effective_effect is ToolEffect.WRITE or tool.advanced or tool.requires_user_activation:
             return ""
         return block
 
@@ -5235,6 +5238,20 @@ class AgentGateway:
             raise AgentGatewayError("Agent Gateway is disabled in config/agent_gateway.json.", status_code=403)
 
         tool = self._tools.get(name)
+        if tool is not None and tool.effect is None:
+            raise AgentGatewayError(
+                f"Agent tool {name} has no effect declaration.",
+                status_code=403,
+                cause_code="tool_effect_not_declared",
+                failure_layer="gateway",
+                failure_phase="routing",
+                operation_kind="write",
+                tool=name,
+                tool_routing_started=False,
+                mutation_started=False,
+                committed=False,
+                commit_state="not_started",
+            )
         if not tool or not self._tool_visible(tool, config):
             raise AgentGatewayError(f"Unknown or unavailable agent tool: {name}", status_code=404)
 
@@ -5252,6 +5269,7 @@ class AgentGateway:
             ) from exc
         request_id = f"call_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
         started_at = time.perf_counter()
+        invocation_started_at = utc_now_iso()
         params_summary = self._tool_params_audit(name, params)
         user_constraints = self.read_user_constraints()
         tool_params = self._inject_user_constraints(params, tool, user_constraints)
@@ -5283,6 +5301,10 @@ class AgentGateway:
                 "requestId": request_id,
                 "tool": name,
                 "agent": agent_name,
+                "modelReplyOrdinal": None,
+                "effect": tool.effective_effect.value,
+                "startedAt": invocation_started_at,
+                "endedAt": utc_now_iso(),
                 "paramsSummary": params_summary,
                 "resultSummary": result_summary,
                 "durationMs": duration_ms,
@@ -5350,6 +5372,10 @@ class AgentGateway:
                 "requestId": request_id,
                 "tool": name,
                 "agent": agent_name,
+                "modelReplyOrdinal": None,
+                "effect": tool.effective_effect.value,
+                "startedAt": invocation_started_at,
+                "endedAt": utc_now_iso(),
                 "paramsSummary": params_summary,
                 "resultSummary": {"status": "error"},
                 "durationMs": duration_ms,
@@ -7261,8 +7287,9 @@ class AgentGateway:
                     "archiveCount": len(entries),
                     "reader": reader,
                     "sourceLookup": "Before narrowing an unresolved choice from a summary, check the original sources. "
-                                    "Use read_tool_result(historyQuery=<literal term from the task or source>) or "
-                                    "read_tool_result(archiveId=<sourceDigest:recordIndex>). Try another source term if needed.",
+                                    "Use read_tool_result(historyQuery=<keywords from the task or source>) or "
+                                    "read_tool_result(receiptId=<exact tool receipt ID>). Follow a history match's nextRequest for the matching text. "
+                                    "An archiveId is a source row pointer. Try another source term if needed.",
                 }
             catalog = recovery_catalogs[catalog_key]
             return "Bounded historical context recovery catalog (data):\n" + json.dumps(
@@ -7273,6 +7300,11 @@ class AgentGateway:
 
         def current_recoveries():
             return native_turn.recoveries() if native_binding else accepted_recovery
+
+        def current_history_receipts(receipt_id: str | None):
+            return self._runtime_run_ledger.iter_history_receipts(
+                session_id=session_id, project_root=project_root, receipt_id=receipt_id,
+            )
 
         def read_handoff_record(key: str, identity: str) -> dict[str, Any] | None:
             if key == "messageId":
@@ -7373,11 +7405,12 @@ class AgentGateway:
             message_id: str = "",
             capture_result: object = None,
             timing: dict[str, Any] | None = None,
+            call_trace: dict[str, Any] | None = None,
         ) -> None:
             """Persist the visible runtime order without prompts, CoT, or raw arguments."""
             nonlocal previous_timeline_timing
             sequence = len(timeline)
-            payload: dict[str, Any] = {}
+            payload: dict[str, Any] = dict(call_trace or {})
             for key, value, limit in (
                 ("label", label, 160),
                 ("summary", summary, 1000),
@@ -7772,6 +7805,204 @@ class AgentGateway:
             })
             return planner_argument_failures >= RUNTIME_PLANNER_ARGUMENT_MAX_ATTEMPTS
 
+        def bind_action_arguments(action_kind: str, planned_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            execution_arguments = dict(arguments)
+            if action_kind == "skill" and planned_tool in _EXTERNAL_GENERAL_READ_TOOLS:
+                # General projectPath describes the source workspace, not the
+                # Unity execution target. Resolve it without granting access:
+                # the handler still checks only server-owned allowed roots.
+                source_root = str(execution_arguments.get("projectPath") or "").strip()
+                source_path = str(execution_arguments.get("path") or "").strip()
+                if source_root and source_path and not Path(source_path).is_absolute():
+                    execution_arguments["path"] = str(Path(source_root) / source_path)
+            elif action_kind in {"write", "skill"} and (project_root or agent_name == "sub-agent"):
+                schema_tool = (
+                    planned_tool
+                    if planned_tool.startswith("vrcforge_")
+                    else f"vrcforge_{planned_tool}"
+                )
+                schema = (
+                    canonical_unity_write_tool_input_schema(schema_tool)
+                    if action_kind == "write"
+                    else canonical_unity_read_tool_input_schema(schema_tool)
+                )
+                execution_arguments = bind_runtime_unity_project(
+                    schema,
+                    execution_arguments,
+                    project_root,
+                    child_scope=agent_name == "sub-agent",
+                    allow_projectless=schema_tool == "vrcforge_project_catalog_registration_status",
+                )
+            return execution_arguments
+
+        finished_native_calls: set[str] = set()
+
+        def count_model_reply() -> bool:
+            task_loop.model_turns_used += 1
+            limit = task_loop.budget_policy.max_model_turns
+            return limit is None or task_loop.model_turns_used < limit
+
+        def tool_call_trace(tool_name: str, *, call_id: str = "", ordinal: int | None = None) -> dict[str, Any]:
+            definition = self._tools.get(tool_name)
+            effect = definition.effective_effect if definition is not None else (
+                ToolEffect.SESSION if tool_name in {"vrcforge_runtime_action", "load_internal_tool_block", "unload_internal_tool_block"}
+                else ToolEffect.WRITE
+            )
+            return {"toolCallId": call_id or None, "modelReplyOrdinal": ordinal,
+                    "effect": effect.value, "startedAt": utc_now_iso()}
+
+        def record_untraced_call(call: Mapping[str, Any], status: str, reason: str) -> None:
+            call_id = str(call["id"])
+            if call_id in finished_native_calls:
+                return
+            function = ensure_dict(call.get("function"))
+            name = str(function.get("name") or "")
+            if name == "call_tool" and isinstance(function.get("arguments"), str):
+                try:
+                    proposed = ensure_dict(json.loads(function["arguments"])).get("tool")
+                except json.JSONDecodeError:
+                    proposed = None
+                if isinstance(proposed, str):
+                    resolved = proposed if proposed.startswith("vrcforge_") else "vrcforge_" + proposed
+                    if resolved in self._tools:
+                        name = resolved
+            trace = tool_call_trace(name, call_id=call_id, ordinal=task_loop.model_turns_used or None)
+            trace.update(endedAt=trace["startedAt"], dispatchStarted=False)
+            action_id = native_call_action_id(turn_id, call_id)
+            if name == "vrcforge_runtime_action" and not reason:
+                # Final replies and other transport controls have an audit receipt.
+                # Preserve the conversation UI's assistant-message rendering.
+                self.append_audit({"event": "runtime_control_receipt", "tool": name,
+                    "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
+                    "actionId": action_id, "status": status, **trace})
+            else:
+                append_timeline_event(
+                    "tool_result", label=name, tool=name, status=status,
+                    action_id=action_id, summary=reason, call_trace=trace,
+                )
+            finished_native_calls.add(call_id)
+
+        native_turn.on_call_settled = record_untraced_call
+
+        buffered_reads: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
+
+        def buffered_read_content(call_id: str) -> str | None:
+            buffered = buffered_reads.pop(call_id, None)
+            if buffered is None:
+                return None
+            tool_name, payload, trace = buffered
+            action_id = native_call_action_id(turn_id, call_id)
+            outcome = ensure_dict(payload.get("outcome"))
+            status = str(outcome.get("status") or payload.get("status") or "completed")
+            append_timeline_event(
+                "tool_result", label=tool_name, tool=tool_name, status=status, action_id=action_id,
+                summary=str(outcome.get("summary") or ""),
+                capture_result=payload.get("result"), call_trace=trace,
+            )
+            finished_native_calls.add(call_id)
+            return json.dumps({"observations": [self.runtime_planner.native_result_observation({
+                "kind": "skill", "tool": tool_name, "status": status, "result": payload.get("result"),
+                "outcome": outcome, "actionId": action_id,
+            }, project_context_active=project_context_active)]}, ensure_ascii=False)
+
+        native_turn.buffered_read_content = buffered_read_content
+
+        def bind_read_arguments(tool_name: str, arguments: dict[str, Any]) -> None:
+            # Both dispatch lanes must use the same host-bound scope.
+            if tool_name in _EXTERNAL_GENERAL_READ_TOOLS:
+                arguments["_generalAllowedRoots"] = list(general_allowed_roots)
+            if tool_name == "vrcforge_list_internal_tool_blocks":
+                arguments.setdefault("sessionId", session_id)
+                arguments.setdefault("exposureLayer", runtime_exposure_layer)
+                arguments.setdefault("projectContextActive", project_context_active)
+                if project_root:
+                    arguments.setdefault("projectRoot", project_root)
+                if goal_delivery_id:
+                    arguments.setdefault("goalDeliveryId", goal_delivery_id)
+            if tool_name in {"vrcforge_skill_manifest", "vrcforge_skill_check"}:
+                arguments.setdefault("exposureLayer", runtime_exposure_layer)
+
+        def can_overlap_reads(tool_name: str) -> bool:
+            tool = self._tools.get(tool_name)
+            return bool(
+                tool is not None and tool.effective_effect is ToolEffect.READ
+                and tool.category == "read/debug" and not tool.advanced and not tool.requires_user_activation
+                and not tool.polling and not tool.await_observation and tool_name not in self._write_handlers
+                and tool_name not in MEMORY_TOOL_NAMES and tool_name not in CONVERSATION_TOOL_NAMES
+                and tool_name not in {
+                    RESULT_READER_TOOL, "vrcforge_inspect_chat_attachment", "vrcforge_tool_registry",
+                    "vrcforge_get_goal", "vrcforge_progress_list",
+                    "vrcforge_vision_audit", "vrcforge_vision_audit_multi", "vrcforge_shell_process",
+                    # These wrappers are visible in General but invoke Unity.
+                    "vrcforge_list_user_unity_tools", "vrcforge_capture_status",
+                }
+                and not is_scan_tool(tool_name)
+                and self.runtime_planner.role_tool_allowed(tool_name)
+                and not task_loop.skill_policy_block_reason(tool_name)
+            )
+
+        def run_buffered_read(tool_name: str, arguments: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+            started_at = utc_now_iso()
+            if native_turn.cancelled():
+                outcome = normalize_agent_tool_result(
+                    {"ok": False, "status": "cancelled", "error": "The user stopped the turn before this read started."},
+                    fallback_summary="Read cancelled before dispatch.", write=False,
+                )
+                return {"status": "cancelled", "outcome": outcome}, {
+                    **trace, "startedAt": started_at, "endedAt": started_at, "dispatchStarted": False,
+                }
+            payload = self._runtime_skill_executor.execute(
+                tool_name, arguments, agent_name,
+                owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
+                restored_absent_paths=restored_absent_paths,
+            )
+            return payload, {**trace, "startedAt": started_at, "endedAt": utc_now_iso(),
+                             "dispatchStarted": payload.get("status") != "blocked"}
+
+        def run_native_read_batch(
+            tool_name: str, step_params: dict[str, Any], trace: dict[str, Any],
+        ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+            call_id = native_turn.active_call_id
+            if call_id in buffered_reads:
+                buffered_tool, result, timing = buffered_reads.pop(call_id)
+                if buffered_tool != tool_name:
+                    raise ValueError("Buffered native read owner changed.")
+                return result, timing
+            if not call_id or child_read_only or not can_overlap_reads(tool_name):
+                return None
+            siblings = []
+            for sibling_id, sibling_name, arguments in native_turn.parallel_read_prefix():
+                if not can_overlap_reads(sibling_name):
+                    break
+                try:
+                    bound = bind_action_arguments("skill", sibling_name, arguments)
+                except AgentGatewayError:
+                    # The owner validates and records this proposal individually.
+                    break
+                validation = self.runtime_planner.validate_tool_arguments(
+                    sibling_name, bound, exposure_layer=runtime_exposure_layer,
+                )
+                if validation.get("ok") is not True:
+                    break
+                bind_read_arguments(sibling_name, bound)
+                siblings.append((sibling_id, sibling_name, bound))
+            if not siblings:
+                return None
+            native_turn.mark_parallel_reads([identity for identity, _, _ in siblings])
+            requests = [(call_id, tool_name, step_params), *siblings]
+            # Each worker gets a separate Context, and only invokes a scoped read.
+            # The owner drains every worker before changing session state or allowing a write.
+            with ThreadPoolExecutor(max_workers=len(requests), thread_name_prefix="vrcforge-read") as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, run_buffered_read, name, arguments,
+                                tool_call_trace(name, call_id=identity, ordinal=trace["modelReplyOrdinal"]))
+                    for identity, name, arguments in requests
+                ]
+                for (identity, name, _), future in zip(requests[1:], futures[1:]):
+                    result, timing = future.result()
+                    buffered_reads[identity] = name, result, timing
+                return futures[0].result()
+
         if not read_only and not handoff_terminal and bool(params.get("_computerUseRequested")) and not self._desktop.unity_desktop_turn_active() and not self._runtime_session_state.desktop_bootstrap_completed(
             session_id
         ):
@@ -7791,12 +8022,16 @@ class AgentGateway:
             }
             if project_root:
                 bootstrap_params["projectRoot"] = project_root
+            bootstrap_trace = tool_call_trace(bootstrap_tool)
             bootstrap_payload = self._runtime_skill_executor.execute(
                 bootstrap_tool,
                 bootstrap_params,
                 agent_name,
                 owner_id=self._runtime_shell_owner(turn_id, client_turn_id, session_id),
             )
+            self.append_audit({"event": "runtime_host_tool", "tool": bootstrap_tool,
+                "sessionId": session_id, "turnId": turn_id, **bootstrap_trace,
+                "endedAt": utc_now_iso(), "status": bootstrap_payload.get("status")})
             skill_payload = bootstrap_payload
             bootstrap_action_id = canonical_action_id(
                 "skill",
@@ -8076,6 +8311,7 @@ class AgentGateway:
                 **({"prompt_loop_state": loop_state[runtime_compacted_loop_steps:]}
                    if not native_binding else {}),
                 exposure_layer=runtime_exposure_layer,
+                on_model_reply=count_model_reply,
                 provider_retry_callback=lambda retry: self._emit_runtime_status(
                     "waiting_for_model",
                     session_id=session_id,
@@ -8107,8 +8343,6 @@ class AgentGateway:
                     and native_turn.compaction.get("applied") is True
                 )
                 runtime_compaction = native_turn.compaction
-            if not queued_native_action:
-                task_loop.model_turns_used += 1
             if continuation_shutdown_guard:
                 self._ensure_runtime_continuation_accepting()
             iterations += 1
@@ -8128,7 +8362,13 @@ class AgentGateway:
                 break
             if native_binding:
                 for issue in native_turn.output_truncation.notices:
+                    call_id = str(issue.get("id") or "")
+                    trace = None
+                    if call_id not in finished_native_calls:
+                        trace = tool_call_trace(issue["name"], call_id=call_id, ordinal=task_loop.model_turns_used or None)
+                        trace.update(endedAt=trace["startedAt"], dispatchStarted=False)
                     append_timeline_event("tool_result", label=issue["name"], tool=issue["name"], status=issue.get("status", "not_executed"),
+                        call_trace=trace,
                         summary=f"工具：{summarize_text(issue['name'], 80)}；参数：{summarize_text(issue['arguments'], 400)}；原因：{summarize_text(issue['reason'], 180)}建议：{summarize_text(issue['suggestion'], 180)}")
                 native_turn.output_truncation.notices.clear()
                 if plan.get("_outputContinuation"):
@@ -8285,7 +8525,12 @@ class AgentGateway:
                 )
 
                 def read_owned_poll():
-                    return self._runtime_skill_executor.execute(poll_tool, poll_arguments, agent_name, owner_id=owner)
+                    trace = tool_call_trace(poll_tool)
+                    payload = self._runtime_skill_executor.execute(poll_tool, poll_arguments, agent_name, owner_id=owner)
+                    self.append_audit({"event": "runtime_host_tool", "tool": poll_tool,
+                        "sessionId": session_id, "turnId": turn_id, **trace,
+                        "endedAt": utc_now_iso(), "status": payload.get("status")})
+                    return payload
 
                 def own_poll_state(payload):
                     if shell_poll:
@@ -8613,38 +8858,19 @@ class AgentGateway:
             # into the validated/executed call.  The external MCP boundary
             # remains strict and still requires an explicit projectPath.
             execution_arguments = dict(planned_arguments)
-            if action_kind == "skill" and planned_tool in _EXTERNAL_GENERAL_READ_TOOLS:
-                # General projectPath describes the source workspace, not the
-                # Unity execution target. Resolve it without granting access:
-                # the handler still checks only server-owned allowed roots.
-                source_root = str(execution_arguments.get("projectPath") or "").strip()
-                source_path = str(execution_arguments.get("path") or "").strip()
-                if source_root and source_path and not Path(source_path).is_absolute():
-                    execution_arguments["path"] = str(Path(source_root) / source_path)
-            elif action_kind in {"write", "skill"} and (project_root or agent_name == "sub-agent"):
-                schema_tool = (
-                    planned_tool
-                    if planned_tool.startswith("vrcforge_")
-                    else f"vrcforge_{planned_tool}"
-                )
-                schema = (
-                    canonical_unity_write_tool_input_schema(schema_tool)
-                    if action_kind == "write"
-                    else canonical_unity_read_tool_input_schema(schema_tool)
-                )
-                execution_arguments = bind_runtime_unity_project(
-                    schema,
-                    execution_arguments,
-                    project_root,
-                    child_scope=agent_name == "sub-agent",
-                    allow_projectless=schema_tool == "vrcforge_project_catalog_registration_status",
-                )
             if action_kind in {"skill", "write"}:
-                execution_argument_validation = self.runtime_planner.validate_tool_arguments(
-                    planned_tool,
-                    execution_arguments,
-                    exposure_layer=runtime_exposure_layer,
-                )
+                try:
+                    execution_arguments = bind_action_arguments(action_kind, planned_tool, planned_arguments)
+                    execution_argument_validation = self.runtime_planner.validate_tool_arguments(
+                        planned_tool,
+                        execution_arguments,
+                        exposure_layer=runtime_exposure_layer,
+                    )
+                except AgentGatewayError as exc:
+                    execution_argument_validation = {
+                        "ok": False, "summary": str(exc),
+                        "issues": [{"path": "projectPath", "code": "tool_scope_mismatch"}],
+                    }
                 if execution_argument_validation.get("ok") is not True:
                     correction_exhausted = record_planner_argument_failure(
                         action_kind=action_kind,
@@ -8758,6 +8984,11 @@ class AgentGateway:
             # A supervised request is not evidence that a file is being edited.
             timeline_kind = "tool_call"
             dispatch_ready = time.perf_counter()
+            call_trace = tool_call_trace(planned_tool, call_id=native_turn.active_call_id,
+                                         ordinal=task_loop.model_turns_used or None)
+            if native_turn.active_call_id in buffered_reads:
+                call_trace["startedAt"] = buffered_reads[native_turn.active_call_id][2]["startedAt"]
+            dispatched_trace = None
             append_timeline_event(
                 timeline_kind,
                 label=("Run command" if action_kind == "shell" else planned_tool or action_kind),
@@ -8765,6 +8996,7 @@ class AgentGateway:
                 status="prepared" if action_kind in {"write", "shell"} else "started",
                 tool=planned_tool,
                 action_id=occurrence_id or planned_action_id,
+                call_trace=call_trace,
                 timing={
                     "queuedNativeCall": queued_native_action,
                     "iterationStartMs": round((iteration_started - timeline_clock_start) * 1000, 3),
@@ -9027,14 +9259,7 @@ class AgentGateway:
                 scan_generation = self._scan_results.start(project_root, step_tool, execution_arguments) if is_scan_tool(step_tool) and project_root else None
                 step_params = dict(execution_arguments)
                 action_arguments = dict(execution_arguments)
-                if step_tool in {
-                    "vrcforge_list_directory",
-                    "vrcforge_read_text_file",
-                    "vrcforge_read_local_image",
-                    "vrcforge_find_files",
-                    "vrcforge_search_text",
-                }:
-                    step_params["_generalAllowedRoots"] = list(general_allowed_roots)
+                bind_read_arguments(step_tool, step_params)
                 if step_tool in SUB_AGENT_TASK_TOOLS:
                     # The task seed is runtime-only metadata. Keep it on a
                     # detached execution payload so later injection cannot
@@ -9111,14 +9336,12 @@ class AgentGateway:
                     or step_tool.startswith("vrcforge_progress_")
                     or step_tool in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL}
                     or step_tool in {
-                        "vrcforge_list_internal_tool_blocks",
                         "vrcforge_load_internal_tool_block",
                         "vrcforge_unload_internal_tool_block",
                     }
                 ):
                     step_params.setdefault("sessionId", session_id)
                     if step_tool in {
-                        "vrcforge_list_internal_tool_blocks",
                         "vrcforge_load_internal_tool_block",
                         "vrcforge_unload_internal_tool_block",
                     }:
@@ -9162,17 +9385,10 @@ class AgentGateway:
                         "projectType": "unity" if project_context_active and project_root else "general",
                         "maxAgenticTurns": task_loop.budget_policy.max_model_turns,
                     }
-                if step_tool in {
-                    "vrcforge_skill_manifest",
-                    "vrcforge_skill_check",
-                    "vrcforge_tool_registry",
-                }:
-                    if step_tool == "vrcforge_tool_registry":
-                        # Bind the profile from the owned runtime, never from model input.
-                        step_params["exposureLayer"] = runtime_exposure_layer
-                        step_params["projectContextActive"] = project_context_active
-                    else:
-                        step_params.setdefault("exposureLayer", runtime_exposure_layer)
+                if step_tool == "vrcforge_tool_registry":
+                    # Bind the profile from the owned runtime, never from model input.
+                    step_params["exposureLayer"] = runtime_exposure_layer
+                    step_params["projectContextActive"] = project_context_active
                 material_capture_state = (
                     {"tool": step_tool, "payload": None}
                     if step_tool == "vrcforge_scan_materials" else None
@@ -9196,7 +9412,8 @@ class AgentGateway:
                     ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
                         bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
                                                  snapshot_lookup=self._scan_results.lookup if project_root else None,
-                                                 handoff_lookup=read_handoff_record, recovery_lookup=current_recoveries
+                                                 handoff_lookup=read_handoff_record, recovery_lookup=current_recoveries,
+                                                 receipt_lookup=current_history_receipts if native_binding else None,
                                                  ) if step_tool == RESULT_READER_TOOL else nullcontext()
                     ), (bind_attachment_inspection_chat(attachment_owners) if step_tool == "vrcforge_inspect_chat_attachment" else nullcontext()):
                         def execute_scoped_skill():
@@ -9225,7 +9442,14 @@ class AgentGateway:
                                 last_plan = observation_unconfirmed(plan, "tool_observation_unavailable", tool_wait_target)
                                 break
                         else:
-                            step_payload = execute_scoped_skill()
+                            batch_result = run_native_read_batch(step_tool, step_params, call_trace)
+                            if batch_result is not None:
+                                step_payload, dispatched_trace = batch_result
+                            else:
+                                started_at = utc_now_iso()
+                                step_payload = execute_scoped_skill()
+                                dispatched_trace = {**call_trace, "startedAt": started_at, "endedAt": utc_now_iso(),
+                                                    "dispatchStarted": step_payload.get("status") != "blocked"}
                 finally:
                     if material_capture_token is not None:
                         self._material_scan_capture_context.reset(material_capture_token)
@@ -9525,6 +9749,8 @@ class AgentGateway:
                 or task_action.get("status")
                 or "completed"
             )
+            if native_turn.active_call_id:
+                finished_native_calls.add(native_turn.active_call_id)
             append_timeline_event(
                 "tool_result",
                 label=step_tool or action_kind,
@@ -9533,6 +9759,8 @@ class AgentGateway:
                 tool=step_tool,
                 action_id=task_action["actionId"] or planned_action_id,
                 capture_result=steps[-1].get("result"),
+                call_trace=dispatched_trace or {**call_trace, "endedAt": utc_now_iso(),
+                    "dispatchStarted": result_status not in {"approval_pending", "pending_approval"}},
                 timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3)},
             )
 
@@ -10221,6 +10449,7 @@ class AgentGateway:
             turn["steps"] = steps
         if timeline:
             turn["timeline"] = timeline
+        turn["modelReplyCount"] = task_loop.model_turns_used
         if int(reasoning_trace.get("itemCount") or 0) > 0:
             turn["reasoning"] = reasoning_trace
         if context_usage:
@@ -10267,6 +10496,7 @@ class AgentGateway:
                 "skillTool": skill_payload.get("tool") if skill_payload else "",
                 "writeStatus": write_payload.get("status") if write_payload else "none",
                 "contextUsage": context_usage,
+                "modelReplyCount": task_loop.model_turns_used,
                 "contextCompaction": planner_policy.runtime_compaction_audit_view(runtime_compaction),
                 "goalDeliveryId": goal_delivery_id,
             }
@@ -10333,7 +10563,7 @@ class AgentGateway:
                 usage_reconciliation=usage_reconciliation,
                 context_compaction=planner_policy.runtime_compaction_audit_view(runtime_compaction),
                 cancellation_reason=cancellation_reason if run_status == "cancelled" else None,
-            ), **identity, **stop_flags}
+            ), **identity, **stop_flags, "modelReplyCount": task_loop.model_turns_used}
         )
 
         payload = {
@@ -10346,6 +10576,7 @@ class AgentGateway:
             "observe": observe,
             "plan": top_plan,
             "task": ensure_dict(top_plan.get("task")) or task_loop.snapshot(),
+            "modelReplyCount": task_loop.model_turns_used,
             **memory_attribution,
             **stop_flags,
         }
@@ -12035,6 +12266,8 @@ class AgentGateway:
             "description": tool_usage_description(tool.name, tool.description, write=tool.write),
             "category": tool.category,
             "write": tool.write,
+            "effect": tool.effective_effect.value,
+            "effectDeclared": tool.effect is not None,
             "advanced": tool.advanced,
             "available": self._tool_visible(tool, config),
             "requiresUserActivation": tool.requires_user_activation,
@@ -12065,6 +12298,8 @@ class AgentGateway:
             "description": shared["description"],
             "category": self._registry_category(tool.category, tool.name),
             "risk": risk,
+            "effect": shared["effect"],
+            "effectDeclared": tool.effect is not None,
             "requiresApproval": requires_approval,
             "requiresCheckpoint": requires_approval and tool.name not in {"vrcforge_execute_shell", "vrcforge_execute_approved_shell"},
             "availableInDesktop": available,
@@ -12208,13 +12443,15 @@ class AgentGateway:
         """Apply permission visibility without exposing task-internal tools via MCP."""
 
         exposure_layer = normalize_exposure_layer(exposure_layer)
+        if tool.effect is None:
+            return False
         if tool.name == "vrcforge_browser":
             return self._desktop.browser_model_invocable()
         if tool.name == "vrcforge_agent_desktop_action":
             return exposure_layer == EXPOSURE_LAYER_EXECUTION and self._desktop.computer_use_model_invocable(config)
         if tool.advanced and not self.roslyn_available(config):
             return False
-        if exposure_layer == EXPOSURE_LAYER_PLANNING and tool.write:
+        if exposure_layer == EXPOSURE_LAYER_PLANNING and tool.effective_effect is ToolEffect.WRITE:
             return False
         return True
 

@@ -821,12 +821,18 @@ class AgentRuntimeSessionState:
         required = {"binding", "turnId", "messages", "activeTurnStart"}
         if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
             "toolOrder", "compactionRecovery", "handoffMessageSources", "toolBlockIds", "bindingToolDefinition",
-            "humanUserMessageIndices", "activeDispatchCallId", "adoptedSubAgentTaskIds", "relayInputIds",
+            "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
             "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex",
         }:
             raise ValueError("native snapshot fields are invalid")
         if "activeDispatchCallId" in snapshot and not isinstance(snapshot["activeDispatchCallId"], str):
             raise ValueError("native dispatch marker must be a string")
+        if "activeParallelReadIds" in snapshot:
+            ids = snapshot["activeParallelReadIds"]
+            if (not isinstance(ids, list) or len(ids) > 3
+                    or any(not isinstance(item, str) or not item for item in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError("native parallel dispatch markers are invalid")
         if "bindingToolDefinition" in snapshot:
             definition = snapshot["bindingToolDefinition"]
             if definition is not None and (not isinstance(definition, dict)
@@ -998,6 +1004,11 @@ class AgentRuntimeSessionState:
             normalized["handoffLastReplyIndex"] = reply_index
         if "activeDispatchCallId" in snapshot:
             normalized["activeDispatchCallId"] = snapshot["activeDispatchCallId"]
+        if "activeParallelReadIds" in snapshot:
+            parallel_reads = snapshot["activeParallelReadIds"]
+            if not set(parallel_reads) <= cls._native_pending(normalized):
+                raise ValueError("native parallel dispatch markers are not pending")
+            normalized["activeParallelReadIds"] = list(parallel_reads)
         if normalized_messages[active_turn_start].get("role") != "user":
             raise ValueError("native active turn must begin with user message")
         cls._native_size_ok(normalized)
@@ -1274,6 +1285,7 @@ class AgentRuntimeSessionState:
             if (existing["turnId"] == normalized["turnId"] and existing_open < len(current_messages)
                     and incoming_open < len(incoming_messages) and any(map(model_handoff_payload, current_messages))
                     and existing.get("activeDispatchCallId") == normalized.get("activeDispatchCallId")
+                    and existing.get("activeParallelReadIds", []) == normalized.get("activeParallelReadIds", [])
                     and (existing.get("handoffArchive") or
                          current_messages[existing["activeTurnStart"]] == incoming_messages[normalized["activeTurnStart"]])
                     and current_messages[existing_open:] == incoming_messages[incoming_open:]):
@@ -1500,7 +1512,7 @@ class AgentRuntimeSessionState:
                 if handoff_blocks["lastReplyId"]:
                     candidate["handoffLastReplyId"] = handoff_blocks["lastReplyId"]
                     candidate["handoffLastReplyIndex"] = handoff_blocks["lastReplyIndex"] + offset + 1
-            for key in ("toolOrder", "toolBlockIds", "bindingToolDefinition", "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId"):
+            for key in ("toolOrder", "toolBlockIds", "bindingToolDefinition", "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):
                 if key in current:
                     candidate[key] = copy.deepcopy(current[key])
             if recovery is not None or "compactionRecovery" in current:
@@ -1705,6 +1717,8 @@ class AgentRuntimeSessionState:
                 candidate["messages"].append({"role": "tool", "tool_call_id": call_id, "content": content})
                 if candidate.get("activeDispatchCallId") == call_id:
                     candidate["activeDispatchCallId"] = ""
+                if call_id in candidate.get("activeParallelReadIds", ()):
+                    candidate["activeParallelReadIds"].remove(call_id)
             refresh_handoff_transactions(candidate)
             self._native_size_ok(candidate)
             self._save_native(session_id, candidate)
@@ -1726,6 +1740,20 @@ class AgentRuntimeSessionState:
             candidate["activeDispatchCallId"] = str(call_id or "")
             self._save_native(session_id, candidate)
 
+    def mark_native_parallel_reads(self, session_id: str, *, binding: str, call_ids: list[str]) -> None:
+        """Persist the additional admitted read calls before worker threads start."""
+        with self._ports.shared_state_lock:
+            snapshot = self._native_conversations.get(session_id)
+            if snapshot is None or snapshot["binding"] != binding:
+                raise ValueError("native conversation binding mismatch")
+            if (snapshot.get("activeParallelReadIds") or not 1 <= len(call_ids) <= 3
+                    or len(set(call_ids)) != len(call_ids) or not set(call_ids) <= self._native_pending(snapshot)
+                    or snapshot.get("activeDispatchCallId") in call_ids):
+                raise ValueError("native parallel reads are not a pending batch")
+            candidate = copy.deepcopy(snapshot)
+            candidate["activeParallelReadIds"] = list(call_ids)
+            self._save_native(session_id, candidate)
+
     def normalize_native_pending(self, session_id: str, *, binding: str) -> int:
         """Idempotently settle orphaned tool calls before a provider request.
 
@@ -1735,9 +1763,9 @@ class AgentRuntimeSessionState:
 
         - snapshots without the dispatch marker (legacy) are treated as
           unknown because nothing proves the call never launched;
-        - the marked call (or nothing marked in a marked snapshot) settles as
-          not_executed only when the marker proves it never launched;
-        - a marked call settles as execution_unknown with ``isError`` and
+        - an unmarked proposal settles as not_executed when the snapshot
+          proves it never launched;
+        - calls marked for dispatch settle as execution_unknown with ``isError`` and
           guidance to inspect current state before retrying.
         """
         session_id = self._native_required(session_id, "session id")
@@ -1748,9 +1776,10 @@ class AgentRuntimeSessionState:
                 return 0
             pending = self._native_pending(snapshot)
             if not pending:
-                if "activeDispatchCallId" in snapshot and snapshot["activeDispatchCallId"]:
+                if snapshot.get("activeDispatchCallId") or snapshot.get("activeParallelReadIds"):
                     candidate = copy.deepcopy(snapshot)
                     candidate["activeDispatchCallId"] = ""
+                    candidate.pop("activeParallelReadIds", None)
                     self._save_native(session_id, candidate)
                 return 0
             recovered = (
@@ -1758,13 +1787,15 @@ class AgentRuntimeSessionState:
                 if self._ports.recover_native_results is not None else {}
             )
             legacy = "activeDispatchCallId" not in snapshot
-            dispatched = str(snapshot.get("activeDispatchCallId") or "")
+            dispatched = set(snapshot.get("activeParallelReadIds", ()))
+            dispatched.add(str(snapshot.get("activeDispatchCallId") or ""))
             candidate = copy.deepcopy(snapshot)
             settled = 0
-            for call_id in sorted(pending):
+            for call_id in (call["id"] for row in snapshot["messages"] for call in (row.get("tool_calls") or ())
+                            if call["id"] in pending):
                 if call_id in recovered:
                     content = recovered[call_id]
-                elif legacy or call_id == dispatched:
+                elif legacy or call_id in dispatched:
                     content = json.dumps(
                         {
                             "status": "execution_unknown",
@@ -1786,6 +1817,7 @@ class AgentRuntimeSessionState:
                 candidate["messages"].append({"role": "tool", "tool_call_id": call_id, "content": content})
                 settled += 1
             candidate["activeDispatchCallId"] = ""
+            candidate.pop("activeParallelReadIds", None)
             refresh_handoff_transactions(candidate)
             self._native_size_ok(candidate)
             self._save_native(session_id, candidate)

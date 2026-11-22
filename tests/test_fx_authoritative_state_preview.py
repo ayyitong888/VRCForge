@@ -119,7 +119,7 @@ def test_native_preview_exposes_before_after_without_a_result_read(tmp_path, mon
            "stateChange": {"before": {"speed": 1.25}, "after": {"speed": .75}},
            "expectedStateDigest": "a" * 64}
     monkeypatch.setattr(d, "invoke_unity_mcp", lambda *_a, **_kw: type("R", (), {"payload": raw})())
-    gateway.register_tool("vrcforge_preview_manage_fx_animator", "when-to-use: preview FX. when-NOT-to-use: write.", "plan/preview", handler)
+    gateway.register_tool("vrcforge_preview_manage_fx_animator", "when-to-use: preview FX. when-NOT-to-use: write.", "plan/preview", handler, write=False)
     response = run(gateway, tmp_path)
     visible = json.dumps(model.requests[-1]["messages"])
     assert "before" in visible and "1.25" in visible and "0.75" in visible, (len(model.requests), response.get("plan"), response.get("steps"))

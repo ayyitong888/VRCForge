@@ -189,9 +189,9 @@ def test_native_todo_uses_earlier_receipts_and_completes_before_next_model_reque
         after_scene,
     ])
     gateway.register_tool(read, "When to use: read. When NOT to use: write.", "plan/preview",
-                          lambda p: {"text": p["path"], "truncated": False, "bytes": len(p["path"].encode())})
+                          lambda p: {"text": p["path"], "truncated": False, "bytes": len(p["path"].encode())}, write=False)
     gateway.register_tool("vrcforge_progress_replace", "When to use: plan. When NOT to use: write assets.",
-                          "plan/preview", gateway.replace_agent_progress)
+                          "plan/preview", gateway.replace_agent_progress, effect="session")
     gateway._runtime_progress_changed = snapshots.append
 
     run(gateway, tmp_path)
@@ -278,9 +278,9 @@ def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
                                    snapshot_digest=params.get("snapshotDigest")))
         return dict(page)
 
-    gateway.register_tool(tool, "When to use: read. When NOT to use: write.", "read/debug", read)
+    gateway.register_tool(tool, "When to use: read. When NOT to use: write.", "read/debug", read, write=False)
     gateway.register_tool("vrcforge_progress_replace", "When to use: plan. When NOT to use: write assets.", "plan/preview",
-                          gateway.replace_agent_progress)
+                          gateway.replace_agent_progress, effect="session")
     run(gateway, tmp_path)
     assert gateway.list_agent_progress(session_id="native-session")["items"][0]["status"] == "completed"
 
@@ -388,9 +388,9 @@ def test_native_todo_retry_can_bind_an_earlier_receipt_without_rerunning_the_too
         finish_after_verification,
     ])
     gateway.register_tool(read, "When to use: read. When NOT to use: write.", "plan/preview",
-                          lambda p: opened.append(p["path"]) or {"text": "source", "truncated": False, "bytes": 6})
+                          lambda p: opened.append(p["path"]) or {"text": "source", "truncated": False, "bytes": 6}, write=False)
     gateway.register_tool(replace, "When to use: plan. When NOT to use: write.", "plan/preview",
-                          gateway.replace_agent_progress)
+                          gateway.replace_agent_progress, write=False)
     assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
     assert opened == ["README.txt"]
 

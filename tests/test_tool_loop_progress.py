@@ -128,6 +128,7 @@ def test_gateway_uses_readback_to_distinguish_changed_and_unchanged_writes(tmp_p
         gateway.register_tool(
             "vrcforge_read_text_file", "When to use: read the fixture. When NOT to use: write.",
             "read/debug", lambda _: {"value": writes[-1]["value"] if changed else 0},
+            write=False,
         )
         result = run(gateway, project, maxAgenticTurns=8, message="Update the fixture and verify each change.")
         assert [entry["value"] for entry in writes] == [1, 2, 3], result["plan"]

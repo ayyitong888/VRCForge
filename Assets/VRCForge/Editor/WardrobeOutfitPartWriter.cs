@@ -28,6 +28,7 @@ namespace VRCForge.Editor
     // Supports preview.
     [VRCForgeCommand(
         toolId: "vrc_add_outfit_part",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Add an int-gated part toggle (e.g. a hat) to one outfit value of an existing int-exclusive wardrobe. Creates a Bool parameter, a dedicated FX layer (Off default; Off->On = int Equals N AND bool true; On->Off = bool false OR int != N), authors on/off clips, sets the part scene-default off, and adds a menu toggle. Add-only. Supports preview."
     )]
     public static class WardrobeOutfitPartWriter

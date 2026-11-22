@@ -185,7 +185,7 @@ def test_external_blendshape_argument_error_precedes_unity_dispatch(tmp_path, mo
 
     monkeypatch.setattr(gateway, "_call_external_mcp_read_tool", read)
     name = "vrcforge_scan_blendshapes"
-    gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {})
+    gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {}, write=False)
     valid = {"projectPath": str(tmp_path), "scope": "all", "blendshapeNames": ["Ears_on"]}
     result = gateway.call_external_mcp_tool(name, {**valid, **invalid})
     assert result["ok"] is False
@@ -209,7 +209,7 @@ def test_external_project_guard_and_argument_correction_share_schema(tmp_path, m
     config.enabled = True
     gateway.save_config(config)
     name = "vrcforge_scan_blendshapes"
-    gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {})
+    gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {}, write=False)
     project_schema = agent_gateway.canonical_unity_read_tool_input_schema(name)
     projected = []
 

@@ -120,6 +120,7 @@ def test_tool_crash_lands_terminal_with_is_error_tool_result(tmp_path: Path) -> 
         "When to use: crash. When NOT to use: anything else.",
         "read/debug",
         crashing_tool,
+        write=False,
     )
     result = run(gateway, tmp_path, message="跑会崩的工具", maxAgenticTurns=6)
     reply = str((result.get("plan") or {}).get("reply") or "")

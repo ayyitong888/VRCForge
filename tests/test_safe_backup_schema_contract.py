@@ -32,6 +32,7 @@ def test_safe_backup_preview_schema_is_exposed_by_read_catalogue(tmp_path) -> No
         "Preview a safe backup restore.",
         "plan/preview",
         lambda _args: {"ok": True},
+        write=False,
     )
     listed = {
         item["name"]: item

@@ -45,6 +45,7 @@ def test_failed_optional_result_page_does_not_poison_later_evidence(tmp_path):
                 for i in range(30)
             ]}],
         },
+        write=False,
     )
     result = run(gateway, tmp_path)
     readers = [s for s in result["steps"] if s.get("tool") == "vrcforge_read_tool_result"]

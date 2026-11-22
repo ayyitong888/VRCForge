@@ -177,7 +177,7 @@ def test_mixed_read_write_read_resumes_only_pending_write_then_remaining_read(tm
     gateway, model, writes = _write_gateway_for_mode(tmp_path, [receipt, finish])
     reads = []
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
-                          "plan/preview", lambda args: reads.append(args["path"]) or {"text": args["path"]})
+                          "plan/preview", lambda args: reads.append(args["path"]) or {"text": args["path"]}, write=False)
     _set_mode(gateway, "approval")
     initial = run(gateway, tmp_path, message="Read, write once, then read", maxAgenticTurns=2)
     assert reads == ["before.txt"] and writes == []
@@ -226,9 +226,9 @@ def test_loader_cannot_authorize_a_previously_unadvertised_same_receipt_call(tmp
     late = []
     def load(_args):
         gateway.register_tool("fixture_late_read", "When to use: read. When NOT to use: write.",
-                              "plan/preview", lambda args: late.append(args) or {"ok": True})
+                              "plan/preview", lambda args: late.append(args) or {"ok": True}, write=False)
         return {"ok": True}
-    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.", "plan/preview", load)
+    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.", "plan/preview", load, effect="session")
     run(gateway, tmp_path, maxAgenticTurns=2)
     assert not late
     result = next(m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "guess")
@@ -241,7 +241,7 @@ def test_real_question_pauses_queue_until_answer(tmp_path):
                        call("after-question", "vrcforge_read_text_file", {"path": "after.txt"}))
     gateway, model, reads = setup_gateway(tmp_path, [receipt, finish])
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
-                          "plan/preview", gateway.create_runtime_question)
+                          "plan/preview", gateway.create_runtime_question, effect="session")
     completed = threading.Event()
     gateway._runtime_turn_completed = lambda payload: completed.set()
     first = run(gateway, tmp_path, maxAgenticTurns=2)
@@ -305,7 +305,7 @@ def test_steer_after_read_prevents_queued_write_and_respects_model_budget(tmp_pa
             input_id="no-write", message="Do not modify anything")
         assert accepted["accepted"]
         return {"text": "read complete"}
-    gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview", read)
+    gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview", read, write=False)
     result = run(gateway, tmp_path, maxAgenticTurns=budget)
     assert reads == ["one"] and not writes
     assert not gateway.approval_transactions.list_approvals()
@@ -320,7 +320,7 @@ def test_stop_question_settles_remaining_proposals(tmp_path):
                        call("later", "vrcforge_read_text_file", {"path": "two"}))
     gateway, model, reads = setup_gateway(tmp_path, [receipt])
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
-                          "plan/preview", gateway.create_runtime_question)
+                          "plan/preview", gateway.create_runtime_question, effect="session")
     run(gateway, tmp_path)
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(tmp_path))
     cancelled = NativeRuntimeTurn.cancel_question(gateway.runtime_sessions, {"sessionId": "native-session", "_nativeConversation": snapshot})
@@ -372,3 +372,151 @@ def test_plan_mode_rejects_write_receipt_without_any_side_effect(tmp_path):
     run(gateway, tmp_path, planMode=True, maxAgenticTurns=2)
     assert not invoked
     assert not gateway.approval_transactions.list_approvals()
+
+
+def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp_path):
+    prior = call("prior-evidence", "vrcforge_read_text_file", {"path": "original.txt"})
+    receipt = _receipt(
+        call("failed-read", "vrcforge_read_text_file", {"path": "missing.png"}),
+        call("progress", "vrcforge_progress_update", {"id": "item", "status": "completed"}),
+    )
+    gateway, model, _ = setup_gateway(tmp_path, [prior, receipt, {"role": "assistant", "content": "Checked."}])
+    updates = []
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway.replace_agent_progress({**scope, "items": [{"id": "item", "title": "Observe the result"}]})
+    gateway._tools["vrcforge_read_text_file"].handler = lambda arguments: (
+        {"ok": False, "error": "Image reader unavailable"} if arguments["path"] == "missing.png"
+        else {"text": "prior evidence"}
+    )
+    gateway.register_tool(
+        "vrcforge_progress_update", "Update the owned progress record.", "plan/preview",
+        lambda arguments: updates.append(arguments) or gateway.update_agent_progress(arguments["id"], arguments),
+        effect="session",
+    )
+
+    run(gateway, tmp_path, maxAgenticTurns=3)
+
+    assert len(updates) == 1
+    assert updates[0]["sessionId"] == "native-session"
+    from tests.test_native_runtime_continuations import _binding
+    snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(tmp_path))
+    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in snapshot["messages"] if m["role"] == "tool"}
+    assert replies["failed-read"]["observations"][0]["outcome"]["status"] == "failed"
+    assert replies["progress"]["observations"][0]["outcome"]["status"] == "ok"
+    assert gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path), exact_scope=True)["items"][0]["status"] != "completed"
+
+
+def test_malformed_dispatch_envelope_keeps_an_individual_rejection_receipt(tmp_path):
+    invalid = call("invalid-parameters", "call_tool", {
+        "tool": "vrcforge_read_text_file", "parameters": {"path": "other.txt"},
+    })
+    receipt = _receipt(call("valid-read", "vrcforge_read_text_file", {"path": "valid.txt"}), invalid)
+    gateway, _, invoked = setup_gateway(tmp_path, [receipt, {"role": "assistant", "content": "Checked."}])
+
+    result = run(gateway, tmp_path, maxAgenticTurns=2)
+
+    from tests.test_native_runtime_continuations import _binding
+    snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(tmp_path))
+    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in snapshot["messages"] if m["role"] == "tool"}
+    assert [item["path"] for item in invoked] == ["valid.txt"]
+    outcome = replies["invalid-parameters"]["observations"][0]
+    assert outcome["code"] == "planner_invalid_response"
+    assert outcome["toolRoutingStarted"] is False
+    assert all(outcome[key] for key in ("what", "why", "next"))
+    trace = next(e["payload"] for e in result["timeline"] if e["payload"].get("toolCallId") == "invalid-parameters")
+    assert trace["dispatchStarted"] is False
+    assert trace["modelReplyOrdinal"] == 1 and trace["startedAt"] == trace["endedAt"]
+
+
+def test_three_one_second_local_reads_truly_overlap_and_keep_reply_ordinal(tmp_path):
+    from datetime import datetime
+    import threading
+    import time
+
+    ids = ["slow-a", "slow-b", "slow-c"]
+    receipt = _receipt(*(call(identity, "fixture_read", {"path": identity}) for identity in ids))
+    gateway, model, _ = setup_gateway(tmp_path, [receipt, finish])
+    starting = threading.Barrier(len(ids))
+
+    def read(args):
+        starting.wait(timeout=3)
+        time.sleep(1.0)
+        return {"text": args["path"]}
+
+    gateway.register_tool("fixture_read", "Read one requested fixture.", "read/debug", read, effect="read")
+    result = run(gateway, tmp_path, maxAgenticTurns=2)
+    assert result["modelReplyCount"] == len(model.requests) == 2
+    tools = [event["payload"] for event in result["timeline"] if event["kind"] == "tool_result"]
+    assert [tool["toolCallId"] for tool in tools] == ids
+    assert all(tool["effect"] == "read" and tool["modelReplyOrdinal"] == 1 and tool["status"] == "ok"
+               and tool["dispatchStarted"] is True for tool in tools)
+    starts = [datetime.fromisoformat(tool["startedAt"]) for tool in tools]
+    ends = [datetime.fromisoformat(tool["endedAt"]) for tool in tools]
+    assert max(starts) < min(ends)
+    assert 0.99 <= (max(ends) - min(starts)).total_seconds() < 2.0
+    tool_messages = [row for row in model.requests[1]["messages"] if row["role"] == "tool"]
+    assert [row["tool_call_id"] for row in tool_messages] == ids
+
+
+def test_unity_reads_remain_serial_and_break_a_local_read_group(tmp_path):
+    from dataclasses import replace
+    from profiled_tool_registry import UNITY_PROJECT_ACCESS
+
+    ids = ("local-before", "unity-one", "unity-two", "local-after")
+    receipt = _receipt(*(call(identity, "fixture_unity" if identity.startswith("unity") else "fixture_local",
+                              {"path": identity}) for identity in ids))
+    gateway, model, _ = setup_gateway(tmp_path, [receipt, finish])
+    trace = []
+
+    def read(args):
+        trace.append(args["path"])
+        return {"text": args["path"]}
+
+    for name in ("fixture_unity", "fixture_local"):
+        gateway.register_tool(name, "Read a fixture.", "read/debug", read, effect="read")
+    catalog_read = gateway.runtime_planner._catalog.read
+
+    def unity_profile(*args, **kwargs):
+        catalog = catalog_read(*args, **kwargs)
+        def project(tool):
+            return replace(tool, capabilities=(UNITY_PROJECT_ACCESS,)) if tool.name == "fixture_unity" else tool
+        return replace(catalog, visible_tools=tuple(map(project, catalog.visible_tools)),
+                       routable_tools=tuple(map(project, catalog.routable_tools)))
+
+    gateway.runtime_planner._catalog.read = unity_profile
+    run(gateway, tmp_path, maxAgenticTurns=2)
+    assert trace == list(ids)
+    messages = [row for row in model.requests[-1]["messages"] if row["role"] == "tool"]
+    assert [row["tool_call_id"] for row in messages] == list(ids)
+
+
+def test_cancelled_parallel_group_preserves_started_reads_and_does_not_dispatch_following_session_call(tmp_path):
+    import threading
+    from tests.test_native_runtime_continuations import _binding
+
+    receipt = _receipt(
+        call("first", "fixture_read", {"path": "first"}),
+        call("second", "fixture_read", {"path": "second"}),
+        call("after", "fixture_session", {}),
+    )
+    gateway, model, _ = setup_gateway(tmp_path, [receipt])
+    started = threading.Barrier(2)
+    changed = []
+
+    def read(args):
+        started.wait(timeout=3)
+        if args["path"] == "first":
+            gateway.request_runtime_cancel({"sessionId": "native-session"})
+        return {"text": args["path"] + " is retained"}
+
+    gateway.register_tool("fixture_read", "Read a fixture.", "read/debug", read, effect="read")
+    gateway.register_tool("fixture_session", "Change session state.", "plan/preview",
+                          lambda args: changed.append(args), effect="session")
+    result = run(gateway, tmp_path)
+    assert len(model.requests) == 1 and not changed
+    assert result["plan"]["nextStep"] == "cancelled"
+    snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(tmp_path))
+    receipts = {row["tool_call_id"]: json.loads(row["content"]) for row in snapshot["messages"] if row["role"] == "tool"}
+    assert "first is retained" in json.dumps(receipts["first"])
+    assert "second is retained" in json.dumps(receipts["second"])
+    assert receipts["after"]["status"] == "not_executed" and receipts["after"]["next"]

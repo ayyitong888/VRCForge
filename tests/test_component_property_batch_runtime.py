@@ -260,7 +260,7 @@ def test_batch_failures_keep_values_and_reach_internal_and_external_agents(tmp_p
         {"role": "assistant", "content": "The exact component disappeared; rebind it before retrying."},
     ])
     gateway.register_tool("vrcforge_get_property", "When to use: read. When NOT to use: write.",
-                          "plan/preview", lambda args: payloads[args["case"]])
+                          "plan/preview", lambda args: payloads[args["case"]], write=False)
     result = run(gateway, tmp_path, maxAgenticTurns=3)
     receipt = next(message for message in model.requests[1]["messages"] if message.get("tool_call_id") == "read")
     observation = json.loads(receipt["content"])["observations"][0]
@@ -272,7 +272,7 @@ def test_batch_failures_keep_values_and_reach_internal_and_external_agents(tmp_p
     config = gateway.ensure_config()
     config.enabled = True
     gateway.save_config(config)
-    gateway.register_tool(TOOL_NAME, "Inspect the real batch receipt.", "read/debug", lambda args: payloads[args["case"]])
+    gateway.register_tool(TOOL_NAME, "Inspect the real batch receipt.", "read/debug", lambda args: payloads[args["case"]], write=False)
     gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)
     for name in ("missing", "partial", "property", "good"):

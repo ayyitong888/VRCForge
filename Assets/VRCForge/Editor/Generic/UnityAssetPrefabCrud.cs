@@ -645,6 +645,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_instantiate_prefab",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Instantiate a prefab asset into the active scene, optionally under a parent, keeping the prefab link (Undo-registered). Supports preview mode."
     )]
     public static class InstantiatePrefabTool
@@ -1061,6 +1062,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_unpack_prefab",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Unpack a prefab instance in the scene so its contents become plain GameObjects (Undo-registered). Supports preview mode."
     )]
     public static class UnpackPrefabTool

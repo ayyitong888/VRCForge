@@ -57,6 +57,39 @@ def make_ledger(tmp_path: Path) -> tuple[AgentRuntimeRunLedger, threading.RLock]
     return ledger, lock
 
 
+def test_historical_tool_receipts_use_only_the_exact_owned_ledger_and_model_visible_result(tmp_path):
+    from agent_tool_result_reader import bind_tool_result_context, read_tool_result
+    from runtime_planner_service import sanitize_planner_observation_text
+
+    ledger, _ = make_ledger(tmp_path)
+    def append(session, project, action, text, *, historical=False, event="runtime_turn_completed"):
+        ledger.append({"event": event, "sessionId": session, "projectRoot": project, "steps": [{
+            "actionId": action, "tool": "shell", "historical": historical,
+            "modelInformation": {"retainedBy": "agent_tool_result_reader", "payload": {"text": text}},
+            "modelInformationRead": {"source": "owner_model"},
+            "result": {"stdout": "raw owner-private data", "command": "raw source command"},
+        }]})
+
+    append("other", "project", "action_elsewhere", "needle another chat")
+    append("this", "other-project", "action_other_project", "needle another project")
+    append("this", "project", "action_pending", "needle only staged", event="runtime_turn_started")
+    append("this", "project", "action_carried", "needle continuation", historical=True)
+    append("this", "PROJECT", "action_source", "needle retained owner result")
+
+    def lookup(identity):
+        return ledger.iter_history_receipts(session_id="this", project_root="project", receipt_id=identity)
+
+    with bind_tool_result_context("this", "later", "project", [], receipt_lookup=lookup):
+        matches = read_tool_result({"historyQuery": "needle"}, sanitize=sanitize_planner_observation_text)["items"]
+        assert [row["receiptId"] for row in matches] == ["action_source"]
+        source = read_tool_result({"receiptId": "action_source"}, sanitize=sanitize_planner_observation_text)
+        assert source["text"] == "needle retained owner result"
+        for denied in ("action_elsewhere", "action_other_project", "action_pending", "action_carried"):
+            with pytest.raises(ValueError, match="unavailable"):
+                read_tool_result({"receiptId": denied}, sanitize=sanitize_planner_observation_text)
+        assert not read_tool_result({"historyQuery": "raw owner-private data"}, sanitize=sanitize_planner_observation_text)["items"]
+
+
 def test_startup_recovery_preserves_waiting_user_boundaries(tmp_path: Path) -> None:
     """Crash recovery must interrupt dead runs but keep live decision waits."""
     ledger, _lock = make_ledger(tmp_path)

@@ -43,6 +43,7 @@ def _discovery_gateway(tmp_path, replies):
         "When to use: load. When NOT to use: writes.",
         "read/debug",
         load,
+        effect="session",
     )
     return gateway, model, invoked, loader_calls
 

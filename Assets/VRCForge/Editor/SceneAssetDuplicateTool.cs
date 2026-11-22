@@ -16,6 +16,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_duplicate_scene_asset",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview and create-new duplicate one exact saved Assets scene, optionally opening the copy as the only active scene. when-NOT-to-use: do not overwrite, move, rename, merge, save dirty scenes, or copy arbitrary files. Negative example: do not call it with an existing destination scene."
     )]
     public static class SceneAssetDuplicateTool

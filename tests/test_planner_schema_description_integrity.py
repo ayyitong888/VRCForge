@@ -56,7 +56,7 @@ def _schema_with_all_description_positions() -> dict[str, object]:
 @pytest.mark.parametrize("transport", ["native", "legacy"])
 def test_model_request_preserves_every_schema_description_position(transport: str) -> None:
     schema = _schema_with_all_description_positions()
-    tool = PlannerTool("description_boundary_tool", "Inspect description boundary.", "read", input_schema=schema)
+    tool = PlannerTool("description_boundary_tool", "Inspect description boundary.", "read", input_schema=schema, write=False)
     snapshot = PlannerCatalogSnapshot(visible_tools=(tool,), routable_tools=(tool,))
     catalog = FakeCatalog(planning=snapshot, execution=snapshot)
     if transport == "native":

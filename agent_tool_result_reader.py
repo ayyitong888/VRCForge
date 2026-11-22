@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from planner_structured_tool_evidence import _identity_key, _key, _private_or_opaque, project_structured_tool_evidence
 
@@ -21,6 +21,7 @@ PAGE_SCHEMA = "vrcforge.tool_result_page.v1"
 MAX_PAGE_CHARS = 12000
 MAX_SCAN_SUMMARY_CHARS = 6000
 MAX_INLINE_SCAN_CHARS = 4000
+RECEIPT_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,256}$"
 DEFAULT_PAGE_ITEMS = 6
 MAX_PAGE_ITEMS = 20
 _SCAN_PAGING_FIELDS = ("paging", "pagination", "nextRequest", "nextKeyRequest",
@@ -41,8 +42,10 @@ INPUT_SCHEMA = {
     "properties": {
         "messageId": {"type": "string", "minLength": 1, "description": "Retrieve the original content of this session's handoff pointer. Use textOffset to continue."},
         "executionId": {"type": "string", "minLength": 1, "description": "Read the original execution receipt by the exact ID in the handoff. Follow it with the corresponding readback."},
+        "receiptId": {"type": "string", "pattern": RECEIPT_ID_PATTERN,
+                      "description": "Read the exact historical tool receipt ID from a history match or a handoff fact. Use textOffset to continue."},
         "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
-                         "description": "Find a literal term in this conversation's pre-compaction source records. Returns one excerpt per matching record. Follow nextRequest for more records."},
+                         "description": "Find literal keywords in this conversation's archives and retained tool receipts. Each whitespace-separated keyword must occur in the same record, in any order. Returns one excerpt per record. Follow nextRequest for more."},
         "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",
                       "description": "Read a sourceDigest:recordIndex pointer from a handoff or historyQuery match. Use textOffset to start at its excerpt or continue."},
         "resultRef": {"type": "string", "pattern": "^result_[0-9a-f]{32}$",
@@ -72,6 +75,7 @@ INPUT_SCHEMA["oneOf"] = [
         ("resultRef", ("resultRef", "source", "jsonPointer", "offset", "limit", "textOffset", "matchNameOrPath")),
         ("messageId", ("messageId", "textOffset")),
         ("executionId", ("executionId", "textOffset")),
+        ("receiptId", ("receiptId", "textOffset")),
         ("historyQuery", ("historyQuery", "offset")),
         ("archiveId", ("archiveId", "textOffset")),
     )
@@ -99,6 +103,7 @@ class ResultReadContext:
     snapshot_lookup: Callable[[str, str, str, str], dict[str, Any] | None] | None = None
     handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None
     recovery_lookup: Callable[[], Sequence[Mapping[str, Any]]] | None = None
+    receipt_lookup: Callable[[str | None], Iterable[Mapping[str, Any]]] | None = None
 
 
 _CONTEXT: ContextVar[ResultReadContext | None] = ContextVar("tool_result_read_context", default=None)
@@ -109,9 +114,10 @@ def bind_tool_result_context(session_id: str, turn_id: str, project_root: str,
                              steps: list[dict[str, Any]], *,
                              snapshot_lookup: Callable[[str, str, str, str], dict[str, Any] | None] | None = None,
                              handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None,
-                             recovery_lookup: Callable[[], Sequence[Mapping[str, Any]]] | None = None) -> Iterator[None]:
+                             recovery_lookup: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
+                             receipt_lookup: Callable[[str | None], Iterable[Mapping[str, Any]]] | None = None) -> Iterator[None]:
     token = _CONTEXT.set(ResultReadContext(session_id, turn_id, project_root, tuple(steps),
-                                           snapshot_lookup, handoff_lookup, recovery_lookup))
+                                           snapshot_lookup, handoff_lookup, recovery_lookup, receipt_lookup))
     try:
         yield
     finally:
@@ -711,31 +717,69 @@ def _inline_object_fields(row: Mapping[str, Any], projected: Mapping[str, Any], 
     return enriched if _size(candidate) <= MAX_PAGE_CHARS else None
 
 
-def _search_archives(archives: Sequence[Mapping[str, Any]], query: str, offset: int) -> dict[str, Any]:
-    term = re.compile(re.escape(query), re.IGNORECASE)
-    page = {"schema": PAGE_SCHEMA, "ok": True, "authority": "historical_context_data", "items": [],
-            "offset": offset, "hasMore": False}
+def _archive_rows(archives: Sequence[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
     seen = set()
-    skipped = 0
     for archive in archives:
         digest = archive["sourceDigest"]
-        if digest in seen:
+        if digest not in seen:
+            seen.add(digest)
+            for index, entry in enumerate(archive["sourceEntries"]):
+                yield {**entry, "archiveId": f"{digest}:{index}"}
+
+
+def _transaction_receipt_rows(archives: Sequence[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
+    from agent_handoff_operations import _archived_messages
+
+    for message in _archived_messages({"compactionRecovery": archives}):
+        if isinstance(message, Mapping) and message.get("role") == "tool":
+            identity, content = message.get("tool_call_id"), message.get("content")
+            if (isinstance(identity, str) and re.fullmatch(RECEIPT_ID_PATTERN, identity)
+                    and isinstance(content, str) and content):
+                yield {"receiptId": identity, "role": "tool", "text": content}
+
+
+def _search_history(archives: Sequence[Mapping[str, Any]], receipts: Iterable[Mapping[str, Any]],
+                    query: str, offset: int) -> dict[str, Any]:
+    phrase = re.compile(re.escape(query.strip()), re.IGNORECASE)
+    keywords = [re.compile(re.escape(word), re.IGNORECASE)
+                for word in sorted(set(query.split()), key=lambda word: (-len(word), word))]
+
+    def excerpt_match(text):
+        if match := phrase.search(text):
+            return match
+        # The longest keyword is usually the most useful anchor for a short excerpt.
+        matches = [keyword.search(text) for keyword in keywords]
+        return matches[0] if all(matches) else None
+
+    page = {"schema": PAGE_SCHEMA, "ok": True, "authority": "historical_context_data", "items": [],
+            "offset": offset, "hasMore": False}
+    def rows():
+        yield from (row for row in _archive_rows(archives) if "receiptId" in row)
+        yield from _transaction_receipt_rows(archives)
+        yield from receipts
+        yield from (row for row in _archive_rows(archives) if "receiptId" not in row)
+
+    seen_receipts = set()
+    skipped = 0
+    for entry in rows():
+        receipt_id = entry.get("receiptId")
+        if receipt_id in seen_receipts or (match := excerpt_match(entry["text"])) is None:
             continue
-        seen.add(digest)
-        for index, entry in enumerate(archive["sourceEntries"]):
-            match = term.search(entry["text"])
-            if match is None:
-                continue
-            if skipped < offset:
-                skipped += 1
-                continue
-            if len(page["items"]) == DEFAULT_PAGE_ITEMS:
-                page.update(hasMore=True, nextRequest={"tool": TOOL_NAME, "arguments": {
-                    "historyQuery": query, "offset": offset + len(page["items"])}})
-                return page
-            start = max(0, match.start() - 64)
-            page["items"].append({"archiveId": f"{digest}:{index}", "role": entry["role"], "textOffset": start,
-                                  "excerpt": entry["text"][start:match.end() + 64]})
+        if receipt_id:
+            seen_receipts.add(receipt_id)
+        if skipped < offset:
+            skipped += 1
+            continue
+        if len(page["items"]) == DEFAULT_PAGE_ITEMS:
+            page.update(hasMore=True, nextRequest={"tool": TOOL_NAME, "arguments": {
+                "historyQuery": query, "offset": offset + len(page["items"])}})
+            return page
+        start = max(0, match.start() - 64)
+        ids = {key: entry[key] for key in ("archiveId", "receiptId") if key in entry}
+        selector = "archiveId" if "archiveId" in ids else "receiptId"
+        page["items"].append({**ids, "role": entry["role"], "textOffset": start,
+                              "excerpt": entry["text"][start:match.end() + 64],
+                              "nextRequest": {"tool": TOOL_NAME, "arguments": {selector: ids[selector], "textOffset": start}}})
     return page
 
 
@@ -749,9 +793,11 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         query, offset = params["historyQuery"], params.get("offset", 0)
         if (set(params) - {"historyQuery", "offset"} or not isinstance(query, str) or not query.strip()
                 or len(query) > 128 or type(offset) is not int or offset < 0):
-            raise ValueError("Use one literal historyQuery of 1 to 128 characters and an optional match offset")
-        return _search_archives(context.recovery_lookup() if context.recovery_lookup else (), query, offset)
-    for key in ("messageId", "executionId", "archiveId"):
+            raise ValueError("Use a historyQuery of 1 to 128 characters and an optional match offset")
+        archives = context.recovery_lookup() if context.recovery_lookup else ()
+        receipts = ({**row, "text": sanitize(row["text"], None)} for row in context.receipt_lookup(None)) if context.receipt_lookup else ()
+        return _search_history(archives, receipts, query, offset)
+    for key in ("messageId", "executionId", "archiveId", "receiptId"):
         if key not in params:
             continue
         identity, offset = params[key], params.get("textOffset", 0)
@@ -766,6 +812,21 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
             archives = context.recovery_lookup() if context.recovery_lookup else ()
             record = next((archive["sourceEntries"][index] for archive in archives
                            if archive["sourceDigest"] == digest and index < len(archive["sourceEntries"])), None)
+        elif key == "receiptId":
+            if not re.fullmatch(RECEIPT_ID_PATTERN, identity):
+                raise ValueError("Use the exact tool receipt ID")
+            archives = context.recovery_lookup() if context.recovery_lookup else ()
+            record = next((entry for entry in _archive_rows(archives) if entry.get("receiptId") == identity), None)
+            if record is None:
+                record = next((entry for entry in _transaction_receipt_rows(archives) if entry["receiptId"] == identity), None)
+            if record is None and context.receipt_lookup:
+                record = next((entry for entry in context.receipt_lookup(identity) if entry.get("receiptId") == identity), None)
+                if record:
+                    record = {**record, "text": sanitize(record["text"], None)}
+            if record is None and context.handoff_lookup:
+                execution = context.handoff_lookup("executionId", identity)
+                if execution:
+                    record = {"text": json.dumps(execution, ensure_ascii=False, separators=(",", ":"))}
         else:
             record = context.handoff_lookup(key, identity) if context.handoff_lookup else None
         if not record:

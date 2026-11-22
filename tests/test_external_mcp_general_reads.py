@@ -24,7 +24,7 @@ def _gateway(tmp_path: Path) -> AgentGateway:
     gateway.save_config(config)
     for name in NAMES:
         product_tool = dashboard_server.AGENT_GATEWAY._tools[name]
-        gateway.register_tool(name, product_tool.description, product_tool.category, product_tool.handler)
+        gateway.register_tool(name, product_tool.description, product_tool.category, product_tool.handler, write=False)
     return gateway
 
 
@@ -172,7 +172,7 @@ def test_external_read_keeps_observed_progress_and_followup(tmp_path, state):
     gateway.register_tool(tool, "Read next page", "read/debug", lambda _: {
         "ok": True, "operationStatus": state, "readbackState": state,
         "completionKnown": False, "nextAction": continuation, "nextRequest": continuation,
-    })
+    }, write=False)
     reply = gateway.call_external_mcp_tool(tool, {"projectPath": str(tmp_path), "path": "one.txt"})
     assert reply["status"] == reply["readbackState"] == state
     assert reply["operationStatus"] == state and reply["completionKnown"] is False

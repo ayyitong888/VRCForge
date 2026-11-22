@@ -69,6 +69,7 @@ def test_one_native_response_runs_two_independent_reads_once_each(tmp_path):
             f"When to use: read {name}. When NOT to use: write data.",
             "plan/preview",
             lambda arguments, *, _name=name: invoked[_name].append(arguments) or {"name": _name},
+            write=False,
         )
     config = gateway.ensure_config()
     config.enabled = True

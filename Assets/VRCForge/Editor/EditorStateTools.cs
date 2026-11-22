@@ -13,6 +13,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_select_scene_object",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Select and ping one exact loaded-scene GameObject in the Unity Editor without changing scene data."
     )]
     public static class SelectSceneObjectTool
@@ -271,6 +272,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_set_play_mode",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Request one explicit Unity Editor Play Mode state and report whether a transition was scheduled."
     )]
     public static class SetPlayModeTool

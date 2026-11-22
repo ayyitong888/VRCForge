@@ -89,7 +89,10 @@ def test_external_confirmation_notifies_app_until_rejected_or_expired(tmp_path):
 @pytest.fixture
 def router():
     return Mcp2026Router(
-        lambda _params: [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}, {"name": "generic"}],
+        lambda _params: [
+            {"name": "echo", "effect": "read", "description": "Echo", "inputSchema": {"type": "object"}},
+            {"name": "generic", "effect": "read"},
+        ],
         lambda name, arguments: {"ok": True, "echo": f"{name}:{arguments.get('value', '')}"},
         server_name="VRCForge",
         server_version="1.4.0",
@@ -226,7 +229,7 @@ def test_2026_stdio_notifies_client_when_tool_blocks_change() -> None:
         return {"ok": True, "toolListChanged": True}
 
     routed = Mcp2026Router(
-        lambda _params: [{"name": "load_block"}],
+        lambda _params: [{"name": "load_block", "effect": "session"}],
         call_tool,
         tool_list_revision=lambda: revision["value"],
     )
@@ -528,7 +531,7 @@ def test_actual_missing_project_guard_returns_http409_without_recovery(tmp_path,
         gateway._register_runtime_project_scope(str(tmp_path / f"project-{index}"))
     calls = []
     name = "vrcforge_avatar_encryption_scan"
-    gateway.register_tool(name, "Read encryption candidates.", "read/debug", lambda args: calls.append(args))
+    gateway.register_tool(name, "Read encryption candidates.", "read/debug", lambda args: calls.append(args), write=False)
     router = Mcp2026Router(
         lambda _params: [{"name": name}],
         lambda tool, arguments: gateway.call_external_mcp_tool(tool, arguments),
@@ -569,7 +572,7 @@ def test_actual_list_avatars_ambiguity_returns_known_projects_and_selection_acti
         gateway._register_runtime_project_scope(str(project))
     calls = []
     name = "vrcforge_list_avatars"
-    gateway.register_tool(name, "List avatars from the selected Unity project.", "read/debug", lambda args: calls.append(args))
+    gateway.register_tool(name, "List avatars from the selected Unity project.", "read/debug", lambda args: calls.append(args), write=False)
     router = Mcp2026Router(
         lambda _params: [{"name": name}],
         lambda tool, arguments: gateway.call_external_mcp_tool(tool, arguments),
@@ -605,6 +608,7 @@ def test_actual_project_catalog_status_without_path_runs_with_multiple_scopes(tm
     gateway.register_tool(
         name, "Read global project catalogue availability.", "read/debug",
         lambda args: calls.append(args) or {"ok": True, "scope": "catalogue_availability", "projectPath": "", "catalogs": []},
+        write=False,
     )
     router = Mcp2026Router(
         lambda _params: [{"name": name}],

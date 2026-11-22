@@ -66,7 +66,7 @@ def test_entire_runtime_state_changes_only_tail_and_keeps_tool_authority():
         enabled = False
 
         def read(self, layer, **kwargs):
-            tools = (PlannerTool('inspect', 'Read', 'read', block='domain'),)
+            tools = (PlannerTool('inspect', 'Read', 'read', block='domain', write=False),)
             if layer == 'execution':
                 tools += (PlannerTool('change', 'Write', 'write', write=True, block='domain'),)
             return PlannerCatalogSnapshot(visible_tools=tools, skills=(PlannerSkill(

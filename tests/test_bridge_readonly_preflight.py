@@ -12,7 +12,7 @@ from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
 def test_preflight_reports_write_readiness_from_gateway_catalogue(tmp_path, monkeypatch, has_write_tools):
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
     gateway.save_config(AgentGatewayConfig(enabled=True, token="fixture-token"))
-    gateway.register_tool("vrcforge_health", "Read health.", "read/debug", lambda _: {"ok": True})
+    gateway.register_tool("vrcforge_health", "Read health.", "read/debug", lambda _: {"ok": True}, write=False)
     if has_write_tools:
         gateway.approval_transactions.register_write_handler("vrcforge_register_project", "Register project.", "medium", lambda _: {"ok": True})
     monkeypatch.delenv("VRCFORGE_AGENT_TOKEN", raising=False)

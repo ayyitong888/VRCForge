@@ -2111,23 +2111,33 @@ class AgentApprovalTransactionService:
                 return blocked
 
             execution_id = f"exec_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
+            native_context = ensure_dict(approval.get("taskContext"))
+            apply_started_at = utc_now_iso()
+            call_trace = {
+                "toolCallId": native_context.get("_nativeCallId") or None,
+                "modelReplyOrdinal": native_context.get("modelTurnsUsed") or None,
+                "effect": "write",
+                "startedAt": apply_started_at,
+            }
             self._ports.state.in_flight_apply_writes[approval_id] = {
                 "approvalId": approval_id,
                 "executionId": execution_id,
                 "targetTool": target_tool,
                 "projectRoot": project_root,
                 "projectLockKey": project_lock_key,
-                "startedAt": utc_now_iso(),
+                "startedAt": apply_started_at,
             }
             try:
                 approval["status"] = "applying"
                 approval["executionId"] = execution_id
                 self._ports.state.approvals[approval_id] = approval
                 permission_context = self.permission_audit_context()
-                self._ports.append_audit({"event": "approval_applying", "approval": approval, **permission_context})
+                self._ports.append_audit({"event": "approval_applying", "approval": approval,
+                                          **call_trace, **permission_context})
                 self._runtime_run_append(
                     {
                         "event": "approval_applying",
+                        **call_trace,
                         "status": "applying",
                         "approvalId": approval_id,
                         "executionId": execution_id,
@@ -2464,6 +2474,8 @@ class AgentApprovalTransactionService:
                 permission_context = self.permission_audit_context()
                 applied_audit = {
                     "event": "approval_applied",
+                    **call_trace,
+                    "endedAt": approval.get("appliedAt") or utc_now_iso(),
                     "approval": approval,
                     "completionStatus": completion_status,
                     **permission_context,
@@ -2500,6 +2512,8 @@ class AgentApprovalTransactionService:
                 self._runtime_run_append(
                     {
                         "event": "approval_applied",
+                        **call_trace,
+                        "endedAt": approval.get("appliedAt") or utc_now_iso(),
                         "status": (
                             "needs_user_action"
                             if completion_status == "needs_user_action"
@@ -2627,6 +2641,8 @@ class AgentApprovalTransactionService:
                 permission_context = self.permission_audit_context()
                 failed_audit = {
                     "event": "approval_failed",
+                    **call_trace,
+                    "endedAt": approval.get("failedAt") or utc_now_iso(),
                     "approval": approval,
                     "writeFailure": write_failure,
                     **permission_context,
@@ -2637,6 +2653,8 @@ class AgentApprovalTransactionService:
                 self._runtime_run_append(
                     {
                         "event": "approval_failed",
+                        **call_trace,
+                        "endedAt": approval.get("failedAt") or utc_now_iso(),
                         "status": "failed",
                         "approvalId": approval_id,
                         "approvalIds": [approval_id],
@@ -4650,6 +4668,7 @@ class AgentApprovalTransactionService:
     ) -> dict[str, Any]:
         """Execute one prepared MCP operation without the internal Agent loop."""
 
+        request_started_at = utc_now_iso()
         target_tool = str(prepared.get("targetTool") or "").strip()
         arguments = ensure_dict(prepared.get("arguments"))
         if not target_tool or target_tool not in self._ports.state.write_handlers:
@@ -5155,6 +5174,11 @@ class AgentApprovalTransactionService:
             self._ports.append_audit(
                 {
                     "event": "external_mcp_write_completed",
+                    "modelReplyOrdinal": None,
+                    "effect": "write",
+                    "startedAt": request_started_at,
+                    "endedAt": utc_now_iso(),
+                    "dispatchStarted": handler_started,
                     **checkpoint_skip_receipt,
                     "operationId": operation_id,
                     "targetTool": target_tool,
@@ -5373,6 +5397,11 @@ class AgentApprovalTransactionService:
             self._ports.append_audit(
                 {
                     "event": "external_mcp_write_failed",
+                    "modelReplyOrdinal": None,
+                    "effect": "write",
+                    "startedAt": request_started_at,
+                    "endedAt": utc_now_iso(),
+                    "dispatchStarted": handler_started,
                     **checkpoint_skip_receipt,
                     "operationId": operation_id,
                     "targetTool": target_tool,

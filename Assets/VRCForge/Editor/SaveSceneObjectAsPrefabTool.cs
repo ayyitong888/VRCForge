@@ -8,6 +8,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_save_scene_object_as_prefab",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Preview or CreateNew-save one exact saved-scene hierarchy as a generated prefab asset."
     )]
     public static class SaveSceneObjectAsPrefabTool

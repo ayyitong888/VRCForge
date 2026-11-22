@@ -92,4 +92,4 @@ def inspect_unity_yaml(params: dict[str, Any], resolve_project: Callable[[str], 
 def register_yaml_inspection(gateway: Any, resolve_project: Callable[[str], str]) -> None:
     gateway.register_tool(TOOL_NAME,
         "When to use: inspect a selected project's existing Unity YAML scene/prefab after suspected file damage, even when Unity is down. Reports syntax, duplicate object IDs, missing local references and zero script references; optional metadata lookup reports unresolved external GUIDs. When NOT to use: do not run before normal writes, repair files, or treat no findings as proof of Unity type/managed-reference validity. Negative example: offline text inspection cannot certify that a scene will load or play.",
-        "read/debug", lambda params: inspect_unity_yaml(params, resolve_project))
+        "read/debug", lambda params: inspect_unity_yaml(params, resolve_project), write=False)

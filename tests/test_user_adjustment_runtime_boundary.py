@@ -36,7 +36,7 @@ def scripted_gateway(tmp_path, monkeypatch, result=None):
                                    "completion_claim": {"satisfied": False}})}
     bind_test_runtime_planner(gateway, respond)
     gateway.register_tool(TOOL, "when-to-use: test handoff. when-NOT-to-use: otherwise.",
-                          "plan/preview", lambda p: result or receipt(tmp_path))
+                          "plan/preview", lambda p: result or receipt(tmp_path), write=False)
     return gateway, calls
 
 

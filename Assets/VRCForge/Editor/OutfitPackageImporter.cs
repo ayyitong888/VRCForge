@@ -15,6 +15,7 @@ namespace VRCForge.Editor
     [InitializeOnLoad]
     [VRCForgeCommand(
         toolId: "vrc_import_unitypackage",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Import a local .unitypackage through Unity AssetDatabase. Intended for VRCForge supervised outfit imports."
     )]
     public static class UnityPackageImporterTool
@@ -771,6 +772,7 @@ namespace VRCForge.Editor
     [InitializeOnLoad]
     [VRCForgeCommand(
         toolId: "vrc_refresh_asset_database",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "When to use: refresh assets, reimport exact files, or explicitly restore a null ScriptedImporter reference using exact metadata hashes and a bound script GUID. When not to use: reading state, editing source, replacing a non-null script reference, or guessing importer identities. Returns a pollable completion job.",
         UsesContinuation = true,
         ContinuationAction = "vrc_poll_job",

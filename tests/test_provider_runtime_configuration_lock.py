@@ -148,7 +148,7 @@ def test_approval_wait_allows_new_provider_and_resumes_verified_write_once(tmp_p
         call("write", "fixture_write", {"projectRoot": project, "value": "approved"}),
         call("after", "vrcforge_read_text_file", {"path": "after.txt"})), finish])
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
-                          "plan/preview", lambda args: {"text": (target.parent / args["path"]).read_text(encoding="utf-8")})
+                          "plan/preview", lambda args: {"text": (target.parent / args["path"]).read_text(encoding="utf-8")}, write=False)
     _set_mode(gateway, "approval")
     owner = _owner(tmp_path / "provider.json")
     owner.runtime_waiting = gateway.runtime_sessions.runtime_waiting_for_configuration

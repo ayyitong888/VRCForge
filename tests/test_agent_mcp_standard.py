@@ -17,8 +17,8 @@ from agent_mcp_standard import (
 def _router() -> McpStandardRouter:
     return McpStandardRouter(
         lambda: [
-            {"name": "echo", "description": "Echo a value", "inputSchema": {"type": "object"}},
-            {"name": "status"},
+            {"name": "echo", "effect": "read", "description": "Echo a value", "inputSchema": {"type": "object"}},
+            {"name": "status", "effect": "read"},
         ],
         lambda name, arguments: {"ok": True, "name": name, "arguments": arguments},
         server_name="VRCForge",
@@ -98,7 +98,7 @@ def test_standard_stdio_notifies_client_when_tool_blocks_change() -> None:
         return {"ok": True, "toolListChanged": True}
 
     router = McpStandardRouter(
-        lambda: [{"name": "load_block"}],
+        lambda: [{"name": "load_block", "effect": "session"}],
         call_tool,
         tool_list_revision=lambda: revision["value"],
     )

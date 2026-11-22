@@ -108,6 +108,7 @@ def test_material_index_pages_from_one_private_result_reference(tmp_path, monkey
         lambda params: dashboard_server.scan_shader_materials_sync(
             ShaderMaterialScanRequest(**params)
         ),
+        write=False,
     )
 
     response = run(gateway, tmp_path, message="List all material IDs")
@@ -178,6 +179,7 @@ def test_material_proof_unavailable_does_not_expose_private_full_index(tmp_path,
         lambda params: dashboard_server.scan_shader_materials_sync(
             ShaderMaterialScanRequest(**params)
         ),
+        write=False,
     )
 
     response = run(gateway, tmp_path, message="List all material IDs")
@@ -224,6 +226,7 @@ def test_material_store_failure_does_not_advertise_full_index_paging(tmp_path, m
         lambda params: dashboard_server.scan_shader_materials_sync(
             ShaderMaterialScanRequest(**params)
         ),
+        write=False,
     )
 
     response = run(gateway, tmp_path, message="List all material IDs")

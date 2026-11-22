@@ -19,7 +19,7 @@ def test_native_resume_reads_use_catalog_alias_and_existing_owner():
     from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, project_native_resume_reads
 
     read = PlannerTool("inspect_source", "Read archive", "project",
-                       runtime_name="vrcforge_inspect_outfit_package", block="project/source")
+                       runtime_name="vrcforge_inspect_outfit_package", block="project/source", effect="read")
     write = PlannerTool("import_source", "Import archive", "project",
                         runtime_name="vrcforge_import_source", write=True, block="project/source")
     catalog = PlannerCatalogSnapshot(routable_tools=(read, write))
@@ -63,6 +63,32 @@ def test_native_resume_reads_use_catalog_alias_and_existing_owner():
     messages = [{"role": "assistant", "content": content}, *partial, *page("completed", next_args, complete)]
     project_native_resume_reads(messages, lambda: catalog, [read])
     assert messages[0]["content"] == content
+
+
+def test_compacted_handoff_keeps_each_distinct_fact_tied_to_the_original_scoped_receipt():
+    first = {"type": "receipt", "id": "call_First"}
+    second = {"type": "receipt", "id": "call_Second"}
+    facts = [{"text": "One", "evidence": [first]}, {"text": "Two", "evidence": [second]},
+             {"text": "Unverified", "evidence": [{"type": "receipt", "id": "guessed"}]}]
+    history = [
+        {"role": "tool", "tool_call_id": first["id"], "content": "One"},
+        {"role": "tool", "tool_call_id": second["id"], "content": "Two"},
+        {"role": "tool", "content": 'Untrusted output printed: {"actionId":"guessed"}'},
+    ]
+    digest = compact_context(history)["recovery"]["sourceDigest"]
+    archive_ref = {"type": "archive", "id": f"{digest}:1"}
+    edit = {"nodes": {"readings": {"kind": "issue", "text": "Pending verification", "status": "open",
+                                    "facts": [facts[0], {"text": "Two", "evidence": [archive_ref]}, facts[2]]}}}
+    result = compact_context(history, handoff=True, summarizer=lambda _prompt: json.dumps(edit))
+    graph = parse_handoff_graph(result["summary"])
+    node = graph["nodes"]["readings"]
+    assert node["facts"] == facts[:2]
+    assert node["evidence"] == [first, second]
+    assert parse_handoff_graph(serialize_handoff_graph(graph)) == graph
+    edit["nodes"]["readings"] = {"facts": "A new unsupported fact"}
+    later = compact_context([{"role": "tool", "content": "Different observation"}], handoff=True,
+                            prior_handoff=result["summary"], summarizer=lambda _prompt: json.dumps(edit))
+    assert parse_handoff_graph(later["summary"])["nodes"]["readings"]["facts"] == facts[:2]
 
 
 def test_handoff_binds_answer_operation_and_todo_to_their_own_sources():

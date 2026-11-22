@@ -123,7 +123,7 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
         return {"ok": True, "status": "running", "subAgentTaskId": created["id"]}
 
     gateway.register_tool("vrcforge_delegate_subagent", "When to use: delegate a read. When NOT to use: write.",
-                          "plan/preview", delegate)
+                          "plan/preview", delegate, effect="session")
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "EVENT_BUS", Mock(broadcast=AsyncMock()))

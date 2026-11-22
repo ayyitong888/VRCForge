@@ -13,6 +13,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_setup_outfit",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Validate or run Modular Avatar Setup Outfit on an outfit object parented under a VRChat avatar."
     )]
     public static class SetupOutfitTool

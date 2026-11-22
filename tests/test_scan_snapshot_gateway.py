@@ -12,7 +12,7 @@ def test_native_scan_is_persisted_slim_and_legacy_ref_expires_normally_next_turn
         lambda request: call("old-ref", "vrcforge_read_tool_result", {"resultRef": ref}), finish,
     ])
     gateway.register_tool("vrcforge_scan_fx_animator", "When to use: scan. When NOT to use: write.",
-                          "read/debug", lambda args: invoked.append(args) or payload)
+                          "read/debug", lambda args: invoked.append(args) or payload, write=False)
     first = run(gateway, tmp_path)
     scan = next(row for row in first["steps"] if row["tool"] == "vrcforge_scan_fx_animator")
     ref = scan["resultRead"]["resultRef"]
@@ -45,7 +45,7 @@ def test_native_scan_is_persisted_slim_and_legacy_ref_expires_normally_next_turn
 def test_capture_failure_preserves_successful_read_without_durable_claim(tmp_path, monkeypatch):
     gateway, model, _ = setup_gateway(tmp_path, [call("scan", "vrcforge_scan_fx_animator", {}), finish])
     gateway.register_tool("vrcforge_scan_fx_animator", "When to use: scan. When NOT to use: write.",
-                          "read/debug", lambda args: {"parameters": [{"name": "Kept"}]})
+                          "read/debug", lambda args: {"parameters": [{"name": "Kept"}]}, write=False)
     def unavailable(*args, **kwargs):
         raise OSError("local storage unavailable")
     monkeypatch.setattr(gateway._scan_results, "capture", unavailable)

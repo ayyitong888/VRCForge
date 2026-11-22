@@ -12,7 +12,7 @@ from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 def _gateway(tmp_path, monkeypatch, handler, tool_name="vrcforge_scan_materials"):
     gateway = AgentGateway(tmp_path / "config/gateway.json", tmp_path / "audit")
-    gateway.register_tool(tool_name, "Inspect Unity data", "unity", handler)
+    gateway.register_tool(tool_name, "Inspect Unity data", "unity", handler, write=False)
     monkeypatch.setattr(gateway, "ensure_config", lambda: SimpleNamespace(enabled=True))
     monkeypatch.setattr(gateway, "_external_mcp_read_tool_visible", lambda *args: True)
     return gateway

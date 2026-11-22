@@ -716,6 +716,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
         ),
         "read/debug",
         stripped_handler,
+        write=False,
     )
     try:
         outcome = gateway.call_tool("vrcforge_trace_fixture", {}, agent_name="trace-test")
@@ -778,6 +779,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
         ),
         "read/debug",
         failing_handler,
+        write=False,
     )
 
     outcome = gateway.call_tool("vrcforge_failure_trace_fixture", {}, agent_name="trace-test")

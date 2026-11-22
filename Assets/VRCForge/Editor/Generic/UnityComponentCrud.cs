@@ -1837,6 +1837,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_remap_skinned_mesh_bone",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Replace one explicitly weighted SkinnedMeshRenderer bone slot with an exact target Transform; preserves mesh, bindposes, and rootBone.")]
     public static class RemapSkinnedMeshBoneTool
     {
@@ -2324,6 +2325,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_add_component",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: for MA configuration prefer vrc_inspect_modular_avatar_component and vrc_add_modular_avatar_component (action=update for existing); for VRCFury prefer the scan/preview entry and vrc_create_component_feature (new Toggle/Armature Link only; existing-feature edits are unsupported). For ordinary Unity components, preview or add one exact resolved Unity Component type to a scene GameObject through approval and checkpoint; the gateway uses a full-project checkpoint for types whose callbacks may affect assets. when-NOT-to-use: do not guess an ambiguous short type name or bypass approval/checkpoint. Negative example: do not treat a custom plugin MonoBehaviour add as a scene-only change."
     )]
     public static class AddComponentTool
@@ -2450,6 +2452,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_remove_component",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: preview or remove one exact resolved component instance from its scene GameObject through approval and checkpoint; the gateway uses a full-project checkpoint for types whose callbacks may affect assets. when-NOT-to-use: do not guess an ambiguous short type name or remove an unapproved instance. Negative example: do not substitute another component of the same type when the bound GlobalObjectId no longer resolves."
     )]
     public static class RemoveComponentTool
@@ -2579,6 +2582,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_set_property",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "when-to-use: for MA configuration prefer vrc_inspect_modular_avatar_component and vrc_add_modular_avatar_component (action=update for existing); for VRCFury prefer the scan/preview entry and vrc_create_component_feature (new Toggle/Armature Link only; existing-feature edits are unsupported). For ordinary Unity components, preview or assign one direct property or serialized leaf on a saved scene component through approval and checkpoint. when-NOT-to-use: do not invoke methods or mix direct and serialized paths. Negative example: trigger plugin setup through its discovered menu instead of guessing a field."
     )]
     public static class SetPropertyTool

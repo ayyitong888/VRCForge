@@ -19,6 +19,7 @@ namespace VRCForge.Editor
     /// </summary>
     [VRCForgeCommand(
         toolId: "vrc_export_vrm",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Export one loaded humanoid avatar as a validated VRM 1.0 file through an installed compatible UniVRM package."
     )]
     public static class VrmExporter

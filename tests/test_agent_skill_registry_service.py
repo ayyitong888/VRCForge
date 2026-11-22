@@ -97,7 +97,7 @@ def _tree_snapshot(root: Path) -> dict[str, tuple[str, bytes]]:
 def test_service_has_only_typed_ports_and_production_metadata_has_no_handlers() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         gateway = _gateway(Path(temp_dir))
-        gateway.register_tool("read-one", "Read one.", "read/debug", lambda _params: {"ok": True})
+        gateway.register_tool("read-one", "Read one.", "read/debug", lambda _params: {"ok": True}, write=False)
         gateway.approval_transactions.register_write_handler("write-one", "Write one.", "medium", lambda _params: {"ok": True})
 
         assert AgentSkillRegistryService.__slots__ == ("_ports",)

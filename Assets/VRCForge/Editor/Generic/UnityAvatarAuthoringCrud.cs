@@ -371,6 +371,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_ensure_expression_parameter",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Create or update an avatar VRCExpressionParameters entry (Bool/Int/Float), creating the parameters asset if missing. Supports preview."
     )]
     public static class EnsureExpressionParameterTool
@@ -599,6 +600,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_ensure_expression_menu_control",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Create an avatar expression menu control under a menu path, creating root/submenus when needed. Supports Toggle/SubMenu and preview."
     )]
     public static class EnsureExpressionMenuControlTool
@@ -1037,6 +1039,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_ensure_animator_state",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Ensure an FX animator parameter, layer, state, optional generated clip, and Any-State transition condition. Supports preview."
     )]
     public static class EnsureAnimatorStateTool

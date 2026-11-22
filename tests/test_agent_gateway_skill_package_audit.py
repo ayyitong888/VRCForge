@@ -89,7 +89,7 @@ def test_signed_package_runtime_audit_includes_locked_identity_and_signer_contex
     from tests.test_skill_package_projection_transactions import _projection
 
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True})
+    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True}, write=False)
     service = SkillPackageService(tmp_path / "skill-packages", vrcforge_version="0.0.0")
     key_pair = service.generate_signing_keypair()
     source = _write_signed_skill_source(tmp_path)
@@ -153,7 +153,7 @@ def test_signed_package_runtime_audit_includes_locked_identity_and_signer_contex
 
 def test_modified_projection_keeps_legacy_audit_shape_without_signer_misattribution(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True})
+    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True}, write=False)
     service = SkillPackageService(tmp_path / "skill-packages", vrcforge_version="0.0.0")
     key_pair = service.generate_signing_keypair()
     package = service.export_release(
@@ -189,7 +189,7 @@ def test_modified_locked_or_projected_support_file_cannot_keep_signed_runtime_at
     for tamper_target in ("installed", "projected"):
         case_root = tmp_path / tamper_target
         gateway = AgentGateway(case_root / "config" / "agent_gateway.json", case_root / "audit")
-        gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True})
+        gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True}, write=False)
         service = SkillPackageService(case_root / "skill-packages", vrcforge_version="0.0.0")
         key_pair = service.generate_signing_keypair()
         package = service.export_release(
@@ -217,7 +217,7 @@ def test_modified_locked_or_projected_support_file_cannot_keep_signed_runtime_at
 
 def test_registry_package_sha_mismatch_cannot_keep_signed_runtime_attribution(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True})
+    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True}, write=False)
     service = SkillPackageService(tmp_path / "skill-packages", vrcforge_version="0.0.0")
     key_pair = service.generate_signing_keypair()
     package = service.export_release(
@@ -254,7 +254,7 @@ def test_runtime_support_loader_blocks_traversal_and_sensitive_text(
     support_content: str,
 ) -> None:
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True})
+    gateway.register_tool("vrcforge_health", "Read runtime health.", "read/debug", lambda _params: {"ok": True}, write=False)
     skill_root = gateway.skills.user_skills_dir / "unsafe-support"
     skill_root.mkdir(parents=True)
     (skill_root / "SKILL.md").write_text(

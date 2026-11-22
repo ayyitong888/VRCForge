@@ -24,7 +24,7 @@ def test_identical_complete_schemas_share_once_with_exact_expansion_and_no_regis
                                                  "additionalProperties": True},
                              "mode": {"type": "string", "enum": ["exact-avatar", "exact-component"]},
                              "limit": {"type": "integer", "minimum": 1, "maximum": 20}}}
-    tools = tuple(PlannerTool(name, "When to use: inspect. When NOT to use: writes.", "read", input_schema=deepcopy(schema))
+    tools = tuple(PlannerTool(name, "When to use: inspect. When NOT to use: writes.", "read", input_schema=deepcopy(schema), write=False)
                   for name in ("one", "two", "three", "four"))
     before = [deepcopy(dict(tool.input_schema)) for tool in tools]
     planner = service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools)))
@@ -48,7 +48,7 @@ def test_nonidentical_constraints_and_scoped_definitions_are_not_coalesced():
     variants[2]["additionalProperties"] = True
     scoped = {**deepcopy(base), "$defs": {"local": {"const": "unique-scope"}}}
     variants.extend([scoped, deepcopy(scoped)])
-    tools = tuple(PlannerTool(f"tool{i}", "inspect", "read", input_schema=schema) for i, schema in enumerate(variants))
+    tools = tuple(PlannerTool(f"tool{i}", "inspect", "read", input_schema=schema, write=False) for i, schema in enumerate(variants))
     prompt = service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools)))._build_llm_plan_prompt("inspect", [])
     shared, emitted = prompt_schemas(prompt)
     assert not shared

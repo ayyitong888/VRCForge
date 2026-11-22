@@ -18,6 +18,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_configure_aao_merge_physbone",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "When to use: preview or create one AAO 1.9.x Merge PhysBone component from exact existing VRCPhysBone object paths through AAO's public API. When NOT to use: do not use for automatic avatar optimization, arbitrary AAO components, existing Merge PhysBone edits, or missing/removed PhysBones. Negative example: do not use it to enable Trace and Optimize."
     )]
     public static class AaoMergePhysBoneTool

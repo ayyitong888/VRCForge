@@ -351,8 +351,8 @@ def native_runtime_state(request):
 def test_native_request_uses_actual_visible_schemas_without_duplicate_prompt_transcript():
     read = PlannerTool("read_file", "Read a file.", "read", block="files",
                        input_schema={"type": "object", "properties": {"path": {"type": "string"}},
-                                     "required": ["path"], "additionalProperties": False})
-    hidden = PlannerTool("hidden_file", "Not loaded.", "read", block="files")
+                                     "required": ["path"], "additionalProperties": False}, write=False)
+    hidden = PlannerTool("hidden_file", "Not loaded.", "read", block="files", write=False)
     write = PlannerTool("write_file", "Write a file.", "write", write=True)
     catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(read, hidden), routable_tools=(read, hidden, write)))
     model = NativeModel(native_tool_call("read_file", {"path": "sample.txt"}))
@@ -503,8 +503,8 @@ def test_native_direct_image_projection_preserves_existing_multimodal_history() 
     ("write_file", "{}", "tool_not_visible"),
 ])
 def test_native_rejected_calls_remain_paired_and_do_not_dispatch(name, arguments, issue):
-    read = PlannerTool("read_file", "Read a file.", "read", block="files")
-    hidden = PlannerTool("hidden_file", "Hidden.", "read", block="other")
+    read = PlannerTool("read_file", "Read a file.", "read", block="files", write=False)
+    hidden = PlannerTool("hidden_file", "Hidden.", "read", block="other", write=False)
     receipt = (native_call(name, arguments) if name == "call_tool" else
                native_tool_call(name, {}))
     model = NativeModel(receipt)
@@ -526,8 +526,9 @@ def test_native_dispatch_parameters_typo_returns_exact_retry_without_execution()
         input_schema={"type": "object", "additionalProperties": False,
                       "required": ["tool", "arguments"],
                       "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}},
+        effect="session",
     )
-    tool = PlannerTool("read_slots", "Read material slots.", "read")
+    tool = PlannerTool("read_slots", "Read material slots.", "read", write=False)
     bad = {"tool": "read_slots", "parameters": {"rendererPaths": ["Avatar/Face"]}}
 
     payload, rejection = RuntimePlannerService._native_action_payload(
@@ -543,7 +544,7 @@ def test_native_dispatch_parameters_typo_returns_exact_retry_without_execution()
 
 def test_native_action_payload_does_not_execute_runtime_alias_and_reports_current_catalog() -> None:
     advertised = PlannerTool("unity_create_gameobject", "Create.", "write", runtime_name="vrc_create_gameobject", write=True)
-    directory = PlannerTool("list_internal_tool_blocks", "Discover.", "read", runtime_name="vrcforge_list_internal_tool_blocks")
+    directory = PlannerTool("list_internal_tool_blocks", "Discover.", "read", runtime_name="vrcforge_list_internal_tool_blocks", write=False)
     receipt = native_call("vrc_create_gameobject", '{"name":"x"}')
     payload, rejection = RuntimePlannerService._native_action_payload(receipt, [advertised, directory])
     assert payload is None
@@ -597,8 +598,8 @@ def test_native_reply_can_switch_session_checkpoints_back_on():
 
 
 def test_native_action_payload_rejects_ambiguous_exact_catalog_names() -> None:
-    first = PlannerTool("same_name", "first", "read")
-    second = PlannerTool("same_name", "second", "read")
+    first = PlannerTool("same_name", "first", "read", write=False)
+    second = PlannerTool("same_name", "second", "read", write=False)
     payload, rejection = RuntimePlannerService._native_action_payload(
         native_call("same_name", "{}"), [first, second]
     )
@@ -607,7 +608,7 @@ def test_native_action_payload_rejects_ambiguous_exact_catalog_names() -> None:
 
 
 def test_native_multiple_calls_are_retained_and_selected_one_at_a_time():
-    read = PlannerTool("read_file", "Read a file.", "read", block="files")
+    read = PlannerTool("read_file", "Read a file.", "read", block="files", write=False)
     catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(read,), routable_tools=(read,)))
     params = {"_internalToolBlocks": ["files"], "_internalToolSelections": {"files": ["read_file"]}}
     message = native_tool_call("read_file", {})
@@ -746,7 +747,7 @@ def test_native_empty_stop_reply_is_rejected_without_tool_calls(content):
 def test_native_tool_call_may_have_empty_content():
     model = NativeModel(native_tool_call("read_file", {"path": "sample.txt"}))
     read = PlannerTool("read_file", "Read a file.", "read", block="files",
-                       input_schema={"type": "object", "properties": {"path": {"type": "string"}}})
+                       input_schema={"type": "object", "properties": {"path": {"type": "string"}}}, write=False)
     plan = service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(read,))), model=model).plan_agent_turn(
         "inspect", {}, {}, native_turn=NativePlannerFixture([{"role": "user", "content": "inspect"}]),
     )
@@ -1775,6 +1776,7 @@ def test_model_prompt_includes_bounded_input_contract_for_high_confusion_tool() 
                     description="Inspect avatar materials.",
                     category="read/debug",
                     input_contract=("projectPath?:string", "avatarPath?:string"),
+                    write=False,
                 ),
             ),
         )
@@ -1832,8 +1834,8 @@ def test_model_prompt_shares_repeated_prompt_provenance_definition_once() -> Non
     catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
             visible_tools=(
-                PlannerTool("one", "One", "read", input_schema=schema),
-                PlannerTool("two", "Two", "read", input_schema=schema),
+                PlannerTool("one", "One", "read", input_schema=schema, write=False),
+                PlannerTool("two", "Two", "read", input_schema=schema, write=False),
             )
         )
     )
@@ -1873,8 +1875,8 @@ def test_model_prompt_keeps_conflicting_prompt_provenance_definitions_local() ->
     catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
             visible_tools=(
-                PlannerTool("one", "One", "read", input_schema=schema("string")),
-                PlannerTool("two", "Two", "read", input_schema=schema("integer")),
+                PlannerTool("one", "One", "read", input_schema=schema("string"), write=False),
+                PlannerTool("two", "Two", "read", input_schema=schema("integer"), write=False),
             )
         )
     )
@@ -1894,8 +1896,8 @@ def test_model_prompt_keeps_unreferenced_matching_definition_local() -> None:
     catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
             visible_tools=(
-                PlannerTool("one", "One", "read", input_schema=schema),
-                PlannerTool("two", "Two", "read", input_schema=schema),
+                PlannerTool("one", "One", "read", input_schema=schema, write=False),
+                PlannerTool("two", "Two", "read", input_schema=schema, write=False),
             )
         )
     )
@@ -2140,6 +2142,7 @@ def test_llm_tool_schema_failure_returns_a_correctable_non_execution_plan() -> N
             "required": ["name", "mode"],
             "additionalProperties": False,
         },
+        write=False,
     )
     catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
@@ -2182,18 +2185,21 @@ def test_internal_planner_prompt_only_expands_loaded_tool_blocks() -> None:
         description="List the indexed internal tool tree.",
         category="read/debug",
         block="core",
+        write=False,
     )
     file_tool = PlannerTool(
         name="read_text_file",
         description="Read one text file.",
         category="read/debug",
         block="files",
+        write=False,
     )
     unity_tool = PlannerTool(
         name="unity_scan_vrcfury",
         description="Scan VRCFury.",
         category="read/debug",
         block="unity/integrations",
+        write=False,
     )
     catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
@@ -2862,6 +2868,7 @@ def test_registered_tool_name_in_action_is_refed_as_one_precise_correction() -> 
             "required": ["block"],
             "additionalProperties": False,
         },
+        effect="session",
     )
     catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
@@ -2911,6 +2918,7 @@ def test_provider_native_tool_call_uses_existing_skill_validation_path() -> None
             "required": ["block"],
             "additionalProperties": False,
         },
+        effect="session",
     )
     planner = service(
         catalog=FakeCatalog(
@@ -2962,6 +2970,7 @@ def test_provider_native_skill_selector_wrapper_uses_existing_skill_validation_p
             "required": ["block"],
             "additionalProperties": False,
         },
+        effect="session",
     )
     planner = service(
         catalog=FakeCatalog(

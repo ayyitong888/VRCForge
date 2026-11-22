@@ -209,6 +209,7 @@ def _gateway_case(tmp_path, *, native: bool):
         "vrcforge_delegate_subagent",
         "When to use: delegate one bounded read-only review. When NOT to use: delegate writes.",
         "read/debug", delegate,
+        effect="session",
     )
     gateway._parent_report_seed = captured
     return gateway, model

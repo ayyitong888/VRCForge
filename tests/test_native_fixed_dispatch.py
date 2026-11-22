@@ -13,10 +13,10 @@ def call(call_id, name, arguments):
 class Catalog:
     def read(self, layer, *, project_context_active=True):
         tools = [
-            PlannerTool("load_internal_tool_block", "Load", "read", runtime_name="vrcforge_load_internal_tool_block"),
-            PlannerTool("unload_internal_tool_block", "Unload", "read", runtime_name="vrcforge_unload_internal_tool_block"),
+            PlannerTool("load_internal_tool_block", "Load", "read", runtime_name="vrcforge_load_internal_tool_block", effect="session"),
+            PlannerTool("unload_internal_tool_block", "Unload", "read", runtime_name="vrcforge_unload_internal_tool_block", effect="session"),
             PlannerTool("read_one", "When to use: read. When NOT to use: write.", "read", block="fixture/read",
-                        input_schema={"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}),
+                        input_schema={"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}, write=False),
         ]
         if layer == "execution":
             tools.append(PlannerTool("write_one", "Write", "write", write=True, block="fixture/read"))
@@ -73,7 +73,7 @@ def test_dispatch_uses_current_loaded_scope_and_rejects_direct_dynamic_call():
 
 
 def test_direct_reader_name_with_dispatch_envelope_is_not_an_alias():
-    reader = PlannerTool("read_tool_result", "Read retained result", "read")
+    reader = PlannerTool("read_tool_result", "Read retained result", "read", write=False)
     _, loaded = build(RuntimePlannerService(catalog=Catalog(), desktop=None))
     loaded = [*loaded, reader]
     arguments = {"tool": "read_tool_result", "arguments": {"resultRef": "result_" + "a" * 32}}
@@ -111,8 +111,8 @@ def test_new_load_in_same_receipt_does_not_authorize_queued_dispatch(tmp_path):
     def load(args):
         gateway.runtime_sessions.load_internal_tool_block_selected(args["sessionId"], args["block"], args["tools"])
         return {"ok": True, "status": "loaded", "block": args["block"], "selectedTools": args["tools"], "exposureLayer": "planning"}
-    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.", "read/debug", load)
-    gateway.register_tool("read_one", "When to use: read. When NOT to use: write.", "read/debug", lambda args: invoked.append(args))
+    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.", "read/debug", load, effect="session")
+    gateway.register_tool("read_one", "When to use: read. When NOT to use: write.", "read/debug", lambda args: invoked.append(args), write=False)
     run(gateway, tmp_path, maxAgenticTurns=2)
     assert not invoked
     assert model.requests[0]["tools"] == model.requests[1]["tools"]
@@ -150,10 +150,10 @@ def test_create_conversation_runs_only_in_execute_and_plan_can_delegate(tmp_path
     gateway._tool_visible = gateway._tool_runtime_visible
     harness = Harness()
     gateway.register_tool(create, "When to use: create a chat. When NOT to use: read a chat.",
-                          "plan/preview", harness.service().create_conversation)
+                          "plan/preview", harness.service().create_conversation, write=False)
     delegated = []
     gateway.register_tool(delegate, "When to use: delegate a read. When NOT to use: write.",
-                          "plan/preview", lambda params: delegated.append(params) or {"ok": True})
+                          "plan/preview", lambda params: delegated.append(params) or {"ok": True}, write=False)
     options = {"planMode": True} if explicit_plan else {}
     result = run(gateway, tmp_path, chatId="source", **options)
     available = runtime_state(model.requests[0])["availableToolNames"]

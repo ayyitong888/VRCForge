@@ -26,6 +26,7 @@ namespace VRCForge.Editor
     // relies on WD + scene-default-off alternates. This is read-only.
     [VRCForgeCommand(
         toolId: "vrc_scan_wardrobe",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Detect VRChat int-exclusive wardrobe(s): reconcile an expression Int parameter, menu toggle values (recursing SubMenus), FX layer Any-State Equals transitions, per-clip object on/off toggles, and Write Defaults flags. Read-only."
     )]
     public static class WardrobeScanner

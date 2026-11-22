@@ -35,9 +35,9 @@ class IndependentContextPlanner(RuntimePlannerService):
 
 def _catalog():
     reader = PlannerTool("read_installed_skill", "Read a guide.", "read",
-                         runtime_name="vrcforge_read_installed_skill", block="core")
+                         runtime_name="vrcforge_read_installed_skill", block="core", write=False)
     read = PlannerTool("read_asset", "Read an asset.", "read", block="core",
-                       input_schema={"type": "object", "properties": {"path": {"type": "string"}}})
+                       input_schema={"type": "object", "properties": {"path": {"type": "string"}}}, write=False)
     write = PlannerTool("write_asset", "Write an asset.", "write", write=True, block="core")
     guide = PlannerSkill("asset-guide", title="Asset Guide", source="user", skill_type="package",
                          description="Inspect the selected asset.")
@@ -106,7 +106,7 @@ def test_catalog_is_fresh_for_each_prompt_and_profile():
     planner = RuntimePlannerService(catalog=catalog, desktop=object())
     first = planner._build_llm_plan_prompt("Inspect", [], project_context_active=False)
     catalog.planning = PlannerCatalogSnapshot(
-        visible_tools=(PlannerTool("new_read", "Read new data.", "read", block="core"),),
+        visible_tools=(PlannerTool("new_read", "Read new data.", "read", block="core", write=False),),
         skills=(PlannerSkill("new-guide", source="user", skill_type="package"),),
     )
     second = planner._build_llm_plan_prompt("Inspect", [], project_context_active=True)
@@ -130,7 +130,7 @@ def test_standalone_context_still_reads_its_own_snapshot():
 @pytest.mark.parametrize("active", [True, False])
 def test_connection_guidance_uses_the_visible_readiness_tool_before_generic_reads(active):
     readiness = PlannerTool("custom_readiness", "Inspect readiness.", "read", block="core",
-                            runtime_name="vrcforge_know_yourself")
+                            runtime_name="vrcforge_know_yourself", write=False)
     snapshot = PlannerCatalogSnapshot(visible_tools=(readiness,))
     planner = RuntimePlannerService(catalog=CountingCatalog(snapshot, snapshot), desktop=object())
 
@@ -146,7 +146,7 @@ def test_connection_guidance_uses_the_visible_readiness_tool_before_generic_read
 @pytest.mark.parametrize("readiness", [
     None,
     PlannerTool("custom_readiness", "Inspect readiness.", "read", block="diagnostics",
-                runtime_name="vrcforge_know_yourself"),
+                runtime_name="vrcforge_know_yourself", write=False),
     PlannerTool("custom_readiness", "Mutate readiness.", "write", write=True, block="core",
                 runtime_name="vrcforge_know_yourself"),
 ])

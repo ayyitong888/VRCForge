@@ -432,6 +432,7 @@ def test_native_question_answer_continuation_keeps_pending_call_and_matches_answ
         "When to use: ask a bounded user question. When NOT to use: do not use otherwise.",
         "plan/preview",
         gateway.create_runtime_question,
+        effect="session",
     )
     gateway._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
     first = _run(gateway, tmp_path)
@@ -521,7 +522,7 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
         next_action,
     ])
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: for writes.",
-                          "plan/preview", gateway.create_runtime_question)
+                          "plan/preview", gateway.create_runtime_question, effect="session")
     prior = gateway.questions.create({**scope, "question": "Which deliverables?"})["question"]
     gateway.questions.answer(prior["questionId"], {**scope, "answer": "Configure the avatar and all three outfits."})
     unrelated = gateway.questions.create({**scope, "sessionId": "other", "question": "Other?"})["question"]
@@ -554,6 +555,7 @@ def test_native_stop_cancels_only_matching_question_and_allows_same_session_new_
         "When to use: ask a bounded user question. When NOT to use: do not use otherwise.",
         "plan/preview",
         gateway.create_runtime_question,
+        effect="session",
     )
 
     first = _run(gateway, tmp_path, clientTurnId="turn-a")

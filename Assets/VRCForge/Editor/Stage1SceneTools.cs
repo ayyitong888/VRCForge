@@ -176,7 +176,7 @@ namespace VRCForge.Editor
         }
     }
 
-    [VRCForgeCommand(toolId: "vrc_scene_save", Summary = "when-to-use: explicitly save only the active scene, or save-as one new scene, with preview and approval binding. Set saveProjectAssets=true only when modified project assets are also explicitly requested. when-NOT-to-use: never save implicitly or overwrite a save-as destination. Negative example: checkpoint preparation is not a save request.")]
+    [VRCForgeCommand(toolId: "vrc_scene_save", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "when-to-use: explicitly save only the active scene, or save-as one new scene, with preview and approval binding. Set saveProjectAssets=true only when modified project assets are also explicitly requested. when-NOT-to-use: never save implicitly or overwrite a save-as destination. Negative example: checkpoint preparation is not a save request.")]
     public static class SceneSaveTool
     {
         public class Parameters
@@ -346,7 +346,7 @@ namespace VRCForge.Editor
         }
     }
 
-    [VRCForgeCommand(toolId: "vrc_scene_transition", Summary = "when-to-use: preview or explicitly approved open/additive/new/set-active/unload/reload saved-scene transitions with dirty-scene protection. when-NOT-to-use: never discard or implicitly save dirty changes, and never overwrite a new scene destination.")]
+    [VRCForgeCommand(toolId: "vrc_scene_transition", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "when-to-use: preview or explicitly approved open/additive/new/set-active/unload/reload saved-scene transitions with dirty-scene protection. when-NOT-to-use: never discard or implicitly save dirty changes, and never overwrite a new scene destination.")]
     public static class SceneTransitionTool
     {
         public class Parameters

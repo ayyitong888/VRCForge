@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from agent_runtime_native_turn import NativeRuntimeTurn
 
 from tool_usage_contract import tool_usage_description
+from tool_effect import ToolEffect, declared_tool_effect
 from internal_tool_blocks import canonical_tool_tree, project_internal_tool_block_level
 
 from planner_schema_sharing import _shared_planner_schema_defs, _planner_schema_without_shared_defs
@@ -463,7 +464,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_exit_skill": ("name:string", "reason:string"),
     "vrcforge_list_directory": ("path:string", "projectPath?:string", "maxDepth?:integer", "maxCount?:integer"),
     "vrcforge_read_text_file": ("path:string", "projectPath?:string", "maxBytes?:integer", "maxOutputChars?:integer", "startLine?:integer", "endLine?:integer"),
-    "vrcforge_read_tool_result": ("resultRef?:string", "messageId?:string", "executionId?:string", "historyQuery?:string", "archiveId?:string", "jsonPointer?:string", "matchNameOrPath?:string", "offset?:integer", "limit?:integer", "textOffset?:integer"),
+    "vrcforge_read_tool_result": ("resultRef?:string", "messageId?:string", "executionId?:string", "receiptId?:string", "historyQuery?:string", "archiveId?:string", "jsonPointer?:string", "matchNameOrPath?:string", "offset?:integer", "limit?:integer", "textOffset?:integer"),
     "vrcforge_find_files": ("path:string", "projectPath?:string", "pattern?:string", "maxDepth?:integer", "maxCount?:integer"),
     "vrcforge_search_text": ("path:string", "projectPath?:string", "query:string", "pattern?:string", "maxDepth?:integer", "maxCount?:integer", "maxFileBytes?:integer", "caseSensitive?:boolean"),
     "vrcforge_edit_file": ("path:string", "content:string"),
@@ -844,15 +845,20 @@ class PlannerTool:
     category: str
     runtime_name: str = ""
     capabilities: tuple[str, ...] = ()
-    write: bool = False
+    write: bool | None = None
     advanced: bool = False
     requires_user_activation: bool = False
     block: str = "core"
     input_contract: tuple[str, ...] = ()
     input_schema: Mapping[str, object] = field(default_factory=dict)
     definition_digest: str = ""
+    effect: ToolEffect | str | None = None
 
     def __post_init__(self) -> None:
+        effect = declared_tool_effect(self.effect, self.write)
+        object.__setattr__(self, "effect", effect)
+        if self.write is None:
+            object.__setattr__(self, "write", self.effective_effect is ToolEffect.WRITE)
         runtime_name = str(self.runtime_name or self.name).strip()
         capabilities = tuple(
             dict.fromkeys(str(item).strip() for item in self.capabilities if str(item).strip())
@@ -869,6 +875,10 @@ class PlannerTool:
         object.__setattr__(self, "input_contract", contract)
         object.__setattr__(self, "input_schema", MappingProxyType(schema))
         object.__setattr__(self, "definition_digest", str(self.definition_digest or "").strip())
+
+    @property
+    def effective_effect(self) -> ToolEffect:
+        return self.effect or ToolEffect.WRITE
 
 
 def resolve_catalog_tool(tools: tuple[PlannerTool, ...] | list[PlannerTool], name: str) -> PlannerTool | None:
@@ -2335,8 +2345,8 @@ class RuntimePlannerService:
         if allowed is None:
             return catalog
         return replace(catalog,
-            visible_tools=tuple(tool for tool in catalog.visible_tools if not tool.write and tool.runtime_name in allowed),
-            routable_tools=tuple(tool for tool in catalog.routable_tools if not tool.write and tool.runtime_name in allowed),
+            visible_tools=tuple(tool for tool in catalog.visible_tools if tool.effective_effect is not ToolEffect.WRITE and tool.runtime_name in allowed),
+            routable_tools=tuple(tool for tool in catalog.routable_tools if tool.effective_effect is not ToolEffect.WRITE and tool.runtime_name in allowed),
             skills=(), computer_use_model_invocable=False)
 
     def _read_global_instructions(self) -> str:
@@ -2378,7 +2388,9 @@ class RuntimePlannerService:
         observation = {**{key: sanitize_planner_observation_text(step[key], 180) for key in ("kind", "status", "actionId") if key in step},
                 **({"runtimeTool": sanitize_planner_observation_text(step.get("tool"), 180)}
                    if step.get("tool") != "native_batch" else {}),
-                **({"admissionError": sanitize_planner_observation_text(result.get("summary"), 600)}
+                **({"admissionError": sanitize_planner_observation_text(result.get("summary"), 600),
+                    "code": "planner_invalid_response", "toolRoutingStarted": False,
+                    **{key: redact_sensitive(outcome[key]) for key in ("what", "why", "next") if key in outcome}}
                    if result.get("code") == "planner_invalid_response" else {}),
                 "outcome": {key: sanitize_planner_observation_text(outcome[key], 80)
                             for key in ("status", "readbackState") if key in outcome},
@@ -2858,6 +2870,7 @@ class RuntimePlannerService:
             exposure_layer: str = EXPOSURE_LAYER_PLANNING,
             *,
             native_turn: NativeRuntimeTurn | None = None,
+            on_model_reply: Callable[[], bool] | None = None,
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
         ) -> dict[str, object]:
@@ -2896,6 +2909,7 @@ class RuntimePlannerService:
                         global_instructions=self._read_global_instructions(),
                         project_instructions=instruction_snapshot.content,
                         native_turn=native_turn,
+                        on_model_reply=on_model_reply,
                         provider_retry_callback=provider_retry_callback,
                         provider_retry_wait=provider_retry_wait,
                         retry_attempts=retry_attempts,
@@ -3283,6 +3297,7 @@ class RuntimePlannerService:
             global_instructions: str = "",
             project_instructions: str = "",
             native_turn: NativeRuntimeTurn | None = None,
+            on_model_reply: Callable[[], bool] | None = None,
             provider_retry_callback: Callable[[dict[str, object]], None] | None = None,
             provider_retry_wait: Callable[[float], bool] | None = None,
             retry_attempts: int = 0,
@@ -3513,6 +3528,9 @@ class RuntimePlannerService:
                                                       dict(measured) if isinstance(measured, Mapping) else None)
                         if not rejected_native_batch:
                             raise
+                    may_request_correction = True
+                    if queued_receipt is None and on_model_reply is not None:
+                        may_request_correction = on_model_reply()
                     provider_reasoning = dict(raw_response.reasoning)
                     if reasoning_trace is not None:
                         reasoning_trace.clear()
@@ -3632,7 +3650,7 @@ class RuntimePlannerService:
                     if format_error is None and isinstance(payload, dict):
                         if not has_valid_action and not has_legacy_tool_hint:
                             format_error = {"reason": "missing_planner_action"}
-                    if format_attempt or not format_error:
+                    if format_attempt or not format_error or not may_request_correction:
                         break
                     # One formatting correction in this planning step, before
                     # dispatch. Keep the same observations, tools and authority;
@@ -5580,7 +5598,9 @@ class RuntimePlannerService:
                 candidate.runtime_name == "vrcforge_load_internal_tool_block" for candidate in catalog.visible_tools
             ):
                 continue
-            if read_only and (tool.write or tool.runtime_name in CONVERSATION_HANDOFF_TOOLS):
+            if tool.effect is None:
+                continue
+            if read_only and (tool.effective_effect is ToolEffect.WRITE or tool.runtime_name in CONVERSATION_HANDOFF_TOOLS):
                 continue
             if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
                 continue
@@ -5663,7 +5683,7 @@ class RuntimePlannerService:
             "When NOT to use: ordinary tool operations; use call_tool instead. "
             "Negative example: do not use shell or enter_execution in user-selected Plan. "
             "This control never grants permissions or executes Unity changes itself.",
-            "runtime/control", input_schema=control_schema,
+            "runtime/control", input_schema=control_schema, effect=ToolEffect.SESSION,
         )
         if any(tool.name in {control.name, "call_tool"} for tool in selected):
             raise ValueError("Native runtime control name conflicts with the catalog.")
@@ -5671,7 +5691,7 @@ class RuntimePlannerService:
             "When to use: execute one currently available tool using its exact name and arguments from the tool definitions in conversation. "
             "When NOT to use: unknown, unloaded, revoked tools or runtime control. "
             "Negative example: loading a tool does not approve its writes. The host validates its schema, current permissions and approval.",
-            "runtime/dispatch", input_schema={"type": "object", "additionalProperties": False,
+            "runtime/dispatch", effect=ToolEffect.SESSION, input_schema={"type": "object", "additionalProperties": False,
                 "required": ["tool", "arguments"], "properties": {
                     "tool": {"type": "string", "minLength": 1},
                     "arguments": {"type": "object", "additionalProperties": True},
@@ -5680,6 +5700,7 @@ class RuntimePlannerService:
                             "mode": {"type": "string", "enum": ["skip", "require"]},
                             "quote": {"type": "string", "minLength": 1}}}}})
         navigation = [PlannerTool(name, description, "runtime/navigation", runtime_name="vrcforge_" + name,
+                                  effect=ToolEffect.SESSION,
                                   input_schema=planner_tool_input_schema("vrcforge_" + name, tool_block_ids=tool_block_ids)) for name, description in (
             ("load_internal_tool_block", 'When to use: first search with short task keywords, e.g. {"query":"change Animator state speed","tools":[]}. Effective query limit is 160 characters; longer input uses the first whole keywords within that limit and reports queryTruncated=true. Search by operation and target. If a combined search misses a step, search that step separately (for example, bind a transparent texture or enable its material layer). Check candidate inputs and exclusions before deciding a capability is unavailable. Inspection and explicit preview queries remain read-only. Results include full leaf paths and exact tool names. Use currently available tools from alreadyLoadedTools; copy loadCall.tools exactly to load missing definitions. If no match, omit block to browse roots, e.g. {"tools":[]}; copy an exact root or leaf ID from the tree or enum. Load exact tools from one leaf; allTools:true explicitly loads that leaf. Definitions are returned for call_tool. When NOT to use: guess a block, repeat loaded definitions, execute a tool or grant approval. Negative example: mentioning a tool is not an instruction to load it.'),
             ("unload_internal_tool_block", "When to use: unload one selected tool leaf. When NOT to use: execute tools or erase conversation evidence. Negative example: unloading does not undo an asset edit."),
@@ -5878,12 +5899,27 @@ class RuntimePlannerService:
         # messages/tools payload above.
         request["_requestMetadata"] = {"toolMetadata": {
             tool.name: {
-                "permission": "Write" if tool.write else "ReadOnly",
-                "effect": "write" if tool.write else "read",
+                "permission": (
+                    "Write" if tool.effective_effect is ToolEffect.WRITE
+                    else "Session" if tool.effective_effect is ToolEffect.SESSION
+                    else "ReadOnly"
+                ),
+                "effect": tool.effective_effect.value,
             }
             for tool in [*selected, *navigation, dispatcher, control]
         }}
         return request, [*selected, dispatcher, control]
+
+    @staticmethod
+    def queued_local_read(call, tools) -> tuple[str, dict[str, Any]] | None:
+        payload, rejected = RuntimePlannerService._native_action_payload({"tool_calls": [call]}, tools)
+        if rejected or payload.get("action") != "skill" or call["function"]["name"] != "call_tool":
+            return None
+        target = next((tool for tool in tools if tool.name == payload.get("skill_tool")), None)
+        if (target is None or target.effective_effect is not ToolEffect.READ
+                or target.advanced or target.requires_user_activation or UNITY_PROJECT_ACCESS in target.capabilities):
+            return None
+        return target.runtime_name, payload["skill_params"]
 
     @staticmethod
     def queued_call_failure_scope(call, tools) -> str:
@@ -5893,20 +5929,18 @@ class RuntimePlannerService:
         if payload.get("action") != "skill":
             return ""
         tool = next((item for item in tools if item.name == payload.get("skill_tool")), None)
-        if tool is None or tool.write or tool.advanced or tool.requires_user_activation:
+        if tool is None or tool.effective_effect is ToolEffect.WRITE or tool.advanced or tool.requires_user_activation:
             return ""
-        if call["function"]["name"] == "load_internal_tool_block":
+        if tool.runtime_name == "vrcforge_load_internal_tool_block":
             # This control only loads schemas. The same receipt remains bound
             # to its original advertised names.
             return "discovery"
         # Delegation's registered contract allows only a read-only child.
         if tool.runtime_name in SUB_AGENT_TASK_TOOLS:
             return "delegation"
-        if tool.category != "read/debug":
-            return ""
-        # Browser dispatch also accepts navigation, interaction and disconnect.
-        # Only its read operation qualifies as an observation.
-        if tool.runtime_name == "vrcforge_browser" and payload["skill_params"].get("operation") != "read":
+        if tool.runtime_name == "vrcforge_progress_update" and tool.effective_effect is ToolEffect.SESSION:
+            return "progress_update"
+        if tool.effective_effect is not ToolEffect.READ:
             return ""
         return "project_read" if UNITY_PROJECT_ACCESS in tool.capabilities else "local_read"
 
@@ -5938,6 +5972,8 @@ class RuntimePlannerService:
 
         if len(calls) != 1:
             return reject("parallel_calls_unsupported", "Choose one tool at a time; none of these calls was executed.")
+        if tool is not None and tool.effect is None:
+            return reject("tool_effect_not_declared", "This tool has no effect declaration; no tool was executed.")
         if name == "call_tool" and tool is not None:
             try:
                 envelope = json.loads(raw) if isinstance(raw, str) else None
@@ -6012,6 +6048,8 @@ class RuntimePlannerService:
                 if len(summary + suffix) <= 600:
                     summary += suffix
             return reject("tool_not_visible", summary)
+        if tool.effect is None:
+            return reject("tool_effect_not_declared", "This tool has no effect declaration; no tool was executed.")
         try:
             arguments = json.loads(raw) if isinstance(raw, str) else None
         except json.JSONDecodeError:
@@ -6033,7 +6071,7 @@ class RuntimePlannerService:
                 arguments["reply"] = receipt["content"]
             if arguments.get("action") == "correct":
                 target = next((item for item in tools if item.name == arguments.get("tool") and item.name not in {name, "call_tool"}), None)
-                if target is None or not arguments.get("correction_for_action_id"):
+                if target is None or target.effect is None or not arguments.get("correction_for_action_id"):
                     return reject("invalid_correction", "Correction requires a currently visible tool and the exact failed action ID.")
                 kind = "write" if target.write else "skill"
                 return {"action": kind, f"{kind}_tool": target.name,

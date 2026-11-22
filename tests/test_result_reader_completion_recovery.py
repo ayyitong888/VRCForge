@@ -172,7 +172,7 @@ def test_gateway_clears_both_recovered_page_failures_and_preserves_final():
     fixture.setUp()
     gateway = fixture.gateway
     source = "vrcforge_test_recovery_source"
-    gateway.register_tool(source, "Read fixture; do not write.", "read/debug", lambda _: {"parameters": [{"name": "衣柜", "type": "Int"}]})
+    gateway.register_tool(source, "Read fixture; do not write.", "read/debug", lambda _: {"parameters": [{"name": "衣柜", "type": "Int"}]}, write=False)
     original_execute = gateway._runtime_skill_executor.execute
     final_states = []
     def execute(_self, tool, params, *args, **kwargs):

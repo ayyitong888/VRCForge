@@ -161,7 +161,7 @@ def test_stop_during_tool_keeps_result_and_skips_loop_analysis(tmp_path, monkeyp
         return {"text": "completed read before stop settled"}
 
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
-                          "plan/preview", slow_read)
+                          "plan/preview", slow_read, write=False)
     monkeypatch.setattr(gateway, "_runtime_status_changed", record_tool_phase)
 
     def record_digest(value, **kwargs):

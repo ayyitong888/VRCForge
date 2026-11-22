@@ -12,6 +12,7 @@ from typing import Any, Mapping
 from execution_target import future_provenance_metadata, standard_identity_metadata
 from external_tool_result_contract import OPERATION_STATUSES
 from external_mcp_result_projection import operation_result_required_fields
+from tool_effect import ToolEffect
 
 
 CANONICAL_TOOL_NAMES = {
@@ -383,6 +384,7 @@ def standardize_tool_descriptor(
     tool: Mapping[str, Any],
     *,
     write: bool,
+    effect: ToolEffect | None = None,
     block: str = "",
     exposure_layer: str = "execution",
     catalog_generation: int | None = None,
@@ -391,6 +393,7 @@ def standardize_tool_descriptor(
     """Decorate an existing tool entry without changing its MCP name."""
 
     result = deepcopy(dict(tool))
+    effect = effect or (ToolEffect.WRITE if write else ToolEffect.READ)
     name = str(result.get("name") or "").strip()
     canonical = canonical_tool_name(name)
     runtime_identity_required = write_runtime_identity_required(name) if write else read_runtime_identity_required(name)
@@ -404,12 +407,20 @@ def standardize_tool_descriptor(
         "mcpName": name,
         "legacyAliases": legacy_aliases(name),
         "domain": str(result.get("category") or block or "unity"),
-        "effect": "write" if write else "read",
+        "effect": effect.value,
         "whenToUse": when_to_use,
         "whenNotToUse": when_not,
         "negativeExamples": [negative],
-        "permission": "RequiresApproval" if write else "ReadOnly",
-        "sideEffects": ["Unity project state may change"] if write else [],
+        "permission": (
+            "RequiresApproval" if write else "Session" if effect is ToolEffect.SESSION
+            else "Write" if effect is ToolEffect.WRITE else "ReadOnly"
+        ),
+        "sideEffects": (
+            ["Unity project state may change"] if write
+            else ["Workspace state may change"] if effect is ToolEffect.WRITE
+            else ["Session state may change"] if effect is ToolEffect.SESSION
+            else []
+        ),
         "idempotency": "tool-defined; operationId is required for transaction correlation",
         "syncMode": "async-capable" if write else "synchronous-or-readback",
         "requiredIdentity": tool_identity_metadata(name, write=write, input_schema=result.get("inputSchema")),
@@ -428,6 +439,7 @@ def standardize_tool_descriptor(
         "legacyAliases": legacy_aliases(name),
         "domain": result["domain"],
         "effect": result["effect"],
+        "effectDeclared": result.get("effectDeclared", True),
         "whenToUse": when_to_use,
         "whenNotToUse": when_not,
         "negativeExample": negative,

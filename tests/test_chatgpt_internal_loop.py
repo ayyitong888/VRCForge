@@ -17,6 +17,7 @@ def test_subscription_adapter_returns_tool_results_to_existing_loop(tmp_path):
     gateway.register_tool(
         "vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview",
         lambda params: invoked.append(params) or {"text": "fixture-body"},
+        write=False,
     )
     requests = []
     wire_requests = []

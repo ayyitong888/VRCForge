@@ -17730,6 +17730,7 @@ def _runtime_planner_tool(
         description=str(shared_descriptor["description"]),
         category=str(tool.category),
         write=bool(tool.write),
+        effect=tool.effect,
         advanced=bool(tool.advanced),
         requires_user_activation=bool(tool.requires_user_activation),
         block=(canonical_tool_owner(f"unity/{shared_unity_block}", str(projection.model_name)) if shared_unity_block else internal_tool_block_for_name(
@@ -17937,7 +17938,7 @@ def _internal_tool_block_leaves(
                     ) == "core"
                     else str(tool.block)
                 ),
-                "mode": "write" if tool.write else "read",
+                "mode": tool.effective_effect.value,
             }
         )
     return leaves
@@ -18233,7 +18234,7 @@ class _RuntimePlannerCatalog:
             _runtime_planner_tool(tool, projection, gateway_config=gateway_config)
             for projection in projections
             for tool in [AGENT_GATEWAY._tools.get(projection.internal_name)]
-            if tool is not None
+            if tool is not None and tool.effect is not None
             if tool.name != "vrcforge_browser" or AGENT_GATEWAY._tool_runtime_visible(tool, gateway_config, layer)
         ) + routable_write_tools
         skill_payloads = AGENT_GATEWAY.skills.build_skill_registry(
@@ -28573,6 +28574,7 @@ def register_agent_gateway_tools() -> None:
         "when-to-use: discover compiled user Unity tools available for the current project and their effective execution readiness after VRCForge package checks. disabledBy=vrcforge_package_store identifies the App's package enablement switch; coreEnabled/coreReason retain the original Unity Core state. when-NOT-to-use: listing ordinary Skills or treating compilation as permission to invoke a disabled package.",
         "read/debug",
         lambda args: list_user_tools(args, user_tool_service(), lambda name, payload: extract_tool_result_payload(invoke_user_core(args, name, payload))),
+        write=False,
     )
     register_write_handler(
         "vrcforge_invoke_user_unity_tool",
@@ -28803,30 +28805,35 @@ def register_agent_gateway_tools() -> None:
         "when-to-use: inspect a bounded local directory tree during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it merely to explain what directory listing means.",
         "read/debug",
         general_list_directory_tool,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_text_file",
         "when-to-use: read an authorized UTF-8 text file or PDF as local evidence. For PDFs, startPage and maxPages select physical pages (1-based), renderScannedPages includes low-text page images, and maxBytes is the PDF size limit (up to 4 MiB). For UTF-8 text, the complete file is decoded and redacted before optional startLine/endLine selection (1-based, inclusive). maxBytes is the inline threshold (default and maximum 4 MiB), larger files use sanitized source pages with snapshotDigest, and maxOutputChars does not discard source text. Follow nextRequest to continue. when-NOT-to-use: do not use for other binary files, writes, secrets, or Unity project changes. Negative example: do not treat a resource-limit failure as proof of file contents.",
         "read/debug",
         general_read_text_file_tool,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         LOCAL_IMAGE_READER_TOOL_NAME,
         LOCAL_IMAGE_READER_DESCRIPTION,
         "read/debug",
         general_read_local_image_tool,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_find_files",
         "when-to-use: find bounded regular files by pattern in a local directory during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it for a hypothetical path that was not requested.",
         "read/debug",
         general_find_files_tool,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_search_text",
         "when-to-use: search bounded UTF-8 text files for a requested string during read-only planning. when-NOT-to-use: do not use for binary files, writes, secrets, or Unity project changes. Negative example: do not call it for general questions unrelated to local evidence.",
         "read/debug",
         general_search_text_tool,
+        write=False,
     )
     general_write_handlers = {
         "edit_file": general_edit_file_tool,
@@ -28869,12 +28876,14 @@ def register_agent_gateway_tools() -> None:
         str(GENERAL_AGENT_WEB_TOOL_METADATA["web_fetch"]["description"]),
         "read/debug",
         general_web_fetch_tool,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_web_search",
         str(GENERAL_AGENT_WEB_TOOL_METADATA["web_search"]["description"]),
         "read/debug",
         general_web_search_tool,
+        write=False,
     )
 
     AGENT_GATEWAY.register_tool(
@@ -28885,12 +28894,14 @@ def register_agent_gateway_tools() -> None:
             str(params.get("session_id") or params.get("sessionId") or ""),
             project_root=str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or ""),
         ),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_goal",
         "when-to-use: inspect the unfinished Goal for the current conversation before creating or updating it. when-NOT-to-use: do not use it for ordinary TODO lists, workflow status, or to infer a Goal that the user did not request. Negative example: do not call it merely because the user mentions a general objective.",
         "read/debug",
         lambda params: AGENT_GATEWAY.goal.get_current_agent_goal(params or {}),
+        write=False,
     )
     register_memory_tools(AGENT_GATEWAY, MEMORY_REVIEW.service.reconcile_external_memory_deletions)
     AGENT_GATEWAY.register_tool(
@@ -28898,12 +28909,14 @@ def register_agent_gateway_tools() -> None:
         "when-to-use: create a durable Goal only when the user explicitly asks to start or create one; the App keeps it in context across turns. when-NOT-to-use: do not create a Goal for an ordinary multi-step task, and do not set token budgets. Negative example: do not turn every user request into a Goal.",
         "plan/preview",
         lambda params: AGENT_GATEWAY.goal.create_agent_goal_from_agent(params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_update_goal",
         "when-to-use: for an active Goal without checks, use status=register_acceptance with its goalId and acceptanceChecks before verifying. Use status=complete after the runtime records all matching receipts, or blocked after three distinct consecutive turns with the same reason. when-NOT-to-use: do not pause, resume, clear, cancel, or budget a Goal because those controls belong to the user. Negative example: a prose summary or a captured screenshot cannot complete a Goal.",
         "plan/preview",
         lambda params: AGENT_GATEWAY.goal.update_agent_goal_from_agent(params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_agent_message", "Run one VRCForge agent runtime turn.", "plan/preview",
@@ -28913,12 +28926,14 @@ def register_agent_gateway_tools() -> None:
              "_runtimeExternalAgent": True},
             agent_name=str(params.get("agent_name") or params.get("agentName") or "external-agent"),
         ),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_browser",
         "when-to-use: In an App conversation, use the built-in browser when the user's task requires a rendered page, JavaScript, or interacting with a website. Open an HTTP(S) URL with operation=open. The App handles site access confirmation and returns the exact request to repeat if approved. Use operation=read to refresh the same tab, or pass nextOffset as offset. Use operation=click with the exact target ref for a visible control. Cookie choices, account authorization, and age confirmation go through the App. If approved, repeat only that exact click once. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
         "read/debug",
         AGENT_GATEWAY.run_browser_tool,
+        effect="session",
     )
     def run_desktop_action(params: dict[str, Any]) -> dict[str, Any]:
         desktop = AGENT_GATEWAY.desktop
@@ -28979,6 +28994,7 @@ def register_agent_gateway_tools() -> None:
         "supervised-write",
         run_desktop_action,
         requires_user_activation=True,
+        write=False, effect="write",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_progress_list",
@@ -28998,18 +29014,21 @@ def register_agent_gateway_tools() -> None:
                 or ""
             ),
         ),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_progress_replace",
         "When to use: start a short user-visible TODO list before working on a new task with several meaningful stages, or when the user asks for a list. Pass items (or plan) as an array. Explicit [] clears the scoped list. When NOT to use: simple requests or single-item updates. Negative example: read a requested setting directly without creating a plan for that lookup.",
         "plan/preview",
         lambda params: AGENT_GATEWAY.replace_agent_progress(params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_progress_create",
         "When to use: create one user-visible TODO item in the upper-right workspace rail without replacing the existing list; supply title (or step/content). When NOT to use: replacing the entire plan or duplicating an existing TODO item.",
         "plan/preview",
         lambda params: AGENT_GATEWAY.create_agent_progress(params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_progress_update",
@@ -29019,6 +29038,7 @@ def register_agent_gateway_tools() -> None:
             str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
             params or {},
         ),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_progress_delete",
@@ -29028,6 +29048,7 @@ def register_agent_gateway_tools() -> None:
             str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
             params or {},
         ),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_ask_user",
@@ -29038,6 +29059,7 @@ def register_agent_gateway_tools() -> None:
         + "Negative example: if the browser already shows an age confirmation, use that card.",
         "plan/preview",
         AGENT_GATEWAY.create_runtime_question,
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_call_user",
@@ -29048,6 +29070,7 @@ def register_agent_gateway_tools() -> None:
         + "Negative example: a single failed scan does not mean the user needs to inspect Unity manually.",
         "plan/preview",
         AGENT_GATEWAY.call_user,
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_delegate_subagent",
@@ -29055,134 +29078,154 @@ def register_agent_gateway_tools() -> None:
         "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
         "plan/preview",
         delegate_sub_agent_runtime,
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_resume_subagent",
         "When to use: the child's result reports canResume=true and you have a new question. Supply its exact taskId to continue its retained conversation. "
         "When NOT to use: start a new task, retry the original task, resume a running child, or request writes. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
         "plan/preview", resume_sub_agent_runtime,
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_list_conversations",
         "When to use: find conversations in this same project scope, including their chatId and shareable chatLink; use nextOffset to page. When NOT to use: locate Unity assets or inspect another project. Negative example: do not treat a listed title or link as proof that its transcript was read.",
         "read/debug",
         lambda params: _invoke_cross_session_conversation("list_conversations", params or {}),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_conversation",
         "When to use: read a conversation in this scope by chat ID or vrcforge://chat/ link. Use nextOffset for more messages. To read the result of your followup_task, pass its chatId and clientTurnId with optional waitSeconds up to 25. For remaining message or reply text, pass its nextTextRequest as arguments. When NOT to use: transfer attachments, approvals, or write authority. Negative example: do not claim an unread page was inspected.",
         "read/debug",
         lambda params: _invoke_cross_session_conversation("read_conversation", params or {}),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_create_conversation",
         "When to use: create an empty conversation attached to the trusted current project scope. When NOT to use: start a sub-agent or copy another conversation's history. Negative example: creating a conversation does not send it a task.",
         "plan/preview",
         lambda params: _invoke_cross_session_conversation("create_conversation", params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_send_message",
         "When to use: leave an attributed message for another conversation in this same project scope; pass an exact chat ID or vrcforge://chat/ link as chatId. An active target can receive it during its current turn, while an idle target stays unwoken. When NOT to use: ask the target to start work now. Negative example: this acceptance is not proof the target read or completed the message.",
         "plan/preview",
         lambda params: _invoke_cross_session_conversation("send_message", params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_followup_task",
         "When to use: ask another conversation in this scope by chat ID or vrcforge://chat/ link to take up work in a separate turn once idle. Keep the returned chatId and clientTurnId for read_conversation; use that exact read with waitSeconds to obtain the result. When NOT to use: leave a note that should wait for later. Negative example: a queued or accepted task is not a completed result.",
         "plan/preview",
         lambda params: _invoke_cross_session_conversation("followup_task", params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_list_internal_tool_blocks",
         "When to use: discover available internal Agent tools by browsing categories. Expand a returned node with its exact block selector to read the next level; inspect a leaf for its complete tool names before loading needed tools. When NOT to use: do not use this external MCP; the external Unity catalogue has separate controls. Negative example: do not assume listing a block loads its tool schemas.",
         "read/debug",
         lambda params: build_internal_tool_block_inventory(params or {}),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_load_internal_tool_block",
             'When to use: discover and load internal Agent tools through one tree. tools is REQUIRED. Browse roots with {"tools":[]}; browse a category or leaf with {"block":"project_environment/files","tools":[]}, without loading definitions. Load only needed exact names, e.g. {"block":"project_environment/files","tools":["read_installed_skill"]}. New tools become callable on the next model request. Explicitly request ALL tools in the current leaf with {"block":"project_environment/files","tools":[],"allTools":true}; this never expands other leaves. When a plan needs most of one leaf, loading it once can avoid repeated tool-definition changes. Browsing without loading does not change tool definitions. Adding tool definitions can reduce reuse of the conversation cache prefix even when old messages are unchanged; neither a load call itself nor browsing necessarily invalidates the cache. When NOT to use: do not use for external MCP or assume discovery executes a tool. Negative example: do not omit tools, use a wildcard, combine allTools:true with non-empty tools, or load a whole authoring leaf just to read one Skill. Do not pass a runtime tool name as block or invent block_index.',
         "plan/preview",
         lambda params: load_internal_tool_block(params or {}),
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_unload_internal_tool_block",
         "When to use: remove one no-longer-needed internal Agent leaf block from this session to reduce context. When NOT to use: do not unload core or affect an external MCP session. Negative example: unloading files must not hide external Unity tools.",
         "plan/preview",
         lambda params: unload_internal_tool_block(params or {}),
+        effect="session",
     )
-    AGENT_GATEWAY.register_tool("vrcforge_classify_shell", "When to use: inspect how a proposed local Shell command will be routed before execution. When NOT to use: do not use it as proof that a command ran or that a write completed.", "read/debug", AGENT_GATEWAY.shell.classify)
+    AGENT_GATEWAY.register_tool("vrcforge_classify_shell", "When to use: inspect how a proposed local Shell command will be routed before execution. When NOT to use: do not use it as proof that a command ran or that a write completed.", "read/debug", AGENT_GATEWAY.shell.classify, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, or bounded background/interactive process; possible Unity-project writes enter the selected permission mode and retain checkpoint/rollback protection. When NOT to use: do not use Shell to delete project directories, overwrite protected files, or stop Unity. These commands cannot be approved. For an exact asset use its dedicated tool; for an already-started Agent process use Shell Process.", "supervised-write", AGENT_GATEWAY.execute_shell_tool, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_shell_process", "When to use: list, poll, read logs from, write to, send keys to, submit or paste into, kill, clear, or remove a Shell process that this agent already started; pass the returned sessionId and controlToken for external-agent sessions. When NOT to use: do not use it to start a new command, modify Unity assets through process input, or control another agent or turn's session.", "supervised-write", AGENT_GATEWAY.control_shell_tool, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_execute_approved_shell", "When to use: apply the exact stored payload of a Shell approval through its checkpoint transaction. When NOT to use: do not call it with a new command or without the approval owner flow.", "supervised-write", AGENT_GATEWAY.shell.execute_approved, write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: AGENT_GATEWAY.build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))))
-    AGENT_GATEWAY.register_tool("vrcforge_skill_check", "Validate VRCForge Agent Gateway skill packages.", "read/debug", lambda params: AGENT_GATEWAY.skills.check_skill_registry(exposure_layer=normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))))
+    AGENT_GATEWAY.register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: AGENT_GATEWAY.build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_skill_check", "Validate VRCForge Agent Gateway skill packages.", "read/debug", lambda params: AGENT_GATEWAY.skills.check_skill_registry(exposure_layer=normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_list_installed_skills",
         "When to use: discover enabled user-installed Skills through their lightweight names, titles, and descriptions before selecting one. When NOT to use: do not request full instructions, support-file content, builtin tools, or package import/export from the compact index.",
         "read/debug",
         EXTERNAL_INSTALLED_SKILL_REGISTRY.list_installed_skills,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_installed_skill",
         "When to use: read one enabled installed Skill's instructions and declared support-file index, or read one exact declared support file when needed. When NOT to use: do not list all Skills, read arbitrary host files, invoke a Skill, or bypass approval for its tools.",
         "read/debug",
         EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", _build_app_planner_tool_registry)
-    AGENT_GATEWAY.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", connector_bundle_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", list_skill_packages_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", preflight_skill_package_sync)
+    AGENT_GATEWAY.register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", _build_app_planner_tool_registry, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", connector_bundle_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", list_skill_packages_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", preflight_skill_package_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_path_to_skill",
         "When to use: turn structured evidence from a completed workflow into a sanitized, portable Skill source preview before creating files. When NOT to use: do not use it to install an existing .vsk, write source files, or claim an export exists. Negative example: preflight an existing package instead of rebuilding it from a summary.",
         "plan/preview",
         PATH_TO_SKILL_PREVIEW.preview,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_project_index", "Scan and update the local project index, returning only structural file deltas and scanner-family hints.", "read/debug", scan_project_index_sync)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_project_index", "Scan and update the local project index, returning only structural file deltas and scanner-family hints.", "read/debug", scan_project_index_sync, write=False, effect="write")
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_outfit_package",
         "When to use: inspect a UnityPackage, Booth ZIP/folder, or loose outfit folder, or continue its sourceRead with the exact archiveCursor. "
         "When NOT to use: do not read paid asset binary contents, apply an import, or page an already retained tool result with this source tool.",
         "read/debug",
         WARDROBE_OUTFIT_WORKFLOWS.inspect_outfit_package,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_chat_attachment",
         "when-to-use: inspect an attachment uploaded to the current chat by its exact payloadHash. Read physical PDF pages with startPage/maxPages, optionally render low-text pages with renderScannedPages, and follow nextRequest. Also supports guarded archive listings, single-entry text via entryPath, and image header metadata. when-NOT-to-use: do not use for direct paths, URLs, attachments from other chats, or writing into Unity. Negative example: use web_fetch for a linked PDF URL.",
         "read/debug",
         inspect_chat_attachment_sync,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_plan_outfit_import", "When to use: preview a supervised import for a UnityPackage, Booth folder, loose prefab/texture folder, or a folder containing one explicit FBX model, without writing Unity project files. For loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, list their exact source-folder-relative names in avatarTexturePaths to preview mip streaming setup and readback. When NOT to use: do not guess among multiple standalone FBX models or treat a lone FBX file as a complete source folder. Negative example: do not list a UI icon or an existing Unity texture in avatarTexturePaths.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import)
-    AGENT_GATEWAY.register_tool("vrcforge_health", "Read VRCForge backend and component health.", "read/debug", lambda _params: build_full_health_payload())
+    AGENT_GATEWAY.register_tool("vrcforge_plan_outfit_import", "When to use: preview a supervised import for a UnityPackage, Booth folder, loose prefab/texture folder, or a folder containing one explicit FBX model, without writing Unity project files. For loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, list their exact source-folder-relative names in avatarTexturePaths to preview mip streaming setup and readback. When NOT to use: do not guess among multiple standalone FBX models or treat a lone FBX file as a complete source folder. Negative example: do not list a UI icon or an existing Unity texture in avatarTexturePaths.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_health", "Read VRCForge backend and component health.", "read/debug", lambda _params: build_full_health_payload(), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_know_yourself",
         "When to use: optionally read one broad VRCForge readiness snapshot when a connection problem spans unknown provider, project, Core or Unity layers. When NOT to use: documentation-only questions, a failure already identified by narrower current evidence, mandatory preflight for ordinary Unity reads, or unrelated Internet/GitHub support. Negative example: do not run a broad snapshot again after exact project and missing-Core evidence already identify the required installation. A diagnostic report alone does not complete an authorized repair.",
         "read/debug",
         KNOW_YOURSELF_READINESS.know_yourself_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_unity_status",
         "Read Unity MCP bridge status.",
         "read/debug",
         lambda params: UNITY_STATUS.build_unity_status_snapshot(load_dashboard_settings(build_agent_connection_request(params))),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_list_execution_targets",
         "When to use: List current Unity execution targets to inspect the exact identity of the running project, Scene, Avatar, object or component before binding. When NOT to use: Do not use hierarchy names as identity or treat candidates as write approval. Negative example: Choose one of two same-named Avatars without an exact GlobalObjectId.",
         "read/debug",
         lambda params: list_execution_targets_sync({**params, "includeSceneDigest": False}),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_bind_execution_target",
         "When to use: Bind the current Avatar directly with {projectPath, scope: \"avatar\"}; this tool discovers candidates internally, so you do not need to call vrcforge_list_execution_targets or bind the project first. It returns a path-free public reference only when discovery is complete and the Avatar identity is unique. Use vrcforge_list_execution_targets only when you need to inspect or select a specific target. When NOT to use: Do not guess a GlobalObjectId, bind an incomplete or ambiguous result, use a hierarchy path as identity, or reuse the reference after project, Editor, Scene, or Avatar drift. Negative example: If two Avatars match, stop and ask for a precise selection instead of choosing one.",
         "read/debug",
         bind_execution_target_sync,
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_refresh_execution_target",
         "When to use: Explicitly refresh the saved-scene revision and digest using the public reference for the same bound project, Editor, Scene, Avatar, object, and component identities. When NOT to use: Do not refresh across replacement, recreation, another Unity process, session, or project. Negative example: Turn an identity mismatch into a new target silently.",
         "read/debug",
         refresh_execution_target_sync,
+        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_unity_tools",
@@ -29193,8 +29236,9 @@ def register_agent_gateway_tools() -> None:
         lambda params: UNITY_STATUS.build_unity_tools_snapshot(
             load_dashboard_settings(build_agent_connection_request(params))
         ),
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_list_avatars", "List avatars from the current Unity project.", "read/debug", lambda params: AVATAR_TUNING_WORKFLOWS.read_avatars(build_agent_dashboard_request(params)))
+    AGENT_GATEWAY.register_tool("vrcforge_list_avatars", "List avatars from the current Unity project.", "read/debug", lambda params: AVATAR_TUNING_WORKFLOWS.read_avatars(build_agent_dashboard_request(params)), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_blendshapes",
         "Read avatar blendshape names, current weights and renderer identity. "
@@ -29210,8 +29254,9 @@ def register_agent_gateway_tools() -> None:
             rendererPaths=params.get("rendererPaths"),
             blendshapeNames=params.get("blendshapeNames"),
         )),
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_materials", "When to use: read actual material slots, shader names, and null slots for specific renderers. For a face/body or other named object, first discover its exact path with vrcforge_get_gameobject, then pass rendererPaths for only those objects. Use indexOnly for whole-avatar material inventory or tuning. When NOT to use: do not use inventory pages to infer whether a specific slot is empty, or use the scan to assign materials. Negative example: a missing inventory row does not prove a null material slot.", "read/debug", lambda params: SHADER_VISION_PROTECTION.scan_shader_materials(ShaderMaterialScanRequest(**params)))
+    AGENT_GATEWAY.register_tool("vrcforge_scan_materials", "When to use: read actual material slots, shader names, and null slots for specific renderers. For a face/body or other named object, first discover its exact path with vrcforge_get_gameobject, then pass rendererPaths for only those objects. Use indexOnly for whole-avatar material inventory or tuning. When NOT to use: do not use inventory pages to infer whether a specific slot is empty, or use the scan to assign materials. Negative example: a missing inventory row does not prove a null material slot.", "read/debug", lambda params: SHADER_VISION_PROTECTION.scan_shader_materials(ShaderMaterialScanRequest(**params)), write=False)
     for name, reader_name, collection in (
         ("vrcforge_list_shader_tuning_history", "read_shader_tuning_history", "records"),
         ("vrcforge_list_shader_tuning_presets", "read_shader_tuning_presets", "presets"),
@@ -29226,21 +29271,23 @@ def register_agent_gateway_tools() -> None:
             "when-NOT-to-use: do not use to apply or undo changes, inspect live values, or claim records belong to the current project; applying a preset requires a separate approved write.",
             "read/debug",
             lambda params, reader_name=reader_name, collection=collection: page_tuning_records(globals()[reader_name], collection, params),
+            write=False,
         )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: scan_addon_framework_sync("modular_avatar", params or {}))
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_modular_avatar_component", "when-to-use: read a Modular Avatar component's presence, count, type, scene dirty state, references and writable nested field shapes before configuring it. For empty or unresolved references, read the intended root with vrcforge_read_avatar_descriptor, then check the target hierarchy with vrcforge_get_gameobject and the field value with vrcforge_get_property; reuse evidence already read. VCC installing the SDK does not attach a Descriptor to arbitrary objects. when-NOT-to-use: inspection does not write; for example, do not use it to apply a Bindings or Objects change.", "read/debug", inspect_modular_avatar_component_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_primitive_basis_fixture", "Read the fixed primitive-basis fixture identity and active-scene binding without writing.", "read/debug", inspect_primitive_basis_fixture_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_vrcfury", "Detect the VRCFury package and scan avatars for VRCFury components.", "read/debug", lambda params: scan_addon_framework_sync("vrcfury", params or {}))
-    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_items", "Scan avatar hierarchy items including wardrobe-related objects and component types.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_items)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_fx_animator", "When to use: inspect the avatar FX controller, including Write Defaults. For a WD audit pass writeDefaultsOnly:true. Use writeDefaultsStatus, On/Off counts and state examples directly to answer whether WD is mixed. Read layers only if specific additional states are needed. When NOT to use: do not infer conventions in other controllers or modify states. Negative example: a mixed result does not authorize normalizing existing states.", "read/debug", scan_fx_animator_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_animation_bindings", "When to use: inspect exact bindings and keys in named AnimationClips, or discover bindings on an avatar/controller; prefer clipPaths plus case-sensitive bindingSelectors for a narrow read, then bindingView=index/details and follow paging.nextRequest or each binding's nextKeyRequest. When NOT to use: mesh geometry, shader/material properties, or paging through unrelated clips to answer a few known bindings. Negative example: for one named clip's m_IsActive curve, do not enumerate the whole project; select that exact clip and binding.", "read/debug", scan_animation_bindings_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_controls", "Scan expression menu controls and linked parameters for an avatar.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_controls)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: scan_addon_framework_sync("modular_avatar", params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_modular_avatar_component", "when-to-use: read a Modular Avatar component's presence, count, type, scene dirty state, references and writable nested field shapes before configuring it. For empty or unresolved references, read the intended root with vrcforge_read_avatar_descriptor, then check the target hierarchy with vrcforge_get_gameobject and the field value with vrcforge_get_property; reuse evidence already read. VCC installing the SDK does not attach a Descriptor to arbitrary objects. when-NOT-to-use: inspection does not write; for example, do not use it to apply a Bindings or Objects change.", "read/debug", inspect_modular_avatar_component_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_primitive_basis_fixture", "Read the fixed primitive-basis fixture identity and active-scene binding without writing.", "read/debug", inspect_primitive_basis_fixture_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_vrcfury", "Detect the VRCFury package and scan avatars for VRCFury components.", "read/debug", lambda params: scan_addon_framework_sync("vrcfury", params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_items", "Scan avatar hierarchy items including wardrobe-related objects and component types.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_items, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_fx_animator", "When to use: inspect the avatar FX controller, including Write Defaults. For a WD audit pass writeDefaultsOnly:true. Use writeDefaultsStatus, On/Off counts and state examples directly to answer whether WD is mixed. Read layers only if specific additional states are needed. When NOT to use: do not infer conventions in other controllers or modify states. Negative example: a mixed result does not authorize normalizing existing states.", "read/debug", scan_fx_animator_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_animation_bindings", "When to use: inspect exact bindings and keys in named AnimationClips, or discover bindings on an avatar/controller; prefer clipPaths plus case-sensitive bindingSelectors for a narrow read, then bindingView=index/details and follow paging.nextRequest or each binding's nextKeyRequest. When NOT to use: mesh geometry, shader/material properties, or paging through unrelated clips to answer a few known bindings. Negative example: for one named clip's m_IsActive curve, do not enumerate the whole project; select that exact clip and binding.", "read/debug", scan_animation_bindings_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_controls", "Scan expression menu controls and linked parameters for an avatar.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_controls, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_avatar_reference_diagnostics",
         "When to use: inspect one avatar hierarchy for Unity-reported missing scripts and broken serialized references, including inactive objects, and read menu parameter declaration facts. When NOT to use: do not treat ordinary unassigned fields or implicit SDK parameters as errors, scan project assets, or use this optional diagnostic as a prerequisite for normal editing. Negative example: a null optional field does not mean the avatar is broken.",
         "read/debug", scan_avatar_reference_diagnostics_sync,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_wardrobe", "When to use: Inspect Int wardrobe patterns across menu values, FX AnyState and ordinary-state Equals transitions, clip object toggles, and Write Defaults. Multiple or unresolved destinations remain ambiguous and require further FX/clip reads. When NOT to use: Do not infer complete topology or live switching effects from this scan alone. Negative example: an ambiguous candidate is not a verified safe switching sequence.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_wardrobe)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_wardrobe", "When to use: Inspect Int wardrobe patterns across menu values, FX AnyState and ordinary-state Equals transitions, clip object toggles, and Write Defaults. Multiple or unresolved destinations remain ambiguous and require further FX/clip reads. When NOT to use: Do not infer complete topology or live switching effects from this scan alone. Negative example: an ambiguous candidate is not a verified safe switching sequence.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_wardrobe, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_parameters",
         (
@@ -29252,11 +29299,12 @@ def register_agent_gateway_tools() -> None:
         ),
         "read/debug",
         scan_avatar_parameters_gateway_sync,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_run_validation_report", "When to use: read available avatar checks and the selected avatar's existing SDK Builder alert cache in one report. Unknown SDK coverage is incomplete, not a clean result. When NOT to use: do not refresh the SDK panel, fix assets, build, or treat cached checks as Build & Test success. Negative example: compile-clean alone does not establish SDK-panel readiness.", "read/debug", build_validation_report_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_build_test_readiness", "Run the read-only Build & Test readiness gate without building, publishing, or repairing automatically.", "read/debug", build_test_readiness_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_optimization_plan", "Build the read-only vrcforge.optimization.v1 model optimization dashboard plan and recommended step order without modifying the Unity project.", "plan/preview", OPTIMIZATION.build_plan)
-    AGENT_GATEWAY.register_tool("vrcforge_optimization_validation_delta", "Compare before/after/rollback vrcforge.validation.v1 reports for one optimizer step without writing project files.", "read/debug", OPTIMIZATION.build_validation_delta)
+    AGENT_GATEWAY.register_tool("vrcforge_run_validation_report", "When to use: read available avatar checks and the selected avatar's existing SDK Builder alert cache in one report. Unknown SDK coverage is incomplete, not a clean result. When NOT to use: do not refresh the SDK panel, fix assets, build, or treat cached checks as Build & Test success. Negative example: compile-clean alone does not establish SDK-panel readiness.", "read/debug", build_validation_report_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_build_test_readiness", "Run the read-only Build & Test readiness gate without building, publishing, or repairing automatically.", "read/debug", build_test_readiness_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_optimization_plan", "Build the read-only vrcforge.optimization.v1 model optimization dashboard plan and recommended step order without modifying the Unity project.", "plan/preview", OPTIMIZATION.build_plan, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_optimization_validation_delta", "Compare before/after/rollback vrcforge.validation.v1 reports for one optimizer step without writing project files.", "read/debug", OPTIMIZATION.build_validation_delta, write=False)
     for definition in OPTIMIZATION_TOOL_DEFINITIONS:
         gateway_tool = definition["gatewayName"]
         external_tool = definition["externalName"]
@@ -29268,6 +29316,7 @@ def register_agent_gateway_tools() -> None:
                 _tool,
                 params or {},
             ),
+            write=False,
         )
     for definition in STABLE_OPTIMIZATION_APPLY_REQUEST_DEFINITIONS:
         gateway_tool = str(definition["gatewayName"])
@@ -29287,30 +29336,35 @@ def register_agent_gateway_tools() -> None:
         "Build the read-only Avatar Encryption / Anti-Rip addon research packet.",
         "read/debug",
         lambda params: SHADER_VISION_PROTECTION.build_protection_research_report(AvatarEncryptionResearchRequest(**(params or {}))),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_avatar_encryption_scan",
         "Scan shader material inventory for lilToon/Poiyomi avatar-encryption candidates and compatibility-only blockers.",
         "read/debug",
         lambda params: SHADER_VISION_PROTECTION.scan_protection_candidates(AvatarEncryptionScanRequest(**(params or {}))),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_avatar_encryption_plan",
         "Build a read-only Avatar Encryption / Anti-Rip addon plan without writing Unity assets.",
         "plan/preview",
         lambda params: SHADER_VISION_PROTECTION.plan_protection(AvatarEncryptionPlanRequest(**(params or {}))),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_avatar_encryption_preview",
         "Preview future avatar-encryption mesh/material write targets without writing Unity assets.",
         "plan/preview",
         lambda params: SHADER_VISION_PROTECTION.preview_protection(AvatarEncryptionPreviewRequest(**(params or {}))),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_avatar_encryption_addon_status",
         "Read the private Avatar Encryption addon connector status.",
         "read/debug",
         lambda params: SHADER_VISION_PROTECTION.read_protection_addon_status(),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_avatar_encryption_liltoon_apply_request",
@@ -29344,29 +29398,31 @@ def register_agent_gateway_tools() -> None:
         ),
         write=True,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_expression_parameter", "Preview creating or updating an avatar expression parameter without writing.", "plan/preview", lambda params: ensure_expression_parameter_sync(params, preview=True))
+    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_expression_parameter", "Preview creating or updating an avatar expression parameter without writing.", "plan/preview", lambda params: ensure_expression_parameter_sync(params, preview=True), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_save_asset",
         "When to use: preview saving one exact existing dirty Unity project asset after the user explicitly asked to persist that asset. This preview reads the loaded asset's dirty state and never writes. When NOT to use: do not use it for a Scene, for all dirty assets, or to trigger implicit autosave. Negative example: if the target is clean, report that no save is needed.",
         "plan/preview",
         preview_save_asset_sync,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_expression_menu_control", "Preview creating or updating an expression menu control without writing.", "plan/preview", lambda params: ensure_expression_menu_control_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_animator_state", "When to use: preview one FX layer, state and transition, including resolved Write Defaults. Omit writeDefaults to preserve an existing state or resolve the convention for a new one. Supply an explicit boolean for a new state when the applicable convention is mixed. A generated Off-state motion includes a placeholder timing curve. When NOT to use: do not use to apply an edit or normalize existing states. Negative example: previewing an FX transition does not approve changing Write Defaults.", "plan/preview", lambda params: ensure_animator_state_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_read_avatar_descriptor", "Read VRCAvatarDescriptor viewpoint, lip sync, visemes, expression assets, playable layers, and eye-look summary.", "read/debug", read_avatar_descriptor_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_write_avatar_descriptor", "Preview changing selected VRCAvatarDescriptor fields without writing.", "plan/preview", lambda params: write_avatar_descriptor_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_write_animation_curve", "Preview one AnimationClip binding edit or an atomic curves batch without writing. For shader Color/Vector animation, supply explicit curves for every component to preserve; alpha-only animation can leave RGB zero rather than inherit the material. See the input schema example; substitute inspected original values. bindingTargetValidated checks binding resolution, not runtime MaterialPropertyBlock values or transitions. Static material values are not runtime override values.", "plan/preview", lambda params: write_animation_curve_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_parameters", "Preview deleting, renaming, reordering, or updating existing expression parameters without writing.", "plan/preview", lambda params: manage_expression_parameters_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_menu", "Preview expression menu control create/update/delete/reorder without writing.", "plan/preview", lambda params: manage_expression_menu_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_fx_animator", "When to use: preview one FX edit or an atomic ordered batch without writing. Single mode resolves the Avatar FX controller unless an exact existing controllerPath is supplied; avatarPath identifies the Avatar when needed. Single ensure_layer creates only that layer; single ensure_state creates a missing layer and state. update_state requires an existing state in either mode. Omit writeDefaults to preserve existing states or resolve the convention for new ones. For a new state with mixed applicable convention, supply an explicit boolean. Creating a Write Defaults Off state, switching one to Off, or changing its motion requires a non-empty clip. Single mode can add a placeholder timing curve to a newly approved clip. Batch mode uses existing clips only. The first state added to an empty layer becomes its default; review batch preview plan.layers[].machine.defaultState. Batch mode requires controllerPath and existing unambiguous layers; it never creates controllers or layers. Batch ensure_state can add a state only within an existing layer and needs an existing motionClipPath when creating that state. Batch motionClipPath must name an existing clip and needs animatorRootPath for scene binding checks, or assetOnly=true for reusable asset-only authoring. A single state edit returns authoritative stateChange.before/after and expectedStateDigest; copy that digest into the write. When NOT to use: do not treat this preview as write approval or infer the prior state from requested values. Negative example: a changed controller requires a new preview.", "plan/preview", lambda params: manage_fx_animator_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_backup", "Preview which files a safe backup restore would overwrite, without writing.", "plan/preview", preview_safe_backup_restore_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_performance", "Calculate VRChat SDK performance statistics and rank for an avatar.", "read/debug", scan_avatar_performance_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_package_manager_status", "Detect vrc-get/ALCOM/vpm CLIs and addon package install state.", "read/debug", PACKAGE_INSTALL_WORKFLOWS.package_manager_status)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_expression_menu_control", "Preview creating or updating an expression menu control without writing.", "plan/preview", lambda params: ensure_expression_menu_control_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_animator_state", "When to use: preview one FX layer, state and transition, including resolved Write Defaults. Omit writeDefaults to preserve an existing state or resolve the convention for a new one. Supply an explicit boolean for a new state when the applicable convention is mixed. A generated Off-state motion includes a placeholder timing curve. When NOT to use: do not use to apply an edit or normalize existing states. Negative example: previewing an FX transition does not approve changing Write Defaults.", "plan/preview", lambda params: ensure_animator_state_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_read_avatar_descriptor", "Read VRCAvatarDescriptor viewpoint, lip sync, visemes, expression assets, playable layers, and eye-look summary.", "read/debug", read_avatar_descriptor_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_write_avatar_descriptor", "Preview changing selected VRCAvatarDescriptor fields without writing.", "plan/preview", lambda params: write_avatar_descriptor_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_write_animation_curve", "Preview one AnimationClip binding edit or an atomic curves batch without writing. For shader Color/Vector animation, supply explicit curves for every component to preserve; alpha-only animation can leave RGB zero rather than inherit the material. See the input schema example; substitute inspected original values. bindingTargetValidated checks binding resolution, not runtime MaterialPropertyBlock values or transitions. Static material values are not runtime override values.", "plan/preview", lambda params: write_animation_curve_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_parameters", "Preview deleting, renaming, reordering, or updating existing expression parameters without writing.", "plan/preview", lambda params: manage_expression_parameters_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_menu", "Preview expression menu control create/update/delete/reorder without writing.", "plan/preview", lambda params: manage_expression_menu_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_fx_animator", "When to use: preview one FX edit or an atomic ordered batch without writing. Single mode resolves the Avatar FX controller unless an exact existing controllerPath is supplied; avatarPath identifies the Avatar when needed. Single ensure_layer creates only that layer; single ensure_state creates a missing layer and state. update_state requires an existing state in either mode. Omit writeDefaults to preserve existing states or resolve the convention for new ones. For a new state with mixed applicable convention, supply an explicit boolean. Creating a Write Defaults Off state, switching one to Off, or changing its motion requires a non-empty clip. Single mode can add a placeholder timing curve to a newly approved clip. Batch mode uses existing clips only. The first state added to an empty layer becomes its default; review batch preview plan.layers[].machine.defaultState. Batch mode requires controllerPath and existing unambiguous layers; it never creates controllers or layers. Batch ensure_state can add a state only within an existing layer and needs an existing motionClipPath when creating that state. Batch motionClipPath must name an existing clip and needs animatorRootPath for scene binding checks, or assetOnly=true for reusable asset-only authoring. A single state edit returns authoritative stateChange.before/after and expectedStateDigest; copy that digest into the write. When NOT to use: do not treat this preview as write approval or infer the prior state from requested values. Negative example: a changed controller requires a new preview.", "plan/preview", lambda params: manage_fx_animator_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_backup", "Preview which files a safe backup restore would overwrite, without writing.", "plan/preview", preview_safe_backup_restore_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_performance", "Calculate VRChat SDK performance statistics and rank for an avatar.", "read/debug", scan_avatar_performance_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_package_manager_status", "Detect vrc-get/ALCOM/vpm CLIs and addon package install state.", "read/debug", PACKAGE_INSTALL_WORKFLOWS.package_manager_status, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_external_tool_blocks",
         "when-to-use: discover the compact external MCP tool-block tree before loading one relevant block with tools/list. when-NOT-to-use: do not call it repeatedly after the needed block name is already known, and do not treat it as a Unity or project mutation tool. Negative example: do not load every block merely because one avatar property must be read.",
         "read/debug",
         AGENT_GATEWAY.external_mcp_tool_block_index,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_project_chat_store",
@@ -29377,52 +29433,58 @@ def register_agent_gateway_tools() -> None:
             resolve_project_root=resolve_chat_project_root,
             target_factory=project_chat_repair_target,
         ),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_project_lifecycle_status",
         "when-to-use: inspect installed local Unity/VRChat project templates and backend-neutral registration capabilities before creating a project. when-NOT-to-use: do not use it to create, move, rename, or delete a project. Negative example: do not call it merely to explain what a Unity project is.",
         "read/debug",
         PROJECT_LIFECYCLES.status,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_project_create_plan",
         "when-to-use: validate an exact absent projectPath and local template before a requested project creation. when-NOT-to-use: do not use it for an existing project, project deletion, or a hypothetical request. Negative example: do not plan creation when the user only asks where projects are stored.",
         "plan/preview",
         PROJECT_LIFECYCLES.plan_create,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_project_catalog_registration_status",
         "when-to-use: inspect whether one existing Unity project is registered in the installed VCC, ALCOM/vrc-get, and Unity Hub catalogues without changing them. when-NOT-to-use: do not use it to create, open, move, rename, delete, or register a project. Negative example: do not call it merely because a user mentions VCC.",
         "read/debug",
         PROJECT_CATALOG_REGISTRATIONS.status,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_package_install_plan", "when-to-use: plan a VPM install or requested upgrade by exact package ID. For an Agent install, select vrc-get when available and omit repository to use the configured sources. Use the current plan to proceed with the install request. when-NOT-to-use: do not use it for manifest edits, adding a repository, importing a UnityPackage, or upgrading without upgrade=true and a target packageVersion. Negative example: a repository link found during package discovery is not an install argument.", "plan/preview", PACKAGE_INSTALL_WORKFLOWS.plan_install)
+    AGENT_GATEWAY.register_tool("vrcforge_package_install_plan", "when-to-use: plan a VPM install or requested upgrade by exact package ID. For an Agent install, select vrc-get when available and omit repository to use the configured sources. Use the current plan to proceed with the install request. when-NOT-to-use: do not use it for manifest edits, adding a repository, importing a UnityPackage, or upgrading without upgrade=true and a target packageVersion. Negative example: a repository link found during package discovery is not an install argument.", "plan/preview", PACKAGE_INSTALL_WORKFLOWS.plan_install, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_package_install_request", "when-to-use: request supervised VPM package installation or an explicitly requested package upgrade through the selected package manager; creates an approval request only. when-NOT-to-use: do not use it for direct manifest edits, arbitrary UnityPackages, or an upgrade without a newer packageVersion and upgrade=true. Negative example: do not call it to bypass the installed-package-first safety gate.", "supervised-write", lambda params: PACKAGE_INSTALL_WORKFLOWS.request_install(params or {}, agent_name=str((params or {}).get("agent_name") or (params or {}).get("agentName") or "external-agent")), write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_diagnose_package_install_errors", "Read package-manager output and Unity compile errors to explain plugin/package install failures without repairing automatically.", "read/debug", PACKAGE_INSTALL_WORKFLOWS.diagnose_install)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_setup_outfit", "Check Modular Avatar Setup Outfit readiness for an outfit object, without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_setup_outfit)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_wardrobe_outfit", "when-to-use: preview adding an already installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a newly created skeleton; supply verified object paths and the approved explicit value. Existing clips are preserved, so inspect mutual-exclusion curves separately. when-NOT-to-use: do not use to instantiate or fit a prefab, infer object paths, or treat preview as runtime acceptance. Negative example: an empty strict scan is not permission to recreate an existing skeleton.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_wardrobe_outfit)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_outfit_part", "Preview adding an int-gated part toggle (e.g. a hat) to one outfit value of an int-exclusive wardrobe: Bool parameter, dedicated FX layer (int Equals N AND bool gating), on/off clips, and menu toggle, without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit_part)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_modular_avatar_component", "When to use: preview adding or updating an installed Modular Avatar component by supported alias or fully-qualified nadena.dev.modular_avatar.core type on an exact scene object, without writing. action=update requires the existing componentIndex and expectedComponentGlobalObjectId obtained by inspection; it changes fields/references on that instance. When NOT to use: do not use it for VRCFury features, other namespaces, or bulk avatar conversion. Negative example: do not use generic add_component for MA, create duplicate components, or use generic set_property to update existing MA structured fields.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_modular_avatar_component)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_wardrobe", "Preview destructive or structural wardrobe management actions (remove/rename/reorder outfits, set default value, delete wardrobe) without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_manage_wardrobe)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_create_wardrobe", "when-to-use: preview an explicitly requested new one-value wardrobe skeleton (Int parameter, default FX state and menu). It is not a strict verified wardrobe; install the first outfit separately and use preview_add_wardrobe_outfit/add_wardrobe_outfit. when-NOT-to-use: do not repeat creation after a zero strict scan or assume the skeleton permits full add_outfit. Negative example: existing menu/FX evidence must not be overwritten because no wardrobe was recognized.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_create_wardrobe)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_outfit", "when-to-use: preview exact prefab installation and optional Setup Outfit. manageWardrobe=true requires an existing strict verified wardrobe; manageWardrobe=false installs without binding and supports first-outfit preparation. No wardrobe is auto-created. For a new skeleton, follow installation with preview_add_wardrobe_outfit/add_wardrobe_outfit and complete approved mutual-exclusion curves before a fresh scan. when-NOT-to-use: do not use to bind an already installed outfit or bootstrap a skeleton with manageWardrobe=true. Negative example: repeating create_wardrobe cannot satisfy the strict scan.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit)
-    AGENT_GATEWAY.register_tool("vrcforge_list_checkpoints", "List retained VRCForge restore points, including project-file archives, local-state archives, and project chat archives. Each entry reports its checkpoint strategy and restore scope.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.list_checkpoints(params or {}))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_checkpoint", "Preview restoring Assets/Packages/ProjectSettings from a VRCForge checkpoint.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint(params or {}))
-    AGENT_GATEWAY.register_tool("vrcforge_list_interrupted_apply_recoveries", "List interrupted or unfinished approved writes that must be restored or resolved before new writes.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(params or {}))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_interrupted_apply_recovery", "Preview the checkpoint restore path for an interrupted approved write.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery(params or {}))
-    AGENT_GATEWAY.register_tool("vrcforge_export_interrupted_apply_incident_bundle", "Export a local incident bundle for an interrupted approved write.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.export_interrupted_apply_incident_bundle(params or {}))
-    AGENT_GATEWAY.register_tool("vrcforge_capture_status", "Read current Play Mode / Gesture Manager capture status.", "read/debug", lambda params: SHADER_VISION_PROTECTION.read_vision_capture_status(VisionCaptureStatusRequest(**params)))
+    AGENT_GATEWAY.register_tool("vrcforge_diagnose_package_install_errors", "Read package-manager output and Unity compile errors to explain plugin/package install failures without repairing automatically.", "read/debug", PACKAGE_INSTALL_WORKFLOWS.diagnose_install, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_setup_outfit", "Check Modular Avatar Setup Outfit readiness for an outfit object, without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_setup_outfit, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_add_wardrobe_outfit", "when-to-use: preview adding an already installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a newly created skeleton; supply verified object paths and the approved explicit value. Existing clips are preserved, so inspect mutual-exclusion curves separately. when-NOT-to-use: do not use to instantiate or fit a prefab, infer object paths, or treat preview as runtime acceptance. Negative example: an empty strict scan is not permission to recreate an existing skeleton.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_wardrobe_outfit, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_add_outfit_part", "Preview adding an int-gated part toggle (e.g. a hat) to one outfit value of an int-exclusive wardrobe: Bool parameter, dedicated FX layer (int Equals N AND bool gating), on/off clips, and menu toggle, without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit_part, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_add_modular_avatar_component", "When to use: preview adding or updating an installed Modular Avatar component by supported alias or fully-qualified nadena.dev.modular_avatar.core type on an exact scene object, without writing. action=update requires the existing componentIndex and expectedComponentGlobalObjectId obtained by inspection; it changes fields/references on that instance. When NOT to use: do not use it for VRCFury features, other namespaces, or bulk avatar conversion. Negative example: do not use generic add_component for MA, create duplicate components, or use generic set_property to update existing MA structured fields.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_modular_avatar_component, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_wardrobe", "Preview destructive or structural wardrobe management actions (remove/rename/reorder outfits, set default value, delete wardrobe) without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_manage_wardrobe, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_create_wardrobe", "when-to-use: preview an explicitly requested new one-value wardrobe skeleton (Int parameter, default FX state and menu). It is not a strict verified wardrobe; install the first outfit separately and use preview_add_wardrobe_outfit/add_wardrobe_outfit. when-NOT-to-use: do not repeat creation after a zero strict scan or assume the skeleton permits full add_outfit. Negative example: existing menu/FX evidence must not be overwritten because no wardrobe was recognized.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_create_wardrobe, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_add_outfit", "when-to-use: preview exact prefab installation and optional Setup Outfit. manageWardrobe=true requires an existing strict verified wardrobe; manageWardrobe=false installs without binding and supports first-outfit preparation. No wardrobe is auto-created. For a new skeleton, follow installation with preview_add_wardrobe_outfit/add_wardrobe_outfit and complete approved mutual-exclusion curves before a fresh scan. when-NOT-to-use: do not use to bind an already installed outfit or bootstrap a skeleton with manageWardrobe=true. Negative example: repeating create_wardrobe cannot satisfy the strict scan.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_list_checkpoints", "List retained VRCForge restore points, including project-file archives, local-state archives, and project chat archives. Each entry reports its checkpoint strategy and restore scope.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.list_checkpoints(params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_checkpoint", "Preview restoring Assets/Packages/ProjectSettings from a VRCForge checkpoint.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint(params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_list_interrupted_apply_recoveries", "List interrupted or unfinished approved writes that must be restored or resolved before new writes.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_interrupted_apply_recovery", "Preview the checkpoint restore path for an interrupted approved write.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery(params or {}), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_export_interrupted_apply_incident_bundle", "Export a local incident bundle for an interrupted approved write.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.export_interrupted_apply_incident_bundle(params or {}), write=False, effect="write")
+    AGENT_GATEWAY.register_tool("vrcforge_capture_status", "Read current Play Mode / Gesture Manager capture status.", "read/debug", lambda params: SHADER_VISION_PROTECTION.read_vision_capture_status(VisionCaptureStatusRequest(**params)), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_gesture_manager_status",
         "When to use: read the connected Gesture Manager Play Mode avatar, its bounded recursive menu tree, expression-parameter asset identity, and selected runtime parameters; use parameterNames or parameterPrefix before includeParameters to keep context focused. When NOT to use: do not call it outside a Unity project, to persist Animator/menu/assets, or request every parameter when a narrow selection answers the question. Negative example: do not use it to guess whether an unopened Gesture Manager package is installed.",
         "read/debug",
         gesture_manager_status_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_vision_audit",
         "When to use: run an advisory Vision audit on the latest VRCForge-managed screenshot. When NOT to use: do not provide or upload an arbitrary local image path. Negative example: do not use this tool to inspect a file outside the VRCForge capture directory.",
         "read/debug",
         audit_latest_managed_screenshot_for_agent,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_vision_audit_multi",
@@ -29434,29 +29496,33 @@ def register_agent_gateway_tools() -> None:
         ),
         "read/debug",
         audit_managed_avatar_multi_screenshot_for_agent,
+        write=False,
     )
     from unity_host_diagnostics import register_host_diagnostic_tools
     register_host_diagnostic_tools(AGENT_GATEWAY)
     from unity_yaml_inspection import register_yaml_inspection
     register_yaml_inspection(AGENT_GATEWAY, resolve_target_project)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", scan_thry_avatar_performance_sync)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", scan_thry_avatar_performance_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_recent_logs",
         "Read recent VRCForge dashboard logs. When to use: use the default memory source for current in-process entries, or explicitly select disk and a filename from its retained-log listing for historical entries. When NOT to use: do not provide arbitrary host paths, silently fall back between sources, or use this for raw stdout/stderr. Negative example: do not guess a log filename; select one from the disk listing first.",
         "read/debug",
         read_recent_logs_tool,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_compile_errors",
         "When to use: read Unity C# compiler errors and warnings before or after a change. For SDK Builder errors use vrcforge_read_vrchat_sdk_builder_alerts; for NDMF use vrcforge_get_ndmf_errors. When NOT to use: do not clear Console rows, change scripts, or treat compilation as SDK-panel validation. Negative example: zero compiler errors does not mean the SDK Builder has no alerts.",
         "read/debug",
         read_agent_compile_errors,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_ndmf_errors",
         "When to use: read errors from NDMF's last report currently retained in memory, matching the report shown by Show NDMF Console, with its original message, severity, avatar, plugin and pass. When NOT to use: do not start a build, enter Play, clear errors, or use this to inspect native modal dialogs. Negative example: do not call this tool to fix or rerun a failed build.",
         "read/debug",
         read_agent_ndmf_errors,
+        write=False,
     )
     from core_upgrade_readiness import await_core_upgrade_snapshot
 
@@ -29466,6 +29532,7 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         core_upgrade_status_sync,
         await_observation=await_core_upgrade_snapshot,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_refresh_asset_database_status",
@@ -29473,6 +29540,7 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         get_refresh_asset_database_status_sync,
         polling=True,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_unitypackage_import_status",
@@ -29480,6 +29548,7 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         get_unitypackage_import_status_sync,
         polling=True,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_setup_outfit_status",
@@ -29487,6 +29556,7 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         get_setup_outfit_status_sync,
         polling=True,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_build_test_status",
@@ -29494,18 +29564,21 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         get_build_test_status_sync,
         polling=True,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_vrchat_sdk_builder_alerts",
         "When to use: after the VRChat SDK Builder has already completed Review Any Alerts for one exact selected Avatar, read every cached project/avatar error, warning, performance, info, and link entry with its original message, blocker state, target, and Select/Auto Fix availability. When NOT to use: do not open or refresh the SDK panel, select another Avatar, execute Select/Auto Fix, build, upload, or treat an unavailable/stale cache as an empty clean result. Negative example: do not call it to repair a yellow constraint warning; first read it, then let the user decide whether to use the SDK UI action.",
         "read/debug",
         read_vrchat_sdk_builder_alerts_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_avatar_upload_readiness",
         "When to use: inspect one exact private-or-public VRChat avatar upload request, including selected-avatar identity, account, active platform, metadata, styles, content warnings, author tags, thumbnail, and explicit public-SDK coverage limits. When NOT to use: do not upload, change metadata, enumerate private SDK-panel Alerts/Auto Fix, or infer remote success. Negative example: do not call it when the user only wants local Build & Test.",
         "read/debug",
         avatar_upload_readiness_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_get_avatar_upload_status",
@@ -29513,17 +29586,19 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         get_avatar_upload_status_sync,
         polling=True,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_unity_constraint_conversion",
         "When to use: inspect one exact Unity IConstraint, its ordered sources, scene identity, and SDK-equivalent VRChat constraint before conversion. When NOT to use: do not mutate, bulk-convert an avatar, target an already-VRChat constraint, or infer a component index. Negative example: do not call it for a PhysBone warning.",
         "plan/preview",
         preview_unity_constraint_conversion_sync,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", read_component_property_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_diagnostic_fix", "When to use: resolve one autoFix.action from the current NDMF or SDK report without invoking it; retain its original message and actual targets. Native callback scope is opaque. When NOT to use: do not guess actions or treat a retained NDMF report as a fresh build. Negative example: availability does not prove the action will resolve the issue.", "plan/preview", lambda params: diagnostic_fix_sync(params, preview=True))
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_capabilities", "When to use: discover loaded Unity plugin MenuItem metadata or open Editor windows before selecting an exact entry point. When NOT to use: do not invoke callbacks or treat discovery as completed setup. Negative example: triggering a listed setup menu requires approval.", "read/debug", inspect_editor_capabilities_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_material_properties", "When to use: inspect one exact Assets/*.mat: Shader properties and Stencil values, shader.assetPath, shader.defaultRenderQueue, renderQueue.effective, and renderQueue.materialOverride (-1 follows the Shader queue). Queue values describe current Editor material state; use search and offset/limit to narrow property rows. For lilToon second or third main texture layers, inspect the existing base texture, overlay texture slot and scalar enable switch before binding or enabling the layer. When NOT to use: do not assign values, infer fields from plugin names, or claim GPU/rendered state. Negative example: to check a material's stencil reference, inspect its exact .mat and follow the returned page; do not infer it from the shader or material name.", "read/debug", inspect_material_properties_sync)
+    AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", read_component_property_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_diagnostic_fix", "When to use: resolve one autoFix.action from the current NDMF or SDK report without invoking it; retain its original message and actual targets. Native callback scope is opaque. When NOT to use: do not guess actions or treat a retained NDMF report as a fresh build. Negative example: availability does not prove the action will resolve the issue.", "plan/preview", lambda params: diagnostic_fix_sync(params, preview=True), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_capabilities", "When to use: discover loaded Unity plugin MenuItem metadata or open Editor windows before selecting an exact entry point. When NOT to use: do not invoke callbacks or treat discovery as completed setup. Negative example: triggering a listed setup menu requires approval.", "read/debug", inspect_editor_capabilities_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_material_properties", "When to use: inspect one exact Assets/*.mat: Shader properties and Stencil values, shader.assetPath, shader.defaultRenderQueue, renderQueue.effective, and renderQueue.materialOverride (-1 follows the Shader queue). Queue values describe current Editor material state; use search and offset/limit to narrow property rows. For lilToon second or third main texture layers, inspect the existing base texture, overlay texture slot and scalar enable switch before binding or enabling the layer. When NOT to use: do not assign values, infer fields from plugin names, or claim GPU/rendered state. Negative example: to check a material's stencil reference, inspect its exact .mat and follow the returned page; do not infer it from the shader or material name.", "read/debug", inspect_material_properties_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_scan_inbound_reference_closure",
         "When to use: prove which serialized object references, animation binding paths, framework paths, and PhysBone/Contact parameter consumers still point into exact scene roots or components before cleanup. "
@@ -29531,6 +29606,7 @@ def register_agent_gateway_tools() -> None:
         "Negative example: do not delete a component merely because its name looks unused.",
         "read/debug",
         scan_inbound_reference_closure_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_skinned_mesh_bone_usage",
@@ -29539,60 +29615,69 @@ def register_agent_gateway_tools() -> None:
         "Negative example: list every GameObject under an avatar.",
         "read/debug",
         inspect_skinned_mesh_bone_usage_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_skinned_mesh_deformation",
         "When to use: read one SkinnedMeshRenderer's in-memory Rest/Play deformation, finite-vertex, AABB, percentile-distance, and reconstructed skin-matrix metrics before dynamic avatar-part acceptance. When NOT to use: do not use for mesh export, renderer replacement, or any asset/scene write. Negative example: do not call it to repair a deformed mesh.",
         "read/debug",
         inspect_skinned_mesh_deformation_sync,
+        write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_get_gameobject", "Describe a scene GameObject: path, active state, tag/layer, parent, children, and components.", "read/debug", get_gameobject_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_find_assets", "When to use: find Unity project assets with AssetDatabase query, type, and optional folder filters before inspecting exact results. When NOT to use: ordinary filename/content search outside the Unity asset database (use Files search), or reading asset contents (use get_asset_info). Negative example: to locate a shader or AnimationClip under Assets, use this instead of `rg --files`; to find a filename in arbitrary project docs, use Files search.", "read/debug", find_assets_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_get_asset_info", "When to use: inspect one exact Unity asset by path/GUID for metadata, or read supported Assets UTF-8 shader, preset, .mat, and .anim source with includeText/textSearch; optionally read its adjacent .meta with includeMetaText. Use a literal textSearch and bounded line/byte windows, then continue from returned match/page offsets or read the immutable Resource chunks until complete. When NOT to use: find candidate paths (use find_assets), inspect imported/GPU/runtime shader state (use material/renderer inspection), or dump many unrelated files. Negative example: search a known .shader for one Stencil declaration with textSearch rather than requesting a broad full-text dump.", "read/debug", get_asset_info_sync)
-    AGENT_GATEWAY.register_tool("vrcforge_plan_face_tuning", "Generate a face tuning plan without applying it.", "plan/preview", lambda params: AVATAR_TUNING_WORKFLOWS.plan_face_tuning(build_agent_dashboard_request(params)))
-    AGENT_GATEWAY.register_tool("vrcforge_plan_shader_tuning", "Generate a shader/material tuning plan without applying it.", "plan/preview", lambda params: SHADER_VISION_PROTECTION.generate_shader_material_plan(build_agent_shader_request(params)))
-    AGENT_GATEWAY.register_tool("vrcforge_preview_blendshape_apply", "When to use: preview exact BlendShape changes without writing; a live project preview returns each target's previous and target weights. When NOT to use: do not apply changes or treat a preview as a completed edit. Negative example: asking for a preview does not authorize modifying the avatar.", "plan/preview", AVATAR_TUNING_WORKFLOWS.preview_agent_blendshape_apply)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_shader_apply", "Preview shader/material apply payload without writing to Unity.", "plan/preview", SHADER_VISION_PROTECTION.preview_shader_apply)
+    AGENT_GATEWAY.register_tool("vrcforge_get_gameobject", "Describe a scene GameObject: path, active state, tag/layer, parent, children, and components.", "read/debug", get_gameobject_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_find_assets", "When to use: find Unity project assets with AssetDatabase query, type, and optional folder filters before inspecting exact results. When NOT to use: ordinary filename/content search outside the Unity asset database (use Files search), or reading asset contents (use get_asset_info). Negative example: to locate a shader or AnimationClip under Assets, use this instead of `rg --files`; to find a filename in arbitrary project docs, use Files search.", "read/debug", find_assets_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_get_asset_info", "When to use: inspect one exact Unity asset by path/GUID for metadata, or read supported Assets UTF-8 shader, preset, .mat, and .anim source with includeText/textSearch; optionally read its adjacent .meta with includeMetaText. Use a literal textSearch and bounded line/byte windows, then continue from returned match/page offsets or read the immutable Resource chunks until complete. When NOT to use: find candidate paths (use find_assets), inspect imported/GPU/runtime shader state (use material/renderer inspection), or dump many unrelated files. Negative example: search a known .shader for one Stencil declaration with textSearch rather than requesting a broad full-text dump.", "read/debug", get_asset_info_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_plan_face_tuning", "Generate a face tuning plan without applying it.", "plan/preview", lambda params: AVATAR_TUNING_WORKFLOWS.plan_face_tuning(build_agent_dashboard_request(params)), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_plan_shader_tuning", "Generate a shader/material tuning plan without applying it.", "plan/preview", lambda params: SHADER_VISION_PROTECTION.generate_shader_material_plan(build_agent_shader_request(params)), write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_blendshape_apply", "When to use: preview exact BlendShape changes without writing; a live project preview returns each target's previous and target weights. When NOT to use: do not apply changes or treat a preview as a completed edit. Negative example: asking for a preview does not authorize modifying the avatar.", "plan/preview", AVATAR_TUNING_WORKFLOWS.preview_agent_blendshape_apply, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_shader_apply", "Preview shader/material apply payload without writing to Unity.", "plan/preview", SHADER_VISION_PROTECTION.preview_shader_apply, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_material_shader_assignment",
         "When to use: preview one persistent material selector or up to 128 pure asset shader assignments and their shared impact without writing; or preview keywordChanges or propertyChanges with optional renderQueue on one saved independent material without changing its shader. For a lilToon second or third main texture layer, preview its declared scalar enable switch in propertyChanges (e.g. _UseMain2ndTex=1) and apply via vrcforge_set_material_shader. Preview the overlay texture binding separately. When NOT to use: do not mix these modes, edit undeclared/non-scalar properties through propertyChanges, batch renderer selectors, or treat preview as a write. Negative example: do not change every shader to fix one missing texture.",
         "plan/preview",
         SHADER_VISION_PROTECTION.preview_material_shader_assignment,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_material_variant_flatten",
         "When to use: preview flattening one exact persistent Material Variant while preserving effective values. When NOT to use: do not use for shader assignment, reparenting, creation, or batches. Negative example: do not flatten every material in an avatar.",
         "plan/preview", preview_material_variant_flatten_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_material_texture_assignment",
         "When to use: preview one existing project Material texture binding or 1..128 assignments, each binding an exact persistent Material, an installed shader Texture property, and an existing Texture2D, without writing. For a transparent PNG overlay, preview binding it to a verified second or third main texture layer (e.g. lilToon _Main2ndTex), keeping the base texture. This can show the overlay on the material without baking or merging image files. Apply via vrcforge_set_material_texture. For a separate enable switch, use vrcforge_preview_material_shader_assignment. When NOT to use: do not use for PNG alpha compositing to a new file, mix assignments with single-target fields, edit pixels, create textures, change shader parameters, or treat a preview as an applied assignment. Negative example: do not call it to repaint a face texture.",
         "plan/preview",
         preview_material_texture_assignment_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_renderer_material_slot",
         "When to use: preview one exact Renderer slot or up to 256 assignments in one saved scene. Single mode targets one Renderer by rendererPath and slotIndex; batch rows each require rendererPath plus rendererComponentId from read/preview. Batch mode takes no scenePath/avatarPath selector and binds one scene resolved from the paths; its executionTarget scope must be scene or avatar (not component). The preview binds renderer identities, scene state, and material evidence for approval. When NOT to use: do not mutate, mix scenes, target a batch by hierarchy alone, or tune shader properties. Negative example: do not replace every face material because one expression overlay is opaque.",
         "plan/preview",
         preview_renderer_material_slot_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_scene_object_duplicate",
         "Preview one create-new scene object duplicate without writing project files.",
         "plan/preview",
         lambda params: preview_scene_object_copy_sync(params or {}, DUPLICATE_SCENE_OBJECT_TOOL),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_scene_object_prefab",
         "Preview saving one scene object as a create-new generated prefab without writing project files.",
         "plan/preview",
         lambda params: preview_scene_object_copy_sync(params or {}, SAVE_SCENE_OBJECT_AS_PREFAB_TOOL),
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_unpack_prefab",
         "When to use: inspect one exact prefab instance under the bound Avatar before requesting unpack approval; returns the current object, prefab and saved-scene identities without writing. When NOT to use: do not use to unpack, guess an object identity, or retry an already unpacked object as if it were a prefab. Negative example: preview=true on vrcforge_unpack_prefab is not the read-only entry; call this tool instead.",
         "plan/preview",
         preview_unpack_prefab_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_project_asset_duplicate",
@@ -29601,6 +29686,7 @@ def register_agent_gateway_tools() -> None:
         "Negative example: do not call this tool to replace an existing FX controller in place.",
         "plan/preview",
         preview_project_asset_copy_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_scene_asset_duplicate",
@@ -29609,42 +29695,49 @@ def register_agent_gateway_tools() -> None:
         "Negative example: do not call it with an existing destination scene.",
         "plan/preview",
         preview_scene_asset_duplicate_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_texture_import_settings",
         "Preview one bounded texture importer settings change without writing project files.",
         "plan/preview",
         preview_texture_import_settings_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_model_import_settings",
         "Preview the isReadable setting for one exact model asset. Use this for script access to imported mesh data; do not use it for Streaming Mip Maps or batches.",
         "plan/preview",
         preview_model_import_settings_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_constraint_sources",
         "Preview one exact ordered constraint-source replacement without writing project files.",
         "plan/preview",
         preview_constraint_sources_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_component_feature",
         "When to use: preview one exact VRCFury Toggle or Armature Link creation through the installed VRCFury public API, including package/API compatibility and persisted-scene preconditions. When NOT to use: do not call it when VRCFury is absent, to edit an existing VRCFury feature, or for a plain Unity/Modular Avatar component. Negative example: do not use this preview to add a Modular Avatar Merge Armature.",
         "plan/preview",
         preview_component_feature_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_parameter_bit_packing",
         "Preview one source-preserving parameter bit-packing build on a temporary avatar clone without writing project files.",
         "plan/preview",
         preview_parameter_bit_packing_sync,
+        write=False,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_preview_atomic_reference_rename",
         "Preview one complete object or parameter reference migration without writing project files.",
         "plan/preview",
         preview_atomic_reference_rename_sync,
+        write=False,
     )
     register_write_handler(
         "vrcforge_create_project",
@@ -29775,6 +29868,7 @@ def register_agent_gateway_tools() -> None:
         "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
         "runtime/observation", runtime_observation_status_sync,
         polling=True,
+        write=False,
     )
     register_write_handler(
         "vrcforge_start_runtime_observation",
@@ -29826,6 +29920,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_inspect_unity_editor_dialogs",
         "When to use: inspect the selected Unity project's current native dialog text and exact enabled buttons, including save/import/overwrite/retry/continue/OK/Cancel confirmations. When NOT to use: do not infer that a title alone is readable content or claim custom-drawn controls are supported. Negative example: never guess a button from an old screenshot.",
         "read/debug", inspect_unity_editor_dialogs,
+        write=False,
     )
     register_write_handler(
         "vrcforge_handle_unity_editor_dialog",

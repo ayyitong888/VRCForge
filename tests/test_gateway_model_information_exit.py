@@ -15,7 +15,7 @@ def test_gateway_keeps_complete_projection_available_through_scoped_reader():
     tail = "COMPLETE_MODEL_INFORMATION_TAIL"
     result = {"ok": True, "description": "long result " * 2500 + tail}
     gateway.register_tool(name, "When to use: inspect supplied data. When NOT to use: writes.",
-                          "read/debug", lambda _: result)
+                          "read/debug", lambda _: result, write=False)
     pages = []
     original = []
 

@@ -13,12 +13,12 @@ def fixture_tools():
     # Deliberately interleaved and misleading names: ownership, not spelling,
     # directory order or activation order, must determine the resident prefix.
     return (
-        PlannerTool("core_named_deferred", "Deferred A read", "read", block="a", input_schema={"type": "object", "properties": {"x": {"type": "string", "description": "Full field guidance"}}}),
-        PlannerTool("z_resident", "Resident Z", "read", block="core"),
+        PlannerTool("core_named_deferred", "Deferred A read", "read", block="a", input_schema={"type": "object", "properties": {"x": {"type": "string", "description": "Full field guidance"}}}, write=False),
+        PlannerTool("z_resident", "Resident Z", "read", block="core", write=False),
         PlannerTool("b_write", "Deferred B write", "write", block="b", write=True),
-        PlannerTool("a_resident", "Resident A", "read", block="core"),
-        PlannerTool("a_extra", "Deferred A extra", "read", block="a"),
-        PlannerTool("b_read", "Deferred B read", "read", block="b"),
+        PlannerTool("a_resident", "Resident A", "read", block="core", write=False),
+        PlannerTool("a_extra", "Deferred A extra", "read", block="a", write=False),
+        PlannerTool("b_read", "Deferred B read", "read", block="b", write=False),
     )
 
 

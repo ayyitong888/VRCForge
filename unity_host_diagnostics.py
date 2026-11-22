@@ -126,10 +126,10 @@ def check_vrchat_connectivity(_params: dict[str, Any]) -> dict[str, Any]:
 def register_host_diagnostic_tools(gateway: Any) -> None:
     gateway.register_tool(LOG_TOOL,
         "When to use: read the default Windows Unity Editor.log tail, including runtime errors, without a working Core. Follow previousRequest for earlier text or nextRequest for later text; contains filters only that window. When NOT to use: do not treat the global log as belonging to a selected project, clear Console, or assume custom -logFile output is here. Negative example: zero matching lines does not prove the whole log is error-free.",
-        "read/debug", read_unity_log)
+        "read/debug", read_unity_log, write=False)
     gateway.register_tool(CRASH_TOOL,
         "When to use: inspect the latest existing Windows Unity crash directory and its error.log or Editor.log text; returned crashName/log/offset requests can read other windows. When NOT to use: do not induce a crash, modify files, or infer dump analysis or project identity. Negative example: a listed crash.dmp is not a decoded stack trace.",
-        "read/debug", get_last_unity_crash)
+        "read/debug", get_last_unity_crash, write=False)
     gateway.register_tool(NETWORK_TOOL,
         "When to use: diagnose suspected VRChat API connectivity trouble with one unauthenticated request from the Gateway. When NOT to use: do not run before every tool or upload, change proxy settings, log in, or treat this as proof Unity uses the same network/proxy. Negative example: HTTP 403 is a received HTTP response, not a connection timeout.",
-        "read/debug", check_vrchat_connectivity, progress_diagnostic_fields=("elapsedMs",))
+        "read/debug", check_vrchat_connectivity, progress_diagnostic_fields=("elapsedMs",), write=False)

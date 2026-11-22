@@ -24,6 +24,7 @@ def test_three_provider_responses_across_two_questions_are_counted_once(tmp_path
         "When to use: ask a required question. When NOT to use: no missing input.",
         "plan/preview",
         gateway.create_runtime_question,
+        effect="session",
     )
     requests = []
 

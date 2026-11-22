@@ -15,6 +15,7 @@ def test_delegate_subagent_registry_schema_discovers_and_validates_catalog_roles
         "Delegate one bounded read-only task.",
         "plan/preview",
         lambda _params: {"ok": True},
+        effect="session",
     )
 
     entry = next(

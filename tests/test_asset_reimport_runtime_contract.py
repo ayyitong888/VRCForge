@@ -59,7 +59,6 @@ namespace UnityEditor.AssetImporters { public class ScriptedImporter:UnityEditor
 namespace UnityEditor.PackageManager { public static class Client { public static object Resolve()=>null; } }
 namespace UnityEngine { public class Object {} public class Texture2D:Object { public int mipmapCount; public bool streamingMipmaps; } public static class Debug { public static void Log(object x){} public static void LogError(object x){} } }
 namespace VRCForge.Core.MCP {
- public class VRCForgeCommandAttribute:System.Attribute { public string Summary{get;set;} public bool UsesContinuation{get;set;} public string ContinuationAction{get;set;} public int ContinuationTimeoutSeconds{get;set;} public VRCForgeCommandAttribute(string toolId){} }
  public class VRCForgeInputAttribute:System.Attribute { public bool IsRequired{get;set;} public VRCForgeInputAttribute(string description){} }
  public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message);  public static object Waiting(string m,double d,object o)=>o; public static object Completed(string m,object o)=>o; public static object Failed(string m)=>new Newtonsoft.Json.Linq.JObject{{"status","failed"},{"message",m}}; public static object RejectedBeforeMutation(string a,string b,string c,string d,bool e,object f,System.Exception exception=null)=>new Newtonsoft.Json.Linq.JObject{{"status","rejected"},{"code",a}}; }
 }
@@ -167,7 +166,7 @@ def refresh_probe(tmp_path_factory):
     header = "using System; using System.IO; using System.Linq; using System.Collections.Generic; using System.Security.Cryptography; using System.Text; using Newtonsoft.Json.Linq; using UnityEditor; using UnityEngine; using UnityEditor.PackageManager; using VRCForge.Core.MCP;\n"
     cs = out / "Probe.cs"; cs.write_text(header + "namespace VRCForge.Editor {\n" + production + "\n}\n" + STUBS + RUNNER, encoding="utf-8")
     dll = out / "Probe.dll"
-    cmd = [str(dotnet_root / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:9.0", f"-out:{dll}", *[f"-r:{p}" for p in refs[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs)]
+    cmd = [str(dotnet_root / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:9.0", f"-out:{dll}", *[f"-r:{p}" for p in refs[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     shutil.copy2(newtonsoft, out / newtonsoft.name)

@@ -74,7 +74,7 @@ def test_complete_directory_reaches_actual_native_model_request(tmp_path):
     ])
     gateway.register_tool("vrcforge_list_internal_tool_blocks",
         "When to use: discover tools. When NOT to use: execute them.", "plan/preview",
-        lambda _: copy.deepcopy(original))
+        lambda _: copy.deepcopy(original), write=False)
     result = run(gateway, tmp_path)
     tool_message = next(message for message in model.requests[1]["messages"] if message["role"] == "tool")
     observation = json.loads(tool_message["content"])["observations"][0]["observation"]

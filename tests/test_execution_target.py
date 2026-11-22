@@ -517,6 +517,7 @@ def test_public_reference_keeps_paths_private_through_external_read_and_resource
         "unity",
         lambda arguments: handler_arguments.append(copy.deepcopy(arguments))
         or {"ok": True, "result": {"executionTarget": copy.deepcopy(arguments["executionTarget"])}},
+        write=False,
     )
     monkeypatch.setattr(gateway, "ensure_config", lambda: SimpleNamespace(enabled=True))
     monkeypatch.setattr(gateway, "_external_mcp_read_tool_visible", lambda *_args: True)
@@ -672,7 +673,7 @@ def test_component_binding_identity_only_resolve_skips_scene_bytes_for_owner_sna
 def test_external_read_rejection_offers_exact_target_discovery(tmp_path, monkeypatch, cross_session):
     gateway = AgentGateway(tmp_path / 'config' / 'gateway.json', tmp_path / 'audit')
     gateway.register_tool('vrcforge_scan_animator', 'Read Animator.', 'unity',
-                          lambda _args: pytest.fail('stale target reached handler'))
+                          lambda _args: pytest.fail('stale target reached handler'), write=False)
     monkeypatch.setattr(gateway, 'ensure_config', lambda: SimpleNamespace(enabled=True))
     monkeypatch.setattr(gateway, '_external_mcp_read_tool_visible', lambda *_args: True)
     with gateway.resource_context('external:old'):

@@ -17,6 +17,7 @@ from agent_runtime_skill_executor import (
 )
 from agent_tool_result_contract import normalize_agent_tool_result
 from runtime_planner_service import RuntimePlannerService
+from tool_effect import ToolEffect
 
 
 @dataclass
@@ -28,6 +29,14 @@ class FakeTool:
     advanced: bool = False
     requires_user_activation: bool = False
     handler: Callable[[dict[str, Any]], Any] = lambda params: params
+
+    @property
+    def effect(self) -> ToolEffect:
+        return ToolEffect.WRITE if self.write else ToolEffect.READ
+
+    @property
+    def effective_effect(self) -> ToolEffect:
+        return self.effect
 
 
 def make_executor(

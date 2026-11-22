@@ -289,6 +289,7 @@ def test_example_skill_package_trust_import_execute_and_audit(
                     "tool": _tool,
                     "arguments": dict(arguments),
                 },
+                write=False,
             )
     else:
         entrypoint = str(case["entrypoint_tool"])
@@ -298,6 +299,7 @@ def test_example_skill_package_trust_import_execute_and_audit(
             str(case["category"]),
             lambda arguments: calls.append({"tool": entrypoint, "arguments": dict(arguments)})
             or {"ok": True, "tool": entrypoint},
+            write=False,
         )
 
     projection = _projection(gateway).project_installed(

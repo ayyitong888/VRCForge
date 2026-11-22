@@ -124,6 +124,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_create_gameobject",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Create and save a new empty GameObject, optionally parented under another scene object (Undo-registered). Supports preview mode."
     )]
     public static class CreateGameObjectTool
@@ -294,6 +295,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_rename_gameobject",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Rename a scene GameObject (Undo-registered). Supports preview mode."
     )]
     public static class RenameGameObjectTool
@@ -449,6 +451,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_reparent_gameobject",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Move a scene GameObject or set its zero-based siblingIndex (Undo-registered). For path-preserving sorting pass its current parent as newParentPath; an empty parent moves to scene root. Supports preview mode."
     )]
     public static class ReparentGameObjectTool
@@ -740,6 +743,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_delete_gameobject",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Delete a scene GameObject and its children (Undo-registered). Supports preview mode."
     )]
     public static class DeleteGameObjectTool
@@ -904,6 +908,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_set_gameobject_active",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Set a scene GameObject's active-self state (Undo-registered). Supports preview mode."
     )]
     public static class SetGameObjectActiveTool

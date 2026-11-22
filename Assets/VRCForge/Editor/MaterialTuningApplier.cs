@@ -10,6 +10,7 @@ namespace VRCForge.Editor
 {
     [VRCForgeCommand(
         toolId: "vrc_apply_material_tuning",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Apply validated semantic material parameter changes through shader adapters."
     )]
     public static class MaterialTuningApplier

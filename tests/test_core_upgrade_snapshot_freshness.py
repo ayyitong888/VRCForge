@@ -188,7 +188,7 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
     bounded_wait = cr.await_core_upgrade_snapshot
     monkeypatch.setattr(cr, "await_core_upgrade_snapshot",
                         lambda read, wait: bounded_wait(read, wait, timeout=8, clock=lambda: clock[0]))
-    gateway.register_tool(name, "Check Core.", "read/debug", read, await_observation=cr.await_core_upgrade_snapshot)
+    gateway.register_tool(name, "Check Core.", "read/debug", read, await_observation=cr.await_core_upgrade_snapshot, write=False)
     monkeypatch.setattr(gateway, "_wait_for_provider_retry", wait)
     result = run(gateway, tmp_path)
     assert len(set(reads)) == 1 and reads[0][1] == args["installedAt"]

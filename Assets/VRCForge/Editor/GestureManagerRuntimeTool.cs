@@ -830,6 +830,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_gesture_manager_enter_play_mode",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Enter Play Mode through Gesture Manager's public editor/runtime path and bind one exact active manager to one exact avatar."
     )]
     public static class GestureManagerEnterPlayModeTool
@@ -1006,6 +1007,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_gesture_manager_set_parameter",
+        Access = VRCForgeCommandAccess.RequiresApproval,
         Summary = "Set one existing Gesture Manager parameter on one connected Play Mode avatar without persisting scene or asset changes."
     )]
     public static class GestureManagerRuntimeParameterTool

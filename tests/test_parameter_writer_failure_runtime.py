@@ -33,7 +33,6 @@ def test_parameter_writer_runtime_failure_and_readback_paths(tmp_path: Path) -> 
     product = "\n".join(line for line in raw_product.splitlines() if not line.startswith("using "))
     stubs = r'''
 namespace VRCForge.Core.MCP {
- public sealed class VRCForgeCommandAttribute:System.Attribute {public VRCForgeCommandAttribute(string toolId){} public string Summary{get;set;} }
  public sealed class VRCForgeInputAttribute:System.Attribute {public VRCForgeInputAttribute(string x){ } public bool IsRequired{get;set;} }
  public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message);
   public static object Failed(string m)=>new JObject{{"ok",false},{"status","failed"},{"message",m}};
@@ -97,7 +96,7 @@ class Probe {
     cs = tmp_path / "Probe.cs"
     cs.write_text("using System;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using VRCForge.Core.MCP;using UnityEditor;using UnityEngine;using VRC.SDK3.Avatars.Components;using VRC.SDK3.Avatars.ScriptableObjects;" + stubs + product + runner, encoding="utf-8")
     dll = tmp_path / "Probe.dll"
-    command = [dotnet, str(compilers[-1]), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}"] + [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [f"-r:{newtonsoft}", str(cs)]
+    command = [dotnet, str(compilers[-1]), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}"] + [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
     compiled = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert compiled.returncode == 0, compiled.stdout + compiled.stderr
     shutil.copy2(newtonsoft, tmp_path / "Newtonsoft.Json.dll")

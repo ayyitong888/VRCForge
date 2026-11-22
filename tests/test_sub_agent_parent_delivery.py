@@ -105,6 +105,7 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         "When to use: read fixture content. When NOT to use: write files.",
         "plan/preview",
         lambda params: invoked.append(dict(params)) or {"text": large_scan, "path": params.get("path")},
+        write=False,
     )
 
     parent_returned = threading.Event()
@@ -160,6 +161,7 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         "When to use: delegate one bounded read-only review. When NOT to use: delegate writes.",
         "plan/preview",
         delegate,
+        effect="session",
     )
 
     try:
@@ -297,6 +299,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         "vrcforge_delegate_subagent",
         "When to use: delegate a read. When NOT to use: write.",
         "plan/preview", server.delegate_sub_agent_runtime,
+        effect="session",
     )
     try:
         parent = gateway.runtime_message({

@@ -121,7 +121,7 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
 
     gateway.register_tool("vrcforge_delegate_subagent",
                           "When to use: read with a specialist. When NOT to use: write files.",
-                          "plan/preview", delegate)
+                          "plan/preview", delegate, effect="session")
     parent = {"sessionId": "parent", "clientTurnId": "long:" + "p" * 230, "projectRoot": str(tmp_path)}
     first = gateway.runtime_message({**parent, "message": "Ask the specialists to read two fixtures."})
     assert first["plan"]["nextStep"] == "waiting_for_tool", first

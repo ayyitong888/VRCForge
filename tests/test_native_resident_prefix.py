@@ -6,8 +6,8 @@ from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, Runtime
 
 class Catalog:
     def read(self, layer, **kwargs):
-        tools = (PlannerTool('resident', 'Full resident guidance ' * 500, 'read', block='core'),
-                 PlannerTool('deferred', 'Deferred schema sentinel', 'read', block='domain'),
+        tools = (PlannerTool('resident', 'Full resident guidance ' * 500, 'read', block='core', write=False),
+                 PlannerTool('deferred', 'Deferred schema sentinel', 'read', block='domain', write=False),
                  PlannerTool('core_write', 'Write schema sentinel', 'write', block='core', write=True))
         return PlannerCatalogSnapshot(visible_tools=tuple(t for t in tools if layer == 'execution' or not t.write),
                                       routable_tools=tools)
