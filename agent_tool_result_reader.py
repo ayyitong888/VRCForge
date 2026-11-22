@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from planner_structured_tool_evidence import _identity_key, _key, _private_or_opaque, project_structured_tool_evidence
 
@@ -41,6 +41,10 @@ INPUT_SCHEMA = {
     "properties": {
         "messageId": {"type": "string", "minLength": 1, "description": "Retrieve the original content of this session's handoff pointer. Use textOffset to continue."},
         "executionId": {"type": "string", "minLength": 1, "description": "Read the original execution receipt by the exact ID in the handoff. Follow it with the corresponding readback."},
+        "historyQuery": {"type": "string", "minLength": 1, "maxLength": 128,
+                         "description": "Find a literal term in this conversation's redacted pre-compaction source records. Returns one excerpt per matching record. Follow nextRequest for more records."},
+        "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",
+                      "description": "Read a sourceDigest:recordIndex pointer from a handoff or historyQuery match. Use textOffset to start at its excerpt or continue."},
         "resultRef": {"type": "string", "pattern": "^result_[0-9a-f]{32}$",
                       "description": "Copy the exact resultRef from resultContinuation. Honor its scope and freshness; an expired owned reference returns needs_rescan with a reason and scope, never fresh data. Never guess another session's reference."},
         "jsonPointer": {"type": "string", "maxLength": 1024, "default": "",
@@ -65,9 +69,11 @@ INPUT_SCHEMA["oneOf"] = [
         "additionalProperties": False,
     }
     for selector, allowed in (
-        ("resultRef", tuple(key for key in INPUT_SCHEMA["properties"] if key not in {"messageId", "executionId"})),
+        ("resultRef", ("resultRef", "source", "jsonPointer", "offset", "limit", "textOffset", "matchNameOrPath")),
         ("messageId", ("messageId", "textOffset")),
         ("executionId", ("executionId", "textOffset")),
+        ("historyQuery", ("historyQuery", "offset")),
+        ("archiveId", ("archiveId", "textOffset")),
     )
 ]
 # Existing owner-validated channels must not gain a generic raw-result escape.
@@ -92,6 +98,7 @@ class ResultReadContext:
     steps: tuple[Mapping[str, Any], ...]
     snapshot_lookup: Callable[[str, str, str, str], dict[str, Any] | None] | None = None
     handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None
+    recovery_lookup: Callable[[], Sequence[Mapping[str, Any]]] | None = None
 
 
 _CONTEXT: ContextVar[ResultReadContext | None] = ContextVar("tool_result_read_context", default=None)
@@ -101,8 +108,10 @@ _CONTEXT: ContextVar[ResultReadContext | None] = ContextVar("tool_result_read_co
 def bind_tool_result_context(session_id: str, turn_id: str, project_root: str,
                              steps: list[dict[str, Any]], *,
                              snapshot_lookup: Callable[[str, str, str, str], dict[str, Any] | None] | None = None,
-                             handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None) -> Iterator[None]:
-    token = _CONTEXT.set(ResultReadContext(session_id, turn_id, project_root, tuple(steps), snapshot_lookup, handoff_lookup))
+                             handoff_lookup: Callable[[str, str], dict[str, Any] | None] | None = None,
+                             recovery_lookup: Callable[[], Sequence[Mapping[str, Any]]] | None = None) -> Iterator[None]:
+    token = _CONTEXT.set(ResultReadContext(session_id, turn_id, project_root, tuple(steps),
+                                           snapshot_lookup, handoff_lookup, recovery_lookup))
     try:
         yield
     finally:
@@ -698,23 +707,66 @@ def _inline_object_fields(row: Mapping[str, Any], projected: Mapping[str, Any], 
     return enriched if _size(candidate) <= MAX_PAGE_CHARS else None
 
 
+def _search_archives(archives: Sequence[Mapping[str, Any]], query: str, offset: int) -> dict[str, Any]:
+    term = re.compile(re.escape(query), re.IGNORECASE)
+    page = {"schema": PAGE_SCHEMA, "ok": True, "authority": "historical_context_data", "items": [],
+            "offset": offset, "hasMore": False}
+    seen = set()
+    skipped = 0
+    for archive in archives:
+        digest = archive["sourceDigest"]
+        if digest in seen:
+            continue
+        seen.add(digest)
+        for index, entry in enumerate(archive["sourceEntries"]):
+            match = term.search(entry["text"])
+            if match is None:
+                continue
+            if skipped < offset:
+                skipped += 1
+                continue
+            if len(page["items"]) == DEFAULT_PAGE_ITEMS:
+                page.update(hasMore=True, nextRequest={"tool": TOOL_NAME, "arguments": {
+                    "historyQuery": query, "offset": offset + len(page["items"])}})
+                return page
+            start = max(0, match.start() - 64)
+            page["items"].append({"archiveId": f"{digest}:{index}", "role": entry["role"], "textOffset": start,
+                                  "excerpt": entry["text"][start:match.end() + 64]})
+    return page
+
+
 def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, int], str]) -> dict[str, Any]:
     context = _CONTEXT.get()
     if context is None or not context.session_id or not context.turn_id:
         raise PermissionError("Result reads require the owning active runtime turn")
     if set(params) - set(INPUT_SCHEMA["properties"]):
         raise ValueError("Result reader received unknown parameters")
-    for key in ("messageId", "executionId"):
+    if "historyQuery" in params:
+        query, offset = params["historyQuery"], params.get("offset", 0)
+        if (set(params) - {"historyQuery", "offset"} or not isinstance(query, str) or not query.strip()
+                or len(query) > 128 or type(offset) is not int or offset < 0):
+            raise ValueError("Use one literal historyQuery of 1 to 128 characters and an optional match offset")
+        return _search_archives(context.recovery_lookup() if context.recovery_lookup else (), query, offset)
+    for key in ("messageId", "executionId", "archiveId"):
         if key not in params:
             continue
         identity, offset = params[key], params.get("textOffset", 0)
         if (not isinstance(identity, str) or not identity or set(params) - {key, "textOffset"}
                 or type(offset) is not int or offset < 0):
             raise ValueError("Use one exact handoff ID with an optional nonnegative textOffset")
-        record = context.handoff_lookup(key, identity) if context.handoff_lookup else None
+        if key == "archiveId":
+            if not re.fullmatch(INPUT_SCHEMA["properties"][key]["pattern"], identity):
+                raise ValueError("Use the exact sourceDigest:recordIndex archive pointer")
+            digest, index_text = identity.split(":")
+            index = int(index_text)
+            archives = context.recovery_lookup() if context.recovery_lookup else ()
+            record = next((archive["sourceEntries"][index] for archive in archives
+                           if archive["sourceDigest"] == digest and index < len(archive["sourceEntries"])), None)
+        else:
+            record = context.handoff_lookup(key, identity) if context.handoff_lookup else None
         if not record:
             raise ValueError("The handoff record is unavailable in this session")
-        content = record.get("text") if key == "messageId" else json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        content = json.dumps(record, ensure_ascii=False, separators=(",", ":")) if key == "executionId" else record.get("text")
         if not isinstance(content, str):
             raise ValueError("The handoff record has no readable content")
         if offset > len(content):

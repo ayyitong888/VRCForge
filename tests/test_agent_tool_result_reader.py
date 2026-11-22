@@ -169,11 +169,40 @@ def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
             assert tool.block == "core" and not tool.write
             assert set(tool.input_schema["properties"]) - {"promptSkillProvenance"} == {
                 "resultRef", "messageId", "executionId", "source", "jsonPointer", "offset", "limit",
-                "textOffset", "matchNameOrPath",
+                "textOffset", "matchNameOrPath", "historyQuery", "archiveId",
             }
             prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._build_llm_plan_prompt(
                 "Read omitted data", [], exposure_layer=layer, project_context_active=project, internal_tool_blocks=["core"])
             assert "- read_tool_result" in prompt
+
+
+def test_archive_search_pages_colliding_literal_matches_and_scopes_exact_reads():
+    from context_compaction import compact_context
+
+    literal = "[beta.+]"
+    recovery = compact_context([
+        {"role": "tool", "text": "a" * 200 + literal + str(i) + "b" * 200}
+        for i in range(9)
+    ] + [{"role": "tool", "text": "beta000"}])["recovery"]
+    owned = lambda: [recovery, recovery]
+    rows = []
+    with bind_tool_result_context("owner", "first", "project", [], recovery_lookup=owned):
+        args = {"historyQuery": literal.upper()}
+        while True:
+            page = read_tool_result(args, sanitize=sanitize)
+            assert len(json.dumps(page, ensure_ascii=False, separators=(",", ":"))) <= MAX_PAGE_CHARS
+            rows.extend(page["items"])
+            if not page["hasMore"]:
+                break
+            args = page["nextRequest"]["arguments"]
+    assert [row["archiveId"] for row in rows] == [f"{recovery['sourceDigest']}:{i}" for i in range(9)]
+    args = {key: rows[-1][key] for key in ("archiveId", "textOffset")}
+    with bind_tool_result_context("owner", "later", "project", [], recovery_lookup=owned):
+        assert read_tool_result(args, sanitize=sanitize)["text"].startswith(rows[-1]["excerpt"])
+    with bind_tool_result_context("other", "turn", "project", []):
+        assert read_tool_result({"historyQuery": literal}, sanitize=sanitize)["items"] == []
+        with pytest.raises(ValueError, match="unavailable"):
+            read_tool_result(args, sanitize=sanitize)
 
 
 def test_occurrence_refs_are_scoped_and_context_expires_on_error():
@@ -344,7 +373,9 @@ def test_live_reader_schema_exposes_executable_bounds_and_rejects_r2_mistakes():
 
     schema = canonical_unity_read_tool_input_schema(TOOL_NAME)
     assert schema["additionalProperties"] is False
-    assert [branch["required"] for branch in schema["oneOf"]] == [["resultRef"], ["messageId"], ["executionId"]]
+    assert [branch["required"] for branch in schema["oneOf"]] == [
+        ["resultRef"], ["messageId"], ["executionId"], ["historyQuery"], ["archiveId"],
+    ]
     assert schema["properties"]["limit"]["minimum"] == 1
     assert "maximum" not in schema["properties"]["limit"]
     assert schema["properties"]["offset"]["minimum"] == 0

@@ -1575,7 +1575,7 @@ class AgentGateway:
 
         self.register_tool(
             RESULT_READER_TOOL,
-            "When to use: page retained data by resultRef and jsonPointer, look up an exact member with matchNameOrPath, or recover a compacted message by messageId or an execution receipt by executionId. Honor scope and freshness. Owned expired references return needs_rescan. When NOT to use: do not read another session/project, files, credentials, or rerun a mutation. Negative example: guessing an ID cannot grant access. Legacy Unity result references remain current_turn only.",
+            "When to use: page retained data by resultRef and jsonPointer, look up an exact member with matchNameOrPath, recover a compacted message by messageId or an execution receipt by executionId, or search this conversation's compacted sources by historyQuery and read a match by archiveId. Honor scope and freshness. Owned expired references return needs_rescan. When NOT to use: do not read another session/project, files, credentials, or rerun a mutation. Negative example: guessing an ID cannot grant access. Legacy Unity result references remain current_turn only.",
             "read/debug",
             lambda params: read_tool_result(params, sanitize=planner_policy.sanitize_planner_observation_text),
         )
@@ -7258,6 +7258,9 @@ class AgentGateway:
                     "schema": "vrcforge.compaction_recovery_catalog.v1",
                     "archiveCount": len(entries),
                     "reader": reader,
+                    "sourceLookup": "Before narrowing an unresolved choice from a summary, check the original sources. "
+                                    "Use read_tool_result(historyQuery=<literal term from the task or source>) or "
+                                    "read_tool_result(archiveId=<sourceDigest:recordIndex>). Try another source term if needed.",
                 }
             catalog = recovery_catalogs[catalog_key]
             return "Bounded historical context recovery catalog (data):\n" + json.dumps(
@@ -7265,6 +7268,9 @@ class AgentGateway:
 
         native_turn.retain_recovery = retain_compaction_recovery
         native_turn.retain_recovery_catalog = retain_compaction_recovery_catalog
+
+        def current_recoveries():
+            return native_turn.recoveries() if native_binding else accepted_recovery
 
         def read_handoff_record(key: str, identity: str) -> dict[str, Any] | None:
             if key == "messageId":
@@ -7276,9 +7282,8 @@ class AgentGateway:
                     record = legacy_handoff_archive(history, identity)
                 if record or not identity.startswith("handoff:"):
                     return record
-                recoveries = native_turn.recoveries() if native_binding else accepted_recovery
                 return next(({"id": identity, "source": "assistant", "text": page["summary"]}
-                             for page in recoveries if identity == "handoff:" + page["summaryDigest"]), None)
+                             for page in current_recoveries() if identity == "handoff:" + page["summaryDigest"]), None)
             if not native_binding:
                 return None
             from agent_handoff_operations import lookup_native_handoff_receipt
@@ -9185,7 +9190,8 @@ class AgentGateway:
                     ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
                         bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
                                                  snapshot_lookup=self._scan_results.lookup if project_root else None,
-                                                 handoff_lookup=read_handoff_record) if step_tool == RESULT_READER_TOOL else nullcontext()
+                                                 handoff_lookup=read_handoff_record, recovery_lookup=current_recoveries
+                                                 ) if step_tool == RESULT_READER_TOOL else nullcontext()
                     ), (bind_attachment_inspection_chat(attachment_owners) if step_tool == "vrcforge_inspect_chat_attachment" else nullcontext()):
                         def execute_scoped_skill():
                             return self._runtime_skill_executor.execute(

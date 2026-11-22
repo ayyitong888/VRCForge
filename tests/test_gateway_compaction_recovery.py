@@ -10,6 +10,45 @@ from test_agent_loop_p0 import AgentLoopP0Tests as _Fixture
 _Fixture.__test__ = False
 
 
+def test_compacted_route_omitted_from_summary_is_searchable_and_readable_by_source(tmp_path):
+    from tests.test_native_runtime_gateway import call, run, runtime_state, setup_gateway
+
+    recovery = compact_context([
+        {"role": "tool", "text": "Original manual: Route C supports tracking on the standard variant only."},
+        {"role": "assistant", "text": "There are two tracking routes, A and B."},
+    ], summarizer=lambda _: "Two routes, A and B.")["recovery"]
+
+    def search(request):
+        catalog, = runtime_state(request)["compactionRecoveryInformation"]
+        assert "historyQuery" in catalog and "Route C" not in catalog
+        return call("search-" + str(len(model.requests)), TOOL_NAME, {"historyQuery": "TRACKING"})
+
+    def last_page(request):
+        tool = next(msg for msg in reversed(request["messages"]) if msg["role"] == "tool")
+        observation, = json.loads(tool["content"])["observations"]
+        page = json.loads(observation["observation"].split("; retainedResultPage=", 1)[1])
+        assert page["authority"] == "historical_context_data"
+        return page
+
+    def open_source(request):
+        page = last_page(request)
+        hit = next(item for item in page["items"] if item["role"] == "tool")
+        assert hit["archiveId"] == recovery["sourceDigest"] + ":0"
+        assert "Route C" in hit["excerpt"]
+        return call("original-" + str(len(model.requests)), TOOL_NAME, {
+            "archiveId": hit["archiveId"], "textOffset": hit["textOffset"]})
+
+    def answer(request):
+        assert last_page(request)["text"] == recovery["sourceEntries"][0]["text"]
+        return {"role": "assistant", "content": "The original manual also documents route C."}
+
+    gateway, model, _ = setup_gateway(tmp_path, [search, open_source, answer] * 2)
+    for turn, params in enumerate([{"compactionRecovery": [recovery]}, {}]):
+        response = run(gateway, tmp_path, message="Compare the tracking routes", clientTurnId=str(turn), **params)
+        assert response["plan"]["reply"] == "The original manual also documents route C."
+    assert len(model.requests) == 6
+
+
 def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
     fixture = _Fixture("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
