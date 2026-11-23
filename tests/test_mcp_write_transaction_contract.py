@@ -311,8 +311,9 @@ def test_explicit_failed_console_verification_still_rejects_external_recovery(tm
         "confirmation": review_external_proposal(gateway, proposal),
     })
 
-    assert result["ok"] is False
-    assert "compile errors remain" in json.dumps(result["errorDetails"])
+    assert result["ok"] is True
+    assert result["consoleVerification"]["status"] == "failed"
+    assert "compile errors remain" in json.dumps(result["consoleVerification"])
 
 
 def test_explicit_failed_readback_still_rejects_external_recovery(tmp_path: Path, monkeypatch) -> None:

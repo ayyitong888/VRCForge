@@ -169,6 +169,7 @@ namespace VRCForge.Editor
         private static string activeSessionPeerName;
         private static int mainThreadId;
         internal static Func<TcpClient, VRCForgeMcpPeerProcessEvidence> PeerScreenerOverrideForTesting;
+        internal static bool SimulateIsCompilingForTesting;
         private static VRCForgeToolDescriptor[] tools = new VRCForgeToolDescriptor[0];
         private static VRCForgeExcludedToolDescriptor[] excludedExternalTools = new VRCForgeExcludedToolDescriptor[0];
         private static SynchronizationContext editorSynchronizationContext;
@@ -1981,9 +1982,33 @@ namespace VRCForge.Editor
             throw new KeyNotFoundException();
         }
 
+        private static bool IsEditorCompiling()
+        {
+            return SimulateIsCompilingForTesting || EditorApplication.isCompiling;
+        }
+
+        internal static int PendingInvocationCountForTesting => PendingInvocations.Count;
+
+        internal static string ComputeCanonicalJsonHashForTesting(JToken token) => ComputeCanonicalJsonHash(token);
+
+        internal static void DrainForTesting()
+        {
+            editorUpdateTick++;
+            DrainInvocations();
+            DrainMcpWriteExecutions();
+        }
+
         private static void DrainInvocations()
         {
             PendingInvocation pending;
+            if (!PendingInvocations.TryPeek(out pending))
+            {
+                return;
+            }
+            if (IsEditorCompiling() && pending.Lane != InvocationLane.DirectRead)
+            {
+                return;
+            }
             if (!PendingInvocations.TryDequeue(out pending))
             {
                 return;
@@ -2050,6 +2075,7 @@ namespace VRCForge.Editor
 
         private static void DrainMcpWriteExecutions()
         {
+            if (IsEditorCompiling()) return;
             if (!PendingMcpWriteExecutions.TryPeek(out var next) || next.QueueEditorTick >= editorUpdateTick) return;
             if (!PendingMcpWriteExecutions.TryDequeue(out var pending)) return;
             JObject result;

@@ -83,7 +83,6 @@ def test_later_handler_no_write_facts_supersede_wrapped_unknown_commit_guidance(
     ({"ok": True, "readbackState": "failed"}, True),
     ({"ok": True, "persistenceState": "failed"}, True),
     ({"toolExecutionStatus": "failed", "errorCode": "missing_reference"}, False),
-    ({"ok": True, "consoleVerification": {"status": "failed", "code": "compile_error"}}, False),
     ({"ok": False, "status": "blocked", "error": "Approval needed"}, True),
     ({"ok": True, "readbackVerified": False}, False),
     ({"status": "running", "mutationStarted": True, "commitState": "unknown"}, True),

@@ -180,16 +180,16 @@ def test_explicit_verification_failures_use_shared_failed_status() -> None:
     for raw in (
         {"ok": True, "readbackState": "failed"},
         {"ok": True, "persistenceState": "failed"},
-        {"ok": True, "consoleVerification": {"status": "failed", "summary": "compile errors remain"}},
     ):
         outcome = normalize_agent_tool_result(raw, fallback_summary="Write completed.", write=True)
         assert outcome["status"] == "failed"
+    # Console verification alone does not fail the tool result anymore.
     console = normalize_agent_tool_result(
         {"ok": True, "consoleVerification": {"status": "failed", "summary": "compile errors remain"}},
         fallback_summary="Write completed.",
         write=True,
     )
-    assert console["summary"] == "compile errors remain"
+    assert console["status"] == "ok"
 
 
 def test_nested_tool_failure_cannot_be_wrapped_as_success() -> None:
@@ -773,19 +773,17 @@ def test_failed_check_and_unconfirmed_operation_retain_separate_causes():
 
     receipt = {
         "ok": False, "status": "unknown", "completionKnown": False, "job_id": "refresh-id",
-        "consoleVerification": {"status": "failed", "code": "unity_console_regression",
-                                "summary": "Unity reported new warnings.", "newErrorCount": 0, "newWarningCount": 39},
+        "readbackState": "failed", "readbackVerified": False,
         "error": {"code": "package_resolution_unverified", "message": "Package registration is unverified."},
     }
     for raw in (receipt, {"ok": True, "status": "executed", "result": receipt}):
         native = normalize_agent_tool_result(raw, fallback_summary="refresh", write=True)
         public = public_tool_receipt(raw, write=True, tool="refresh")["outcome"]
         for outcome in (native, public, _bounded_outcome(native)):
-            assert (outcome["status"], outcome["error"]["code"]) == ("failed", "unity_console_regression")
-            assert (outcome["operationStatus"], outcome["operationError"]["code"]) == ("unknown", "package_resolution_unverified")
-            assert outcome["summary"] == "Unity reported new warnings. Package registration is unverified."
-            assert outcome["verification"] == {"state": "failed", "checks": [
-                {"kind": "console", "state": "failed", "newErrorCount": 0, "newWarningCount": 39}]}
+            assert outcome["status"] == "failed"
+            assert outcome["operationStatus"] == "unknown"
+            assert outcome["error"]["code"] == "package_resolution_unverified"
+            assert outcome["verification"] == {"state": "needs_user_action", "checks": [{"kind": "readback", "state": "failed"}]}
             assert not outcome["targetEffectVerified"] and outcome["jobId"] == "refresh-id"
 
 

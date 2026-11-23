@@ -1227,3 +1227,85 @@ def test_session_token_cached_on_discover_and_reused_after_domain_reload_reconne
     call2_meta = seen_calls[1]["message"]["params"]["_meta"]
     assert call2_meta["io.vrcforge/sessionToken"] == "sess_pair_1"
     assert call2_meta["io.vrcforge/approvedExecution"]["sessionToken"] == "sess_pair_1"
+
+
+def test_reconnect_wait_honors_caller_timeout_without_10s_cap(core_files, monkeypatch):
+    import unity_mcp_core_client as client_mod
+
+    project, descriptor_path, descriptor = core_files
+    client_mod.set_cached_session_token(project, "sess_long_wait")
+    _write_descriptor(descriptor_path, descriptor, 1)
+    clock = {"now": 0.0}
+    attempts = {"count": 0}
+
+    def fake_monotonic():
+        return clock["now"]
+
+    def fake_sleep(dt):
+        clock["now"] += dt
+
+    monkeypatch.setattr(client_mod.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(client_mod.time, "sleep", fake_sleep)
+
+    def connect_after_12s(self, *, timeout=None):
+        attempts["count"] += 1
+        if clock["now"] < 12.0:
+            raise OSError("still compiling")
+        raise RuntimeError("stop-at-12s-after-passing-10s")
+
+    monkeypatch.setattr(client_mod.UnityMcpCoreClient, "_open_connection", connect_after_12s)
+    try:
+        assert not hasattr(client_mod, "_SESSION_RESUME_MAX_WAIT_SECONDS")
+        client = client_mod.UnityMcpCoreClient(project, timeout_seconds=15.0)
+        with pytest.raises(RuntimeError, match="stop-at-12s-after-passing-10s"):
+            client._open_and_discover()
+        assert clock["now"] >= 12.0
+        assert attempts["count"] > 100
+    finally:
+        client_mod.clear_cached_session_token(project)
+
+
+def test_timeout_reports_not_executed_before_send_and_unknown_after_send(core_files):
+    from unity_mcp_core_client import clear_cached_session_token, set_cached_session_token
+
+    project, descriptor_path, descriptor = core_files
+    # Case 1: Reconnect timeout BEFORE request is sent -> status="not_executed", retryable=True
+    unused_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    unused_sock.bind(("127.0.0.1", 0))
+    dead_port = unused_sock.getsockname()[1]
+    unused_sock.close()
+    _write_descriptor(descriptor_path, descriptor, dead_port)
+    set_cached_session_token(project, "sess_before_send")
+    try:
+        client = UnityMcpCoreClient(project, timeout_seconds=0.15)
+        with pytest.raises(UnityMcpCoreError) as before_err:
+            client.call_tool("vrc_set_property", {}, execution_context={"approvalId": "a1"})
+        assert before_err.value.status == "not_executed"
+        assert before_err.value.details["status"] == "not_executed"
+        assert before_err.value.details["requestSent"] is False
+        assert before_err.value.retryable is True
+    finally:
+        clear_cached_session_token(project)
+
+    # Case 2: Request frame already sent, then Unity disconnects / times out -> status="unknown", next=readback
+    def silent_after_call(connection, seen):
+        discover = _read_line(connection)
+        seen.append(discover)
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": discover["message"]["id"], "result": _discovery_result(discover)}})
+        call = _read_line(connection)
+        seen.append(call)
+        time.sleep(0.35)
+
+    server = FakeCore(silent_after_call)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    try:
+        client = UnityMcpCoreClient(project, timeout_seconds=0.15)
+        with pytest.raises(UnityMcpCoreError) as after_err:
+            client.call_tool("vrc_set_property", {}, execution_context={"approvalId": "a2"})
+        assert after_err.value.status == "unknown"
+        assert after_err.value.details["status"] == "unknown"
+        assert after_err.value.details["requestSent"] is True
+        assert after_err.value.retryable is False
+        assert "Read back" in after_err.value.details["next"]["instruction"]
+    finally:
+        server.close()

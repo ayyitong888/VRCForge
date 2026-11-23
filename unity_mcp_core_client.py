@@ -121,7 +121,57 @@ _PROJECT_CORE_ACTIVE: dict[str, int] = {}
 _PROJECT_SESSION_LOCK = threading.Lock()
 _PROJECT_SESSION_TOKENS: dict[str, str] = {}
 _SESSION_RESUME_RETRY_SECONDS = 0.1
-_SESSION_RESUME_MAX_WAIT_SECONDS = 10.0
+
+
+def _attach_connection_outcome(
+    error: UnityMcpCoreError,
+    *,
+    request_sent: bool,
+    timed_out: bool,
+) -> UnityMcpCoreError:
+    status = "unknown" if request_sent else "not_executed"
+    reason = (
+        ("unity_core_response_timeout" if request_sent else "unity_core_reconnect_timeout")
+        if timed_out
+        else ("unity_core_disconnected_after_send" if request_sent else "unity_core_connection_failed")
+    )
+    what = (
+        "Unity tool request was interrupted after dispatch."
+        if request_sent
+        else "Unity tool request was not sent."
+    )
+    why = str(error).strip() or reason
+    next_step = {
+        "action": "follow_instruction",
+        "instruction": (
+            "Read back the target first to determine whether the change took effect."
+            if request_sent
+            else "Ensure Unity MCP Core is connected and retry the call."
+        ),
+    }
+    details = dict(error.details) if isinstance(getattr(error, "details", None), dict) else {}
+    details.update(
+        {
+            "status": status,
+            "reason": reason,
+            "requestSent": request_sent,
+            "what": what,
+            "why": why,
+            "next": next_step,
+            "commitState": "unknown" if request_sent else "not_started",
+            "safeToRetry": not request_sent,
+        }
+    )
+    error.details = details
+    error.status = status
+    error.reason = reason
+    error.request_sent = request_sent
+    error.tool_routing_started = request_sent
+    error.mutation_started = None if request_sent else False
+    error.committed = None if request_sent else False
+    error.commit_state = "unknown" if request_sent else "not_started"
+    error.retryable = not request_sent
+    return error
 
 
 def _session_cache_key(project_root: str | Path) -> str:
@@ -386,23 +436,35 @@ class UnityMcpCoreClient:
                 project_root,
                 allow_previous_contract=allow_previous_contract,
             )
-        except UnityMcpCoreConnectionError:
+        except UnityMcpCoreConnectionError as first_exc:
             if not get_cached_session_token(project_root):
-                raise
-            deadline = time.monotonic() + min(self._timeout_seconds, _SESSION_RESUME_MAX_WAIT_SECONDS)
+                raise _attach_connection_outcome(
+                    first_exc,
+                    request_sent=False,
+                    timed_out=False,
+                ) from None
+            deadline = time.monotonic() + self._timeout_seconds
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise
+                    raise _attach_connection_outcome(
+                        first_exc,
+                        request_sent=False,
+                        timed_out=True,
+                    ) from None
                 time.sleep(min(_SESSION_RESUME_RETRY_SECONDS, remaining))
                 try:
                     return load_unity_mcp_core_connection(
                         project_root,
                         allow_previous_contract=allow_previous_contract,
                     )
-                except UnityMcpCoreConnectionError:
+                except UnityMcpCoreConnectionError as exc:
                     if time.monotonic() >= deadline:
-                        raise
+                        raise _attach_connection_outcome(
+                            exc,
+                            request_sent=False,
+                            timed_out=True,
+                        ) from None
 
     @property
     def protocol_version(self) -> str:
@@ -613,7 +675,7 @@ class UnityMcpCoreClient:
                 method, params, execution_context=execution_context, request_id=request_id,
             )
         except UnityMcpCoreConnectionError as exc:
-            if not is_write:
+            if not is_write or getattr(exc, "request_sent", None) is False:
                 raise
             # The submission response can be lost after acceptance. Recover only
             # by its existing execution id; never replay the tools/call message.
@@ -662,8 +724,24 @@ class UnityMcpCoreClient:
             "The submitted Unity write outcome is unknown. Check its receipt before taking any further action."
         )
         error.cause_code = "unity_write_operation_unresolved"
+        error.status = "unknown"
+        error.reason = "unity_write_operation_unresolved"
+        error.request_sent = True
         error.retryable = False
+        error.tool_routing_started = True
+        error.mutation_started = None
+        error.committed = None
+        error.commit_state = "unknown"
         error.details = {
+            "status": "unknown",
+            "reason": "unity_write_operation_unresolved",
+            "requestSent": True,
+            "what": "Submitted Unity write outcome is unknown.",
+            "why": "The write request was sent to Unity, but its completion receipt could not be confirmed before timeout or disconnect.",
+            "next": {
+                "action": "follow_instruction",
+                "instruction": "Read back the target first to determine whether the change took effect.",
+            },
             "executionId": str(execution_context.get("executionId") or ""),
             "jobId": snapshot.get("jobId"),
             "operationStatus": snapshot.get("status"),
@@ -718,26 +796,47 @@ class UnityMcpCoreClient:
     def _open_and_discover(self) -> socket.socket:
         cached_token = get_cached_session_token(self._connection.project_root)
         deadline = (
-            time.monotonic() + min(self._timeout_seconds, _SESSION_RESUME_MAX_WAIT_SECONDS)
+            time.monotonic() + self._timeout_seconds
             if cached_token
             else None
         )
         while True:
             connection: socket.socket | None = None
             try:
-                connection = self._open_connection()
+                remaining = (
+                    self._timeout_seconds
+                    if deadline is None
+                    else max(0.05, deadline - time.monotonic())
+                )
+                connection = self._open_connection(timeout=remaining)
                 self._send_modern(connection, 1, "server/discover", {})
                 discovery = self._receive_modern_response(connection, 1)
                 self._validate_discovery_response(discovery)
                 return connection
-            except (OSError, UnicodeError, json.JSONDecodeError, UnityMcpCoreConnectionError):
+            except (OSError, UnicodeError, json.JSONDecodeError, UnityMcpCoreConnectionError) as exc:
                 if connection is not None:
                     try:
                         connection.close()
                     except OSError:
                         pass
                 if deadline is None or time.monotonic() >= deadline:
-                    raise
+                    timed_out = (
+                        deadline is not None
+                        or isinstance(exc, TimeoutError)
+                        or "timed out" in str(exc).lower()
+                        or getattr(exc, "cause_code", "") == "unity_core_timeout"
+                    )
+                    if isinstance(exc, UnityMcpCoreConnectionError):
+                        raise _attach_connection_outcome(
+                            exc, request_sent=False, timed_out=timed_out,
+                        ) from None
+                    failure = UnityMcpCoreConnectionError(
+                        _bounded_error_message("Unity MCP Core connection failed.", exc)
+                    )
+                    failure.cause_code = "unity_core_timeout" if timed_out else "unity_core_connection_failed"
+                    raise _attach_connection_outcome(
+                        failure, request_sent=False, timed_out=timed_out,
+                    ) from exc
                 time.sleep(min(_SESSION_RESUME_RETRY_SECONDS, max(0.0, deadline - time.monotonic())))
                 try:
                     self._connection = load_unity_mcp_core_connection(self._connection.project_root)
@@ -752,27 +851,49 @@ class UnityMcpCoreClient:
         execution_context: dict[str, Any] | None,
         request_id: int | None = None,
     ) -> Any:
+        sent_state = {"sent": False}
         try:
             with _project_core_slot(self._connection.project_root):
                 with self._open_and_discover() as connection:
                     call_id = request_id if request_id is not None else 2
-                    self._send_modern(connection, call_id, method, params, execution_context=execution_context)
+                    self._send_modern(
+                        connection,
+                        call_id,
+                        method,
+                        params,
+                        execution_context=execution_context,
+                        mark_sent=lambda: sent_state.__setitem__("sent", True),
+                    )
                     return self._receive_modern_response(connection, call_id)
+        except UnityMcpCoreConnectionError as exc:
+            timed_out = (
+                isinstance(exc, TimeoutError)
+                or "timed out" in str(exc).lower()
+                or getattr(exc, "cause_code", "") == "unity_core_timeout"
+            )
+            raise _attach_connection_outcome(
+                exc, request_sent=sent_state["sent"], timed_out=timed_out,
+            ) from None
         except UnityMcpCoreError:
             raise
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            timed_out = isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
             failure = UnityMcpCoreConnectionError(_bounded_error_message("Unity MCP Core connection failed.", exc))
-            failure.cause_code = "unity_core_timeout" if isinstance(exc, TimeoutError) else "unity_core_connection_failed"
+            failure.cause_code = "unity_core_timeout" if timed_out else "unity_core_connection_failed"
             failure.details = _bounded_cause(failure.cause_code, exc)
-            raise failure from exc
+            raise _attach_connection_outcome(
+                failure, request_sent=sent_state["sent"], timed_out=timed_out,
+            ) from exc
 
-    def _open_connection(self) -> socket.socket:
-        connection = socket.create_connection((self._connection.host, self._connection.port), self._timeout_seconds)
-        connection.settimeout(self._timeout_seconds)
+    def _open_connection(self, *, timeout: float | None = None) -> socket.socket:
+        effective_timeout = self._timeout_seconds if timeout is None else max(0.05, float(timeout))
+        connection = socket.create_connection((self._connection.host, self._connection.port), effective_timeout)
+        connection.settimeout(effective_timeout)
         return connection
 
     def _send_modern(self, connection: socket.socket, request_id: int, method: str, params: dict[str, Any],
-                     *, execution_context: dict[str, Any] | None = None) -> None:
+                     *, execution_context: dict[str, Any] | None = None,
+                     mark_sent: Callable[[], None] | None = None) -> None:
         request_params = dict(params)
         session_token = get_cached_session_token(self._connection.project_root)
         metadata: dict[str, Any] = {
@@ -830,6 +951,8 @@ class UnityMcpCoreClient:
                 if settlement is not None and write:
                     settlement.write_admitted = True
         self._write_line(connection, frame)
+        if mark_sent is not None:
+            mark_sent()
 
     def _receive_modern_response(self, connection: socket.socket, expected_id: int) -> Any:
         return self._validate_response(self._read_line(connection), expected_id, require_complete=True)

@@ -61,7 +61,7 @@ _CARRIER_KEYS = (
     "entrypoint",
     "toolResult",
 )
-_KNOWN_NESTED_KEYS = (*_CARRIER_KEYS, "errorDetails", "consoleVerification")
+_KNOWN_NESTED_KEYS = (*_CARRIER_KEYS, "errorDetails")
 
 
 def _status(value: Any) -> str:
@@ -310,14 +310,6 @@ def _verification(
         for view in views
     )
     for view in views:
-        console = view.get("consoleVerification")
-        if isinstance(console, Mapping) and _status(console.get("status")) in _FAILED_STATUSES:
-            check = {"kind": "console", "state": "failed"}
-            for key in ("newErrorCount", "newWarningCount"):
-                if type(console.get(key)) is int:
-                    check[key] = console[key]
-            if check not in checks:
-                checks.append(check)
         if view.get("readbackVerified") is True:
             check = {"kind": "readback", "state": "passed"}
             if check not in checks:

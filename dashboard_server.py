@@ -22367,15 +22367,20 @@ def rollback_unity_scene_precision_sync(
 ) -> dict[str, Any]:
     """Roll back pure in-memory scene mutations via Unity SceneMutationJournal."""
     def snapshot_lost_result(message: str, *, error_code: str = "scene_snapshot_lost") -> dict[str, Any]:
+        reason = "该一次性场景回滚点已被使用" if error_code == "scene_rollback_already_consumed" else "快照已丢失"
         return {
             "ok": False,
             "phase": "rollback_scene",
-            "status": "rollback_failed",
+            "status": "not_executed",
+            "reason": reason,
             "errorCode": error_code,
             "code": error_code,
             "error": message,
             "message": message,
-            "snapshotLost": True,
+            "what": "场景内存回滚未执行。",
+            "why": message,
+            "next": {"action": "follow_instruction", "instruction": "请先读回当前场景状态确认对象与属性，再决定是否重新调整。"},
+            "snapshotLost": error_code == "scene_snapshot_lost",
             "partialRestore": False,
             "mutationStarted": False,
             "sceneSaved": False,
@@ -22389,7 +22394,7 @@ def rollback_unity_scene_precision_sync(
         journal_ids.append(single_id)
     if not journal_ids:
         return snapshot_lost_result(
-            "rollback_failed / 快照已丢失：检查点未绑定任何内存场景回滚记录，未执行部分恢复。"
+            "not_executed / 快照已丢失：检查点未绑定任何内存场景回滚记录，未执行回滚。"
         )
     from unity_mcp_core_client import get_cached_session_token
 
@@ -22452,24 +22457,45 @@ def rollback_unity_scene_precision_sync(
         return normalized
     if _checkpoint_restore_editor_is_definitely_closed(project_root):
         return snapshot_lost_result(
-            "rollback_failed / 快照已丢失：Unity Editor 已关闭或重启，内存场景快照已丢失，未执行部分恢复。"
+            "not_executed / 快照已丢失：Unity Editor 已关闭或重启，内存场景快照已丢失，未执行回滚。"
         )
     error_code = str(normalized.get("errorCode") or normalized.get("code") or "scene_snapshot_lost")
-    message = str(normalized.get("error") or normalized.get("message") or "rollback_failed / 快照已丢失")
-    if error_code == "scene_snapshot_lost" and "快照已丢失" not in message:
-        message = f"rollback_failed / 快照已丢失：{message}"
+    partial_restore = bool(normalized.get("partialRestore", False))
+    mutation_started = bool(normalized.get("mutationStarted", False))
+    rollback_started = partial_restore or mutation_started
+    status = "rollback_failed" if rollback_started else "not_executed"
+    reason = str(
+        normalized.get("reason")
+        or (
+            "回滚中途异常，场景状态不确定"
+            if rollback_started
+            else "该一次性场景回滚点已被使用"
+            if error_code == "scene_rollback_already_consumed"
+            else "快照已丢失"
+        )
+    )
+    message = str(normalized.get("error") or normalized.get("message") or f"{status} / {reason}")
+    if not rollback_started and error_code == "scene_snapshot_lost" and "快照已丢失" not in message:
+        message = f"not_executed / 快照已丢失：{message}"
     return {
         **normalized,
         "ok": False,
         "phase": "rollback_scene",
-        "status": "rollback_failed",
+        "status": status,
+        "reason": reason,
         "errorCode": error_code,
         "code": error_code,
         "error": message,
         "message": message,
-        "snapshotLost": bool(normalized.get("snapshotLost", error_code == "scene_snapshot_lost")),
-        "partialRestore": bool(normalized.get("partialRestore", False)),
-        "mutationStarted": bool(normalized.get("mutationStarted", False)),
+        "what": str(normalized.get("what") or ("场景内存回滚中途失败。" if rollback_started else "场景内存回滚未执行。")),
+        "why": str(normalized.get("why") or message),
+        "next": normalized.get("next") or {
+            "action": "follow_instruction",
+            "instruction": "请先读回当前场景状态确认对象与属性，再决定后续操作。",
+        },
+        "snapshotLost": bool(normalized.get("snapshotLost", not rollback_started and error_code == "scene_snapshot_lost")),
+        "partialRestore": partial_restore,
+        "mutationStarted": mutation_started,
         "sceneSaved": False,
         "saved": False,
     }
@@ -30438,7 +30464,6 @@ def register_agent_gateway_tools() -> None:
         "medium",
         lambda params: write_avatar_descriptor_sync(params, preview=False),
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
         fresh_readback_required=True,
     )
@@ -30488,7 +30513,6 @@ def register_agent_gateway_tools() -> None:
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
         verification_profile="unity_asset_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30497,7 +30521,6 @@ def register_agent_gateway_tools() -> None:
         "medium",
         add_component_sync,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30506,7 +30529,6 @@ def register_agent_gateway_tools() -> None:
         "medium",
         remove_component_sync,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30515,7 +30537,6 @@ def register_agent_gateway_tools() -> None:
         "medium",
         set_component_property_sync,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     from unity_editor_extension_tools import diagnostic_fix_request
@@ -30540,7 +30561,6 @@ def register_agent_gateway_tools() -> None:
         approval_category="scene-object-create",
         allow_future_category=True,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30549,7 +30569,6 @@ def register_agent_gateway_tools() -> None:
         "low",
         rename_gameobject_sync,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30558,7 +30577,6 @@ def register_agent_gateway_tools() -> None:
         "medium",
         reparent_gameobject_sync,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30567,7 +30585,6 @@ def register_agent_gateway_tools() -> None:
         "high",
         delete_gameobject_sync,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30578,7 +30595,6 @@ def register_agent_gateway_tools() -> None:
         "low",
         set_gameobject_active_sync,
         verification_profile="persisted_scene_write_console",
-        verification_prepare_handler=prepare_persisted_scene_console_verification,
         verification_finalize_handler=finalize_persisted_scene_console_verification,
     )
     register_write_handler(
@@ -30648,9 +30664,6 @@ def register_agent_gateway_tools() -> None:
         approved_execution_plan_builder=build_refresh_asset_database_execution_plan,
         pre_write_checkpoint_required=_refresh_asset_database_checkpoint_required,
         verification_profile="unity_refresh_console",
-        verification_prepare_handler=lambda arguments: UNITY_CONSOLE_COMPLETION_VERIFIER.capture_baseline(
-            "unity_refresh_console", arguments,
-        ),
         verification_finalize_handler=lambda arguments, baseline, result: UNITY_CONSOLE_COMPLETION_VERIFIER.finalize(
             "unity_refresh_console", arguments, baseline, result,
         ),

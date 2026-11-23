@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
@@ -569,7 +571,8 @@ namespace VRCForge.Tests.EditMode
             var restartFail = RollbackWithSessionToken("sess_previous_unity_process", idProp, idDel);
             Assert.IsFalse(restartFail.Value<bool>("_toolSuccess"));
             Assert.IsFalse(restartFail.Value<bool>("ok"));
-            Assert.AreEqual("rollback_failed", restartFail.Value<string>("status"));
+            Assert.AreEqual("not_executed", restartFail.Value<string>("status"));
+            Assert.AreEqual("快照已丢失", restartFail.Value<string>("reason"));
             Assert.AreEqual("scene_snapshot_lost", restartFail.Value<string>("errorCode"));
             Assert.IsFalse(restartFail.Value<bool>("partialRestore"));
             Assert.IsTrue(restartFail.Value<bool>("snapshotLost"));
@@ -580,7 +583,8 @@ namespace VRCForge.Tests.EditMode
             SceneMutationJournal.DestroySnapshotsForTesting(idDel);
             var lostFail = Rollback(idProp, idDel);
             Assert.IsFalse(lostFail.Value<bool>("_toolSuccess"));
-            Assert.AreEqual("rollback_failed", lostFail.Value<string>("status"));
+            Assert.AreEqual("not_executed", lostFail.Value<string>("status"));
+            Assert.AreEqual("快照已丢失", lostFail.Value<string>("reason"));
             Assert.AreEqual("scene_snapshot_lost", lostFail.Value<string>("errorCode"));
             Assert.IsFalse(lostFail.Value<bool>("partialRestore"));
             StringAssert.Contains("快照已丢失", lostFail.Value<string>("message"));
@@ -600,7 +604,8 @@ namespace VRCForge.Tests.EditMode
             }
             var evictedFail = Rollback(idProp);
             Assert.IsFalse(evictedFail.Value<bool>("_toolSuccess"));
-            Assert.AreEqual("rollback_failed", evictedFail.Value<string>("status"));
+            Assert.AreEqual("not_executed", evictedFail.Value<string>("status"));
+            Assert.AreEqual("快照已丢失", evictedFail.Value<string>("reason"));
             Assert.AreEqual("scene_snapshot_lost", evictedFail.Value<string>("errorCode"));
             StringAssert.Contains("快照已丢失", evictedFail.Value<string>("message"));
 
@@ -621,6 +626,7 @@ namespace VRCForge.Tests.EditMode
             light.intensity = 12f;
             var secondAttempt = Rollback(singleId);
             Assert.IsFalse(secondAttempt.Value<bool>("_toolSuccess"));
+            Assert.AreEqual("not_executed", secondAttempt.Value<string>("status"));
             Assert.AreEqual("scene_rollback_already_consumed", secondAttempt.Value<string>("errorCode"));
             Assert.AreEqual(12f, light.intensity, 1e-4f);
         }
@@ -862,9 +868,123 @@ namespace VRCForge.Tests.EditMode
 
             var fail = Rollback(rDel.Value<string>("sceneMutationJournalId"));
             Assert.IsFalse(fail.Value<bool>("_toolSuccess"));
-            Assert.AreEqual("rollback_failed", fail.Value<string>("status"));
+            Assert.AreEqual("not_executed", fail.Value<string>("status"));
+            Assert.AreEqual("快照已丢失", fail.Value<string>("reason"));
             Assert.AreEqual("scene_snapshot_lost", fail.Value<string>("errorCode"));
             StringAssert.Contains("快照已丢失", fail.Value<string>("message"));
+        }
+
+        [Test]
+        public void WriteWhileUnityIsCompiling_WaitsInQueueUntilCompilationFinishes_AndThenCompletes()
+        {
+            var projectId = VRCForgeMcpCoreServer.ComputeProjectIdForTesting();
+            VRCForgeMcpCoreServer.Stop();
+            VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var go = new GameObject("CompileTarget");
+            var light = go.AddComponent<Light>();
+            light.intensity = 1f;
+
+            try
+            {
+                VRCForgeMcpCoreServer.Start();
+                var instanceId = VRCForgeMcpCoreServer.CurrentInstanceId;
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
+                    new VRCForgeMcpPeerProcessEvidence(4242, "vrcforge_backend", "D:\\app\\vrcforge_backend.exe", 123456L);
+
+                object session = null;
+                var discoverResp = VRCForgeMcpCoreServer.HandleMessageForTesting(new JObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = 1,
+                    ["method"] = "server/discover",
+                    ["params"] = new JObject
+                    {
+                        ["_meta"] = new JObject
+                        {
+                            ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                            ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
+                            ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
+                        }
+                    }
+                }, ref session);
+                var sessionToken = discoverResp["result"].Value<string>("sessionToken");
+
+                var args = new JObject
+                {
+                    ["gameObjectPath"] = "CompileTarget",
+                    ["componentType"] = "UnityEngine.Light",
+                    ["componentIndex"] = 0,
+                    ["propertyPath"] = "intensity",
+                    ["value"] = 9.5f
+                };
+                var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var writeRequest = new JObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = 2,
+                    ["method"] = "tools/call",
+                    ["params"] = new JObject
+                    {
+                        ["name"] = "vrc_set_property",
+                        ["arguments"] = args,
+                        ["_meta"] = new JObject
+                        {
+                            ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                            ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
+                            ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
+                            ["io.vrcforge/sessionToken"] = sessionToken,
+                            ["io.vrcforge/approvedExecution"] = new JObject
+                            {
+                                ["lane"] = "approved_write",
+                                ["executionId"] = "exec_compile_wait_" + Guid.NewGuid().ToString("N"),
+                                ["approvalId"] = "appr_compile_wait",
+                                ["checkpointId"] = "ckpt_compile_wait",
+                                ["targetTool"] = "vrc_set_property",
+                                ["unityToolName"] = "vrc_set_property",
+                                ["argumentsSha256"] = VRCForgeMcpCoreServer.ComputeCanonicalJsonHashForTesting(args),
+                                ["projectId"] = projectId,
+                                ["instanceId"] = instanceId,
+                                ["sessionToken"] = sessionToken,
+                                ["issuedAtUnixMs"] = nowMs - 1000,
+                                ["expiresAtUnixMs"] = nowMs + 60000
+                            }
+                        }
+                    }
+                };
+
+                VRCForgeMcpCoreServer.SimulateIsCompilingForTesting = true;
+                var writeTask = Task.Run(() => VRCForgeMcpCoreServer.HandleMessageForTesting(writeRequest, ref session));
+                Assert.IsTrue(
+                    SpinWait.SpinUntil(() => VRCForgeMcpCoreServer.PendingInvocationCountForTesting > 0, TimeSpan.FromSeconds(5)),
+                    "Write request should enter PendingInvocations queue");
+
+                // Drain while compiling: write must wait without failing or executing
+                VRCForgeMcpCoreServer.DrainForTesting();
+                Thread.Sleep(50);
+                Assert.IsFalse(writeTask.IsCompleted, "Write must stay queued while Unity is compiling");
+                Assert.AreEqual(1, VRCForgeMcpCoreServer.PendingInvocationCountForTesting);
+                Assert.AreEqual(1f, light.intensity, 1e-4f);
+
+                // Compilation ends: next drain completes the write cleanly
+                VRCForgeMcpCoreServer.SimulateIsCompilingForTesting = false;
+                VRCForgeMcpCoreServer.DrainForTesting();
+                Assert.IsTrue(writeTask.Wait(TimeSpan.FromSeconds(5)), "Write should complete once compilation finishes");
+                var resp = writeTask.Result;
+                Assert.IsFalse(resp["result"].Value<bool>("isError"), $"Unexpected error: {resp}");
+                Assert.AreEqual(9.5f, light.intensity, 1e-4f);
+            }
+            finally
+            {
+                VRCForgeMcpCoreServer.SimulateIsCompilingForTesting = false;
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = null;
+                VRCForgeMcpCoreServer.Stop();
+                VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+            }
         }
 
         [Test]

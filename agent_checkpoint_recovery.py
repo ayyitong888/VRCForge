@@ -2416,15 +2416,19 @@ class AgentCheckpointRecoveryService:
             }
         callback = self._scene_precision_rollback_handler
         if callback is None:
-            error_msg = "rollback_failed / 快照已丢失：Unity 内存场景回滚处理器未连接，未执行部分恢复。"
+            error_msg = "not_executed / 快照已丢失：Unity 内存场景回滚处理器未连接，未执行回滚。"
             return {
                 "ok": False,
                 "checkpoint": checkpoint,
                 "strategy": "scene_precision",
-                "status": "rollback_failed",
+                "status": "not_executed",
+                "reason": "快照已丢失",
                 "errorCode": "scene_snapshot_lost",
                 "error": error_msg,
                 "message": error_msg,
+                "what": "场景内存回滚未执行。",
+                "why": error_msg,
+                "next": {"action": "follow_instruction", "instruction": "请先读回当前场景状态确认对象与属性，再决定是否重新调整。"},
                 "snapshotLost": True,
                 "partialRestore": False,
                 "mutationStarted": False,
@@ -2435,15 +2439,19 @@ class AgentCheckpointRecoveryService:
         try:
             rollback_result = ensure_dict(callback(project_root, checkpoint))
         except Exception as exc:  # noqa: BLE001
-            error_msg = f"rollback_failed / 快照已丢失：{exc}"
+            error_msg = f"not_executed / 快照已丢失：{exc}"
             return {
                 "ok": False,
                 "checkpoint": checkpoint,
                 "strategy": "scene_precision",
-                "status": "rollback_failed",
+                "status": "not_executed",
+                "reason": "快照已丢失",
                 "errorCode": "scene_snapshot_lost",
                 "error": error_msg,
                 "message": error_msg,
+                "what": "场景内存回滚未执行。",
+                "why": error_msg,
+                "next": {"action": "follow_instruction", "instruction": "请先读回当前场景状态确认对象与属性，再决定是否重新调整。"},
                 "snapshotLost": True,
                 "partialRestore": False,
                 "mutationStarted": False,
@@ -2484,22 +2492,48 @@ class AgentCheckpointRecoveryService:
                 "unitySceneRollback": rollback_result,
             }
         error_code = str(rollback_result.get("errorCode") or rollback_result.get("code") or "scene_snapshot_lost")
+        partial_restore = bool(rollback_result.get("partialRestore", False))
+        mutation_started = bool(rollback_result.get("mutationStarted", False))
+        raw_status = str(rollback_result.get("status") or "").strip().casefold()
+        rollback_started = partial_restore or mutation_started or raw_status == "rollback_failed"
+        resolved_status = "rollback_failed" if rollback_started else str(rollback_result.get("status") or "not_executed")
+        if not rollback_started and resolved_status not in {"not_executed", "denied"}:
+            resolved_status = "not_executed"
+        default_reason = (
+            "回滚中途异常，场景状态不确定"
+            if rollback_started
+            else "该一次性场景回滚点已被使用"
+            if error_code == "scene_rollback_already_consumed"
+            else "快照已丢失"
+        )
+        reason = str(rollback_result.get("reason") or default_reason)
         error_msg = str(
             rollback_result.get("error")
             or rollback_result.get("message")
-            or "rollback_failed / 快照已丢失：内存场景快照不可用，未执行部分恢复。"
+            or (
+                "rollback_failed / 回滚中途异常，场景状态不确定。"
+                if rollback_started
+                else "not_executed / 快照已丢失：内存场景快照不可用，未执行回滚。"
+            )
         )
         return {
             "ok": False,
             "checkpoint": checkpoint,
             "strategy": "scene_precision",
-            "status": "rollback_failed",
+            "status": resolved_status,
+            "reason": reason,
             "errorCode": error_code,
             "error": error_msg,
             "message": error_msg,
-            "snapshotLost": bool(rollback_result.get("snapshotLost", True)),
-            "partialRestore": bool(rollback_result.get("partialRestore", False)),
-            "mutationStarted": bool(rollback_result.get("mutationStarted", False)),
+            "what": str(rollback_result.get("what") or ("场景内存回滚中途失败。" if rollback_started else "场景内存回滚未执行。")),
+            "why": str(rollback_result.get("why") or error_msg),
+            "next": rollback_result.get("next") or {
+                "action": "follow_instruction",
+                "instruction": "请先读回当前场景状态确认对象与属性，再决定后续操作。",
+            },
+            "snapshotLost": bool(rollback_result.get("snapshotLost", not rollback_started and error_code == "scene_snapshot_lost")),
+            "partialRestore": partial_restore,
+            "mutationStarted": mutation_started,
             "sceneSaved": False,
             "saved": False,
             "unitySceneRollback": rollback_result,

@@ -1013,7 +1013,7 @@ def test_structured_failure_survives_the_task_projection_for_the_next_plan() -> 
     }
 
 
-def test_create_gameobject_requires_persisted_scene_readback_and_stable_console() -> None:
+def test_create_gameobject_requires_persisted_scene_readback_and_ignores_console_verified_gate() -> None:
     loop = AgentTaskLoop("create one object")
     failed = loop.record_action(
         kind="write",
@@ -1027,8 +1027,8 @@ def test_create_gameobject_requires_persisted_scene_readback_and_stable_console(
     assert failed["outcome"]["verification"]["state"] == "needs_user_action"
     assert loop.gate_terminal({"planner": "runtime", "nextStep": "done"})["nextStep"] == "needs_user_action"
 
-    console_failed_loop = AgentTaskLoop("create one object")
-    console_failed = console_failed_loop.record_action(
+    console_unverified_loop = AgentTaskLoop("create one object")
+    console_unverified = console_unverified_loop.record_action(
         kind="write",
         tool="vrcforge_create_gameobject",
         arguments={"name": "Probe"},
@@ -1041,11 +1041,7 @@ def test_create_gameobject_requires_persisted_scene_readback_and_stable_console(
         },
         outcome=ok_outcome("created"),
     )
-    assert console_failed["status"] == "needs_user_action"
-    assert console_failed["outcome"]["verification"]["checks"][-1] == {
-        "kind": "consoleVerified",
-        "state": "failed",
-    }
+    assert console_unverified["status"] == "completed"
 
     verified_loop = AgentTaskLoop("create one object")
     verified = verified_loop.record_action(

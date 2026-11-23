@@ -1263,10 +1263,8 @@ class AgentApprovalTransactionService:
         effect_declared: bool = True,
     ) -> None:
         bounded_verification_profile = str(verification_profile or "").strip()[:80]
-        if bounded_verification_profile and (
-            verification_prepare_handler is None or verification_finalize_handler is None
-        ):
-            raise ValueError("A declared write verification profile requires prepare and finalize handlers.")
+        if bounded_verification_profile and verification_finalize_handler is None:
+            raise ValueError("A declared write verification profile requires a finalize handler.")
         self._ports.state.write_handlers[name] = AgentWriteHandler(
             name=name,
             description=description,
@@ -5419,7 +5417,6 @@ class AgentApprovalTransactionService:
                 source_failure_result = dict(failure_result)
             if (
                 write_handler.verification_finalize_handler is not None
-                and verification_baseline
                 and not isinstance(failure_result.get("consoleVerification"), Mapping)
             ):
                 verification_arguments = dict(arguments)

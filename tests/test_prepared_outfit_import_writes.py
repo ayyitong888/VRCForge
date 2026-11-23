@@ -1459,7 +1459,7 @@ def test_preparer_rejects_reserved_and_handler_is_bound() -> None:
     assert handler.requires_approved_execution_context is True
     assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
     assert handler.verification_profile == "unity_asset_write_console"
-    assert handler.verification_prepare_handler is dashboard_server.prepare_persisted_scene_console_verification
+    assert handler.verification_prepare_handler is None
     assert handler.verification_finalize_handler is dashboard_server.finalize_persisted_scene_console_verification
 
 

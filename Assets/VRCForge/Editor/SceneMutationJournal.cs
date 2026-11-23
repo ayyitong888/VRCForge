@@ -918,9 +918,10 @@ namespace VRCForge.Editor
         {
             if (journalEntryIds == null || journalEntryIds.Count == 0)
             {
-                return RollbackFailed(
+                return RollbackNotExecuted(
                     "scene_snapshot_lost",
-                    "rollback_failed / 快照已丢失：未提供任何内存场景回滚记录 ID，未执行部分恢复。",
+                    "快照已丢失",
+                    "not_executed / 快照已丢失：未提供任何内存场景回滚记录 ID，未执行回滚。",
                     checkpointId,
                     Array.Empty<string>(),
                     expectedSessionToken);
@@ -929,9 +930,10 @@ namespace VRCForge.Editor
             if (!string.IsNullOrWhiteSpace(expectedSessionToken)
                 && !string.Equals(expectedSessionToken.Trim(), EffectiveSessionToken, StringComparison.Ordinal))
             {
-                return RollbackFailed(
+                return RollbackNotExecuted(
                     "scene_snapshot_lost",
-                    "rollback_failed / 快照已丢失：Unity 会话令牌已失效（Unity 已重启），内存快照已丢失，未执行部分恢复。",
+                    "快照已丢失",
+                    "not_executed / 快照已丢失：Unity 会话令牌已失效（Unity 已重启），内存快照已丢失，未执行回滚。",
                     checkpointId,
                     journalEntryIds,
                     expectedSessionToken);
@@ -947,18 +949,20 @@ namespace VRCForge.Editor
                     var id = (rawId ?? string.Empty).Trim();
                     if (string.IsNullOrEmpty(id) || !EntryById.TryGetValue(id, out var entry))
                     {
-                        return RollbackFailed(
+                        return RollbackNotExecuted(
                             "scene_snapshot_lost",
-                            "rollback_failed / 快照已丢失：找不到对应的内存场景回滚快照（Unity 可能已重启或超出 32 条上限被清理），未执行部分恢复。",
+                            "快照已丢失",
+                            "not_executed / 快照已丢失：找不到对应的内存场景回滚快照（Unity 可能已重启或超出 32 条上限被清理），未执行回滚。",
                             checkpointId,
                             journalEntryIds,
                             expectedSessionToken);
                     }
                     if (entry.Consumed)
                     {
-                        return RollbackFailed(
+                        return RollbackNotExecuted(
                             "scene_rollback_already_consumed",
-                            "rollback_failed：该一次性场景回滚点已被使用，不能重复回滚。",
+                            "该一次性场景回滚点已被使用",
+                            "not_executed：该一次性场景回滚点已被使用，未执行回滚。",
                             checkpointId,
                             journalEntryIds,
                             expectedSessionToken,
@@ -966,9 +970,10 @@ namespace VRCForge.Editor
                     }
                     if (entry.SnapshotDisposedBySceneClose)
                     {
-                        return RollbackFailed(
+                        return RollbackNotExecuted(
                             "scene_snapshot_lost",
-                            "rollback_failed / 快照已丢失：目标场景在回滚前已关闭，内存快照已释放，未执行部分恢复。",
+                            "快照已丢失",
+                            "not_executed / 快照已丢失：目标场景在回滚前已关闭，内存快照已释放，未执行回滚。",
                             checkpointId,
                             journalEntryIds,
                             expectedSessionToken);
@@ -977,9 +982,10 @@ namespace VRCForge.Editor
                     {
                         if (!record.HasRequiredLiveSnapshots(out var lostReason))
                         {
-                            return RollbackFailed(
+                            return RollbackNotExecuted(
                                 "scene_snapshot_lost",
-                                $"rollback_failed / 快照已丢失：{lostReason}，未执行部分恢复。",
+                                "快照已丢失",
+                                $"not_executed / 快照已丢失：{lostReason}，未执行回滚。",
                                 checkpointId,
                                 journalEntryIds,
                                 expectedSessionToken);
@@ -998,9 +1004,10 @@ namespace VRCForge.Editor
                 var liveScene = FindScene(entry.SceneHandle, entry.ScenePath);
                 if (!liveScene.IsValid() || !liveScene.isLoaded)
                 {
-                    return RollbackFailed(
+                    return RollbackNotExecuted(
                         "scene_snapshot_lost",
-                        "rollback_failed / 快照已丢失：目标场景未加载，无法执行内存回滚。",
+                        "快照已丢失",
+                        "not_executed / 快照已丢失：目标场景未加载，无法执行内存回滚。",
                         checkpointId,
                         journalEntryIds,
                         expectedSessionToken);
@@ -1016,13 +1023,33 @@ namespace VRCForge.Editor
             var undoGroup = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName(undoGroupName);
 
-            for (var entryIndex = orderedEntries.Count - 1; entryIndex >= 0; entryIndex--)
+            try
             {
-                var entry = orderedEntries[entryIndex];
-                for (var recIndex = entry.Records.Count - 1; recIndex >= 0; recIndex--)
+                for (var entryIndex = orderedEntries.Count - 1; entryIndex >= 0; entryIndex--)
                 {
-                    entry.Records[recIndex].ApplyRollback(context);
+                    var entry = orderedEntries[entryIndex];
+                    for (var recIndex = entry.Records.Count - 1; recIndex >= 0; recIndex--)
+                    {
+                        entry.Records[recIndex].ApplyRollback(context);
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                Undo.CollapseUndoOperations(undoGroup);
+                Undo.FlushUndoRecordObjects();
+                var affectedFiles = targetScenes
+                    .Select(s => (s.path ?? string.Empty).Replace("\\", "/"))
+                    .Where(p => !string.IsNullOrEmpty(p))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                return RollbackPartialFailure(
+                    ex,
+                    checkpointId,
+                    journalEntryIds,
+                    expectedSessionToken,
+                    affectedFiles,
+                    context);
             }
 
             foreach (var touched in context.TouchedScenes)
@@ -1078,28 +1105,80 @@ namespace VRCForge.Editor
             return VRCForgeToolResult.Completed(summary, payload);
         }
 
-        private static VRCForgeToolResult RollbackFailed(
+        private static VRCForgeToolResult RollbackNotExecuted(
             string errorCode,
+            string reason,
             string message,
             string checkpointId,
             IReadOnlyList<string> journalEntryIds,
             string expectedSessionToken,
             bool snapshotLost = true)
         {
-            return VRCForgeToolResult.Failed(
+            var nextInstruction = string.Equals(errorCode, "scene_rollback_already_consumed", StringComparison.Ordinal)
+                ? "请先读回当前场景状态，如仍需还原请手动调整或重新创建检查点。"
+                : "请先读回当前场景状态确认对象与属性，再决定是否重新调整。";
+            return VRCForgeToolResult.FailedWithCode(
+                errorCode,
+                message,
+                new
+                {
+                    ok = false,
+                    phase = "rollback_scene",
+                    status = "not_executed",
+                    reason,
+                    errorCode,
+                    code = errorCode,
+                    error = message,
+                    message,
+                    what = "场景内存回滚未执行。",
+                    why = message,
+                    next = new { action = "follow_instruction", instruction = nextInstruction },
+                    snapshotLost,
+                    partialRestore = false,
+                    mutationStarted = false,
+                    sceneSaved = false,
+                    saved = false,
+                    checkpointId = checkpointId ?? string.Empty,
+                    journalEntryIds = journalEntryIds?.ToArray() ?? Array.Empty<string>(),
+                    expectedSessionToken = expectedSessionToken ?? string.Empty,
+                    actualSessionToken = EffectiveSessionToken,
+                    expectedCoreInstanceId = expectedSessionToken ?? string.Empty,
+                    actualCoreInstanceId = EffectiveSessionToken
+                });
+        }
+
+        private static VRCForgeToolResult RollbackPartialFailure(
+            Exception exception,
+            string checkpointId,
+            IReadOnlyList<string> journalEntryIds,
+            string expectedSessionToken,
+            string[] affectedFiles,
+            RollbackExecutionContext context)
+        {
+            var reason = "回滚中途异常，场景状态不确定";
+            var message = $"rollback_failed / {reason}：{exception.Message}";
+            return VRCForgeToolResult.FailedWithCode(
+                "scene_rollback_partial_failure",
                 message,
                 new
                 {
                     ok = false,
                     phase = "rollback_scene",
                     status = "rollback_failed",
-                    errorCode,
-                    code = errorCode,
+                    reason,
+                    errorCode = "scene_rollback_partial_failure",
+                    code = "scene_rollback_partial_failure",
                     error = message,
                     message,
-                    snapshotLost,
-                    partialRestore = false,
-                    mutationStarted = false,
+                    what = "场景内存回滚执行中途失败，场景状态不确定。",
+                    why = message,
+                    next = new { action = "follow_instruction", instruction = "请先检查受影响的场景和 Undo 记录并读回对象状态，再决定如何恢复。" },
+                    affectedFiles = affectedFiles ?? Array.Empty<string>(),
+                    revertedItems = context.RevertedItems.ToArray(),
+                    revertedCount = context.RevertedItems.Count,
+                    snapshotLost = false,
+                    partialRestore = true,
+                    mutationStarted = true,
                     sceneSaved = false,
                     saved = false,
                     checkpointId = checkpointId ?? string.Empty,

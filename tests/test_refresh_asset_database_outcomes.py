@@ -166,9 +166,7 @@ def test_done_refresh_uses_current_console_without_claiming_a_compilation_pass(n
     snapshot = {
         "ok": True, "isCompiling": False, "captureComplete": True,
         "truncated": False, "capturedAt": "", "source": "console_log",
-        "projectPathDigest": "a" * 64, "unityProcessId": 4242,
-        "unityProcessStartedAtUtc": "2026-11-03T06:05:04Z",
-        "unityExecutableDigest": "b" * 64, "errors": [], "warnings": [],
+        "errors": [], "warnings": [],
     }
     verifier = UnityConsoleCompletionVerifier(lambda _: snapshot, timeout_seconds=2, sleep=lambda _: None)
     baseline = verifier.capture_baseline("unity_refresh_console", {})
@@ -180,10 +178,11 @@ def test_done_refresh_uses_current_console_without_claiming_a_compilation_pass(n
     result = verifier.finalize("unity_refresh_console", {}, baseline, raw)
     assert result["status"] == "done"
     assert result["verification"]["state"] == "unknown"
-    assert result["consoleVerification"]["status"] == ("failed" if new_error else "passed")
-    assert result["consoleVerification"]["evidenceKind"] == "console_snapshot"
+    assert result["consoleVerification"]["status"] == "passed"
+    assert len(result["consoleErrors"]) == (1 if new_error else 0)
     outcome = normalize_agent_tool_result(result, fallback_summary="Refresh", write=True)
-    assert outcome["success"] is (not new_error)
+    # Console errors are attached for reference and never fail a successful refresh.
+    assert outcome["success"] is True
 
 
 @pytest.mark.parametrize(("new_warning", "resolved"), [(False, True), (True, True), (False, False)])
@@ -201,10 +200,7 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
     snapshot = {
         "ok": True, "isCompiling": False, "captureComplete": True,
         "truncated": False, "capturedAt": "2026-09-06T00:00:00Z",
-        "source": "compilation_pipeline",
-        "projectPathDigest": "a" * 64, "unityProcessId": 4242,
-        "unityProcessStartedAtUtc": "2026-09-06T00:00:00Z",
-        "unityExecutableDigest": "b" * 64, "errors": [], "warnings": [],
+        "source": "compilation_pipeline", "errors": [], "warnings": [],
     }
     read_count = 0
 
@@ -214,7 +210,7 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
         return {
             **snapshot,
             "warnings": [{"message": "Existing shader warning reappeared after refresh"}]
-            if new_warning and read_count > 1 else [],
+            if new_warning else [],
         }
 
     verifier = UnityConsoleCompletionVerifier(read_snapshot, timeout_seconds=2, sleep=lambda _: None)
@@ -226,8 +222,6 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
     receipt["after"]["packageResolve"] = {"requested": True, "completed": resolved}
     monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_, recovery=None:
         dashboard_server.normalize_refresh_asset_database_outcome(receipt))
-    # This case asserts checkpoint recovery; plain non-saving refresh no longer
-    # creates one. Package resolution selects the checkpointed transaction.
     prepared = service.prepare_external_mcp_write(name, {"projectPath": str(project), "resolvePackages": True})
     result = service.execute_prepared_external_mcp_write(prepared)
     if not resolved:
@@ -235,28 +229,8 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
         assert result["result"]["completionKnown"] is False
         assert result["writeFailure"]["errorCode"] == "package_resolution_unverified"
         return
-    if new_warning:
-        assert result["ok"] is False, result
-        assert result["result"]["status"] == "done"
-        assert result["consoleVerification"]["status"] == "failed"
-        assert result["consoleVerification"]["newWarningCount"] == 1
-        assert result["error"] == "Unity reported new compile errors or warnings after the write."
-        assert result["writeFailure"]["errorCode"] == "unity_console_regression"
-        assert "without explicit verification" not in str(result)
-        # Preserve the raw async fixture's explicit unknown through the real
-        # approval transaction and public gateway projection, not just helpers.
-        public = gateway._external_mcp_write_result(name, result)
-        for envelope in (result, public):
-            assert envelope["commitState"] == "unknown"
-            assert envelope["mutationStarted"] is None
-            for key in ("writeFailure", "errorDetails"):
-                assert envelope[key]["commitState"] == "unknown"
-                assert envelope[key]["mutationStarted"] is None
-                assert envelope[key]["recovery"]["required"] is True
-        assert public["outcome"]["commitState"] == "unknown"
-        assert public["outcome"]["mutationStarted"] is None
-        assert public["outcome"]["recovery"]["required"] is True
-        return
+    # New Console warnings do not fail the refresh anymore.
     assert result["ok"] is True, result
     assert result["recovery"]["status"] == "applied"
     assert result["consoleVerification"]["status"] == "passed"
+    assert read_count == 1

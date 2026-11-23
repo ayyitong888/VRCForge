@@ -276,10 +276,6 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("Checkpoint operations are unavailable while entering or running Play Mode.");
             }
-            if (EditorApplication.isCompiling)
-            {
-                throw new InvalidOperationException("Checkpoint operations are unavailable while Unity is compiling.");
-            }
         }
 
         internal static JArray CaptureReadOnlyMaterialBaseline(JToken paths)

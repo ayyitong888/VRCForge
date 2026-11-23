@@ -1,10 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using VRCForge.Core.MCP;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -288,7 +285,6 @@ namespace VRCForge.Editor
         public const string ToolName = "vrc_get_compile_errors";
         private const int DefaultMaxErrors = 50;
         private const int MaxMaxErrors = 200;
-        private static ProcessIdentity currentProcessIdentity;
 
         public class Parameters
         {
@@ -303,12 +299,11 @@ namespace VRCForge.Editor
         {
             try
             {
-                var identity = InspectCurrentProcessIdentity();
                 var parameters = (@params ?? new JObject()).ToObject<Parameters>() ?? new Parameters();
                 var maxErrors = Math.Max(1, Math.Min(parameters.maxErrors ?? DefaultMaxErrors, MaxMaxErrors));
                 var includeConsoleFallback = parameters.includeConsoleFallback ?? true;
 
-                var payload = BuildPayload(maxErrors, includeConsoleFallback, identity);
+                var payload = BuildPayload(maxErrors, includeConsoleFallback);
                 return VRCForgeToolResult.Completed("Compile errors checked.", payload);
             }
             catch (Exception ex)
@@ -319,8 +314,7 @@ namespace VRCForge.Editor
 
         private static object BuildPayload(
             int maxErrors,
-            bool includeConsoleFallback,
-            ProcessIdentity identity)
+            bool includeConsoleFallback)
         {
             var pipelineDiagnostics = CompileErrorMonitor.LoadEntries();
             var captureComplete = CompileErrorMonitor.CaptureComplete;
@@ -378,82 +372,8 @@ namespace VRCForge.Editor
                 source,
                 capturedAt = CompileErrorMonitor.CapturedAt,
                 errors = new JArray(errors),
-                warnings = new JArray(warnings),
-                unityProcessId = identity?.ProcessId,
-                unityProcessStartedAtUtc = identity?.StartedAtUtc,
-                unityExecutableDigest = identity?.ExecutableDigest,
-                projectPathDigest = identity?.ProjectPathDigest
+                warnings = new JArray(warnings)
             };
-        }
-
-        private static ProcessIdentity InspectCurrentProcessIdentity()
-        {
-            if (currentProcessIdentity != null)
-            {
-                return currentProcessIdentity;
-            }
-            using (var process = System.Diagnostics.Process.GetCurrentProcess())
-            {
-                var executablePath = process.MainModule?.FileName;
-                if (string.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath))
-                {
-                    throw new InvalidOperationException("The Unity process executable is unavailable.");
-                }
-                var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-                currentProcessIdentity = new ProcessIdentity
-                {
-                    ProcessId = process.Id,
-                    StartedAtUtc = process.StartTime.ToUniversalTime().ToString("O"),
-                    ExecutableDigest = Sha256File(executablePath),
-                    ProjectPathDigest = Sha256Text(NormalizeProjectRoot(projectRoot))
-                };
-                return currentProcessIdentity;
-            }
-        }
-
-        private sealed class ProcessIdentity
-        {
-            internal int ProcessId;
-            internal string StartedAtUtc;
-            internal string ExecutableDigest;
-            internal string ProjectPathDigest;
-        }
-
-        private static string Sha256File(string path)
-        {
-            using (var sha256 = SHA256.Create())
-            using (var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete))
-            {
-                var bytes = sha256.ComputeHash(stream);
-                return Hex(bytes);
-            }
-        }
-
-        private static string Sha256Text(string value)
-        {
-            using (var sha256 = SHA256.Create())
-            {
-                return Hex(sha256.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty)));
-            }
-        }
-
-        private static string NormalizeProjectRoot(string path)
-        {
-            return Path.GetFullPath(path)
-                .Replace("\\", "/")
-                .TrimEnd('/')
-                .ToLowerInvariant();
-        }
-
-        private static string Hex(byte[] bytes)
-        {
-            var builder = new StringBuilder(bytes.Length * 2);
-            foreach (var item in bytes) { builder.Append(item.ToString("x2")); }
-            return builder.ToString();
         }
 
         private static List<JObject> ReadConsoleCompileDiagnostics(

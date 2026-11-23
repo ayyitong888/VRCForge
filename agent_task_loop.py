@@ -75,9 +75,8 @@ _VERIFICATION_PROFILES: dict[str, tuple[tuple[str, Any], ...]] = {
     "persisted_scene_write_console": (
         ("persistedReadback", True),
         ("sceneSaved", True),
-        ("consoleVerified", True),
     ),
-    "unity_asset_write_console": (("consoleVerified", True),),
+    "unity_asset_write_console": (),
     "multi_angle_visual": (
         ("visualVerified", True),
         ("coverageComplete", True),

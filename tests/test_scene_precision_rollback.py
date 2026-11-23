@@ -306,9 +306,10 @@ def test_no_time_expiry_and_unity_restart_or_snapshot_lost_fails_closed_without_
     rec.scene_precision_rollback_handler = lambda _root, _ckpt: {
         "ok": False,
         "phase": "rollback_scene",
-        "status": "rollback_failed",
+        "status": "not_executed",
+        "reason": "快照已丢失",
         "errorCode": "scene_snapshot_lost",
-        "error": "rollback_failed / 快照已丢失：Unity 已重启，内存快照已丢失，未执行部分恢复。",
+        "error": "not_executed / 快照已丢失：Unity 已重启，内存快照已丢失，未执行回滚。",
         "snapshotLost": True,
         "partialRestore": False,
         "mutationStarted": False,
@@ -316,7 +317,8 @@ def test_no_time_expiry_and_unity_restart_or_snapshot_lost_fails_closed_without_
     }
     lost_res = rec.restore_checkpoint({"checkpointId": "ckpt_lost_1", "confirmRestore": True})
     assert lost_res["ok"] is False
-    assert lost_res["status"] == "rollback_failed"
+    assert lost_res["status"] == "not_executed"
+    assert lost_res["reason"] == "快照已丢失"
     assert lost_res["errorCode"] == "scene_snapshot_lost"
     assert lost_res["snapshotLost"] is True
     assert lost_res["partialRestore"] is False
