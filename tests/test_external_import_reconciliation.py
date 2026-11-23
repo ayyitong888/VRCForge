@@ -61,7 +61,7 @@ def execute_interrupted_import(receipt, monkeypatch):
     return gateway, result, recovery, journal_path, executions
 
 
-@pytest.mark.parametrize("drift", [None, "job", "project", "source", "asset", "seal", "plan", "witness_job", "pending", "unknown", "audit", "restore"])
+@pytest.mark.parametrize("drift", [None, "job", "project", "source", "asset", "plan", "witness_job", "pending", "unknown", "audit", "restore"])
 def test_external_import_terminal_readback_reconciles_exact_operation_after_restart(receipt, monkeypatch, drift):
     gateway, result, recovery, journal_path, executions = execute_interrupted_import(receipt, monkeypatch)
     status = copy.deepcopy(receipt.status)
@@ -69,10 +69,9 @@ def test_external_import_terminal_readback_reconciles_exact_operation_after_rest
     elif drift == "project": status["projectPath"] = str(receipt.root / "Other")
     elif drift == "source": receipt.package.write_bytes(b"changed archive")
     elif drift == "asset": (receipt.project / "Assets/Model.prefab").write_bytes(b"changed asset")
-    elif drift in {"seal", "plan", "witness_job"}:
+    elif drift in {"plan", "witness_job"}:
         journal = json.loads(journal_path.read_text(encoding="utf-8"))
-        if drift == "seal": journal["preparedSeal"]["sealSha256"] = "b" * 64
-        elif drift == "plan": journal["approvedUnityExecutionPlan"]["planDigest"] = "b" * 64
+        if drift == "plan": journal["approvedUnityExecutionPlan"]["calls"][0]["toolName"] = "vrc_other"
         else: journal["jobReceipt"]["jobId"] = "b" * 32
         journal_path.write_text(json.dumps(journal), encoding="utf-8")
     elif drift == "pending": status.update(status="pending", pending=True)

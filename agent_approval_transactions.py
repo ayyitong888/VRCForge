@@ -63,6 +63,7 @@ from agent_gateway import (
     PreWriteCheckpointPolicy,
     atomic_write_json,
     bind_approved_unity_execution,
+    build_approved_unity_execution_plan,
     capture_unity_mcp_core_call_audits,
     create_approved_unity_execution_plan,
     ensure_dict,
@@ -70,7 +71,6 @@ from agent_gateway import (
     external_mcp_typed_wrapper_allowed,
     extract_approval_id,
     extract_project_root,
-    freeze_approved_unity_execution_plan,
     iter_param_leaf_values,
     normalize_execution_mode,
     normalize_exposure_layer,
@@ -80,7 +80,7 @@ from agent_gateway import (
     summarize_text,
     tool_usage_description,
     utc_now_iso,
-    validate_frozen_approved_unity_execution_plan,
+    validate_approved_unity_execution_plan,
 )
 from agent_approval_policy import (
     CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON,
@@ -1828,13 +1828,13 @@ class AgentApprovalTransactionService:
                 )
             try:
                 planned_calls = write_handler.approved_execution_plan_builder(dict(arguments))
-                approved_execution_plan = freeze_approved_unity_execution_plan(planned_calls)
+                approved_execution_plan = build_approved_unity_execution_plan(planned_calls)
             except AgentGatewayError:
                 raise
             except Exception as exc:  # noqa: BLE001 - malformed plans must fail before approval exists.
                 raise AgentGatewayError(
                     f"{type(exc).__name__}: {exc} "
-                    f"(Could not freeze the exact Core execution plan for {target_tool}.)",
+                    f"(Could not prepare the Core execution plan for {target_tool}.)",
                     status_code=409,
                 ) from exc
         normalized_task_context = approval_task_context(
@@ -1852,7 +1852,6 @@ class AgentApprovalTransactionService:
                 requested_arguments=ensure_dict(normalized_task_context.get("requestedArguments")),
                 approved_arguments=arguments,
                 approved_project_root=str(extract_project_root(arguments) or ""),
-                plan_digest=str(ensure_dict(approved_execution_plan).get("planDigest") or ""),
             )
             if bound_policy is None:
                 normalized_task_context.pop("checkpointUserPolicy", None)
@@ -2139,6 +2138,129 @@ class AgentApprovalTransactionService:
             payload["error"] = str(applied.get("error") or "Scoped-rule execution failed.")
         return _unify_write_payload(payload, ensure_dict(payload.get("outcome")))
 
+    def _partial_plan_result(
+        self,
+        *,
+        approval: dict[str, Any],
+        approval_id: str,
+        execution_id: str,
+        target_tool: str,
+        plan_progress: Mapping[str, Any],
+        checkpoint: dict[str, Any] | None,
+        recovery: dict[str, Any] | None,
+        raw_result: Any,
+        error_message: str,
+        request_trace: dict[str, Any] | None,
+        call_trace: dict[str, Any],
+        permission_context: dict[str, Any],
+    ) -> dict[str, Any]:
+        completed_count = int(plan_progress.get("completedCount") or 0)
+        total_count = int(plan_progress.get("totalCount") or 0)
+        step_names = list(plan_progress.get("stepNames") or [])
+        completed_steps = step_names[:completed_count]
+        failed_step = step_names[completed_count] if completed_count < len(step_names) else ""
+        remaining_steps = step_names[completed_count:]
+        progress_record = {
+            "completedCount": completed_count,
+            "totalCount": total_count,
+            "nextStepIndex": completed_count,
+            "completedSteps": completed_steps,
+            "failedStep": failed_step,
+            "remainingSteps": remaining_steps,
+        }
+        reason_text = str(error_message or f"Step {failed_step or completed_count + 1} failed.").strip()
+        summary = (
+            f"Stopped at step {completed_count + 1} of {total_count}"
+            + (f" ({failed_step})" if failed_step else "")
+            + f" after completing {completed_count} step(s)."
+        )
+        outcome: dict[str, Any] = {
+            "schema": "vrcforge.tool_outcome.v1",
+            "tool": target_tool,
+            "status": "partial",
+            "summary": summary,
+            "what": summary,
+            "why": reason_text,
+            "next": "Retry or trigger execution again to resume the remaining steps without repeating completed steps.",
+            "resumable": True,
+            "completedCount": completed_count,
+            "totalCount": total_count,
+            "completedSteps": completed_steps,
+            "failedStep": failed_step,
+            "remainingSteps": remaining_steps,
+            "executionId": execution_id,
+            **({"checkpointId": checkpoint["id"]} if checkpoint and checkpoint.get("id") else {}),
+        }
+        redacted_result = redact_sensitive(
+            dict(raw_result) if isinstance(raw_result, Mapping) else {"error": reason_text}
+        )
+        with self._ports.state.shared_state_lock:
+            approval["status"] = "partial"
+            approval["partialAt"] = utc_now_iso()
+            approval["error"] = reason_text
+            approval["planProgress"] = progress_record
+            approval["completionOutcome"] = outcome
+            approval["resultSummary"] = summarize_params(redacted_result)
+            if checkpoint:
+                approval["checkpoint"] = checkpoint
+            self._ports.state.approvals[approval_id] = approval
+            partial_audit = {
+                "event": "approval_partial",
+                **call_trace,
+                "endedAt": approval["partialAt"],
+                "approval": approval,
+                "planProgress": progress_record,
+                **permission_context,
+            }
+            if request_trace is not None:
+                partial_audit["requestTrace"] = request_trace
+            self._ports.append_audit(partial_audit)
+            self._runtime_run_append(
+                {
+                    "event": "approval_partial",
+                    **call_trace,
+                    "endedAt": approval["partialAt"],
+                    "status": "partial",
+                    "approvalId": approval_id,
+                    "approvalIds": [approval_id],
+                    **permission_context,
+                    "targetTool": target_tool,
+                    "agent": approval.get("agentName") or "",
+                    "projectRoot": ensure_dict(approval.get("arguments")).get("projectRoot") or "",
+                    "error": reason_text,
+                    "planProgress": progress_record,
+                }
+            )
+        if recovery:
+            self._finish_apply_recovery(
+                recovery,
+                status="partial",
+                resolution="partial_step_stopped_resumable",
+                error=reason_text,
+                result_summary=summarize_params(redacted_result),
+            )
+        clean_approval = redact_sensitive({k: v for k, v in dict(approval).items() if k != "lastExecutionReceipt"})
+        payload: dict[str, Any] = {
+            "status": "partial",
+            "resumable": True,
+            "executionId": execution_id,
+            "approval": clean_approval,
+            "result": redacted_result,
+            "error": reason_text,
+            "completedCount": completed_count,
+            "totalCount": total_count,
+            "completedSteps": completed_steps,
+            "failedStep": failed_step,
+            "remainingSteps": remaining_steps,
+            "planProgress": progress_record,
+            "outcome": outcome,
+        }
+        if request_trace is not None:
+            payload["requestTrace"] = request_trace
+        if checkpoint:
+            payload["checkpoint"] = checkpoint
+        return _unify_write_payload(payload, outcome)
+
     @prepared_source_read_scope()
     def apply_approved(self, params: dict[str, Any]) -> dict[str, Any]:
         approval_id = str(params.get("approval_id") or params.get("approvalId") or "").strip()
@@ -2163,15 +2285,25 @@ class AgentApprovalTransactionService:
             self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
             approval_status = str(approval.get("status") or "").strip().casefold()
-            if approval_status != "approved":
+            if approval_status == "applied":
+                cached_receipt = approval.get("lastExecutionReceipt")
+                if isinstance(cached_receipt, Mapping):
+                    return copy.deepcopy(dict(cached_receipt))
+                prev_outcome = ensure_dict(approval.get("completionOutcome"))
+                prev_status = str(prev_outcome.get("status") or "").strip().casefold()
+                mapped_status = prev_status if prev_status in WRITE_STATUS_SET else "done"
+                clean_approval = {k: v for k, v in approval.items() if k != "lastExecutionReceipt"}
+                return {
+                    "status": mapped_status,
+                    "approval": clean_approval,
+                    "outcome": prev_outcome,
+                    **({"executionId": approval["executionId"]} if approval.get("executionId") else {}),
+                }
+            if approval_status not in {"approved", "partial"}:
                 if approval_status == "rejected":
                     mapped_status = "denied"
                 elif approval_status in {"pending", "awaiting_approval"}:
                     mapped_status = "awaiting_approval"
-                elif approval_status == "applied":
-                    prev_outcome = ensure_dict(approval.get("completionOutcome"))
-                    prev_status = str(prev_outcome.get("status") or "").strip().casefold()
-                    mapped_status = prev_status if prev_status in WRITE_STATUS_SET else "done"
                 else:
                     mapped_status = "not_executed"
                 return {
@@ -2180,6 +2312,17 @@ class AgentApprovalTransactionService:
                     "approval": approval,
                     "message": "Approval is not approved yet.",
                 }
+            resuming_partial = approval_status == "partial"
+            existing_checkpoint = (
+                copy.deepcopy(approval["checkpoint"])
+                if resuming_partial and isinstance(approval.get("checkpoint"), Mapping)
+                else None
+            )
+            plan_start_index = (
+                int(ensure_dict(approval.get("planProgress")).get("nextStepIndex") or 0)
+                if resuming_partial
+                else 0
+            )
 
             target_tool = str(approval.get("targetTool") or "")
             if target_tool == "vrcforge_shell_execute":
@@ -2278,8 +2421,11 @@ class AgentApprovalTransactionService:
             active_recoveries = [
                 recovery
                 for recovery in self._ports.checkpoint.active_apply_recoveries()
-                if self._entry_project_key(recovery) in {self._project_lock_key(project_root), "__global__"}
-                or self._project_lock_key(project_root) == "__global__"
+                if (
+                    self._entry_project_key(recovery) in {self._project_lock_key(project_root), "__global__"}
+                    or self._project_lock_key(project_root) == "__global__"
+                )
+                and not (resuming_partial and str(recovery.get("approvalId") or "") == approval_id)
             ]
             if dialog_source:
                 active_recoveries = [recovery for recovery in active_recoveries if str(recovery.get("checkpointId") or "") != dialog_source["checkpointId"]]
@@ -2346,7 +2492,7 @@ class AgentApprovalTransactionService:
                 )
                 self._observe_apply_lifecycle("approval_started", approval)
             except Exception as exc:  # noqa: BLE001 - restore a retryable approval on transition I/O failure.
-                approval["status"] = "approved"
+                approval["status"] = "partial" if resuming_partial else "approved"
                 approval.pop("executionId", None)
                 self._ports.state.approvals[approval_id] = approval
                 self._ports.state.in_flight_apply_writes.pop(approval_id, None)
@@ -2367,8 +2513,9 @@ class AgentApprovalTransactionService:
                     pass
                 raise AgentGatewayError(f"Could not start approved write: {exc}", status_code=500) from exc
 
-        checkpoint: dict[str, Any] | None = None
+        checkpoint: dict[str, Any] | None = existing_checkpoint
         recovery: dict[str, Any] | None = None
+        plan_progress: dict[str, Any] = {}
         no_write_conflict = False
         core_call_audits: list[dict[str, Any]] = []
         request_trace: dict[str, Any] | None = None
@@ -2410,7 +2557,6 @@ class AgentApprovalTransactionService:
                 task_context,
                 tool=target_tool,
                 arguments=ensure_dict(approval.get("arguments")),
-                plan_digest=str(ensure_dict(approval.get("approvedUnityExecutionPlan")).get("planDigest") or ""),
             )
             if checkpoint_user_skip and self._ports.session_checkpoint_choice is not None:
                 current_choice = self._ports.session_checkpoint_choice(str(task_context.get("sessionId") or ""))
@@ -2432,9 +2578,8 @@ class AgentApprovalTransactionService:
                     "clientTurnId": str(task_context.get("clientTurnId") or ""),
                     "projectRoot": str(task_context.get("projectRoot") or ""),
                     "tool": target_tool,
-                    "argumentsSha256": str(ensure_dict(task_context.get("checkpointUserPolicy")).get("argumentsSha256") or ""),
-                    "approvedArgumentsSha256": str(ensure_dict(task_context.get("checkpointUserPolicy")).get("approvedArgumentsSha256") or ""),
-                    "approvedPlanDigest": str(ensure_dict(task_context.get("checkpointUserPolicy")).get("approvedPlanDigest") or ""),
+                    "argumentsDigest": str(ensure_dict(task_context.get("checkpointUserPolicy")).get("argumentsDigest") or ""),
+                    "approvedArgumentsDigest": str(ensure_dict(task_context.get("checkpointUserPolicy")).get("approvedArgumentsDigest") or ""),
                     "rollbackAvailable": False,
                 })
             requires_checkpoint = _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
@@ -2447,7 +2592,8 @@ class AgentApprovalTransactionService:
                 # quarantine, while preserving storage -> chat lock order.
                 with self._ports.state.checkpoint_storage_lock:
                     with self._ports.checkpoint.project_chat_checkpoint_lock():
-                        checkpoint = self._create_pre_write_checkpoint(approval, arguments)
+                        if checkpoint is None:
+                            checkpoint = self._create_pre_write_checkpoint(approval, arguments)
                         if checkpoint:
                             approval["checkpoint"] = checkpoint
                             if checkpoint.get("ok") is not True:
@@ -2484,6 +2630,8 @@ class AgentApprovalTransactionService:
                                 ensure_dict(approval.get("taskContext")),
                                 recovery=recovery,
                                 approval=approval,
+                                plan_start_index=plan_start_index,
+                                plan_progress=plan_progress,
                             )
             elif requires_checkpoint and target_tool in LOCAL_STATE_CHECKPOINT_TARGETS:
                 if not self._ports.state.skill_package_write_lock_bound:
@@ -2498,10 +2646,11 @@ class AgentApprovalTransactionService:
                 with self._ports.state.checkpoint_storage_lock:
                     with self._ports.state.skill_package_write_lock:
                         with self._ports.skills.write_lock:
-                            checkpoint = self._create_pre_write_checkpoint(
-                                approval,
-                                arguments,
-                            )
+                            if checkpoint is None:
+                                checkpoint = self._create_pre_write_checkpoint(
+                                    approval,
+                                    arguments,
+                                )
                             if checkpoint:
                                 approval["checkpoint"] = checkpoint
                                 if checkpoint.get("ok") is not True:
@@ -2551,11 +2700,14 @@ class AgentApprovalTransactionService:
                                     ensure_dict(approval.get("taskContext")),
                                     recovery=recovery,
                                     approval=approval,
+                                    plan_start_index=plan_start_index,
+                                    plan_progress=plan_progress,
                                 )
             else:
                 if requires_checkpoint:
                     with self._ports.state.checkpoint_storage_lock:
-                        checkpoint = self._create_pre_write_checkpoint(approval, arguments)
+                        if checkpoint is None:
+                            checkpoint = self._create_pre_write_checkpoint(approval, arguments)
                         if checkpoint:
                             approval["checkpoint"] = checkpoint
                             if checkpoint.get("ok") is not True:
@@ -2592,6 +2744,8 @@ class AgentApprovalTransactionService:
                         ensure_dict(approval.get("taskContext")),
                         recovery=recovery,
                         approval=approval,
+                        plan_start_index=plan_start_index,
+                        plan_progress=plan_progress,
                     )
             if core_call_audits:
                 request_trace = {
@@ -2600,6 +2754,45 @@ class AgentApprovalTransactionService:
                     "executionId": execution_id,
                     "unityCoreCallAudits": [dict(audit) for audit in core_call_audits],
                 }
+            result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
+            if (
+                int(plan_progress.get("totalCount") or 0) > 1
+                and 0 < int(plan_progress.get("completedCount") or 0) < int(plan_progress.get("totalCount") or 0)
+                and (
+                    result_status == "partial"
+                    or (
+                        isinstance(result, Mapping)
+                        and (
+                            result.get("ok") is False
+                            or result.get("isError") is True
+                            or result_status in {"failed", "denied", "rolled_back", "rollback_failed"}
+                        )
+                    )
+                )
+            ):
+                err_msg = ""
+                if isinstance(result, Mapping):
+                    err_val = result.get("error")
+                    if isinstance(err_val, Mapping):
+                        err_msg = str(err_val.get("message") or err_val.get("summary") or "")
+                    elif isinstance(err_val, str):
+                        err_msg = err_val
+                    if not err_msg:
+                        err_msg = str(result.get("summary") or result.get("message") or result.get("reason") or "")
+                return self._partial_plan_result(
+                    approval=approval,
+                    approval_id=approval_id,
+                    execution_id=execution_id,
+                    target_tool=target_tool,
+                    plan_progress=plan_progress,
+                    checkpoint=checkpoint,
+                    recovery=recovery,
+                    raw_result=result,
+                    error_message=err_msg,
+                    request_trace=request_trace,
+                    call_trace=call_trace,
+                    permission_context=self.permission_audit_context(),
+                )
             result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
             if isinstance(result, Mapping) and (
                 result.get("ok") is False
@@ -2667,6 +2860,9 @@ class AgentApprovalTransactionService:
             with self._ports.state.shared_state_lock:
                 approval["status"] = "applied"
                 approval["appliedAt"] = utc_now_iso()
+                approval.pop("planProgress", None)
+                approval.pop("partialAt", None)
+                approval.pop("error", None)
                 approval["completionOutcome"] = completion_outcome
                 if task_completion is not None:
                     approval["taskCompletion"] = task_completion
@@ -2766,7 +2962,12 @@ class AgentApprovalTransactionService:
                 job_pending=job_pending,
                 observation_pending=observation_pending,
             )
-            return self._goal.attach_terminal_resolution(payload, approval)
+            final_payload = self._goal.attach_terminal_resolution(payload, approval)
+            with self._ports.state.shared_state_lock:
+                stored = dict(self._ports.state.approvals.get(approval_id, approval))
+                stored["lastExecutionReceipt"] = copy.deepcopy(final_payload)
+                self._ports.state.approvals[approval_id] = stored
+            return final_payload
         except Exception as exc:  # noqa: BLE001
             if core_call_audits and request_trace is None:
                 request_trace = {
@@ -2775,6 +2976,21 @@ class AgentApprovalTransactionService:
                     "executionId": execution_id,
                     "unityCoreCallAudits": [dict(audit) for audit in core_call_audits],
                 }
+            if int(plan_progress.get("totalCount") or 0) > 1 and 0 < int(plan_progress.get("completedCount") or 0) < int(plan_progress.get("totalCount") or 0):
+                return self._partial_plan_result(
+                    approval=approval,
+                    approval_id=approval_id,
+                    execution_id=execution_id,
+                    target_tool=target_tool,
+                    plan_progress=plan_progress,
+                    checkpoint=checkpoint,
+                    recovery=recovery,
+                    raw_result=result,
+                    error_message=str(exc),
+                    request_trace=request_trace,
+                    call_trace=call_trace,
+                    permission_context=self.permission_audit_context(),
+                )
             failure_result = result
             if failure_result is None:
                 checkpoint_failure = ensure_dict(checkpoint)
@@ -3108,6 +3324,8 @@ class AgentApprovalTransactionService:
         task_context: dict[str, Any],
         recovery: dict[str, Any] | None = None,
         approval: Mapping[str, Any] | None = None,
+        plan_start_index: int = 0,
+        plan_progress: dict[str, Any] | None = None,
     ) -> Any:
         handler_arguments = dict(arguments)
         handler_arguments.pop("_vrcforge_approved_execution", None)
@@ -3153,27 +3371,13 @@ class AgentApprovalTransactionService:
                 "The Unity write checkpoint is missing its exact project binding.",
                 status_code=409,
             )
-        if write_handler.approved_execution_plan_builder is None:
-            raise AgentGatewayError(
-                "The Unity write no longer has an exact Core execution plan builder.",
-                status_code=409,
-            )
         try:
-            persisted_plan = validate_frozen_approved_unity_execution_plan(frozen_execution_plan)
-            calls_match = persisted_plan.matches_calls(
-                write_handler.approved_execution_plan_builder(dict(handler_arguments))
-            )
-        except Exception as exc:  # noqa: BLE001 - plan loss/drift is a hard write boundary.
+            persisted_calls = validate_approved_unity_execution_plan(frozen_execution_plan)
+        except Exception as exc:  # noqa: BLE001 - plan loss/corruption is a hard write boundary.
             raise AgentGatewayError(
                 "The approved Unity execution plan is unavailable or invalid.",
                 status_code=409,
             ) from exc
-        if not calls_match:
-            raise AgentGatewayError(
-                "The approved Unity execution plan drifted after approval.",
-                status_code=409,
-            )
-        now_ms = int(time.time() * 1000)
         execution_context = {
             "lane": "approved_write",
             "approvalId": str(approval_id),
@@ -3181,9 +3385,6 @@ class AgentApprovalTransactionService:
             "checkpointRequired": checkpoint_required,
             "targetTool": str(target_tool),
             "projectRoot": project_root,
-            "handlerArgumentsSha256": str(handler_arguments_digest),
-            "issuedAtUnixMs": now_ms,
-            "expiresAtUnixMs": now_ms + 60_000,
         }
         for key in ("taskId", "sessionId", "actionId"):
             value = str(task_context.get(key) or "").strip()
@@ -3193,8 +3394,10 @@ class AgentApprovalTransactionService:
                 ] = value
         execution_plan = create_approved_unity_execution_plan(
             execution_context,
-            persisted_plan,
+            persisted_calls,
+            start_index=plan_start_index,
         )
+        result: Any = None
         try:
             from prepared_outfit_import_workflow_service import bind_import_operation_journal
             journal_writer = self._prepare_import_operation_journal(
@@ -3210,11 +3413,22 @@ class AgentApprovalTransactionService:
                             journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
                         mutation["outcome"] = _domain_write_receipt(result)
         finally:
-            if not execution_plan.consumed:
-                execution_plan.burn()
+            if plan_progress is not None:
+                plan_progress["completedCount"] = execution_plan.next_index
+                plan_progress["totalCount"] = execution_plan.call_count
+                plan_progress["stepNames"] = [call.tool_name for call in execution_plan.calls]
+        result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
+        partial_stop = (
+            execution_plan.call_count > 1
+            and 0 < execution_plan.next_index < execution_plan.call_count
+        )
         if (
             not execution_plan.consumed
-            and not (isinstance(result, dict) and result.get("ok") is False)
+            and not partial_stop
+            and not (isinstance(result, Mapping) and (
+                result.get("ok") is False
+                or result_status in {"partial", "failed", "not_executed", "unknown", "denied"}
+            ))
         ):
             raise AgentGatewayError(
                 "The approved Unity execution plan was not consumed exactly.",
@@ -3413,7 +3627,6 @@ class AgentApprovalTransactionService:
         for key in (
             "operationId",
             "executionTargetDigest",
-            "planDigest",
             "toolDefinitionDigest",
         ):
             value = str(approval.get(key) or "").strip()
@@ -3718,7 +3931,6 @@ class AgentApprovalTransactionService:
         atomic_write_json(journal_path, journal)
         recovery["importOperation"] = {
             "schema": journal["schema"], "journalFile": journal_path.name,
-            "sealSha256": journal["preparedSeal"]["sealSha256"],
         }
         recovery.update(self._ports.checkpoint.append_apply_recovery_entry(recovery))
         def journal_writer(progress):
@@ -4722,7 +4934,7 @@ class AgentApprovalTransactionService:
             and not authoritative_preview_only
         ):
             try:
-                approved_execution_plan = freeze_approved_unity_execution_plan(
+                approved_execution_plan = build_approved_unity_execution_plan(
                     self._external_mcp_planned_calls(write_handler, arguments)
                 )
             except AgentGatewayError:
@@ -4730,7 +4942,7 @@ class AgentApprovalTransactionService:
             except Exception as exc:  # noqa: BLE001 - malformed plans fail before any write.
                 raise AgentGatewayError(
                     f"{type(exc).__name__}: {exc} "
-                    f"(Could not freeze the exact Core execution plan for {normalized_target}.)",
+                    f"(Could not prepare the Core execution plan for {normalized_target}.)",
                     status_code=409,
                 ) from exc
 
@@ -4747,7 +4959,6 @@ class AgentApprovalTransactionService:
             "requiresUserConfirmation": bool(confirmation_reason),
             "confirmationReason": confirmation_reason,
             "approvedUnityExecutionPlan": approved_execution_plan,
-            "planDigest": str((approved_execution_plan or {}).get("planDigest") or ""),
             "executionTargetDigest": (
                 execution_target_digest(arguments["executionTarget"])
                 if isinstance(arguments.get("executionTarget"), Mapping)
@@ -4762,7 +4973,6 @@ class AgentApprovalTransactionService:
                     checkpoint_choice, session_id=external_session_id,
                     project_root=str(extract_project_root(arguments) or ""),
                     tool=normalized_target, arguments_digest=arguments_digest,
-                    plan_digest=prepared["planDigest"],
                 )
             except ValueError as exc:
                 raise AgentGatewayError(str(exc), status_code=400) from exc
@@ -4871,15 +5081,12 @@ class AgentApprovalTransactionService:
                 },
             )
         try:
-            persisted_plan = validate_frozen_approved_unity_execution_plan(
+            persisted_calls = validate_approved_unity_execution_plan(
                 frozen_execution_plan
-            )
-            calls_match = persisted_plan.matches_calls(
-                self._external_mcp_planned_calls(write_handler, handler_arguments)
             )
         except AgentGatewayError:
             raise
-        except Exception as exc:  # noqa: BLE001 - plan loss/drift fails before Core mutation.
+        except Exception as exc:  # noqa: BLE001 - plan loss/corruption fails before Core mutation.
             raise AgentGatewayError(
                 "The external Unity execution plan is unavailable or invalid.",
                 status_code=409,
@@ -4893,65 +5100,47 @@ class AgentApprovalTransactionService:
                 committed=False,
                 commit_state="not_started",
             ) from exc
-        if not calls_match:
-            raise AgentGatewayError(
-                "The external Unity execution plan drifted after preparation.",
-                status_code=409,
-                cause_code="external_mcp_execution_plan_drifted",
-                failure_layer="external_mcp_execution_plan",
-                failure_phase="before_unity_core_call",
-                operation_kind="write",
-                tool=target_tool,
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-                commit_state="not_started",
-            )
 
-        now_ms = int(time.time() * 1000)
         execution_plan = create_approved_unity_execution_plan(
             {
                 "lane": "external_mcp_write",
                 "operationId": operation_id,
                 "targetTool": target_tool,
                 "projectRoot": str(project_root),
-                "handlerArgumentsSha256": handler_arguments_digest,
                 "executionTarget": execution_target if isinstance(execution_target, Mapping) else None,
                 "executionTargetDigest": (
                     execution_target_digest(execution_target)
                     if isinstance(execution_target, Mapping)
                     else None
                 ),
-                "issuedAtUnixMs": now_ms,
-                "expiresAtUnixMs": now_ms + 60_000,
             },
-            persisted_plan,
+            persisted_calls,
         )
         result: Any = None
-        try:
-            from prepared_outfit_import_workflow_service import bind_import_operation_journal
-            journal_writer = self._prepare_import_operation_journal(
-                recovery, {"id": operation_id, "targetTool": target_tool,
-                           "approvedUnityExecutionPlan": frozen_execution_plan,
-                           "executionLane": "external_mcp_write", "authorizedAt": utc_now_iso()},
-                handler_arguments,
-            )
-            with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
-                with bind_operation_context(operation_id, execution_target if isinstance(execution_target, Mapping) else None):
-                    with (nullcontext() if arguments.get("preview") is True else self._scan_mutation(
-                        project_root, target_tool, recovery
-                    )) as mutation:
-                        result = write_handler.handler(handler_arguments)
-                        if journal_writer is not None and isinstance(result, dict) and result.get("ok") is False:
-                            journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
-                        if isinstance(mutation, dict):
-                            mutation["outcome"] = _domain_write_receipt(result)
-        finally:
-            if not execution_plan.consumed:
-                execution_plan.burn()
+        from prepared_outfit_import_workflow_service import bind_import_operation_journal
+        journal_writer = self._prepare_import_operation_journal(
+            recovery, {"id": operation_id, "targetTool": target_tool,
+                       "approvedUnityExecutionPlan": frozen_execution_plan,
+                       "executionLane": "external_mcp_write", "authorizedAt": utc_now_iso()},
+            handler_arguments,
+        )
+        with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
+            with bind_operation_context(operation_id, execution_target if isinstance(execution_target, Mapping) else None):
+                with (nullcontext() if arguments.get("preview") is True else self._scan_mutation(
+                    project_root, target_tool, recovery
+                )) as mutation:
+                    result = write_handler.handler(handler_arguments)
+                    if journal_writer is not None and isinstance(result, dict) and result.get("ok") is False:
+                        journal_writer({"handlerResult": result, "handlerFinishedAt": utc_now_iso()})
+                    if isinstance(mutation, dict):
+                        mutation["outcome"] = _domain_write_receipt(result)
+        result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
         if (
             not execution_plan.consumed
-            and not (isinstance(result, dict) and result.get("ok") is False)
+            and not (isinstance(result, Mapping) and (
+                result.get("ok") is False
+                or result_status in {"partial", "failed", "not_executed", "unknown", "denied"}
+            ))
         ):
             raise AgentGatewayError(
                 "The external Unity execution plan was not consumed exactly.",
@@ -5020,16 +5209,6 @@ class AgentApprovalTransactionService:
 
         write_handler = self._ports.state.write_handlers[target_tool]
         frozen_execution_plan = ensure_dict(prepared.get("approvedUnityExecutionPlan"))
-        expected_plan_digest = str(prepared.get("planDigest") or "").strip()
-        actual_plan_digest = str(frozen_execution_plan.get("planDigest") or "").strip()
-        if expected_plan_digest and not hmac.compare_digest(
-            expected_plan_digest,
-            actual_plan_digest,
-        ):
-            raise AgentGatewayError(
-                "The prepared external MCP write plan no longer matches its approval binding.",
-                status_code=409,
-            )
         execution_target = arguments.get("executionTarget")
         expected_execution_target_digest = str(
             prepared.get("executionTargetDigest") or ""
@@ -5054,7 +5233,7 @@ class AgentApprovalTransactionService:
                     {"mode": "skip", "quote": ensure_dict(checkpoint_policy).get("sourceQuote")},
                     session_id=external_session_id,
                     project_root=str(extract_project_root(arguments) or ""),
-                    tool=target_tool, arguments_digest=actual_digest, plan_digest=actual_plan_digest,
+                    tool=target_tool, arguments_digest=actual_digest,
                 )
             except ValueError as exc:
                 raise AgentGatewayError(str(exc), status_code=409) from exc
@@ -5219,7 +5398,6 @@ class AgentApprovalTransactionService:
                             "operationId": operation_id,
                             "executionTarget": arguments.get("executionTarget"),
                             "executionTargetDigest": expected_execution_target_digest,
-                            "planDigest": actual_plan_digest,
                             "toolDefinitionDigest": str(
                                 prepared.get("toolDefinitionDigest") or ""
                             ),
@@ -5438,7 +5616,6 @@ class AgentApprovalTransactionService:
                 "retryable": bool(completion_outcome.get("retryable", False)),
                 "nextAction": completion_outcome.get("nextAction"),
                 "argumentsDigest": actual_digest,
-                "planDigest": actual_plan_digest,
                 "toolDefinitionDigest": str(
                     prepared.get("toolDefinitionDigest") or ""
                 ),
@@ -5810,12 +5987,22 @@ class AgentApprovalTransactionService:
             if status == "approved":
                 self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
+            if status == "approved" and approval.get("status") == "applied":
+                cached_receipt = approval.get("lastExecutionReceipt")
+                clean_approval = redact_sensitive({k: v for k, v in approval.items() if k != "lastExecutionReceipt"})
+                return {
+                    "ok": True,
+                    "alreadyApplied": True,
+                    "approval": clean_approval,
+                    **({"execution": copy.deepcopy(dict(cached_receipt))} if isinstance(cached_receipt, Mapping) else {}),
+                }
+            if status == "approved" and approval.get("status") == "partial":
+                clean_approval = redact_sensitive({k: v for k, v in approval.items() if k != "lastExecutionReceipt"})
+                return {"ok": True, "resumable": True, "approval": clean_approval}
             if approval.get("status") not in {"pending", "approved"} and status == "approved":
                 return {"ok": False, "approval": redact_sensitive(dict(approval)), "message": f"Approval is {approval.get('status')}."}
             if approval.get("status") not in {"pending", "approved"} and status == "rejected":
                 return {"ok": False, "approval": redact_sensitive(dict(approval)), "message": f"Approval is {approval.get('status')}."}
-            if approval.get("status") == "expired":
-                return {"ok": False, "approval": redact_sensitive(dict(approval)), "message": "Approval has expired."}
             previous = dict(approval)
             approval["status"] = status
             approval[f"{status}At"] = utc_now_iso()

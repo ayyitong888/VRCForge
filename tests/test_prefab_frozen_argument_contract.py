@@ -24,7 +24,7 @@ def bound_call(tmp_path, monkeypatch, target, parameters, *, mutate=None):
     handler = server.AGENT_GATEWAY._write_handlers[target]
     approved = create_approved_unity_execution_plan({
         "lane": "approved_write", "approvalId": "approval", "checkpointId": "checkpoint",
-        "targetTool": target, "projectRoot": str(tmp_path), "issuedAtUnixMs": 0, "expiresAtUnixMs": 100,
+        "targetTool": target, "projectRoot": str(tmp_path),
     }, handler.approved_execution_plan_builder(parameters))
     sent = []
     def invoke(settings, tool, request):

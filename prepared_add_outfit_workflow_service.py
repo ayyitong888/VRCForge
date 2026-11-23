@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
+    build_prepared_execution_plan,
     install_prepared_calls,
     prepared_call,
     prepared_evidence,
@@ -509,12 +510,6 @@ class PreparedAddOutfitStateBuilder:
             "projectIdentity": project_identity,
             "readFacts": read_facts,
             "readFactsSha256": self._ports.digest(read_facts),
-            "callsSha256": self._ports.digest(
-                [
-                    {"tool": tool, "arguments": arguments}
-                    for tool, arguments in calls
-                ]
-            ),
             "manageWardrobe": manage_wardrobe,
             "setupOutfit": setup_outfit,
             "unpackPrefab": unpack_prefab,
@@ -637,30 +632,21 @@ class PreparedAddOutfitApprovedWriteService:
         if not isinstance(project_identity, dict):
             raise RuntimeError("Prepared Add Outfit project identity is invalid.")
         self._ports.verify_project_identity(project_identity)
-        live = self._ports.state_builder.build(
-            {
-                key: value
-                for key, value in arguments.items()
-                if key != PREPARED_UNITY_EXECUTION_ARGUMENT_KEY
-            }
-        )
-        live_calls = live["calls"]
-        if (
-            self._ports.digest(live["evidence"]["readFacts"])
-            != evidence.get("readFactsSha256")
-        ):
-            raise RuntimeError("Add Outfit read facts drifted after approval.")
-        if (
-            self._ports.digest(
-                [
-                    {"tool": tool, "arguments": call_args}
-                    for tool, call_args in live_calls
-                ]
+        parent_fact = read_facts.get("parent")
+        outfit_path = str(read_facts.get("outfitPath") or "").strip()
+        if isinstance(parent_fact, dict) and outfit_path:
+            live_parent = canonical_add_outfit_gameobject(
+                self._ports.read_gameobject(
+                    {
+                        "projectPath": project_identity["projectPath"],
+                        "gameObjectPath": parent_fact["gameObjectPath"],
+                    }
+                ),
+                "parent",
             )
-            != evidence.get("callsSha256")
-        ):
-            raise RuntimeError("Add Outfit Core calls drifted after approval.")
-        return evidence, read_facts, live_calls
+            if outfit_path in live_parent["children"]:
+                raise RuntimeError("Approval-bound Add Outfit target already exists.")
+        return evidence, read_facts, build_prepared_execution_plan(arguments)
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
         steps: list[dict[str, Any]] = []

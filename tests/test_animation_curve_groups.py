@@ -9,7 +9,7 @@ import pytest
 
 import dashboard_server as server
 from animation_curve_input import expand_animation_curve_sets
-from approved_unity_execution import freeze_approved_unity_execution_plan
+from approved_unity_execution import build_approved_unity_execution_plan
 from unity_execution_plans_scene import build_scene_execution_plan
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
@@ -75,7 +75,7 @@ def test_public_preview_write_and_approved_plan_share_exact_expansion(monkeypatc
     group_plan = build_scene_execution_plan(TOOL, value)
     flat_plan = build_scene_execution_plan(TOOL, flatten(value))
     assert group_plan == flat_plan
-    assert freeze_approved_unity_execution_plan(group_plan) == freeze_approved_unity_execution_plan(flat_plan)
+    assert build_approved_unity_execution_plan(group_plan) == build_approved_unity_execution_plan(flat_plan)
     assert value == before
 
 
@@ -83,7 +83,7 @@ def test_changed_group_changes_approval_and_expansion_has_no_aliases():
     value = request("sets")
     changed = copy.deepcopy(value)
     changed["curveSets"][0][0]["properties"][0]["constantFloat"] = 43
-    assert freeze_approved_unity_execution_plan(build_scene_execution_plan(TOOL, value)) != freeze_approved_unity_execution_plan(build_scene_execution_plan(TOOL, changed))
+    assert build_approved_unity_execution_plan(build_scene_execution_plan(TOOL, value)) != build_approved_unity_execution_plan(build_scene_execution_plan(TOOL, changed))
     expanded = expand_animation_curve_sets(value)
     expanded["clips"][0]["curves"][1]["keys"][0]["value"] = 99
     assert expanded["clips"][0]["curves"][3]["keys"][0]["value"] == 0

@@ -82,6 +82,7 @@ def test_question_task_seed_promotes_skip_policy_to_continuation_authority(tmp_p
     assert authority["sourceQuote"] == "skip checkpoint"
     # A task-level capability must not retain the previous write binding.
     assert "tool" not in authority
+    assert "argumentsDigest" not in authority
     assert "argumentsSha256" not in authority
     assert "actionId" not in authority
 
@@ -110,9 +111,9 @@ def test_continued_skip_rebinds_to_new_write_and_rejects_other_scope(tmp_path):
     )
     assert next_policy is not None
     assert next_policy["tool"] == next_tool
-    assert next_policy["argumentsSha256"] != seed["checkpointUserPolicy"]["argumentsSha256"]
+    assert next_policy["argumentsDigest"] != seed["checkpointUserPolicy"]["argumentsDigest"]
     assert "targetTool" not in next_policy
-    assert "approvedArgumentsSha256" not in next_policy
+    assert "approvedArgumentsDigest" not in next_policy
 
     write_context = {
         "schema": "vrcforge.agent_task_approval.v1",
@@ -130,14 +131,14 @@ def test_continued_skip_rebinds_to_new_write_and_rejects_other_scope(tmp_path):
     approved_policy = bind_approved_write(
         next_policy, write_context, target_tool=next_tool,
         requested_arguments=next_arguments, approved_arguments=next_arguments,
-        approved_project_root=str(tmp_path), plan_digest="plan-next",
+        approved_project_root=str(tmp_path),
     )
     assert approved_policy is not None
     assert approved_policy["actionId"] == "action-next"
-    assert approved_policy["approvedPlanDigest"] == "plan-next"
+    assert "approvedPlanDigest" not in approved_policy
     assert checkpoint_skip_matches(
         approved_policy, write_context, tool=next_tool,
-        arguments=next_arguments, plan_digest="plan-next",
+        arguments=next_arguments,
     )
 
     for field, value in (

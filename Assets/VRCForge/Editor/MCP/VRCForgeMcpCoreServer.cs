@@ -38,8 +38,6 @@ namespace VRCForge.Editor
         private const int SocketTimeoutMilliseconds = 15000;
         private const int ThreadJoinMilliseconds = 2000;
         private const int InvocationQueueTimeoutMilliseconds = 120000;
-        private const int ApprovedExecutionMaxLifetimeMilliseconds = 120000;
-        private const int ApprovedExecutionClockSkewMilliseconds = 5000;
         private const int MaxConsumedExecutionIds = 4096;
         private static readonly object LifecycleGate = new object();
         private static readonly object Gate = new object();
@@ -48,10 +46,10 @@ namespace VRCForge.Editor
         private static readonly ConcurrentQueue<PendingInvocation> PendingInvocations = new ConcurrentQueue<PendingInvocation>();
         private static readonly ConcurrentQueue<PendingInvocation> PendingMcpWriteExecutions = new ConcurrentQueue<PendingInvocation>();
         private static readonly ConcurrentDictionary<string, PendingInvocation> McpWriteSubmissions = new ConcurrentDictionary<string, PendingInvocation>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, long> ConsumedExecutionExpirations =
-            new Dictionary<string, long>(StringComparer.Ordinal);
-        private static readonly Queue<KeyValuePair<string, long>> ConsumedExecutionOrder =
-            new Queue<KeyValuePair<string, long>>();
+        private static readonly HashSet<string> ConsumedExecutionIds =
+            new HashSet<string>(StringComparer.Ordinal);
+        private static readonly Queue<string> ConsumedExecutionOrder =
+            new Queue<string>();
         private static readonly HashSet<string> PreviewTools = new HashSet<string>(StringComparer.Ordinal)
         {
             "vrc_apply_diagnostic_fix",
@@ -638,7 +636,7 @@ namespace VRCForge.Editor
             acceptThread = null;
             tools = new VRCForgeToolDescriptor[0];
             ApprovedAppCoreTools = new HashSet<string>(StringComparer.Ordinal);
-            ConsumedExecutionExpirations.Clear();
+            ConsumedExecutionIds.Clear();
             ConsumedExecutionOrder.Clear();
             ClearSecret(ref token);
             descriptorPath = null;
@@ -1451,7 +1449,7 @@ namespace VRCForge.Editor
                 lane = InvocationLane.ApprovedWrite;
                 if (!ValidateApprovedExecutionContext(executionContext, toolName, arguments))
                 {
-                    return ToolError("approved_execution_invalid", "The approved execution context is invalid or expired.", modern, true);
+                    return ToolError("approved_execution_invalid", "The approved execution context is invalid.", modern, true);
                 }
             }
             else if (string.Equals(laneName, "external_mcp_write", StringComparison.Ordinal))
@@ -1986,8 +1984,6 @@ namespace VRCForge.Editor
 
         internal static int PendingInvocationCountForTesting => PendingInvocations.Count;
 
-        internal static string ComputeCanonicalJsonHashForTesting(JToken token) => ComputeCanonicalJsonHash(token);
-
         internal static void DrainForTesting()
         {
             editorUpdateTick++;
@@ -2134,9 +2130,7 @@ namespace VRCForge.Editor
             }
             else return false;
             // Consume once at handler dispatch, after the final queued-state validation.
-            return valid && ConsumeApprovedExecutionId(
-                (string)pending.ExecutionContext["executionId"],
-                pending.ExecutionContext["expiresAtUnixMs"].Value<long>());
+            return valid && ConsumeApprovedExecutionId((string)pending.ExecutionContext["executionId"]);
         }
 
         private static JObject ReadMcpWriteOperation(JObject parameters)
@@ -2245,8 +2239,7 @@ namespace VRCForge.Editor
                 }
                 return validApproved
                     && (pending.AsyncWrite || ConsumeApprovedExecutionId(
-                        (string)pending.ExecutionContext["executionId"],
-                        pending.ExecutionContext["expiresAtUnixMs"].Value<long>()));
+                        (string)pending.ExecutionContext["executionId"]));
             }
             if (pending.Lane == InvocationLane.ExternalMcpWrite)
             {
@@ -2266,8 +2259,7 @@ namespace VRCForge.Editor
                 }
             }
             var consumed = pending.AsyncWrite || ConsumeApprovedExecutionId(
-                (string)pending.ExecutionContext["executionId"],
-                pending.ExecutionContext["expiresAtUnixMs"].Value<long>());
+                (string)pending.ExecutionContext["executionId"]);
             if (!consumed)
             {
                 LastPeerReverifyFailure = "execution-id-consume-failed";
@@ -2462,12 +2454,8 @@ namespace VRCForge.Editor
                     : RequiredBoundedString(context, "checkpointId", 256);
                 var targetTool = RequiredBoundedString(context, "targetTool", 128);
                 var boundUnityTool = RequiredBoundedString(context, "unityToolName", 128);
-                var argumentsSha256 = RequiredBoundedString(context, "argumentsSha256", 64);
                 var projectId = RequiredBoundedString(context, "projectId", 64);
                 var instanceId = RequiredBoundedString(context, "instanceId", 128);
-                var issuedAt = context["issuedAtUnixMs"].Value<long>();
-                var expiresAt = context["expiresAtUnixMs"].Value<long>();
-                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if (string.IsNullOrEmpty(executionId)
                     || (externalMcp && string.IsNullOrEmpty(operationId))
                     || (!externalMcp && string.IsNullOrEmpty(approvalId))
@@ -2499,16 +2487,6 @@ namespace VRCForge.Editor
                     failureCode = "tool_mismatch";
                     return false;
                 }
-                if (!IsLowerHex(argumentsSha256, 64))
-                {
-                    failureCode = "arguments_hash_invalid";
-                    return false;
-                }
-                if (!string.Equals(argumentsSha256, ComputeCanonicalJsonHash(arguments), StringComparison.Ordinal))
-                {
-                    failureCode = "arguments_mismatch";
-                    return false;
-                }
                 if (!string.Equals(projectId, descriptorProjectId, StringComparison.Ordinal))
                 {
                     failureCode = "project_mismatch";
@@ -2519,26 +2497,9 @@ namespace VRCForge.Editor
                     failureCode = "instance_mismatch";
                     return false;
                 }
-                if (expiresAt <= issuedAt
-                    || expiresAt - issuedAt > ApprovedExecutionMaxLifetimeMilliseconds)
-                {
-                    failureCode = "lifetime_invalid";
-                    return false;
-                }
-                if (now < issuedAt - ApprovedExecutionClockSkewMilliseconds)
-                {
-                    failureCode = "not_yet_valid";
-                    return false;
-                }
-                if (now >= expiresAt)
-                {
-                    failureCode = "expired";
-                    return false;
-                }
                 lock (Gate)
                 {
-                    PurgeExpiredExecutionIds(now);
-                    if (ConsumedExecutionExpirations.ContainsKey(executionId))
+                    if (ConsumedExecutionIds.Contains(executionId))
                     {
                         failureCode = "replayed";
                         return false;
@@ -2784,126 +2745,28 @@ namespace VRCForge.Editor
             return true;
         }
 
-        private static bool ConsumeApprovedExecutionId(string executionId, long expiresAtUnixMs)
+        private static bool ConsumeApprovedExecutionId(string executionId)
         {
-            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (string.IsNullOrEmpty(executionId) || expiresAtUnixMs <= now)
+            if (string.IsNullOrEmpty(executionId))
             {
                 return false;
             }
             lock (Gate)
             {
-                PurgeExpiredExecutionIds(now);
-                if (ConsumedExecutionExpirations.ContainsKey(executionId)
-                    || ConsumedExecutionExpirations.Count >= MaxConsumedExecutionIds)
+                if (ConsumedExecutionIds.Contains(executionId))
                 {
                     return false;
                 }
-                ConsumedExecutionExpirations.Add(executionId, expiresAtUnixMs);
-                ConsumedExecutionOrder.Enqueue(
-                    new KeyValuePair<string, long>(executionId, expiresAtUnixMs));
+                while (ConsumedExecutionIds.Count >= MaxConsumedExecutionIds
+                    && ConsumedExecutionOrder.Count > 0)
+                {
+                    var oldest = ConsumedExecutionOrder.Dequeue();
+                    ConsumedExecutionIds.Remove(oldest);
+                }
+                ConsumedExecutionIds.Add(executionId);
+                ConsumedExecutionOrder.Enqueue(executionId);
                 return true;
             }
-        }
-
-        private static void PurgeExpiredExecutionIds(long nowUnixMs)
-        {
-            while (ConsumedExecutionOrder.Count > 0
-                && ConsumedExecutionOrder.Peek().Value <= nowUnixMs)
-            {
-                var expired = ConsumedExecutionOrder.Dequeue();
-                long recordedExpiry;
-                if (ConsumedExecutionExpirations.TryGetValue(expired.Key, out recordedExpiry)
-                    && recordedExpiry == expired.Value)
-                {
-                    ConsumedExecutionExpirations.Remove(expired.Key);
-                }
-            }
-        }
-
-        private static string ComputeCanonicalJsonHash(JToken value)
-        {
-            var canonical = new StringBuilder();
-            AppendCanonicalArgumentToken(canonical, value);
-            using (var sha = SHA256.Create())
-            {
-                var digest = sha.ComputeHash(new UTF8Encoding(false, true).GetBytes(canonical.ToString()));
-                var builder = new StringBuilder(digest.Length * 2);
-                foreach (var item in digest)
-                {
-                    builder.Append(item.ToString("x2"));
-                }
-                return builder.ToString();
-            }
-        }
-
-        private static void AppendCanonicalArgumentToken(StringBuilder builder, JToken value)
-        {
-            if (value == null || value.Type == JTokenType.Null)
-            {
-                builder.Append("n;");
-                return;
-            }
-            if (value.Type == JTokenType.Boolean)
-            {
-                builder.Append(value.Value<bool>() ? "b1;" : "b0;");
-                return;
-            }
-            if (value.Type == JTokenType.Integer)
-            {
-                builder.Append('i');
-                builder.Append(Convert.ToString(((JValue)value).Value, CultureInfo.InvariantCulture));
-                builder.Append(';');
-                return;
-            }
-            if (value.Type == JTokenType.Float)
-            {
-                var number = value.Value<double>();
-                if (double.IsNaN(number) || double.IsInfinity(number))
-                {
-                    throw new InvalidOperationException("Managed execution arguments contain a non-finite number.");
-                }
-                var bits = unchecked((ulong)BitConverter.DoubleToInt64Bits(number));
-                builder.Append('f');
-                builder.Append(bits.ToString("x16", CultureInfo.InvariantCulture));
-                builder.Append(';');
-                return;
-            }
-            if (value.Type == JTokenType.String)
-            {
-                builder.Append('s');
-                builder.Append(Convert.ToBase64String(new UTF8Encoding(false, true).GetBytes(value.Value<string>())));
-                builder.Append(';');
-                return;
-            }
-            var arrayValue = value as JArray;
-            if (arrayValue != null)
-            {
-                builder.Append("a[");
-                foreach (var item in arrayValue)
-                {
-                    AppendCanonicalArgumentToken(builder, item);
-                }
-                builder.Append("];");
-                return;
-            }
-            var objectValue = value as JObject;
-            if (objectValue != null)
-            {
-                builder.Append("o{");
-                var properties = new List<JProperty>(objectValue.Properties());
-                properties.Sort((left, right) => string.CompareOrdinal(
-                    Convert.ToBase64String(new UTF8Encoding(false, true).GetBytes(left.Name)),
-                    Convert.ToBase64String(new UTF8Encoding(false, true).GetBytes(right.Name))));
-                foreach (var property in properties)
-                {
-                    AppendCanonicalArgumentToken(builder, new JValue(property.Name));
-                    AppendCanonicalArgumentToken(builder, property.Value);
-                }
-                builder.Append("};");
-                return;
-            }
-            throw new InvalidOperationException("Managed execution arguments contain an unsupported JSON token.");
         }
 
         private static void CancelPendingInvocations()

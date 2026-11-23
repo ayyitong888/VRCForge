@@ -42,7 +42,7 @@ def _shell_request(gateway, project, *, grant="valid", change_requested_argument
     if grant == "missing":
         policy = None
     elif grant == "forged_digest":
-        policy = {**policy, "argumentsSha256": "0" * 64}
+        policy = {**policy, "argumentsDigest": "0" * 64}
 
     seed = {
         "schema": TASK_LOOP_SCHEMA,
@@ -129,9 +129,8 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
         stored_approval["taskContext"],
         tool="vrcforge_shell_execute",
         arguments=stored_approval["arguments"],
-        plan_digest="",
     )
-    requested_digest_matches = policy["argumentsSha256"] == hashlib.sha256(
+    requested_digest_matches = policy["argumentsDigest"] == hashlib.sha256(
         json.dumps(
             requested_arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")

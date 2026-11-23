@@ -95,8 +95,8 @@ def _install_journal(receipt, *, nested=False):
     calls = [("vrc_import_unitypackage", {key: receipt.status[key] for key in
         ("projectPath", "unityPackagePath", "expectedSha256", "expectedSize", "expectedAssetPaths", "interactive")}),
         ("vrc_refresh_asset_database", {"projectPath": str(receipt.project), "resolvePackages": False, "packageResolveTimeoutSeconds": 120})]
-    from approved_unity_execution import freeze_approved_unity_execution_plan
-    receipt.approval["approvedUnityExecutionPlan"] = freeze_approved_unity_execution_plan(calls)
+    from approved_unity_execution import build_approved_unity_execution_plan
+    receipt.approval["approvedUnityExecutionPlan"] = build_approved_unity_execution_plan(calls)
     evidence = {"kind": "unitypackage_import", "queue": [{"role": "target", "identity": identity,
         "materializationIndex": 0 if nested else None}], "materializations": materializations, "targetIndex": 0,
         "expectedAssetPaths": receipt.status["expectedAssetPaths"], "projectIdentity": {"projectPath": str(receipt.project)}}
@@ -113,8 +113,7 @@ def _install_journal(receipt, *, nested=False):
     path = import_operation_journal_path("approval", receipt.root / "approvals.jsonl")
     path.parent.mkdir()
     path.write_text(json.dumps(journal), encoding="utf8")
-    receipt.recovery["importOperation"] = {"schema": journal["schema"], "journalFile": path.name,
-        "sealSha256": journal["preparedSeal"]["sealSha256"]}
+    receipt.recovery["importOperation"] = {"schema": journal["schema"], "journalFile": path.name}
     assert load_import_operation_journal(receipt.recovery, receipt.root / "approvals.jsonl") == journal
     return journal, path
 
@@ -139,7 +138,7 @@ def test_nested_recovery_revalidates_original_seal_and_releases_only_verified_ow
         receipt.package.write_bytes(content)
     elif drift == "owner": journal["operationId"] = "other"
     elif drift == "seal": journal["preparedSeal"]["evidence"]["payloadHash"] = "0" * 64
-    elif drift == "plan": journal["approvedUnityExecutionPlan"]["planDigest"] = "0" * 64
+    elif drift == "plan": journal["approvedUnityExecutionPlan"]["calls"][0]["toolName"] = "vrc_other"
     elif drift == "job": journal["jobReceipt"]["jobId"] = "b" * 32
     if drift == "missing_journal": path.unlink()
     else: path.write_text(json.dumps(journal), encoding="utf8")
@@ -189,7 +188,7 @@ def test_host_journals_full_seal_before_dispatch_and_fails_closed_on_storage_err
     from contextlib import nullcontext
     import agent_approval_transactions as transactions
     from agent_gateway import AgentGateway
-    from approved_unity_execution import freeze_approved_unity_execution_plan
+    from approved_unity_execution import build_approved_unity_execution_plan
     from prepared_unity_execution import build_prepared_execution_plan, PREPARED_UNITY_EXECUTION_ARGUMENT_KEY
     from unity_import_recovery import load_import_operation_journal, import_operation_journal_path
     from prepared_outfit_import_workflow_service import _journal_import_progress
@@ -203,7 +202,7 @@ def test_host_journals_full_seal_before_dispatch_and_fails_closed_on_storage_err
         {"projectPath": str(project), "packagePath": str(source)})
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     service = gateway.approval_transactions
-    frozen = freeze_approved_unity_execution_plan(build_prepared_execution_plan(arguments))
+    frozen = build_approved_unity_execution_plan(build_prepared_execution_plan(arguments))
     recovery = {"id": "recovery", "approvalId": "approval", "operationId": "approval", "targetTool": "facade",
                 "projectRoot": str(project), "status": "applying"}
     core_calls = []
@@ -216,9 +215,8 @@ def test_host_journals_full_seal_before_dispatch_and_fails_closed_on_storage_err
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(transactions, "bind_approved_unity_execution", lambda _: nullcontext())
-    burned = []
-    monkeypatch.setattr(transactions, "create_approved_unity_execution_plan", lambda *a:
-        SimpleNamespace(consumed=False, burn=lambda: burned.append(True)))
+    monkeypatch.setattr(transactions, "create_approved_unity_execution_plan", lambda *a, **kw:
+        SimpleNamespace(consumed=False, next_index=0, call_count=1, calls=()))
     monkeypatch.setattr(type(service), "_scan_mutation", lambda *a: nullcontext({}))
     actual_writer = transactions.atomic_write_json
     def fail(path, value):
@@ -236,7 +234,6 @@ def test_host_journals_full_seal_before_dispatch_and_fails_closed_on_storage_err
         with pytest.raises(OSError, match="journal disk"):
             call()
         assert not core_calls
-        assert burned == [True]
     else:
         assert call()["checkpointRecoveryRequired"] is True
         journal = load_import_operation_journal(recovery, service._ports.audit_log_path())

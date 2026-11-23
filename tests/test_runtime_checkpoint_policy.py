@@ -166,12 +166,12 @@ def test_internal_runtime_rejects_missing_project_and_plan_drift(tmp_path) -> No
     assert missing_result["ok"] is False
     assert calls == []
 
-    drift = service.create_apply_request({"target_tool": "vrcforge_internal_runtime_reject", "arguments": {"projectRoot": str(project), "isPlaying": False}})
-    service.approve(drift["approval"]["id"])
+    stored_run = service.create_apply_request({"target_tool": "vrcforge_internal_runtime_reject", "arguments": {"projectRoot": str(project), "isPlaying": False}})
+    service.approve(stored_run["approval"]["id"])
     service._ports.state.write_handlers["vrcforge_internal_runtime_reject"].approved_execution_plan_builder = lambda args: [("different_tool", dict(args))]
-    drift_result = service.apply_approved({"approval_id": drift["approval"]["id"]})
-    assert drift_result["ok"] is False
-    assert calls == []
+    reused_result = service.apply_approved({"approval_id": stored_run["approval"]["id"]})
+    assert reused_result["status"] == "done"
+    assert calls == ["vrc_runtime_policy_test"]
 
 
 def test_approved_context_checkpoint_required_defaults_true_and_is_strict_bool(tmp_path) -> None:
@@ -180,8 +180,6 @@ def test_approved_context_checkpoint_required_defaults_true_and_is_strict_bool(t
         "approvalId": "approval",
         "targetTool": "runtime",
         "projectRoot": str(_project(tmp_path)),
-        "issuedAtUnixMs": 1,
-        "expiresAtUnixMs": 2,
     }
     with pytest.raises(ValueError, match="context is invalid"):
         create_approved_unity_execution_plan(base, [("tool", {})])

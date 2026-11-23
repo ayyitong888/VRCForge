@@ -870,26 +870,19 @@ def test_core_write_handler_receives_one_use_context_only_after_checkpoint(tmp_p
     approval_id = str(request["approval"]["id"])
     assert request["approval"]["approvedUnityExecutionPlan"]["calls"][0]["toolName"] == "vrc_create_gameobject"
     gateway.approval_transactions.approve(approval_id)
-    digests = []
-    canonical_sha256 = approved_unity_execution._canonical_json_sha256
-
-    def track_digest(value):
-        digests.append(value)
-        return canonical_sha256(value)
-
-    monkeypatch.setattr(approved_unity_execution, "_canonical_json_sha256", track_digest)
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert result["ok"] is True
-    assert len(digests) == 1
+    assert result["status"] == "done"
     context = observed_context
     assert "_vrcforge_approved_execution" not in observed
     assert context["lane"] == "approved_write"
     assert context["approvalId"] == approval_id
     assert context["checkpointId"] == result["checkpoint"]["id"]
     assert context["targetTool"] == "vrcforge_unity_mcp_write"
-    assert context["issuedAtUnixMs"] < context["expiresAtUnixMs"]
-    assert context["expiresAtUnixMs"] - context["issuedAtUnixMs"] == 60_000
+    assert "issuedAtUnixMs" not in context
+    assert "expiresAtUnixMs" not in context
+    assert "argumentsSha256" not in observed_claim
+    assert "planDigest" not in observed_claim
     assert len(context["executionId"]) >= 24
     assert observed_claim["targetTool"] == "vrc_create_gameobject"
     assert observed_claim["gatewayTargetTool"] == "vrcforge_unity_mcp_write"
@@ -917,16 +910,22 @@ def test_core_write_handler_without_exact_plan_fails_before_approval(tmp_path: P
         )
 
 
-def test_core_write_plan_drift_after_approval_blocks_handler(tmp_path: Path) -> None:
+def test_core_write_executes_stored_plan_without_rebuilding_after_approval(tmp_path: Path) -> None:
     project = create_project(tmp_path)
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
-    handler_calls = 0
+    handler_calls: list[str] = []
 
-    def handler(_arguments: dict[str, object]) -> dict[str, object]:
-        nonlocal handler_calls
-        handler_calls += 1
-        return {"ok": True}
+    def handler(arguments: dict[str, object]) -> dict[str, object]:
+        del arguments
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        with pytest.raises(approved_unity_execution.ApprovedUnityExecutionClaimError, match="arguments"):
+            plan.claim("vrc_create_gameobject", {"name": "after"}, project)
+        claim = plan.claim("vrc_create_gameobject", {"name": "before"}, project)
+        claim.complete()
+        handler_calls.append("before")
+        return {"status": "done", "readbackVerified": True, "readback": {"name": "before"}}
 
     gateway.approval_transactions.register_write_handler(
         "vrcforge_planned_core_write",
@@ -950,9 +949,8 @@ def test_core_write_plan_drift_after_approval_blocks_handler(tmp_path: Path) -> 
 
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert result["ok"] is False
-    assert "plan drifted" in result["error"]
-    assert handler_calls == 0
+    assert result["status"] == "done"
+    assert handler_calls == ["before"]
 
 
 def test_core_write_handler_must_consume_the_whole_frozen_plan(tmp_path: Path) -> None:
@@ -1018,7 +1016,7 @@ def test_failed_core_write_result_preserves_recovery_error_when_plan_remains(
     assert "not consumed exactly" not in result["error"]
 
 
-def test_failed_handler_burns_leaked_execution_plan(tmp_path: Path) -> None:
+def test_failed_handler_does_not_leak_contextvar_and_leaves_plan_unconsumed(tmp_path: Path) -> None:
     project = create_project(tmp_path)
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
@@ -1050,14 +1048,10 @@ def test_failed_handler_burns_leaked_execution_plan(tmp_path: Path) -> None:
     gateway.approval_transactions.approve(approval_id)
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert result["ok"] is False
+    assert result["status"] in {"not_executed", "unknown", "failed"}
     assert len(leaked) == 1
-    with pytest.raises(Exception, match="uncertain and closed"):
-        leaked[0].claim(
-            "vrc_create_gameobject",
-            {"name": "must-not-run"},
-            project,
-        )
+    assert leaked[0].consumed is False
+    assert current_approved_unity_execution() is None
 
 
 def test_checkpoint_observer_failure_aborts_before_write(tmp_path: Path) -> None:

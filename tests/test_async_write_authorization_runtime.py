@@ -25,7 +25,6 @@ def test_accepted_async_write_executes_once_and_rejects_replay(tmp_path):
         "private static bool ValidateManagedWriteExecutionContext(",
         "private static bool ValidateExecutionTargetContext(",
         "private static bool ConsumeApprovedExecutionId(",
-        "private static void PurgeExpiredExecutionIds(",
         "private static string RequiredBoundedString(",
         "private static bool IsLowerHex(",
     ]
@@ -44,16 +43,15 @@ class Probe {
  enum InvocationLane { DirectRead, AppPreview, AppSafetyControl, AppSetupOutfitPoll, AppUnityPackageImportPoll, AppBuildTestPoll, AppAvatarUploadPoll, ApprovedWrite, ExternalMcpWrite }
  class PendingInvocation { public InvocationLane Lane; public JObject ExecutionContext, Arguments; public string ToolName, SessionToken; public bool AsyncWrite; }
  static readonly object Gate = new object();
- static readonly Dictionary<string,long> ConsumedExecutionExpirations = new Dictionary<string,long>();
- static readonly Queue<KeyValuePair<string,long>> ConsumedExecutionOrder = new Queue<KeyValuePair<string,long>>();
+ static readonly HashSet<string> ConsumedExecutionIds = new HashSet<string>(StringComparer.Ordinal);
+ static readonly Queue<string> ConsumedExecutionOrder = new Queue<string>();
  static readonly HashSet<string> ApprovedAppCoreTools = new HashSet<string>{"test_write"};
- const int ApprovedExecutionMaxLifetimeMilliseconds = 120000, ApprovedExecutionClockSkewMilliseconds = 5000, MaxConsumedExecutionIds = 4096;
+ const int MaxConsumedExecutionIds = 4096;
  const string ExecutionTargetVerifiedKey="_vrcforgeExecutionTargetTransportVerified";
  static string LastPeerReverifyFailure = "never-run", activeSessionToken = "sess-active-1", descriptorInstanceId = "instance", descriptorProjectId = "project-id";
  static int projectHashCalls;
  static string GetProjectRoot() => Path.GetFullPath(".");
  static string ComputeProjectId(string root) { projectHashCalls++; return "project-id"; }
- static string ComputeCanonicalJsonHash(JToken args) => new string('a',64);
  static string CurrentProcessStartTime()=>"start";
  static bool ValidateExecutionTargetScene(JObject scene,string root)=>false;
  static GameObject ResolveExecutionTargetGameObject(JObject identity)=>null;
@@ -69,8 +67,7 @@ class Probe {
  static int failures;
  static void Check(bool condition,string name) { Console.WriteLine((condition?"PASS ":"FAIL ")+name); if(!condition) failures++; }
  static PendingInvocation Create(InvocationLane lane,bool asyncWrite,string id) {
-   var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-   var c=new JObject { ["executionId"]=id,["targetTool"]="test_write",["unityToolName"]="test_write",["argumentsSha256"]=new string('a',64),["projectId"]="project-id",["instanceId"]="instance",["issuedAtUnixMs"]=now-1000,["expiresAtUnixMs"]=now+60000 };
+   var c=new JObject { ["executionId"]=id,["targetTool"]="test_write",["unityToolName"]="test_write",["projectId"]="project-id",["instanceId"]="instance" };
    if(lane==InvocationLane.ExternalMcpWrite) {
      c["operationId"]="operation";
      c["executionTargetDigest"]=new string('a',64);
@@ -92,10 +89,6 @@ class Probe {
      Check(executed==1,lane+" accepted async handler can run");
      Check(!IsMcpWriteAuthorizedAtExecution(pending,descriptor),lane+" duplicate execution rejected");
      Check(!IsInvocationStillAuthorized(pending,descriptor),lane+" external resubmission rejected");
-     var expired=Create(lane,true,lane+"-expired");
-     Check(IsInvocationStillAuthorized(expired,descriptor),lane+" delayed queue accepts initially");
-     expired.ExecutionContext["expiresAtUnixMs"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-1;
-     Check(!IsMcpWriteAuthorizedAtExecution(expired,descriptor),lane+" expired queued work rejected");
      var sync=Create(lane,false,lane+"-sync");
      Check(IsInvocationStillAuthorized(sync,descriptor),lane+" sync still executes");
      Check(!IsInvocationStillAuthorized(sync,descriptor),lane+" sync replay still rejected");
@@ -120,7 +113,7 @@ class Probe {
 '''.replace("METHODS", methods)
     result = _compile_and_run_probe(tmp_path, program)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS ") == 24
+    assert result.stdout.count("PASS ") == 20
 
 
 def _compile_and_run_probe(tmp_path: Path, program: str) -> subprocess.CompletedProcess[str]:
@@ -180,15 +173,13 @@ class Probe {
  enum InvocationLane { DirectRead, AppPreview, AppSafetyControl, AppSetupOutfitPoll, AppUnityPackageImportPoll, AppBuildTestPoll, AppAvatarUploadPoll, ApprovedWrite, ExternalMcpWrite }
  class PendingInvocation { public InvocationLane Lane; public JObject ExecutionContext, Arguments; public string ToolName, SessionToken; public bool AsyncWrite; }
  static readonly object Gate = new object();
- static readonly Dictionary<string,long> ConsumedExecutionExpirations = new Dictionary<string,long>();
- static readonly Queue<KeyValuePair<string,long>> ConsumedExecutionOrder = new Queue<KeyValuePair<string,long>>();
+ static readonly HashSet<string> ConsumedExecutionIds = new HashSet<string>(StringComparer.Ordinal);
+ static readonly Queue<string> ConsumedExecutionOrder = new Queue<string>();
  static readonly HashSet<string> ApprovedAppCoreTools = new HashSet<string>{"test_write"};
- const int ApprovedExecutionMaxLifetimeMilliseconds = 120000, ApprovedExecutionClockSkewMilliseconds = 5000, MaxConsumedExecutionIds = 4096;
+ const int MaxConsumedExecutionIds = 4096;
  static string LastPeerReverifyFailure = "never-run", activeSessionToken = "sess-active-1", descriptorInstanceId = "instance", descriptorProjectId = "project-id";
- static void PurgeExpiredExecutionIds(long now) {}
  static string GetProjectRoot() => Path.GetFullPath(".");
  static string ComputeProjectId(string root) => "project-id";
- static string ComputeCanonicalJsonHash(JToken args) => new string('a',64);
  static string CurrentProcessStartTime()=>"start";
  static bool ValidateExecutionTargetScene(JObject scene,string root)=>false;
  static GameObject ResolveExecutionTargetGameObject(JObject identity)=>null;
@@ -204,8 +195,7 @@ class Probe {
  static int failures;
  static void Check(bool condition,string name) { Console.WriteLine((condition?"PASS ":"FAIL ")+name); if(!condition) failures++; }
  static PendingInvocation Create(string id, string sessionToken, string contextToken = null) {
-   var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-   var c=new JObject { ["executionId"]=id,["approvalId"]="approval",["checkpointId"]="checkpoint",["targetTool"]="test_write",["unityToolName"]="test_write",["argumentsSha256"]=new string('a',64),["projectId"]="project-id",["instanceId"]="instance",["issuedAtUnixMs"]=now-1000,["expiresAtUnixMs"]=now+60000 };
+   var c=new JObject { ["executionId"]=id,["approvalId"]="approval",["checkpointId"]="checkpoint",["targetTool"]="test_write",["unityToolName"]="test_write",["projectId"]="project-id",["instanceId"]="instance" };
    if(contextToken != null) c["sessionToken"] = contextToken;
    return new PendingInvocation { Lane=InvocationLane.ApprovedWrite,AsyncWrite=true,ExecutionContext=c,Arguments=new JObject(),ToolName="test_write",SessionToken=sessionToken };
  }

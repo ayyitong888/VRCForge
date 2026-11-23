@@ -45,7 +45,7 @@ def test_registered_ensure_preview_to_frozen_plan_to_real_transport(tmp_path, mo
     prepared, _ = registered.request_preparer({**deepcopy(inputs), "projectPath": str(tmp_path)}, None)
     assert prepared["expectedCheckpointAssetPaths"] == paths
     calls = registered.approved_execution_plan_builder(prepared)
-    plan = create_approved_unity_execution_plan(_context(tmp_path, issued=0, expires=9_999_999_999_999), calls)
+    plan = create_approved_unity_execution_plan(_context(tmp_path), calls)
     if drift:
         prepared["expectedCheckpointAssetPaths"] = ["Assets/Unapproved.asset"]
     with bind_approved_unity_execution(plan):

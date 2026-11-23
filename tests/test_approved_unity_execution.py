@@ -10,32 +10,25 @@ import vrchat_blendshape_agent as agent
 from approved_unity_execution import (
     ApprovedUnityExecutionClaimError,
     bind_approved_unity_execution,
+    build_approved_unity_execution_plan,
     create_approved_unity_execution_plan,
-    freeze_approved_unity_execution_plan,
-    validate_frozen_approved_unity_execution_plan,
+    validate_approved_unity_execution_plan,
 )
 from execution_target import execution_target_digest
 from unity_mcp_core_client import UnityMcpCoreConnectionError, UnityMcpCoreError
 
 
-def _context(project: Path, *, issued: int = 1_000, expires: int = 2_000) -> dict[str, object]:
+def _context(project: Path) -> dict[str, object]:
     return {
         "lane": "approved_write",
         "approvalId": "approval-1",
         "checkpointId": "checkpoint-1",
         "targetTool": "gateway-write",
         "projectRoot": str(project),
-        "issuedAtUnixMs": issued,
-        "expiresAtUnixMs": expires,
     }
 
 
-def _external_context(
-    project: Path,
-    *,
-    issued: int = 1_000,
-    expires: int = 2_000,
-) -> dict[str, object]:
+def _external_context(project: Path) -> dict[str, object]:
     target = {"schema": "vrcforge.execution_target.v1", "fixture": "exact"}
     return {
         "lane": "external_mcp_write",
@@ -44,8 +37,6 @@ def _external_context(
         "projectRoot": str(project),
         "executionTarget": target,
         "executionTargetDigest": execution_target_digest(target),
-        "issuedAtUnixMs": issued,
-        "expiresAtUnixMs": expires,
     }
 
 
@@ -91,16 +82,21 @@ def _core_markers(project: Path) -> None:
         marker.write_text("// marker", encoding="utf-8")
 
 
-def test_frozen_plan_is_digest_bound_but_not_a_runtime_capability(tmp_path: Path) -> None:
-    frozen = freeze_approved_unity_execution_plan([("vrc_write", {"value": "汉字"})])
-    validated = validate_frozen_approved_unity_execution_plan(frozen)
+def test_approved_plan_stores_exact_calls_without_hashing_and_is_not_a_runtime_capability(tmp_path: Path) -> None:
+    planned = build_approved_unity_execution_plan(
+        [("vrc_write", {"value": "汉字", "weights": [0.125, -0.0], "nested": [["髪", {"k": [0.5, True]}]]})]
+    )
+    validated = validate_approved_unity_execution_plan(planned)
 
-    assert validated.calls[0].tool_name == "vrc_write"
-    assert validated.plan_digest == frozen["planDigest"]
-    tampered = dict(frozen)
-    tampered["calls"] = [{"toolName": "vrc_other", "argumentsSha256": frozen["calls"][0]["argumentsSha256"]}]
-    with pytest.raises(ValueError, match="digest"):
-        validate_frozen_approved_unity_execution_plan(tampered)
+    assert "planDigest" not in planned
+    assert "sealSha256" not in planned
+    assert "argumentsSha256" not in planned["calls"][0]
+    assert validated[0].tool_name == "vrc_write"
+    assert validated[0].arguments["value"] == "汉字"
+    assert validated[0].arguments["weights"] == [0.125, -0.0]
+    assert validated[0].arguments["nested"] == [["髪", {"k": [0.5, True]}]]
+    with pytest.raises(ValueError, match="schema"):
+        validate_approved_unity_execution_plan({"schema": "bad", "calls": planned["calls"]})
 
 
 def test_external_context_uses_operation_binding_without_internal_approval_state(
@@ -125,55 +121,56 @@ def test_external_context_uses_operation_binding_without_internal_approval_state
         )
 
 
-def test_plan_claim_is_exact_ordered_one_use_and_rejects_drift(tmp_path: Path) -> None:
+def test_plan_claim_is_exact_ordered_one_use_does_not_expire_and_rejects_drift(tmp_path: Path) -> None:
     plan = create_approved_unity_execution_plan(_context(tmp_path), [("vrc_write", {"value": 1})])
 
-    claim = plan.claim("vrc_write", {"value": 1}, tmp_path, now_unix_ms=1_500)
+    claim = plan.claim("vrc_write", {"value": 1}, tmp_path, now_unix_ms=9_999_999)
     assert claim.execution_context["unityToolName"] == "vrc_write"
-    assert claim.execution_context["argumentsSha256"]
+    assert "argumentsSha256" not in claim.execution_context
+    assert "issuedAtUnixMs" not in claim.execution_context
+    assert "expiresAtUnixMs" not in claim.execution_context
     claim.complete()
     with pytest.raises(ApprovedUnityExecutionClaimError, match="consumed"):
-        plan.claim("vrc_write", {"value": 1}, tmp_path, now_unix_ms=1_500)
+        plan.claim("vrc_write", {"value": 1}, tmp_path, now_unix_ms=9_999_999)
 
     tool_plan = create_approved_unity_execution_plan(_context(tmp_path), [("vrc_write", {"value": 1})])
     with pytest.raises(ApprovedUnityExecutionClaimError, match="tool"):
-        tool_plan.claim("vrc_other", {"value": 1}, tmp_path, now_unix_ms=1_500)
+        tool_plan.claim("vrc_other", {"value": 1}, tmp_path)
     with pytest.raises(ApprovedUnityExecutionClaimError, match="arguments"):
-        tool_plan.claim("vrc_write", {"value": 2}, tmp_path, now_unix_ms=1_500)
-    with pytest.raises(ApprovedUnityExecutionClaimError, match="expired"):
-        tool_plan.claim("vrc_write", {"value": 1}, tmp_path, now_unix_ms=2_000)
+        tool_plan.claim("vrc_write", {"value": 2}, tmp_path)
     other_project = tmp_path / "other"
     other_project.mkdir()
     with pytest.raises(ApprovedUnityExecutionClaimError, match="project root drifted"):
-        tool_plan.claim("vrc_write", {"value": 1}, other_project, now_unix_ms=1_500)
+        tool_plan.claim("vrc_write", {"value": 1}, other_project)
 
 
-def test_plan_rejects_cross_thread_claim_and_burns_remaining_calls(tmp_path: Path) -> None:
+def test_plan_allows_cross_thread_claim_and_resumes_from_start_index(tmp_path: Path) -> None:
     plan = create_approved_unity_execution_plan(
         _context(tmp_path),
-        [("vrc_write", {"value": 1})],
+        [("vrc_first", {"step": 1}), ("vrc_second", {"step": 2}), ("vrc_third", {"step": 3})],
+        start_index=1,
     )
-    failures: list[str] = []
+    assert plan.next_index == 1
+    assert [tool for _idx, tool, _args in plan.remaining_calls] == ["vrc_second", "vrc_third"]
+
+    claimed_tools: list[str] = []
 
     def cross_thread_claim() -> None:
-        try:
-            plan.claim("vrc_write", {"value": 1}, tmp_path, now_unix_ms=1_500)
-        except ApprovedUnityExecutionClaimError as exc:
-            failures.append(str(exc))
+        claim = plan.claim("vrc_second", {"step": 2}, tmp_path)
+        claimed_tools.append(claim.execution_context["unityToolName"])
+        claim.complete()
 
     worker = threading.Thread(target=cross_thread_claim)
     worker.start()
     worker.join()
-    assert failures == ["Approved Unity execution cannot cross its handler thread."]
-
-    plan.burn()
-    with pytest.raises(ApprovedUnityExecutionClaimError, match="uncertain and closed"):
-        plan.claim("vrc_write", {"value": 1}, tmp_path, now_unix_ms=1_500)
+    assert claimed_tools == ["vrc_second"]
+    assert plan.next_index == 2
+    assert [tool for _idx, tool, _args in plan.remaining_calls] == ["vrc_third"]
 
 
-def test_frozen_plan_has_a_fixed_call_bound() -> None:
+def test_approved_plan_has_a_fixed_call_bound() -> None:
     with pytest.raises(ValueError, match="too many calls"):
-        freeze_approved_unity_execution_plan(
+        build_approved_unity_execution_plan(
             [("vrc_write", {"index": index}) for index in range(65)]
         )
 
@@ -195,7 +192,7 @@ def test_approved_write_uses_bound_claim_once_and_rejects_explicit_dict(
 
     monkeypatch.setattr(agent, "UnityMcpCoreClient", FakeCoreClient)
     settings = _settings(tmp_path)
-    plan = create_approved_unity_execution_plan(_context(tmp_path, issued=0, expires=9_999_999_999_999), [("vrc_write", {"value": 1})])
+    plan = create_approved_unity_execution_plan(_context(tmp_path), [("vrc_write", {"value": 1})])
     with bind_approved_unity_execution(plan):
         result = agent.invoke_unity_mcp(settings, "vrc_write", {"value": 1})
     assert result.exit_code == 0
@@ -298,7 +295,7 @@ def test_approved_core_upgrade_alone_enables_and_verifies_previous_contract(
 
     monkeypatch.setattr(agent, "UnityMcpCoreClient", PreviousCoreClient)
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_import_unitypackage", arguments)],
     )
     with bind_approved_unity_execution(plan):
@@ -329,7 +326,7 @@ def test_approved_write_transport_failure_is_uncertain_and_never_retries(
             raise UnityMcpCoreConnectionError("Unity MCP Core connection failed.")
 
     monkeypatch.setattr(agent, "UnityMcpCoreClient", FailingCoreClient)
-    plan = create_approved_unity_execution_plan(_context(tmp_path, issued=0, expires=9_999_999_999_999), [("vrc_write", {"value": 1})])
+    plan = create_approved_unity_execution_plan(_context(tmp_path), [("vrc_write", {"value": 1})])
     with bind_approved_unity_execution(plan):
         with pytest.raises(agent.UnityMcpError, match="single transport attempt") as raised:
             agent.invoke_unity_mcp(
@@ -372,7 +369,7 @@ def test_approved_write_waits_for_missing_core_descriptor_before_claim(
     monkeypatch.setattr(agent.time, "sleep", restore_descriptor)
     monkeypatch.setattr(agent, "UnityMcpCoreClient", FakeCoreClient)
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_write", {"value": 1})],
     )
 
@@ -388,7 +385,7 @@ def test_approved_write_waits_for_missing_core_descriptor_before_claim(
 def test_missing_core_descriptor_is_a_known_pre_route_no_mutation_failure(tmp_path: Path) -> None:
     _core_markers(tmp_path)
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_write", {"value": 1})],
     )
 
@@ -543,7 +540,7 @@ def test_approved_write_contract_failure_is_terminal_but_still_uncertain(
 
     monkeypatch.setattr(agent, "UnityMcpCoreClient", InvalidCoreClient)
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_write", {"value": 1})],
     )
 
@@ -583,7 +580,7 @@ def test_approved_write_preserves_a_bounded_safe_core_rejection_reason(
 
     monkeypatch.setattr(agent, "UnityMcpCoreClient", RejectingCoreClient)
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_write", {"value": 1})],
     )
     with bind_approved_unity_execution(plan):
@@ -630,7 +627,7 @@ def test_managed_write_can_preserve_structured_unity_handler_failure(
 
     monkeypatch.setattr(agent, "UnityMcpCoreClient", RejectingCoreClient)
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_write", {"value": 1})],
     )
 
@@ -723,7 +720,7 @@ def test_bound_plan_does_not_consume_the_direct_read_lane(
 
     monkeypatch.setattr(agent, "UnityMcpCoreClient", FakeCoreClient)
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_write", {"value": 1})],
     )
     with bind_approved_unity_execution(plan):

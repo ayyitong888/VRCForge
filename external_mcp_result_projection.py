@@ -493,9 +493,7 @@ def project_tool(tool: Mapping[str, Any], *, mode: str) -> dict[str, Any]:
                     "targetTool": {"type": "string"},
                     "argumentsDigest": {"type": "string"},
                     "executionTargetDigest": {"type": "string"},
-                    "planDigest": {"type": "string"},
                     "toolDefinitionDigest": {"type": "string"},
-                    "expiresAt": {"type": "string"},
                     "decisionSurface": {"type": "string"},
                 },
             }

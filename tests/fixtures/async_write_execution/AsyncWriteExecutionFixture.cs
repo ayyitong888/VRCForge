@@ -58,15 +58,12 @@ public static class AsyncWriteExecutionFixture
             const string tool = "vrc_set_gameobject_active";
             var arguments = new JObject { ["gameObjectPath"] = "AsyncWriteTarget", ["active"] = false };
             string executionId = "fixture-" + Guid.NewGuid().ToString("N");
-            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var context = new JObject {
                 ["executionId"] = executionId, ["approvalId"] = "isolated-fixture",
                 ["checkpointId"] = Path.Combine(output, "before.unity"),
                 ["targetTool"] = tool, ["unityToolName"] = tool,
-                ["argumentsSha256"] = (string)Call(Server, "ComputeCanonicalJsonHash", arguments),
                 ["projectId"] = (string)Server.GetField("descriptorProjectId", Static).GetValue(null),
-                ["instanceId"] = (string)Server.GetField("descriptorInstanceId", Static).GetValue(null),
-                ["issuedAtUnixMs"] = now - 1000, ["expiresAtUnixMs"] = now + 60000
+                ["instanceId"] = (string)Server.GetField("descriptorInstanceId", Static).GetValue(null)
             };
             var pending = Activator.CreateInstance(Server.GetNestedType("PendingInvocation", BindingFlags.NonPublic), true);
             Set(pending, "ToolName", tool);

@@ -4893,6 +4893,8 @@ async def app_agent_approve_and_execute(
 
     def execute_approved(approved: dict[str, Any]) -> dict[str, Any]:
         approval = approved.get("approval") if isinstance(approved, dict) else None
+        if isinstance(approved, dict) and approved.get("alreadyApplied") and isinstance(approved.get("execution"), dict):
+            return copy.deepcopy(approved["execution"])
         if not isinstance(approval, dict) or not approved.get("ok"):
             return {}
         if approval.get("targetTool") == "vrcforge_shell_execute":
@@ -4930,6 +4932,8 @@ async def app_agent_approve_and_execute(
                 "approval": approved.get("approval"),
                 "execution": execution or None,
             }
+            if isinstance(approved, dict) and approved.get("alreadyApplied"):
+                return result
             terminal_approval = ensure_dict(ensure_dict(execution).get("approval"))
             if not terminal_approval:
                 terminal_approval = ensure_dict(approved.get("approval"))
@@ -15786,10 +15790,24 @@ def _execute_prepared_scene_view_capture(
     captures: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     first_failure: dict[str, Any] | None = None
+    active_plan = current_approved_unity_execution()
+    start_index = int(getattr(active_plan, "next_index", 0) or 0) if active_plan is not None else 0
     for index, (expected_tool, expected_arguments) in enumerate(expected_calls):
         tool_name, tool_arguments = prepared_call(arguments, index)
         if tool_name != expected_tool or tool_arguments != expected_arguments:
             raise RuntimeError("Prepared screenshot Core call drifted after approval.")
+        if index < start_index:
+            prior_path = Path(expected_arguments["outputPath"]).resolve()
+            if prior_path.is_file() and prior_path.stat().st_size > 0:
+                captures.append({
+                    "imagePath": str(prior_path),
+                    "imageUrl": to_artifact_url(str(prior_path)),
+                    "capture": {"imagePath": str(prior_path)},
+                    "rotation": {},
+                    "captureScope": str(expected_arguments["captureScope"]).strip().lower(),
+                    **({"angle": angles[index]} if angles else {}),
+                })
+            continue
         result = invoke_unity_mcp(settings, tool_name, tool_arguments, preserve_tool_error=True)
         payload = ensure_dict_payload(extract_tool_result_payload(result), "vision capture")
         if result.exit_code != 0 or payload.get("ok") is False or payload.get("success") is False:
@@ -15804,6 +15822,8 @@ def _execute_prepared_scene_view_capture(
             failures.append(failure_record)
             if first_failure is None:
                 first_failure = payload
+            if active_plan is not None:
+                break
             continue
         image_path = str(payload.get("imagePath") or expected_arguments["outputPath"])
         approved_path = Path(expected_arguments["outputPath"]).resolve()

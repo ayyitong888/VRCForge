@@ -191,9 +191,9 @@ from background_goal_runtime import (
 )
 from approved_unity_execution import (
     bind_approved_unity_execution,
+    build_approved_unity_execution_plan,
     create_approved_unity_execution_plan,
-    freeze_approved_unity_execution_plan,
-    validate_frozen_approved_unity_execution_plan,
+    validate_approved_unity_execution_plan,
 )
 from agent_mcp_2026 import Mcp2026Router, McpWriteReceiptUnavailable, create_agent_mcp_2026_asgi_app, is_write_receipt_alias
 from avatar_composition_workflow_skills import (
@@ -1243,7 +1243,6 @@ class AgentGateway:
                     requested_arguments=ensure_dict(task_context.get("requestedArguments")),
                     approved_arguments=request.arguments,
                     approved_project_root=str(extract_project_root(request.arguments) or ""),
-                    plan_digest="",
                 )
                 if bound_policy is None:
                     task_context.pop("checkpointUserPolicy", None)
@@ -4645,9 +4644,6 @@ class AgentGateway:
         request_arguments_digest: str,
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
-        config = self.ensure_config()
-        ttl_seconds = max(30, min(int(config.approval_timeout_seconds or 600), 900))
-        expires_at = now + timedelta(seconds=ttl_seconds)
         operation_id = f"mcpop_{now.strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(8)}"
         prepared_arguments = ensure_dict(prepared.get("arguments"))
         execution_target_value = prepared_arguments.get("executionTarget")
@@ -4659,11 +4655,6 @@ class AgentGateway:
                 else ""
             )
         )
-        plan_digest = str(
-            prepared.get("planDigest")
-            or ensure_dict(prepared.get("approvedUnityExecutionPlan")).get("planDigest")
-            or ""
-        )
         tool_definition_digest = str(prepared.get("toolDefinitionDigest") or "")
         record = {
             "operationId": operation_id,
@@ -4671,19 +4662,15 @@ class AgentGateway:
             "argumentsDigest": request_arguments_digest,
             "preparedArgumentsDigest": str(prepared.get("argumentsDigest") or ""),
             "executionTargetDigest": bound_execution_target_digest,
-            "planDigest": plan_digest,
             "toolDefinitionDigest": tool_definition_digest,
             "createdAt": now.isoformat(),
             "createdEpoch": now.timestamp(),
-            "expiresAt": expires_at.isoformat(),
-            "expiresEpoch": expires_at.timestamp(),
             "prepared": dict(prepared),
         }
         with self._lock:
-            self._prune_external_mcp_confirmations_locked(now.timestamp())
             if len(self._external_mcp_write_confirmations) >= EXTERNAL_MCP_CONFIRMATION_MAX_PENDING:
                 raise AgentGatewayError(
-                    "Too many external MCP confirmations are pending. Let one expire or finish it first.",
+                    "Too many external MCP confirmations are pending. Finish or dismiss one first.",
                     status_code=429,
                 )
             self._external_mcp_write_confirmations[operation_id] = record
@@ -4708,9 +4695,7 @@ class AgentGateway:
             "targetTool": record["targetTool"],
             "argumentsDigest": record["argumentsDigest"],
             "executionTargetDigest": record["executionTargetDigest"],
-            "planDigest": record["planDigest"],
             "toolDefinitionDigest": record["toolDefinitionDigest"],
-            "expiresAt": record["expiresAt"],
             "decisionSurface": "vrcforge_app",
         }
         return public_tool_receipt({
@@ -4760,21 +4745,18 @@ class AgentGateway:
     ) -> dict[str, Any]:
         operation_id = str(confirmation.get("operationId") or "").strip()
         supplied_digest = str(confirmation.get("argumentsDigest") or "").strip()
-        now_epoch = datetime.now(timezone.utc).timestamp()
         with self._lock:
-            self._prune_external_mcp_confirmations_locked(now_epoch)
             record = self._external_mcp_write_confirmations.get(operation_id)
             if record is None:
                 return self._invalid_external_mcp_confirmation(
                     target_tool,
-                    "The confirmation operation is missing, expired, or already consumed.",
+                    "The confirmation operation is missing or already consumed.",
                 )
             expected_target = str(record.get("targetTool") or "")
             expected_digest = str(record.get("argumentsDigest") or "")
             expected_execution_target_digest = str(
                 record.get("executionTargetDigest") or ""
             )
-            expected_plan_digest = str(record.get("planDigest") or "")
             expected_tool_definition_digest = str(
                 record.get("toolDefinitionDigest") or ""
             )
@@ -4794,7 +4776,6 @@ class AgentGateway:
             supplied_execution_target_digest = str(
                 confirmation.get("executionTargetDigest") or ""
             )
-            supplied_plan_digest = str(confirmation.get("planDigest") or "")
             supplied_tool_definition_digest = str(
                 confirmation.get("toolDefinitionDigest") or ""
             )
@@ -4809,13 +4790,6 @@ class AgentGateway:
                     and not hmac.compare_digest(
                         supplied_execution_target_digest,
                         expected_execution_target_digest,
-                    )
-                )
-                or (
-                    expected_plan_digest
-                    and not hmac.compare_digest(
-                        supplied_plan_digest,
-                        expected_plan_digest,
                     )
                 )
                 or (
@@ -4938,12 +4912,10 @@ class AgentGateway:
             "preview": prepared.get("preview"),
             **({"taskContext": {"checkpointUserPolicy": checkpoint_policy}} if checkpoint_policy else {}),
             "createdAt": record["createdAt"],
-            "expiresAt": record["expiresAt"],
         })
 
     def list_external_mcp_pending_confirmations(self) -> list[dict[str, Any]]:
         with self._lock:
-            self._prune_external_mcp_confirmations_locked(datetime.now(timezone.utc).timestamp())
             return [
                 self._external_mcp_approval_view(record)
                 for record in self._external_mcp_write_confirmations.values()
@@ -4956,10 +4928,9 @@ class AgentGateway:
         if decision not in {"approve", "reject"}:
             raise AgentGatewayError("An external request can only be approved or rejected.", status_code=400)
         with self._lock:
-            self._prune_external_mcp_confirmations_locked(datetime.now(timezone.utc).timestamp())
             record = self._external_mcp_write_confirmations.get(operation_id)
             if record is None or record.get("desktopDecision"):
-                raise AgentGatewayError("This external request expired or was already reviewed.", status_code=409)
+                raise AgentGatewayError("This external request was not found or was already reviewed.", status_code=409)
             approval = self._external_mcp_approval_view(record)
             actual_project_root = approval["projectRoot"]
             normalize = command_safety.normalize_filesystem_path
@@ -4973,13 +4944,7 @@ class AgentGateway:
         return {"ok": True, "approval": approval}
 
     def _prune_external_mcp_confirmations_locked(self, now_epoch: float) -> None:
-        expired = [
-            operation_id
-            for operation_id, record in self._external_mcp_write_confirmations.items()
-            if float(record.get("expiresEpoch") or 0) <= now_epoch
-        ]
-        for operation_id in expired:
-            self._external_mcp_write_confirmations.pop(operation_id, None)
+        del now_epoch
 
     def _invalid_external_mcp_confirmation(self, tool: str, error: str) -> dict[str, Any]:
         error_object = build_external_tool_error(

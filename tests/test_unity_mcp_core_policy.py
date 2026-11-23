@@ -223,14 +223,16 @@ def test_approved_write_uses_process_bound_one_use_context_without_file_bootstra
     assert "TryPairBackendPeer" not in SERVER[SERVER.index("private static JObject InvokeTool") :]
     assert "ValidateApprovedExecutionContext" in SERVER
     assert "ConsumeApprovedExecutionId" in SERVER
-    assert '"argumentsSha256"' in SERVER
+    assert '"argumentsSha256"' not in SERVER
     assert '"checkpointId"' in SERVER
-    assert "ConsumedExecutionExpirations" in SERVER
-    assert "PurgeExpiredExecutionIds" in SERVER
-    assert "ConsumedExecutionExpirations.Count >= MaxConsumedExecutionIds" in SERVER
-    assert "ConsumedExecutionExpirations.Remove(expired.Key)" in SERVER
-    assert "ConsumedExecutionIds.Remove(ConsumedExecutionOrder.Dequeue())" not in SERVER
-    assert "now >= expiresAt" in SERVER
+    assert "ConsumedExecutionExpirations" not in SERVER
+    assert "PurgeExpiredExecutionIds" not in SERVER
+    assert "ConsumedExecutionIds" in SERVER
+    assert "ConsumedExecutionIds.Count >= MaxConsumedExecutionIds" in SERVER
+    assert "ConsumedExecutionIds.Remove(oldest)" in SERVER
+    assert "ConsumedExecutionOrder.Dequeue()" in SERVER
+    assert "ApprovedExecutionMaxLifetimeMilliseconds" not in SERVER
+    assert "now >= expiresAt" not in SERVER
 
 
 def test_external_mcp_write_shares_only_exact_one_use_core_authority() -> None:
@@ -246,17 +248,20 @@ def test_external_mcp_write_shares_only_exact_one_use_core_authority() -> None:
         "internal_fields_present",
         "tool_not_approved",
         "tool_mismatch",
-        "arguments_hash_invalid",
-        "arguments_mismatch",
         "project_mismatch",
         "instance_mismatch",
-        "lifetime_invalid",
-        "not_yet_valid",
-        "expired",
         "replayed",
         "context_invalid",
     ):
         assert f'failureCode = "{failure_code}"' in SERVER
+    for removed_code in (
+        "arguments_hash_invalid",
+        "arguments_mismatch",
+        "lifetime_invalid",
+        "not_yet_valid",
+        "expired",
+    ):
+        assert f'failureCode = "{removed_code}"' not in SERVER
     assert "was rejected before the Unity tool started" in SERVER
     revalidation = SERVER[
         SERVER.index("private static bool IsInvocationStillAuthorized") :
@@ -266,19 +271,9 @@ def test_external_mcp_write_shares_only_exact_one_use_core_authority() -> None:
     assert "ConsumeApprovedExecutionId" in revalidation
 
 
-def test_managed_argument_hash_is_cross_runtime_and_float_bit_exact() -> None:
-    hashing = SERVER[
-        SERVER.index("private static string ComputeCanonicalJsonHash") :
-        SERVER.index("private static void CancelPendingInvocations")
-    ]
-    assert "AppendCanonicalArgumentToken" in hashing
-    assert "BitConverter.DoubleToInt64Bits" in hashing
-    assert 'bits.ToString("x16", CultureInfo.InvariantCulture)' in hashing
-    assert "Convert.ToBase64String" in hashing
-    assert "properties.Sort((left, right) => string.CompareOrdinal" in hashing
-    assert "GetBytes(left.Name)" in hashing
-    assert "GetBytes(right.Name)" in hashing
-    assert "CanonicalizeJson" not in hashing
+def test_core_server_omits_canonical_json_hash_check() -> None:
+    assert "ComputeCanonicalJsonHash" not in SERVER
+    assert "AppendCanonicalArgumentToken" not in SERVER
 
 
 def test_only_mcp_2026_protocol_and_newline_transport_are_present() -> None:

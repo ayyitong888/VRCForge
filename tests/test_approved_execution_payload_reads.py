@@ -40,7 +40,7 @@ def test_payload_read_preserves_exact_pending_write(tmp_path, monkeypatch, name,
     settings.export_tool_name = "vrc_export_blendshapes"
     write = {"avatarPath": "Avatar", "saveAssets": True, "adjustments": []}
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999), [("vrc_apply_blendshapes", write)])
+        _context(tmp_path), [("vrc_apply_blendshapes", write)])
     with bind_approved_unity_execution(plan):
         # Use the actual live-context export entrypoint for the reported failure.
         if name == "vrc_export_blendshapes":
@@ -61,10 +61,10 @@ def test_output_or_unknown_fields_still_require_exact_write_claim(tmp_path, monk
     _descriptor(tmp_path)
     monkeypatch.setattr(agent, "UnityMcpCoreClient", lambda *_a, **_k: pytest.fail("unexpected Core transport"))
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999), [("vrc_apply_blendshapes", {})])
+        _context(tmp_path), [("vrc_apply_blendshapes", {})])
     with bind_approved_unity_execution(plan):
         for changed in ({**arguments, "outputPath": "Assets/output.json"}, {**arguments, "extra": False}):
-            with pytest.raises(agent.UnityMcpError, match="does not match the frozen plan"):
+            with pytest.raises(agent.UnityMcpError, match="does not match the approved plan"):
                 agent.invoke_unity_mcp(_settings(tmp_path), name, changed)
     assert not plan.consumed
 
@@ -85,7 +85,7 @@ def test_explicitly_frozen_read_keeps_order_and_exact_arguments(tmp_path, monkey
     scan = {"avatarPath": "Avatar", "outputPath": "", "refreshAssets": False}
     write = {"avatarPath": "Avatar", "saveAssets": True, "changes": []}
     plan = create_approved_unity_execution_plan(
-        _context(tmp_path, issued=0, expires=9_999_999_999_999),
+        _context(tmp_path),
         [("vrc_scan_avatar_materials", scan), ("vrc_apply_material_tuning", write)])
     with bind_approved_unity_execution(plan):
         with pytest.raises(agent.UnityMcpError, match="arguments do not match"):
@@ -131,7 +131,7 @@ def test_face_handler_live_export_then_exact_write_and_readback(tmp_path, monkey
     service._ports = replace(original, resolve_live_context=context, invoke_unity=agent.invoke_unity_mcp,
                              serialize_result=lambda result: {"exitCode": result.exit_code}, verify_live_changes=verify)
     prepared, _ = service.prepare_face_tuning({"avatar": "Avatar/Path", "instruction": "test", "mock_execute": False}, None)
-    plan = create_approved_unity_execution_plan(_context(tmp_path, issued=0, expires=9_999_999_999_999), build_prepared_execution_plan(prepared))
+    plan = create_approved_unity_execution_plan(_context(tmp_path), build_prepared_execution_plan(prepared))
     if drift:
         live["weight"] = 12.0
     with bind_approved_unity_execution(plan):

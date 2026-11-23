@@ -148,7 +148,7 @@ def test_external_confirmation_shows_quote_rejects_other_session_and_consumes_on
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("change", ["session", "project", "arguments", "plan"])
+@pytest.mark.parametrize("change", ["session", "project", "arguments"])
 def test_external_prepared_skip_stays_bound_to_exact_write(tmp_path, change):
     gateway, project, _, calls = fixture_gateway(tmp_path)
     service = gateway.approval_transactions
@@ -159,7 +159,7 @@ def test_external_prepared_skip_stays_bound_to_exact_write(tmp_path, change):
     if change == "session":
         session = "external:other"
     else:
-        policy_key = {"project": "projectRoot", "arguments": "approvedArgumentsSha256", "plan": "approvedPlanDigest"}[change]
+        policy_key = {"project": "projectRoot", "arguments": "approvedArgumentsDigest"}[change]
         prepared["checkpointUserPolicy"][policy_key] = "different"
     with pytest.raises(AgentGatewayError, match="does not match"):
         service.execute_prepared_external_mcp_write(prepared, external_session_id=session)

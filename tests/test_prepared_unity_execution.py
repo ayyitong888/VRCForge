@@ -42,22 +42,17 @@ def test_non_json_arguments_or_evidence_are_rejected():
         install_prepared_calls({}, [("vrc_x", {})], {"bad": math.inf})
 
 
-@pytest.mark.parametrize("field", ["callsSha256", "evidenceSha256", "sealSha256"])
-def test_tampered_seal_is_rejected(field):
-    sealed = install_prepared_calls({}, [("vrc_x", {"value": 1})], {"proof": True})
-    sealed[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY][field] = "0" * 64
-    with pytest.raises(ValueError, match="digest"):
-        build_prepared_execution_plan(sealed)
+def test_stored_plan_contains_no_triple_sha256_seal_and_returns_independent_copies():
+    sealed = install_prepared_calls({}, [("vrc_x", {"nested": {"value": 1}})], {"proof": True})
+    payload = sealed[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]
+    assert set(payload) == {"schema", PREPARED_CALLS_KEY, "evidence"}
+    assert "callsSha256" not in payload
+    assert "evidenceSha256" not in payload
+    assert "sealSha256" not in payload
 
-
-def test_tampered_call_content_is_rejected_and_returned_calls_are_independent():
-    sealed = install_prepared_calls({}, [("vrc_x", {"nested": {"value": 1}})], {})
     first = prepared_call(sealed)
     first[1]["nested"]["value"] = 9
     assert prepared_call(sealed) == ("vrc_x", {"nested": {"value": 1}})
-    sealed[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY][PREPARED_CALLS_KEY][0]["arguments"]["nested"]["value"] = 2
-    with pytest.raises(ValueError, match="calls digest"):
-        prepared_call(sealed)
 
 
 def test_invalid_indexes_are_rejected():

@@ -142,7 +142,7 @@ def test_parameter_optimization_preparer_uses_full_project_checkpoint(checkpoint
 
 def test_user_tool_install_revalidates_prepared_package_before_full_project_checkpoint(checkpoint_server, monkeypatch):
     server, root, prepared = checkpoint_server
-    arguments = {"projectPath": str(root), "packageId": "fixture.package", "preparedPlan": {"planDigest": "a" * 64}}
+    arguments = {"projectPath": str(root), "packageId": "fixture.package", "preparedPlan": {"calls": []}}
     monkeypatch.setattr(server, "prepare_install", lambda values, _preview, _service: (dict(values), {}))
     result = server.prepare_authoritative_unity_checkpoint_sync(
         root, {**arguments, "_checkpointTargetTool": "vrcforge_install_user_unity_tools"},

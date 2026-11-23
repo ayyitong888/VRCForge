@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from approved_unity_execution import freeze_approved_unity_execution_plan
+from approved_unity_execution import build_approved_unity_execution_plan
 
 
 def test_status_query_reconciles_the_exact_host_import_receipt(monkeypatch):
@@ -46,7 +46,7 @@ def receipt(tmp_path):
     (project / "Assets/Model.prefab.meta").write_bytes(meta)
     call = {"projectPath": str(project), "unityPackagePath": str(package), "expectedSha256": hashlib.sha256(package.read_bytes()).hexdigest(),
             "expectedSize": package.stat().st_size, "expectedAssetPaths": ["Assets/Model.prefab"], "interactive": False}
-    plan = freeze_approved_unity_execution_plan([("vrc_import_unitypackage", call),
+    plan = build_approved_unity_execution_plan([("vrc_import_unitypackage", call),
         ("vrc_refresh_asset_database", {"projectPath": str(project), "resolvePackages": False, "packageResolveTimeoutSeconds": 120})])
     context = {"sessionId": "session", "turnId": "turn", "actionId": "action", "tool": "vrcforge_import_outfit_package"}
     approval = {"id": "approval", "status": "failed", "targetTool": context["tool"], "projectRoot": str(project),
@@ -86,7 +86,7 @@ def test_exact_receipt_and_persisted_content_prove_only_partial_import(receipt):
     assert receipt.package.exists()
 
 
-@pytest.mark.parametrize("failure", ["project", "job", "operation", "session", "action", "tool", "duplicate", "pending", "commit", "plan_hash", "multi_import", "content", "guid", "source", "job_time", "restore_attempt", "missing_job_witness"])
+@pytest.mark.parametrize("failure", ["project", "job", "operation", "session", "action", "tool", "duplicate", "pending", "commit", "plan_calls", "multi_import", "content", "guid", "source", "job_time", "restore_attempt", "missing_job_witness"])
 def test_incomplete_or_conflicting_evidence_keeps_recovery_blocked(receipt, failure):
     if failure == "project": receipt.status["projectPath"] = str(receipt.root / "Other")
     elif failure == "job": receipt.event["steps"][0]["result"]["jobId"] = "b" * 32
@@ -97,10 +97,10 @@ def test_incomplete_or_conflicting_evidence_keeps_recovery_blocked(receipt, fail
     elif failure == "duplicate": receipt.event["steps"].append(copy.deepcopy(receipt.event["steps"][0]))
     elif failure == "pending": receipt.status["pending"] = True
     elif failure == "commit": receipt.status["commitState"] = "unknown"
-    elif failure == "plan_hash": receipt.approval["approvedUnityExecutionPlan"]["planDigest"] = "b" * 64
+    elif failure == "plan_calls": receipt.approval["approvedUnityExecutionPlan"]["calls"][0]["arguments"]["expectedSha256"] = "b" * 64
     elif failure == "multi_import":
         calls = receipt.approval["approvedUnityExecutionPlan"]["calls"]
-        receipt.approval["approvedUnityExecutionPlan"] = freeze_approved_unity_execution_plan([calls[0], *calls])
+        receipt.approval["approvedUnityExecutionPlan"] = build_approved_unity_execution_plan([calls[0], *calls])
     elif failure == "content": (receipt.project / "Assets/Model.prefab").write_bytes(b"different")
     elif failure == "guid": (receipt.project / "Assets/Model.prefab.meta").write_text("guid: " + "2" * 32)
     elif failure == "source": receipt.package.write_bytes(b"different")

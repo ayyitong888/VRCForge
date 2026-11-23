@@ -73,9 +73,7 @@ def test_external_write_schema_accepts_returned_confirmation(mode: str) -> None:
         "targetTool": "vrcforge_set_property",
         "argumentsDigest": "a" * 64,
         "executionTargetDigest": "b" * 64,
-        "planDigest": "c" * 64,
         "toolDefinitionDigest": "d" * 64,
-        "expiresAt": "2026-11-04T10:00:00+00:00",
         "decisionSurface": "vrcforge_app",
     }
 
@@ -132,9 +130,7 @@ def test_reported_write_workflows_accept_confirmation_in_external_manifest(catal
         "targetTool": name,
         "argumentsDigest": "a" * 64,
         "executionTargetDigest": "b" * 64,
-        "planDigest": "c" * 64,
         "toolDefinitionDigest": "d" * 64,
-        "expiresAt": "2026-11-04T10:00:00+00:00",
         "decisionSurface": "vrcforge_app",
     }
 

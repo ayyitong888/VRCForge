@@ -88,8 +88,6 @@ def test_manual_owner_verifies_in_fresh_read_context_after_approved_write(
             "checkpointId": "checkpoint-test",
             "projectRoot": str(tmp_path),
             "targetTool": "vrcforge_apply_blendshapes",
-            "issuedAtUnixMs": 0,
-            "expiresAtUnixMs": 4_000_000_000_000,
         },
         [
             ("vrc_apply_blendshapes", prepared_call(prepared)[1]),

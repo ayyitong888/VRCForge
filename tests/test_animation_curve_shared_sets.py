@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import jsonschema
 import pytest
 import dashboard_server as server
-from approved_unity_execution import freeze_approved_unity_execution_plan
+from approved_unity_execution import build_approved_unity_execution_plan
 from unity_execution_plans_scene import build_scene_execution_plan
 from unity_shared_input_schemas import ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA as SCHEMA
 
@@ -41,9 +41,9 @@ def test_handler_and_approved_plan_expand_to_same_exact_call(monkeypatch,preview
     shared_plan=build_scene_execution_plan(TARGET,params)
     original_plan=build_scene_execution_plan(TARGET,inline(params))
     assert shared_plan==original_plan
-    assert freeze_approved_unity_execution_plan(shared_plan)==freeze_approved_unity_execution_plan(original_plan)
+    assert build_approved_unity_execution_plan(shared_plan)==build_approved_unity_execution_plan(original_plan)
     changed=copy.deepcopy(params);changed['curveSets'][0][0]['constantFloat']=43
-    assert freeze_approved_unity_execution_plan(build_scene_execution_plan(TARGET,changed))!=freeze_approved_unity_execution_plan(shared_plan)
+    assert build_approved_unity_execution_plan(build_scene_execution_plan(TARGET,changed))!=build_approved_unity_execution_plan(shared_plan)
 
 def invalid_cases():
     for ref in [-1,1,True,'',None]:

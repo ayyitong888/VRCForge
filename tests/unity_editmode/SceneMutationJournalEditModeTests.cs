@@ -920,7 +920,6 @@ namespace VRCForge.Tests.EditMode
                     ["propertyPath"] = "intensity",
                     ["value"] = 9.5f
                 };
-                var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 var writeRequest = new JObject
                 {
                     ["jsonrpc"] = "2.0",
@@ -946,12 +945,9 @@ namespace VRCForge.Tests.EditMode
                                 ["checkpointId"] = "ckpt_compile_wait",
                                 ["targetTool"] = "vrc_set_property",
                                 ["unityToolName"] = "vrc_set_property",
-                                ["argumentsSha256"] = VRCForgeMcpCoreServer.ComputeCanonicalJsonHashForTesting(args),
                                 ["projectId"] = projectId,
                                 ["instanceId"] = instanceId,
-                                ["sessionToken"] = sessionToken,
-                                ["issuedAtUnixMs"] = nowMs - 1000,
-                                ["expiresAtUnixMs"] = nowMs + 60000
+                                ["sessionToken"] = sessionToken
                             }
                         }
                     }
@@ -981,6 +977,108 @@ namespace VRCForge.Tests.EditMode
             finally
             {
                 VRCForgeMcpCoreServer.SimulateIsCompilingForTesting = false;
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = null;
+                VRCForgeMcpCoreServer.Stop();
+                VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+            }
+        }
+
+        [Test]
+        public void ApprovedExecution_ExecutesCjkFloatAndNestedArrayPayloads_WithoutHashOrExpiry()
+        {
+            VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+            var projectId = VRCForgeMcpCoreServer.ComputeProjectIdForTesting();
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var go = new GameObject("衣装テスト_中文");
+            var light = go.AddComponent<Light>();
+            light.intensity = 1f;
+
+            try
+            {
+                VRCForgeMcpCoreServer.Start();
+                var instanceId = VRCForgeMcpCoreServer.CurrentInstanceId;
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
+                    new VRCForgeMcpPeerProcessEvidence(4242, "vrcforge_backend", "D:\\app\\vrcforge_backend.exe", 123456L);
+
+                object session = null;
+                var discoverResp = VRCForgeMcpCoreServer.HandleMessageForTesting(new JObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = 1,
+                    ["method"] = "server/discover",
+                    ["params"] = new JObject
+                    {
+                        ["_meta"] = new JObject
+                        {
+                            ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                            ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
+                            ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
+                        }
+                    }
+                }, ref session);
+                var sessionToken = discoverResp["result"].Value<string>("sessionToken");
+
+                var args = new JObject
+                {
+                    ["gameObjectPath"] = "衣装テスト_中文",
+                    ["componentType"] = "UnityEngine.Light",
+                    ["componentIndex"] = 0,
+                    ["propertyPath"] = "intensity",
+                    ["value"] = 0.125,
+                    ["extraFloats"] = new JArray { 0.125, -0.0, 1.5 },
+                    ["nestedPayloads"] = new JArray
+                    {
+                        new JArray { 1, 2.5 },
+                        new JArray { "髪", new JObject { ["k"] = new JArray { 0.5, true } } }
+                    }
+                };
+                var writeRequest = new JObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = 2,
+                    ["method"] = "tools/call",
+                    ["params"] = new JObject
+                    {
+                        ["name"] = "vrc_set_property",
+                        ["arguments"] = args,
+                        ["_meta"] = new JObject
+                        {
+                            ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                            ["io.vrcforge/protocolRange"] = new JObject { ["minimum"] = "2026-07-28", ["maximum"] = "2026-07-28" },
+                            ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
+                            ["io.modelcontextprotocol/clientInfo"] = new JObject { ["name"] = "VRCForge FastAPI", ["version"] = VRCForgeMcpToolContract.ProductVersion },
+                            ["io.vrcforge/projectBinding"] = new JObject { ["projectId"] = projectId, ["instanceId"] = instanceId },
+                            ["io.vrcforge/sessionToken"] = sessionToken,
+                            ["io.vrcforge/approvedExecution"] = new JObject
+                            {
+                                ["lane"] = "approved_write",
+                                ["executionId"] = "exec_cjk_float_" + Guid.NewGuid().ToString("N"),
+                                ["approvalId"] = "appr_cjk_float",
+                                ["checkpointId"] = "ckpt_cjk_float",
+                                ["targetTool"] = "vrc_set_property",
+                                ["unityToolName"] = "vrc_set_property",
+                                ["projectId"] = projectId,
+                                ["instanceId"] = instanceId,
+                                ["sessionToken"] = sessionToken
+                            }
+                        }
+                    }
+                };
+
+                var writeTask = Task.Run(() => VRCForgeMcpCoreServer.HandleMessageForTesting(writeRequest, ref session));
+                Assert.IsTrue(
+                    SpinWait.SpinUntil(() => VRCForgeMcpCoreServer.PendingInvocationCountForTesting > 0, TimeSpan.FromSeconds(5)),
+                    "Write request should enter PendingInvocations queue");
+                VRCForgeMcpCoreServer.DrainForTesting();
+                Assert.IsTrue(writeTask.Wait(TimeSpan.FromSeconds(5)), "Write should execute on main thread");
+                var resp = writeTask.Result;
+                Assert.IsFalse(resp["result"].Value<bool>("isError"), $"Unexpected error: {resp}");
+                Assert.AreEqual(0.125f, light.intensity, 1e-5f);
+            }
+            finally
+            {
                 VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = null;
                 VRCForgeMcpCoreServer.Stop();
                 VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);

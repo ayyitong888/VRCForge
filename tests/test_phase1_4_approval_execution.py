@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import dashboard_server
+from agent_gateway import AgentGateway
+from approved_unity_execution import current_approved_unity_execution
+
+
+def _create_project(root: Path) -> Path:
+    project = root / "UnityProject"
+    (project / "Assets").mkdir(parents=True)
+    (project / "Packages").mkdir()
+    (project / "ProjectSettings").mkdir()
+    (project / "Assets" / "baseline.txt").write_text("before", encoding="utf-8")
+    (project / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text(
+        "m_EditorVersion: 2022.3.22f1\n",
+        encoding="utf-8",
+    )
+    return project
+
+
+def _new_gateway(tmp_path: Path, name: str = "gw") -> AgentGateway:
+    gateway = AgentGateway(tmp_path / name / "config.json", tmp_path / name / "audit")
+    config = gateway.ensure_config()
+    config.enabled = True
+    gateway.save_config(config)
+    gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
+    return gateway
+
+
+def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    clock = [1_700_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    project = _create_project(tmp_path)
+    gateway = _new_gateway(tmp_path, "expiry")
+    service = gateway.approval_transactions
+
+    def planned_handler(_arguments: dict[str, Any]) -> dict[str, Any]:
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        for _idx, tool_name, tool_args in plan.remaining_calls:
+            claim = plan.claim(tool_name, tool_args, project)
+            assert "issuedAtUnixMs" not in claim.execution_context
+            assert "expiresAtUnixMs" not in claim.execution_context
+            claim.complete()
+        return {"status": "done", "executed": True, "readbackVerified": True, "readback": {"name": "Waited"}}
+
+    service.register_write_handler(
+        "vrcforge_long_wait_write",
+        "Long wait write",
+        "high",
+        planned_handler,
+        external_mcp_capability="long_wait_write_v1",
+        pre_write_checkpoint_required=False,
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=lambda _args: [("vrc_create_gameobject", {"name": "Waited"})],
+    )
+
+    # Internal approval path waiting > 10 minutes between request, approve, and apply.
+    req = service.create_apply_request(
+        {"target_tool": "vrcforge_long_wait_write", "arguments": {"projectRoot": str(project)}}
+    )
+    approval_id = req["approval"]["id"]
+    clock[0] += 650.0
+    approved = service.approve(approval_id)
+    assert approved["ok"] is True
+    clock[0] += 650.0
+    applied = service.apply_approved({"approval_id": approval_id})
+    assert applied["status"] == "done"
+
+    # External MCP confirmation path waiting > 10 minutes between propose, review, and execute.
+    service.register_write_handler(
+        "vrcforge_long_wait_ext",
+        "Long wait external write",
+        "high",
+        lambda _args: {"status": "done", "executed": True, "readbackVerified": True, "readback": {"name": "ExtWaited"}},
+        external_mcp_capability="long_wait_ext_v1",
+        pre_write_checkpoint_required=False,
+    )
+    gateway.register_external_mcp_unity_tool("vrcforge_long_wait_ext", "integrations/modular-avatar")
+    ext_args = {"projectPath": str(project)}
+    proposal = gateway.call_external_mcp_tool("vrcforge_long_wait_ext", ext_args)
+    confirmation = proposal["confirmation"]
+    assert "expiresAt" not in confirmation
+    clock[0] += 650.0
+    decided = gateway.decide_external_mcp_confirmation(
+        confirmation["operationId"],
+        "approve",
+        expected_project_root=str(project),
+        global_only=False,
+    )
+    assert decided["ok"] is True
+    clock[0] += 650.0
+    executed = gateway.call_external_mcp_tool(
+        "vrcforge_long_wait_ext",
+        {**ext_args, "confirmation": confirmation},
+    )
+    assert executed["status"] == "done"
+
+
+def test_multi_step_failure_stops_partial_and_resumes_remaining_steps_without_repeating_step_one(
+    tmp_path: Path,
+) -> None:
+    project = _create_project(tmp_path)
+    gateway = _new_gateway(tmp_path, "resume")
+    service = gateway.approval_transactions
+    executed_steps: list[str] = []
+    fail_second_step = [True]
+
+    def multi_handler(_arguments: dict[str, Any]) -> dict[str, Any]:
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        for idx, tool_name, tool_args in plan.remaining_calls:
+            claim = plan.claim(tool_name, tool_args, project)
+            executed_steps.append(f"{idx}:{tool_args['name']}")
+            if idx == 1 and fail_second_step[0]:
+                claim.uncertain()
+                raise RuntimeError("step 2 simulated failure")
+            claim.complete()
+        return {
+            "status": "done",
+            "stepsCompleted": len(executed_steps),
+            "readbackVerified": True,
+            "readback": {"steps": list(executed_steps)},
+        }
+
+    service.register_write_handler(
+        "vrcforge_three_step_write",
+        "Three-step Core write",
+        "high",
+        multi_handler,
+        pre_write_checkpoint_required=True,
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=lambda _args: [
+            ("vrc_create_gameobject", {"name": "step_one"}),
+            ("vrc_create_gameobject", {"name": "step_two"}),
+            ("vrc_create_gameobject", {"name": "step_three"}),
+        ],
+    )
+
+    req = service.create_apply_request(
+        {"target_tool": "vrcforge_three_step_write", "arguments": {"projectRoot": str(project)}}
+    )
+    approval_id = req["approval"]["id"]
+    assert service.approve(approval_id)["ok"] is True
+
+    first = service.apply_approved({"approval_id": approval_id})
+    assert first["status"] == "partial"
+    assert first["resumable"] is True
+    assert first["completedCount"] == 1
+    assert first["totalCount"] == 3
+    assert first["approval"]["status"] == "partial"
+    assert executed_steps == ["0:step_one", "1:step_two"]
+
+    fail_second_step[0] = False
+    reapprove = service.approve(approval_id)
+    assert reapprove["ok"] is True
+    assert reapprove["resumable"] is True
+
+    resumed = service.apply_approved({"approval_id": approval_id})
+    assert resumed["status"] == "done"
+    assert resumed["approval"]["status"] == "applied"
+    assert executed_steps == ["0:step_one", "1:step_two", "1:step_two", "2:step_three"]
+    assert executed_steps.count("0:step_one") == 1
+
+
+def test_double_approve_and_double_apply_execute_once_and_return_cached_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _create_project(tmp_path)
+    gateway = _new_gateway(tmp_path, "idempotent")
+    service = gateway.approval_transactions
+    handler_runs = 0
+    resume_runs = 0
+
+    def single_handler(_arguments: dict[str, Any]) -> dict[str, Any]:
+        nonlocal handler_runs
+        handler_runs += 1
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        claim = plan.claim("vrc_set_property", {"name": "Once"}, project)
+        claim.complete()
+        return {"status": "done", "run": handler_runs, "readbackVerified": True, "readback": {"name": "Once"}}
+
+    service.register_write_handler(
+        "vrcforge_single_write",
+        "Idempotent single write",
+        "high",
+        single_handler,
+        pre_write_checkpoint_required=False,
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=lambda _args: [("vrc_set_property", {"name": "Once"})],
+    )
+
+    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.desktop, "dismiss_unity_desktop_confirmation", lambda _aid: None)
+
+    def fake_resume(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        nonlocal resume_runs
+        resume_runs += 1
+        return {"resumed": resume_runs}
+
+    monkeypatch.setattr(gateway, "resume_runtime_task_after_approval", fake_resume)
+
+    req = service.create_apply_request(
+        {"target_tool": "vrcforge_single_write", "arguments": {"projectRoot": str(project)}}
+    )
+    approval_id = req["approval"]["id"]
+
+    scope = dashboard_server.AgentApprovalScopeRequest(
+        expectedProjectRoot=str(project),
+        globalOnly=False,
+    )
+    first_route = asyncio.run(dashboard_server.app_agent_approve_and_execute(approval_id, scope))
+    second_route = asyncio.run(dashboard_server.app_agent_approve_and_execute(approval_id, scope))
+    assert handler_runs == 1
+    assert resume_runs == 1
+    assert first_route["execution"]["status"] == "done"
+    assert second_route["ok"] is True
+    assert second_route["execution"] == first_route["execution"]
+
+    # Direct service double-apply and double-approve also return the cached receipt cleanly.
+    reapprove = service.approve(approval_id)
+    assert reapprove["ok"] is True
+    assert reapprove["alreadyApplied"] is True
+    assert reapprove["execution"] == first_route["execution"]
+    reapply = service.apply_approved({"approval_id": approval_id})
+    assert reapply == first_route["execution"]
+    assert handler_runs == 1
+
+
+def test_cjk_floats_and_nested_arrays_pass_without_hash_or_expiry_fields(
+    tmp_path: Path,
+) -> None:
+    project = _create_project(tmp_path)
+    gateway = _new_gateway(tmp_path, "payloads")
+    service = gateway.approval_transactions
+    seen_contexts: list[dict[str, Any]] = []
+    payload = {
+        "name": "衣装テスト_中文",
+        "weights": [0.125, -0.0, 1.5],
+        "nested": [[1, 2.5], ["髪", {"k": [0.5, True]}]],
+    }
+
+    def complex_handler(_arguments: dict[str, Any]) -> dict[str, Any]:
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        claim = plan.claim("vrc_set_property", payload, project)
+        seen_contexts.append(dict(claim.execution_context))
+        claim.complete()
+        return {"status": "done", "payload": payload, "readbackVerified": True, "readback": payload}
+
+    service.register_write_handler(
+        "vrcforge_complex_payload_write",
+        "Complex JSON write",
+        "high",
+        complex_handler,
+        pre_write_checkpoint_required=False,
+        requires_approved_execution_context=True,
+        approved_execution_plan_builder=lambda _args: [("vrc_set_property", payload)],
+    )
+
+    req = service.create_apply_request(
+        {"target_tool": "vrcforge_complex_payload_write", "arguments": {"projectRoot": str(project)}}
+    )
+    approval = req["approval"]
+    plan_doc = approval["approvedUnityExecutionPlan"]
+    assert "planDigest" not in plan_doc
+    assert "sealSha256" not in plan_doc
+    assert "argumentsSha256" not in plan_doc["calls"][0]
+
+    assert service.approve(approval["id"])["ok"] is True
+    applied = service.apply_approved({"approval_id": approval["id"]})
+    assert applied["status"] == "done"
+    assert len(seen_contexts) == 1
+    ctx = seen_contexts[0]
+    for banned in ("argumentsSha256", "planDigest", "sealSha256", "issuedAtUnixMs", "expiresAtUnixMs"):
+        assert banned not in ctx

@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from approved_unity_execution import freeze_approved_unity_execution_plan, validate_frozen_approved_unity_execution_plan
+from approved_unity_execution import build_approved_unity_execution_plan, validate_approved_unity_execution_plan
 from prepared_file_imports import capture_directory, capture_regular_file, verify_regular_file, verify_directory
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, build_prepared_execution_plan, prepared_evidence
 from prepared_outfit_import_workflow_service import PreparedOutfitImportApprovedWriteService, verify_unitypackage_asset_content
@@ -55,13 +55,14 @@ def make_import_operation_journal(recovery: dict, approval: dict, arguments: dic
     if evidence is None:
         return None
     _require(recovery.get("approvalId") == approval.get("id") == recovery.get("operationId"), "Import owner differs from its approval.")
-    frozen = validate_frozen_approved_unity_execution_plan(approval.get("approvedUnityExecutionPlan"))
-    _require(freeze_approved_unity_execution_plan(build_prepared_execution_plan(arguments)) == frozen.as_json(), "Import journal plan differs from approval.")
+    calls = validate_approved_unity_execution_plan(approval.get("approvedUnityExecutionPlan"))
+    normalized_plan = build_approved_unity_execution_plan(calls)
+    _require(build_approved_unity_execution_plan(build_prepared_execution_plan(arguments)) == normalized_plan, "Import journal plan differs from approval.")
     return {"schema": IMPORT_OPERATION_SCHEMA, "recoveryId": recovery["id"], "approvalId": approval["id"],
             "operationId": recovery["operationId"], "targetTool": approval["targetTool"],
             "projectRoot": recovery["projectRoot"], "taskContext": _action_context(approval.get("taskContext") or {}),
             "preparedSeal": copy.deepcopy(arguments[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]),
-            "approvedUnityExecutionPlan": frozen.as_json(), "materializations": [],
+            "approvedUnityExecutionPlan": normalized_plan, "materializations": [],
             "executionLane": approval.get("executionLane", "approved_write"),
             "authorizedAt": approval.get("authorizedAt", "")}
 
@@ -81,7 +82,6 @@ def load_import_operation_journal(recovery: dict, audit_path: Path) -> dict | No
     _require(journal.get("schema") == IMPORT_OPERATION_SCHEMA and all(journal.get(key) == recovery.get(key)
              for key in ("approvalId", "operationId", "targetTool", "projectRoot"))
              and journal.get("recoveryId") == recovery.get("id"), "Import journal owner drifted.")
-    _require(journal.get("preparedSeal", {}).get("sealSha256") == reference.get("sealSha256"), "Import source seal drifted.")
     import_operation_evidence({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})
     return journal
 
@@ -226,8 +226,9 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
         _require((approval.get("resultSummary") or {}).get("jobId") == job_id, "Failed approval did not witness this job.")
         approved_plan = approval.get("approvedUnityExecutionPlan")
         authorized_at, failed_at = approval.get("approvedAt"), approval.get("failedAt")
-    frozen = validate_frozen_approved_unity_execution_plan(approved_plan)
-    _require([call.tool_name for call in frozen.calls] == ["vrc_import_unitypackage", "vrc_refresh_asset_database"],
+    calls = validate_approved_unity_execution_plan(approved_plan)
+    normalized_plan = build_approved_unity_execution_plan(calls)
+    _require([call.tool_name for call in calls] == ["vrc_import_unitypackage", "vrc_refresh_asset_database"],
              "Recovery requires exactly one import and its known refresh tail.")
     paths = status.get("expectedAssetPaths")
     _require(isinstance(paths, list) and 0 < len(paths) <= 4096 and len(set(paths)) == len(paths), "Expected asset scope is incomplete.")
@@ -240,8 +241,8 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     call = {"projectPath": project, "unityPackagePath": package, "expectedSha256": status.get("expectedSha256"),
             "expectedSize": status.get("expectedSize"), "expectedAssetPaths": paths, "interactive": False}
     refresh = {"projectPath": project, "resolvePackages": False, "packageResolveTimeoutSeconds": 120}
-    reconstructed = freeze_approved_unity_execution_plan([("vrc_import_unitypackage", call), ("vrc_refresh_asset_database", refresh)])
-    _require(reconstructed == frozen.as_json(), "Terminal receipt differs from the exact approved Core calls.")
+    reconstructed = build_approved_unity_execution_plan([("vrc_import_unitypackage", call), ("vrc_refresh_asset_database", refresh)])
+    _require(reconstructed == normalized_plan, "Terminal receipt differs from the exact approved Core calls.")
     if journal is None:
         host_steps = []
         for event in _host_entries(runtime_path, context["actionId"]):
@@ -259,9 +260,9 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  and state.get("startedForThisJob") is True and result.get("failureLayer") == "unity_core_job_polling"
                  and not result.get("unityImports"), "Host receipt is not this interrupted single import.")
     else:
-        _require(journal.get("approvedUnityExecutionPlan") == frozen.as_json()
-                 and freeze_approved_unity_execution_plan(build_prepared_execution_plan(
-                     {PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})) == frozen.as_json(), "Persisted import plan drifted.")
+        _require(journal.get("approvedUnityExecutionPlan") == normalized_plan
+                 and build_approved_unity_execution_plan(build_prepared_execution_plan(
+                     {PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})) == normalized_plan, "Persisted import plan drifted.")
         initial = journal.get("jobReceipt") or {}
         result = journal.get("handlerResult") or {}
         _require(journal.get("activeImportIndex") == 0 and journal.get("importDispatched") is True
@@ -305,7 +306,7 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     _require(before == after and digest == final_digest and content.get("verified") is True, "Source changed during recovery verification.")
     return {"schema": "vrcforge.verified_partial_import.v1", "jobId": job_id, "operationId": approval_id,
             "approvalId": approval_id, "sessionId": context.get("sessionId", ""), "turnId": context.get("turnId", ""), "actionId": context.get("actionId", ""),
-            "planDigest": frozen.plan_digest, "verified": True, "workflowComplete": False,
+            "verified": True, "workflowComplete": False,
             **({"originalOperationStatus": "failed"} if external else {"originalApprovalStatus": "failed"}),
             "assetCount": len(assets), "contentReadback": {"verified": True, "checked": content["checked"]},
             "remainingPostImportSteps": ["asset_database_refresh", "temporary_materialization_cleanup_if_present"],

@@ -67,7 +67,7 @@ def test_session_skip_is_rebound_to_each_new_write() -> None:
     assert first and second
     assert first["sourceQuote"] == second["sourceQuote"] == setting["quote"]
     assert first["turnId"] == "t2" and second["turnId"] == "t3"
-    assert first["argumentsSha256"] != second["argumentsSha256"]
+    assert first["argumentsDigest"] != second["argumentsDigest"]
     assert bind_session_checkpoint_skip(
         setting, session_id="other", turn_id="t2", client_turn_id="c2",
         project_root="P", tool="write", arguments={"path": "a"},

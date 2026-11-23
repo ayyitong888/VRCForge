@@ -1,24 +1,18 @@
 """Process-local, one-use authority for managed Unity Core writes.
 
 The gateway owns construction and binding of :class:`ApprovedUnityExecutionPlan`.
-The JSON helpers deliberately serialize only an auditable *plan specification*;
-they never deserialize an arbitrary request dictionary into a ContextVar
-capability.  A bound capability is an in-memory object with a private lock and
-per-call execution identifiers, and may only advance in the frozen order.
-
+Persisted plans store the exact prepared Core calls so execution replays only
+the approved sequence without regenerating calls or trusting client arguments.
 Internal Agent writes use the ``approved_write`` lane and bind an approval plus
 checkpoint. External MCP writes use the ``external_mcp_write`` lane and bind an
-operation id instead. Both lanes share only this exact Core-call capability;
-the external lane does not inherit the internal Agent approval transaction.
+operation id instead.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import secrets
 import threading
-import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -28,10 +22,9 @@ from types import MappingProxyType
 from typing import Any
 
 from execution_target import execution_target_digest
-from unity_mcp_core_client import canonical_arguments_sha256
 
 
-FROZEN_PLAN_SCHEMA = "vrcforge.approved-unity-execution-plan.v1"
+APPROVED_PLAN_SCHEMA = "vrcforge.approved-unity-execution-plan.v1"
 MAX_APPROVED_UNITY_EXECUTION_CALLS = 64
 
 
@@ -45,33 +38,16 @@ class ApprovedUnityExecutionClaimError(ApprovedUnityExecutionError):
 
 @dataclass(frozen=True)
 class ApprovedUnityExecutionCall:
-    """One exact Core invocation allowed by an approved handler."""
+    """One exact Core invocation stored inside an approved plan."""
 
     tool_name: str
-    arguments_sha256: str
-
-    def as_json(self) -> dict[str, str]:
-        return {"toolName": self.tool_name, "argumentsSha256": self.arguments_sha256}
-
-
-@dataclass(frozen=True)
-class FrozenApprovedUnityExecutionPlan:
-    """Validated approval-time call specification; not a runtime capability."""
-
-    calls: tuple[ApprovedUnityExecutionCall, ...]
-    plan_digest: str
+    arguments: dict[str, Any]
 
     def as_json(self) -> dict[str, Any]:
         return {
-            "schema": FROZEN_PLAN_SCHEMA,
-            "calls": [call.as_json() for call in self.calls],
-            "planDigest": self.plan_digest,
+            "toolName": self.tool_name,
+            "arguments": _json_copy(self.arguments),
         }
-
-    def matches_calls(
-        self, calls: Sequence[ApprovedUnityExecutionCall | Mapping[str, Any] | tuple[str, dict[str, Any]]],
-    ) -> bool:
-        return self.calls == _normalized_plan_calls(calls)
 
 
 @dataclass(frozen=True)
@@ -90,51 +66,71 @@ class ApprovedUnityExecutionClaim:
 
 
 class ApprovedUnityExecutionPlan(Mapping[str, Any]):
-    """Bound in-process capability with ordered, exact, one-use Core calls.
+    """In-process capability tracking ordered, exact, one-use Core calls."""
 
-    The Mapping surface is read-only diagnostic compatibility.  It intentionally
-    exposes no mutation or claim creation path; callers must use :meth:`claim`.
-    """
-
-    def __init__(self, context: Mapping[str, Any], frozen: FrozenApprovedUnityExecutionPlan) -> None:
+    def __init__(
+        self,
+        context: Mapping[str, Any],
+        calls: Sequence[ApprovedUnityExecutionCall],
+        *,
+        start_index: int = 0,
+    ) -> None:
+        normalized_calls = tuple(_normalize_call(call) for call in calls)
+        if not normalized_calls or len(normalized_calls) > MAX_APPROVED_UNITY_EXECUTION_CALLS:
+            raise ValueError("approved Unity execution plan call count is invalid.")
+        if (
+            not isinstance(start_index, int)
+            or isinstance(start_index, bool)
+            or not 0 <= start_index <= len(normalized_calls)
+        ):
+            raise ValueError("approved Unity execution plan start_index is invalid.")
         self._context = MappingProxyType(_validate_context(context))
-        self._calls = frozen.calls
-        self._plan_digest = frozen.plan_digest
+        self._calls = normalized_calls
         self._execution_ids = tuple(secrets.token_urlsafe(24) for _ in self._calls)
         self._lock = threading.Lock()
-        self._owner_thread_id = threading.get_ident()
-        self._next_index = 0
+        self._next_index = start_index
         self._active_index: int | None = None
-        self._uncertain = False
-
-    @property
-    def plan_digest(self) -> str:
-        return self._plan_digest
+        self._failed = False
 
     @property
     def project_root(self) -> Path:
         return _canonical_project_root(str(self._context["projectRoot"]))
 
     @property
+    def calls(self) -> tuple[ApprovedUnityExecutionCall, ...]:
+        return self._calls
+
+    @property
     def call_count(self) -> int:
         return len(self._calls)
 
     @property
+    def next_index(self) -> int:
+        with self._lock:
+            return self._next_index
+
+    @property
+    def remaining_calls(self) -> list[tuple[int, str, dict[str, Any]]]:
+        with self._lock:
+            return [
+                (index, call.tool_name, _json_copy(call.arguments))
+                for index, call in enumerate(self._calls)
+                if index >= self._next_index
+            ]
+
+    @property
     def uncertain_state(self) -> bool:
         with self._lock:
-            return self._uncertain
+            return self._failed
 
     @property
     def consumed(self) -> bool:
         with self._lock:
             return (
-                not self._uncertain
+                not self._failed
                 and self._active_index is None
                 and self._next_index == len(self._calls)
             )
-
-    def frozen(self) -> FrozenApprovedUnityExecutionPlan:
-        return FrozenApprovedUnityExecutionPlan(self._calls, self._plan_digest)
 
     def diagnostic_context(self) -> dict[str, Any]:
         """Return a copy for logs/tests, never a transport authority."""
@@ -146,8 +142,6 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
                     {
                         "executionId": self._execution_ids[self._next_index],
                         "unityToolName": call.tool_name,
-                        "argumentsSha256": call.arguments_sha256,
-                        "planDigest": self._plan_digest,
                     }
                 )
             return context
@@ -161,35 +155,29 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
         now_unix_ms: int | None = None,
     ) -> ApprovedUnityExecutionClaim:
         """Atomically claim the next exact call before one transport attempt."""
+        del now_unix_ms
         if not isinstance(tool_name, str) or not tool_name:
             raise ApprovedUnityExecutionClaimError("Unity tool name is invalid.")
         try:
-            actual_hash = canonical_arguments_sha256(arguments)
+            normalized_arguments = _json_copy(arguments)
         except ValueError as exc:
             raise ApprovedUnityExecutionClaimError("Unity tool arguments are invalid.") from exc
         actual_root = _canonical_project_root(project_root)
-        now_ms = int(time.time() * 1000) if now_unix_ms is None else now_unix_ms
-        if not isinstance(now_ms, int) or isinstance(now_ms, bool):
-            raise ApprovedUnityExecutionClaimError("Execution time is invalid.")
-        if threading.get_ident() != self._owner_thread_id:
-            raise ApprovedUnityExecutionClaimError("Approved Unity execution cannot cross its handler thread.")
 
         with self._lock:
-            if self._uncertain:
-                raise ApprovedUnityExecutionClaimError("Approved Unity execution is uncertain and closed.")
+            if self._failed:
+                raise ApprovedUnityExecutionClaimError("Approved Unity execution is uncertain after an incomplete step.")
             if self._active_index is not None:
                 raise ApprovedUnityExecutionClaimError("Approved Unity execution already has an active call.")
             if self._next_index >= len(self._calls):
                 raise ApprovedUnityExecutionClaimError("Approved Unity execution plan is already consumed.")
-            if now_ms < int(self._context["issuedAtUnixMs"]) or now_ms >= int(self._context["expiresAtUnixMs"]):
-                raise ApprovedUnityExecutionClaimError("Approved Unity execution has expired.")
             if actual_root != self.project_root:
                 raise ApprovedUnityExecutionClaimError("Approved Unity execution project root drifted.")
             expected = self._calls[self._next_index]
             if expected.tool_name != tool_name:
-                raise ApprovedUnityExecutionClaimError("Approved Unity execution tool does not match the frozen plan.")
-            if expected.arguments_sha256 != actual_hash:
-                raise ApprovedUnityExecutionClaimError("Approved Unity execution arguments do not match the frozen plan.")
+                raise ApprovedUnityExecutionClaimError("Approved Unity execution tool does not match the approved plan.")
+            if normalized_arguments != expected.arguments:
+                raise ApprovedUnityExecutionClaimError("Approved Unity execution arguments do not match the approved plan.")
 
             index = self._next_index
             self._active_index = index
@@ -200,17 +188,9 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
                     "gatewayTargetTool": str(self._context["targetTool"]),
                     "targetTool": expected.tool_name,
                     "unityToolName": expected.tool_name,
-                    "argumentsSha256": expected.arguments_sha256,
-                    "planDigest": self._plan_digest,
                 }
             )
             return ApprovedUnityExecutionClaim(self, index, MappingProxyType(envelope))
-
-    def burn(self) -> None:
-        """Permanently close every unconsumed call in this in-process capability."""
-        with self._lock:
-            self._active_index = None
-            self._uncertain = True
 
     def _complete_claim(self, index: int) -> None:
         with self._lock:
@@ -223,7 +203,7 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
         with self._lock:
             if self._active_index == index:
                 self._active_index = None
-            self._uncertain = True
+            self._failed = True
 
     # Mapping keeps observability callers from receiving a mutable dict.
     def __getitem__(self, key: str) -> Any:
@@ -242,20 +222,22 @@ _APPROVED_UNITY_EXECUTION: ContextVar[ApprovedUnityExecutionPlan | None] = Conte
 )
 
 
-def freeze_approved_unity_execution_plan(
+def build_approved_unity_execution_plan(
     calls: Sequence[ApprovedUnityExecutionCall | Mapping[str, Any] | tuple[str, dict[str, Any]]],
 ) -> dict[str, Any]:
-    """Create the auditable approval-time exact call plan.
-
-    Checkpoint identity, TTL, project root, and execution ids are deliberately
-    absent: those values only exist after approval and checkpoint creation.
-    """
-    return _make_frozen_plan(calls).as_json()
+    """Create the persisted approval-time exact call plan."""
+    normalized_calls = _normalized_plan_calls(calls)
+    return {
+        "schema": APPROVED_PLAN_SCHEMA,
+        "calls": [call.as_json() for call in normalized_calls],
+    }
 
 
 def _normalized_plan_calls(
     calls: Sequence[ApprovedUnityExecutionCall | Mapping[str, Any] | tuple[str, dict[str, Any]]],
 ) -> tuple[ApprovedUnityExecutionCall, ...]:
+    if not isinstance(calls, Sequence) or isinstance(calls, (str, bytes)):
+        raise ValueError("approved Unity execution plan calls are invalid.")
     normalized_calls = tuple(_normalize_call(call) for call in calls)
     if not normalized_calls:
         raise ValueError("approved Unity execution plan must contain at least one call.")
@@ -264,48 +246,37 @@ def _normalized_plan_calls(
     return normalized_calls
 
 
-def _make_frozen_plan(
-    calls: Sequence[ApprovedUnityExecutionCall | Mapping[str, Any] | tuple[str, dict[str, Any]]],
-) -> FrozenApprovedUnityExecutionPlan:
-    normalized_calls = _normalized_plan_calls(calls)
-    digest = _canonical_json_sha256({
-        "schema": FROZEN_PLAN_SCHEMA,
-        "calls": [call.as_json() for call in normalized_calls],
-    })
-    return FrozenApprovedUnityExecutionPlan(normalized_calls, digest)
-
-
-def validate_frozen_approved_unity_execution_plan(value: Mapping[str, Any]) -> FrozenApprovedUnityExecutionPlan:
-    """Validate a persisted plan specification; no runtime authority is bound."""
-    if not isinstance(value, Mapping) or value.get("schema") != FROZEN_PLAN_SCHEMA:
+def validate_approved_unity_execution_plan(
+    value: Mapping[str, Any],
+) -> tuple[ApprovedUnityExecutionCall, ...]:
+    """Validate a persisted plan specification and return its ordered calls."""
+    if not isinstance(value, Mapping) or value.get("schema") != APPROVED_PLAN_SCHEMA:
         raise ValueError("approved Unity execution plan schema is invalid.")
+    if set(value) != {"schema", "calls"}:
+        raise ValueError("approved Unity execution plan fields are invalid.")
     raw_calls = value.get("calls")
     if not isinstance(raw_calls, list) or not raw_calls:
         raise ValueError("approved Unity execution plan calls are invalid.")
     if len(raw_calls) > MAX_APPROVED_UNITY_EXECUTION_CALLS:
         raise ValueError("approved Unity execution plan contains too many calls.")
-    frozen = _make_frozen_plan(raw_calls)
-    supplied_digest = value.get("planDigest")
-    if not isinstance(supplied_digest, str) or not secrets.compare_digest(supplied_digest, frozen.plan_digest):
-        raise ValueError("approved Unity execution plan digest is invalid.")
-    return frozen
+    return _normalized_plan_calls(raw_calls)
 
 
 def create_approved_unity_execution_plan(
     context: Mapping[str, Any],
     calls: (
-        FrozenApprovedUnityExecutionPlan | Mapping[str, Any]
+        Mapping[str, Any]
         | Sequence[ApprovedUnityExecutionCall | Mapping[str, Any] | tuple[str, dict[str, Any]]]
     ),
+    *,
+    start_index: int = 0,
 ) -> ApprovedUnityExecutionPlan:
     """Gateway-only factory for an in-process execution capability."""
-    if isinstance(calls, FrozenApprovedUnityExecutionPlan):
-        frozen = calls
-    elif isinstance(calls, Mapping):
-        frozen = validate_frozen_approved_unity_execution_plan(calls)
+    if isinstance(calls, Mapping):
+        normalized_calls = validate_approved_unity_execution_plan(calls)
     else:
-        frozen = _make_frozen_plan(calls)
-    return ApprovedUnityExecutionPlan(context, frozen)
+        normalized_calls = _normalized_plan_calls(calls)
+    return ApprovedUnityExecutionPlan(context, normalized_calls, start_index=start_index)
 
 
 @contextmanager
@@ -323,34 +294,34 @@ def current_approved_unity_execution() -> ApprovedUnityExecutionPlan | None:
     return _APPROVED_UNITY_EXECUTION.get()
 
 
-def _normalize_call(value: ApprovedUnityExecutionCall | Mapping[str, Any] | tuple[str, dict[str, Any]]) -> ApprovedUnityExecutionCall:
+def _normalize_call(
+    value: ApprovedUnityExecutionCall | Mapping[str, Any] | tuple[str, dict[str, Any]],
+) -> ApprovedUnityExecutionCall:
     if isinstance(value, ApprovedUnityExecutionCall):
-        tool_name, arguments_sha256 = value.tool_name, value.arguments_sha256
+        tool_name = value.tool_name
+        arguments = value.arguments
     elif isinstance(value, tuple) and len(value) == 2:
         tool_name, arguments = value
-        if not isinstance(arguments, dict):
-            raise ValueError("approved Unity execution call arguments must be an object.")
-        arguments_sha256 = canonical_arguments_sha256(arguments)
     elif isinstance(value, Mapping):
+        if set(value) != {"toolName", "arguments"}:
+            raise ValueError("approved Unity execution call fields are invalid.")
         tool_name = value.get("toolName")
-        arguments_sha256 = value.get("argumentsSha256")
+        arguments = value.get("arguments")
     else:
         raise ValueError("approved Unity execution call is invalid.")
-    if not isinstance(tool_name, str) or not tool_name:
+    if not isinstance(tool_name, str) or not tool_name.strip():
         raise ValueError("approved Unity execution call toolName is invalid.")
-    if not isinstance(arguments_sha256, str) or len(arguments_sha256) != 64:
-        raise ValueError("approved Unity execution call argumentsSha256 is invalid.")
-    try:
-        int(arguments_sha256, 16)
-    except ValueError:
-        raise ValueError("approved Unity execution call argumentsSha256 is invalid.") from None
-    return ApprovedUnityExecutionCall(tool_name, arguments_sha256.lower())
+    if not isinstance(arguments, Mapping):
+        raise ValueError("approved Unity execution call arguments must be an object.")
+    return ApprovedUnityExecutionCall(tool_name.strip(), _json_copy(dict(arguments)))
 
 
 def _validate_context(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError("approved Unity execution context is invalid.")
     context = _json_copy(dict(value))
+    context.pop("issuedAtUnixMs", None)
+    context.pop("expiresAtUnixMs", None)
     lane = context.get("lane")
     if lane == "approved_write":
         checkpoint_required = context.get("checkpointRequired", True)
@@ -381,16 +352,6 @@ def _validate_context(value: Any) -> dict[str, Any]:
     for key in required_strings:
         if not isinstance(context.get(key), str) or not context[key].strip():
             raise ValueError("approved Unity execution context is invalid.")
-    issued, expires = context.get("issuedAtUnixMs"), context.get("expiresAtUnixMs")
-    if (
-        not isinstance(issued, int)
-        or isinstance(issued, bool)
-        or not isinstance(expires, int)
-        or isinstance(expires, bool)
-        or issued < 0
-        or expires <= issued
-    ):
-        raise ValueError("approved Unity execution context expiry is invalid.")
     context["projectRoot"] = str(_canonical_project_root(context["projectRoot"]))
     return context
 
@@ -413,11 +374,3 @@ def _json_copy(value: Any) -> dict[str, Any]:
     if not isinstance(copied, dict):
         raise ValueError("approved Unity execution data must be an object.")
     return copied
-
-
-def _canonical_json_sha256(value: dict[str, Any]) -> str:
-    try:
-        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError, UnicodeError):
-        raise ValueError("approved Unity execution data must be JSON-compatible.") from None
-    return hashlib.sha256(encoded).hexdigest()

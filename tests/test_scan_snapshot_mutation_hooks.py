@@ -5,9 +5,9 @@ import pytest
 
 from agent_checkpoint_recovery import AgentCheckpointRecoveryService
 from agent_approval_transactions import AgentApprovalTransactionService
-from agent_gateway import AgentGateway, AgentGatewayError, freeze_approved_unity_execution_plan
+from agent_gateway import AgentGateway, AgentGatewayError, build_approved_unity_execution_plan
 from agent_scan_result_store import ScanResultStore
-from approved_unity_execution import current_approved_unity_execution
+from approved_unity_execution import ApprovedUnityExecutionClaimError, current_approved_unity_execution
 
 
 @pytest.fixture
@@ -49,7 +49,7 @@ def capture(store, project, turn):
 def invoke(owner, lane, name, project, *, frozen=None):
     arguments = {"projectPath": str(project)}
     handler = owner._ports.state.write_handlers[name]
-    plan = frozen or freeze_approved_unity_execution_plan([("vrc_write_fixture", {})])
+    plan = frozen or build_approved_unity_execution_plan([("vrc_write_fixture", {})])
     if lane == "internal":
         return owner._call_write_handler(handler, name, "approval", None, arguments,
                                          "digest", plan, {}, {})
@@ -109,16 +109,32 @@ def test_unapproved_requests_do_not_expire_scans(fixture, status):
 
 
 @pytest.mark.parametrize("lane", ["internal", "external"])
-def test_plan_drift_stops_before_invalidation(fixture, lane):
+def test_stored_plan_runs_without_rebuilding_and_blocks_mismatched_claim(fixture, lane):
     gateway, _store, project, events = fixture
     owner = gateway.approval_transactions
+    seen: list[str] = []
+
+    def handler(_args):
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        with pytest.raises(ApprovedUnityExecutionClaimError, match="arguments"):
+            plan.claim("vrc_write_fixture", {"new": True}, project)
+        claim = plan.claim("vrc_write_fixture", {}, project)
+        claim.complete()
+        seen.append("executed-stored")
+        return {"status": "done"}
+
     owner.register_write_handler("fixture_write", "Write fixture", "low",
-        lambda _args: pytest.fail("drifted handler executed"), pre_write_checkpoint_required=False,
+        handler, pre_write_checkpoint_required=False,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=lambda _args: [("vrc_write_fixture", {"new": True})])
-    with pytest.raises(AgentGatewayError, match="drifted"):
-        invoke(owner, lane, "fixture_write", project)
-    assert events == []
+    result = invoke(owner, lane, "fixture_write", project)
+    assert result["status"] == "done"
+    assert seen == ["executed-stored"]
+    assert [reason for _root, reason in events] == [
+        "fixture_write:starting",
+        "fixture_write:finished",
+    ]
 
 
 @pytest.mark.parametrize("lane", ["internal", "external"])
