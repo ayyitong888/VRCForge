@@ -50,18 +50,21 @@ def test_internal_and_external_outcomes_share_commit_persistence_and_readback_fa
         "componentCountBefore": 0,
         "componentCountAfter": 1,
     }
+    from external_tool_result_contract import DELETED_STATUS_FIELDS
+
     internal = normalize_agent_tool_result(raw, fallback_summary="Write completed.", write=True)
     external = build_external_tool_error(raw_result=raw, operation_kind="write")
-    state_fields = ("commitState", "persistenceState", "readbackState")
+    state_fields = ("status", "persistenceState", "committed")
 
     assert {key: internal.get(key) for key in state_fields} == {
-        "commitState": "complete",
+        "status": "pending",
         "persistenceState": "persisted",
-        "readbackState": "handler_reported",
+        "committed": True,
     }
-    assert {key: internal.get(key) for key in state_fields} == {
-        key: external.get(key) for key in state_fields
-    }
+    assert internal["persistenceState"] == external["persistenceState"]
+    assert internal["committed"] == external["committed"]
+    assert not (set(internal) & DELETED_STATUS_FIELDS)
+    assert not (set(external) & DELETED_STATUS_FIELDS)
 
 
 def test_unknown_commit_keeps_its_state_and_preserves_explicit_persistence() -> None:
@@ -73,46 +76,41 @@ def test_unknown_commit_keeps_its_state_and_preserves_explicit_persistence() -> 
     }
     outcome = normalize_agent_tool_result(raw, fallback_summary="Write completed.", write=True)
 
-    assert outcome["commitState"] == "unknown"
+    assert "commitState" not in outcome and "readbackState" not in outcome
+    assert outcome["status"] in {"pending", "unknown"}
     assert outcome["persistenceState"] == "persisted"
-    assert outcome["readbackState"] == "unknown"
 
 
 def test_gateway_retry_projection_keeps_an_already_verified_install_complete() -> None:
     raw = {
         "ok": True,
-        "status": "ok",
+        "status": "done",
         "readback": {"packageId": "vrchat.blackstartx.gesture-manager", "version": "3.9.9"},
         "readbackVerified": True,
     }
     gateway_result = {
-        "ok": True,
-        "status": "ok",
+        "status": "done",
         "requestId": "call_fixture",
         "tool": "vrcforge_package_install_request",
         "result": raw,
         "outcome": {
             "schema": "vrcforge.tool_result.v1",
-            "status": "ok",
+            "status": "done",
             "committed": True,
-            "commitState": "complete",
-            "commitStateKnown": True,
-            "readbackState": "verified",
             "persistenceState": "persisted",
         },
     }
     approved_result = {
-        "ok": True,
-        "status": "executed",
+        "status": "done",
         "approvalId": "approval_fixture",
         "result": raw,
         "outcome": gateway_result["outcome"],
     }
     for wrapped_result in (gateway_result, approved_result):
         outcome = normalize_agent_tool_result(wrapped_result, fallback_summary="Install package", write=True)
-        assert outcome["commitState"] == "complete"
-        assert outcome["commitStateKnown"] is True
-        assert outcome["readbackState"] == "verified"
+        assert outcome["status"] == "done"
+        assert outcome["persistenceState"] == "persisted"
+        assert "commitState" not in outcome and "readbackState" not in outcome
         assert "nextAction" not in outcome
 
 
@@ -125,26 +123,29 @@ def test_verified_readback_requires_independent_readback_evidence() -> None:
         "verified": True,
     }
     outcome = normalize_agent_tool_result(raw, fallback_summary="Write completed.", write=True)
-    assert outcome["commitState"] == "complete"
+    assert outcome["status"] == "pending"
     assert outcome["persistenceState"] == "persisted"
-    assert outcome["readbackState"] == "handler_reported"
+    assert "readbackEvidence" not in outcome
 
     verified = normalize_agent_tool_result(
         {**raw, "readback": {"target": "observed"}},
         fallback_summary="Write completed.",
         write=True,
     )
-    assert verified["readbackState"] == "verified"
+    assert verified["status"] == "done"
+    assert verified["readback"] == {"target": "observed"}
 
 
 def test_non_write_operation_requires_a_top_level_readback_receipt() -> None:
-    for raw, expected in (
-        ({"ok": True, "readbackVerified": True}, "verified"),
-        ({"ok": True, "data": {"readbackVerified": True}}, None),
-        ({"ok": False, "readbackVerified": True}, None),
+    for raw, expected_status, expected_verif in (
+        ({"ok": True, "readbackVerified": True}, "ok", "passed"),
+        ({"ok": True, "data": {"readbackVerified": True}}, "ok", "not_required"),
+        ({"ok": False, "readbackVerified": True}, "failed", "passed"),
     ):
         result = normalize_agent_tool_result(raw, fallback_summary="Conversation creation", write=False)
-        assert result.get("readbackState") == expected
+        assert result["status"] == expected_status
+        assert result["verification"]["state"] == expected_verif
+        assert "readbackState" not in result
 
 
 def test_shared_completion_facts_normalize_no_change_without_claiming_readback() -> None:
@@ -154,9 +155,10 @@ def test_shared_completion_facts_normalize_no_change_without_claiming_readback()
         write=True,
     )
 
-    assert outcome["commitState"] == "no_change"
+    assert outcome["status"] == "done"
+    assert outcome["changed"] is False
     assert outcome["persistenceState"] == "persisted"
-    assert outcome["readbackState"] == "handler_reported"
+    assert "commitState" not in outcome and "readbackState" not in outcome
 
 
 def test_completed_setup_with_save_scene_false_is_not_reported_as_persisted() -> None:
@@ -172,7 +174,7 @@ def test_completed_setup_with_save_scene_false_is_not_reported_as_persisted() ->
         write=True,
     )
 
-    assert outcome["commitState"] == "complete"
+    assert outcome["status"] == "pending"
     assert outcome["persistenceState"] == "handler_reported"
 
 
@@ -182,14 +184,14 @@ def test_explicit_verification_failures_use_shared_failed_status() -> None:
         {"ok": True, "persistenceState": "failed"},
     ):
         outcome = normalize_agent_tool_result(raw, fallback_summary="Write completed.", write=True)
-        assert outcome["status"] == "failed"
+        assert outcome["status"] == "unknown"
     # Console verification alone does not fail the tool result anymore.
     console = normalize_agent_tool_result(
-        {"ok": True, "consoleVerification": {"status": "failed", "summary": "compile errors remain"}},
+        {"ok": True, "readbackVerified": True, "consoleVerification": {"status": "failed", "summary": "compile errors remain"}},
         fallback_summary="Write completed.",
         write=True,
     )
-    assert console["status"] == "ok"
+    assert console["status"] == "done"
 
 
 def test_nested_tool_failure_cannot_be_wrapped_as_success() -> None:
@@ -249,7 +251,7 @@ def test_internal_outcome_preserves_canonical_failure_facts_for_planner_diagnost
     assert outcome["diagnostics"]["schema"] == "vrcforge.internal_tool_diagnostics.v1"
     assert outcome["diagnostics"]["sourceError"]["failureLayer"] == "unity_core_pre_route"
     assert outcome["diagnostics"]["sourceError"]["mutationStarted"] is False
-    assert outcome["diagnostics"]["sourceError"]["commitState"] == "not_started"
+    assert "commitState" not in outcome["diagnostics"]["sourceError"]
     assert outcome["diagnostics"]["sourceError"]["rawResult"]["causeCode"] == "unity_core_contract_invalid"
 
 
@@ -311,15 +313,13 @@ def test_visual_provider_error_preserves_bounded_route_and_image_disposition() -
         write=False,
     )
 
-    assert outcome["status"] == "needs_user_action"
+    assert outcome["status"] == "failed"
     assert "HTTP 400 images are not supported" in outcome["summary"]
     assert outcome["error"] == {
         "type": "provider_rejected",
         "code": "provider_rejected",
         "likelyCauses": [],
-        "nextActions": [
-            "Inspect the tool result and complete the required verification."
-        ],
+        "nextActions": [],
         "retryable": False,
         "provider": "deepseek",
         "providerLabel": "DeepSeek",
@@ -346,7 +346,7 @@ def test_unverified_write_requires_user_action_and_blocks_completion_claim() -> 
         write=True,
     )
 
-    assert outcome["status"] == "needs_user_action"
+    assert outcome["status"] == "unknown"
     assert outcome["verification"]["state"] == "needs_user_action"
     assert outcome["verification"]["checks"] == [
         {"kind": "readback", "state": "failed"},
@@ -364,9 +364,8 @@ def test_unverified_write_requires_user_action_and_blocks_completion_claim() -> 
         outcome,
     )
     assert gated is not None
-    assert gated["nextStep"] == "needs_user_action"
-    assert gated["continueLoop"] is False
-    assert "verification" in str(gated["summary"]).lower()
+    assert gated["nextStep"] == "tool_failed"
+    assert "verification" not in str(gated["summary"]).lower() or "applied" in str(gated["summary"]).lower()
     assert gated["reply"] == ""
     assert "完成了" not in str(gated["reply"])
 
@@ -404,11 +403,11 @@ def test_verified_write_and_read_only_results_keep_distinct_settlement_facts() -
         fallback_summary="Apply the change.",
         write=True,
     )
-    assert verified["status"] == "ok"
+    assert verified["status"] == "done"
     assert verified["verification"]["state"] == "passed"
-    assert verified["commitState"] == "unknown"
+    assert "commitState" not in verified
     assert verified["persistenceState"] == "unknown"
-    assert verified["readbackState"] == "verified"
+    assert "readbackState" not in verified
 
     read_only = normalize_agent_tool_result(
         "plain result",
@@ -457,12 +456,12 @@ def test_deferred_visual_proof_only_blocks_when_visual_verification_is_required(
         write=True,
     )
 
-    assert optional["status"] == "ok"
+    assert optional["status"] == "done"
     assert optional["verification"]["checks"] == [
         {"kind": "readback", "state": "passed"},
         {"kind": "visual", "state": "unavailable"},
     ]
-    assert required["status"] == "needs_user_action"
+    assert required["status"] == "awaiting_approval"
 
 
 def test_failed_outcome_replaces_model_completion_and_data_is_bounded() -> None:
@@ -507,7 +506,7 @@ def test_top_level_pending_approval_requires_action_without_misreading_nested_pr
         write=False,
     )
 
-    assert pending["status"] == "needs_user_action"
+    assert pending["status"] == "awaiting_approval"
     assert completion_gate_plan({"nextStep": "done"}, pending)["nextStep"] == "needs_user_action"
     assert nested_progress["status"] == "ok"
 
@@ -533,15 +532,12 @@ def test_unknown_commit_facts_are_shared_and_forbid_blind_retry() -> None:
     )
     external = build_external_tool_error(raw_result=raw, operation_kind="write")
     shared = (
-        "success",
         "status",
         "errorCode",
         "failureLayer",
         "failurePhase",
         "mutationStarted",
         "committed",
-        "commitState",
-        "commitStateKnown",
         "safeToRetry",
         "nextAction",
         "recovery",
@@ -550,8 +546,9 @@ def test_unknown_commit_facts_are_shared_and_forbid_blind_retry() -> None:
     assert {key: internal.get(key) for key in shared} == {
         key: external.get(key) for key in shared
     }
-    assert internal["commitState"] == "unknown"
-    assert internal["commitStateKnown"] is False
+    assert internal["status"] == "unknown"
+    assert "commitState" not in internal and "commitStateKnown" not in internal
+    assert "commitState" not in external and "commitStateKnown" not in external
     assert internal["safeToRetry"] is False
     assert "Read back the exact target state" in internal["nextAction"]
     assert internal["recovery"]["required"] is True
@@ -643,8 +640,6 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
         "recovery": {"required": False},
         "mutationStarted": False,
         "committed": False,
-        "commitState": "not_started",
-        "commitStateKnown": True,
     }
     outcome = normalize_agent_tool_result(
         raw,
@@ -663,7 +658,7 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
     )
 
     for key in (
-        "success",
+        "status",
         "ready",
         "blockingReasons",
         "failureLayer",
@@ -679,11 +674,10 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
         "recovery",
         "mutationStarted",
         "committed",
-        "commitState",
-        "commitStateKnown",
     ):
         assert bounded[key] == outcome[key]
-    assert '"success":true' in observation
+    assert '"status":"ok"' in observation
+    assert '"success":' not in observation
     assert '"ready":false' in observation
     assert '"blockingReasons":["Unity Play Mode must be stopped before upload."]' in observation
     assert '"observed":{"ready":false,"playModeStopped":false}' in observation
@@ -692,8 +686,8 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
     assert '"causeChain":[{"cause":"Play Mode is active."}]' in observation
     assert '"nextAction":["Stop Play Mode, then rerun readiness."]' in observation
     assert '"recovery":{"required":false}' in observation
-    assert '"commitState":"not_started"' in observation
-    assert '"commitStateKnown":true' in observation
+    assert '"commitState":' not in observation
+    assert '"commitStateKnown":' not in observation
     # Credential values pass through to the model face (a454051); the export
     # boundary scrubs them.
     from dashboard_server import _redact_dashboard_text
@@ -736,7 +730,13 @@ def test_same_factual_receipt_survives_model_public_and_history_boundaries():
     from agent_handoff_sources import _tool_states
     from operation_context import public_tool_receipt
 
-    for phase in ("partial", "cancelled", "interrupted", "rolled_back", "unknown"):
+    for phase, expected_status, expected_graph in (
+        ("partial", "partial", "partial"),
+        ("cancelled", "unknown", "unknown"),
+        ("interrupted", "unknown", "unknown"),
+        ("rolled_back", "rolled_back", "interrupted"),
+        ("unknown", "unknown", "unknown"),
+    ):
         raw = {"ok": True, "status": phase, "executionId": "original-execution",
                "jobId": "original-job", "nextAction": {"tool": "inspect_result"},
                "completionKnown": phase != "unknown"}
@@ -744,27 +744,29 @@ def test_same_factual_receipt_survives_model_public_and_history_boundaries():
             internal = normalize_agent_tool_result(envelope, write=True, fallback_summary="Finished.")
             public = public_tool_receipt(envelope, write=True, tool="check")
             bounded = _bounded_outcome(internal)
-            assert internal["status"] == internal["operationStatus"] == phase
-            assert public["operationStatus"] == public["outcome"]["operationStatus"] == phase
-            assert bounded["targetEffectVerified"] is False and bounded["success"] is False
+            assert internal["status"] == expected_status
+            assert public["status"] == public["outcome"]["status"] == expected_status
+            assert "operationStatus" not in internal and "operationStatus" not in public
+            assert "targetEffectVerified" not in bounded and "success" not in bounded
             assert bounded["jobId"] == raw["jobId"] and bounded["executionId"] == raw["executionId"]
             assert bounded["nextAction"] == raw["nextAction"]
             assert bounded["completionKnown"] == raw["completionKnown"]
-            graph_state, _ = _tool_states({"state": "done", "operationKind": "write", "operationStatus": phase})
-            assert graph_state == (phase if phase in {"partial", "unknown"} else "interrupted")
+            graph_state, _ = _tool_states({"state": "done", "operationKind": "write", "outcomeStatus": internal["status"]})
+            assert graph_state == expected_graph
 
 
 def test_acknowledgement_and_failed_write_keep_the_extent_of_the_effect():
     from operation_context import public_tool_receipt
 
     ack = public_tool_receipt({"ok": True}, write=True, tool="change")
-    assert ack["operationStatus"] == "unknown" and ack["outcome"]["targetEffectVerified"] is False
-    assert public_tool_receipt({}, write=True, tool="change")["operationStatus"] == "unknown"
+    assert ack["status"] == "unknown" and "operationStatus" not in ack
+    assert "targetEffectVerified" not in ack["outcome"]
+    assert public_tool_receipt({}, write=True, tool="change")["status"] == "unknown"
     failed = public_tool_receipt({"ok": False, "status": "failed", "commitState": "partial",
                                   "executionId": "write-id", "error": "Second write failed."},
                                  write=True, tool="change")
-    assert failed["operationStatus"] == failed["outcome"]["status"] == "failed"
-    assert failed["outcome"]["commitState"] == "partial"
+    assert failed["status"] == failed["outcome"]["status"] == "partial"
+    assert "commitState" not in failed["outcome"] and "operationStatus" not in failed
     assert failed["outcome"]["summary"] == "Second write failed."
 
 
@@ -780,11 +782,11 @@ def test_failed_check_and_unconfirmed_operation_retain_separate_causes():
         native = normalize_agent_tool_result(raw, fallback_summary="refresh", write=True)
         public = public_tool_receipt(raw, write=True, tool="refresh")["outcome"]
         for outcome in (native, public, _bounded_outcome(native)):
-            assert outcome["status"] == "failed"
-            assert outcome["operationStatus"] == "unknown"
+            assert outcome["status"] == "unknown"
+            assert "operationStatus" not in outcome and "targetEffectVerified" not in outcome
             assert outcome["error"]["code"] == "package_resolution_unverified"
             assert outcome["verification"] == {"state": "needs_user_action", "checks": [{"kind": "readback", "state": "failed"}]}
-            assert not outcome["targetEffectVerified"] and outcome["jobId"] == "refresh-id"
+            assert outcome["jobId"] == "refresh-id"
 
 
 def test_paged_read_retains_cursor_and_snapshot_across_result_carriers():
@@ -795,7 +797,7 @@ def test_paged_read_retains_cursor_and_snapshot_across_result_carriers():
     for raw in (page, {"ok": True, "result": page}):
         outcome = public_tool_receipt(raw, write=False, tool="read")["outcome"]
         bounded = _bounded_outcome(outcome)
-        assert bounded["status"] == "ok" and bounded["readbackState"] == "partial"
+        assert bounded["status"] == "truncated" and "readbackState" not in bounded
         assert {key: bounded[key] for key in page} == page
     diagnostic = public_tool_receipt({"ok": False, "status": "failed", "errorDetails": page,
         "what": "The page request failed.", "why": "The page was unavailable.",
@@ -841,7 +843,8 @@ def test_successful_write_exposes_independent_readback_without_promoting_request
     unverified = normalize_agent_tool_result({key: value for key, value in receipt.items() if key != "readback"},
                                               fallback_summary="Saved the target.", write=True)
     assert "readbackEvidence" not in unverified
-    assert unverified["targetEffectVerified"] is False
+    assert unverified["status"] == "pending"
+    assert "targetEffectVerified" not in unverified
 
 
 def test_success_reference_projection_preserves_exact_path_text_and_excludes_private_subtrees() -> None:

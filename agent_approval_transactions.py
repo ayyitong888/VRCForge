@@ -18,11 +18,13 @@ from agent_task_loop import TASK_APPROVAL_CONTEXT_SCHEMA, approval_completion, a
 from agent_action_targets import action_target
 from agent_tool_result_contract import normalize_agent_tool_result, pending_execution_receipt
 from external_tool_result_contract import (
+    WRITE_STATUS_SET,
     build_external_tool_error,
     external_exception_details,
     external_exception_raw_result,
     external_write_failure_view,
     is_gesture_manager_entry_pending,
+    strip_deleted_status_fields,
 )
 from prepared_file_imports import prepared_source_read_scope
 from prepared_unity_execution import (
@@ -695,7 +697,10 @@ def _write_failure_facts(
         and error_object.get("toolRoutingStarted") is False
         and error_object.get("mutationStarted") is False
         and error_object.get("committed") is False
-        and error_object.get("commitState") == "not_started"
+        and (
+            error_object.get("commitState") == "not_started"
+            or error_object.get("status") in {"not_executed", "denied"}
+        )
     ):
         # A rejected call proves nothing about earlier calls in this handler.
         # Preserve its cause, but report the enclosing operation conservatively.
@@ -718,8 +723,13 @@ def _write_failure_facts(
 def _confirmed_no_write_failure(facts: Mapping[str, Any]) -> bool:
     return bool(
         facts.get("mutationStarted") is False
-        and facts.get("committed") is False
-        and facts.get("commitState") == "not_started"
+        and (
+            facts.get("status") in {"not_executed", "denied"}
+            or (
+                facts.get("committed") is False
+                and facts.get("commitState") == "not_started"
+            )
+        )
         and facts.get("checkpointRecoveryRequired") is False
     )
 
@@ -768,7 +778,7 @@ def _confirmed_atomic_rollback_failure(result: Any, facts: Mapping[str, Any] | N
         and rollback_facts.get("requestMayHaveCommitted") is not True
     )
     return proven and (facts is None or (
-        facts.get("commitState") == "rolled_back"
+        (facts.get("status") == "rolled_back" or facts.get("commitState") == "rolled_back")
         and facts.get("committed") is False
         and facts.get("checkpointRecoveryRequired") is False
     ))
@@ -777,7 +787,10 @@ def _confirmed_atomic_rollback_failure(result: Any, facts: Mapping[str, Any] | N
 def _temporary_cleanup_only_failure(facts: Mapping[str, Any]) -> bool:
     return bool(
         facts.get("committed") is True
-        and facts.get("commitState") == "complete"
+        and (
+            facts.get("status") in {"done", "pending", "partial"}
+            or facts.get("commitState") == "complete"
+        )
         and facts.get("checkpointRecoveryRequired") is False
         and facts.get("temporaryCleanupRequired") is True
     )
@@ -883,6 +896,7 @@ def _blocked_recovery_failure_facts(applied: Mapping[str, Any]) -> dict[str, Any
     ]
     return {
         "errorCode": "blocked_by_interrupted_apply_recovery",
+        "reason": next_action,
         "what": "An interrupted write is blocking the requested operation.",
         "why": error,
         "next": {"action": "follow_instruction", "instruction": next_action},
@@ -891,7 +905,6 @@ def _blocked_recovery_failure_facts(applied: Mapping[str, Any]) -> dict[str, Any
         "toolRoutingStarted": False,
         "mutationStarted": False,
         "committed": False,
-        "commitState": "not_started",
         "nextAction": next_action,
         "nextActions": next_actions,
         "error": error,
@@ -914,8 +927,7 @@ def _blocked_recovery_result(applied: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(recovery, Mapping)
     ]
     return {
-        "ok": False,
-        "status": "blocked_recovery",
+        "status": "awaiting_approval",
         **facts,
         "blockingRecoveries": blocking_recoveries,
     }
@@ -925,7 +937,7 @@ def _blocked_recovery_outcome(applied: Mapping[str, Any]) -> dict[str, Any]:
     facts = _blocked_recovery_failure_facts(applied)
     summary = f"{facts['error']} {facts['nextAction']}"
     return {
-        "status": "needs_user_action",
+        "status": "awaiting_approval",
         "summary": summary,
         "error": {
             "type": "recovery",
@@ -936,6 +948,112 @@ def _blocked_recovery_outcome(applied: Mapping[str, Any]) -> dict[str, Any]:
         },
         **{key: value for key, value in facts.items() if key != "error"},
     }
+
+
+def _unify_write_payload(
+    payload: dict[str, Any],
+    outcome: Mapping[str, Any],
+    *,
+    pending_execution: Mapping[str, Any] | None = None,
+    dispatch_invoked: bool = False,
+    job_pending: bool = False,
+    observation_pending: bool = False,
+) -> dict[str, Any]:
+    """Enforce the unified 9-write status envelope and strip deleted pass/fail keys."""
+    outcome_status = str(outcome.get("status") or "").strip().casefold()
+    if dispatch_invoked or job_pending or observation_pending:
+        status = "pending"
+    elif outcome_status in {"awaiting_approval", "needs_user_action"}:
+        status = "awaiting_approval"
+    elif outcome_status in WRITE_STATUS_SET:
+        status = outcome_status
+    else:
+        status = "unknown"
+    payload["status"] = status
+    for key in (
+        "persistenceState",
+        "readback",
+        "readbackEvidence",
+        "consoleErrors",
+        "changed",
+        "affectedFiles",
+        "reason",
+        "approvalId",
+        "what",
+        "why",
+        "next",
+        "nextAction",
+    ):
+        if key in outcome and key not in payload:
+            payload[key] = copy.deepcopy(outcome[key])
+    if status == "awaiting_approval" and not payload.get("reason"):
+        payload["reason"] = str(outcome.get("summary") or "User approval or verification is required.")
+    if observation_pending:
+        payload["persistenceState"] = "pending"
+    elif pending_execution is not None and "persistenceState" in outcome:
+        payload["persistenceState"] = outcome["persistenceState"]
+    strip_deleted_status_fields(payload)
+    if isinstance(payload.get("outcome"), dict):
+        strip_deleted_status_fields(payload["outcome"])
+    if isinstance(payload.get("errorDetails"), dict):
+        strip_deleted_status_fields(payload["errorDetails"])
+    if isinstance(payload.get("writeFailure"), dict):
+        strip_deleted_status_fields(payload["writeFailure"])
+    if status == "rollback_failed":
+        ordered: dict[str, Any] = {"status": "rollback_failed"}
+        if "affectedFiles" in payload:
+            ordered["affectedFiles"] = payload["affectedFiles"]
+        ordered.update(payload)
+        return ordered
+    return payload
+
+
+def _reconcile_failure_outcome(
+    failure_result: Any,
+    write_failure: Mapping[str, Any],
+    *,
+    fallback_summary: str,
+) -> dict[str, Any]:
+    """Derive a normalized 9-write outcome dictionary for failed write execution."""
+    completion_outcome = ensure_dict(
+        redact_sensitive(
+            normalize_agent_tool_result(
+                failure_result,
+                fallback_summary=fallback_summary,
+                write=True,
+            )
+        )
+    )
+    wf_status = str(write_failure.get("status") or "").strip().casefold()
+    if wf_status not in WRITE_STATUS_SET:
+        wf_status = "unknown"
+    outcome_status = str(completion_outcome.get("status") or "").strip().casefold()
+    if outcome_status == "rollback_failed" or wf_status == "rollback_failed":
+        final_status = "rollback_failed"
+    elif wf_status in {"rolled_back", "denied", "not_executed", "awaiting_approval"}:
+        final_status = wf_status
+    elif outcome_status in {"partial", "rolled_back", "denied", "not_executed", "awaiting_approval"}:
+        final_status = outcome_status
+    else:
+        final_status = wf_status
+    completion_outcome["status"] = final_status
+    if not completion_outcome.get("summary"):
+        completion_outcome["summary"] = fallback_summary
+    for key in ("what", "why", "next"):
+        if not completion_outcome.get(key) and write_failure.get(key):
+            completion_outcome[key] = write_failure[key]
+    if final_status in {"not_executed", "denied", "awaiting_approval"} and not completion_outcome.get("reason"):
+        completion_outcome["reason"] = str(
+            write_failure.get("reason") or write_failure.get("errorCode") or final_status
+        )
+    if (
+        final_status == "rollback_failed"
+        and "affectedFiles" not in completion_outcome
+        and isinstance(write_failure.get("affectedFiles"), list)
+    ):
+        completion_outcome["affectedFiles"] = copy.deepcopy(write_failure["affectedFiles"])
+    strip_deleted_status_fields(completion_outcome)
+    return completion_outcome
 
 
 class AgentApprovalTransactionService:
@@ -1411,7 +1529,7 @@ class AgentApprovalTransactionService:
         must not be sent through `call_tool` because they are not direct tools.
         """
         if not tool_name:
-            return {"ok": False, "status": "blocked", "tool": "", "error": "No write tool was resolved."}
+            return {"status": "not_executed", "reason": "No write tool was resolved.", "tool": "", "error": "No write tool was resolved."}
         params_summary = self._ports.tool_params_audit(tool_name, params)
         try:
             if tool_name in self._ports.state.write_handlers:
@@ -1447,7 +1565,7 @@ class AgentApprovalTransactionService:
                 error=str(exc), exception=exc, tool=tool_name, operation_kind="write",
             )
             outcome = {
-                "ok": False, "status": "failed", "error": str(exc),
+                "status": error_details["status"], "error": str(exc),
                 "errorDetails": error_details,
                 "writeFailure": external_write_failure_view(error_details),
             }
@@ -1460,37 +1578,39 @@ class AgentApprovalTransactionService:
         approval = str(approval_record.get("id") or "").strip() or extract_approval_id(outcome)
         approval_status = str(approval_record.get("status") or "").strip().casefold()
         approval_is_waiting = approval_status in {"pending", "applying"} or (
-            approval_status == "approved" and outcome.get("ok") is not False
+            approval_status == "approved" and outcome.get("ok") is not False and not is_mcp_error_status(outcome.get("status"))
         )
-        if approval and approval_is_waiting:
-            status = "approval_pending"
-        elif str(outcome.get("status") or "").strip().casefold() in {
-            "needs_user_action", "blocked_recovery",
-        }:
-            status = "needs_user_action"
-        elif _gesture_manager_entry_is_pending(tool_name, outcome):
-            status = "pending"
-        elif outcome.get("ok"):
-            status = "executed"
-        else:
-            status = "failed"
-        payload: dict[str, Any] = {
-            "ok": bool(outcome.get("ok")),
-            "status": status,
-            "tool": tool_name,
-            "paramsSummary": params_summary,
-            "result": outcome.get("result") if "result" in outcome else outcome,
-        }
         nested_outcome = outcome.get("outcome")
-        payload["outcome"] = (
+        normalized_outcome = (
             dict(nested_outcome)
             if isinstance(nested_outcome, Mapping)
+            and str(nested_outcome.get("status") or "") in WRITE_STATUS_SET
+            and not (set(nested_outcome) & {"ok", "success", "operationStatus", "commitState", "targetEffectVerified", "readbackState"})
             else normalize_agent_tool_result(
                 outcome,
                 fallback_summary=f"{tool_name} did not complete.",
                 write=True,
             )
         )
+        if approval and approval_is_waiting:
+            status = "awaiting_approval"
+        elif str(outcome.get("status") or "").strip().casefold() in {
+            "awaiting_approval", "needs_user_action", "blocked_recovery",
+        }:
+            status = "awaiting_approval"
+        elif _gesture_manager_entry_is_pending(tool_name, outcome):
+            status = "pending"
+        else:
+            status = str(normalized_outcome.get("status") or "unknown")
+            if status not in WRITE_STATUS_SET:
+                status = "unknown"
+        payload: dict[str, Any] = {
+            "status": status,
+            "tool": tool_name,
+            "paramsSummary": params_summary,
+            "result": outcome.get("result") if "result" in outcome else outcome,
+            "outcome": normalized_outcome,
+        }
         linked_task = ensure_dict(approval_record.get("taskContext"))
         task_completion = ensure_dict(outcome.get("taskCompletion"))
         if not task_completion:
@@ -1498,6 +1618,14 @@ class AgentApprovalTransactionService:
         if approval:
             payload["approval_id"] = approval
             payload["approvalId"] = approval
+        if status == "awaiting_approval":
+            payload["reason"] = str(
+                outcome.get("reason")
+                or approval_record.get("explicitApprovalReason")
+                or normalized_outcome.get("reason")
+                or approval_record.get("reason")
+                or "Requires user approval."
+            )
         if approval_status == "applied":
             checkpoint = ensure_dict(approval_record.get("checkpoint"))
             if checkpoint:
@@ -1506,7 +1634,7 @@ class AgentApprovalTransactionService:
                     "id": approval,
                     "status": approval_status,
                     "targetTool": tool_name,
-                    "checkpoint": {"id": checkpoint.get("id"), "ok": checkpoint.get("ok")},
+                    "checkpoint": {"id": checkpoint.get("id")},
                 }
         if linked_task.get("actionId"):
             payload["taskActionId"] = str(linked_task.get("actionId"))
@@ -1514,7 +1642,7 @@ class AgentApprovalTransactionService:
             payload["taskCompletion"] = task_completion
         if outcome.get("error"):
             payload["error"] = outcome["error"]
-        return payload
+        return _unify_write_payload(payload, normalized_outcome, observation_pending=(status == "pending"))
 
     def _matching_restore_recovery(self, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         requested_recovery_id = str(
@@ -1902,14 +2030,20 @@ class AgentApprovalTransactionService:
         )
         applied = self.apply_approved({"approval_id": approval_id})
         applied_status = str(applied.get("status") or "").strip()
-        blocked_recovery = applied_status == "blocked_recovery"
+        blocked_recovery = applied_status == "blocked_recovery" or (
+            applied_status == "awaiting_approval" and bool(applied.get("recoveries") or applied.get("recovery"))
+        )
+        outcome_map = ensure_dict(applied.get("outcome"))
+        unified_status = (
+            "awaiting_approval"
+            if applied_status in {"needs_user_action", "awaiting_approval"} or blocked_recovery
+            else applied_status if applied_status in WRITE_STATUS_SET
+            else str(outcome_map.get("status") or "unknown")
+        )
+        if unified_status not in WRITE_STATUS_SET:
+            unified_status = "unknown"
         payload: dict[str, Any] = {
-            "ok": bool(applied.get("ok")),
-            "status": (
-                "needs_user_action"
-                if applied_status == "needs_user_action" or blocked_recovery
-                else "executed" if applied.get("ok") else "failed"
-            ),
+            "status": unified_status,
             "autoApproved": True,
             "fullPermission": permission_context["fullPermission"],
             "permissionMode": permission_context["permissionMode"],
@@ -1927,9 +2061,9 @@ class AgentApprovalTransactionService:
             payload.update(_blocked_recovery_failure_facts(applied))
             payload["result"] = _blocked_recovery_result(applied)
             payload["outcome"] = _blocked_recovery_outcome(applied)
-        if not applied.get("ok"):
+        if is_mcp_error_status(unified_status) or applied.get("error"):
             payload["error"] = str(applied.get("error") or "Auto-approved execution failed.")
-        return payload
+        return _unify_write_payload(payload, ensure_dict(payload.get("outcome")))
 
     def _matching_project_category_allow_rule(
         self,
@@ -1972,14 +2106,20 @@ class AgentApprovalTransactionService:
         )
         applied = self.apply_approved({"approval_id": approval_id})
         applied_status = str(applied.get("status") or "").strip()
-        blocked_recovery = applied_status == "blocked_recovery"
+        blocked_recovery = applied_status == "blocked_recovery" or (
+            applied_status == "awaiting_approval" and bool(applied.get("recoveries") or applied.get("recovery"))
+        )
+        outcome_map = ensure_dict(applied.get("outcome"))
+        unified_status = (
+            "awaiting_approval"
+            if applied_status in {"needs_user_action", "awaiting_approval"} or blocked_recovery
+            else applied_status if applied_status in WRITE_STATUS_SET
+            else str(outcome_map.get("status") or "unknown")
+        )
+        if unified_status not in WRITE_STATUS_SET:
+            unified_status = "unknown"
         payload: dict[str, Any] = {
-            "ok": bool(applied.get("ok")),
-            "status": (
-                "needs_user_action"
-                if applied_status == "needs_user_action" or blocked_recovery
-                else "executed" if applied.get("ok") else "failed"
-            ),
+            "status": unified_status,
             "scopedRuleAutoApproved": True,
             "approval": applied.get("approval") or approved.get("approval") or approval,
             "approval_id": approval_id,
@@ -1994,9 +2134,9 @@ class AgentApprovalTransactionService:
             payload.update(_blocked_recovery_failure_facts(applied))
             payload["result"] = _blocked_recovery_result(applied)
             payload["outcome"] = _blocked_recovery_outcome(applied)
-        if not applied.get("ok"):
+        if is_mcp_error_status(unified_status) or applied.get("error"):
             payload["error"] = str(applied.get("error") or "Scoped-rule execution failed.")
-        return payload
+        return _unify_write_payload(payload, ensure_dict(payload.get("outcome")))
 
     @prepared_source_read_scope()
     def apply_approved(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -2021,10 +2161,21 @@ class AgentApprovalTransactionService:
 
             self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
-            if approval.get("status") != "approved":
+            approval_status = str(approval.get("status") or "").strip().casefold()
+            if approval_status != "approved":
+                if approval_status == "rejected":
+                    mapped_status = "denied"
+                elif approval_status in {"pending", "awaiting_approval"}:
+                    mapped_status = "awaiting_approval"
+                elif approval_status == "applied":
+                    prev_outcome = ensure_dict(approval.get("completionOutcome"))
+                    prev_status = str(prev_outcome.get("status") or "").strip().casefold()
+                    mapped_status = prev_status if prev_status in WRITE_STATUS_SET else "done"
+                else:
+                    mapped_status = "not_executed"
                 return {
-                    "ok": False,
-                    "status": approval.get("status"),
+                    "status": mapped_status,
+                    "reason": f"approval_status_{approval_status or 'unknown'}",
                     "approval": approval,
                     "message": "Approval is not approved yet.",
                 }
@@ -2053,10 +2204,13 @@ class AgentApprovalTransactionService:
                     }
                 )
                 return {
-                    "ok": False,
-                    "status": "blocked_background_read",
+                    "status": "not_executed",
+                    "reason": "blocked_background_read",
                     "approval": approval,
                     "error": "A background project read is active. Retry this approved write after it finishes.",
+                    "what": "Blocked approved write because a background project scan is running.",
+                    "why": "Concurrent Unity project reads conflict with supervised write execution.",
+                    "next": "Wait for the background project read to finish, then retry.",
                 }
 
             in_flight_writes = [
@@ -2084,11 +2238,14 @@ class AgentApprovalTransactionService:
                     }
                 )
                 return {
-                    "ok": False,
-                    "status": "blocked_concurrent_write",
+                    "status": "not_executed",
+                    "reason": "blocked_concurrent_write",
                     "approval": approval,
                     "inFlightWrites": in_flight_writes,
                     "error": "Another approved write is still applying. Wait for it to finish (or fail into recovery) before running this write.",
+                    "what": "Blocked approved write because another write is currently in flight.",
+                    "why": "Only one approved write can run against the project at a time.",
+                    "next": "Wait for the in-flight write to complete or enter recovery, then retry.",
                 }
 
             if dialog_source:
@@ -2107,11 +2264,14 @@ class AgentApprovalTransactionService:
                     }
                 )
                 return {
-                    "ok": False,
-                    "status": "blocked_concurrent_write",
+                    "status": "not_executed",
+                    "reason": "blocked_concurrent_write",
                     "approval": approval,
                     "inFlightWrites": [{"projectRoot": project_root}],
                     "error": "Another write for this Unity project is still applying. Retry after it finishes.",
+                    "what": "Blocked approved write because the project write lock is held.",
+                    "why": "Another write for this Unity project is still applying.",
+                    "next": "Retry after the active write completes.",
                 }
 
             active_recoveries = [
@@ -2135,14 +2295,14 @@ class AgentApprovalTransactionService:
                     self._release_project_write(project_lock_key)
                     project_lock_acquired = False
                 blocked = {
-                    "ok": False,
-                    "status": "blocked_recovery",
+                    "status": "awaiting_approval",
                     "approval": approval,
                     "recoveries": active_recoveries,
                     "recovery": active_recoveries[0],
                     "error": "A previous write did not finish cleanly. Restore or resolve the interrupted apply recovery before running another write.",
                 }
                 blocked.update(_blocked_recovery_failure_facts(blocked))
+                strip_deleted_status_fields(blocked)
                 return blocked
 
             execution_id = f"exec_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
@@ -2439,14 +2599,20 @@ class AgentApprovalTransactionService:
                     "executionId": execution_id,
                     "unityCoreCallAudits": [dict(audit) for audit in core_call_audits],
                 }
-            if isinstance(result, dict) and result.get("ok") is False:
+            result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
+            if isinstance(result, Mapping) and (
+                result.get("ok") is False
+                or result.get("isError") is True
+                or result_status == "failed"
+                or (result.get("ok") is not True and result_status in {"denied", "rolled_back", "rollback_failed"})
+            ):
                 failure_layer = str(result.get("failureLayer") or "write_handler")[:80]
                 no_write_conflict = bool(
                     target_tool == PROJECT_CHAT_CHECKPOINT_TARGET
                     and result.get("status") == "conflict"
                     and result.get("changed") is False
                 )
-                raise _write_result_error(result, f"{target_tool} returned ok=false.", failure_layer)
+                raise _write_result_error(result, f"{target_tool} returned failure.", failure_layer)
             observation_pending = (
                 target_tool == "vrcforge_start_runtime_observation"
                 and isinstance(result, Mapping)
@@ -2476,11 +2642,9 @@ class AgentApprovalTransactionService:
                 completion_outcome.update({
                     "mutationStarted": True,
                     "mutationApplied": True,
-                    "commitState": "pending",
                     "persistenceState": "pending",
-                    "readbackState": "pending",
                 })
-            completion_status = str(completion_outcome["status"])
+            completion_status = str(completion_outcome.get("status") or "").strip().casefold()
             if completion_status == "failed":
                 failure_layer = "result_verification"
                 raise _write_result_error(completion_outcome, "Write failed.", failure_layer)
@@ -2552,7 +2716,7 @@ class AgentApprovalTransactionService:
                         "endedAt": approval.get("appliedAt") or utc_now_iso(),
                         "status": (
                             "needs_user_action"
-                            if completion_status == "needs_user_action"
+                            if completion_status in {"awaiting_approval", "needs_user_action"}
                             else "applied"
                         ),
                         "transactionStatus": "applied",
@@ -2575,13 +2739,8 @@ class AgentApprovalTransactionService:
                     resolution="dispatch_completed" if dispatch_invoked else "job_scheduled" if job_pending else "write_completed",
                     result_summary=summarize_params(result if isinstance(result, dict) else {"result": result}),
                 )
-            payload = {
-                "ok": True,
-                "status": (
-                    "invoked" if dispatch_invoked else "pending"
-                    if job_pending or observation_pending
-                    else "needs_user_action" if completion_status == "needs_user_action" else "applied"
-                ),
+            payload: dict[str, Any] = {
+                "status": completion_status,
                 "executionId": execution_id,
                 "approval": approval,
                 "result": result,
@@ -2591,19 +2750,21 @@ class AgentApprovalTransactionService:
                 payload.update({
                     "mutationStarted": True,
                     "mutationApplied": True,
-                    "commitState": "pending",
-                    "persistenceState": "pending",
-                    "readbackState": "pending",
                 })
-            if pending_execution is not None:
-                for key in ("commitState", "persistenceState", "readbackState", "nextAction"):
-                    payload[key] = completion_outcome.get(key)
             if task_completion is not None:
                 payload["taskCompletion"] = task_completion
             if request_trace is not None:
                 payload["requestTrace"] = request_trace
             if checkpoint:
                 payload["checkpoint"] = checkpoint
+            payload = _unify_write_payload(
+                payload,
+                completion_outcome,
+                pending_execution=pending_execution,
+                dispatch_invoked=dispatch_invoked,
+                job_pending=job_pending,
+                observation_pending=observation_pending,
+            )
             return self._goal.attach_terminal_resolution(payload, approval)
         except Exception as exc:  # noqa: BLE001
             if core_call_audits and request_trace is None:
@@ -2639,24 +2800,12 @@ class AgentApprovalTransactionService:
                 if isinstance(failure_result, Mapping)
                 else {"error": str(exc)}
             )
-            if str(completion_outcome.get("status") or "").casefold() != "failed":
-                completion_outcome = ensure_dict(
-                    redact_sensitive(
-                        normalize_agent_tool_result(
-                            failure_result,
-                            fallback_summary=f"{write_handler.description} failed.",
-                            write=True,
-                        )
-                    )
-                )
-            if str(completion_outcome.get("status") or "").casefold() != "failed":
-                completion_outcome = {
-                    "status": "failed",
-                    "summary": f"{write_handler.description} failed.",
-                    **{key: write_failure[key] for key in ("what", "why", "next")},
-                    "verification": {"state": "failed", "checks": []},
-                }
-            completion_outcome.update(executionId=execution_id, targetEffectVerified=False)
+            completion_outcome = _reconcile_failure_outcome(
+                failure_result,
+                write_failure,
+                fallback_summary=f"{write_handler.description} failed.",
+            )
+            completion_outcome["executionId"] = execution_id
             if checkpoint and checkpoint.get("id"):
                 completion_outcome["checkpointId"] = checkpoint["id"]
             task_completion = approval_completion(
@@ -2735,8 +2884,7 @@ class AgentApprovalTransactionService:
                     write_failure=write_failure,
                 )
             payload = {
-                "ok": False,
-                "status": "failed",
+                "status": completion_outcome["status"],
                 "executionId": execution_id,
                 "approval": approval,
                 "result": redacted_failure_result,
@@ -2753,6 +2901,7 @@ class AgentApprovalTransactionService:
                 payload["requestTrace"] = request_trace
             if checkpoint:
                 payload["checkpoint"] = checkpoint
+            payload = _unify_write_payload(payload, completion_outcome)
             return self._goal.attach_terminal_resolution(payload, approval)
         finally:
             with self._ports.state.shared_state_lock:
@@ -5164,9 +5313,15 @@ class AgentApprovalTransactionService:
                     "targetTool": target_tool,
                     "unityCoreCallAudits": [dict(audit) for audit in core_call_audits],
                 }
-            if isinstance(result, dict) and result.get("ok") is False:
+            result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
+            if isinstance(result, Mapping) and (
+                result.get("ok") is False
+                or result.get("isError") is True
+                or result_status == "failed"
+                or (result.get("ok") is not True and result_status in {"denied", "rolled_back", "rollback_failed"})
+            ):
                 failure_layer = str(result.get("failureLayer") or "write_handler")[:80]
-                raise _write_result_error(result, f"{target_tool} returned ok=false.", failure_layer)
+                raise _write_result_error(result, f"{target_tool} returned failure.", failure_layer)
 
             domain_receipt = _domain_write_receipt(result)
             completion_outcome = ensure_dict(
@@ -5199,7 +5354,6 @@ class AgentApprovalTransactionService:
                         "moduleConnected",
                         "enterPlayModePending",
                         "playModeTransitionId",
-                        "commitState",
                     ):
                         if key in result:
                             completion_outcome[key] = result[key]
@@ -5245,25 +5399,19 @@ class AgentApprovalTransactionService:
                 mutation_applied = receipt.get("mutationApplied")
             if not isinstance(mutation_applied, bool) and isinstance(receipt.get("changed"), bool):
                 mutation_applied = receipt["changed"]
-            commit_state = str(completion_outcome.get("commitState") or "unknown")
             persistence_state = (
                 "pending" if operation_pending
-                else str(completion_outcome.get("persistenceState") or "handler_reported")
-            )
-            readback_state = (
-                "pending" if operation_pending
-                else str(completion_outcome.get("readbackState") or "handler_reported")
+                else str(completion_outcome.get("persistenceState") or "not_applicable")
             )
             completion_outcome.update(
                 {
                     "operationId": operation_id,
                     "mutationStarted": mutation_started,
                     "mutationApplied": mutation_applied,
-                    "commitState": commit_state,
                     "persistenceState": persistence_state,
-                    "readbackState": readback_state,
                 }
             )
+            strip_deleted_status_fields(completion_outcome)
             checkpoint = self._finish_created_asset_checkpoint(checkpoint, result, pending=operation_pending)
             checkpoint = self._finish_scene_precision_checkpoint(checkpoint, result, pending=operation_pending)
             if recovery is not None:
@@ -5276,25 +5424,15 @@ class AgentApprovalTransactionService:
                         result_summary=summarize_params(completion_outcome),
                     )
             payload: dict[str, Any] = {
-                "ok": True,
                 "operationId": operation_id,
                 "tool": target_tool,
                 **checkpoint_skip_receipt,
-                "status": (
-                    "invoked" if dispatch_invoked else "pending"
-                    if operation_pending
-                    else
-                    "needs_user_action"
-                    if completion_outcome.get("status") == "needs_user_action"
-                    else "applied"
-                ),
+                "status": str(completion_outcome.get("status") or "unknown"),
                 "result": redact_sensitive(source_tool_result),
                 "outcome": completion_outcome,
                 "mutationStarted": mutation_started,
                 "mutationApplied": mutation_applied,
-                "commitState": commit_state,
                 "persistenceState": persistence_state,
-                "readbackState": readback_state,
                 "cleanupState": completion_outcome.get("cleanupState") or "not_applicable",
                 "retryable": bool(completion_outcome.get("retryable", False)),
                 "nextAction": completion_outcome.get("nextAction"),
@@ -5328,6 +5466,14 @@ class AgentApprovalTransactionService:
                 payload["checkpoint"] = checkpoint
             if recovery is not None:
                 payload["recovery"] = recovery
+            payload = _unify_write_payload(
+                payload,
+                completion_outcome,
+                pending_execution=pending_execution,
+                dispatch_invoked=dispatch_invoked,
+                job_pending=job_pending,
+                observation_pending=operation_pending,
+            )
             if patch_set is not None:
                 payload["patchSet"] = patch_set
                 self.register_patch_set_receipt(patch_set, payload)
@@ -5503,27 +5649,16 @@ class AgentApprovalTransactionService:
                         result_summary=summarize_params(failure_result),
                         write_failure=write_failure,
                     )
-            completion_outcome = ensure_dict(
-                redact_sensitive(
-                    normalize_agent_tool_result(
-                        failure_result,
-                        fallback_summary=f"{write_handler.description} failed.",
-                        write=True,
-                    )
-                )
+            completion_outcome = _reconcile_failure_outcome(
+                failure_result,
+                write_failure,
+                fallback_summary=f"{write_handler.description} failed.",
             )
-            if str(completion_outcome.get("status") or "").casefold() != "failed":
-                completion_outcome = {
-                    "status": "failed",
-                    "summary": f"{write_handler.description} failed.",
-                    **{key: write_failure[key] for key in ("what", "why", "next")},
-                    "verification": {"state": "failed", "checks": []},
-                }
+            completion_outcome["operationId"] = operation_id
             payload = {
-                "ok": False,
                 "operationId": operation_id,
                 **checkpoint_skip_receipt,
-                "status": "failed",
+                "status": completion_outcome["status"],
                 "result": redact_sensitive(source_failure_result),
                 "error": str(source_failure_result.get("error") or exception_text),
                 "outcome": completion_outcome,
@@ -5531,9 +5666,7 @@ class AgentApprovalTransactionService:
                 "errorDetails": redact_sensitive(error_object),
                 "mutationStarted": completion_outcome.get("mutationStarted"),
                 "mutationApplied": completion_outcome.get("mutationApplied"),
-                "commitState": completion_outcome.get("commitState") or ("unknown" if handler_started else "not_started"),
-                "persistenceState": completion_outcome.get("persistenceState") or ("unknown" if handler_started else "not_started"),
-                "readbackState": "failed" if handler_started else "not_started",
+                "persistenceState": completion_outcome.get("persistenceState") or "unknown",
                 "cleanupState": "complete" if _confirmed_atomic_rollback_failure(failure_result, write_failure) else "unknown" if handler_started else "not_applicable",
                 "retryable": False,
                 "nextAction": completion_outcome.get("nextAction"),
@@ -5553,6 +5686,7 @@ class AgentApprovalTransactionService:
                 payload["checkpoint"] = checkpoint
             if recovery is not None:
                 payload["recovery"] = recovery
+            payload = _unify_write_payload(payload, completion_outcome)
             self._ports.append_audit(
                 {
                     "event": "external_mcp_write_failed",

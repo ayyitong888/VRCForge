@@ -179,8 +179,8 @@ export function useApprovalExecution({
       const shellResult = isAgentShellResult(executionResult) ? executionResult : undefined;
       const executionRecord = asRecord(payload.execution);
       const completionNotice =
-        payload.execution?.status === "needs_user_action"
-        && typeof payload.execution.outcome?.summary === "string"
+        ["needs_user_action", "awaiting_approval"].includes(payload.execution?.status ?? "")
+        && typeof payload.execution?.outcome?.summary === "string"
           ? payload.execution.outcome.summary
           : "";
       if (resultChatId && (shellResult || payload.execution?.error || completionNotice)) {
@@ -202,7 +202,10 @@ export function useApprovalExecution({
         || payload.approval?.targetTool
         || pendingTargetTool;
       const executionResultRecord = asRecord(executionResult);
-      if (executionTargetTool === "vrcforge_repair_project_chat_store" && executionRecord?.status === "applied") {
+      if (
+        executionTargetTool === "vrcforge_repair_project_chat_store"
+        && ["applied", "done", "executed"].includes(String(executionRecord?.status ?? ""))
+      ) {
         await reloadChatStorageState();
       }
       const resolvedRecoveries = executionResultRecord?.resolvedApplyRecoveries;

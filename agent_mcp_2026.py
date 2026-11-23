@@ -26,7 +26,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence, TextIO
 from urllib.parse import urlsplit
 
 from dashboard_foundation import read_vrcforge_version
-from external_tool_result_contract import build_external_tool_error
+from external_tool_result_contract import build_external_tool_error, is_mcp_error_status
 from tool_failure_guidance import search_error
 from operation_context import public_tool_receipt
 from mcp_tool_descriptor import identity_scope
@@ -230,7 +230,7 @@ def _pre_routing_gateway_rejection(
             or source.get("toolRoutingStarted") is not False
             or source.get("mutationStarted") is not False
             or source.get("committed") is not False
-            or source.get("commitState") != "not_started"
+            or (source.get("commitState") not in (None, "not_started") and source.get("status") not in {"not_executed", "denied", "failed"})
         ):
             return None
         return {
@@ -330,7 +330,7 @@ def _tool_result_content_text(structured: Mapping[str, Any]) -> str:
                 }
             )
         compact = {
-            "ok": structured.get("ok"),
+            "status": structured.get("status"),
             "schema": structured.get("schema"),
             "selectedBlock": structured.get("selectedBlock"),
             "loadedBlocks": structured.get("loadedBlocks"),
@@ -355,7 +355,7 @@ def _project_explicit_no_write_state(
     commit.  Routed failures and timeouts remain unknown.
     """
 
-    if str(outcome.get("status") or "").strip().casefold() != "failed":
+    if str(outcome.get("status") or "").strip().casefold() not in {"failed", "not_executed", "denied"}:
         return
     if outcome.get("failurePhase") != "before_write_handler":
         return
@@ -365,13 +365,11 @@ def _project_explicit_no_write_state(
         return
     if outcome.get("committed") is not False:
         return
-    if outcome.get("commitState") != "not_started" or outcome.get("commitStateKnown") is not True:
-        return
     for key in ("toolRoutingStarted", "mutationStarted", "committed"):
         if structured.get(key) in (None, "", "unknown"):
             structured[key] = False
-    if structured.get("commitState") in (None, "", "unknown"):
-        structured["commitState"] = "not_started"
+    if structured.get("status") in (None, "", "unknown"):
+        structured["status"] = outcome.get("status")
     if structured.get("persistenceState") in (None, "", "unknown"):
         structured["persistenceState"] = "not_applicable"
     if structured.get("cleanupState") in (None, "", "unknown"):
@@ -865,7 +863,7 @@ class Mcp2026Router:
                         *result_resource_links(structured),
                     ],
                     "structuredContent": structured,
-                    "isError": structured.get("outcome", {}).get("status") == "failed",
+                    "isError": is_mcp_error_status(structured.get("outcome", {}).get("status")),
                 }
                 if isinstance(params.get("_meta"), Mapping) and params["_meta"].get("io.vrcforge/includeListRevisions") is True:
                     result["_meta"] = {"io.vrcforge/listRevisions": {

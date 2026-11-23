@@ -164,8 +164,7 @@ def native_handoff_receipt_fields(step):
         "previewId": result.get("previewId") or detail.get("previewId"),
         "jobId": outcome.get("jobId") or job.get("jobId") or job.get("job_id"),
         "approvalId": outcome.get("approvalId") or result.get("approvalId") or _object(result.get("approval")).get("id"),
-        "commitState": outcome.get("commitState") or job.get("commitState") or result.get("commitState"),
-        "readbackState": outcome.get("readbackState") or job.get("readbackState") or result.get("readbackState"),
+        "persistenceState": outcome.get("persistenceState") or job.get("persistenceState") or result.get("persistenceState"),
         "nextAction": outcome.get("nextAction") or result.get("nextAction") or detail.get("nextAction"),
         "errorCode": _object(outcome.get("error")).get("code") or result.get("errorCode") or result.get("code"),
         "resultStatus": detail.get("status") or result.get("status"),
@@ -174,7 +173,6 @@ def native_handoff_receipt_fields(step):
     return {**{key: value for key, value in fields.items() if isinstance(value, str) and value.strip()},
             **({"resultPage": result_page} if result_page else {}),
             **({"sourceRead": source_read} if source_read else {}),
-            **({"targetEffectVerified": outcome["targetEffectVerified"]} if type(outcome.get("targetEffectVerified")) is bool else {}),
             **({"interrupted": True} if interrupted else {})}
 
 
@@ -272,22 +270,25 @@ def _state(observation, fields, awaiting_consumer):
     outcome = _object(observation.get("outcome"))
     status = outcome.get("status") or observation.get("status")
     readback = fields.get("readbackState") or outcome.get("readbackState")
-    approvals = {"needs_approval", "approval_required", "pending_approval"}
+    approvals = {"awaiting_approval", "needs_approval", "approval_required", "pending_approval"}
     if status in approvals or fields.get("resultStatus") in approvals or (
         status == "needs_user_action" and fields.get("approvalId")
     ):
         return "awaiting_approval"
+    if status in INCOMPLETE_OPERATION_STATES:
+        return status
     operation = outcome.get("operationStatus")
     if operation in INCOMPLETE_OPERATION_STATES:
         return operation
     if (readback in {"pending", "not_started"} or fields.get("commitState") == "pending"
-            or (fields.get("jobId") and readback == "unknown")):
+            or fields.get("persistenceState") == "pending"
+            or (fields.get("jobId") and (status == "pending" or readback == "unknown"))):
         return "readback_pending"
     if status in {"pending", "running", "invoked", "executing"}:
         return "executing"
     if awaiting_consumer:
         return "receipt_pending"
-    return "done" if status in {"ok", "success", "executed", "completed", "applied"} else "failed"
+    return "done" if status in {"ok", "done", "empty", "success", "executed", "completed", "applied"} else "failed"
 
 
 def native_handoff_operations(snapshot):
@@ -321,8 +322,12 @@ def native_handoff_operations(snapshot):
         job_id = fields.get("jobId")
         selectors = _object(request.get("selectors"))
         requested_job = selectors.get("jobId") or selectors.get("job_id")
-        if (job_id and outcome.get("status") == "ok" and fields.get("commitState") == "complete"
-                and fields.get("readbackState") in {"verified", "complete"}
+        if (job_id and outcome.get("status") in {"ok", "done"}
+                and (
+                    outcome.get("status") == "done"
+                    or (fields.get("commitState") == "complete" and fields.get("readbackState") in {"verified", "complete"})
+                    or fields.get("persistenceState") in {"persisted", "in_memory"}
+                )
                 and (tool != _IMPORT_STATUS or requested_job == job_id)):
             project = selectors.get("projectPath") or selectors.get("project_path")
             readbacks.setdefault(job_id, []).append((call_id, project, fields.get("resultRef")))
@@ -350,16 +355,13 @@ def native_handoff_operations(snapshot):
                                       **({"resultPage": result_page} if result_page else {}),
                                       **({"sourceRead": source_read} if source_read else {}),
                                       **({"interrupted": True} if fields.get("interrupted") is True else {}),
-                                      **({"targetEffectVerified": fields["targetEffectVerified"]} if type(fields.get("targetEffectVerified")) is bool else {}),
                                       **{key: value for key, value in {
                                           "actionId": action_id,
                                           "operationKind": observation.get("kind"),
-                                          "commitState": fields.get("commitState"),
-                                          "readbackState": fields.get("readbackState"),
+                                          "persistenceState": fields.get("persistenceState"),
                                           "checkpointId": fields.get("checkpointId"),
                                           "executionId": fields.get("executionId"),
                                           "outcomeStatus": outcome.get("status"),
-                                          "operationStatus": outcome.get("operationStatus"),
                                           "resultStatus": result_page.get("status") or fields.get("resultStatus"),
                                           "failureReason": observation.get("admissionError") or fields.get("errorCode"),
                                           "resultRef": result_page.get("replacementRef") or result_page.get("resultRef")

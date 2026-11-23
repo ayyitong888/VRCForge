@@ -4,11 +4,18 @@ import sys
 
 import pytest
 
+import warnings
+
 from agent_task_loop import _bounded_outcome
 from agent_tool_result_contract import normalize_agent_tool_result
-from external_tool_result_contract import build_external_tool_error
+from external_tool_result_contract import (
+    DELETED_STATUS_FIELDS,
+    WRITE_STATUS_SET,
+    build_external_tool_error,
+)
+from operation_context import public_tool_receipt
 from runtime_planner_service import _planner_operation_facts
-from tool_failure_guidance import validate_failure_guidance
+from tool_failure_guidance import IncompleteToolReceiptWarning, validate_failure_guidance
 from test_external_mcp_tool_selection import NAMES, stdio_requester
 
 
@@ -28,11 +35,20 @@ def test_source_and_packaged_enforcement(monkeypatch, missing):
     reason = "XYZ import readback failed"
     fields = {"what": "Readback failed.", "why": reason, "next": {"action": "call_tool", "tool": "inspect", "arguments": {}}}
     fields = {} if missing == "all" else {k: v for k, v in fields.items() if k != missing}
-    with pytest.raises(ValueError, match="Incomplete tool failure guidance"):
-        validate_failure_guidance(fields, error=reason, surface="internal")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", IncompleteToolReceiptWarning)
+        degraded = validate_failure_guidance(fields, error=reason, surface="internal")
+    assert any(issubclass(item.category, IncompleteToolReceiptWarning) for item in caught)
+    assert degraded["status"] == "unknown"
+    assert_guidance(degraded)
+
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     for surface in ("internal", "stdio", "http"):
-        result = validate_failure_guidance(fields, error=reason, surface=surface)
+        with warnings.catch_warnings(record=True) as frozen_caught:
+            warnings.simplefilter("always", IncompleteToolReceiptWarning)
+            result = validate_failure_guidance(fields, error=reason, surface=surface)
+        assert any(issubclass(item.category, IncompleteToolReceiptWarning) for item in frozen_caught)
+        assert result["status"] == "unknown"
         route = assert_guidance(result)
         if missing in {"next", "all"}:
             if surface == "http":
@@ -44,15 +60,20 @@ def test_source_and_packaged_enforcement(monkeypatch, missing):
 
 @pytest.mark.parametrize("invalid", [None, "", {}, {"action": "call_tool", "tool": "inspect"},
                                       {"action": "follow_instruction", "instruction": "  "}])
-def test_internal_and_external_egress_reject_an_empty_or_uncallable_next(invalid):
+def test_internal_and_external_egress_degrade_without_raising_on_uncallable_next(invalid):
     raw = {"ok": False, "error": "Readback failed", "what": "Readback failed", "why": "Detached", "next": invalid}
-    with pytest.raises(ValueError, match="next"):
-        normalize_agent_tool_result(raw, fallback_summary="Readback", write=False)
-    with pytest.raises(ValueError, match="next"):
-        build_external_tool_error(raw_result=raw)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", IncompleteToolReceiptWarning)
+        internal = normalize_agent_tool_result(raw, fallback_summary="Readback", write=False)
+        external = build_external_tool_error(raw_result=raw)
+    assert len([item for item in caught if issubclass(item.category, IncompleteToolReceiptWarning)]) >= 2
+    assert internal["status"] == "unknown"
+    assert external["status"] == "unknown"
+    assert_guidance(internal)
+    assert_guidance(external)
 
 
-def test_raw_rejections_are_adapted_and_missing_public_contracts_fail():
+def test_raw_rejections_are_adapted_and_incomplete_stamped_receipts_warn_and_degrade():
     from agent_tool_result_contract import TOOL_RESULT_SCHEMA
     from external_tool_result_contract import EXTERNAL_TOOL_ERROR_SCHEMA
     raw = {"ok": False, "status": "failed", "error": "Readback unavailable."}
@@ -61,10 +82,15 @@ def test_raw_rejections_are_adapted_and_missing_public_contracts_fail():
     for receipt in (internal, external):
         assert_guidance(receipt)
         assert receipt["why"] == raw["error"]
-    with pytest.raises(ValueError, match="what, why, next"):
-        normalize_agent_tool_result({**raw, "schema": TOOL_RESULT_SCHEMA}, fallback_summary="Readback", write=False)
-    with pytest.raises(ValueError, match="what, why, next"):
-        build_external_tool_error(raw_result={**raw, "schema": EXTERNAL_TOOL_ERROR_SCHEMA})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", IncompleteToolReceiptWarning)
+        degraded_internal = normalize_agent_tool_result({**raw, "schema": TOOL_RESULT_SCHEMA}, fallback_summary="Readback", write=False)
+        degraded_external = build_external_tool_error(raw_result={**raw, "schema": EXTERNAL_TOOL_ERROR_SCHEMA})
+    assert len([item for item in caught if issubclass(item.category, IncompleteToolReceiptWarning)]) >= 2
+    assert degraded_internal["status"] == "unknown"
+    assert degraded_external["status"] == "unknown"
+    assert_guidance(degraded_internal)
+    assert_guidance(degraded_external)
 
 
 def test_later_handler_no_write_facts_supersede_wrapped_unknown_commit_guidance():
@@ -73,7 +99,8 @@ def test_later_handler_no_write_facts_supersede_wrapped_unknown_commit_guidance(
     result = build_external_tool_error(operation_kind="write", exception=exc, raw_result={
         "ok": False, "mutationStarted": False, "committed": False, "commitState": "not_started", "error": str(exc),
     })
-    assert result["why"] == str(exc) and result["commitState"] == "not_started"
+    assert result["why"] == str(exc) and result["status"] == "not_executed"
+    assert not (set(result) & DELETED_STATUS_FIELDS)
     assert "precondition" in assert_guidance(result)["instruction"]
 
 
@@ -92,11 +119,11 @@ def test_later_handler_no_write_facts_supersede_wrapped_unknown_commit_guidance(
     ({"status": "rolled_back", "commitState": "rolled_back"}, True),
 ])
 def test_failed_observations_reach_model_and_task_history(raw, write):
-    from operation_context import public_tool_receipt
     internal = normalize_agent_tool_result(raw, fallback_summary="Fixture", write=write)
     for view in (internal, _bounded_outcome(internal), _planner_operation_facts(internal),
                  public_tool_receipt(raw, write=write, tool="fixture")):
         assert_guidance(view)
+        assert not (set(view) & DELETED_STATUS_FIELDS)
 
 
 @pytest.mark.parametrize("transport", ["standard", "2026"])
@@ -137,4 +164,44 @@ def test_specific_failed_read_route_wins_over_catalogue_fallback():
         build_external_tool_error(raw_result=raw, tool="read_scene", operation_kind="read",
                                   tool_routing_started=True),
     ):
+        assert receipt["why"] == raw["error"]
         assert receipt["next"] == {"action": "call_tool", **raw["nextAction"]}
+
+
+def test_every_registered_write_tool_exit_path_maps_to_valid_status_without_warning():
+    import dashboard_server
+
+    handlers = dict(dashboard_server.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers)
+    assert handlers, "Expected registered write handlers in AGENT_GATEWAY"
+
+    exit_samples = (
+        ("done", {"ok": True, "committed": True, "readbackVerified": True, "changed": True}),
+        ("done", {"ok": True, "committed": False, "mutationStarted": False, "changed": False}),
+        ("partial", {"ok": True, "partial": True, "committed": False, "error": "Partial batch write"}),
+        ("pending", {"ok": True, "committed": True, "readbackState": "pending", "jobId": "job-1"}),
+        ("unknown", {"ok": True, "committed": None, "error": "Timeout after dispatch"}),
+        ("not_executed", {"ok": False, "mutationStarted": False, "committed": False, "commitState": "not_started", "reason": "precheck_skipped", "error": "Precheck rejected"}),
+        ("denied", {"ok": False, "mutationStarted": False, "committed": False, "errorCode": "permission_denied", "reason": "scope_denied", "error": "Permission denied"}),
+        ("awaiting_approval", {"ok": True, "status": "pending", "approval": {"id": "app-1"}, "reason": "user_confirmation_required"}),
+        ("rolled_back", {"ok": False, "commitState": "rolled_back", "restored": True, "committed": False, "checkpointRecoveryRequired": False, "error": "Validation failed and rolled back"}),
+        ("rollback_failed", {"ok": False, "status": "rollback_failed", "affectedFiles": ["Assets/A.mat"], "error": "Rollback incomplete"}),
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("error", IncompleteToolReceiptWarning)
+        for tool_name, handler in handlers.items():
+            for expected_status, sample in exit_samples:
+                receipt = public_tool_receipt(sample, write=True, tool=tool_name)
+                assert receipt["status"] == expected_status, (tool_name, expected_status, receipt)
+                assert receipt["status"] in WRITE_STATUS_SET
+                assert not (set(receipt) & DELETED_STATUS_FIELDS), (tool_name, set(receipt) & DELETED_STATUS_FIELDS)
+                wrapped = dashboard_server.AGENT_GATEWAY._external_mcp_write_result(tool_name, receipt)
+                assert wrapped["status"] == expected_status, (tool_name, expected_status, wrapped)
+                assert wrapped["status"] in WRITE_STATUS_SET
+                assert not (set(wrapped) & DELETED_STATUS_FIELDS), (tool_name, set(wrapped) & DELETED_STATUS_FIELDS)
+                assert not (set(wrapped["outcome"]) & DELETED_STATUS_FIELDS)
+                if expected_status == "rollback_failed":
+                    keys = list(wrapped.keys())
+                    assert keys[0] == "status"
+                    assert "affectedFiles" in wrapped and keys[1] == "affectedFiles"
+    assert not caught

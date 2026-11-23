@@ -477,7 +477,7 @@ export type AgentShellResult = {
 };
 
 export type AgentSkillResult = {
-  ok: boolean;
+  ok?: boolean;
   status: "executed" | "failed" | "blocked" | string;
   tool: string;
   category?: string;

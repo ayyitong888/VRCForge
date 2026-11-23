@@ -672,7 +672,7 @@ export function buildDurableTimelineRows(
       processInvocations.push(invocation);
       const detail = takeFullResult(invocation);
       if (invocation.kind === "process"
-        || (invocation.status === "needs_user_action" && pendingApprovalFromReceipt(detail))) {
+        || (["needs_user_action", "awaiting_approval"].includes(invocation.status) && pendingApprovalFromReceipt(detail))) {
         flushToolCalls();
         processRows.push(renderDirectTimelineInvocation(invocation, detail, options));
       } else {
@@ -694,7 +694,7 @@ export function buildDurableTimelineRows(
           kind="process"
           title={turnProcessDisplayTitle(turnElapsed, i18n.t)}
           statusLabel={historicalFailureLabel(processInvocations)}
-          showStatus={processInvocations.some((invocation) => ["failed", "error"].includes(invocation.status.toLowerCase()))}
+          showStatus={processInvocations.some((invocation) => ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase()))}
           statusTone="muted"
           openByDefault={Boolean(options.live)}
           forceOpen={Boolean(options.live)}
@@ -808,7 +808,7 @@ function renderDirectTimelineInvocation(
       </div>
     );
   }
-  const pendingApproval = invocation.status === "needs_user_action" ? pendingApprovalFromReceipt(detail) : undefined;
+  const pendingApproval = ["needs_user_action", "awaiting_approval"].includes(invocation.status) ? pendingApprovalFromReceipt(detail) : undefined;
   if (pendingApproval) {
     const presentation = presentApproval(pendingApproval, i18n.t);
     const matchingRuns = approvalRuns?.filter(run => run.approvalId === pendingApproval.id);
@@ -819,7 +819,7 @@ function renderDirectTimelineInvocation(
     const pending = !applied && !failed && !rejected && !approved && activeApprovalId === pendingApproval.id;
     const statusKey = failed ? "skillStatus.failed"
       : rejected ? "agent.rejected"
-      : applied?.completionStatus === "ok" ? "approval.receiptApplied"
+      : (applied?.completionStatus === "ok" || applied?.completionStatus === "done") ? "approval.receiptApplied"
       : approved ? "approval.receiptApproved"
       : pending ? "approval.needsApproval" : "approval.requestTitle";
     return (
@@ -839,15 +839,15 @@ function renderDirectTimelineInvocation(
       </RunRow>
     );
   }
-  const danger = ["failed", "error"].includes(invocation.status.toLowerCase());
-  const halted = ["interrupted", "cancelled", "canceled", "rejected"].includes(invocation.status.toLowerCase());
+  const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(invocation.status.toLowerCase());
+  const halted = ["interrupted", "cancelled", "canceled", "rejected", "rolled_back"].includes(invocation.status.toLowerCase());
   const showToolFailure = invocation.kind === "tool" && danger;
   return (
     <RunRow
       key={invocation.id}
       icon={workBatchIcon(invocation.kind)}
       title={[invocationOperationTitle(invocation, i18n.t), invocationTarget(detail)].filter(Boolean).join(" · ")}
-      statusTone={danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
+      statusTone={danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
       statusLabel={showToolFailure ? i18n.t("skillStatus.failed") : invocation.status}
       showCompactStatus={showToolFailure}
       detailCard
@@ -963,12 +963,12 @@ function renderTurnProvider(providerLine: string): ReactNode {
 
 function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvocation; detail?: unknown }) {
   const normalizedStatus = invocation.status.toLowerCase();
-  const danger = ["failed", "error"].includes(normalizedStatus);
-  const running = ["started", "running", "pending"].includes(normalizedStatus);
+  const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(normalizedStatus);
+  const running = ["started", "running", "pending", "awaiting_approval"].includes(normalizedStatus);
   const stoppedLabel = normalizedStatus === "interrupted" ? i18n.t("subagent.statusInterrupted")
     : ["cancelled", "canceled"].includes(normalizedStatus) ? i18n.t("subagent.statusCancelled")
     : normalizedStatus === "rejected" ? i18n.t("agent.rejected") : "";
-  const succeeded = ["ok", "done", "completed", "success", "succeeded", "applied", "executed"].includes(normalizedStatus);
+  const succeeded = ["ok", "done", "empty", "truncated", "completed", "success", "succeeded", "applied", "executed"].includes(normalizedStatus);
   const shellOutput = danger ? asAgentShellResult(detail) : undefined;
   const detailValue = detail ?? invocation.summary;
   const inspection = invocation.label === OUTFIT_INSPECTION_TOOL
@@ -1201,10 +1201,10 @@ function buildAgentTimelineRowsFromSteps({
     if (normalizedKind === "write") {
       const detailedWrite = writeStepCount === 1 ? write : undefined;
       const stepWriteTool = step.tool || write?.tool || t("skills.skillCall");
-      const status = step.status || write?.status || (write?.ok ? "executed" : "pending");
+      const status = step.status || write?.status || "pending";
       const stepResult = step.result !== undefined ? step.result : detailedWrite?.result;
       rows.push(
-        <RunRow key={rowKey} icon="plan" title={stepWriteTool} statusTone={detailedWrite?.ok ? "ok" : stepStatusTone(status)} statusLabel={status}>
+        <RunRow key={rowKey} icon="plan" title={stepWriteTool} statusTone={stepStatusTone(status)} statusLabel={status}>
           <DataLine label="Tool" value={stepWriteTool} mono />
           {detailedWrite?.approvalId ? <DataLine label="Approval" value={detailedWrite.approvalId} mono /> : null}
           {detailedWrite?.paramsSummary ? <PayloadDataLine label={t("skills.data")} value={detailedWrite.paramsSummary} /> : null}
@@ -1239,7 +1239,13 @@ function buildAgentTimelineRowsFromSteps({
           key={rowKey}
           icon="shell"
           title={typeof result === "string" ? "result" : "result"}
-          statusTone={(result as AgentShellResult)?.ok === false || (typeof response.write?.ok === "boolean" && !response.write.ok) ? "danger" : "muted"}
+          statusTone={
+            (result as AgentShellResult)?.ok === false
+            || stepStatusTone(String((result as { status?: string } | null)?.status ?? "")) === "danger"
+            || stepStatusTone(response.write?.status ?? "") === "danger"
+              ? "danger"
+              : "muted"
+          }
           statusLabel={(typeof result === "object" && result && "status" in result && typeof (result as { status?: string }).status === "string")
             ? String((result as { status?: string }).status)
             : "result"}
@@ -1430,7 +1436,7 @@ function buildLegacyAgentTimelineRows({
         key="write"
         icon="plan"
         title={write.tool || t("skills.skillCall")}
-        statusTone={write.ok ? "ok" : "warn"}
+        statusTone={stepStatusTone(write.status || "pending")}
         statusLabel={write.status || "write"}
       >
         <DataLine label="Tool" value={write.tool || "-"} mono />
@@ -1745,17 +1751,17 @@ function riskTone(risk: string): "ok" | "warn" | "danger" | "muted" {
 
 function stepStatusTone(status: string): "ok" | "warn" | "danger" | "muted" {
   const normalized = status.toLowerCase();
-  if (["completed", "executed", "loaded", "ok", "passed"].includes(normalized)) return "ok";
-  if (["failed", "error", "rejected", "cancelled", "interrupted"].includes(normalized)) return "danger";
-  if (["pending", "planned", "queued", "running", "blocked", "needs_user_action"].includes(normalized)) return "warn";
+  if (["done", "ok", "empty", "truncated", "completed", "executed", "loaded", "passed"].includes(normalized)) return "ok";
+  if (["failed", "error", "rejected", "denied", "not_executed", "partial", "unknown", "rollback_failed", "cancelled", "interrupted"].includes(normalized)) return "danger";
+  if (["pending", "planned", "queued", "running", "blocked", "needs_user_action", "awaiting_approval"].includes(normalized)) return "warn";
   return "muted";
 }
 
 function skillTone(skill: AgentSkillResult): "ok" | "warn" | "danger" | "muted" {
-  if (skill.status === "executed" && skill.ok) return "ok";
-  if (skill.status === "loaded" && skill.ok) return "ok";
-  if (skill.status === "blocked") return "warn";
-  if (skill.status === "failed" || !skill.ok) return "danger";
+  const status = String(skill.status || "").toLowerCase();
+  if (["executed", "loaded", "done", "ok", "empty", "truncated"].includes(status) && skill.ok !== false) return "ok";
+  if (["blocked", "pending", "awaiting_approval", "needs_user_action", "approval_pending"].includes(status)) return "warn";
+  if (["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(status) || skill.ok === false) return "danger";
   return "muted";
 }
 

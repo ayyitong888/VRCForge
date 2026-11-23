@@ -10,7 +10,7 @@ from copy import deepcopy
 from typing import Any, Mapping
 
 from execution_target import future_provenance_metadata, standard_identity_metadata
-from external_tool_result_contract import OPERATION_STATUSES
+from external_tool_result_contract import READ_STATUSES, WRITE_STATUSES
 from external_mcp_result_projection import operation_result_required_fields
 from tool_effect import ToolEffect
 
@@ -200,18 +200,16 @@ def write_runtime_identity_required(name: str) -> bool:
 
 
 def _result_schema(write: bool) -> dict[str, Any]:
+    allowed_statuses = list(WRITE_STATUSES if write else READ_STATUSES)
     schema = {
         "type": "object",
         "additionalProperties": True,
         "required": [
             "operationId",
             "status",
-            "operationStatus",
-            "commitState",
             "mutationStarted",
             "mutationApplied",
             "persistenceState",
-            "readbackState",
             "cleanupState",
             "retryable",
             "nextAction",
@@ -224,13 +222,16 @@ def _result_schema(write: bool) -> dict[str, Any]:
         ],
         "properties": {
             "operationId": {"type": "string"},
-            "status": {"type": "string", "description": "Stable existing domain status; use operationStatus for cross-tool terminal semantics."},
-            "operationStatus": {"type": "string", "enum": list(OPERATION_STATUSES)},
-            "commitState": {"type": "string"},
+            "status": {"type": "string", "enum": allowed_statuses},
             "mutationStarted": {"type": ["boolean", "null"]},
             "mutationApplied": {"type": ["boolean", "null"]},
             "persistenceState": {"type": "string"},
-            "readbackState": {"type": "string"},
+            "changed": {"type": "boolean"},
+            "reason": {"type": "string"},
+            "affectedFiles": {"type": "array", "items": {"type": "string"}},
+            "readback": {"type": "object"},
+            "readbackEvidence": {"type": "object"},
+            "consoleErrors": {"type": "array", "items": {"type": "string"}},
             "cleanupState": {"type": "string"},
             "retryable": {"type": "boolean"},
             "what": {"type": "string", "minLength": 1},

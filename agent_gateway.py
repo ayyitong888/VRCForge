@@ -164,11 +164,14 @@ from stage1_atomic_writes import (
     validate_user_adjustment_fresh_read,
 )
 from external_tool_result_contract import (
+    WRITE_STATUS_SET,
     build_external_tool_error,
     external_exception_details,
     external_exception_raw_result,
     external_write_failure_view,
+    is_mcp_error_status,
     PAGE_PROGRESS_FIELDS,
+    strip_deleted_status_fields,
     tool_argument_recovery,
 )
 from agent_budget_policy import freeze_agent_budget_policy
@@ -719,14 +722,14 @@ def _external_tool_argument_rejection(
         retryable=True,
     )
     return {
-        "ok": False,
-        "status": "failed",
+        **tool_argument_recovery(issues),
+        "status": "not_executed" if write else "failed",
+        "reason": "invalid_arguments",
         "tool": name,
         "error": error["error"],
         "errorCode": error["errorCode"],
         "errorDetails": error,
         "retryable": True,
-        **tool_argument_recovery(issues),
         **({"nextRequest": validation["nextRequest"]} if "nextRequest" in validation else {}),
     }
 
@@ -3905,9 +3908,9 @@ class AgentGateway:
                 )
             if isinstance(params.get("executionTarget"), Mapping):
                 outcome["executionTargetDigest"] = execution_target_digest(params["executionTarget"])
-            outcome_status = str(outcome.get("status") or "failed")
-            explicit_failure = outcome_status == "failed"
-            status = "failed" if explicit_failure else outcome_status
+            outcome_status = str(outcome.get("status") or ("unknown" if write else "failed"))
+            explicit_failure = is_mcp_error_status(outcome_status)
+            status = outcome_status
             result_summary = summarize_params(
                 raw_result if isinstance(raw_result, dict) else {"result": raw_result}
             )
@@ -3925,19 +3928,18 @@ class AgentGateway:
                 }
             )
             payload: dict[str, Any] = {
-                "ok": not explicit_failure,
                 "status": status,
                 "operationId": request_id,
-                "commitState": outcome.get("commitState", "unknown") if write else "not_started",
                 "mutationStarted": outcome.get("mutationStarted") if write else False,
                 "mutationApplied": outcome.get("mutationApplied") if write else False,
-                "persistenceState": outcome.get("persistenceState", "unknown") if write else "not_applicable",
-                "readbackState": outcome.get("readbackState", "complete" if not explicit_failure else "failed"),
+                "persistenceState": outcome.get("persistenceState", "not_applicable") if write else "not_applicable",
                 "cleanupState": "not_applicable",
                 "retryable": False,
                 "nextAction": self._external_mcp_visible_value(outcome.get("nextAction")),
-                **{key: self._external_mcp_visible_value(outcome[key]) for key in
-                   ("operationStatus", "completionKnown", "jobId", "jobStatus", *PAGE_PROGRESS_FIELDS) if key in outcome},
+                **{key: self._external_mcp_visible_value(outcome[key]) for key in (
+                    "completionKnown", "jobId", "jobStatus", "changed", "reason", "readback",
+                    "readbackEvidence", "consoleErrors", "affectedFiles", *PAGE_PROGRESS_FIELDS,
+                ) if key in outcome},
                 "tool": tool.name,
                 "result": self._external_mcp_visible_value(raw_result),
                 "outcome": self._external_mcp_visible_value(outcome),
@@ -3970,6 +3972,13 @@ class AgentGateway:
                 )
                 payload["error"] = self._external_mcp_visible_value(error_object["error"])
                 payload["errorDetails"] = self._external_mcp_visible_value(error_object)
+            strip_deleted_status_fields(payload)
+            if status == "rollback_failed":
+                ordered_payload: dict[str, Any] = {"status": "rollback_failed"}
+                if "affectedFiles" in payload:
+                    ordered_payload["affectedFiles"] = payload["affectedFiles"]
+                ordered_payload.update(payload)
+                payload = ordered_payload
             return redact_sensitive(payload)
         except Exception as exc:  # noqa: BLE001 - preserve the complete external error contract.
             duration_ms = round((time.perf_counter() - started_at) * 1000, 3)
@@ -4008,14 +4017,11 @@ class AgentGateway:
                 }
             )
             payload = {
-                "ok": False,
-                "status": "failed",
+                "status": str(error_object.get("status") or ("unknown" if write else "failed")),
                 "operationId": request_id,
-                "commitState": "unknown" if write else "not_started",
                 "mutationStarted": None if write else False,
                 "mutationApplied": None if write else False,
                 "persistenceState": "unknown" if write else "not_applicable",
-                "readbackState": "failed",
                 "cleanupState": "not_applicable",
                 "retryable": False,
                 "nextAction": None,
@@ -4037,6 +4043,8 @@ class AgentGateway:
                     write=write,
                 )
             )
+            payload["status"] = str(payload["outcome"].get("status") or payload["status"])
+            strip_deleted_status_fields(payload)
             return redact_sensitive(payload)
 
     def _validate_external_mcp_execution_target(
@@ -4706,8 +4714,7 @@ class AgentGateway:
             "decisionSurface": "vrcforge_app",
         }
         return public_tool_receipt({
-            "ok": True,
-            "status": "user_confirmation_required",
+            "status": "awaiting_approval",
             "operationId": record["operationId"],
             "tool": record["targetTool"],
             **(
@@ -4731,9 +4738,7 @@ class AgentGateway:
             },
             "mutationStarted": False,
             "committed": False,
-            "commitState": "not_started",
             "persistenceState": "not_started",
-            "readbackState": "not_started",
             "cleanupState": "not_applicable",
             "nextAction": "Wait for the user's decision in the VRCForge App. Then resubmit the original arguments with arguments.confirmation.",
             "message": (
@@ -4857,14 +4862,20 @@ class AgentGateway:
                 }
             )
             return {
-                "ok": True,
-                "status": "rejected",
+                "status": "denied",
+                "reason": "user_rejected",
                 "tool": expected_target,
                 "operationId": operation_id,
                 "mutationStarted": False,
                 "committed": False,
-                "commitState": "not_started",
+                "persistenceState": "not_saved",
                 "message": "The user rejected the external MCP write. No mutation occurred.",
+                "what": f"External write '{expected_target}' was rejected by the user before execution.",
+                "why": "User selected reject on the pending external MCP confirmation.",
+                "next": {
+                    "action": "follow_instruction",
+                    "instruction": "Respect the user's rejection and do not re-propose the identical write unless requested.",
+                },
             }
 
         stored_prepared = ensure_dict(record.get("prepared"))
@@ -4987,12 +4998,11 @@ class AgentGateway:
             temporary_cleanup_required=False,
         )
         payload = {
-            "ok": False,
-            "status": "invalid_confirmation",
+            "status": "denied",
+            "reason": "invalid_confirmation",
             "tool": tool,
             "mutationStarted": False,
             "committed": False,
-            "commitState": "not_started",
             "error": error_object["error"],
             "errorDetails": error_object,
             "writeFailure": external_write_failure_view(error_object),
@@ -5002,6 +5012,7 @@ class AgentGateway:
             fallback_summary="External confirmation validation failed.",
             write=True,
         )
+        strip_deleted_status_fields(payload)
         return payload
 
     def _external_mcp_no_write_error(
@@ -5060,8 +5071,7 @@ class AgentGateway:
         guidance = execution_target_recovery(error_object, tool, target_arguments or {}, write=True)
         error_object.update(guidance)
         payload = {
-            "ok": False,
-            "status": "failed",
+            "status": str(error_object.get("status") or "not_executed"),
             "operationId": (
                 f"mcpreject_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
                 f"{secrets.token_hex(4)}"
@@ -5088,6 +5098,10 @@ class AgentGateway:
             fallback_summary="External write preparation failed.",
             write=True,
         )
+        payload["status"] = str(payload["outcome"].get("status") or payload["status"])
+        if payload["status"] in {"not_executed", "denied", "awaiting_approval"} and not payload.get("reason"):
+            payload["reason"] = str(payload["outcome"].get("reason") or error_object.get("errorCode") or payload["status"])
+        strip_deleted_status_fields(payload)
         return payload
 
     def _external_mcp_write_result(
@@ -5107,16 +5121,17 @@ class AgentGateway:
             fallback_summary=f"{tool} completed.",
             write=True,
         )
-        outcome_status = str(outcome.get("status") or "failed")
-        status = str(applied.get("status") or outcome_status)
-        if outcome_status == "failed":
-            status = "failed"
-        elif status in {"applied", "executed", "ok", "success"} and outcome_status not in {"ok", "needs_user_action"}:
+        outcome_status = str(outcome.get("status") or "unknown").strip().casefold()
+        applied_status = str(applied.get("status") or "").strip().casefold()
+        if applied_status in WRITE_STATUS_SET and not (
+            applied_status in {"done", "pending"} and is_mcp_error_status(outcome_status)
+        ):
+            status = applied_status
+        elif outcome_status in WRITE_STATUS_SET:
             status = outcome_status
-        elif status == "applied":
-            status = "executed"
+        else:
+            status = "unknown"
         payload: dict[str, Any] = {
-            "ok": outcome_status != "failed",
             "status": status,
             "tool": tool,
             "result": None,
@@ -5125,12 +5140,20 @@ class AgentGateway:
         for key in (
             "operationId",
             "executionTargetDigest",
-            "commitState",
             "committed",
             "mutationStarted",
             "mutationApplied",
             "persistenceState",
-            "readbackState",
+            "readback",
+            "readbackEvidence",
+            "changed",
+            "reason",
+            "affectedFiles",
+            "consoleErrors",
+            "approvalId",
+            "what",
+            "why",
+            "next",
             "saved",
             "sceneSaved",
             "inMemoryReadback",
@@ -5159,7 +5182,7 @@ class AgentGateway:
                 value = applied[key]
                 # Preserve explicit outer facts, but repair an absent/unknown projection
                 # from the validated normalized Core outcome.
-                if key in {"commitState", "mutationStarted", "committed"}:
+                if key in {"mutationStarted", "committed"}:
                     outcome_value = outcome.get(key)
                     if outcome_value in (None, "", "unknown") and isinstance(outcome.get("data"), Mapping):
                         outcome_value = outcome["data"].get(key)
@@ -5168,6 +5191,9 @@ class AgentGateway:
                 if key == "nextAction" and value in (None, "", [], {}):
                     value = outcome.get("nextAction")
                 payload[key] = self._external_mcp_visible_value(value)
+        for key in ("readback", "readbackEvidence", "changed", "reason", "affectedFiles", "consoleErrors", "approvalId", "what", "why", "next"):
+            if key in outcome and key not in payload:
+                payload[key] = self._external_mcp_visible_value(outcome[key])
         # The transaction owner persists the full checkpoint and recovery
         # records, but the external receipt needs only bounded identifiers and
         # lifecycle facts.  The complete records remain available through the
@@ -5176,16 +5202,16 @@ class AgentGateway:
         if checkpoint is not None:
             payload["checkpoint"] = checkpoint
             payload["checkpointId"] = checkpoint.get("id", "")
-        elif outcome_status == "ok" and tool in {"vrcforge_create_project_checkpoint", "vrcforge_restore_checkpoint"}:
+        elif outcome_status in {"ok", "done"} and tool in {"vrcforge_create_project_checkpoint", "vrcforge_restore_checkpoint"}:
             if checkpoint_id := ensure_dict(applied.get("result")).get("checkpointId"):
                 payload["checkpointId"] = checkpoint_id
         recovery = self._external_mcp_recovery_projection(applied.get("recovery"))
         if recovery is not None:
             payload["recovery"] = recovery
             payload["recoveryId"] = recovery.get("id", "")
-        if outcome_status == "failed" and "errorDetails" not in payload:
+        if is_mcp_error_status(status) and "errorDetails" not in payload:
             error_object = build_external_tool_error(
-                error=payload.get("error") or "External MCP write was rejected.",
+                error=payload.get("error") or outcome.get("summary") or "External MCP write was rejected.",
                 # Match the internal call_tool rejection boundary so its
                 # diagnostics projection remains transport-independent.
                 failure_layer="agent_tool_result",
@@ -5200,17 +5226,19 @@ class AgentGateway:
                 "writeFailure",
                 self._external_mcp_visible_value(external_write_failure_view(error_object)),
             )
-        if outcome_status == "failed":
-            payload["outcome"] = self._external_mcp_visible_value(
-                normalize_agent_tool_result(
-                    payload,
-                    fallback_summary=f"{tool} failed.",
-                    write=True,
-                )
+        if is_mcp_error_status(status):
+            re_normalized = normalize_agent_tool_result(
+                payload,
+                fallback_summary=f"{tool} failed.",
+                write=True,
             )
+            if str(re_normalized.get("status") or "") in WRITE_STATUS_SET:
+                re_normalized["status"] = status
+            payload["outcome"] = self._external_mcp_visible_value(re_normalized)
         if isinstance(payload.get("outcome"), Mapping):
             outcome_projection = dict(payload["outcome"])
-            for key in ("operationStatus", "completionKnown", "jobId", "jobStatus"):
+            outcome_projection["status"] = status
+            for key in ("completionKnown", "jobId", "jobStatus"):
                 if key in outcome_projection:
                     payload[key] = outcome_projection[key]
             retryable = outcome_projection.get("safeToRetry")
@@ -5225,11 +5253,9 @@ class AgentGateway:
                 if isinstance(payload.get("error"), Mapping):
                     payload["error"] = {**payload["error"], "retryable": retryable}
             for key in (
-                "commitState",
                 "mutationStarted",
                 "mutationApplied",
                 "persistenceState",
-                "readbackState",
                 "cleanupState",
                 "nextAction",
             ):
@@ -5241,7 +5267,20 @@ class AgentGateway:
                 outcome_projection["operationId"] = payload["operationId"]
             if payload.get("executionTargetDigest"):
                 outcome_projection["executionTargetDigest"] = payload["executionTargetDigest"]
+            strip_deleted_status_fields(outcome_projection)
             payload["outcome"] = outcome_projection
+        if status == "awaiting_approval" and not payload.get("reason"):
+            payload["reason"] = str(outcome.get("summary") or "User approval or verification is required.")
+        strip_deleted_status_fields(payload)
+        for nested_key in ("errorDetails", "writeFailure"):
+            if isinstance(payload.get(nested_key), dict):
+                strip_deleted_status_fields(payload[nested_key])
+        if status == "rollback_failed":
+            ordered_payload = {"status": "rollback_failed"}
+            if "affectedFiles" in payload:
+                ordered_payload["affectedFiles"] = payload["affectedFiles"]
+            ordered_payload.update(payload)
+            payload = ordered_payload
         return redact_sensitive(payload)
 
     @staticmethod
@@ -5362,7 +5401,6 @@ class AgentGateway:
                 audit_event["requestTrace"] = request_trace
             self.append_audit(audit_event)
             response = {
-                "ok": outcome_status != "failed",
                 "status": outcome_status,
                 "requestId": request_id,
                 "tool": name,
@@ -5372,7 +5410,10 @@ class AgentGateway:
                 "durationMs": duration_ms,
                 "outcome": outcome,
             }
-            if outcome_status == "failed":
+            for key in ("readback", "readbackEvidence", "changed", "persistenceState", "reason", "affectedFiles", "consoleErrors", "approvalId"):
+                if key in outcome:
+                    response[key] = outcome[key]
+            if is_mcp_error_status(outcome_status):
                 response["error"] = outcome["summary"]
                 response.update({key: outcome[key] for key in ("what", "why", "next")})
                 if isinstance(result, Mapping):
@@ -5393,7 +5434,7 @@ class AgentGateway:
                     response["errorDetails"] = error_object
                     for key in (
                         "errorCode", "failureLayer", "failurePhase", "causeChain",
-                        "mutationStarted", "committed", "commitState",
+                        "mutationStarted", "committed",
                     ):
                         if key in error_object:
                             response[key] = error_object[key]
@@ -5401,6 +5442,7 @@ class AgentGateway:
                 response["requestTrace"] = request_trace
             if prompt_skill_provenance is not None:
                 response["promptSkillProvenance"] = prompt_skill_provenance
+            strip_deleted_status_fields(response)
             self.publish_mcp_tool_result_resource(
                 name,
                 params,
@@ -5449,8 +5491,7 @@ class AgentGateway:
             if guidance:
                 error_object = {**exc.external_error, **guidance}
             response = {
-                "ok": False,
-                "status": "failed",
+                "status": str(error_object.get("status") or ("unknown" if tool.write else "failed")),
                 "requestId": request_id,
                 "tool": name,
                 "agent": agent_name,
@@ -5465,9 +5506,11 @@ class AgentGateway:
                 fallback_summary=tool.description,
                 write=tool.write,
             )
+            response["status"] = str(response["outcome"].get("status") or response["status"])
             response.update({key: response["outcome"][key] for key in ("what", "why", "next")})
             if request_trace is not None:
                 response["requestTrace"] = request_trace
+            strip_deleted_status_fields(response)
             return response
 
     def _run_vision_analysis(
@@ -7160,7 +7203,16 @@ class AgentGateway:
                         str(failed_action.get("actionId") or "") == correction_id
                         and failed_action.get("kind") == "write"
                         and original_tool
-                        and str(original_outcome.get("status") or "") in {"failed", "needs_user_action"}
+                        and str(original_outcome.get("status") or "") in {
+                        "failed",
+                        "needs_user_action",
+                        "awaiting_approval",
+                        "not_executed",
+                        "denied",
+                        "partial",
+                        "unknown",
+                        "rollback_failed",
+                    }
                         and isinstance(original_arguments, Mapping)
                         and source_quote
                     ):
@@ -7795,11 +7847,11 @@ class AgentGateway:
             recovery = tool_argument_recovery(issues)
             if action_kind != "write" and isinstance(validation.get("nextRequest"), dict):
                 recovery["nextRequest"] = redact_sensitive(validation["nextRequest"])
+            invalid_status = "not_executed" if action_kind == "write" else "failed"
             outcome = normalize_agent_tool_result(
                 {
-                    "ok": False,
-                    "status": "failed",
                     **recovery,
+                    "status": invalid_status,
                     "error": {
                         "type": "input",
                         "code": "planner_invalid_response",
@@ -7814,16 +7866,17 @@ class AgentGateway:
                 fallback_summary=summary,
                 write=action_kind == "write",
             )
+            resolved_invalid_status = str(outcome.get("status") or invalid_status)
             loop_state.append(
                 {
                     "tool": tool_name,
                     "kind": action_kind,
                     "actionId": action_id,
-                    "status": "failed",
+                    "status": resolved_invalid_status,
                     "result": {
                         "code": "planner_invalid_response",
                         "summary": summary,
-                        **recovery,
+                        **{key: value for key, value in recovery.items() if key != "status"},
                         **({"legalBlocks": list(validation["legalBlocks"])} if "legalBlocks" in validation else {}),
                     },
                     "outcome": outcome,
@@ -7834,9 +7887,9 @@ class AgentGateway:
                     "index": len(steps),
                     "kind": "planner_validation",
                     "tool": tool_name,
-                    **recovery,
+                    **{key: value for key, value in recovery.items() if key != "status"},
                     "summary": summary,
-                    "status": "failed",
+                    "status": resolved_invalid_status,
                 }
             )
             unresolved_planner_argument_failure = {
@@ -9249,20 +9302,20 @@ class AgentGateway:
                             "toolRoutingStarted": False,
                             "mutationStarted": False,
                             "committed": False,
-                            "commitState": "not_started",
                             "checkpointRecoveryRequired": False,
                             "temporaryCleanupRequired": False,
                             "safeToRetry": checkpoint_correction_retryable,
                         }
-                        correction_status = "failed" if checkpoint_correction_retryable else "needs_user_action"
+                        correction_status = "not_executed" if checkpoint_correction_retryable else "awaiting_approval"
                         step_payload = {
-                            "ok": False,
                             "status": correction_status,
+                            "reason": error_code,
                             "tool": step_tool,
                             "error": checkpoint_correction_block_reason,
                             **failure_facts,
                             "outcome": {
                                 "status": correction_status,
+                                "reason": error_code,
                                 "summary": checkpoint_correction_block_reason,
                                 "error": dict(failure_facts),
                                 **{key: failure_facts[key] for key in ("what", "why", "next")},
@@ -9593,7 +9646,7 @@ class AgentGateway:
                 action_outcome = ensure_dict(step_payload.get("outcome"))
                 if step_tool in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL, "vrcforge_browser"} and str(
                     action_outcome.get("status") or ""
-                ).strip() == "needs_user_action":
+                ).strip() in {"needs_user_action", "awaiting_approval"}:
                     question_payload = ensure_dict(step_payload.get("result")).get("question")
                     question_text = str(ensure_dict(question_payload).get("question") or "").strip()
                     selection_text = str(ensure_dict(step_payload.get("result")).get("summary") or "").strip()
@@ -9973,7 +10026,7 @@ class AgentGateway:
                 # Keep the failed receipt and completion obligation. Re-feed it
                 # through the normal loop, including repeated-failure protection.
                 plan["continueLoop"] = True
-            elif step_outcome_status == "needs_user_action":
+            elif step_outcome_status in {"needs_user_action", "awaiting_approval"}:
                 unresolved_completion_outcomes[action_key] = step_outcome
                 if task_action_id:
                     unresolved_completion_action_keys[task_action_id] = action_key
@@ -10014,7 +10067,7 @@ class AgentGateway:
                     if gated_plan is not None:
                         last_plan = gated_plan
                         break
-            elif step_outcome_status == "failed":
+            elif is_mcp_error_status(step_outcome_status):
                 unresolved_completion_outcomes[action_key] = step_outcome
                 if task_action_id:
                     unresolved_completion_action_keys[task_action_id] = action_key
@@ -12539,9 +12592,9 @@ def create_agent_mcp_app(
             agent_name="mcp-agent",
         )
         if on_pending_approval and (
-            (result.get("status") == "user_confirmation_required" and "confirmation" not in arguments)
+            (result.get("status") in {"user_confirmation_required", "awaiting_approval"} and "confirmation" not in arguments)
             or ("confirmation" in arguments and result.get("operationId")
-                and result.get("status") != "user_confirmation_required")
+                and result.get("status") not in {"user_confirmation_required", "awaiting_approval"})
         ):
             on_pending_approval(result)
         await asyncio.to_thread(
@@ -13102,7 +13155,7 @@ def find_current_pending_question(steps: Any, questions: AgentQuestionService | 
             continue
         if str(step.get("tool") or "") not in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL, "vrcforge_browser"}:
             continue
-        if questions is None and str(ensure_dict(step.get("outcome")).get("status") or "") != "needs_user_action":
+        if questions is None and str(ensure_dict(step.get("outcome")).get("status") or "") not in {"needs_user_action", "awaiting_approval"}:
             continue
         question_id = str(
             ensure_dict(ensure_dict(step.get("result")).get("question")).get("questionId")

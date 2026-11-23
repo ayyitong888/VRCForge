@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from external_tool_result_contract import OPERATION_PROGRESS_FIELDS
+from external_tool_result_contract import OPERATION_PROGRESS_FIELDS, is_mcp_error_status
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
@@ -309,7 +309,6 @@ def _planner_operation_facts(outcome):
     facts = {}
     for key in (
         "what", "why", "next",
-        "success",
         "status",
         *OPERATION_PROGRESS_FIELDS,
         "verification",
@@ -330,11 +329,15 @@ def _planner_operation_facts(outcome):
         "recoveryToolCall",
         "recoveryBindingTool",
         "recovery",
+        "reason",
+        "changed",
+        "readback",
+        "readbackEvidence",
+        "affectedFiles",
+        "consoleErrors",
         "toolRoutingStarted",
         "mutationStarted",
         "committed",
-        "commitState",
-        "commitStateKnown",
         "retryable",
         "safeToRetry",
         "checkpointRecoveryRequired",
@@ -347,7 +350,7 @@ def _planner_operation_facts(outcome):
 
 def _listed_memory_items(step: Mapping[str, object]) -> list[dict[str, object]]:
     result = ensure_dict(step.get("result"))
-    if (step.get("tool") == "vrcforge_list_memory" and result.get("ok") is True
+    if (step.get("tool") == "vrcforge_list_memory" and result.get("ok") is not False
             and step.get("status") not in {"failed", "error", "rejected"}
             and ensure_dict(step.get("outcome")).get("status") not in {"failed", "error", "denied"}):
         return _memory_rows(result.get("memories"))
@@ -1539,8 +1542,8 @@ def native_handoff_retained_evidence(messages: list[dict[str, object]]) -> list[
             outcome = ensure_dict(item.get("outcome"))
             fields = {key: str(value)[:160] for key, value in {
                 "tool": item.get("runtimeTool"), "actionId": item.get("actionId"),
-                "status": outcome.get("status") or item.get("status"), "readbackState": outcome.get("readbackState"),
-                "commitState": outcome.get("commitState"), "errorCode": outcome.get("errorCode"),
+                "status": outcome.get("status") or item.get("status"), "persistenceState": outcome.get("persistenceState"),
+                "reason": outcome.get("reason"), "errorCode": outcome.get("errorCode"),
                 "resultRef": ensure_dict(item.get("resultRead")).get("resultRef") or ensure_dict(item.get("result")).get("resultRef"),
             }.items() if value}
             if fields:
@@ -1669,11 +1672,20 @@ def latest_loop_step_needs_model_correction(
         outcome = ensure_dict(step.get("outcome"))
         status = str(outcome.get("status") or step.get("status") or "").strip().lower()
         action_id = str(step.get("actionId") or "").strip()
-        if status in {"failed", "needs_user_action"}:
+        if status in {
+            "failed",
+            "needs_user_action",
+            "awaiting_approval",
+            "not_executed",
+            "denied",
+            "partial",
+            "unknown",
+            "rollback_failed",
+        }:
             if not action_id or action_id not in resolved_action_ids:
                 return True
             continue
-        if status in {"ok", "completed", "executed", "applied"} and action_id:
+        if status in {"ok", "done", "empty", "truncated", "completed", "executed", "applied"} and action_id:
             resolved_action_ids.add(action_id)
             corrected_action_id = str(step.get("correctionForActionId") or "").strip()
             if corrected_action_id:
@@ -1692,7 +1704,7 @@ def managed_multi_capture_receipt(
 ) -> str:
     """Read only a Runtime-owned capture or exact transient retry capability."""
 
-    successful_statuses = {"applied", "completed", "executed", "ok", "pass"}
+    successful_statuses = {"applied", "completed", "executed", "ok", "done", "pass"}
     for step in reversed(loop_state):
         if not isinstance(step, Mapping):
             continue
@@ -2394,7 +2406,7 @@ class RuntimePlannerService:
                    if result.get("code") == "planner_invalid_response" else {}),
                 **{key: redact_sensitive(outcome[key]) for key in ("what", "why", "next") if key in outcome},
                 "outcome": {key: sanitize_planner_observation_text(outcome[key], 80)
-                            for key in ("status", "readbackState") if key in outcome},
+                            for key in ("status", "persistenceState", "reason") if key in outcome},
                 "observation": RuntimePlannerService._llm_loop_step_observation(self, dict(step), native_contract=True)}
         observation.update(redact_sensitive(native_success_receipt(step)))
         if recovery_receipt := native_handoff_receipt_fields(step):
@@ -5112,8 +5124,8 @@ class RuntimePlannerService:
                         + sanitize_planner_observation_text(outcome.get("summary"), None)
                     )
                 verification = ensure_dict(outcome.get("verification"))
-                if not native_contract and outcome.get("readbackState"):
-                    fields.append("readbackState=" + sanitize_planner_observation_text(outcome["readbackState"], 80))
+                if outcome.get("persistenceState"):
+                    fields.append("persistenceState=" + sanitize_planner_observation_text(outcome["persistenceState"], 80))
                 if verification.get("state"):
                     fields.append(
                         "verificationState="
@@ -5150,7 +5162,6 @@ class RuntimePlannerService:
                         ("toolRoutingStarted", "toolRoutingStarted"),
                         ("mutationStarted", "mutationStarted"),
                         ("committed", "committed"),
-                        ("commitState", "commitState"),
                         ("checkpointRecoveryRequired", "checkpointRecoveryRequired"),
                         ("temporaryCleanupRequired", "temporaryCleanupRequired"),
                     ):
@@ -5162,7 +5173,7 @@ class RuntimePlannerService:
                 if (
                     action_id
                     and not superseded_by
-                    and str(outcome.get("status") or "").strip().lower() == "failed"
+                    and is_mcp_error_status(outcome.get("status"))
                     and str(outcome.get("errorCode") or "").strip()
                     == "internal_tool_block_selector_invalid"
                 ):

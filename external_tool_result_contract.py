@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
-from tool_failure_guidance import failure_guidance, instruction, search_error
+from tool_failure_guidance import failure_guidance, instruction, search_error, warn_incomplete_tool_receipt
 
 
 EXTERNAL_EXCEPTION_SCHEMA = "vrcforge.external_tool_exception.v1"
@@ -13,69 +13,481 @@ _KNOWN_COMMIT_STATES = frozenset(
     {"not_started", "pending", "partial", "complete", "no_change", "rolled_back", "unknown"}
 )
 _UNSET = object()
-OPERATION_STATUSES = (
-    "success", "no_change", "pending", "partial", "interrupted", "cancelled",
-    "rolled_back", "failed", "unknown", "user_confirmation_required", "preview", "applied",
+WRITE_STATUSES = (
+    "done",
+    "partial",
+    "pending",
+    "unknown",
+    "not_executed",
+    "denied",
+    "awaiting_approval",
+    "rolled_back",
+    "rollback_failed",
 )
-INCOMPLETE_OPERATION_STATES = frozenset({"partial", "interrupted", "cancelled", "rolled_back", "unknown"})
+WRITE_STATUS_SET = frozenset(WRITE_STATUSES)
+READ_STATUSES = ("ok", "empty", "truncated", "failed")
+READ_STATUS_SET = frozenset(READ_STATUSES)
+DELETED_STATUS_FIELDS = frozenset(
+    {
+        "ok",
+        "success",
+        "operationStatus",
+        "commitState",
+        "commitStateKnown",
+        "targetEffectVerified",
+        "consoleVerified",
+        "readbackState",
+    }
+)
+MCP_ERROR_STATUSES = frozenset(
+    {"failed", "partial", "unknown", "not_executed", "denied", "rollback_failed"}
+)
+_FAILED_INPUT_TOKENS = frozenset(
+    {"error", "failed", "failure", "timed_out", "timeout", "unavailable", "transport_error", "bridge_connection_error"}
+)
+_APPROVAL_WAIT_INPUT_TOKENS = frozenset(
+    {
+        "awaiting_approval",
+        "needs_user_action",
+        "user_confirmation_required",
+        "approval_pending",
+        "queued_for_approval",
+        "pending_approval",
+        "approval_required",
+        "waiting_for_approval",
+        "waiting_for_answer",
+        "needs_input",
+        "preview",
+        "confirmation_required",
+    }
+)
+_DENIED_INPUT_TOKENS = frozenset(
+    {"denied", "rejected", "permission_denied", "forbidden", "invalid_confirmation"}
+)
+_DENIED_ERROR_CODES = frozenset(
+    {"permission_denied", "forbidden", "approval_rejected", "invalid_confirmation", "policy_denied"}
+)
+_KNOWN_INPUT_STATUS_TOKENS = (
+    WRITE_STATUS_SET
+    | READ_STATUS_SET
+    | _FAILED_INPUT_TOKENS
+    | _APPROVAL_WAIT_INPUT_TOKENS
+    | _DENIED_INPUT_TOKENS
+    | frozenset(
+        {
+            "success",
+            "executed",
+            "completed",
+            "complete",
+            "applied",
+            "no_change",
+            "loaded",
+            "unloaded",
+            "invoked",
+            "scheduled",
+            "queued",
+            "started",
+            "running",
+            "in_progress",
+            "incomplete",
+            "interrupted",
+            "cancelled",
+            "canceled",
+            "blocked",
+            "expired",
+            "not_found",
+            "not_started",
+            "tool_leaf_required",
+            "gateway_http_rejection",
+            "prompt_skill_provenance_mismatch",
+            "revision_requested",
+        }
+    )
+)
+INCOMPLETE_OPERATION_STATES = frozenset(
+    {"partial", "interrupted", "cancelled", "canceled", "rolled_back", "rollback_failed", "unknown", "not_executed", "denied"}
+)
 PAGE_PROGRESS_FIELDS = (
     "hasMore", "truncated", "nextCursor", "remainingCount", "nextRequest",
     "offset", "nextOffset", "totalCount", "textOffset", "nextTextOffset", "totalChars", "snapshotDigest",
 )
 OPERATION_PROGRESS_FIELDS = (
-    "operationStatus", "completionKnown", "targetEffectVerified", "readbackState",
+    "completionKnown",
     "persistenceState", "executionId", "checkpointId", "jobId", "jobStatus",
     "operationError", *PAGE_PROGRESS_FIELDS,
 )
 
 
-def receipt_operation_status(receipt: Mapping[str, Any], *, write: bool) -> str:
-    """Classify this operation only. A successful observation can describe an unready target."""
-    def normalize(value: Any) -> str:
-        return str(value or "").strip().casefold().replace("-", "_")
+def is_mcp_error_status(status: Any) -> bool:
+    token = str(status or "").strip().casefold().replace("-", "_")
+    return token in MCP_ERROR_STATUSES
 
-    execution = normalize(receipt.get("toolExecutionStatus"))
-    explicit = normalize(receipt.get("operationStatus"))
-    domain = normalize(receipt.get("status"))
-    aliases = {
-        "ok": "success", "done": "success", "completed": "success", "executed": "success",
-        "loaded": "success", "unloaded": "success", "scheduled": "pending", "queued": "pending",
-        "started": "pending", "running": "pending", "in_progress": "pending",
-        "incomplete": "partial", "canceled": "cancelled", "error": "failed",
-        "failure": "failed", "blocked": "failed", "awaiting_user": "user_confirmation_required",
+
+def strip_deleted_status_fields(mapping: dict[str, Any]) -> dict[str, Any]:
+    for key in DELETED_STATUS_FIELDS:
+        mapping.pop(key, None)
+    return mapping
+
+
+def _norm_token(value: Any) -> str:
+    return str(value or "").strip().casefold().replace("-", "_")
+
+
+def classify_receipt_status(
+    receipt: Mapping[str, Any],
+    *,
+    write: bool,
+    views: list[Mapping[str, Any]] | None = None,
+    verification_needs_action: bool = False,
+    visual_required: bool = False,
+    gm_entry_pending: bool = False,
+    pending_execution: Mapping[str, Any] | None = None,
+    running_write_without_job: bool = False,
+) -> tuple[str, bool]:
+    """Map an input/handler receipt strictly onto the 9 write or 4 read statuses.
+
+    Returns ``(status, invalid_explicit_status)`` where ``invalid_explicit_status``
+    indicates an unrecognised explicit status that requires emitting
+    ``IncompleteToolReceiptWarning`` and falling back to ``"unknown"``.
+    """
+
+    candidates = [item for item in (views if views is not None else [receipt]) if isinstance(item, Mapping)]
+    if not candidates:
+        candidates = [receipt]
+
+    explicit_raw = (
+        _norm_token(receipt.get("operationStatus"))
+        or _norm_token(receipt.get("toolExecutionStatus"))
+        or _norm_token(receipt.get("status"))
+    )
+    direct_status = _norm_token(receipt.get("status"))
+    execution_status = _norm_token(receipt.get("toolExecutionStatus"))
+    schema = str(receipt.get("schema") or "").strip()
+
+    error_codes = {
+        _norm_token(item.get(key))
+        for item in candidates
+        for key in ("errorCode", "causeCode", "code")
+        if item.get(key) not in (None, "")
     }
-    reported = explicit or execution or domain
-    status = aliases.get(reported, reported)
-    if not reported:
-        accepted = receipt.get("ok", receipt.get("success"))
-        if isinstance(accepted, bool):
-            status = "success" if accepted else "failed"
-        elif not write and receipt and receipt != {"value": None}:
-            status = "success"
-        else:
-            status = "unknown"
-    if status in {"success", "applied", "no_change", "unknown", ""}:
-        if receipt.get("preview") is True:
-            return "preview"
-        if receipt.get("partial") is True or receipt.get("commitState") == "partial":
-            return "partial"
-        if receipt.get("commitState") == "rolled_back":
-            return "rolled_back"
-        if receipt.get("completionKnown") is False:
-            return "pending" if receipt.get("pending") is True else "unknown"
-        if not execution and receipt.get("ok") is False and status != "unknown":
-            return "failed"
-        if receipt.get("commitState") == "no_change":
-            return "no_change"
-        if write and not reported and status == "success":
-            if receipt.get("readbackVerified") is True or receipt.get("persistedReadback") is True:
-                return "success"
-            if receipt.get("committed") is True:
-                return "applied"
-            return "unknown"
-    if status in OPERATION_STATUSES:
-        return status
-    return "success" if not write and receipt.get("ok") is True and not explicit else "unknown"
+    nested_err = next((item.get("error") for item in candidates if isinstance(item.get("error"), Mapping)), None)
+    if isinstance(nested_err, Mapping):
+        for key in ("code", "errorCode", "causeCode", "type"):
+            if nested_err.get(key):
+                error_codes.add(_norm_token(nested_err.get(key)))
+    failure_phases = {
+        _norm_token(item.get("failurePhase") or item.get("phase"))
+        for item in candidates
+        if item.get("failurePhase") or item.get("phase")
+    }
+
+    has_error_structure = any(
+        item.get("ok") is False
+        or item.get("success") is False
+        or item.get("isError") is True
+        or bool(error_codes)
+        or (isinstance(item.get("error"), str) and bool(item["error"].strip()))
+        or isinstance(item.get("error"), Mapping)
+        or isinstance(item.get("errorDetails"), Mapping)
+        for item in candidates
+    )
+
+    invalid_explicit_status = False
+    if schema in {"vrcforge.tool_result.v1", EXTERNAL_TOOL_ERROR_SCHEMA, WRITE_FAILURE_SCHEMA} and direct_status:
+        allowed_schema_statuses = WRITE_STATUS_SET if write else READ_STATUS_SET
+        if direct_status not in allowed_schema_statuses:
+            invalid_explicit_status = True
+    elif explicit_raw and explicit_raw not in _KNOWN_INPUT_STATUS_TOKENS and not has_error_structure:
+        invalid_explicit_status = True
+
+    if invalid_explicit_status:
+        return "unknown", True
+
+    readback_failed = any(
+        item.get("readbackVerified") is False
+        or _norm_token(item.get("readbackState")) in _FAILED_INPUT_TOKENS
+        for item in candidates
+    )
+    persistence_failed = any(
+        _norm_token(item.get("persistenceState")) in _FAILED_INPUT_TOKENS
+        for item in candidates
+    )
+
+    if not write:
+        has_explicit_failure = any(
+            item.get("ok") is False or item.get("success") is False or item.get("isError") is True
+            for item in candidates
+        )
+        if (
+            not has_explicit_failure
+            and not verification_needs_action
+            and not readback_failed
+            and (
+                any(isinstance(item.get("question"), Mapping) for item in candidates)
+                or (
+                    any(isinstance(item.get("approval"), Mapping) for item in candidates)
+                    and direct_status in {"pending", "awaiting_approval", "needs_user_action", "approval_required"}
+                )
+                or direct_status in {"awaiting_approval", "needs_user_action"}
+            )
+        ):
+            return "awaiting_approval", False
+        is_empty_search = (
+            not has_explicit_failure
+            and any(
+                isinstance(item.get("matches"), list)
+                and len(item["matches"]) == 0
+                and item.get("ok") is not False
+                for item in candidates
+            )
+        )
+        successful_exec = execution_status in {"ok", "success", "executed", "completed", "passed"}
+        read_failed = (
+            not is_empty_search
+            and (
+                any(item.get("isError") is True for item in candidates)
+                or readback_failed
+                or verification_needs_action
+                or direct_status == "failed"
+                or (
+                    not successful_exec
+                    and (
+                        any(item.get("ok") is False or item.get("success") is False for item in candidates)
+                        or explicit_raw in (
+                            _FAILED_INPUT_TOKENS
+                            | _APPROVAL_WAIT_INPUT_TOKENS
+                            | _DENIED_INPUT_TOKENS
+                            | {"not_executed", "unknown", "interrupted", "cancelled", "canceled", "blocked", "expired", "not_found"}
+                        )
+                        or any(
+                            _norm_token(item.get("status")) in (_FAILED_INPUT_TOKENS | {"expired", "not_found", "cancelled", "canceled", "interrupted"})
+                            or isinstance(item.get("error"), Mapping)
+                            or (isinstance(item.get("error"), str) and bool(item["error"].strip()))
+                            for item in candidates
+                        )
+                    )
+                )
+            )
+        )
+        if read_failed:
+            return "failed", False
+        if (
+            any(
+                item.get("truncated") is True
+                or item.get("hasMore") is True
+                or _norm_token(item.get("readbackState")) == "partial"
+                for item in candidates
+            )
+            or explicit_raw in {"truncated", "partial", "incomplete"}
+        ):
+            return "truncated", False
+        if any(item.get("empty") is True for item in candidates) or explicit_raw == "empty" or is_empty_search:
+            return "empty", False
+        return "ok", False
+
+    # Write tools (strictly 9 statuses)
+    mutation_started = next(
+        (item.get("mutationStarted") for item in candidates if isinstance(item.get("mutationStarted"), bool)),
+        None,
+    )
+    mutation_applied = next(
+        (item.get("mutationApplied") for item in candidates if isinstance(item.get("mutationApplied"), bool)),
+        None,
+    )
+    committed = next(
+        (item.get("committed") for item in candidates if isinstance(item.get("committed"), bool)),
+        None,
+    )
+    changed = next(
+        (item.get("changed") for item in candidates if isinstance(item.get("changed"), bool)),
+        None,
+    )
+    request_sent = next(
+        (item.get("requestSent") for item in candidates if isinstance(item.get("requestSent"), bool)),
+        None,
+    )
+    tool_routing_started = next(
+        (item.get("toolRoutingStarted") for item in candidates if isinstance(item.get("toolRoutingStarted"), bool)),
+        None,
+    )
+    commit_state = next(
+        (
+            _norm_token(item.get("commitState"))
+            for item in candidates
+            if item.get("commitState") not in (None, "")
+        ),
+        "",
+    )
+    if commit_state == "committed":
+        commit_state = "complete"
+    ok_flag = next((item.get("ok") for item in candidates if isinstance(item.get("ok"), bool)), None)
+    success_flag = next((item.get("success") for item in candidates if isinstance(item.get("success"), bool)), None)
+
+    has_failure = bool(
+        any(
+            item.get("isError") is True
+            or item.get("ok") is False
+            or item.get("success") is False
+            for item in candidates
+        )
+        or readback_failed
+        or persistence_failed
+        or explicit_raw in (_FAILED_INPUT_TOKENS | {"interrupted", "cancelled", "canceled", "expired", "not_found"})
+        or any(
+            _norm_token(item.get("status")) in _FAILED_INPUT_TOKENS
+            or _norm_token(item.get("toolExecutionStatus")) in _FAILED_INPUT_TOKENS
+            for item in candidates
+        )
+    )
+
+    rollback_context = bool(
+        error_codes & {"rollback_failed", "restore_failed", "checkpoint_restore_failed"}
+        or any("rollback" in phase or "restore" in phase for phase in failure_phases)
+    )
+    if (
+        explicit_raw == "rollback_failed"
+        or direct_status == "rollback_failed"
+        or any(item.get("partialRestore") is True for item in candidates)
+        or (rollback_context and has_failure and mutation_started is True)
+    ):
+        return "rollback_failed", False
+
+    if (
+        explicit_raw == "rolled_back"
+        or direct_status == "rolled_back"
+        or commit_state == "rolled_back"
+        or (
+            any(item.get("rollbackCompleted") is True or item.get("atomicRollbackCompleted") is True for item in candidates)
+            and has_failure
+        )
+    ):
+        return "rolled_back", False
+
+    verification_block = receipt.get("verification")
+    verification_state = _norm_token(verification_block.get("state")) if isinstance(verification_block, Mapping) else ""
+    if (
+        explicit_raw in _APPROVAL_WAIT_INPUT_TOKENS
+        or direct_status in _APPROVAL_WAIT_INPUT_TOKENS
+        or any(item.get("preview") is True for item in candidates)
+        or (
+            explicit_raw == "pending"
+            and any(receipt.get(key) not in (None, "") for key in ("approval", "approvalId", "questionId"))
+        )
+        or (verification_needs_action and visual_required)
+        or (verification_state == "needs_user_action" and not has_failure)
+    ):
+        return "awaiting_approval", False
+
+    if (
+        explicit_raw in _DENIED_INPUT_TOKENS
+        or direct_status in _DENIED_INPUT_TOKENS
+        or bool(error_codes & _DENIED_ERROR_CODES)
+    ):
+        return "denied", False
+
+    if (
+        explicit_raw in {"partial", "incomplete"}
+        or direct_status in {"partial", "incomplete"}
+        or any(item.get("partial") is True for item in candidates)
+        or commit_state == "partial"
+        or any(_norm_token(item.get("readbackState")) == "partial" for item in candidates)
+        or (explicit_raw in {"interrupted", "cancelled", "canceled"} and mutation_started is True)
+        or (mutation_applied is True and (has_failure or readback_failed))
+        or (mutation_started is True and has_failure and readback_failed)
+    ):
+        return "partial", False
+
+    is_no_change_success = bool(
+        not has_failure
+        and ok_flag is not False
+        and success_flag is not False
+        and (
+            commit_state == "no_change"
+            or (
+                changed is False
+                and explicit_raw in {"done", "ok", "success", "completed", "executed", "no_change", "applied", ""}
+            )
+        )
+    )
+    if explicit_raw == "not_executed" or direct_status == "not_executed" or (
+        not is_no_change_success
+        and (
+            request_sent is False
+            or (tool_routing_started is False and mutation_started is not True and committed is not True and mutation_applied is not True)
+            or (
+                mutation_started is False
+                and committed is not True
+                and mutation_applied is not True
+                and (has_failure or commit_state == "not_started" or explicit_raw in {"not_started", "cancelled", "canceled", "interrupted", "expired", "not_found"})
+            )
+        )
+    ):
+        return "not_executed", False
+
+    if running_write_without_job or has_failure:
+        return "unknown", False
+
+    if (
+        gm_entry_pending
+        or pending_execution is not None
+        or (
+            explicit_raw in {"pending", "invoked", "scheduled", "queued", "started", "running", "in_progress"}
+            and receipt.get("completionKnown") is not False
+        )
+    ):
+        return "pending", False
+
+    if is_no_change_success:
+        return "done", False
+
+    is_runtime_non_persistent = any(
+        item.get("persistent") is False or _norm_token(item.get("persistenceState")) == "not_applicable"
+        for item in candidates
+    )
+    if is_runtime_non_persistent and (
+        ok_flag is True
+        or success_flag is True
+        or explicit_raw in {"done", "ok", "success", "completed", "executed", "applied"}
+    ):
+        return "done", False
+
+    has_readback_evidence = any(
+        item.get("readbackVerified") is True
+        or item.get("persistedReadback") is True
+        or (item.get("inMemoryReadback") is True and item.get("readbackVerified") is True)
+        or _norm_token(item.get("readbackState")) in {"verified", "complete"}
+        or (item.get("verified") is True and isinstance(item.get("readback"), (Mapping, list)) and bool(item.get("readback")))
+        or (isinstance(item.get("readback"), Mapping) and bool(item.get("readback")))
+        or (isinstance(item.get("readbackEvidence"), Mapping) and bool(item.get("readbackEvidence")))
+        for item in candidates
+    )
+    if has_readback_evidence and (
+        ok_flag is not False
+        and success_flag is not False
+        and explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", ""}
+    ):
+        return "done", False
+
+    if (
+        receipt.get("completionKnown") is not False
+        and (
+            committed is True
+            or mutation_applied is True
+            or changed is True
+            or commit_state in {"complete", "committed", "applied"}
+            or explicit_raw in {"done", "applied", "executed", "completed"}
+            or execution_status in {"executed", "completed"}
+        )
+    ):
+        return "pending", False
+
+    return "unknown", False
+
+
+def receipt_operation_status(receipt: Mapping[str, Any], *, write: bool) -> str:
+    """Classify this operation strictly onto the unified 9-write or 4-read status."""
+    status, _ = classify_receipt_status(receipt, write=write)
+    return status
 
 
 _GENERIC_ERROR_CODES = frozenset(
@@ -231,7 +643,7 @@ def canonical_result_facts(
                 return _bounded_contract_value(value)
         return None
 
-    failed = success is False or status == "failed"
+    failed = success is False or is_mcp_error_status(status) or status == "rolled_back"
     readiness_blocked = first("ready") is False
     cause_relevant = failed or readiness_blocked
     cause = first("failureCause", "cause") if cause_relevant else None
@@ -268,11 +680,6 @@ def canonical_result_facts(
         cause = {"message": cause}
 
     facts: dict[str, Any] = {}
-    if isinstance(success, bool):
-        facts["success"] = success
-        facts["status"] = "ok" if success else "failed"
-    elif status in {"ok", "failed"}:
-        facts["status"] = status
     cause_only_keys = {
         "errorCode",
         "failureLayer",
@@ -359,20 +766,28 @@ def canonical_result_facts(
         commit_state = str(raw_commit_state or "").strip().casefold()
         if commit_state == "committed":
             commit_state = "complete"
-        if commit_state in _KNOWN_COMMIT_STATES:
-            facts["commitState"] = commit_state
+        if commit_state not in _KNOWN_COMMIT_STATES:
+            commit_state = ""
     if persistent and not commit_state and (
-        "mutationStarted" in facts or "committed" in facts
+        "mutationStarted" in facts
+        or "committed" in facts
+        or (write and status is not None)
     ):
         if facts.get("mutationStarted") is False and facts.get("committed") is False:
             commit_state = "not_started"
+        elif facts.get("committed") is True:
+            commit_state = "complete"
+        elif status == "partial":
+            commit_state = "partial"
+        elif status in {"not_executed", "denied", "awaiting_approval"}:
+            commit_state = "not_started"
+        elif status == "rolled_back":
+            commit_state = "rolled_back"
         else:
             commit_state = "unknown"
-        facts["commitState"] = commit_state
     raw_persistence = _first_present(expanded_sources, "persistenceState")
-    raw_readback = _first_present(expanded_sources, "readbackState")
     if write and persistent and not commit_state:
-        commit_state = facts["commitState"] = "unknown"
+        commit_state = "unknown"
     if (
         commit_state == "not_started"
         and facts.get("mutationStarted") is False
@@ -402,17 +817,11 @@ def canonical_result_facts(
             }
         if facts.get("nextAction") == "Read back the exact target state before retrying the write.":
             facts.pop("nextAction")
-    raw_commit_known = _first_present(expanded_sources, "commitStateKnown")
-    if isinstance(raw_commit_known, bool):
-        facts["commitStateKnown"] = raw_commit_known
-    elif commit_state:
-        facts["commitStateKnown"] = commit_state != "unknown"
-
     raw_safe_to_retry = _first_bool(expanded_sources, "safeToRetry")
     retryable = facts.get("retryable")
     if isinstance(raw_safe_to_retry, bool):
         retryable = raw_safe_to_retry and retryable is not False
-    if commit_state == "unknown" or (
+    if (commit_state == "unknown" and status != "done") or (
         failed and write and (
             commit_state in {"partial", "complete"}
             or any(facts.get(key) is True for key in (
@@ -423,14 +832,19 @@ def canonical_result_facts(
         retryable = False
     if isinstance(retryable, bool):
         facts["retryable"] = facts["safeToRetry"] = retryable
-    if commit_state == "unknown":
-        facts["commitStateKnown"] = False
+    if commit_state == "unknown" and status != "done":
         # A completed job (for example a non-saving AssetDatabase refresh)
         # need not establish asset persistence. Do not invent recovery work
         # from that missing fact; explicit recovery instructions stay intact.
         execution_complete = (
-            success is True and first("completionKnown") is True
-            and first("operationStatus") == "success"
+            success is True
+            and (
+                status == "done"
+                or (
+                    first("completionKnown") is True
+                    and (first("operationStatus") == "success" or first("status") == "done")
+                )
+            )
         )
         if not execution_complete:
             facts.setdefault(
@@ -449,12 +863,9 @@ def canonical_result_facts(
             )
 
     if write and not persistent:
-        facts.setdefault("commitState", "not_applicable")
         facts["persistenceState"] = "not_applicable"
-        facts["readbackState"] = "verified"
     elif write:
         persistence_state = str(raw_persistence).strip().casefold() if isinstance(raw_persistence, str) else ""
-        readback_state = str(raw_readback).strip().casefold() if isinstance(raw_readback, str) else ""
         saved_false = any(source.get("saved") is False or source.get("sceneSaved") is False for source in expanded_sources)
         saved_true = any(source.get("saved") is True or source.get("sceneSaved") is True or source.get("persistedReadback") is True for source in expanded_sources)
         in_memory_ok = any(
@@ -469,19 +880,6 @@ def canonical_result_facts(
             else commit_state if commit_state in {"not_started", "pending", "unknown"}
             else "handler_reported"
         )
-        if not readback_state:
-            has_readback_evidence = any(
-                source.get("readbackVerified") is True
-                or source.get("persistedReadback") is True
-                or (source.get("verified") is True and isinstance(source.get("readback"), Mapping))
-                for source in expanded_sources
-            )
-            readback_state = "verified" if has_readback_evidence else commit_state
-            if readback_state not in {"verified", "not_started", "pending", "unknown"}:
-                readback_state = "handler_reported"
-        facts["readbackState"] = readback_state
-    elif success is True and sources and sources[0].get("readbackVerified") is True:
-        facts["readbackState"] = "verified"
 
     precise_present = cause_relevant and any(
         _result_source_priority(source) <= 1 for source in expanded_sources
@@ -630,11 +1028,12 @@ def _first_commit_state(sources: list[Mapping[str, Any]]) -> str:
 def tool_argument_recovery(issues: list) -> dict[str, Any]:
     """Describe a schema rejection before any tool is dispatched."""
     return {
+        "status": "not_executed",
+        "reason": "invalid_arguments",
         "recoveryAction": "fix_and_retry",
         "issues": issues,
         "toolRoutingStarted": False,
         "mutationStarted": False,
-        "commitState": "not_started",
     }
 
 
@@ -715,13 +1114,20 @@ def build_external_tool_error(
         data = structured.get("data")
         if (
             transport.get("isError") is not True
-            or structured.get("success") is not False
+            or (
+                structured.get("success") is not False
+                and not is_mcp_error_status(structured.get("status"))
+                and _norm_token(structured.get("status")) != "failed"
+            )
             or not isinstance(data, Mapping)
             or str(data.get("schema") or "").casefold().startswith("vrcforge.") is False
-            or data.get("ok") is not False
+            or (data.get("ok") is not False and not is_mcp_error_status(data.get("status")) and _norm_token(data.get("status")) != "failed")
             or type(data.get("mutationStarted")) is not bool
             or type(data.get("committed")) is not bool
-            or str(data.get("commitState") or "").casefold() not in _KNOWN_COMMIT_STATES
+            or (
+                data.get("commitState") is not None
+                and str(data.get("commitState") or "").casefold() not in _KNOWN_COMMIT_STATES
+            )
         ):
             continue
         operation_ids = [
@@ -915,9 +1321,50 @@ def build_external_tool_error(
     source_layer_value = "" if source_layer is _UNSET else str(source_layer)
     if source_layer_value == "unknown":
         source_layer_value = ""
+    is_write_op = operation_kind.casefold() == "write" or (
+        operation_kind.casefold() == "unknown"
+        and (
+            resolved_mutation_bool is True
+            or resolved_committed_bool is True
+            or resolved_commit_state in {"partial", "rolled_back"}
+        )
+    )
+    resolved_routing_bool = (
+        tool_routing_started
+        if isinstance(tool_routing_started, bool)
+        else _optional_bool(source_routing)
+    )
+    error_status_probe: dict[str, Any] = {
+        "schema": raw.get("schema") or "",
+        "status": raw.get("status") or ("failed" if not is_write_op else ""),
+        "ok": False,
+        "error": dict(error_value) if isinstance(error_value, Mapping) else str(error_value),
+        "errorCode": resolved_code,
+        "failureLayer": str(source_layer_value or failure_layer or "unknown"),
+        "failurePhase": str(("" if source_phase is _UNSET else source_phase) or failure_phase),
+        "toolRoutingStarted": resolved_routing_bool,
+        "mutationStarted": resolved_mutation_bool,
+        "committed": resolved_committed_bool,
+        "commitState": resolved_commit_state,
+        "isError": True,
+    }
+    resolved_status, invalid_explicit = classify_receipt_status(
+        error_status_probe,
+        write=is_write_op,
+        views=[error_status_probe, raw, *sources],
+    )
+    if invalid_explicit:
+        warn_incomplete_tool_receipt(f"Invalid explicit status on error receipt: {raw.get('status')!r}")
+        resolved_status = "unknown"
     result: dict[str, Any] = {
+        **({"status": resolved_status} if resolved_status == "rollback_failed" else {}),
+        **(
+            {"affectedFiles": _bounded_contract_value(raw["affectedFiles"])}
+            if resolved_status == "rollback_failed" and isinstance(raw.get("affectedFiles"), list)
+            else {}
+        ),
         "schema": EXTERNAL_TOOL_ERROR_SCHEMA,
-        "success": False,
+        "status": resolved_status,
         "tool": str(tool or ("" if source_tool is _UNSET else source_tool) or ""),
         "operationKind": str(operation_kind or "unknown"),
         "errorCode": resolved_code,
@@ -929,15 +1376,9 @@ def build_external_tool_error(
         "failurePhase": str(
             ("" if source_phase is _UNSET else source_phase) or failure_phase
         ),
-        "toolRoutingStarted": (
-            tool_routing_started
-            if isinstance(tool_routing_started, bool)
-            else _optional_bool(source_routing)
-        ),
+        "toolRoutingStarted": resolved_routing_bool,
         "mutationStarted": resolved_mutation_bool,
         "committed": resolved_committed_bool,
-        "commitState": resolved_commit_state,
-        "commitStateKnown": resolved_commit_state != "unknown",
         "retryable": _optional_bool(resolved_retryable),
         "checkpointRecoveryRequired": (
             _optional_bool(resolved_checkpoint_recovery)
@@ -962,11 +1403,16 @@ def build_external_tool_error(
         "console": {"before": before, "after": after},
         "details": merged_details,
     }
+    if resolved_status in {"not_executed", "denied", "awaiting_approval"}:
+        result["reason"] = (
+            str(raw.get("reason") or "")
+            or (error_value if isinstance(error_value, str) else "")
+            or resolved_code
+        )
     resolved_contract_source: dict[str, Any] = {
         "mutationStarted": resolved_mutation_bool,
         "committed": resolved_committed_bool,
         "commitState": resolved_commit_state,
-        "commitStateKnown": resolved_commit_state != "unknown",
     }
     if isinstance(resolved_retryable, bool):
         resolved_contract_source["retryable"] = resolved_retryable
@@ -983,41 +1429,35 @@ def build_external_tool_error(
     # ordering as nested payloads. This prevents an exception's generic
     # default from overwriting a more exact boundary diagnosis.
     shared_facts = canonical_result_facts(
-        [result, *sources],
+        [result, {"commitState": resolved_commit_state}, *sources],
         success=False,
-        status="failed",
-        write=operation_kind.casefold() == "write",
+        status=resolved_status,
+        write=is_write_op,
     )
     resolved_write_facts = canonical_result_facts(
         [resolved_contract_source],
         success=False,
-        status="failed",
-        write=operation_kind.casefold() == "write",
+        status=resolved_status,
+        write=is_write_op,
     )
     for key in (
         "mutationStarted",
         "committed",
-        "commitState",
-        "commitStateKnown",
         "retryable",
         "safeToRetry",
         "persistenceState",
-        "readbackState",
     ):
         if key in resolved_write_facts and (
-            key not in {"persistenceState", "readbackState"} or key not in shared_facts
+            key != "persistenceState" or key not in shared_facts
         ):
             shared_facts[key] = resolved_write_facts[key]
     if resolved_commit_state == "unknown":
         shared_facts.setdefault("nextAction", resolved_write_facts.get("nextAction"))
         shared_facts.setdefault("recovery", resolved_write_facts.get("recovery"))
+    shared_facts.pop("status", None)
     result.update(shared_facts)
     if isinstance(result.get("error"), dict) and isinstance(result.get("retryable"), bool):
         result["error"]["retryable"] = result["retryable"]
-    # One structured cause is enough: rootCause duplicates failureCause
-    # whenever both come from the same boundary source.
-    if result.get("rootCause") == result.get("failureCause"):
-        result.pop("rootCause", None)
     if exception_details is not None:
         # The exception chain repeats the boundary message; the type and code
         # stay traceable without restating it a third time.
@@ -1033,21 +1473,25 @@ def build_external_tool_error(
         route = instruction("Check the MCP request method, parameters and negotiated protocol version against the server response.")
     elif result["toolRoutingStarted"] is False:
         route = instruction("Check the rejected request against the tool's current schema and access requirements before submitting a corrected call.")
-    elif operation_kind == "write" and result["mutationStarted"] is False and result["commitState"] == "not_started":
+    elif is_write_op and resolved_status in {"not_executed", "denied"}:
         route = instruction("Inspect the reported precondition and correct it before submitting a new write request.")
-    elif operation_kind == "write":
+    elif is_write_op:
         route = instruction("Inspect the checkpoint and read back the affected target before making another write.")
     else:
         route = search_error(diagnosis, surface)
     # A wrapper created before the handler's no-write evidence was available
     # cannot prescribe recovery for an unknown commit after the fact.
     guidance_sources = [source for source in sources if not (
-        source is exception_error and source.get("commitState") == "unknown"
-        and result["commitState"] == "not_started" and result["mutationStarted"] is False)]
+        source is exception_error
+        and (source.get("commitState") == "unknown" or source.get("status") == "unknown")
+        and resolved_commit_state == "not_started"
+        and result["mutationStarted"] is False
+    )]
     result.update(failure_guidance([*guidance_sources, merged_details, result],
         what=f"{result['tool'] or operation_kind.capitalize()} request failed.", why=diagnosis,
         default_next=route, surface=surface,
         declared=raw if raw.get("schema") == EXTERNAL_TOOL_ERROR_SCHEMA else None))
+    strip_deleted_status_fields(result)
     return result
 
 
@@ -1056,8 +1500,10 @@ def external_write_failure_view(error_object: Mapping[str, Any]) -> dict[str, An
 
     keys = (
         "what", "why", "next",
-        "success",
         "status",
+        "reason",
+        "affectedFiles",
+        "persistenceState",
         "failureLayer",
         "failurePhase",
         "failureCause",
@@ -1074,19 +1520,20 @@ def external_write_failure_view(error_object: Mapping[str, Any]) -> dict[str, An
         "toolRoutingStarted",
         "mutationStarted",
         "committed",
-        "commitState",
-        "commitStateKnown",
         "checkpointRecoveryRequired",
         "temporaryCleanupRequired",
         "checkpointId",
         "recoveryId",
         "console",
     )
-    result = {"schema": WRITE_FAILURE_SCHEMA, **{key: error_object.get(key) for key in keys}}
+    result = {
+        "schema": WRITE_FAILURE_SCHEMA,
+        **{key: error_object.get(key) for key in keys if key not in {"affectedFiles", "reason"} or key in error_object},
+    }
     retryable = error_object.get("retryable")
     if isinstance(retryable, bool):
         result["retryable"] = retryable
     safe_to_retry = error_object.get("safeToRetry")
     if isinstance(safe_to_retry, bool):
         result["safeToRetry"] = safe_to_retry
-    return result
+    return strip_deleted_status_fields(result)

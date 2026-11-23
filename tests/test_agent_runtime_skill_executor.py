@@ -140,7 +140,6 @@ def test_direct_tool_allowlist_injection_audit_and_failure_shapes() -> None:
 
     executed = executor.execute("read-tool", {"value": 1}, "agent")
     assert executed == {
-        "ok": True,
         "status": "executed",
         "tool": "read-tool",
         "category": "read/debug",
@@ -151,7 +150,6 @@ def test_direct_tool_allowlist_injection_audit_and_failure_shapes() -> None:
         "result": {"redacted": "secret-result"},
         "outcome": {
             "schema": "vrcforge.tool_result.v1",
-            "success": True,
             "status": "ok",
             "summary": "Tool description",
             "data": {},
@@ -167,7 +165,7 @@ def test_direct_tool_allowlist_injection_audit_and_failure_shapes() -> None:
     failing = FakeTool(name="failing", handler=lambda _params: (_ for _ in ()).throw(RuntimeError("boom")))
     failed_executor, failed_events = make_executor(tools={failing.name: failing})
     failed = failed_executor.execute("failing", {}, "agent")
-    assert failed["ok"] is False
+    assert "ok" not in failed
     assert failed["status"] == "failed"
     assert failed["error"] == "boom"
     assert failed_events[-1][1]["status"] == "error"
@@ -302,7 +300,7 @@ def test_direct_tool_result_contract_rejects_inner_failure_and_unverified_comple
 
     failed = failed_executor.execute(inner_failure.name, {}, "agent")
 
-    assert failed["ok"] is False
+    assert "ok" not in failed
     assert failed["status"] == "failed"
     assert failed["outcome"]["status"] == "failed"
     assert failed["error"] == "inner failed"
@@ -326,10 +324,10 @@ def test_direct_tool_result_contract_rejects_inner_failure_and_unverified_comple
 
     needs_action = needs_action_executor.execute(unverified.name, {}, "agent")
 
-    assert needs_action["ok"] is True
-    assert needs_action["status"] == "needs_user_action"
+    assert "ok" not in needs_action
+    assert needs_action["status"] == "unknown"
     assert needs_action["outcome"]["verification"]["state"] == "needs_user_action"
-    assert needs_action_events[-1][1]["status"] == "needs_user_action"
+    assert needs_action_events[-1][1]["status"] == "unknown"
 
     pending = FakeTool(
         name="request-change",
@@ -344,8 +342,8 @@ def test_direct_tool_result_contract_rejects_inner_failure_and_unverified_comple
 
     requested = pending_executor.execute(pending.name, {}, "agent")
 
-    assert requested["status"] == "needs_user_action"
-    assert requested["outcome"]["status"] == "needs_user_action"
+    assert requested["status"] == "awaiting_approval"
+    assert requested["outcome"]["status"] == "awaiting_approval"
     assert requested["approvalId"] == "approval-1"
 
 
@@ -378,15 +376,15 @@ def test_direct_visual_failure_uses_provider_error_not_tool_description() -> Non
 
     result = executor.execute(visual.name, {"captureReceipt": "opaque"}, "agent")
 
-    assert result["status"] == "needs_user_action"
-    assert result["outcome"]["status"] == "needs_user_action"
+    assert result["status"] == "failed"
+    assert result["outcome"]["status"] == "failed"
     assert "HTTP 400 images are not supported" in result["outcome"]["summary"]
     assert "Generic visual tool description" not in result["outcome"]["summary"]
     assert result["outcome"]["error"]["provider"] == "deepseek"
     assert result["outcome"]["error"]["model"] == "deepseek-chat"
     assert result["outcome"]["error"]["source"] == "main"
     assert result["outcome"]["error"]["retainImages"] is False
-    assert events[-1][1]["status"] == "needs_user_action"
+    assert events[-1][1]["status"] == "failed"
 
 
 def test_blocked_invisible_and_user_activated_tools_keep_existing_policy() -> None:
@@ -409,7 +407,7 @@ def test_blocked_invisible_and_user_activated_tools_keep_existing_policy() -> No
         tools={activated.name: activated},
         model_invocable=True,
     )
-    assert activated_executor.execute("activated-tool", {}, "agent")["status"] == "executed"
+    assert activated_executor.execute("activated-tool", {}, "agent")["status"] == "unknown"
 
     invisible_executor, _events = make_executor(
         tools={"read": FakeTool(name="read")},
@@ -448,7 +446,7 @@ def test_projected_skill_load_and_entrypoint_share_fixed_tool_policy() -> None:
         ("prepare", "package-skill", {"packageId": "package-skill"}),
         "lock-exit",
     ]
-    assert result["ok"] is True
+    assert "ok" not in result
     assert result["status"] == "executed"
     assert result["entrypointTool"] == "entrypoint"
     assert result["entrypoint"]["result"] == {"done": True}
@@ -481,7 +479,7 @@ def test_projected_skill_propagates_entrypoint_failure_outcome_to_package_result
 
     result = executor.execute("package-skill", {}, "agent")
 
-    assert result["ok"] is False
+    assert "ok" not in result
     assert result["status"] == "failed"
     assert result["outcome"]["status"] == "failed"
     assert result["entrypoint"]["outcome"] == result["outcome"]
@@ -507,9 +505,9 @@ def test_projected_skill_blocked_entrypoint_has_canonical_non_success_outcome() 
 
     result = executor.execute("package-skill", {}, "agent")
 
-    assert result["ok"] is False
+    assert "ok" not in result
     assert result["status"] == "blocked"
-    assert result["outcome"]["status"] == "needs_user_action"
+    assert result["outcome"]["status"] == "failed"
     assert "not allowed" in result["outcome"]["summary"]
 
 
@@ -560,7 +558,7 @@ def test_restore_readback_reports_only_proven_absence_as_success(
         approval_id="",
     ) == expected
     if expected == "completed":
-        assert step["ok"] and step["status"] == "executed"
+        assert "ok" not in step and step["status"] == "executed"
         assert step["outcome"]["status"] == "ok"
         assert step["result"] == {"ok": True, "assetPath": requested_path, "exists": False}
     else:

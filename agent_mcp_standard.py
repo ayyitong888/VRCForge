@@ -24,7 +24,7 @@ from agent_mcp_2026 import (
     _tool_result_content_text,
     is_jsonrpc_notification,
 )
-from external_tool_result_contract import build_external_tool_error
+from external_tool_result_contract import build_external_tool_error, is_mcp_error_status
 from tool_failure_guidance import search_error
 from tool_effect import ToolEffect, descriptor_tool_effect
 from operation_context import public_tool_receipt
@@ -412,7 +412,7 @@ class McpStandardRouter:
                         "content": [{"type": "text", "text": _tool_result_content_text(structured)},
                                     *(result_resource_links(structured) if self._resource_links_supported else [])],
                         "structuredContent": structured,
-                        "isError": outcome.get("status") == "failed",
+                        "isError": is_mcp_error_status(outcome.get("status")),
                     },
                 )
             raise McpStandardError(-32601, "Method not found")

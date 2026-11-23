@@ -11,7 +11,7 @@ import pytest
 from agent_gateway import AgentGateway
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION, create_asgi_app
 from agent_mcp_standard import McpStandardRouter, LATEST_PROTOCOL_VERSION
-from external_tool_result_contract import build_external_tool_error, external_write_failure_view
+from external_tool_result_contract import DELETED_STATUS_FIELDS, build_external_tool_error, external_write_failure_view
 
 TOOL = "vrcforge_set_material_shader"
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +68,8 @@ def test_archived_551_raw_failure_remains_unknown_through_gateway_and_public_mcp
     public = public_response(gateway, transport)
     for value in (public, public["outcome"], public["writeFailure"], public["errorDetails"]):
         assert value["mutationStarted"] is None
-        assert value["commitState"] == "unknown"
+        assert value["status"] == "unknown"
+        assert not (set(value) & DELETED_STATUS_FIELDS)
     assert public["mutationApplied"] is None
     assert public["errorDetails"]["safeToRetry"] is False
     assert public["nextAction"] is None  # Existing transaction projection is outside this fix.
@@ -79,24 +80,41 @@ def test_archived_551_raw_failure_remains_unknown_through_gateway_and_public_mcp
 
 
 @pytest.mark.parametrize("transport", ["2026", "standard"])
-@pytest.mark.parametrize("state,mutation,committed", [("unknown", None, None), ("not_started", False, False), ("partial", True, False)])
-def test_portable_failed_write_facts_survive_public_projection(transport, state, mutation, committed):
+@pytest.mark.parametrize(
+    "state,mutation,committed,expected_status",
+    [
+        ("unknown", None, None, "unknown"),
+        ("not_started", False, False, "not_executed"),
+        ("partial", True, False, "partial"),
+    ],
+)
+def test_portable_failed_write_facts_survive_public_projection(transport, state, mutation, committed, expected_status):
     gateway = project_failure({"ok": False, "status": "failed", "commitState": state,
                                "mutationStarted": mutation, "committed": committed})
     public = public_response(gateway, transport)
     assert public["mutationStarted"] is mutation
     assert public["committed"] is committed
-    assert public["commitState"] == state
+    assert public["status"] == expected_status
+    assert not (set(public) & DELETED_STATUS_FIELDS)
     assert public["errorDetails"] == gateway["errorDetails"]
     assert public["nextAction"] == gateway["nextAction"]
 
 
 @pytest.mark.parametrize("transport", ["2026", "standard"])
-@pytest.mark.parametrize("status,mutation,state", [("success", True, "complete"), ("pending", True, "pending"),
-                                                   ("failed", True, "rolled_back"), ("preview", False, "not_started")])
-def test_explicit_existing_states_survive_final_public_envelope(transport, status, mutation, state):
-    raw = {"ok": status != "failed", "status": status, "mutationStarted": mutation, "commitState": state,
-           "safeToRetry": False, "nextAction": "Inspect the existing receipt."}
+@pytest.mark.parametrize(
+    "raw_extra,mutation,expected_status",
+    [
+        ({"ok": True, "status": "success", "readbackVerified": True}, True, "done"),
+        ({"ok": True, "status": "pending"}, True, "pending"),
+        ({"ok": False, "status": "rolled_back", "restored": True, "committed": False, "checkpointRecoveryRequired": False}, True, "rolled_back"),
+        ({"ok": True, "preview": True, "reason": "preview_confirmation_required"}, False, "awaiting_approval"),
+    ],
+)
+def test_explicit_existing_states_survive_final_public_envelope(transport, raw_extra, mutation, expected_status):
+    raw = {**raw_extra, "mutationStarted": mutation, "safeToRetry": False, "nextAction": "Inspect the existing receipt."}
     public = public_response(raw, transport)
-    for key in raw:
-        assert public[key] == raw[key]
+    assert public["status"] == expected_status
+    assert public["mutationStarted"] is mutation
+    assert public["safeToRetry"] is False
+    assert public["nextAction"] == raw["nextAction"]
+    assert not (set(public) & DELETED_STATUS_FIELDS)

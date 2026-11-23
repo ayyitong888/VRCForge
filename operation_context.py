@@ -8,7 +8,10 @@ from datetime import datetime, timezone
 import secrets
 from typing import Any, Iterator, Mapping
 
-from external_tool_result_contract import receipt_operation_status
+from external_tool_result_contract import (
+    receipt_operation_status,
+    strip_deleted_status_fields,
+)
 from execution_target import future_provenance_metadata
 from agent_tool_result_contract import normalize_agent_tool_result
 
@@ -39,7 +42,7 @@ def ensure_operation_result(
     write: bool,
     operation_kind: str = "tool",
 ) -> dict[str, Any]:
-    """Complete the Stage 1 result envelope without inventing Stage 2/3 data."""
+    """Complete the Stage 1 result envelope without emitting deleted pass/fail keys."""
 
     result = dict(value) if isinstance(value, Mapping) else {"value": value}
     canonical_status = receipt_operation_status(result, write=write)
@@ -52,54 +55,46 @@ def ensure_operation_result(
         )
         result["operationId"] = operation_id
 
-    raw_status = str(result.get("status") or "").strip().casefold().replace("-", "_")
     error_details = result.get("errorDetails")
-    if (
+    unrouted_rejection = (
         result.get("ok") is False
         and isinstance(error_details, Mapping)
-        and error_details.get("status") == "failed"
+        and (error_details.get("status") in {"failed", "not_executed", "denied"} or error_details.get("toolRoutingStarted") is False)
         and error_details.get("toolRoutingStarted") is False
         and error_details.get("mutationStarted") is False
         and error_details.get("committed") is False
-        and error_details.get("commitState") == "not_started"
         and result.get("toolRoutingStarted", False) is False
         and result.get("mutationStarted", False) is False
         and result.get("mutationApplied", False) is False
         and result.get("committed", False) is False
         and result.get("commitState", "not_started") == "not_started"
-    ):
+    )
+    if unrouted_rejection:
         # A Gateway rejection may carry definitive facts only in errorDetails.
         # Promote them only when no outer routing/commit fact contradicts them.
         if canonical_status == "unknown":
-            canonical_status = "failed"
+            canonical_status = (
+                "denied"
+                if error_details.get("status") == "denied"
+                else ("not_executed" if write else "failed")
+            )
         result.setdefault("mutationStarted", False)
-        result.setdefault("commitState", "not_started")
         if error_details.get("temporaryCleanupRequired") is False:
             result.setdefault("cleanupState", "not_applicable")
-    result["operationStatus"] = canonical_status
-    if not raw_status:
-        result["status"] = canonical_status
+    result["status"] = canonical_status
 
     mutation_started = result.get("mutationStarted")
     if not isinstance(mutation_started, bool):
         # A failed response can follow a committed write; failure alone is not no-write evidence.
-        mutation_started = False if not write or canonical_status in {"preview", "user_confirmation_required"} else None
+        mutation_started = False if not write or canonical_status in {"awaiting_approval", "not_executed", "denied"} else None
         result["mutationStarted"] = mutation_started
     mutation_applied = result.get("mutationApplied")
     if not isinstance(mutation_applied, bool):
         mutation_applied = False if mutation_started is False else None
         result["mutationApplied"] = mutation_applied
     result.setdefault(
-        "commitState",
-        "not_started" if mutation_started is False else "unknown",
-    )
-    result.setdefault(
         "persistenceState",
-        "not_applicable" if not write else ("not_started" if mutation_started is False else "unknown"),
-    )
-    result.setdefault(
-        "readbackState",
-        "complete" if not write and canonical_status == "success" else "unknown",
+        "not_applicable" if (not write or canonical_status in {"not_executed", "denied"}) else ("not_started" if mutation_started is False else "unknown"),
     )
     result.setdefault("cleanupState", "not_applicable" if not write else "unknown")
     result.setdefault("retryable", False)
@@ -110,24 +105,51 @@ def ensure_operation_result(
     result.setdefault("resources", provenance["resources"])
     result.setdefault("promptSkillProvenance", provenance["promptSkillProvenance"])
     result.setdefault("operationKind", str(operation_kind or "tool"))
+    strip_deleted_status_fields(result)
     return result
 
 
 def public_tool_receipt(value: Any, *, write: bool, tool: str, surface: str = "http") -> dict[str, Any]:
     """Normalize the handler receipt before filling in public transport defaults."""
-    outcome = normalize_agent_tool_result(value, fallback_summary=tool, write=write, surface=surface)
+    existing_outcome = value.get("outcome") if isinstance(value, Mapping) else None
+    if (
+        isinstance(existing_outcome, Mapping)
+        and existing_outcome.get("schema") == "vrcforge.tool_result.v1"
+        and "gatewayContext" in value
+    ):
+        outcome = strip_deleted_status_fields(dict(existing_outcome))
+    else:
+        outcome = normalize_agent_tool_result(value, fallback_summary=tool, write=write, surface=surface)
     result = ensure_operation_result(value, write=write)
     # The public envelope can establish an unrouted rejection from errorDetails.
-    if outcome["operationStatus"] == "unknown" and result["operationStatus"] == "failed":
-        outcome["operationStatus"] = "failed"
+    if outcome["status"] == "unknown" and result["status"] in {"not_executed", "denied", "failed"}:
+        outcome["status"] = result["status"]
+    else:
+        result["status"] = outcome["status"]
     previous = result.get("outcome")
-    result["outcome"] = {**(previous if isinstance(previous, Mapping) else {}), **outcome}
-    for key in ("what", "why", "next", "operationStatus", "completionKnown", "jobId", "jobStatus", "nextAction",
-                "commitState", "persistenceState", "readbackState"):
+    merged_outcome = {**(previous if isinstance(previous, Mapping) else {}), **outcome}
+    strip_deleted_status_fields(merged_outcome)
+    result["outcome"] = merged_outcome
+    for key in (
+        "what", "why", "next", "completionKnown", "jobId", "jobStatus",
+        "nextAction", "persistenceState", "reason", "approvalId",
+        "affectedFiles", "changed", "consoleErrors",
+    ):
         if key in outcome:
             result[key] = outcome[key]
-    if outcome.get("status") == "ok":
-        for key in ("summary", "references", "referencesTruncated", "readbackEvidence"):
+    if outcome.get("status") in {"done", "ok", "empty", "truncated"}:
+        for key in ("summary", "references", "referencesTruncated", "readbackEvidence", "readback"):
             if key in result["outcome"]:
                 result[key] = result["outcome"][key]
+    strip_deleted_status_fields(result)
+    if isinstance(result.get("errorDetails"), dict):
+        strip_deleted_status_fields(result["errorDetails"])
+    if isinstance(result.get("writeFailure"), dict):
+        strip_deleted_status_fields(result["writeFailure"])
+    if result.get("status") == "rollback_failed":
+        ordered: dict[str, Any] = {"status": "rollback_failed"}
+        if "affectedFiles" in result:
+            ordered["affectedFiles"] = result["affectedFiles"]
+        ordered.update(result)
+        result = ordered
     return result

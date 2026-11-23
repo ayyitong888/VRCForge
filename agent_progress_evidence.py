@@ -81,27 +81,29 @@ def accepted_receipt(
             ))):
         return None
     if any(facts.get("ok") is False or facts.get("success") is False
-           or facts.get("status") in ("partial", "incomplete", "preview", "planned", "pending",
-                                       "needs_user_action", "running", "failed")
+           or facts.get("status") in (
+               "partial", "incomplete", "preview", "planned", "pending",
+               "needs_user_action", "awaiting_approval", "running", "failed",
+               "unknown", "not_executed", "denied", "rolled_back", "rollback_failed",
+           )
            for facts in (result, outcome)):
         return None
     if kind == "write":
-        if outcome.get("targetEffectVerified") is False:
+        outcome_status = str(outcome.get("status") or "").strip().casefold()
+        if outcome_status not in {"done", "ok"} or result.get("verified") is False:
             return None
-        committed = result.get("committed") is True or outcome.get("committed") is True
-        in_memory_verified = (
-            result.get("inMemoryReadback") is True and result.get("readbackVerified") is True
-        )
-        verified = (
-            outcome.get("readbackState") == "verified"
-            or result.get("persistedReadback") is True
-            or in_memory_verified
-        )
-        if (not committed or not verified
-                or (result.get("persistedReadback") is False and not in_memory_verified)
-                or result.get("verified") is False
-                or outcome.get("readbackState") in ("pending", "failed", "mismatch")):
-            return None
+        if outcome_status == "ok":
+            committed = result.get("committed") is True or outcome.get("committed") is True
+            in_memory_verified = (
+                result.get("inMemoryReadback") is True and result.get("readbackVerified") is True
+            )
+            verified = (
+                result.get("readbackVerified") is True
+                or result.get("persistedReadback") is True
+                or in_memory_verified
+            )
+            if not committed or not verified or (result.get("persistedReadback") is False and not in_memory_verified):
+                return None
     elif kind not in {"read", "skill"}:
         return None
     return {"id": receipt_id, "kind": kind, "tool": tool, "arguments": arguments,
@@ -229,7 +231,7 @@ def goal_acceptance_receipt(check: Mapping[str, Any], receipt: Mapping[str, Any]
         return receipt.get("source") == "authenticated_question_answer" and result.get("resolution") == "pass"
     if kind == "readback":
         if receipt.get("kind") == "write":
-            return outcome.get("targetEffectVerified") is True
+            return outcome.get("status") == "done" or outcome.get("targetEffectVerified") is True
         return (tool.startswith(("vrcforge_get_", "vrcforge_read_"))
                 and not tool.startswith(("vrcforge_get_goal", "vrcforge_read_conversation", "vrcforge_read_tool_result")))
     return False

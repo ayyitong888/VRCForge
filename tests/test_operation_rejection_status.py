@@ -2,6 +2,7 @@
 import pytest
 
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
+from external_tool_result_contract import DELETED_STATUS_FIELDS
 from operation_context import ensure_operation_result
 from tools.vrcforge_agent_mcp_stdio import external_rejection
 
@@ -35,11 +36,10 @@ def test_explicit_unrouted_rejection_has_failed_operation_status(status):
     assert http_status == 200
     assert response["result"]["isError"] is True
     result = response["result"]["structuredContent"]
-    assert result["status"] == status
-    assert result["outcome"]["status"] == "failed"
-    assert result["operationStatus"] == "failed"
-    assert result["commitState"] == "not_started"
+    assert result["status"] == "not_executed"
+    assert result["outcome"]["status"] == "not_executed"
     assert result["mutationStarted"] is False
+    assert not (set(result) & DELETED_STATUS_FIELDS)
 
 
 def test_routed_failure_with_uncertain_commit_stays_unknown():
@@ -48,15 +48,15 @@ def test_routed_failure_with_uncertain_commit_stays_unknown():
         target.update(toolRoutingStarted=True, mutationStarted=None,
                       committed=None, commitState="unknown")
     actual = ensure_operation_result(result, write=True)
-    assert actual["operationStatus"] == "unknown"
-    assert actual["commitState"] == "unknown"
+    assert actual["status"] == "unknown"
     assert actual["mutationStarted"] is None
+    assert not (set(actual) & DELETED_STATUS_FIELDS)
 
 
 def test_incomplete_failure_evidence_does_not_invent_known_status():
     actual = ensure_operation_result({"ok": False, "status": "gateway_http_rejection"}, write=True)
-    assert actual["operationStatus"] == "unknown"
-    assert actual["commitState"] == "unknown"
+    assert actual["status"] == "unknown"
+    assert not (set(actual) & DELETED_STATUS_FIELDS)
 
 
 def test_outer_routed_write_is_not_overridden_by_nested_rejection():
@@ -64,6 +64,6 @@ def test_outer_routed_write_is_not_overridden_by_nested_rejection():
     result.update(toolRoutingStarted=True, mutationStarted=True,
                   committed=None, commitState="unknown")
     actual = ensure_operation_result(result, write=True)
-    assert actual["operationStatus"] == "unknown"
-    assert actual["commitState"] == "unknown"
+    assert actual["status"] == "unknown"
     assert actual["mutationStarted"] is True
+    assert not (set(actual) & DELETED_STATUS_FIELDS)

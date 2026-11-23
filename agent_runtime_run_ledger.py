@@ -329,13 +329,14 @@ class AgentRuntimeRunLedger:
             outcome = _ensure_dict(item.get("outcome"))
             outcome_status = str(outcome.get("status") or "").strip().lower().replace("-", "_")
             if tool in {"vrcforge_ask_user", "vrcforge_call_user"} and (
-                status == "needs_user_action" or outcome_status == "needs_user_action"
+                status in {"needs_user_action", "awaiting_approval"}
+                or outcome_status in {"needs_user_action", "awaiting_approval"}
             ):
                 return "question_pending"
             if status == "approval_pending" or outcome_status == "approval_pending":
                 return "approval_pending"
             if status in {"failed", "completed", "cancelled", "denied"} or outcome_status in {
-                "failed", "ok", "completed", "cancelled", "denied",
+                "failed", "ok", "done", "completed", "cancelled", "denied",
             }:
                 break
         return ""
@@ -1362,8 +1363,8 @@ class AgentRuntimeRunLedger:
                         break
         if (
             question_id
-            and question_payload.get("ok") is True
-            and str(question_payload.get("status") or "").strip() == "needs_user_action"
+            and question_payload.get("ok") is not False
+            and str(question_payload.get("status") or "").strip() in {"needs_user_action", "awaiting_approval"}
         ):
             return "blocked"
         completion = _ensure_dict(top_plan.get("completionGate"))
@@ -1391,7 +1392,7 @@ class AgentRuntimeRunLedger:
             return "denied"
         if statuses & {"denied", "rejected", "permission_denied"}:
             return "denied"
-        if statuses & {"failed", "failure", "error", "unavailable", "timeout", "timed_out"}:
+        if statuses & {"failed", "failure", "error", "unavailable", "timeout", "timed_out", "not_executed", "partial", "unknown", "rollback_failed"}:
             return "failed"
         if any(payload.get("ok") is False for payload in payloads):
             return "failed"
@@ -1400,6 +1401,7 @@ class AgentRuntimeRunLedger:
             "pending",
             "pending_approval",
             "approval_required",
+            "awaiting_approval",
             "needs_input",
             "waiting_for_approval",
             "waiting_for_answer",
@@ -1407,7 +1409,7 @@ class AgentRuntimeRunLedger:
         }
         if statuses & blocked_statuses:
             return "blocked"
-        if approval_id and not statuses & {"applied", "executed", "completed", "success"}:
+        if approval_id and not statuses & {"applied", "executed", "completed", "success", "done", "rolled_back"}:
             return "blocked"
         if plan_outcome == "failed":
             return "failed"

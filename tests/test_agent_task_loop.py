@@ -498,14 +498,14 @@ def test_failed_approved_write_returns_to_planner_with_failure_diagnosis() -> No
     assert observation["kind"] == "write_failure_diagnosis"
     assert observation["status"] == "failed"
     assert observation["result"]["error"] == raw_result["error"]
-    assert observation["result"]["commitState"] == "unknown"
+    assert "commitState" not in observation["result"]
     assert observation["writeFailure"] == write_failure
     assert observation["checkpointId"] == "checkpoint-before-import"
     source_error = observation["outcome"]["diagnostics"]["sourceError"]
     assert source_error["failureLayer"] == "unity_core_receipt"
     assert source_error["failurePhase"] == "receipt_readback"
     assert source_error["mutationStarted"] is True
-    assert source_error["commitState"] == "unknown"
+    assert "commitState" not in source_error
     assert "privateDump" not in str(observation)
     assert continuation["arguments"] == arguments
 
@@ -1377,7 +1377,7 @@ def test_rejected_approval_is_a_terminal_needs_user_action_outcome() -> None:
 
     assert completion is not None
     assert completion["status"] == "needs_user_action"
-    assert completion["outcome"]["status"] == "needs_user_action"
+    assert completion["outcome"]["status"] == "denied"
 
 
 def test_requested_approval_revision_resumes_same_task_once() -> None:

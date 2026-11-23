@@ -424,7 +424,12 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
                 bounded_error[key] = text
         if isinstance(error.get("retainImages"), bool):
             bounded_error["retainImages"] = error["retainImages"]
-    result = {
+    result: dict[str, Any] = {}
+    if value.get("status") == "rollback_failed":
+        result["status"] = "rollback_failed"
+        if isinstance(value.get("affectedFiles"), (list, tuple)):
+            result["affectedFiles"] = _bounded_contract_fact(value["affectedFiles"])
+    result.update({
         "status": _bounded_text(value.get("status"), 40),
         "summary": _bounded_text(value.get("summary"), 1000 if value.get("questionId") else 600),
         "error": bounded_error,
@@ -453,14 +458,22 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(verification, Mapping)
             else {"state": "not_required", "checks": []}
         ),
-    }
+    })
     for key in (
         *OPERATION_PROGRESS_FIELDS,
         "what", "why", "next",
         "coreActionBinding",
         "coreReadyBinding",
         "questionId",
-        "success",
+        "reason",
+        "approvalId",
+        "changed",
+        "readback",
+        "readbackEvidence",
+        "references",
+        "referencesTruncated",
+        "affectedFiles",
+        "consoleErrors",
         "ready",
         "blockingReasons",
         "errorCode",
@@ -480,8 +493,6 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
         "dispatchState",
         "resultVerification",
         "committed",
-        "commitState",
-        "commitStateKnown",
         "checkpointRecoveryRequired",
         "requestMayHaveCommitted",
         "safeToRetry",
@@ -512,8 +523,6 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
             "toolRoutingStarted",
             "mutationStarted",
             "committed",
-            "commitState",
-            "commitStateKnown",
             "retryable",
             "checkpointRecoveryRequired",
             "temporaryCleanupRequired",
@@ -536,7 +545,7 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
             for key, item in cause.items()
             if key in {
                 "layer", "phase", "category", "code", "message",
-                "mutationStarted", "committed", "commitState",
+                "mutationStarted", "committed",
             }
             and (isinstance(item, (str, bool, int, float)) or item is None)
         }
@@ -566,7 +575,7 @@ def _failure_envelope(value: Any, *, depth: int = 0) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key in (
         "status", "error", "code", "failureLayer", "mutationStarted", "saved", "safeToRetry", "committed",
-        "commitState", "checkpointRecoveryRequired", "temporaryCleanupRequired",
+        "checkpointRecoveryRequired", "temporaryCleanupRequired",
         "failureSummary", "currentStateDigest", "turnControl", "diagnostics",
     ):
         if key in value:
@@ -594,10 +603,11 @@ def reportable_pre_mutation_write_failure(*values: Any) -> bool:
     if not candidates:
         return False
     if any(candidate.get("mutationStarted") is True or candidate.get("saved") is True
-           or candidate.get("committed") is True
+           or candidate.get("committed") is True or candidate.get("mutationApplied") is True
            or candidate.get("checkpointRecoveryRequired") is True
            or candidate.get("temporaryCleanupRequired") is True
            or candidate.get("requestMayHaveCommitted") is True
+           or _status(candidate.get("status")) in {"partial", "unknown", "rollback_failed", "rolled_back", "done", "pending"}
            or (candidate.get("commitState") is not None
                and str(candidate.get("commitState") or "").strip().casefold() != "not_started")
            for candidate in candidates):
@@ -605,17 +615,28 @@ def reportable_pre_mutation_write_failure(*values: Any) -> bool:
     mutation_facts = {candidate.get("mutationStarted") for candidate in candidates if isinstance(candidate.get("mutationStarted"), bool)}
     committed_facts = {candidate.get("committed") for candidate in candidates if isinstance(candidate.get("committed"), bool)}
     commit_states = {str(candidate.get("commitState") or "").strip().casefold() for candidate in candidates if candidate.get("commitState") is not None}
-    if mutation_facts != {False} or committed_facts != {False} or commit_states != {"not_started"}:
+    no_write_status = any(
+        _status(candidate.get("status")) in {"not_executed", "denied"}
+        for candidate in candidates
+    )
+    if mutation_facts != {False}:
+        return False
+    if not no_write_status and (committed_facts != {False} or commit_states != {"not_started"}):
         return False
     for candidate in candidates:
         phase = str(candidate.get("failurePhase") or "").strip().casefold()
         code = str(candidate.get("errorCode") or candidate.get("code") or "").strip().casefold()
-        if "restore" in phase or "rollback" in phase or "restore" in code:
+        if "restore" in phase or "rollback" in phase or "restore" in code or "rollback" in code:
             return False
     return any(
         candidate.get("mutationStarted") is False
-        and candidate.get("committed") is False
-        and str(candidate.get("commitState") or "").strip().casefold() == "not_started"
+        and (
+            _status(candidate.get("status")) in {"not_executed", "denied"}
+            or (
+                candidate.get("committed") is False
+                and str(candidate.get("commitState") or "").strip().casefold() == "not_started"
+            )
+        )
         and (candidate.get("checkpointRecoveryRequired") is False or candidate.get("safeToRetry") is True)
         and candidate.get("saved") is not True
         for candidate in candidates
@@ -818,22 +839,23 @@ def apply_declared_verification(
     """Apply a Runtime-owned postcondition profile, if one was declared."""
 
     bounded = _bounded_outcome(outcome)
-    if tool == "vrcforge_import_outfit_package" and bounded.get("status") == "failed":
+    if tool == "vrcforge_import_outfit_package" and bounded.get("status") in {"failed", "partial", "unknown", "not_executed"}:
         if poll := interrupted_import_poll(raw_result, write_project):
-            bounded.update(status="pending", success=False, nextAction=poll, jobId=poll["arguments"]["jobId"],
+            bounded.update(status="pending", nextAction=poll, jobId=poll["arguments"]["jobId"],
                            checkpointRecoveryRequired=True, requestMayHaveCommitted=True)
     declared_profile = _bounded_text(verification_profile, 80)
     profile = declared_profile or _TOOL_DEFAULT_VERIFICATION_PROFILE.get(
         str(tool or "").strip(),
         "",
     )
-    if _status(bounded.get("status")) != "ok":
+    if _status(bounded.get("status")) not in {"done", "ok"}:
         return bounded
     if _running_state(raw_result):
         return bounded
     if declared_profile and profile not in _VERIFICATION_PROFILES:
         return {
-            "status": "needs_user_action",
+            "status": "awaiting_approval",
+            "reason": f"The runtime has no verifier registered for '{profile}'.",
             "what": "The declared verification could not run.",
             "why": f"The runtime has no verifier registered for '{profile}'.",
             "next": {"action": "follow_instruction", "instruction": "Select a registered verification profile and run the check."},
@@ -883,14 +905,15 @@ def apply_declared_verification(
         corrective = profile == "multi_angle_visual"
         return {
             **({
-                **bounded, "success": False,
+                **bounded,
                 "error": {
                     "type": "verification", "code": "verification_failed",
                     "retryable": True,
                     "nextActions": ["Inspect the failed checks, correct the cause, and verify again."],
                 },
             } if corrective else {}),
-            "status": "failed" if corrective else "needs_user_action",
+            "status": "failed" if corrective else "awaiting_approval",
+            **({} if corrective else {"reason": "Required evidence is missing or differs from the expected value for " + ", ".join(failed) + "."}),
             "what": "The required verification did not pass.",
             "why": "Required evidence is missing or differs from the expected value for " + ", ".join(failed) + ".",
             "next": {"action": "follow_instruction", "instruction":
@@ -1083,11 +1106,11 @@ def approval_completion(
         write_project=context.get("projectRoot"),
     )
     status = _status(verified.get("status"))
-    if status == "ok" and verified.get("targetEffectVerified") is True:
+    if status in {"done", "ok"}:
         if binding := core_action_binding(tool, _mapping_views(raw_result)):
             verified["coreActionBinding"] = binding
     observation = runtime_observation_receipt(raw_result) if status == "pending" else None
-    if status == "ok":
+    if status in {"done", "ok"}:
         task_status = "completed"
     elif status == "pending" and (
         observation or pending_execution_receipt(raw_result)
@@ -1096,7 +1119,7 @@ def approval_completion(
         task_status = "running"
     elif status == "pending":
         task_status = status
-    elif status == "failed":
+    elif status in {"failed", "not_executed", "denied", "rollback_failed"}:
         task_status = "failed"
     elif status in INCOMPLETE_OPERATION_STATES:
         task_status = status
@@ -1128,7 +1151,8 @@ def rejected_approval_completion(
         "actionId": _bounded_text(context.get("actionId"), 80),
         "tool": _bounded_text(context.get("tool"), 160),
         "outcome": {
-            "status": "needs_user_action",
+            "status": "denied",
+            "reason": "The user rejected the requested change.",
             "summary": "The requested project change was rejected by the user.",
             "what": "The project change was not approved.",
             "why": "The user rejected the requested change.",
@@ -1154,7 +1178,8 @@ def revision_requested_approval_completion(
         "actionId": _bounded_text(context.get("actionId"), 80),
         "tool": _bounded_text(context.get("tool"), 160),
         "outcome": {
-            "status": "needs_user_action",
+            "status": "awaiting_approval",
+            "reason": summary,
             "summary": summary,
             "what": "The proposed change needs revision.",
             "why": summary,
@@ -1288,7 +1313,6 @@ def prepare_approval_task_continuation(
             "saved",
             "safeToRetry",
             "committed",
-            "commitState",
             "checkpointRecoveryRequired",
             "temporaryCleanupRequired",
             "failureSummary",
@@ -1964,7 +1988,7 @@ class AgentTaskLoop:
             write_project=(arguments.get("projectPath") or self.project_root) if kind == "write" and isinstance(arguments, Mapping) else "",
         )
         outcome_status = _status(effective.get("status"))
-        if outcome_status == "needs_user_action" and tool in {"vrcforge_ask_user", "vrcforge_call_user"}:
+        if outcome_status in {"awaiting_approval", "needs_user_action"} and tool in {"vrcforge_ask_user", "vrcforge_call_user"}:
             for view in _mapping_views(raw_result):
                 question = view.get("question")
                 if isinstance(question, Mapping) and question.get("question"):
@@ -1978,7 +2002,7 @@ class AgentTaskLoop:
         shell_poll = raw_result.get("pollTarget") if kind == "shell" and isinstance(raw_result, Mapping) else None
         if shell_poll and running_state:
             running_state = "polling"
-            effective.update(nextAction=shell_poll, status="pending", success=False)
+            effective.update(nextAction=shell_poll, status="pending")
         observation = runtime_observation_receipt(raw_result)
         job = job_receipt(raw_result)
         if outcome_status == "pending" and job:
@@ -1989,11 +2013,11 @@ class AgentTaskLoop:
             running_state = ""
         elif tool == "vrcforge_followup_task" and running_state:
             running_state = "polling"
-        if outcome_status == "failed":
+        if outcome_status in {"failed", "not_executed", "denied", "rollback_failed"}:
             lifecycle = "failed"
         elif outcome_status in INCOMPLETE_OPERATION_STATES:
             lifecycle = outcome_status
-        elif outcome_status == "needs_user_action":
+        elif outcome_status in {"awaiting_approval", "needs_user_action"}:
             lifecycle = "needs_user_action"
         elif running_state:
             lifecycle = "running"
@@ -2032,7 +2056,7 @@ class AgentTaskLoop:
             record["_nativeReadObservation"] = True
         if running_state:
             record["runtimeStatus"] = running_state
-        if outcome_status == "ok" and is_shell_process_observation(tool, arguments):
+        if outcome_status in {"ok", "done"} and is_shell_process_observation(tool, arguments):
             session = next((view["session"] for view in _mapping_views(raw_result)
                             if isinstance(view.get("session"), Mapping) and view["session"].get("sessionId")), {})
             if session.get("status") in {"finished", "timed_out", "killed", "termination_failed"}:
@@ -2068,11 +2092,11 @@ class AgentTaskLoop:
                                 prior.update(status="completed" if completed else "failed",
                                              runtimeStatus=status, completionReadActionId=action_id)
                                 if failed:
-                                    prior["outcome"] = {**prior["outcome"], "status": "failed", "success": False,
+                                    prior["outcome"] = {**prior["outcome"], "status": "failed",
                                                         "summary": f"The target follow-up is {status}."}
         if job and not observation:
             job_id = job.get("jobId", job.get("job_id"))
-            if _status(job.get("status")) in TERMINAL_JOB_STATUSES and outcome_status in {"ok", "failed"} | INCOMPLETE_OPERATION_STATES:
+            if _status(job.get("status")) in TERMINAL_JOB_STATUSES and outcome_status in {"done", "ok", "empty", "truncated", "failed"} | INCOMPLETE_OPERATION_STATES:
                 for prior in self._actions.values():
                     if (isinstance(prior.get("outcome"), Mapping)
                             and prior["outcome"].get("jobId") == job_id and prior.get("status") == "running"):
@@ -2084,29 +2108,36 @@ class AgentTaskLoop:
                             # This job covers one package. Refresh, subsequent packages,
                             # and the original approval's recovery remain independently owned.
                             prior["status"] = "partial" if lifecycle == "completed" else lifecycle
-                            prior_outcome.update(status=prior["status"], operationStatus=prior["status"],
-                                                 jobStatus=observed_status)
+                            prior_outcome.update(status=prior["status"], jobStatus=observed_status)
                             prior_outcome.pop("nextAction", None)
                         else:
                             prior["status"] = lifecycle
-                            prior["outcome"] = effective
+                            if prior.get("kind") == "write" and lifecycle == "completed":
+                                prior["outcome"] = {**effective, "status": "done"}
+                            else:
+                                prior["outcome"] = effective
                         prior["completionReadActionId"] = action_id
                         prior.pop("runtimeStatus", None)
         if observation and tool in {"vrcforge_start_runtime_observation", "vrcforge_get_runtime_observation"}:
             identity = {key: observation[key] for key in ("jobId", "avatarPath", "coreIdentity")}
             record["_runtimeObservation"] = identity
-            verified_completion = (outcome_status == "ok" and observation.get("status") == "completed"
+            verified_completion = (outcome_status in {"ok", "done"} and observation.get("status") == "completed"
                 and observation.get("verified") is True and isinstance(observation.get("readback"), Mapping))
-            failed_completion = outcome_status == "failed" and observation.get("status") in {"partial", "failed"}
+            failed_completion = outcome_status in {"failed", "partial", "unknown", "not_executed", "rollback_failed"} and observation.get("status") in {"partial", "failed"}
             if tool == "vrcforge_get_runtime_observation" and (verified_completion or failed_completion):
                 for prior in self._actions.values():
                     if (prior.get("tool") == "vrcforge_start_runtime_observation"
                             and prior.get("status") == "running"
                             and prior.get("_runtimeObservation") == identity):
                         terminal_status = "completed" if verified_completion else "failed"
-                        prior.update(status=terminal_status, runtimeStatus=terminal_status, outcome=dict(effective),
+                        prior_outcome = (
+                            {**effective, "status": "done"}
+                            if prior.get("kind") == "write" and terminal_status == "completed"
+                            else dict(effective)
+                        )
+                        prior.update(status=terminal_status, runtimeStatus=terminal_status, outcome=prior_outcome,
                             completionReadActionId=action_id)
-        if kind == "write" and effective.get("targetEffectVerified") is True:
+        if kind == "write" and effective.get("status") == "done":
             if binding := core_action_binding(tool, _mapping_views(raw_result)):
                 effective["coreActionBinding"] = binding
                 self._bind_opened_core_process(record)
@@ -2122,7 +2153,7 @@ class AgentTaskLoop:
         # A continuation advances the same read obligation. Preserve every
         # page's original status, and move exact requirements onto the page
         # the tool actually requested, including intermediate partial pages.
-        if kind == "skill" and outcome_status in {"ok", "partial"}:
+        if kind == "skill" and outcome_status in {"ok", "truncated", "empty", "partial"}:
             for prior in self._actions.values():
                 if prior is record or prior["kind"] != kind:
                     continue
@@ -2137,7 +2168,7 @@ class AgentTaskLoop:
                     if requirement.get("actionId") == prior["actionId"]:
                         requirement["actionId"] = action_id
         corrected_ids = [accepted_correction_id] if accepted_correction_id else []
-        if native_read_identity and not accepted_correction_id and lifecycle == "completed" and outcome_status == "ok":
+        if native_read_identity and not accepted_correction_id and lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
             semantic_id, receipt_id = native_read_identity
             previous_ids = [
                 previous_id for previous_id, previous_branch in self._actions.items()
@@ -2152,7 +2183,7 @@ class AgentTaskLoop:
                 for requirement in self._requirements.values():
                     if requirement.get("actionId") == previous_id:
                         requirement["actionId"] = action_id
-        if tool == "vrcforge_load_internal_tool_block" and lifecycle == "completed" and outcome_status == "ok":
+        if tool == "vrcforge_load_internal_tool_block" and lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
             # A rejected discovery request has no execution obligation. The
             # model may replace its requested tool set rather than repeat it.
             # Keep the failed receipt, but bind only loader admission failures
@@ -2174,7 +2205,7 @@ class AgentTaskLoop:
                     for requirement in self._requirements.values():
                         if requirement.get("actionId") == previous_id:
                             requirement["actionId"] = action_id
-        if reader_target is not None and lifecycle == "completed" and outcome_status == "ok":
+        if reader_target is not None and lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
             for previous_id, previous_branch in self._actions.items():
                 if (
                     previous_id != action_id
@@ -2363,10 +2394,12 @@ class AgentTaskLoop:
 
     @staticmethod
     def _action_completion_confirmed(action: Mapping[str, Any]) -> bool:
-        return _status(action.get("status")) == "completed" and not (
-            action.get("kind") == "write"
-            and (action.get("outcome") or {}).get("targetEffectVerified") is False
-        )
+        if _status(action.get("status")) != "completed":
+            return False
+        if action.get("kind") == "write":
+            outcome_status = _status((action.get("outcome") or {}).get("status"))
+            return outcome_status in {"done", "ok", ""}
+        return True
 
     def _requirement_matched(self, requirement: Mapping[str, Any], *, actions=None) -> bool:
         candidates = self._actions.values() if actions is None else actions
@@ -2549,7 +2582,7 @@ class AgentTaskLoop:
         def unfinished(action):
             result = action["outcome"]
             return (not action.get("continuedBy") and action["status"] in {"completed", "partial"}
-                    and result.get("hasMore") is True and result.get("readbackState") == "partial")
+                    and result.get("hasMore") is True and (result.get("status") in {"truncated", "partial"} or result.get("readbackState") == "partial"))
 
         pages = [action for action in actions if unfinished(action)]
         if not pages:
@@ -2559,7 +2592,7 @@ class AgentTaskLoop:
         if isinstance(evidence, list):
             for key in evidence:
                 action = self._actions.get(key) if isinstance(key, str) else None
-                if action and self._action_completion_confirmed(action) and action["outcome"].get("readbackState") != "partial":
+                if action and self._action_completion_confirmed(action) and action["outcome"].get("status") != "truncated":
                     cited.append(action)
         requirements = [r for r in self._requirements.values() if r["tool"] != "*"]
         bound = bool(requirements) and all(self._requirement_matched(r, actions=cited) for r in requirements)
@@ -2604,7 +2637,7 @@ class AgentTaskLoop:
         actions = list(self._actions.values())
         running = [action for action in actions if _status(action.get("status")) == "running"]
         for item in reversed(actions):
-            if (_status(item.get("status")) == "needs_user_action"
+            if (_status(item.get("status")) in {"needs_user_action", "awaiting_approval"}
                     and item.get("tool") in {"vrcforge_ask_user", "vrcforge_call_user"}):
                 outcome = item["outcome"]
                 return {
@@ -2620,7 +2653,7 @@ class AgentTaskLoop:
         if next_step == "done" and state != "unknown":
             if page := self._unfinished_source_page(actions, claim):
                 outcome, state, followup_action_id = page["outcome"], "partial", page["actionId"]
-            elif state == "partial" and outcome.get("readbackState") == "partial" and outcome.get("hasMore") is True:
+            elif state == "partial" and outcome.get("status") in {"truncated", "partial"} and outcome.get("hasMore") is True:
                 state = None
         if next_step == "done" and state in {"partial", "unknown"}:
             for route in (outcome.get("nextRequest"), outcome.get("nextAction")):
@@ -2654,7 +2687,7 @@ class AgentTaskLoop:
             if status == "failed" and not self.action_blocks_completion(str(action.get("actionId") or "")):
                 continue
             outcome = action.get("outcome")
-            if status in {"failed", "needs_user_action"} and isinstance(outcome, Mapping):
+            if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back"} and isinstance(outcome, Mapping):
                 replacement = completion_gate_plan(gated, outcome)
                 if replacement is not None:
                     replacement["task"] = self.snapshot()
@@ -2739,7 +2772,7 @@ class AgentTaskLoop:
                     and not self.action_blocks_completion(action_id)
                     and outcome.get("failureLayer") == "unity_core_preview"
                     and outcome.get("failurePhase") == "preview_rejected"
-                    and outcome.get("commitState") == "not_started"
+                    and (outcome.get("status") in {"not_executed", "denied", "failed"} or outcome.get("commitState") == "not_started")
                     and outcome.get("mutationStarted") is False
                 ):
                     gated["completionGate"] = {

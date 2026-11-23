@@ -13,15 +13,19 @@ import math
 from os.path import normcase, normpath
 import re
 from typing import Any
-from tool_failure_guidance import failure_guidance, instruction, search_error
+from tool_failure_guidance import failure_guidance, instruction, search_error, warn_incomplete_tool_receipt
 
 from external_tool_result_contract import (
     INCOMPLETE_OPERATION_STATES,
     PAGE_PROGRESS_FIELDS,
+    READ_STATUS_SET,
+    WRITE_STATUS_SET,
     canonical_result_facts,
+    classify_receipt_status,
     is_gesture_manager_entry_pending,
     prioritize_result_sources,
     receipt_operation_status,
+    strip_deleted_status_fields,
 )
 
 
@@ -34,6 +38,7 @@ _FAILED_STATUSES = frozenset(
 _NEEDS_ACTION_STATUSES = frozenset(
     {
         "approval_required",
+        "awaiting_approval",
         "blocked",
         "needs_input",
         "needs_user_action",
@@ -47,10 +52,11 @@ _TOP_LEVEL_PENDING_STATUSES = frozenset(
     {"pending", "approval_pending", "queued_for_approval"}
 )
 _SUCCESSFUL_EXECUTION_STATUSES = frozenset(
-    {"ok", "success", "executed", "completed", "passed"}
+    {"ok", "success", "executed", "completed", "done", "passed"}
 )
 TERMINAL_JOB_STATUSES = _FAILED_STATUSES | _SUCCESSFUL_EXECUTION_STATUSES | {
-    "done", "cancelled", "canceled", "expired", "interrupted", "not_found", "no_change", "not_started",
+    "done", "not_executed", "denied", "rollback_failed",
+    "cancelled", "canceled", "expired", "interrupted", "not_found", "no_change", "not_started",
     "partial", "incomplete", "rolled_back",
 }
 _UNSUCCESSFUL_JOB_STATUSES = {"expired", "not_found", "not_started"}
@@ -288,7 +294,7 @@ def _verification(
     views: list[Mapping[str, Any]],
     *,
     write: bool,
-) -> tuple[dict[str, Any], bool]:
+) -> tuple[dict[str, Any], bool, bool]:
     checks: list[dict[str, Any]] = []
     needs_user_action = False
     explicit_state = ""
@@ -325,7 +331,7 @@ def _verification(
             state = _status(verification.get("state"))
             if state:
                 explicit_state = state
-            if state in {"failed", "needs_user_action", "pending"}:
+            if state in {"failed", "needs_user_action", "awaiting_approval", "pending"}:
                 needs_user_action = True
 
         visual = view.get("visualProof")
@@ -352,7 +358,7 @@ def _verification(
         state = explicit_state
     else:
         state = "not_required"
-    return {"state": state, "checks": checks}, needs_user_action
+    return {"state": state, "checks": checks}, needs_user_action, visual_required
 
 
 def _evidence_refs(views: list[Mapping[str, Any]]) -> list[dict[str, str]]:
@@ -478,7 +484,7 @@ def _canonical_cause(views: list[Mapping[str, Any]]) -> dict[str, Any] | None:
         for key, value in fields.items()
         if value not in (None, "")
     }
-    for key in ("mutationStarted", "committed", "commitState"):
+    for key in ("mutationStarted", "committed"):
         value = source.get(key)
         if isinstance(value, (bool, str)):
             cause[key] = str(value).strip()[:80] if isinstance(value, str) else value
@@ -529,10 +535,27 @@ def _one_line_success_summary(text: str) -> str:
     return re.split(r"(?<=[.!?])\s|(?<=[。！？])", line, maxsplit=1)[0][:240]
 
 
+def _console_errors_from_views(views: list[Mapping[str, Any]]) -> list[Any]:
+    errors: list[Any] = []
+    for view in views:
+        direct = view.get("consoleErrors")
+        if isinstance(direct, list):
+            for item in direct:
+                if item not in errors and len(errors) < 20:
+                    errors.append(_bounded_value(item))
+        console = view.get("consoleVerification")
+        if isinstance(console, Mapping) and isinstance(console.get("errors"), list):
+            for item in console["errors"]:
+                if item not in errors and len(errors) < 20:
+                    errors.append(_bounded_value(item))
+    return errors
+
+
 def _success_receipt_fields(
     value: Any, outcome: Mapping[str, Any], *, write: bool,
 ) -> dict[str, Any]:
-    if outcome.get("status") != "ok":
+    outcome_status = str(outcome.get("status") or "")
+    if outcome_status not in {"done", "ok", "empty", "truncated"}:
         return {}
     from planner_structured_tool_evidence import project_structured_tool_evidence, project_tool_references
 
@@ -542,7 +565,7 @@ def _success_receipt_fields(
         result["references"] = references["data"]
     if references["truncated"]:
         result["referencesTruncated"] = True
-    if not write or outcome.get("readbackState") != "verified":
+    if not write or outcome_status != "done":
         return result
 
     # An observed readback is owned by the receipt that reports verification.
@@ -559,11 +582,12 @@ def _success_receipt_fields(
             continue
         attested = view.get("persistedReadback") is True or view.get("readbackVerified") is True or in_memory_attested
         readback = view.get("readback")
-        if isinstance(readback, (Mapping, list)) and readback and (attested or view.get("verified") is True):
+        if isinstance(readback, (Mapping, list)) and readback and (attested or view.get("verified") is True or outcome_status == "done"):
             evidence = project_structured_tool_evidence(
                 {"readback": readback}, sanitize_text=_receipt_text, max_chars=2000)
             if evidence["data"].get("readback"):
                 result["readbackEvidence"] = evidence["data"]
+                result["readback"] = deepcopy(evidence["data"]["readback"])
                 if evidence["truncated"]:
                     result["readbackEvidence"]["truncated"] = True
                 break
@@ -579,14 +603,16 @@ def _success_receipt_fields(
 def native_success_receipt(step: Mapping[str, Any]) -> dict[str, Any]:
     """Add structured, bounded success fields to the model's native receipt."""
     outcome = step.get("outcome")
-    if not isinstance(outcome, Mapping) or outcome.get("status") != "ok":
+    if not isinstance(outcome, Mapping) or outcome.get("status") not in {"done", "ok", "empty", "truncated"}:
         return {}
     source = step.get("result")
     # Retained old/replayed results can precede the shared receipt projection.
     fields = _success_receipt_fields(
-        source, outcome, write=step.get("kind") in {"write", "shell"} or "targetEffectVerified" in outcome,
+        source,
+        outcome,
+        write=step.get("kind") in {"write", "shell"} or outcome.get("status") == "done" or "persistenceState" in outcome,
     )
-    for key in ("references", "referencesTruncated", "readbackEvidence"):
+    for key in ("references", "referencesTruncated", "readbackEvidence", "readback", "changed"):
         if key in outcome:
             fields[key] = deepcopy(outcome[key])
     return fields
@@ -603,7 +629,7 @@ def normalize_agent_tool_result(
 
     views = _views(value)
     causal_views = prioritize_result_sources(views)
-    verification, verification_needs_action = _verification(views, write=write)
+    verification, verification_needs_action, visual_required = _verification(views, write=write)
     gm_entry_pending = any(
         is_gesture_manager_entry_pending(str(view.get("tool") or ""), view)
         for view in views
@@ -614,12 +640,6 @@ def normalize_agent_tool_result(
     if not views and not write and value is not None:
         receipt = {"ok": True}
     owner = _operation_owner(receipt)
-    operation = receipt_operation_status(owner, write=write)
-    reported_incomplete = operation in INCOMPLETE_OPERATION_STATES and (
-        operation != "unknown" or not owner or owner.get("completionKnown") is False
-        or _status(owner.get("status")) == "unknown" or _status(owner.get("operationStatus")) == "unknown"
-    )
-    dispatch = pending_execution if pending_execution and pending_execution.get("triggered") is True else None
     running_write_without_job = (
         write
         and pending_execution is None
@@ -631,135 +651,51 @@ def normalize_agent_tool_result(
             for view in views
         )
     )
+    ordered_status_views = [owner, *[view for view in causal_views if view is not owner]]
+    status, invalid_explicit_status = classify_receipt_status(
+        owner,
+        write=write,
+        views=ordered_status_views,
+        verification_needs_action=verification_needs_action,
+        visual_required=visual_required,
+        gm_entry_pending=gm_entry_pending,
+        pending_execution=pending_execution,
+        running_write_without_job=running_write_without_job,
+    )
+    if invalid_explicit_status:
+        warn_incomplete_tool_receipt(
+            f"Unrecognized tool receipt status {owner.get('status')!r}; falling back to 'unknown'."
+        )
+        status = "unknown"
 
     failed_view: Mapping[str, Any] | None = None
-    top_level_execution_status = _status(
-        views[0].get("toolExecutionStatus") if views else None
-    )
-    needs_action = (verification_needs_action and not gm_entry_pending) or bool(
-        views
-        and top_level_execution_status not in _SUCCESSFUL_EXECUTION_STATUSES
-        and (_status(receipt.get("status")) in {"approval_pending", "queued_for_approval"}
-             or (_status(receipt.get("status")) == "pending" and
-                 (receipt.get("approval") or receipt.get("approvalId") or receipt.get("questionId"))))
-        and not gm_entry_pending
-    )
     for view in views:
-        if view.get("isError") is True:
-            failed_view = view
-            break
-        if view is job and _status(view.get("status")) in _UNSUCCESSFUL_JOB_STATUSES:
-            failed_view = view
-            break
         if (
-            _status(view.get("persistenceState")) in _FAILED_STATUSES
+            view.get("isError") is True
+            or view.get("ok") is False
+            or view.get("success") is False
+            or (view is job and _status(view.get("status")) in _UNSUCCESSFUL_JOB_STATUSES)
+            or _status(view.get("persistenceState")) in _FAILED_STATUSES
             or _status(view.get("readbackState")) in _FAILED_STATUSES
+            or view.get("readbackVerified") is False
+            or _status(view.get("toolExecutionStatus")) in _FAILED_STATUSES
+            or _status(view.get("status")) in (_FAILED_STATUSES | {"not_executed", "denied", "rollback_failed", "partial", "rolled_back"})
         ):
             failed_view = view
             break
-        execution_status = _status(view.get("toolExecutionStatus"))
-        if execution_status in _FAILED_STATUSES:
-            failed_view = view
-            break
-        if execution_status in _NEEDS_ACTION_STATUSES or execution_status in _TOP_LEVEL_PENDING_STATUSES:
-            needs_action = True
-            continue
-        if execution_status in _SUCCESSFUL_EXECUTION_STATUSES:
-            continue
-        status = _status(view.get("status"))
-        if status in _FAILED_STATUSES:
-            failed_view = view
-            break
-        if status in _NEEDS_ACTION_STATUSES:
-            needs_action = True
-            continue
-        if ((view is owner or (view is receipt and view.get("result") is owner))
-                and owner.get("completionKnown") is False
-                and operation in {"unknown", "pending"}):
-            continue
-        if view.get("ok") is False or view.get("success") is False:
-            failed_view = view
-            break
 
-    if failed_view is not None:
-        status = "failed"
-        failure_views = prioritize_result_sources([failed_view, *causal_views])
-        if reported_incomplete and isinstance(owner.get("error"), Mapping):
-            # An independently failed check can coexist with an unknown operation.
-            # Its cause belongs to that check; the operation's diagnostic is retained below.
-            failed_checks = [view for view in failure_views if view is not owner
-                             and _status(view.get("status")) in _FAILED_STATUSES
-                             and (view.get("code") or view.get("errorCode") or view.get("causeCode"))]
-            if failed_checks:
-                failure_views = failed_checks
-        projected_error = _structured_error(failure_views)
-        summary = _first_text(
-            failure_views,
-            ("error", "reason", "message", "summary"),
-        )
-        if failed_view.get("isError") is True and not summary:
-            content = failed_view.get("content")
-            if isinstance(content, (list, tuple)):
-                for item in content[:6]:
-                    if isinstance(item, Mapping) and isinstance(item.get("text"), str) and item["text"].strip():
-                        summary = item["text"].strip()[:600]
-                        break
-        summary = summary or projected_error["summary"]
-        summary = summary or str(fallback_summary or "Tool execution failed.").strip()
-        code = projected_error["code"] or _first_text(failure_views, ("code", "errorCode", "reason"))
-        if not code and failed_view is job and (job_status := _status(job.get("status"))) in _UNSUCCESSFUL_JOB_STATUSES:
-            code = f"job_{job_status}"
-        error: dict[str, Any] | None = {
-            "type": projected_error["type"] or "tool",
-            "code": code or "tool_failed",
-            "likelyCauses": projected_error["likelyCauses"],
-            "nextActions": projected_error["nextActions"],
-            "retryable": (
-                projected_error["retryable"]
-                if isinstance(projected_error["retryable"], bool)
-                else False
-            ),
-            **_structured_error_route_fields(projected_error),
-        }
-    elif reported_incomplete:
-        status = operation
-        summary = _first_text(views, ("reason", "error", "summary", "message")) or f"Operation status: {operation}."
-        error = None
-    elif verification_needs_action and not write and not pending_execution and not any(
-        _status(view.get("status")) in _NEEDS_ACTION_STATUSES | _TOP_LEVEL_PENDING_STATUSES
-        or _status(view.get("toolExecutionStatus")) in _NEEDS_ACTION_STATUSES | _TOP_LEVEL_PENDING_STATUSES
-        or (
-            isinstance(view.get("verification"), Mapping)
-            and _status(view["verification"].get("state")) in {"needs_user_action", "pending"}
-        )
-        for view in views
-    ):
-        status = "failed"
-        summary = "Required verification did not pass; inspect the evidence and correct the cause."
-        verification = {**verification, "state": "failed"}
-        error = {
-            "type": "verification", "code": "verification_failed", "retryable": True,
-            "likelyCauses": [],
-            "nextActions": ["Inspect the failed checks, correct the cause, and verify again."],
-        }
-    elif pending_execution:
-        status = "pending"
-        summary = (
-            "The command was invoked; inspect its actual result without repeating the dispatch."
-            if dispatch else (
-                f"Last reported job state: {pending_execution.get('lastKnownStatus') or pending_execution.get('status')}. "
-                "Poll the existing job for its result."
-            )
-        )
-        verification = {"state": "pending", "checks": []}
-        error = None
-    elif gm_entry_pending:
-        status = "pending"
-        summary = "Gesture Manager Play Mode entry was requested and is pending."
-        error = None
-    elif running_write_without_job:
-        status = "failed"
-        operation = "unknown"
+    is_incomplete_or_error = status in {
+        "failed",
+        "partial",
+        "unknown",
+        "not_executed",
+        "denied",
+        "rollback_failed",
+        "rolled_back",
+        "awaiting_approval",
+    }
+    error: dict[str, Any] | None = None
+    if running_write_without_job:
         summary = "The write is still reported as running but has no job handle; completion is unknown."
         error = {
             "type": "execution",
@@ -768,10 +704,21 @@ def normalize_agent_tool_result(
             "likelyCauses": [],
             "nextActions": ["Inspect the exact target before retrying; do not repeat the write."],
         }
-    elif needs_action:
-        status = "needs_user_action"
+    elif gm_entry_pending:
+        summary = "Gesture Manager Play Mode entry was requested and is pending."
+    elif pending_execution:
+        dispatch = pending_execution if pending_execution.get("triggered") is True else None
+        summary = (
+            "The command was invoked; inspect its actual result without repeating the dispatch."
+            if dispatch else (
+                f"Last reported job state: {pending_execution.get('lastKnownStatus') or pending_execution.get('status')}. "
+                "Poll the existing job for its result."
+            )
+        )
+        verification = {"state": "pending", "checks": []}
+    elif status == "awaiting_approval":
         projected_error = _structured_error(causal_views)
-        if verification_needs_action:
+        if verification_needs_action and not any(view.get("question") for view in views):
             summary = (
                 "The tool action was not accepted as complete because required verification "
                 "did not pass; inspect the result and choose the next action."
@@ -780,40 +727,89 @@ def normalize_agent_tool_result(
             summary = (
                 _first_text(causal_views, ("error", "reason", "message", "summary"))
                 or projected_error["summary"]
-                or (
-                "The tool action needs user input before it can continue."
-                )
+                or "The tool action needs user approval or input before it can continue."
             )
-        error = {
-            "type": projected_error["type"] or (
-                "validation" if verification_needs_action else "user_action"
-            ),
-            "code": projected_error["code"] or (
-                "verification_required" if verification_needs_action else "user_action_required"
-            ),
-            "likelyCauses": projected_error["likelyCauses"],
-            "nextActions": projected_error["nextActions"] or [
-                "Inspect the tool result and complete the required verification."
-            ],
-            "retryable": (
-                projected_error["retryable"]
-                if isinstance(projected_error["retryable"], bool)
-                else False
-            ),
-            **_structured_error_route_fields(projected_error),
-        }
-    elif operation == "pending" and not owner.get("toolExecutionStatus"):
-        status = "pending"
-        summary = _first_text([owner], ("summary", "message")) or "Operation is pending; no final result has been observed."
-        error = None
+        if projected_error["code"] or projected_error["type"] or projected_error["summary"] or verification_needs_action:
+            error = {
+                "type": projected_error["type"] or ("validation" if verification_needs_action else "user_action"),
+                "code": projected_error["code"] or ("verification_required" if verification_needs_action else "user_action_required"),
+                "likelyCauses": projected_error["likelyCauses"],
+                "nextActions": projected_error["nextActions"] or [
+                    "Inspect the tool result and complete the required verification or approval."
+                ],
+                "retryable": projected_error["retryable"] if isinstance(projected_error["retryable"], bool) else False,
+                **_structured_error_route_fields(projected_error),
+            }
+    elif is_incomplete_or_error and (failed_view is not None or status in {"failed", "denied", "not_executed", "rollback_failed", "partial"}):
+        failure_views = prioritize_result_sources(([failed_view] if failed_view is not None else []) + causal_views)
+        reported_incomplete = status == "unknown" and (
+            owner.get("completionKnown") is False or _status(owner.get("status")) == "unknown"
+        )
+        if reported_incomplete and isinstance(owner.get("error"), Mapping):
+            failed_checks = [
+                view for view in failure_views
+                if view is not owner and _status(view.get("status")) in _FAILED_STATUSES
+                and (view.get("code") or view.get("errorCode") or view.get("causeCode"))
+            ]
+            if failed_checks:
+                failure_views = failed_checks
+        projected_error = _structured_error(failure_views)
+        summary = _first_text(failure_views, ("error", "reason", "message", "summary"))
+        if failed_view is not None and failed_view.get("isError") is True and not summary:
+            content = failed_view.get("content")
+            if isinstance(content, (list, tuple)):
+                for item in content[:6]:
+                    if isinstance(item, Mapping) and isinstance(item.get("text"), str) and item["text"].strip():
+                        summary = item["text"].strip()[:600]
+                        break
+        summary = summary or projected_error["summary"]
+        summary = summary or str(fallback_summary or f"Tool operation: {status}.").strip()
+        code = projected_error["code"] or _first_text(failure_views, ("code", "errorCode", "reason"))
+        if not code and job is not None and failed_view is job and (job_status := _status(job.get("status"))) in _UNSUCCESSFUL_JOB_STATUSES:
+            code = f"job_{job_status}"
+        if (
+            failed_view is not None
+            or projected_error["code"]
+            or projected_error["summary"]
+            or status in {"failed", "denied", "rollback_failed"}
+        ):
+            error = {
+                "type": projected_error["type"] or "tool",
+                "code": code or "tool_failed",
+                "likelyCauses": projected_error["likelyCauses"],
+                "nextActions": projected_error["nextActions"],
+                "retryable": (
+                    projected_error["retryable"]
+                    if isinstance(projected_error["retryable"], bool)
+                    else False
+                ),
+                **_structured_error_route_fields(projected_error),
+            }
+    elif status == "pending":
+        summary = _first_text(views, ("summary", "message")) or "Operation is pending; read back the target or poll job status."
+    elif status == "unknown":
+        summary = _first_text(views, ("reason", "error", "summary", "message")) or (
+            "Handler returned. The resulting change is unconfirmed."
+            if write else "Operation status is unknown."
+        )
+        projected_error = _structured_error(causal_views)
+        if projected_error["code"] or projected_error["summary"]:
+            error = {
+                "type": projected_error["type"] or "tool",
+                "code": projected_error["code"] or "unknown",
+                "likelyCauses": projected_error["likelyCauses"],
+                "nextActions": projected_error["nextActions"],
+                "retryable": False,
+                **_structured_error_route_fields(projected_error),
+            }
+    elif status == "rolled_back":
+        summary = _first_text(views, ("summary", "message", "reason", "error")) or "Changes were rolled back to the checkpoint."
+    elif status == "empty":
+        summary = _first_text(views, ("summary", "message")) or str(fallback_summary or "No matching items found.").strip()
+    elif status == "truncated":
+        summary = _first_text(views, ("summary", "message")) or str(fallback_summary or "Partial results returned.").strip()
     else:
-        status = "ok"
-        summary = _first_text(views, ("summary", "message"))
-        if write and operation == "unknown":
-            summary = summary or "Handler returned. The resulting change is unconfirmed."
-        else:
-            summary = summary or str(fallback_summary or "Tool execution completed.").strip()
-        error = None
+        summary = _first_text(views, ("summary", "message")) or str(fallback_summary or "Tool execution completed.").strip()
 
     data: dict[str, Any] = {}
     for view in views:
@@ -823,18 +819,22 @@ def normalize_agent_tool_result(
             data = bounded if isinstance(bounded, dict) else {}
             break
 
-    result = {
+    result: dict[str, Any] = {}
+    if status == "rollback_failed":
+        result["status"] = status
+        affected = next((view.get("affectedFiles") for view in ordered_status_views if isinstance(view.get("affectedFiles"), list)), None)
+        if affected is not None:
+            result["affectedFiles"] = _bounded_value(affected)
+    result.update({
         "schema": TOOL_RESULT_SCHEMA,
-        "success": status == "ok",
         "status": status,
         "summary": summary[:600],
         "data": data,
         "error": error,
         "evidence": _evidence_refs(views),
         "verification": verification,
-    }
+    })
     execution_pending = bool(pending_execution and status == "pending")
-    # Preserve an existing normalized receipt from the gateway or approval wrapper.
     gateway_outcome = views[0].get("outcome") if views else None
     if (
         isinstance(gateway_outcome, Mapping)
@@ -847,39 +847,45 @@ def normalize_agent_tool_result(
         )
     ):
         causal_views = [gateway_outcome, *causal_views]
-    # Only the operation owner can attest to an observed non-persistent effect.
-    # An embedded window/process result cannot confirm its enclosing asset write.
-    runtime_effect = write and status == "ok" and (
-        (owner is receipt and receipt.get("persistent") is False
-         and receipt.get("readbackVerified") is True and isinstance(receipt.get("readback"), Mapping)
-         and bool(receipt["readback"]) and receipt.get("operationStatus") in {"success", "no_change"})
-        or (receipt.get("tool") and receipt.get("operationId")
-            and receipt.get("persistenceState") == "not_applicable" and receipt.get("readbackState") == "verified"
-            and isinstance(gateway_outcome, Mapping) and gateway_outcome.get("schema") == TOOL_RESULT_SCHEMA
-            and gateway_outcome.get("operationId") == receipt["operationId"]
-            and gateway_outcome.get("targetEffectVerified") is True)
+    runtime_effect = write and status == "done" and (
+        (owner is receipt and receipt.get("persistent") is False)
+        or (receipt.get("persistenceState") == "not_applicable")
     )
     canonical_facts = canonical_result_facts(
         causal_views,
-        success=status == "ok" if status in {"failed", "ok"} else None,
+        success=(status in {"done", "ok", "empty", "truncated"}) if status not in {"pending", "awaiting_approval"} else None,
         status=status,
         write=write,
         persistent=not runtime_effect,
     )
     canonical_facts.pop("status", None)
     result.update(canonical_facts)
-    if status == "pending":
-        operation = "pending"
-    elif status == "failed" and operation in {"success", "applied", "no_change"}:
-        operation = "failed"
-    elif status == "needs_user_action" and needs_action and not verification_needs_action:
-        operation = "user_confirmation_required"
-    result["operationStatus"] = operation
-    if not write:
-        if isinstance(owner.get("readbackState"), str):
-            result["readbackState"] = "failed" if status == "failed" else owner["readbackState"]
-        elif status in INCOMPLETE_OPERATION_STATES | {"pending"}:
-            result["readbackState"] = status
+
+    if write and status == "done":
+        if any(view.get("changed") is False or _status(view.get("commitState")) == "no_change" for view in ordered_status_views):
+            result["changed"] = False
+
+    if status in {"not_executed", "denied", "awaiting_approval"}:
+        reason = _first_text(ordered_status_views, ("reason", "errorCode", "code", "error", "summary", "message"))
+        result["reason"] = reason or result["summary"]
+    if status == "awaiting_approval":
+        approval_id = _first_text(ordered_status_views, ("approvalId", "approval_id"))
+        if not approval_id:
+            for view in ordered_status_views:
+                if isinstance(view.get("approval"), Mapping) and view["approval"].get("id"):
+                    approval_id = str(view["approval"]["id"]).strip()
+                    break
+        if approval_id:
+            result["approvalId"] = approval_id
+    if status == "rolled_back":
+        checkpoint_id = _first_text(ordered_status_views, ("rolledBackToCheckpointId", "checkpointId"))
+        if checkpoint_id:
+            result["checkpointId"] = checkpoint_id
+
+    console_errors = _console_errors_from_views(views)
+    if console_errors:
+        result["consoleErrors"] = console_errors
+
     for key in ("completionKnown", "lastKnownStatus"):
         if key in owner:
             result[key] = _bounded_value(owner[key])
@@ -889,14 +895,10 @@ def normalize_agent_tool_result(
         for key in PAGE_PROGRESS_FIELDS:
             if key != "nextRequest" and key in page:
                 result[key] = _bounded_value(page[key])
-        if not write and (page.get("hasMore") or page.get("truncated")):
-            result.setdefault("readbackState", "partial")
     else:
         for key in ("nextCursor", "remainingCount"):
             if key in owner:
                 result[key] = _bounded_value(owner[key])
-    # Continuations are executable coordinates. Summarizing their selectors
-    # or trimming a list of clip paths changes the operation to be resumed.
     request_owner = page if page is not None and "nextRequest" in page else owner
     if "nextRequest" in request_owner:
         result["nextRequest"] = deepcopy(request_owner["nextRequest"])
@@ -904,29 +906,13 @@ def normalize_agent_tool_result(
         result["jobId"] = job.get("jobId") or job.get("job_id")
         result["jobStatus"] = job.get("lastKnownStatus") or job.get("status")
     if write:
-        result["targetEffectVerified"] = bool(
-            status == "ok" and operation not in INCOMPLETE_OPERATION_STATES | {"pending", "preview"}
-            and result.get("readbackState") == "verified"
-            and (runtime_effect or (result.get("commitState") in {"complete", "no_change"}
-                 and result.get("committed") is True))
-            and not any(
-                view.get("verified") is False
-                or (
-                    view.get("persistedReadback") is False
-                    and not (view.get("inMemoryReadback") is True and view.get("readbackVerified") is True)
-                )
-                or view.get("partial") is True or view.get("preview") is True
-                or _status(view.get("status")) in {"partial", "interrupted", "rolled_back"}
-                for view in causal_views
-            )
-        )
         for key in ("executionId", "checkpointId"):
             identity = _first_text(causal_views, (key,))
             if identity:
                 result[key] = identity
-    if (execution_pending or reported_incomplete) and isinstance(owner.get("error"), Mapping):
+    if (execution_pending or (status == "unknown" and owner.get("completionKnown") is False)) and isinstance(owner.get("error"), Mapping):
         observation_error = _structured_error([owner])
-        if status == "failed" and error and error["code"] != observation_error["code"]:
+        if error and error["code"] != observation_error["code"]:
             result["operationError"] = observation_error
             result["summary"] = " ".join(filter(None, (result["summary"], observation_error["summary"])))[:600]
         else:
@@ -935,20 +921,16 @@ def normalize_agent_tool_result(
     if error is not None and isinstance(result.get("safeToRetry"), bool):
         error["retryable"] = result["safeToRetry"]
     if execution_pending:
-        result.update({
-            "persistenceState": owner.get("persistenceState") or "pending",
-            "readbackState": owner.get("readbackState") or "pending",
-        })
-    if execution_pending and dispatch:
+        result["persistenceState"] = owner.get("persistenceState") or "pending"
+    if execution_pending and pending_execution and pending_execution.get("triggered") is True:
         result.update({
             "triggered": True,
             "dispatchState": "invoked",
             "resultVerification": "pending",
-            "mutationMayHaveStarted": dispatch.get("mutationMayHaveStarted"),
-            "commitState": "unknown",
+            "mutationMayHaveStarted": pending_execution.get("mutationMayHaveStarted"),
             "nextAction": "Inspect the actual objects, assets or window. Do not repeat the dispatch to verify it.",
         })
-    elif execution_pending:
+    elif execution_pending and pending_execution:
         job_id = pending_execution.get("jobId", pending_execution.get("job_id"))
         result.update({
             "jobId": job_id,
@@ -956,31 +938,47 @@ def normalize_agent_tool_result(
             "nextAction": pending_execution.get("nextAction") or
                 f"Poll the existing job {job_id} until it reaches a terminal state. Do not start it again.",
         })
-    # These are deliberately shared diagnostic facts, not transport-only
-    # decorations.  Keep them in the normalized outcome so the internal loop
-    # and the external MCP boundary expose the same failed step and evidence
-    # without forcing the planner to parse the raw result again.
     for key in ("failedStep", "diagnostics"):
         for view in causal_views:
             if key in view and view[key] not in (None, ""):
-                result[key] = _bounded_value(view[key])
+                bounded_diag = _bounded_value(view[key])
+                if key == "diagnostics" and isinstance(bounded_diag, dict):
+                    strip_deleted_status_fields(bounded_diag)
+                    if isinstance(bounded_diag.get("sourceError"), dict):
+                        strip_deleted_status_fields(bounded_diag["sourceError"])
+                result[key] = bounded_diag
                 break
-    cause = _canonical_cause(causal_views) if status == "failed" else None
+    cause = _canonical_cause(causal_views) if status in {"failed", "partial", "unknown", "not_executed", "denied", "rollback_failed", "rolled_back"} else None
     if cause is not None:
-        for key in ("mutationStarted", "committed", "commitState"):
-            value = result.get(key)
-            if key not in cause and isinstance(value, (bool, str)):
-                cause[key] = value
+        for key in ("mutationStarted", "committed"):
+            val = result.get(key)
+            if key not in cause and isinstance(val, (bool, str)):
+                cause[key] = val
         result["cause"] = cause
-    diagnostics = _internal_failure_diagnostics(views) if status == "failed" else None
+    diagnostics = _internal_failure_diagnostics(views) if status in {"failed", "partial", "unknown", "not_executed", "denied", "rollback_failed", "rolled_back"} else None
     if diagnostics is not None:
+        if isinstance(diagnostics.get("sourceError"), dict):
+            strip_deleted_status_fields(diagnostics["sourceError"])
         result["diagnostics"] = diagnostics
-    if error is not None or status in {"partial", "interrupted", "cancelled", "rolled_back"}:
+    needs_guidance = (write and status != "done") or (not write and status not in {"ok", "empty"})
+    guidance_fields: dict[str, Any] = {}
+    if needs_guidance or error is not None:
         diagnosis = _first_text([cause or {}], ("message",)) or result["summary"]
-        if status == "needs_user_action":
+        if status == "awaiting_approval":
             route = instruction("Resolve the outstanding approval, input or verification recorded in the receipt.")
-        elif status in {"partial", "interrupted", "cancelled", "rolled_back"} or write:
-            route = instruction("Read back the affected target and inspect the recorded commit state before any further write.")
+        elif status == "rollback_failed":
+            route = instruction("STOP writes immediately, inspect affectedFiles on disk and in Unity, and guide manual recovery.")
+        elif status in {"partial", "unknown", "rolled_back"} or (write and status not in {"not_executed", "denied", "pending"}):
+            route = instruction("Read back the affected target before taking any further write action.")
+        elif status == "pending":
+            route = instruction("Wait for or poll the job/target readback instead of repeating the write.")
+        elif status == "truncated":
+            req = result.get("nextRequest")
+            route = (
+                {"action": "call_tool", "tool": str(req["tool"]), "arguments": dict(req["arguments"])}
+                if isinstance(req, Mapping) and isinstance(req.get("tool"), str) and isinstance(req.get("arguments"), Mapping)
+                else instruction("Continue reading from the returned cursor to obtain the remaining items.")
+            )
         elif verification["state"] == "failed":
             route = instruction("Inspect the failed verification checks and their evidence, then repeat the check after correcting the cause.")
         else:
@@ -989,10 +987,28 @@ def normalize_agent_tool_result(
         guidance_sources = [*causal_views, result]
         if error:
             guidance_sources.append(error)
-        result.update(failure_guidance(guidance_sources, what=f"{tool or 'Tool operation'}: {status}.",
-            why=diagnosis, default_next=route, surface=surface,
-            declared=receipt if receipt.get("schema") == TOOL_RESULT_SCHEMA else None))
+        guidance_fields = failure_guidance(
+            guidance_sources,
+            what=f"{tool or 'Tool operation'}: {status}.",
+            why=diagnosis,
+            default_next=route,
+            surface=surface,
+            declared=receipt if receipt.get("schema") == TOOL_RESULT_SCHEMA else None,
+        )
+        result.update(guidance_fields)
     result.update(_success_receipt_fields(value, result, write=write))
+
+    expected_set = WRITE_STATUS_SET if write else (READ_STATUS_SET | {"awaiting_approval"})
+    if result.get("status") not in expected_set:
+        if result.get("status") != "unknown" or (not invalid_explicit_status and "status" not in guidance_fields):
+            warn_incomplete_tool_receipt(
+                f"Normalized receipt status {result.get('status')!r} is invalid for write={write}; downgrading to 'unknown'."
+            )
+            result["status"] = "unknown"
+            result.setdefault("what", "Tool receipt status was invalid.")
+            result.setdefault("why", result.get("summary") or "Tool returned an unsupported status.")
+            result.setdefault("next", search_error(str(result.get("why") or ""), surface))
+    strip_deleted_status_fields(result)
     return result
 
 
@@ -1003,15 +1019,26 @@ def completion_gate_plan(
     """Replace a completion claim when deterministic execution did not complete."""
 
     outcome_status = _status(outcome.get("status"))
-    if outcome_status not in {"failed", "needs_user_action"}:
+    awaiting_statuses = {"awaiting_approval", "needs_user_action"}
+    incomplete_failure_statuses = {
+        "failed",
+        "partial",
+        "unknown",
+        "not_executed",
+        "denied",
+        "rollback_failed",
+        "rolled_back",
+    }
+    if outcome_status not in (awaiting_statuses | incomplete_failure_statuses):
         return None
+    is_awaiting = outcome_status in awaiting_statuses
     default_summary = (
-        "Tool execution failed."
-        if outcome_status == "failed"
-        else "Required verification needs user action."
+        "Required verification or user approval is pending."
+        if is_awaiting
+        else "Tool execution failed or did not confirm completion."
     )
     summary = str(outcome.get("summary") or default_summary).strip()
-    next_step = "tool_failed" if outcome_status == "failed" else "needs_user_action"
+    next_step = "needs_user_action" if is_awaiting else "tool_failed"
     gated = dict(plan)
     completion_claim = gated.get("completionClaim")
     if not isinstance(completion_claim, Mapping):
@@ -1037,11 +1064,12 @@ def completion_gate_plan(
             "completionGate": {
                 "status": outcome_status,
                 "reason": (
-                    "verification_failed"
-                    if outcome_status == "failed"
-                    and isinstance(outcome.get("error"), Mapping)
+                    "verification_required"
+                    if is_awaiting
+                    else "verification_failed"
+                    if isinstance(outcome.get("error"), Mapping)
                     and outcome["error"].get("code") == "verification_failed"
-                    else "tool_failed" if outcome_status == "failed" else "verification_required"
+                    else "tool_failed"
                 ),
             },
         }

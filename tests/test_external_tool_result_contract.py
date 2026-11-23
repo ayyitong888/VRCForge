@@ -48,7 +48,7 @@ def test_source_rejection_facts_beat_unknown_wrapper_facts_without_losing_raw_re
     assert error["toolRoutingStarted"] is False
     assert error["mutationStarted"] is False
     assert error["committed"] is False
-    assert error["commitState"] == "not_started"
+    assert error["status"] == "not_executed"
     assert error["rawResult"] == raw
     assert external_write_failure_view(error)["mutationStarted"] is False
 
@@ -68,8 +68,8 @@ def test_missing_post_route_write_facts_remain_unknown() -> None:
 
     assert error["mutationStarted"] is None
     assert error["committed"] is None
-    assert error["commitState"] == "unknown"
-    assert error["commitStateKnown"] is False
+    assert error["status"] == "unknown"
+    assert "commitState" not in error and "commitStateKnown" not in error
 
 
 def test_canonical_facts_preserve_dispatch_retry_and_exact_recovery_flags() -> None:
@@ -151,14 +151,15 @@ def test_no_write_commit_facts_clear_stale_unknown_recovery_projection() -> None
         },
     }
 
-    facts = canonical_result_facts([raw], success=False, status="failed")
+    facts = canonical_result_facts([raw], success=False, status="not_executed")
 
     assert facts["mutationStarted"] is False
     assert facts["committed"] is False
-    assert facts["commitState"] == "not_started"
+    assert "commitState" not in facts
     assert facts["recovery"] == {"required": False, "reason": "No mutation started."}
 
     error = build_external_tool_error(raw_result=raw, operation_kind="write")
+    assert error["status"] == "not_executed"
     assert error["recovery"] == facts["recovery"]
     assert external_write_failure_view(error)["recovery"] == facts["recovery"]
     normalized = normalize_agent_tool_result(
@@ -166,6 +167,7 @@ def test_no_write_commit_facts_clear_stale_unknown_recovery_projection() -> None
         fallback_summary="Write failed.",
         write=True,
     )
+    assert normalized["status"] == "not_executed"
     assert normalized["recovery"] == facts["recovery"]
 
 
@@ -180,9 +182,9 @@ def test_no_write_commit_facts_preserve_explicit_checkpoint_recovery() -> None:
         "recovery": {"required": True, "reason": "Explicit recovery requirement."},
     }
 
-    facts = canonical_result_facts([raw], success=False, status="failed")
+    facts = canonical_result_facts([raw], success=False, status="not_executed")
 
-    assert facts["commitState"] == "not_started"
+    assert "commitState" not in facts
     assert facts["checkpointRecoveryRequired"] is True
     assert facts["recovery"] == raw["recovery"]
 
@@ -199,10 +201,10 @@ def test_unknown_commit_facts_remain_conservative() -> None:
             }
         ],
         success=False,
-        status="failed",
+        status="unknown",
     )
 
-    assert facts["commitState"] == "unknown"
+    assert "commitState" not in facts
     assert facts["recovery"]["required"] is True
 
 
@@ -317,8 +319,8 @@ def test_external_error_exposes_shared_cause_facts_without_dropping_raw_result()
         "recovery": {"manual": True},
     }
     error = build_external_tool_error(raw_result=raw, operation_kind="write")
-    assert error["success"] is False
-    assert error["status"] == "failed"
+    assert "success" not in error
+    assert error["status"] == "unknown"
     assert error["failureLayer"] == "vrchat_sdk_upload"
     assert error["failurePhase"] == "upload"
     assert error["observed"] == raw["observed"]
@@ -330,11 +332,9 @@ def test_external_error_exposes_shared_cause_facts_without_dropping_raw_result()
     assert error["recovery"] == raw["recovery"]
     assert error["rawResult"] == raw
     write_failure = external_write_failure_view(error)
-    assert write_failure["success"] is False
-    assert write_failure["status"] == "failed"
+    assert "success" not in write_failure
+    assert write_failure["status"] == "unknown"
     assert write_failure["failureCause"] == error["failureCause"]
-    # rootCause is only kept when it differs from failureCause; the compat
-    # view mirrors the canonical object instead of re-adding the duplicate.
     assert write_failure.get("rootCause") == error.get("rootCause")
 
 
@@ -354,7 +354,7 @@ def test_successful_gameobject_layer_is_not_misclassified_as_failure_layer() -> 
         status="ok",
     )
 
-    assert facts == {"success": True, "status": "ok"}
+    assert facts == {}
 
 
 def test_nested_details_keep_explicit_failure_cause_fields() -> None:

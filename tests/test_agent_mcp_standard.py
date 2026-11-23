@@ -58,11 +58,12 @@ def test_deepseek_harness_sdk_initialize_list_and_call() -> None:
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "echo", "arguments": {"value": "ok"}}}
     )
     structured = called["result"]["structuredContent"]
-    assert {key: structured[key] for key in ("ok", "name", "arguments")} == {
-        "ok": True,
+    assert {key: structured[key] for key in ("status", "name", "arguments")} == {
+        "status": "ok",
         "name": "echo",
         "arguments": {"value": "ok"},
     }
+    assert "ok" not in structured
     assert structured["outcome"]["status"] == "ok"
     assert called["result"]["isError"] is False
 
@@ -119,7 +120,8 @@ def test_standard_stdio_notifies_client_when_tool_blocks_change() -> None:
     assert output[0]["result"]["capabilities"] == {"tools": {"listChanged": True}}
     assert output[1]["result"]["structuredContent"]["toolListChanged"] is True
     assert output[1]["result"]["structuredContent"]["operationId"].startswith("mcpread_")
-    assert output[1]["result"]["structuredContent"]["operationStatus"] == "success"
+    assert output[1]["result"]["structuredContent"]["status"] == "ok"
+    assert "operationStatus" not in output[1]["result"]["structuredContent"]
     assert output[1]["result"]["structuredContent"]["resources"]["status"] == "unavailable"
     assert output[1]["result"]["structuredContent"]["promptSkillProvenance"]["status"] == "unavailable"
     assert output[2] == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
@@ -291,4 +293,5 @@ def test_auto_profile_rejection_reports_exact_v2_metadata_location_without_routi
     assert data["receivedProtocolVersion"] is None
     assert data["toolRoutingStarted"] is False
     assert data["mutationStarted"] is False
-    assert data["commitState"] == "not_started"
+    assert data["status"] == "failed"
+    assert "commitState" not in data

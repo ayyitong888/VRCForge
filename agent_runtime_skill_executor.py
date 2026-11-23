@@ -12,6 +12,8 @@ from external_tool_result_contract import (
     canonical_result_facts,
     external_exception_details,
     external_exception_raw_result,
+    is_mcp_error_status,
+    strip_deleted_status_fields,
 )
 
 
@@ -23,9 +25,9 @@ def checkpoint_restore_absence_paths(continuation: dict[str, Any]) -> frozenset[
     if (
         continuation.get("source") != "approval_finished"
         or context.get("tool") != "vrcforge_restore_checkpoint"
-        or execution.get("status") != "applied"
-        or result.get("status") != "restored"
-        or result.get("ok") is not True
+        or execution.get("status") not in {"applied", "done", "rolled_back"}
+        or result.get("status") not in {"restored", "rolled_back"}
+        or result.get("ok") is False
     ):
         return frozenset()
     return frozenset(result.get("deletedFiles") or ())
@@ -138,13 +140,13 @@ class AgentRuntimeSkillExecutor:
                 write=bool(payload.get("write")),
             )
             payload["outcome"] = outcome
-            if outcome["status"] == "failed":
-                payload["ok"] = False
-                payload["status"] = "failed"
+            if is_mcp_error_status(outcome["status"]) and payload.get("status") not in {"blocked", "loaded", "approval_pending"}:
+                payload["status"] = outcome["status"]
                 payload.setdefault("error", outcome["summary"])
         outcome = payload["outcome"]
         if outcome.get("what"):
             payload.update({key: outcome[key] for key in ("what", "why", "next")})
+        strip_deleted_status_fields(payload)
         return payload
 
     def _exception_evidence(self, tool: RuntimeSkillTool, error: Exception) -> dict[str, Any]:
@@ -162,8 +164,8 @@ class AgentRuntimeSkillExecutor:
                     and structured.get("success") is False and isinstance(structured.get("data"), dict)):
                 original_source = {**structured["data"], **{key: value for key, value in structured.items() if key != "data"}}
             original = normalize_agent_tool_result(original_source, fallback_summary=str(error), write=tool.write)
-            if original["status"] == "failed":
-                failure.update(canonical_result_facts([original], success=False, status="failed"))
+            if is_mcp_error_status(original["status"]):
+                failure.update(canonical_result_facts([original], success=False, status=original["status"]))
                 failure["error"] = original["summary"]
                 failure["errorCode"] = original["error"]["code"]
                 if original.get("diagnostics"):
@@ -204,7 +206,6 @@ class AgentRuntimeSkillExecutor:
             if snapshot:
                 return self._execute_skill_package(snapshot, params, agent_name, config, owner_id, read_scope)
             payload = {
-                "ok": False,
                 "status": "blocked",
                 "tool": tool_name,
                 "error": f"Unknown skill: {tool_name}",
@@ -231,7 +232,6 @@ class AgentRuntimeSkillExecutor:
             )
         ):
             return {
-                "ok": False,
                 "status": "blocked",
                 "tool": tool.name,
                 "category": tool.category,
@@ -241,7 +241,6 @@ class AgentRuntimeSkillExecutor:
             }
         if not self._ports.tool_visible(tool, config):
             return {
-                "ok": False,
                 "status": "blocked",
                 "tool": tool.name,
                 "category": tool.category,
@@ -268,8 +267,12 @@ class AgentRuntimeSkillExecutor:
             )
             outcome_status = str(outcome["status"])
             approval_id = _result_approval_id(result)
-            status = "executed" if outcome_status == "ok" else outcome_status
-            if tool.name == "vrcforge_agent_desktop_action" and outcome_status == "needs_user_action" and approval_id:
+            status = "executed" if outcome_status in {"ok", "done", "empty", "truncated"} else outcome_status
+            if (
+                tool.name == "vrcforge_agent_desktop_action"
+                and outcome_status in {"awaiting_approval", "needs_user_action"}
+                and approval_id
+            ):
                 approval = result.get("approval")
                 if (
                     result.get("status") == "pending"
@@ -281,7 +284,6 @@ class AgentRuntimeSkillExecutor:
                     # Keep the native call open until its Unity input approval callback.
                     status = "approval_pending"
             payload = {
-                "ok": outcome_status != "failed",
                 "status": status,
                 "tool": tool.name,
                 "category": tool.category,
@@ -292,7 +294,7 @@ class AgentRuntimeSkillExecutor:
                 "result": result,
                 "outcome": outcome,
             }
-            if outcome_status == "failed":
+            if is_mcp_error_status(outcome_status):
                 payload["error"] = outcome["summary"]
             if approval_id:
                 payload["approvalId"] = approval_id
@@ -319,8 +321,7 @@ class AgentRuntimeSkillExecutor:
                 }
             )
             payload = {
-                "ok": False,
-                "status": "failed",
+                "status": "unknown" if tool.write else "failed",
                 "tool": tool.name,
                 "category": tool.category,
                 "write": tool.write,
@@ -346,7 +347,6 @@ class AgentRuntimeSkillExecutor:
                 "message": str(exc)[:600],
                 "mutationStarted": None if tool.write else False,
                 "committed": None if tool.write else False,
-                "commitState": "unknown" if tool.write else "not_started",
             }
             payload.update(self._exception_evidence(tool, exc))
             payload["outcome"] = normalize_agent_tool_result(
@@ -354,6 +354,8 @@ class AgentRuntimeSkillExecutor:
                 fallback_summary=str(exc),
                 write=tool.write,
             )
+            payload["status"] = str(payload["outcome"].get("status") or payload["status"])
+            strip_deleted_status_fields(payload)
             return payload
 
     def _execute_skill_package(
@@ -374,7 +376,6 @@ class AgentRuntimeSkillExecutor:
             self._ports.build_runtime_skill_payload(skill, params, support_files=support_files)
         )
         payload = {
-            "ok": status == "loaded",
             "status": status,
             "tool": str(skill.get("name") or ""),
             "category": str(skill.get("category") or ""),
@@ -422,7 +423,6 @@ class AgentRuntimeSkillExecutor:
         if skill.get("packageId") and not package_audit_context:
             payload.update(
                 {
-                    "ok": False,
                     "status": "blocked",
                     "error": "The installed Skill package identity could not be verified.",
                 }
@@ -455,10 +455,19 @@ class AgentRuntimeSkillExecutor:
                 payload["approval_id"] = entrypoint_approval_id
             if entrypoint_result.get("status") == "executed":
                 payload["status"] = "executed"
-                payload["ok"] = True
-            elif entrypoint_result.get("status") in {"blocked", "failed", "needs_user_action"}:
+            elif entrypoint_result.get("status") in {
+                "blocked",
+                "failed",
+                "needs_user_action",
+                "awaiting_approval",
+                "partial",
+                "unknown",
+                "not_executed",
+                "denied",
+                "rolled_back",
+                "rollback_failed",
+            }:
                 payload["status"] = entrypoint_result.get("status")
-                payload["ok"] = entrypoint_result.get("status") == "needs_user_action"
                 if entrypoint_result.get("error"):
                     payload["error"] = entrypoint_result.get("error")
 
@@ -496,7 +505,6 @@ class AgentRuntimeSkillExecutor:
         ):
             payload.update(
                 {
-                    "ok": False,
                     "status": "blocked",
                     "error": "The signed deterministic execution plan could not be verified.",
                 }
@@ -516,7 +524,6 @@ class AgentRuntimeSkillExecutor:
             if not isinstance(step, dict):
                 payload.update(
                     {
-                        "ok": False,
                         "status": "blocked",
                         "failedStep": index,
                         "error": "The signed deterministic execution step is invalid.",
@@ -529,7 +536,6 @@ class AgentRuntimeSkillExecutor:
             if not isinstance(arguments, dict):
                 payload.update(
                     {
-                        "ok": False,
                         "status": "blocked",
                         "failedStep": index,
                         "error": "The signed deterministic execution arguments are invalid.",
@@ -552,7 +558,6 @@ class AgentRuntimeSkillExecutor:
                 ):
                     payload.update(
                         {
-                            "ok": False,
                             "status": "blocked",
                             "failedStep": index,
                             "targetTool": tool_name,
@@ -567,7 +572,6 @@ class AgentRuntimeSkillExecutor:
                 except Exception as exc:  # noqa: BLE001 - unsupported writes fail closed.
                     payload.update(
                         {
-                            "ok": False,
                             "status": "blocked",
                             "failedStep": index,
                             "targetTool": tool_name,
@@ -581,14 +585,13 @@ class AgentRuntimeSkillExecutor:
                     payload["approvalId"] = approval_id
                     payload["approval_id"] = approval_id
                 write_status = str(write_result.get("status") or "")
-                if write_status == "executed" and write_result.get("ok"):
+                if write_status in {"executed", "done"} and write_result.get("ok") is not False:
                     continue
                 payload.update(
                     {
-                        "ok": write_status in {"pending", "needs_user_action"},
                         "status": (
-                            "needs_user_action"
-                            if write_status in {"pending", "needs_user_action"}
+                            "awaiting_approval"
+                            if write_status in {"pending", "needs_user_action", "awaiting_approval"}
                             else "failed"
                         ),
                         "failedStep": index,
@@ -619,7 +622,6 @@ class AgentRuntimeSkillExecutor:
             if step_result.get("status") != "executed":
                 payload.update(
                     {
-                        "ok": False,
                         "status": str(step_result.get("status") or "failed"),
                         "failedStep": index,
                         "error": str(
@@ -631,7 +633,6 @@ class AgentRuntimeSkillExecutor:
                 break
         else:
             payload["status"] = "executed"
-            payload["ok"] = True
 
         self._ports.append_audit(
             {
@@ -661,14 +662,12 @@ class AgentRuntimeSkillExecutor:
         disallowed_tools = self._ports.ensure_string_list(skill.get("disallowedTools"))
         if entrypoint in disallowed_tools:
             return {
-                "ok": False,
                 "status": "blocked",
                 "tool": entrypoint,
                 "error": "Entrypoint tool is disallowed.",
             }
         if allowed_tools and entrypoint not in allowed_tools:
             return {
-                "ok": False,
                 "status": "blocked",
                 "tool": entrypoint,
                 "error": "Entrypoint tool is not allowed.",
@@ -676,7 +675,6 @@ class AgentRuntimeSkillExecutor:
         tool = self._ports.tool_for_name(entrypoint)
         if not tool:
             return {
-                "ok": False,
                 "status": "blocked",
                 "tool": entrypoint,
                 "error": "Entrypoint requires approval or is not callable directly.",
@@ -693,14 +691,12 @@ class AgentRuntimeSkillExecutor:
             or tool.category not in self._ports.direct_categories
         ):
             return {
-                "ok": False,
                 "status": "blocked",
                 "tool": entrypoint,
                 "error": "Entrypoint cannot run directly from the runtime loop.",
             }
         if not self._ports.tool_visible(tool, config):
             return {
-                "ok": False,
                 "status": "blocked",
                 "tool": entrypoint,
                 "error": "Entrypoint is unavailable in the current permission mode.",
@@ -736,13 +732,12 @@ class AgentRuntimeSkillExecutor:
                 }
             )
             return {
-                "ok": outcome_status != "failed",
-                "status": "executed" if outcome_status == "ok" else outcome_status,
+                "status": "executed" if outcome_status in {"ok", "done", "empty", "truncated"} else outcome_status,
                 "tool": entrypoint,
                 "category": tool.category,
                 "result": result,
                 "outcome": outcome,
-                **({"error": outcome["summary"]} if outcome_status == "failed" else {}),
+                **({"error": outcome["summary"]} if is_mcp_error_status(outcome_status) else {}),
                 **(
                     {"approvalId": approval_id, "approval_id": approval_id}
                     if approval_id
@@ -751,8 +746,7 @@ class AgentRuntimeSkillExecutor:
             }
         except Exception as exc:  # noqa: BLE001 - keep the agent loop alive.
             payload = {
-                "ok": False,
-                "status": "failed",
+                "status": "unknown" if tool.write else "failed",
                 "tool": entrypoint,
                 "category": tool.category,
                 "error": str(exc),
@@ -764,7 +758,6 @@ class AgentRuntimeSkillExecutor:
                     "message": str(exc)[:600],
                     "mutationStarted": None if tool.write else False,
                     "committed": None if tool.write else False,
-                    "commitState": "unknown" if tool.write else "not_started",
                 },
                 **(
                     {
@@ -782,4 +775,6 @@ class AgentRuntimeSkillExecutor:
                 fallback_summary=str(exc),
                 write=tool.write,
             )
+            payload["status"] = str(payload["outcome"].get("status") or payload["status"])
+            strip_deleted_status_fields(payload)
             return payload

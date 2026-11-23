@@ -39,8 +39,6 @@ CANONICAL_FAILURE_EXECUTION_FIELDS = (
     "toolRoutingStarted",
     "mutationStarted",
     "committed",
-    "commitState",
-    "commitStateKnown",
     "retryable",
     "safeToRetry",
     "checkpointRecoveryRequired",
@@ -287,8 +285,7 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
     internal_success, external_success = results["success"]
     assert internal_success["result"]["status"] == "completed"
     assert external_success["result"]["status"] == "completed"
-    assert internal_success["outcome"]["success"] is True
-    assert external_success["outcome"]["success"] is True
+    assert "success" not in internal_success["outcome"] and "success" not in external_success["outcome"]
     assert internal_success["outcome"]["status"] == "ok"
     assert external_success["outcome"]["status"] == "ok"
     for field in CANONICAL_SUCCESS_FACT_FIELDS:
@@ -301,8 +298,7 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
         assert field in internal_failure["outcome"]
         assert external_failure["outcome"][field] == internal_failure["outcome"][field]
         assert internal_failure["outcome"][field] == failure_payload[field]
-    assert internal_failure["outcome"]["success"] is False
-    assert external_failure["outcome"]["success"] is False
+    assert "success" not in internal_failure["outcome"] and "success" not in external_failure["outcome"]
     assert internal_failure["outcome"]["status"] == "failed"
     assert external_failure["outcome"]["status"] == "failed"
     assert internal_failure["outcome"]["failureCause"] == failure_payload["failureCause"]
@@ -312,8 +308,7 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
         assert external_failure["outcome"][field] == internal_failure["outcome"][field]
 
     internal_blocked, external_blocked = results["readiness_blocked"]
-    assert internal_blocked["outcome"]["success"] is True
-    assert external_blocked["outcome"]["success"] is True
+    assert "success" not in internal_blocked["outcome"] and "success" not in external_blocked["outcome"]
     assert internal_blocked["outcome"]["status"] == "ok"
     assert external_blocked["outcome"]["status"] == "ok"
     assert internal_blocked["outcome"]["ready"] is False
@@ -403,17 +398,18 @@ def test_external_write_re_normalizes_precise_nested_rejection(tmp_path: Path) -
     )
 
     for field in (
-        "success", "status", "errorCode", "failureLayer", "failurePhase",
+        "status", "errorCode", "failureLayer", "failurePhase",
         "failureCause", "rootCause", "causeChain", "failedStep", "diagnostics",
-        "mutationStarted", "committed", "commitState",
+        "mutationStarted", "committed",
     ):
         assert internal["outcome"].get(field) == mcp_structured.get(field)
     for field in (
         "errorCode", "failureLayer", "failurePhase", "failureCause",
         "rootCause", "causeChain", "failedStep", "mutationStarted",
-        "committed", "commitState",
+        "committed",
     ):
         assert internal["outcome"].get(field) == exact.get(field)
+    assert internal["outcome"]["status"] == "partial" and mcp_structured["status"] == "partial"
 
 
 def test_write_preparation_rejection_keeps_boundary_cause_over_exception_wrapper(

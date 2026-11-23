@@ -196,7 +196,7 @@ const RUNTIME_FAILURE_MESSAGE_KEYS: Record<string, string> = {
 // Public commentary remains governed by its explicit phase.
 const FINAL_ASSISTANT_STATUSES = new Set([
   "done", "final", "completed", "failed", "error", "cancelled", "canceled",
-  "tool_failed", "needs_user_action", "planner_failed", "loop_suppressed", "paused", "context_compaction_required",
+  "tool_failed", "needs_user_action", "awaiting_approval", "planner_failed", "loop_suppressed", "paused", "context_compaction_required",
 ]);
 
 const ASSISTANT_PHASES = new Set(["commentary", "final_answer"] as const);
@@ -268,8 +268,11 @@ export function runtimeTerminalStatusKey(failureCode = ""): string | undefined {
 }
 
 export function pendingApprovalFromReceipt(receipt: unknown): AgentApproval | undefined {
-  if (!receipt || typeof receipt !== "object" || !("status" in receipt) || receipt.status !== "pending"
-    || !("approval" in receipt)) return undefined;
+  if (
+    !receipt || typeof receipt !== "object" || !("status" in receipt)
+    || !["pending", "awaiting_approval", "needs_user_action"].includes(String(receipt.status ?? ""))
+    || !("approval" in receipt)
+  ) return undefined;
   const approval = receipt.approval as Partial<AgentApproval> | undefined;
   return approval?.status === "pending" && typeof approval.id === "string" && approval.id
     ? approval as AgentApproval : undefined;
@@ -308,8 +311,9 @@ export function projectApprovalWaitDialogue(response: AgentRuntimeResponse): Age
       summary: "",
     },
     timeline: response.timeline?.filter(event => !(summary
-      && isFinalAssistantTimelineEvent(event) && event.payload?.status === "needs_user_action"
-      && !event.payload.messageId && event.payload.summary?.trim() === summary)),
+      && isFinalAssistantTimelineEvent(event)
+      && ["needs_user_action", "awaiting_approval"].includes(event.payload?.status ?? "")
+      && !event.payload?.messageId && event.payload?.summary?.trim() === summary)),
   };
 }
 

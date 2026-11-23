@@ -58,26 +58,32 @@ def _tool_states(row):
     operation = row.get("operationStatus")
     if operation in {"partial", "unknown"}:
         return operation, operation
-    if operation in {"cancelled", "interrupted", "rolled_back"}:
+    if outcome in {"partial", "unknown"} or state in {"partial", "unknown"}:
+        resolved = outcome if outcome in {"partial", "unknown"} else state
+        return resolved, resolved
+    if operation in {"cancelled", "interrupted", "rolled_back"} or outcome == "rolled_back" or state == "rolled_back":
         return "interrupted", "interrupted"
     if row.get("interrupted") or state == "interrupted" or outcome in {"interrupted", "cancelled", "canceled"}:
         return "interrupted", "interrupted"
-    if state == "awaiting_approval":
+    if state == "awaiting_approval" or outcome == "awaiting_approval":
         return "awaiting_approval", "awaiting_approval"
     if state in {"executing", "readback_pending"}:
         return state, state
-    if outcome == "failed" or state == "failed":
+    if outcome in {"failed", "not_executed", "denied", "rollback_failed"} or state in {"failed", "not_executed", "denied", "rollback_failed"}:
         return "failed", "failure"
-    if read.get("status") in {"partial", "unknown"}:
-        return read["status"], read["status"]
+    if outcome == "truncated" or read.get("status") in {"partial", "unknown"}:
+        return (read["status"], read["status"]) if read.get("status") in {"partial", "unknown"} else ("partial", "partial")
     if row.get("operationKind") == "write" and row.get("kind") != "preview":
-        if row.get("targetEffectVerified") is True or ("targetEffectVerified" not in row and row.get("commitState") in {"complete", "committed"}
-                and row.get("readbackState") in {"verified", "complete"}):
+        if outcome == "done":
+            return "verified", "success"
+        if row.get("targetEffectVerified") is True or (
+            "targetEffectVerified" not in row and row.get("commitState") in {"complete", "committed"}
+            and row.get("readbackState") in {"verified", "complete"}
+        ):
             return "verified", "success"
         return "unverified", "unverified"
-    if (outcome == "ok" or state == "done") and (
-        read.get("status") == "complete" or row.get("readbackState") == "verified"
-        or row.get("kind") == "preview"
+    if outcome in {"ok", "done", "empty"} or (
+        state == "done" and (read.get("status") == "complete" or row.get("readbackState") == "verified" or row.get("kind") == "preview")
     ):
         return "verified", "success"
     return "unknown", "unknown"
@@ -95,14 +101,15 @@ def _tool_evidence(row):
 def _tool_fields(row):
     return {key: row[key] for key in (
         "callId", "actionId", "tool", "scopeId", "selectors", "sourceRead", "operationKind",
-        "resultRef", "commitState", "readbackState", "settlementCallId", "failureReason",
-        "executionId", "checkpointId", "jobId", "targetEffectVerified", "operationStatus",
-    ) if row.get(key) or key == "targetEffectVerified" and type(row.get(key)) is bool}
+        "resultRef", "persistenceState", "outcomeStatus", "settlementCallId", "failureReason",
+        "executionId", "checkpointId", "jobId",
+    ) if row.get(key)}
 
 
 def _scoped_tool_row(row):
     return bool(row.get("scopeId") and row.get("callId") and row.get("tool") and (
-        row.get("sourceRead") or row.get("commitState") or row.get("readbackState")
+        row.get("sourceRead") or row.get("persistenceState") or row.get("outcomeStatus")
+        or row.get("commitState") or row.get("readbackState")
         or row.get("operationKind") in {"write", "preview"} or row.get("kind") in {"execution", "preview"}
     ))
 
@@ -115,7 +122,7 @@ def _tool_task(row):
     proof = {**_tool_fields(row), "state": task_state}
     evidence = _tool_evidence(row)
     if row.get("settlementCallId"):
-        proof.update(commitState="complete", readbackState="verified")
+        proof.update(outcomeStatus="done", persistenceState="persisted")
         proof.pop("resultRef", None)
         if settlement_ref := row.get("settlementResultRef"):
             proof["resultRef"] = settlement_ref

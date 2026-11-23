@@ -33,7 +33,7 @@ from agent_mcp_2026 import (
 from agent_mcp_standard import McpStandardRouter, run_negotiated_stdio_loop, run_standard_stdio_loop
 from mcp_tool_descriptor import standardize_tool_descriptor
 from external_mcp_result_projection import project_tool
-from external_tool_result_contract import build_external_tool_error, tool_argument_recovery
+from external_tool_result_contract import build_external_tool_error, strip_deleted_status_fields, tool_argument_recovery
 from agent_tool_result_contract import normalize_agent_tool_result
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
@@ -204,16 +204,16 @@ def external_rejection(
     if isinstance(error_field, Mapping):
         # Hosts get one readable line; the structured envelope stays in errorDetails.
         error_field = str(error_field.get("message") or status)
-    payload = {
-        "ok": False,
-        "status": status,
+    error_status = str(error_object.get("status") or ("unknown" if operation_kind == "write" else "failed"))
+    payload: dict[str, Any] = {
+        "status": error_status,
         "error": error_field,
         "errorDetails": error_object,
         "failureLayer": error_object["failureLayer"],
         "errorCode": error_object["errorCode"],
         "mutationStarted": error_object["mutationStarted"],
         "committed": error_object["committed"],
-        "commitState": error_object["commitState"],
+        **({"reason": error_object.get("reason") or str(status)} if error_status in {"not_executed", "denied", "awaiting_approval"} or error_object.get("reason") else {}),
         **compatibility,
         **{key: error_object[key] for key in ("what", "why", "next")},
     }
@@ -223,6 +223,8 @@ def external_rejection(
         write=operation_kind == "write",
         surface="stdio",
     )
+    payload["status"] = str(payload["outcome"].get("status") or payload["status"])
+    strip_deleted_status_fields(payload)
     return payload
 
 
@@ -661,8 +663,13 @@ class VRCForgeBridge:
                     and upstream_data.get("toolRoutingStarted") is False
                     and upstream_data.get("mutationStarted") is False
                     and upstream_data.get("committed") is False
-                    and upstream_data.get("commitState") == "not_started"
-                    and upstream_data.get("commitStateKnown") is True
+                    and (
+                        (
+                            upstream_data.get("commitState") == "not_started"
+                            and upstream_data.get("commitStateKnown") is True
+                        )
+                        or upstream_data.get("status") in {"not_executed", "denied"}
+                    )
                 ):
                     return external_rejection(
                         status="gateway_http_rejection",
@@ -1680,7 +1687,7 @@ def run_stdio_server(
                     operation_kind="discovery",
                     tool=tool_name,
                     retryable=True,
-                    **recovery,
+                    **{key: value for key, value in recovery.items() if key != "status"},
                 )
         nonlocal tool_list_revision
         if tool_name == "vrcforge_bridge_preflight":

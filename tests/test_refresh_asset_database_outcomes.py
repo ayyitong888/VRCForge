@@ -47,8 +47,8 @@ def test_refresh_done_with_clean_compile_is_complete() -> None:
     assert result["commitStateKnown"] is False
     assert result["completionKnown"] is True
     outcome = normalize_agent_tool_result(result, fallback_summary="Refresh asset database", write=True)
-    assert outcome["status"] == "ok"
-    assert outcome["success"] is True
+    assert outcome["status"] == "done"
+    assert "success" not in outcome
     assert outcome["verification"]["state"] == "passed"
 
 
@@ -111,8 +111,8 @@ def test_real_refresh_failure_record_survives_extraction_and_outcome_normalizati
     assert normalized["completionKnown"] is True
     assert normalized["commitState"] == "unknown"
     assert normalized["commitStateKnown"] is False
-    assert outcome["status"] == "failed"
-    assert outcome["success"] is False
+    assert outcome["status"] == "unknown"
+    assert "success" not in outcome
     assert outcome["verification"]["state"] == "needs_user_action"
     assert outcome["error"]["code"] == "unity_compile_failed"
 
@@ -182,7 +182,11 @@ def test_done_refresh_uses_current_console_without_claiming_a_compilation_pass(n
     assert len(result["consoleErrors"]) == (1 if new_error else 0)
     outcome = normalize_agent_tool_result(result, fallback_summary="Refresh", write=True)
     # Console errors are attached for reference and never fail a successful refresh.
-    assert outcome["success"] is True
+    assert outcome["status"] == "done"
+    assert [item["message"] if isinstance(item, dict) else item for item in outcome.get("consoleErrors", [])] == (
+        ["Importer reported an error"] if new_error else []
+    )
+    assert "success" not in outcome
 
 
 @pytest.mark.parametrize(("new_warning", "resolved"), [(False, True), (True, True), (False, False)])
@@ -225,12 +229,13 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
     prepared = service.prepare_external_mcp_write(name, {"projectPath": str(project), "resolvePackages": True})
     result = service.execute_prepared_external_mcp_write(prepared)
     if not resolved:
-        assert result["ok"] is False
+        assert "ok" not in result
+        assert result["status"] == "unknown"
         assert result["result"]["completionKnown"] is False
         assert result["writeFailure"]["errorCode"] == "package_resolution_unverified"
         return
     # New Console warnings do not fail the refresh anymore.
-    assert result["ok"] is True, result
+    assert result["status"] == "done", result
     assert result["recovery"]["status"] == "applied"
     assert result["consoleVerification"]["status"] == "passed"
     assert read_count == 1

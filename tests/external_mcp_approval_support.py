@@ -8,7 +8,7 @@ from agent_tool_result_contract import normalize_agent_tool_result
 def review_external_proposal(
     gateway: AgentGateway, proposal: dict, decision: str = "approve",
 ) -> dict:
-    assert proposal["status"] == "user_confirmation_required", proposal
+    assert proposal["status"] in {"awaiting_approval", "user_confirmation_required"}, proposal
     confirmation = proposal["confirmation"]
     operation_id = confirmation["operationId"]
     approval = next(

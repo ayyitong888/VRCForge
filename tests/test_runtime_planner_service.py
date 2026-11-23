@@ -212,11 +212,17 @@ def test_model_receipts_expose_verified_write_readback_without_requesting_result
         "readback": {"verified": True, "scope": "package_manager_files"},
     }
     planner = service()
-    for receipt, expected in ((raw, "verified"), ({**raw, "readback": None}, "handler_reported")):
+    for receipt, expected_status, expected_persistence in (
+        (raw, "done", "handler_reported"),
+        ({**raw, "readback": None}, "pending", "handler_reported"),
+    ):
         outcome = normalize_agent_tool_result(receipt, fallback_summary="VPM install", write=True)
         step = {"tool": "vrcforge_install_vpm_package", "status": "executed", "outcome": outcome}
-        assert planner.native_result_observation(step)["outcome"]["readbackState"] == expected
-        assert f"readbackState={expected}" in planner._llm_loop_step_observation(step)
+        obs = planner.native_result_observation(step)
+        assert obs["outcome"]["status"] == expected_status
+        assert f"persistenceState={expected_persistence}" in planner._llm_loop_step_observation(step)
+        if expected_status == "done":
+            assert obs["readback"] == {"verified": True, "scope": "package_manager_files"}
 
 
 def test_prompt_does_not_surface_host_owned_remaining_model_turns() -> None:
@@ -1247,7 +1253,7 @@ def test_model_observation_includes_precise_internal_failure_facts_without_raw_d
     assert "toolRoutingStarted=False" in observation
     assert "mutationStarted=False" in observation
     assert "committed=False" in observation
-    assert "commitState=not_started" in observation
+    assert "commitState" not in observation
     assert "privateDump" not in observation
 
 

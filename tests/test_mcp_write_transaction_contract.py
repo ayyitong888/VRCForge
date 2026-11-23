@@ -73,10 +73,11 @@ def test_required_checkpoint_failure_never_calls_core_handler(tmp_path: Path) ->
         {"approval_id": request["approval"]["id"]}
     )
 
-    assert result["ok"] is False
-    assert result["status"] == "failed"
+    assert "ok" not in result
+    assert result["status"] == "not_executed"
     assert calls == 0
-    assert result["writeFailure"]["commitState"] == "not_started"
+    assert result["writeFailure"]["status"] == "not_executed"
+    assert "commitState" not in result["writeFailure"]
 
 
 def test_applied_mutation_with_failed_fresh_readback_is_not_success(tmp_path: Path) -> None:
@@ -121,8 +122,8 @@ def test_applied_mutation_with_failed_fresh_readback_is_not_success(tmp_path: Pa
         {"approval_id": request["approval"]["id"]}
     )
 
-    assert result["ok"] is False
-    assert result["status"] == "failed"
+    assert "ok" not in result
+    assert result["status"] == "partial"
     assert result["result"]["mutationApplied"] is True
     assert result["result"]["readbackState"] == "failed"
 
@@ -163,7 +164,8 @@ def test_external_proposal_confirmation_core_readback_and_receipt_share_operatio
         "vrcforge_contract_external_write",
         {"value": "same", "confirmation": tampered},
     )
-    assert rejected["status"] == "invalid_confirmation"
+    assert rejected["status"] == "denied"
+    assert rejected.get("reason") == "invalid_confirmation"
     assert observed == {}
     confirmation = review_external_proposal(gateway, proposal)
     result = gateway.call_external_mcp_tool(
@@ -175,7 +177,8 @@ def test_external_proposal_confirmation_core_readback_and_receipt_share_operatio
     assert result["operationId"] == operation_id
     assert observed["operationId"] == operation_id
     assert result["result"]["schema"] == "vrcforge.contract.receipt.v1"
-    assert result["readbackState"] == "verified"
+    assert result["status"] == "done"
+    assert "readbackState" not in result
     assert result["mutationApplied"] is True
     assert result["outcome"]["operationId"] == operation_id
 
@@ -225,35 +228,36 @@ def test_nested_core_persisted_receipt_projects_same_success_facts_to_external_a
         {"value": "same", "confirmation": confirmation},
     )
 
-    assert result["ok"] is True
+    assert "ok" not in result
+    assert result["status"] == "done"
     assert result["mutationStarted"] is True
     assert result["mutationApplied"] is True
-    assert result["commitState"] == "complete"
     assert result["persistenceState"] == "persisted"
-    assert result["readbackState"] == "verified"
-    assert result["outcome"]["commitState"] == "complete"
+    assert "commitState" not in result and "readbackState" not in result
+    assert result["outcome"]["status"] == "done"
+    assert "commitState" not in result["outcome"]
 
 
 @pytest.mark.parametrize(
-    ("core_result", "commit_state", "persistence_state", "readback_state"),
+    ("core_result", "expected_status", "persistence_state"),
     [
         (
             {"ok": True, "status": "completed", "pending": False, "sceneSaved": True,
              "committed": True, "commitState": "complete", "componentCountBefore": 0,
              "componentCountAfter": 1},
-            "complete", "persisted", "handler_reported",
+            "pending", "persisted",
         ),
-        ({"ok": True}, "unknown", "unknown", "unknown"),
-        ({"ok": True, "persistenceState": "persisted"}, "unknown", "persisted", "unknown"),
+        ({"ok": True}, "unknown", "unknown"),
+        ({"ok": True, "persistenceState": "persisted"}, "unknown", "persisted"),
         (
             {"ok": True, "mutationStarted": False, "committed": False,
              "commitState": "not_started"},
-            "not_started", "not_started", "not_started",
+            "not_executed", "not_started",
         ),
     ],
 )
 def test_external_recovery_uses_shared_completion_facts_without_generic_verified_gate(
-    tmp_path: Path, monkeypatch, core_result, commit_state, persistence_state, readback_state,
+    tmp_path: Path, monkeypatch, core_result, expected_status, persistence_state,
 ) -> None:
     gateway = _gateway(tmp_path)
     project = _unity_project(tmp_path)
@@ -276,12 +280,13 @@ def test_external_recovery_uses_shared_completion_facts_without_generic_verified
         "confirmation": review_external_proposal(gateway, proposal),
     })
 
-    assert result["ok"] is True
-    assert result["commitState"] == commit_state
+    assert "ok" not in result
+    assert result["status"] == expected_status
     assert result["persistenceState"] == persistence_state
-    assert result["readbackState"] == readback_state
+    assert "commitState" not in result and "readbackState" not in result
     assert result["recovery"]["status"] == "applied"
-    assert result["outcome"]["commitState"] == commit_state
+    assert result["outcome"]["status"] == expected_status
+    assert "commitState" not in result["outcome"]
 
 
 def test_explicit_failed_console_verification_still_rejects_external_recovery(tmp_path: Path, monkeypatch) -> None:
@@ -311,7 +316,8 @@ def test_explicit_failed_console_verification_still_rejects_external_recovery(tm
         "confirmation": review_external_proposal(gateway, proposal),
     })
 
-    assert result["ok"] is True
+    assert "ok" not in result
+    assert result["status"] in {"done", "pending", "unknown"}
     assert result["consoleVerification"]["status"] == "failed"
     assert "compile errors remain" in json.dumps(result["consoleVerification"])
 
@@ -340,7 +346,8 @@ def test_explicit_failed_readback_still_rejects_external_recovery(tmp_path: Path
         "confirmation": review_external_proposal(gateway, proposal),
     })
 
-    assert result["ok"] is False
+    assert "ok" not in result
+    assert result["status"] in {"unknown", "partial"}
     assert "readback" in json.dumps(result["errorDetails"]).lower()
 
 
@@ -375,15 +382,18 @@ def test_legacy_saved_scene_receipt_reaches_both_agents_without_unknown_commit(t
         assert result["mutationStarted"] is True
         assert result["mutationApplied"] is True
         assert result["persistenceState"] == "persisted"
-        assert result["readbackState"] == "verified"
+        assert result["status"] in {"done", "pending"}
+        assert "readbackState" not in result
     else:
         request = gateway.approval_transactions.create_apply_request({"target_tool": tool, "arguments": arguments})
         gateway.approval_transactions.approve(request["approval"]["id"])
         result = gateway.approval_transactions.apply_approved({"approval_id": request["approval"]["id"]})
-    assert result["ok"] is True
+    assert result["status"] in {"done", "pending"}
+    assert "ok" not in result
     assert len(calls) == 1
     assert result["outcome"]["mutationStarted"] is True
-    assert result["outcome"]["commitState"] in {"committed", "complete"}
+    assert result["outcome"]["status"] in {"done", "pending"}
+    assert "commitState" not in result["outcome"]
     assert result["outcome"].get("nextAction") != "Read back the exact target state before retrying the write."
     assert result["result"] == core
 
@@ -412,11 +422,12 @@ def test_confirmation_binds_execution_target_digest(tmp_path: Path) -> None:
     assert confirmation["executionTargetDigest"] == execution_target_digest(target)
     invalid_confirmation = {**confirmation, "executionTargetDigest": "0" * 64}
     invalid = gateway.call_external_mcp_tool(tool, {**arguments, "confirmation": invalid_confirmation})
-    assert invalid["status"] == "invalid_confirmation"
+    assert invalid["status"] == "denied"
+    assert invalid["reason"] == "invalid_confirmation"
     assert executed == []
 
     applied = gateway.call_external_mcp_tool(tool, {**arguments, "confirmation": confirmation})
-    assert applied["status"] == "executed"
+    assert applied["status"] == "pending"
     assert len(executed) == 1
 
 

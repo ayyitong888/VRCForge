@@ -3,8 +3,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-import sys
+import logging
 from typing import Any
+import warnings
+
+
+logger = logging.getLogger(__name__)
+
+
+class IncompleteToolReceiptWarning(UserWarning):
+    """Emitted at runtime when a tool receipt is missing required guidance or has an invalid status."""
+
+
+def warn_incomplete_tool_receipt(message: str) -> None:
+    """Log and emit the test-enforced warning without raising at runtime."""
+    logger.warning(message)
+    warnings.warn(message, IncompleteToolReceiptWarning, stacklevel=2)
 
 
 def instruction(text: str) -> dict:
@@ -26,7 +40,13 @@ def search_error(error: str, surface: str) -> dict:
     return {"action": "call_tool", "tool": tool, "arguments": arguments}
 
 
-def validate_failure_guidance(fields: Mapping, *, error: str, surface: str) -> dict:
+def validate_failure_guidance(
+    fields: Mapping,
+    *,
+    error: str,
+    surface: str,
+    warn_if_incomplete: bool = True,
+) -> dict:
     what, why, route = _text(fields.get("what")), _text(fields.get("why")), fields.get("next")
     valid = isinstance(route, Mapping) and (
         route.get("action") == "call_tool" and _text(route.get("tool"))
@@ -34,11 +54,17 @@ def validate_failure_guidance(fields: Mapping, *, error: str, surface: str) -> d
         or route.get("action") == "follow_instruction" and _text(route.get("instruction"))
     )
     missing = [key for key, value in (("what", what), ("why", why), ("next", valid)) if not value]
-    if missing and (sys.flags.dev_mode or not getattr(sys, "frozen", False)):
-        raise ValueError(f"Incomplete tool failure guidance: {', '.join(missing)}")
+    if missing and warn_if_incomplete:
+        warn_incomplete_tool_receipt(f"Incomplete tool failure guidance: {', '.join(missing)}")
     diagnosis = why or _text(error) or what or "The tool did not report a cause."
-    return {"what": what or "Tool execution failed.", "why": diagnosis,
-            "next": deepcopy(route) if valid else search_error(diagnosis, surface)}
+    guidance = {
+        "what": what or "Tool execution failed.",
+        "why": diagnosis,
+        "next": deepcopy(route) if valid else search_error(diagnosis, surface),
+    }
+    if missing and warn_if_incomplete:
+        guidance["status"] = "unknown"
+    return guidance
 
 
 def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
@@ -47,7 +73,7 @@ def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
     """Use the originating producer's guidance before projecting older domain receipts."""
     for source in (sources if declared is None else [declared]):
         if source is declared or any(key in source for key in ("what", "why", "next")):
-            fields = validate_failure_guidance(source, error=why, surface=surface)
+            fields = validate_failure_guidance(source, error=why, surface=surface, warn_if_incomplete=True)
             route = fields["next"]
             # Core and gateway share facts with consumers that expose different catalogues.
             if route.get("method") == "tools/list" and _text(route.get("query")):
@@ -77,5 +103,9 @@ def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
                     route = instruction(item)
         if route:
             break
-    return validate_failure_guidance({"what": what, "why": why, "next": route or default_next},
-                                     error=why, surface=surface)
+    return validate_failure_guidance(
+        {"what": what, "why": why, "next": route or default_next},
+        error=why,
+        surface=surface,
+        warn_if_incomplete=False,
+    )

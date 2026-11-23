@@ -100,6 +100,10 @@ def test_pure_scene_writes_create_scene_precision_checkpoint_with_no_zip_saved_o
                 "sceneSaved": False,
                 "saved": False,
                 "persistenceState": "in_memory",
+                "committed": True,
+                "readbackVerified": True,
+                "inMemoryReadback": True,
+                "readback": {"gameObjectPath": "Avatar/HatRenamed"},
                 "sceneSaveNotice": "改动在内存里，场景还没保存",
             },
             checkpoint_prepare_handler=prepare_scene,
@@ -116,7 +120,7 @@ def test_pure_scene_writes_create_scene_precision_checkpoint_with_no_zip_saved_o
         approval_id = created["approval"]["id"]
         svc.approve(approval_id)
         applied = svc.apply_approved({"approval_id": approval_id})
-        assert applied["ok"] is True, applied
+        assert applied["status"] == "done", applied
 
         ckpt = applied["checkpoint"]
         assert ckpt["strategy"] == "scene_precision"

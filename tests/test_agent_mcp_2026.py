@@ -55,17 +55,18 @@ def test_external_confirmation_notifies_app_until_rejected_or_expired(tmp_path):
                 return response.json()["result"]["structuredContent"]
 
             proposal = await call({"value": 1})
-            assert proposal["status"] == "user_confirmation_required"
+            assert proposal["status"] == "awaiting_approval"
             confirmation = proposal["confirmation"]
             assert confirmation["decisionSurface"] == "vrcforge_app"
             forged = await call({"value": 1, "confirmation": {**confirmation, "decision": "approve"}})
-            assert forged["status"] == "user_confirmation_required"
+            assert forged["status"] == "awaiting_approval"
             assert forged["confirmation"] == confirmation
             assert [row["id"] for row in gateway.list_external_mcp_pending_confirmations()] == [confirmation["operationId"]]
             assert gateway.approval_transactions.list_approvals() == []
             gateway.decide_external_mcp_confirmation(confirmation["operationId"], "reject")
             rejected = await call({"value": 1, "confirmation": confirmation})
-            assert rejected["status"] == "rejected"
+            assert rejected["status"] == "denied"
+            assert rejected["reason"] == "user_rejected"
             assert gateway.list_external_mcp_pending_confirmations() == []
             assert executed == []
 
@@ -75,7 +76,7 @@ def test_external_confirmation_notifies_app_until_rejected_or_expired(tmp_path):
             assert gateway.list_external_mcp_pending_confirmations() == []
             assert executed == []
             result, repeated = await asyncio.gather(*[call({"value": 2, "confirmation": confirmation}) for _ in range(2)])
-            assert sorted([result["status"], repeated["status"]]) == ["executed", "invalid_confirmation"]
+            assert sorted([result["status"], repeated["status"]]) == ["denied", "unknown"]
 
             proposal = await call({"value": 3})
             gateway._external_mcp_write_confirmations[proposal["confirmation"]["operationId"]]["expiresEpoch"] = 0
@@ -155,10 +156,9 @@ def test_discover_list_and_call_are_strict_2026(router):
     called, status = router.handle(_request("tools/call", {"name": "echo", "arguments": {"value": "ok"}}))
     assert status == 200
     structured = called["result"]["structuredContent"]
-    assert {key: structured[key] for key in ("ok", "echo")} == {
-        "ok": True,
-        "echo": "echo:ok",
-    }
+    assert structured["status"] == "ok"
+    assert structured["echo"] == "echo:ok"
+    assert "ok" not in structured
     assert structured["outcome"]["status"] == "ok"
     assert json.loads(called["result"]["content"][0]["text"]) == called["result"]["structuredContent"]
     assert called["result"]["isError"] is False
@@ -249,7 +249,8 @@ def test_2026_stdio_notifies_client_when_tool_blocks_change() -> None:
     assert output[0]["result"]["capabilities"] == {"tools": {"listChanged": True}}
     assert output[1]["result"]["structuredContent"]["toolListChanged"] is True
     assert output[1]["result"]["structuredContent"]["operationId"].startswith("mcpread_")
-    assert output[1]["result"]["structuredContent"]["operationStatus"] == "success"
+    assert output[1]["result"]["structuredContent"]["status"] == "ok"
+    assert "operationStatus" not in output[1]["result"]["structuredContent"]
     assert output[1]["result"]["structuredContent"]["resources"]["status"] == "unavailable"
     assert output[1]["result"]["structuredContent"]["promptSkillProvenance"]["status"] == "unavailable"
     assert output[2] == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
@@ -513,8 +514,8 @@ def test_prompt_provenance_rejection_is_a_pre_routing_validation_error():
     assert data["toolRoutingStarted"] is False
     assert data["mutationStarted"] is False
     assert data["committed"] is False
-    assert data["commitState"] == "not_started"
-    assert data["commitStateKnown"] is True
+    assert data["status"] == "failed"
+    assert "commitState" not in data and "commitStateKnown" not in data
     assert data["recovery"]["required"] is False
     assert "http_500" not in json.dumps(data)
 
@@ -554,7 +555,8 @@ def test_actual_missing_project_guard_returns_http409_without_recovery(tmp_path,
     assert data["toolRoutingStarted"] is False
     assert data["mutationStarted"] is False
     assert data["committed"] is False
-    assert data["commitState"] == "not_started"
+    assert data["status"] == "failed"
+    assert "commitState" not in data
     assert data["recovery"]["required"] is False
     assert data["checkpointRecoveryRequired"] is False
     assert "arguments.projectPath" in data["nextAction"]
@@ -640,7 +642,8 @@ def test_project_scope_error_without_explicit_no_route_proof_stays_unknown(start
     router = Mcp2026Router(lambda _params: [{"name": "read"}], fail)
     response, status = router.handle(_request("tools/call", {"name": "read", "arguments": {}}))
     assert status == 500
-    assert response["error"]["data"]["commitState"] == "unknown"
+    assert response["error"]["data"]["status"] in {"failed", "unknown"}
+    assert "commitState" not in response["error"]["data"]
 
 
 def test_actual_820_preparation_rejection_repairs_outer_no_write_state():
@@ -668,10 +671,11 @@ def test_actual_820_preparation_rejection_repairs_outer_no_write_state():
     assert structured["errorDetails"]["failurePhase"] == "before_write_handler"
     assert structured["mutationStarted"] is False
     assert structured["committed"] is False
-    assert structured["commitState"] == "not_started"
+    assert structured["status"] == "not_executed"
     assert structured["persistenceState"] == "not_applicable"
     assert structured["outcome"]["mutationStarted"] is False
-    assert structured["outcome"]["commitState"] == "not_started"
+    assert structured["outcome"]["status"] == "not_executed"
+    assert "commitState" not in structured and "commitState" not in structured["outcome"]
 
 
 def test_routed_unknown_callback_result_keeps_unknown_outer_state():
@@ -713,7 +717,8 @@ def test_routed_unknown_callback_result_keeps_unknown_outer_state():
     structured = response["result"]["structuredContent"]
     assert structured["toolRoutingStarted"] is True
     assert structured["mutationStarted"] is None
-    assert structured["commitState"] == "unknown"
+    assert structured["status"] == "unknown"
+    assert "commitState" not in structured
     assert structured["persistenceState"] == "unknown"
 
 
@@ -743,8 +748,9 @@ def test_routed_gateway_error_keeps_unknown_commit_state():
     data = response["error"]["data"]
     assert data["errorCode"] == "prompt_skill_provenance_mismatch"
     assert data["toolRoutingStarted"] is True
-    assert data["commitState"] == "unknown"
-    assert data["commitStateKnown"] is False
+    assert data["committed"] is None
+    assert data["status"] == "failed"
+    assert "commitState" not in data and "commitStateKnown" not in data
 
 
 def test_receipt_lookup_by_operation_id_is_bound_to_current_session(tmp_path):
@@ -995,8 +1001,9 @@ def test_tool_result_cycle_is_shaped_and_stdio_survives():
     assert run_stdio_loop(invalid_router, input_stream=source, output_stream=sink) == 0
     output = [json.loads(line) for line in sink.getvalue().splitlines()]
     assert output[0]["error"]["code"] == -32603
-    assert output[1]["result"]["structuredContent"]["ok"] is True
-    assert output[1]["result"]["structuredContent"]["outcome"]["status"] == "ok"
+    assert output[1]["result"]["structuredContent"]["status"] == "unknown"
+    assert "ok" not in output[1]["result"]["structuredContent"]
+    assert output[1]["result"]["structuredContent"]["outcome"]["status"] == "unknown"
 
 
 def test_async_callbacks_work(router):
