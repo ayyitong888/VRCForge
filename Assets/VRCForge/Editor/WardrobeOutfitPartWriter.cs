@@ -239,15 +239,13 @@ namespace VRCForge.Editor
                     ? resolvedTargets.Select(item => item.gameObject).Where(item => item.activeSelf).ToArray()
                     : Array.Empty<GameObject>();
                 var targetScene = descriptor.gameObject.scene;
+                var touchedScene = sceneTargets.Length > 0;
                 string scenePath = null;
-                if (sceneTargets.Length > 0)
+                if (touchedScene)
                 {
-                    if (!targetScene.IsValid() || !targetScene.isLoaded || targetScene.isDirty)
-                        throw new InvalidOperationException("Outfit part scene changes require a loaded, saved scene with no unsaved changes.");
-                    scenePath = SceneObjectCopyCore.NormalizeSceneAssetPath(targetScene.path, "outfit part scene");
-                    if (!File.Exists(SceneObjectCopyCore.ToAbsoluteAssetPath(scenePath))
-                        || !SceneObjectCopyCore.SafeSiblingFileExists(scenePath, ".meta"))
-                        throw new InvalidOperationException("The outfit part scene asset is incomplete.");
+                    if (!targetScene.IsValid() || !targetScene.isLoaded)
+                        throw new InvalidOperationException("Outfit part scene changes require a loaded scene.");
+                    scenePath = (targetScene.path ?? string.Empty).Replace('\\', '/');
                 }
                 WardrobeToggleReadback.RequireParameterType(fxController, parameterName, AnimatorControllerParameterType.Int);
                 WardrobeToggleReadback.RequireParameterType(fxController, partParameterName, AnimatorControllerParameterType.Bool);
@@ -261,8 +259,9 @@ namespace VRCForge.Editor
 
                 // ---- APPLY -------------------------------------------------------
                 var menusBefore = ExpressionWritePersistence.Capture(rootMenu);
+                Undo.IncrementCurrentGroup();
                 var undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName($"Add outfit part '{partName}'");
+                Undo.SetCurrentGroupName($"VRCForge: Add Outfit Part '{partName}'");
                 mutationStarted = true;
                 failurePhase = "unity_mutation";
                 AvatarAuthoringCrudCore.EnsureAssetFolder(clipDir);
@@ -385,12 +384,10 @@ namespace VRCForge.Editor
                 var expectedOff = WardrobeToggleReadback.CaptureActiveCurves(offClip, onObjects, false);
                 failurePhase = "asset_save";
                 saveScope.Save(fxController, changedParametersAsset, rootMenu, onClip, offClip);
-                if (scenePath != null)
+                if (touchedScene)
                 {
                     Undo.FlushUndoRecordObjects();
                     EditorSceneManager.MarkSceneDirty(targetScene);
-                    if (!EditorSceneManager.SaveScene(targetScene))
-                        throw new InvalidOperationException("The outfit part scene could not be saved.");
                 }
                 failurePhase = "persisted_readback";
                 var controllerReadback = WardrobeToggleReadback.ReadController(fxControllerPath, expectedController,
@@ -406,25 +403,34 @@ namespace VRCForge.Editor
                 {
                     var path = GetTransformPath(target.transform);
                     if (target.scene != targetScene || target.activeSelf)
-                        throw new InvalidOperationException("Outfit part target is not inactive in the saved scene: " + path);
+                        throw new InvalidOperationException("Outfit part target is not inactive in the scene: " + path);
                     return new { path, activeSelf = false };
                 }).ToArray();
                 Undo.CollapseUndoOperations(undoGroup);
 
+                var completedMessage = touchedScene
+                    ? $"Added part '{partName}' (bool '{partParameterName}') gated on '{parameterName}' == {outfitValue} on '{descriptor.name}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"Added part '{partName}' (bool '{partParameterName}') gated on '{parameterName}' == {outfitValue} on '{descriptor.name}'.";
                 return VRCForgeToolResult.Completed(
-                    $"Added part '{partName}' (bool '{partParameterName}') gated on '{parameterName}' == {outfitValue} on '{descriptor.name}'.",
+                    completedMessage,
                     new
                     {
                         schema = "vrcforge.outfit_part_write.v1",
                         ok = true,
                         preview = false,
                         verified = true,
-                        persistedReadback = true,
+                        saved = !touchedScene,
+                        sceneSaved = false,
+                        inMemoryReadback = touchedScene,
+                        readbackVerified = true,
+                        persistedReadback = !touchedScene,
+                        persistenceState = touchedScene ? "in_memory" : "persisted",
+                        sceneSaveNotice = touchedScene ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                         mutationStarted = true,
                         mutationApplied = true,
                         committed = true,
                         commitState = "committed",
-                        readback = new { persisted = true, controller = controllerReadback, parameters = parameterReadback,
+                        readback = new { persisted = !touchedScene, inMemory = touchedScene, verified = true, controller = controllerReadback, parameters = parameterReadback,
                             menus = menuReadback, toggleAssetPath, curves, scenePath, objects },
                         action = "add_outfit_part",
                         avatarPath = avatarRootPath,

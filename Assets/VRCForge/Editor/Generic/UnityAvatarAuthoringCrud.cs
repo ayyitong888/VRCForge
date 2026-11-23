@@ -46,11 +46,18 @@ namespace VRCForge.Editor
         {
             if (!willAssign) return;
             var scene = descriptor.gameObject.scene;
-            if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrWhiteSpace(scene.path) || scene.isDirty)
-                throw new InvalidOperationException("A new expression reference requires a saved, clean scene before mutation.");
-            var descriptorId = GlobalObjectId.GetGlobalObjectIdSlow(descriptor).targetObjectId;
-            SceneObjectCopyCore.ReadStableAssetEvidence(scene.path, "expression descriptor preflight",
-                (path, meta) => ReadDescriptorReference(File.ReadAllText(path), descriptorId, "expressionsMenu"));
+            if (!scene.IsValid() || !scene.isLoaded)
+                throw new InvalidOperationException("Assigning a new expression reference requires a loaded scene before mutation.");
+            using (var so = new SerializedObject(descriptor))
+            {
+                var menuProp = so.FindProperty("expressionsMenu");
+                var paramProp = so.FindProperty("expressionParameters");
+                if ((menuProp != null && menuProp.objectReferenceValue == null && menuProp.objectReferenceInstanceIDValue != 0)
+                    || (paramProp != null && paramProp.objectReferenceValue == null && paramProp.objectReferenceInstanceIDValue != 0))
+                {
+                    throw new InvalidOperationException("New expression references require a valid serialized descriptor reference; broken/missing asset references will not be replaced.");
+                }
+            }
         }
 
         internal static JObject ReadDescriptorReference(string sceneText, ulong descriptorId, string field)
@@ -83,8 +90,7 @@ namespace VRCForge.Editor
             var writable = new HashSet<string>(plannedAssetPaths, StringComparer.OrdinalIgnoreCase);
             var rootPath = AssetDatabase.GetAssetPath(root);
             var targetPath = AssetDatabase.GetAssetPath(target ?? root);
-            if (!writable.Contains(rootPath) || !writable.Contains(targetPath)
-                || (assignedReference && !writable.Contains(descriptor.gameObject.scene.path)))
+            if (!writable.Contains(rootPath) || !writable.Contains(targetPath))
                 throw new InvalidOperationException("Expression save target is outside the approved asset write plan.");
             var expected = Capture(root);
             // Reachability grants read access, not write ownership: a newly linked
@@ -121,29 +127,22 @@ namespace VRCForge.Editor
             if (assignedReference)
             {
                 var scene = descriptor.gameObject.scene;
-                var sceneGuid = AssetDatabase.AssetPathToGUID(scene.path);
+                var sceneGuid = string.IsNullOrEmpty(scene.path)
+                    ? "untitled:" + scene.handle
+                    : AssetDatabase.AssetPathToGUID(scene.path);
                 var descriptorId = GlobalObjectId.GetGlobalObjectIdSlow(descriptor).targetObjectId;
                 if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(root, out string referenceGuid, out long referenceFileId))
                     throw new InvalidOperationException("Expression asset has no stable serialized reference.");
                 var rootGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(root));
                 Undo.FlushUndoRecordObjects();
                 UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(scene);
-                if (!UnityEditor.SceneManagement.EditorSceneManager.SaveScene(scene))
-                    throw new InvalidOperationException("Expression descriptor scene save failed.");
-                var field = isMenu ? "expressionsMenu" : "expressionParameters";
-                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scene.path, "expression descriptor readback",
-                    (path, meta) =>
-                    {
-                        var reference = ReadDescriptorReference(File.ReadAllText(path), descriptorId, field);
-                        if (!string.Equals((string)reference["guid"], referenceGuid, StringComparison.OrdinalIgnoreCase)
-                            || (long)reference["fileID"] != referenceFileId)
-                            throw new InvalidOperationException("Persisted expression descriptor reference differs.");
-                    });
-                if (evidence.Guid != sceneGuid) throw new InvalidOperationException("Expression scene GUID changed.");
-                sceneReadback = new { path = scene.path, assetGuid = evidence.Guid, fileDigest = evidence.File.Digest, referenceGuid = rootGuid, referenceFileId, descriptorFileId = descriptorId };
+                var liveReference = isMenu ? (UnityEngine.Object)descriptor.expressionsMenu : (UnityEngine.Object)descriptor.expressionParameters;
+                if (!ReferenceEquals(liveReference, root))
+                    throw new InvalidOperationException("In-memory expression descriptor reference differs.");
+                sceneReadback = new { path = scene.path, assetGuid = sceneGuid, inMemory = true, sceneSaved = false, referenceGuid = rootGuid, referenceFileId, descriptorFileId = descriptorId };
             }
-            var affectedPaths = changed.Concat(assignedReference ? new[] { descriptor.gameObject.scene.path } : Array.Empty<string>()).ToArray();
-            return new { persisted = true, assets = readback.ToArray(), scene = sceneReadback, changedAssetCount = changed.Length,
+            var affectedPaths = changed.ToArray();
+            return new { persisted = !assignedReference, inMemory = assignedReference, assets = readback.ToArray(), scene = sceneReadback, changedAssetCount = changed.Length,
                 affected = new { count = affectedPaths.Length, items = affectedPaths.Take(20).ToArray(), handle = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(root)) } };
         }
     }
@@ -312,6 +311,29 @@ namespace VRCForge.Editor
             return asset;
         }
 
+        internal static void EnsureNoBrokenFxReference(VRCAvatarDescriptor descriptor)
+        {
+            using (var so = new SerializedObject(descriptor))
+            {
+                var layers = so.FindProperty("baseAnimationLayers");
+                if (layers == null || !layers.isArray) return;
+                for (var i = 0; i < layers.arraySize; i++)
+                {
+                    var elem = layers.GetArrayElementAtIndex(i);
+                    var typeProp = elem.FindPropertyRelative("type");
+                    var animProp = elem.FindPropertyRelative("animatorController");
+                    if (typeProp != null
+                        && typeProp.intValue == (int)VRCAvatarDescriptor.AnimLayerType.FX
+                        && animProp != null
+                        && animProp.objectReferenceValue == null
+                        && animProp.objectReferenceInstanceIDValue != 0)
+                    {
+                        throw new InvalidOperationException("An existing serialized FX reference could not be resolved; it will not be replaced.");
+                    }
+                }
+            }
+        }
+
         internal static AnimatorController EnsureFxController(VRCAvatarDescriptor descriptor, string assetDir, string plannedPath = null)
         {
             var existing = GetFxController(descriptor);
@@ -321,15 +343,9 @@ namespace VRCForge.Editor
             }
 
             var scene = descriptor.gameObject.scene;
-            if (!scene.IsValid() || !scene.isLoaded || scene.isDirty || string.IsNullOrWhiteSpace(scene.path))
-                throw new InvalidOperationException("Assigning a new FX controller requires a saved, clean Avatar scene.");
-            var descriptorId = GlobalObjectId.GetGlobalObjectIdSlow(descriptor).targetObjectId;
-            SceneObjectCopyCore.ReadStableAssetEvidence(scene.path, "FX slot assignment preflight",
-                (path, meta) =>
-                {
-                    if ((long)EnsureAnimatorStateTool.ReadFxSceneReference(File.ReadAllText(path), descriptorId)["fileID"] != 0)
-                        throw new InvalidOperationException("An existing serialized FX reference could not be resolved; it will not be replaced.");
-                });
+            if (!scene.IsValid() || !scene.isLoaded)
+                throw new InvalidOperationException("Assigning a new FX controller requires a loaded Avatar scene.");
+            EnsureNoBrokenFxReference(descriptor);
             EnsureAssetFolder(assetDir);
             var path = string.IsNullOrWhiteSpace(plannedPath) ? GeneratedAssetPaths.UniqueAssetPath($"{assetDir}/{Sanitize(descriptor.name, "Avatar")}_FX.controller") : GeneratedAssetPaths.ValidateNewAssetPath(plannedPath);
             var controller = AnimatorController.CreateAnimatorControllerAtPath(path);
@@ -451,7 +467,6 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Save existing expression parameter edits before this operation.");
                 var persistenceBefore = ExpressionWritePersistence.Capture(asset);
                 recovery.Capture(assetPath);
-                if (assetWasMissing) recovery.Capture(descriptor.gameObject.scene.path);
                 var assetReceipt = new TransactionReceipt
                 {
                     Asset = asset != null ? AssetDatabase.GetAssetPath(asset) : "expression_parameters",
@@ -511,11 +526,21 @@ namespace VRCForge.Editor
                 assetReceipt.After = DescribeParameter(readbackParameter);
                 assetReceipt.Status = "succeeded";
                 recovery.Complete();
-                return VRCForgeToolResult.Completed($"Ensured expression parameter '{parameterName}'.", new
+                var paramMessage = assetWasMissing
+                    ? $"Ensured expression parameter '{parameterName}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"Ensured expression parameter '{parameterName}'.";
+                return VRCForgeToolResult.Completed(paramMessage, new
                 {
                     ok = true,
                     preview = false,
-                    schema = "vrcforge.expression_write.v1", verified = true, persistedReadback = true,
+                    schema = "vrcforge.expression_write.v1",
+                    verified = true,
+                    sceneSaved = false,
+                    inMemoryReadback = assetWasMissing,
+                    readbackVerified = true,
+                    persistedReadback = !assetWasMissing,
+                    persistenceState = assetWasMissing ? "in_memory" : "persisted",
+                    sceneSaveNotice = assetWasMissing ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                     committed = true, commitState = "committed", mutationStarted = true, mutationApplied = true,
                     readback = persistedReadback,
                     affected = JObject.FromObject(persistedReadback)["affected"],
@@ -692,7 +717,6 @@ namespace VRCForge.Editor
                 }
                 if (rootWasMissing) recovery.Capture(rootMenuAssetPath);
                 foreach (var path in newMenuAssetPaths) recovery.Capture(path);
-                if (rootWasMissing) recovery.Capture(descriptor.gameObject.scene.path);
                 recovery.Begin();
                 if (rootWasMissing) Undo.RegisterCompleteObjectUndo(descriptor, "Assign expression menu");
                 foreach (var path in persistenceBefore.Keys)
@@ -740,11 +764,21 @@ namespace VRCForge.Editor
                     rootWasMissing,
                     null);
                 recovery.Complete();
-                return VRCForgeToolResult.Completed($"Ensured menu control '{controlName}'.", new
+                var menuMessage = rootWasMissing
+                    ? $"Ensured menu control '{controlName}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"Ensured menu control '{controlName}'.";
+                return VRCForgeToolResult.Completed(menuMessage, new
                 {
                     ok = true,
                     preview = false,
-                    schema = "vrcforge.expression_write.v1", verified = true, persistedReadback = true,
+                    schema = "vrcforge.expression_write.v1",
+                    verified = true,
+                    sceneSaved = false,
+                    inMemoryReadback = rootWasMissing,
+                    readbackVerified = true,
+                    persistedReadback = !rootWasMissing,
+                    persistenceState = rootWasMissing ? "in_memory" : "persisted",
+                    sceneSaveNotice = rootWasMissing ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                     committed = true, commitState = "committed", mutationStarted = true, mutationApplied = true,
                     readback = persistedReadback,
                     affected = JObject.FromObject(persistedReadback)["affected"],
@@ -1160,19 +1194,16 @@ namespace VRCForge.Editor
                 if (controllerWasMissing)
                 {
                     var scene = descriptor.gameObject.scene;
-                    if (!scene.IsValid() || !scene.isLoaded || scene.isDirty || string.IsNullOrWhiteSpace(scene.path))
-                        throw new InvalidOperationException("Save the Avatar scene before assigning a new FX controller.");
+                    if (!scene.IsValid() || !scene.isLoaded)
+                        throw new InvalidOperationException("Assigning a new FX controller requires a loaded Avatar scene.");
+                    AvatarAuthoringCrudCore.EnsureNoBrokenFxReference(descriptor);
                     descriptorId = GlobalObjectId.GetGlobalObjectIdSlow(descriptor).targetObjectId;
-                    sceneGuid = SceneObjectCopyCore.ReadStableAssetEvidence(scene.path, "FX descriptor preflight",
-                        (path, meta) =>
-                        {
-                            if ((long)ReadFxSceneReference(File.ReadAllText(path), descriptorId)["fileID"] != 0)
-                                throw new InvalidOperationException("Existing serialized FX controller reference could not be resolved; it will not be replaced.");
-                        }).Guid;
+                    sceneGuid = string.IsNullOrEmpty(scene.path)
+                        ? "untitled:" + scene.handle
+                        : (AssetDatabase.AssetPathToGUID(scene.path) ?? "");
                 }
                 recovery.Capture(plannedControllerPath);
                 if (existingState?.motion == null) recovery.Capture(clipPath);
-                if (controllerWasMissing) recovery.Capture(descriptor.gameObject.scene.path);
                 var controllerReceipt = new AnimatorTransactionReceipt
                 {
                     Asset = controller != null ? AssetDatabase.GetAssetPath(controller) : "fx_controller",
@@ -1250,8 +1281,6 @@ namespace VRCForge.Editor
                 {
                     Undo.FlushUndoRecordObjects();
                     UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(descriptor.gameObject.scene);
-                    if (!UnityEditor.SceneManagement.EditorSceneManager.SaveScene(descriptor.gameObject.scene))
-                        throw new InvalidOperationException("Could not save the new Avatar FX controller reference.");
                 }
                 AssetDatabase.ImportAsset(controllerPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var readbackController = AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath);
@@ -1270,17 +1299,10 @@ namespace VRCForge.Editor
                 {
                     if (!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(readbackController, out string referenceGuid, out long referenceFileId))
                         throw new InvalidOperationException("FX controller has no stable serialized reference.");
-                    var sceneEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(descriptor.gameObject.scene.path, "FX descriptor readback",
-                        (path, meta) =>
-                        {
-                            var reference = ReadFxSceneReference(File.ReadAllText(path), descriptorId);
-                            if (!string.Equals((string)reference["guid"], referenceGuid, StringComparison.OrdinalIgnoreCase)
-                                || (long)reference["fileID"] != referenceFileId)
-                                throw new InvalidOperationException("Persisted Avatar FX controller reference differs.");
-                        });
-                    if (sceneEvidence.Guid != sceneGuid) throw new InvalidOperationException("Avatar scene GUID changed.");
-                    sceneReadback = new { path = descriptor.gameObject.scene.path, assetGuid = sceneEvidence.Guid,
-                        fileDigest = sceneEvidence.File.Digest, descriptorId, referenceGuid, referenceFileId };
+                    var scene = descriptor.gameObject.scene;
+                    var liveSceneGuid = string.IsNullOrEmpty(scene.path) ? "untitled:" + scene.handle : (AssetDatabase.AssetPathToGUID(scene.path) ?? "");
+                    sceneReadback = new { path = scene.path, assetGuid = liveSceneGuid, inMemory = true, sceneSaved = false,
+                        descriptorId, referenceGuid, referenceFileId };
                 }
                 controllerReceipt.After = DescribeAnimatorState(readbackController, layerName, stateName, parameterName);
                 controllerReceipt.Status = "succeeded";
@@ -1296,10 +1318,18 @@ namespace VRCForge.Editor
                     SceneObjectCopyCore.ReadStableAssetEvidence(clipReceipt.Asset, "Ensure animator clip readback");
                 }
                 recovery.Complete();
-                return VRCForgeToolResult.Completed($"Ensured animator state '{stateName}'.", new
+                var animMessage = controllerWasMissing
+                    ? $"Ensured animator state '{stateName}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"Ensured animator state '{stateName}'.";
+                return VRCForgeToolResult.Completed(animMessage, new
                 {
                     ok = true,
-                    persistedReadback = true,
+                    sceneSaved = false,
+                    inMemoryReadback = controllerWasMissing,
+                    readbackVerified = true,
+                    persistedReadback = !controllerWasMissing,
+                    persistenceState = controllerWasMissing ? "in_memory" : "persisted",
+                    sceneSaveNotice = controllerWasMissing ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                     verified = true,
                     committed = true,
                     commitState = "committed",

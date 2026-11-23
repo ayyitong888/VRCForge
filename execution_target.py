@@ -126,9 +126,20 @@ def _under_root(value: Any, root: str, field: str) -> str:
     return path
 
 
+def is_untitled_scene_identity(scene: Mapping[str, Any] | None) -> bool:
+    if not isinstance(scene, Mapping):
+        return False
+    guid = str(scene.get("guid") or "").strip()
+    asset_path = str(scene.get("assetPath") or "").strip()
+    abs_path = str(scene.get("absolutePath") or scene.get("path") or "").strip()
+    return guid.startswith("untitled:") and not asset_path and not abs_path
+
+
 def _scene_absolute_path(scene: Mapping[str, Any], root: str) -> str:
     """Resolve a Core scene identity that may expose only its assetPath."""
 
+    if is_untitled_scene_identity(scene):
+        return ""
     explicit = scene.get("absolutePath") or scene.get("path")
     if explicit:
         return _under_root(explicit, root, "scene.absolutePath")
@@ -172,8 +183,8 @@ def scene_identity_matches(left: Mapping[str, Any], right: Mapping[str, Any]) ->
     if not isinstance(left, Mapping) or not isinstance(right, Mapping):
         return False
     return bool(left.get("guid")) and left.get("guid") == right.get("guid") and (
-        {key: value for key, value in left.items() if key not in {"revision", "digest"}}
-        == {key: value for key, value in right.items() if key not in {"revision", "digest"}}
+        {key: value for key, value in left.items() if key not in {"revision", "digest", "dirty"}}
+        == {key: value for key, value in right.items() if key not in {"revision", "digest", "dirty"}}
     )
 
 
@@ -225,25 +236,36 @@ def validate_execution_target(
 
     if scope in {"scene", "avatar", "object", "component"}:
         scene = dict(_mapping(target.get("scene"), "scene"))
-        scene_path = _scene_absolute_path(scene, root)
-        if not scene_path.casefold().endswith(".unity"):
-            raise ExecutionTargetError("scene_path_invalid", "ExecutionTarget scene must be a Unity scene asset.")
-        _required_string(scene.get("guid"), "scene.guid")
-        if core_identity is not None:
-            # Revision and digest describe current scene state, not stable
-            # identity. Saves and writes can change them while the loaded scene
-            # remains the same.
-            for target_key, core_key in (("guid", "sceneGuid"),):
-                expected_scene_value = str(core_identity.get(core_key) or "").strip()
-                if expected_scene_value and str(scene.get(target_key)) != expected_scene_value:
-                    raise ExecutionTargetError("scene_identity_mismatch", f"ExecutionTarget scene {target_key} changed.")
-            expected_scene_path = str(core_identity.get("scenePath") or "").strip()
-            if expected_scene_path:
-                expected_scene_path = _under_root(expected_scene_path, root, "scene.absolutePath")
-                if os.path.normcase(scene_path) != os.path.normcase(expected_scene_path):
-                    raise ExecutionTargetError("scene_identity_mismatch", "ExecutionTarget scene path changed.")
-        scene["absolutePath"] = scene_path
-        target["scene"] = scene
+        if is_untitled_scene_identity(scene):
+            _required_string(scene.get("guid"), "scene.guid")
+            if core_identity is not None:
+                expected_scene_value = str(core_identity.get("sceneGuid") or "").strip()
+                if expected_scene_value and str(scene.get("guid")) != expected_scene_value:
+                    raise ExecutionTargetError("scene_identity_mismatch", "ExecutionTarget scene guid changed.")
+            scene["assetPath"] = ""
+            scene["absolutePath"] = ""
+            scene["untitled"] = True
+            target["scene"] = scene
+        else:
+            scene_path = _scene_absolute_path(scene, root)
+            if not scene_path.casefold().endswith(".unity"):
+                raise ExecutionTargetError("scene_path_invalid", "ExecutionTarget scene must be a Unity scene asset.")
+            _required_string(scene.get("guid"), "scene.guid")
+            if core_identity is not None:
+                # Revision and digest describe current scene state, not stable
+                # identity. Saves and writes can change them while the loaded scene
+                # remains the same.
+                for target_key, core_key in (("guid", "sceneGuid"),):
+                    expected_scene_value = str(core_identity.get(core_key) or "").strip()
+                    if expected_scene_value and str(scene.get(target_key)) != expected_scene_value:
+                        raise ExecutionTargetError("scene_identity_mismatch", f"ExecutionTarget scene {target_key} changed.")
+                expected_scene_path = str(core_identity.get("scenePath") or "").strip()
+                if expected_scene_path:
+                    expected_scene_path = _under_root(expected_scene_path, root, "scene.absolutePath")
+                    if os.path.normcase(scene_path) != os.path.normcase(expected_scene_path):
+                        raise ExecutionTargetError("scene_identity_mismatch", "ExecutionTarget scene path changed.")
+            scene["absolutePath"] = scene_path
+            target["scene"] = scene
     if scope == "avatar":
         avatar = dict(_mapping(target.get("avatar"), "avatar"))
         _required_string(avatar.get("globalObjectId"), "avatar.globalObjectId")
@@ -345,22 +367,25 @@ def validate_runtime_execution_target(
     target_scope = _identity_scope_for_target(target_mapping)
     if target_scope != "project":
         scene = _mapping(target_mapping.get("scene"), "scene")
-        scene_path = _scene_absolute_path(scene, root)
-        try:
-            Path(scene_path).stat()
-            meta_lines = Path(scene_path + ".meta").read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeError) as exc:
-            raise ExecutionTargetError(
-                "scene_identity_unavailable",
-                "The bound Unity scene identity cannot be read from disk.",
-            ) from exc
-        guid = next(
-            (line.partition(":")[2].strip() for line in meta_lines if line.startswith("guid:")),
-            "",
-        )
-        if not guid:
-            raise ExecutionTargetError("scene_identity_unavailable", "The bound Unity scene GUID is unavailable.")
-        core["sceneGuid"] = guid
+        if is_untitled_scene_identity(scene):
+            core["sceneGuid"] = str(scene.get("guid") or "").strip()
+        else:
+            scene_path = _scene_absolute_path(scene, root)
+            try:
+                Path(scene_path).stat()
+                meta_lines = Path(scene_path + ".meta").read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeError) as exc:
+                raise ExecutionTargetError(
+                    "scene_identity_unavailable",
+                    "The bound Unity scene identity cannot be read from disk.",
+                ) from exc
+            guid = next(
+                (line.partition(":")[2].strip() for line in meta_lines if line.startswith("guid:")),
+                "",
+            )
+            if not guid:
+                raise ExecutionTargetError("scene_identity_unavailable", "The bound Unity scene GUID is unavailable.")
+            core["sceneGuid"] = guid
     return validate_execution_target(
         value,
         project_root=root,

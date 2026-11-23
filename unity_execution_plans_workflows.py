@@ -121,7 +121,7 @@ def _setup_outfit(params: dict[str, Any]) -> WorkflowPlan:
         "avatarPath": _text(params, "avatar_path", "avatarPath"),
         "outfitPath": _text(params, "outfit_path", "outfitPath"),
         "confirmSetup": True,
-        "saveScene": bool(params.get("save_scene", params.get("saveScene", True))),
+        "saveScene": bool(params.get("save_scene", params.get("saveScene", False))),
     })]
 
 

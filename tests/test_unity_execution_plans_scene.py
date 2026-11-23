@@ -21,9 +21,9 @@ from unity_execution_plans_scene import build_scene_execution_plan
     ("vrcforge_delete_gameobject", {"globalObjectId": "GlobalObjectId_V1-test"}, ("vrc_delete_gameobject", {"gameObjectPath": "", "globalObjectId": "GlobalObjectId_V1-test", "preview": False})),
     ("vrcforge_set_gameobject_active", {"object_path": "A", "isActive": False}, ("vrc_set_gameobject_active", {"gameObjectPath": "A", "active": False, "preview": False})),
     ("vrcforge_instantiate_prefab", {"asset_path": "Assets/X.prefab", "world_position_stays": False}, ("vrc_instantiate_prefab", {"assetPath": "Assets/X.prefab", "guid": "", "parentPath": "", "name": "", "worldPositionStays": False, "preview": False})),
-    ("vrcforge_duplicate_scene_object", {"projectPath": "D:/Project", "sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body", "targetParentScenePath": "Assets/A.unity", "targetParentPath": "Avatar", "targetName": "BodyCopy", "preserveWorldTransform": True}, ("vrc_duplicate_scene_object", {"sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body", "targetParentScenePath": "Assets/A.unity", "targetParentPath": "Avatar", "targetName": "BodyCopy", "preserveWorldTransform": True, "preview": False, "saveScene": True, "overwrite": False})),
+    ("vrcforge_duplicate_scene_object", {"projectPath": "D:/Project", "sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body", "targetParentScenePath": "Assets/A.unity", "targetParentPath": "Avatar", "targetName": "BodyCopy", "preserveWorldTransform": True}, ("vrc_duplicate_scene_object", {"sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body", "targetParentScenePath": "Assets/A.unity", "targetParentPath": "Avatar", "targetName": "BodyCopy", "preserveWorldTransform": True, "preview": False, "saveScene": False, "overwrite": False})),
     ("vrcforge_unpack_prefab", {"gameObjectPath": "A"}, ("vrc_unpack_prefab", {"gameObjectPath": "A", "mode": "completely", "preview": False})),
-    ("vrcforge_toggle_scene_object", {"object_path": "A", "active": True}, ("vrc_toggle_scene_object", {"objectPath": "A", "active": True, "saveAssets": True})),
+    ("vrcforge_toggle_scene_object", {"object_path": "A", "active": True}, ("vrc_toggle_scene_object", {"objectPath": "A", "active": True, "saveAssets": False})),
     ("vrcforge_toggle_scene_object", {"object_path": "A", "active": False, "saveAssets": False}, ("vrc_toggle_scene_object", {"objectPath": "A", "active": False, "saveAssets": False})),
 ])
 def test_scene_handler_argument_projection(target, arguments, expected):
@@ -173,13 +173,17 @@ def test_avatar_descriptor_eye_look_copy_is_reference_preserving_and_enable_flag
     assert "ApplyDescriptorReferenceRemap(descriptor, eyeLookReferenceRemap)" in descriptor_source
     assert 'descriptor.enableEyeLook = @params["eyeLookEnabled"].Value<bool>();' in source
     assert 'SetMemberIfExists(boxedEyeSettings, "enableEyeLook"' not in source
-    assert "ComponentCrudCore.ResolveSavedSceneFor" in descriptor_source
+    assert "ComponentCrudCore.ResolveSceneForWrite" in descriptor_source or "ComponentCrudCore.ResolveSavedSceneFor" in descriptor_source
     assert "Undo.IncrementCurrentGroup" in descriptor_source
-    assert "ComponentCrudCore.SaveAndResolveScene" in descriptor_source
+    assert "ComponentCrudCore.MarkSceneDirtyAndResolve" in descriptor_source
     assert "EditorJsonUtility.ToJson" in descriptor_source
     assert "ComponentCrudCore.RestoreFailedMutation" in descriptor_source
-    assert "sceneSaved = true" in descriptor_source
-    assert "persistedReadback = true" in descriptor_source
+    assert "EditorSceneManager.SaveScene" not in descriptor_source
+    assert "sceneSaved = false" in descriptor_source
+    assert "inMemoryReadback = true" in descriptor_source
+    assert "readbackVerified = true" in descriptor_source
+    assert "persistedReadback = false" in descriptor_source
+    assert "SceneObjectCopyCore.SceneNotSavedNotice" in descriptor_source
     assert "committed = true" in descriptor_source
 
 

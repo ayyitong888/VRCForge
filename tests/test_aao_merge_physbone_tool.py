@@ -68,7 +68,8 @@ def test_aao_merge_physbone_preview_is_zero_write_and_apply_is_receipt_bound() -
 def test_aao_merge_physbone_save_readback_and_failure_restore_are_explicit() -> None:
     text = source()
     for fragment in (
-        "EditorSceneManager.SaveScene",
+        "EditorSceneManager.MarkSceneDirty",
+        "SceneObjectCopyCore.SceneNotSavedNotice",
         "Independent post-write readback",
         "ResolveUniqueGameObject",
         "ReadConfiguredState",
@@ -80,6 +81,7 @@ def test_aao_merge_physbone_save_readback_and_failure_restore_are_explicit() -> 
         '"not_started_or_restored"',
     ):
         assert fragment in text
+    assert "EditorSceneManager.SaveScene" not in text
 
 
 def test_aao_merge_physbone_is_create_only_and_version_bounded() -> None:

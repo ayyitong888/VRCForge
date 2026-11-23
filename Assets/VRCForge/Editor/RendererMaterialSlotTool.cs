@@ -84,17 +84,18 @@ namespace VRCForge.Editor
                     RequireApplyFields(parameters, target, scene, componentId, slot, beforeEvidence, materialEvidence);
                     Undo.IncrementCurrentGroup();
                     undoGroup = Undo.GetCurrentGroup();
-                    Undo.SetCurrentGroupName("Set VRCForge renderer material slot");
-                    Undo.RegisterCompleteObjectUndo(target.Renderer, "Set VRCForge renderer material slot");
+                    Undo.SetCurrentGroupName("VRCForge: Set Renderer Material Slot");
+                    Undo.RegisterCompleteObjectUndo(target.Renderer, "VRCForge: Set Renderer Material Slot");
                     mutationStarted = true;
                     slots[slot] = newMaterial;
                     target.Renderer.sharedMaterials = slots;
                     EditorSceneManager.MarkSceneDirty(scene.Scene);
-                    if (!EditorSceneManager.SaveScene(scene.Scene))
-                        throw new InvalidOperationException("The exact renderer scene could not be saved.");
                     VerifySlots(target.Renderer, beforeSlots, slot, materialEvidence);
-                    var receipt = Payload(target, slot, beforeEvidence, materialEvidence, true, true, true, true, true);
-                    return VRCForgeToolResult.Completed("Renderer material slot replaced and persisted.", receipt);
+                    Undo.CollapseUndoOperations(undoGroup);
+                    var receipt = Payload(target, slot, beforeEvidence, materialEvidence, true, true, true, false, true);
+                    return VRCForgeToolResult.Completed(
+                        "Renderer material slot updated in memory (" + SceneObjectCopyCore.SceneNotSavedNotice + ").",
+                        receipt);
                 }
                 return VRCForgeToolResult.Completed(
                     "Renderer material slot preconditions verified; no mutation performed.",
@@ -110,19 +111,17 @@ namespace VRCForge.Editor
                     try
                     {
                         if (undoGroup >= 0) Undo.RevertAllDownToGroup(undoGroup);
-                        if (target == null || target.Scene == null || !EditorSceneManager.SaveScene(target.Scene.Scene))
-                            throw new InvalidOperationException("The restored renderer scene could not be saved.");
                         Target restoredTarget;
-                        ResolveTarget(parameters?["rendererPath"]?.ToString() ?? "", parameters?["rendererComponentId"]?.ToString() ?? "", out restoredTarget);
+                        ResolveTarget(parameters?["rendererPath"]?.ToString() ?? "", parameters?["rendererComponentId"]?.ToString() ?? "", out restoredTarget, target?.Scene);
                         if (restoredTarget.Renderer.sharedMaterials.Select(MaterialIdentity).SequenceEqual(beforeSlots))
-                            return VRCForgeToolResult.Failed("Renderer material slot apply failed; Undo restored the verified renderer slots.",
-                                new { schema = ResultSchema, mutationStarted = true, applied = false, committed = false, sceneSaved = false, persistedReadback = false, restored = true });
+                            return VRCForgeToolResult.Failed("Renderer material slot apply failed; Undo restored the in-memory renderer slots.",
+                                new { schema = ResultSchema, mutationStarted = true, applied = false, committed = false, sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, restored = true });
                     }
                     catch { }
                 }
                 return VRCForgeToolResult.FailedWithException(exception.Message,
                     exception,
-                    new { schema = ResultSchema, mutationStarted, applied = false, committed = false, sceneSaved = false, persistedReadback = false, restored = mutationStarted ? (bool?)false : null });
+                    new { schema = ResultSchema, mutationStarted, applied = false, committed = false, sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, restored = mutationStarted ? (bool?)false : null });
             }
         }
 
@@ -133,7 +132,11 @@ namespace VRCForge.Editor
             return new
             {
                 schema = ResultSchema, operation = "set_renderer_material_slot", preview = !started,
-                mutationStarted = started, applied, committed, sceneSaved = saved, persistedReadback = readback,
+                mutationStarted = started, applied, committed, saved, sceneSaved = saved,
+                inMemoryReadback = started && readback, readbackVerified = started && readback,
+                persistedReadback = false,
+                persistenceState = started ? "in_memory" : "preview",
+                sceneSaveNotice = started ? SceneObjectCopyCore.SceneNotSavedNotice : "",
                 projectPath = Directory.GetParent(Application.dataPath).FullName,
                 rendererPath = identity.rendererPath, rendererComponentId = identity.componentId,
                 rendererComponentType = identity.componentType, rendererComponentIndex = identity.componentIndex,
@@ -164,7 +167,9 @@ namespace VRCForge.Editor
         internal static SavedSceneSnapshot ResolveTarget(string rendererPath, string componentId, out Target output, SavedSceneSnapshot observedScene = null)
         {
             var scenePath = FindScenePath(rendererPath);
-            var scene = observedScene != null && observedScene.Path == scenePath
+            var scene = observedScene != null
+                && (observedScene.Path == scenePath
+                    || (observedScene.IsUntitled && scenePath == "untitled:" + observedScene.Handle))
                 ? observedScene
                 : SceneObjectCopyCore.ResolveSavedSceneOwner(scenePath, "renderer scene");
             var gameObject = SceneObjectCopyCore.ResolveUniqueGameObject(scene.Scene, rendererPath, "renderer path");
@@ -183,12 +188,17 @@ namespace VRCForge.Editor
         }
         internal static string FindScenePath(string rendererPath)
         {
-            var matches = Enumerable.Range(0, SceneManager.sceneCount).Select(SceneManager.GetSceneAt).Where(s => s.IsValid() && s.isLoaded && s.path.Length > 0).Select(s => s.path).Distinct(StringComparer.Ordinal).ToList();
+            var loaded = Enumerable.Range(0, SceneManager.sceneCount)
+                .Select(SceneManager.GetSceneAt)
+                .Where(s => s.IsValid() && s.isLoaded)
+                .ToList();
             var path = rendererPath ?? "";
             var root = path.Split('/')[0];
-            var candidate = matches.FirstOrDefault(s => SceneManager.GetSceneByPath(s).GetRootGameObjects().Count(g => g.name == root) == 1);
-            if (candidate == null || matches.Count(s => SceneManager.GetSceneByPath(s).GetRootGameObjects().Any(g => g.name == root)) != 1) throw new InvalidOperationException("rendererPath does not select exactly one loaded scene hierarchy.");
-            return candidate;
+            var withRoot = loaded.Where(s => s.GetRootGameObjects().Any(g => g.name == root)).ToList();
+            if (withRoot.Count != 1 || withRoot[0].GetRootGameObjects().Count(g => g.name == root) != 1)
+                throw new InvalidOperationException("rendererPath does not select exactly one loaded scene hierarchy.");
+            var candidate = withRoot[0];
+            return string.IsNullOrEmpty(candidate.path) ? "untitled:" + candidate.handle : candidate.path;
         }
         internal static MaterialEvidence ReadMaterial(string path, string label)
         {
@@ -225,7 +235,8 @@ namespace VRCForge.Editor
                 ? expectsNull && !new[] { "expectedBeforeMaterialAssetPath", "expectedBeforeMaterialGuid", "expectedBeforeMaterialLocalId" }.Any(key => p.Property(key) != null)
                 : nullEvidence == null && Required(p, "expectedBeforeMaterialAssetPath") == before.Path
                     && Required(p, "expectedBeforeMaterialGuid") == before.Guid && p["expectedBeforeMaterialLocalId"]?.Value<long>() == before.LocalId;
-            if (Required(p, "expectedScenePath").Replace('\\', '/') != s.Path || Required(p, "expectedSceneGuid") != s.Guid
+            var expectedScenePath = (p?["expectedScenePath"]?.ToString()?.Trim() ?? "").Replace('\\', '/');
+            if (expectedScenePath != s.Path || Required(p, "expectedSceneGuid") != s.Guid
                 || p["expectedSceneHandle"]?.Value<int>() != s.Handle || Required(p, "expectedRendererComponentType") != t.Identity.componentType
                 || p["expectedRendererComponentIndex"]?.Value<int>() != t.Identity.componentIndex || Required(p, "rendererComponentId") != id
                 || p["slotIndex"]?.Value<int>() != slot || Required(p, "expectedNewMaterialGuid") != next.Guid

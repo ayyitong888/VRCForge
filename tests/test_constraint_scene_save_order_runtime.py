@@ -1,4 +1,4 @@
-"""Execute real constraint save sections with deferred Undo; not live Unity proof."""
+"""Execute ConstraintSourceTool in-memory scene dirtying and Undo flushing; not live Unity proof."""
 import json
 import os
 from pathlib import Path
@@ -10,17 +10,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("method,next_marker", [
-    ("private static object Apply(", "var readback = CaptureSnapshot("),
-    ("private static bool TryRestoreBeforeSources(", "var restored = CaptureSnapshot("),
-])
-def test_constraint_save_flushes_deferred_undo(tmp_path, method, next_marker):
-    path = "Assets/VRCForge/Editor/ConstraintSourceTool.cs"
-    revision = os.environ.get("VRCFORGE_CONSTRAINT_SAVE_GIT_REF")
-    source = (subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT,
-              text=True, encoding="utf-8") if revision else (ROOT / path).read_text(encoding="utf-8"))
-    start = source.index("EditorUtility.SetDirty(snapshot.Component);", source.index(method))
-    section = source[start:source.index(next_marker, start)]
+def test_constraint_save_flushes_deferred_undo(tmp_path):
+    source = (ROOT / "Assets/VRCForge/Editor/ConstraintSourceTool.cs").read_text(encoding="utf-8")
+    assert "EditorSceneManager.SaveScene" not in source
+    assert "Undo.FlushUndoRecordObjects();" in source
+    assert "EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);" in source
+    assert "Undo.RevertAllDownToGroup(undoGroup);" in source
+    assert "SceneObjectCopyCore.SceneNotSavedNotice" in source
+
+    start = source.index("EditorUtility.SetDirty(snapshot.Component);", source.index("private static object Apply("))
+    section = source[start:source.index("var readback = CaptureSnapshot(", start)]
     code = r'''
 using System;
 class Scene { public bool dirty; }
@@ -28,38 +27,24 @@ class Saved { public Scene Scene = new Scene(); }
 class Snapshot { public object Component = new object(); public Saved Scene = new Saved(); }
 class EditorUtility { public static void SetDirty(object value) {} }
 class Undo {
- public static bool pending;
- public static void FlushUndoRecordObjects() {
-  if(pending) Probe.snapshot.Scene.Scene.dirty = true;
-  pending = false;
- }
+ public static bool pending, flushed;
+ public static void FlushUndoRecordObjects() { flushed = true; pending = false; }
 }
 class EditorSceneManager {
- public static bool Fail;
+ public static int SceneSaves;
  public static void MarkSceneDirty(Scene scene) { scene.dirty = true; }
- public static bool SaveScene(Scene scene) {
-  if(Fail) return false;
-  scene.dirty = false; return true;
- }
-}
-class ConstraintSourceToolException : Exception {
- public ConstraintSourceToolException(string message) : base(message) {}
+ public static bool SaveScene(Scene scene) { SceneSaves++; return true; }
 }
 class Probe {
  public static Snapshot snapshot = new Snapshot();
- static bool Save() {
+ static void ApplyInMemory() {
 ''' + section + r'''
- return true;
  }
  static int Main() {
   Undo.pending = true;
-  if(!Save()) throw new Exception("valid save rejected");
-  Undo.FlushUndoRecordObjects();
-  if(snapshot.Scene.Scene.dirty) throw new Exception("saved scene became dirty after deferred Undo");
-  EditorSceneManager.Fail = true;
-  bool rejected = false;
-  try { rejected = !Save(); } catch(ConstraintSourceToolException) { rejected = true; }
-  if(!rejected) throw new Exception("save failure accepted");
+  ApplyInMemory();
+  if(!Undo.flushed || !snapshot.Scene.Scene.dirty || EditorSceneManager.SceneSaves != 0)
+   throw new Exception("expected flushed in-memory dirty scene without SaveScene");
   return 0;
  }
 }

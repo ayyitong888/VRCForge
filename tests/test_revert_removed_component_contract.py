@@ -51,16 +51,20 @@ def test_preview_precedes_mutation_and_reports_source_and_count_identity() -> No
 
 def test_apply_uses_official_revert_undo_save_and_persisted_exact_readback() -> None:
     assert "Undo.IncrementCurrentGroup();" in TOOL
-    assert "Undo.SetCurrentGroupName(\"Revert VRCForge removed component override\");" in TOOL
+    assert 'Undo.SetCurrentGroupName("VRCForge: Revert Removed Component Override");' in TOOL
     assert "InteractionMode.UserAction" in TOOL
-    assert "ComponentCrudCore.SaveAndResolveScene(beforeScene)" in TOOL
+    assert "ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)" in TOOL
+    assert "EditorSceneManager.SaveScene" not in TOOL
     assert "SceneObjectCopyCore.ResolveUniqueGameObject(" in TOOL
     assert "afterComponents.Length != beforeComponentCount + 1" in TOOL
     assert "afterRemoved.TotalCount != beforeRemoved.TotalCount - 1" in TOOL
     assert "afterRemoved.TypeCount != beforeRemoved.TypeCount - 1" in TOOL
     assert "restoredComponents.Length != 1" in TOOL
-    assert "afterScene.FileDigest == beforeScene.FileDigest" in TOOL
-    assert 'persistedReadback = true' in TOOL
+    assert "inMemoryReadback = true" in TOOL
+    assert "readbackVerified = true" in TOOL
+    assert "persistedReadback = false" in TOOL
+    assert "sceneSaved = false" in TOOL
+    assert "SceneObjectCopyCore.SceneNotSavedNotice" in TOOL
     assert 'commitState = "committed"' in TOOL
 
 

@@ -183,12 +183,18 @@ def test_readback_treats_post_save_editor_dirty_as_pending_and_rejects_count_mis
         _write_result(),
         lambda _request: dirty,
     )
-    # ExecuteAlways components can legitimately dirty a scene after SaveScene;
-    # the component exists, but a fresh dirty scene must not be called committed.
+    # Ordinary scene writes modify the open scene in memory without auto-saving,
+    # so a dirty scene with verified readback completes in_memory rather than pending.
     assert result["ok"] is True
     assert result["verified"] is True
-    assert result["pending"] is True
-    assert result["commitState"] == "pending"
+    assert result["sceneSaved"] is False
+    assert result["inMemoryReadback"] is True
+    assert result["readbackVerified"] is True
+    assert result["persistedReadback"] is False
+    assert result["persistenceState"] == "in_memory"
+    assert result["commitState"] == "committed"
+    assert result["pending"] is False
+    assert result["sceneSaveNotice"] == "改动在内存里，场景还没保存"
 
     mismatched = _inspection()
     mismatched["count"] = 2
@@ -412,14 +418,20 @@ def test_sync_delayed_editor_update_verifies_bindings_but_preserves_pending_save
     )
     assert result["ok"] is True
     assert result["verified"] is True
-    assert result["pending"] is True
-    assert result["commitState"] == "pending"
-    assert result.get("committed") is not True
+    assert result["sceneSaved"] is False
+    assert result["inMemoryReadback"] is True
+    assert result["readbackVerified"] is True
+    assert result["persistedReadback"] is False
+    assert result["persistenceState"] == "in_memory"
+    assert result["pending"] is False
+    assert result["commitState"] == "committed"
+    assert result["sceneSaveNotice"] == "改动在内存里，场景还没保存"
     assert result["readback"]["fields"] == request["fields"]
     assert reads[0]["propertyPath"] == "Bindings"
     outcome = normalize_agent_tool_result(result, fallback_summary="MA Sync configuration", write=True)
-    assert outcome["status"] != "failed", outcome
-    assert outcome.get("commitState") != "committed"
+    assert outcome["status"] == "ok", outcome
+    assert outcome.get("commitState") == "complete"
+    assert outcome.get("persistenceState") == "in_memory"
 
 
 def test_sync_dirty_scene_does_not_bypass_mismatched_binding_readback() -> None:
@@ -478,10 +490,17 @@ def test_verified_sync_pending_save_does_not_fail_approval_or_create_recovery_lo
     assert applied["ok"] is True, applied
     assert applied["approval"]["status"] == "applied"
     assert applied["result"]["verified"] is True
-    assert applied["result"]["pending"] is True
-    assert applied["result"]["commitState"] == "pending"
-    assert applied["outcome"]["status"] != "failed"
-    assert applied["outcome"].get("commitState") != "committed"
+    assert applied["result"]["sceneSaved"] is False
+    assert applied["result"]["inMemoryReadback"] is True
+    assert applied["result"]["readbackVerified"] is True
+    assert applied["result"]["persistedReadback"] is False
+    assert applied["result"]["persistenceState"] == "in_memory"
+    assert applied["result"]["pending"] is False
+    assert applied["result"]["commitState"] == "committed"
+    assert applied["result"]["sceneSaveNotice"] == "改动在内存里，场景还没保存"
+    assert applied["outcome"]["status"] == "ok"
+    assert applied["outcome"].get("commitState") == "complete"
+    assert applied["outcome"].get("persistenceState") == "in_memory"
     assert "writeFailure" not in applied
     assert applied["checkpoint"]["ok"] is True
     assert not gateway.approval_transactions._ports.checkpoint.active_apply_recoveries()

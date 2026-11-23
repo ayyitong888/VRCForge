@@ -185,7 +185,7 @@ def test_authoritative_preview_binds_every_identity_and_preserves_list_order() -
     assert arguments["expectedTargetSourcesDigest"] == compute_sources_digest(preview_payload()["targetSources"])
     assert [item["sourcePath"] for item in arguments["sources"]] == ["Avatar/SourceA", "Avatar/SourceB"]
     assert arguments["preview"] is False
-    assert arguments["saveScene"] is True
+    assert arguments["saveScene"] is False
     assert approval["schema"] == APPROVAL_PREVIEW_SCHEMA
     assert approval["rollbackRequired"] is True
     assert approval["change"]["wouldChange"] is True
@@ -200,11 +200,8 @@ def test_authoritative_preview_binds_every_identity_and_preserves_list_order() -
         lambda value: value.update(verified=False),
         lambda value: value.update(changed=True),
         lambda value: value.update(saved=True),
-        lambda value: value.update(sceneDirtyAfter=True),
         lambda value: value.update(sceneFileDigestAfter="a" * 64),
         lambda value: value.update(sceneMetaDigestAfter="a" * 64),
-        lambda value: value.update(sceneFileLinkCount=2),
-        lambda value: value.update(sceneMetaLinkCount=2),
         lambda value: value.update(projectPath="D:/OtherProject"),
         lambda value: value.update(scenePath="Assets/Other.unity"),
         lambda value: value.update(gameObjectPath="Avatar/Other"),
@@ -237,7 +234,7 @@ def test_noop_preview_is_valid_but_still_uses_the_supervised_apply_contract() ->
     )
 
     assert canonical["arguments"]["preview"] is False
-    assert canonical["arguments"]["saveScene"] is True
+    assert canonical["arguments"]["saveScene"] is False
     assert approval["change"]["wouldChange"] is False
 
 

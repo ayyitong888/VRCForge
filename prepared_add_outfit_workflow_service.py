@@ -429,7 +429,7 @@ class PreparedAddOutfitStateBuilder:
                 "outfitPath": outfit_path,
                 "confirmSetup": True,
                 "saveScene": _workflow_bool(
-                    normalized, ("save_scene", "saveScene"), True
+                    normalized, ("save_scene", "saveScene"), False
                 ),
             }
             if continuation_nonce:
@@ -897,12 +897,25 @@ class PreparedAddOutfitApprovedWriteService:
                 receipt.get("persistedReadback") is True
                 for receipt in step_receipts
             )
+            readback_verified = all(
+                receipt.get("persistedReadback") is True
+                or (receipt.get("inMemoryReadback") is True and receipt.get("readbackVerified") is True)
+                for receipt in step_receipts
+            )
+            in_memory_readback = any(
+                receipt.get("inMemoryReadback") is True for receipt in step_receipts
+            ) or not (scene_saved and persisted_readback)
             return {
                 "ok": True,
                 "preview": False,
                 "verified": True,
+                "saved": scene_saved and persisted_readback,
                 "sceneSaved": scene_saved,
+                "inMemoryReadback": in_memory_readback,
+                "readbackVerified": readback_verified,
                 "persistedReadback": persisted_readback,
+                "persistenceState": "persisted" if scene_saved and persisted_readback else "in_memory",
+                **({} if scene_saved and persisted_readback else {"sceneSaveNotice": "改动在内存里，场景还没保存"}),
                 "readback": final_object,
                 "mutationStarted": True,
                 "committed": True,

@@ -272,7 +272,7 @@ def test_authoritative_preview_binds_scene_component_and_compatibility(arguments
 
     arguments = canonical["arguments"]
     assert arguments["preview"] is False
-    assert arguments["saveScene"] is True
+    assert arguments["saveScene"] is False
     assert arguments["expectedSceneGuid"] == "1" * 32
     assert arguments["expectedSceneHandle"] == -1322
     assert arguments["expectedSceneFileDigest"] == "2" * 64
@@ -363,7 +363,6 @@ def test_assembly_digest_rejects_missing_or_malformed_values(value: str) -> None
         lambda payload: payload.update({"saved": True}),
         lambda payload: payload.update({"mutationCount": 1}),
         lambda payload: payload["scene"].update({"fileDigestAfter": "9" * 64}),
-        lambda payload: payload["scene"].update({"dirtyAfter": True}),
         lambda payload: payload["host"].update({"existingFeatureCount": 1}),
         lambda payload: payload["host"].update({"componentType": "arbitrary.type"}),
         lambda payload: payload.update({"wouldChange": False}),
@@ -449,11 +448,13 @@ def test_csharp_domain_is_fixed_schema_public_api_only() -> None:
         "Undo.RegisterCreatedObjectUndo",
         "SceneObjectCopyCore.ReadStableAssetEvidence",
         "snapshot.ToPayload(snapshot.Scene)",
-        "EditorSceneManager.SaveScene",
+        "EditorSceneManager.MarkSceneDirty",
+        "SceneObjectCopyCore.SceneNotSavedNotice",
         "CreateNew",
         "checkpointRestoreRequired",
     ):
         assert fragment in source
+    assert "EditorSceneManager.SaveScene" not in source
     for forbidden in (
         "GetMethod(methodName",
         "GetType(typeName",
@@ -464,8 +465,7 @@ def test_csharp_domain_is_fixed_schema_public_api_only() -> None:
     ):
         assert forbidden not in source
 
-    assert "NormalizeScenePath(scene.path)" not in source
-    assert "(scene.path ?? string.Empty).Replace('\\\\', '/')" in source
+    assert "SceneObjectCopyCore.ResolveSavedScene(" in source
     assert "package.version != ExpectedPackageVersion" not in source
     assert "ComputePackageTreeEvidence" not in source
     assert "ValidatePublicApiSurface" in source

@@ -20,7 +20,13 @@ def test_add_outfit_only_returns_verified_persisted_receipt_after_full_readback(
     for field in (
         'schema = "vrcforge.wardrobe_outfit_write.receipt.v1"',
         "verified = true",
-        "persistedReadback = true",
+        "saved = !touchedScene",
+        "sceneSaved = false",
+        "inMemoryReadback = touchedScene",
+        "readbackVerified = true",
+        "persistedReadback = !touchedScene",
+        'persistenceState = touchedScene ? "in_memory" : "persisted"',
+        "sceneSaveNotice = touchedScene ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty",
         "committed = true",
         'commitState = "committed"',
         "readback =",
@@ -84,10 +90,10 @@ def test_wardrobe_verifier_calls_match_types_and_checks_prefab_override_identity
     mutation = source.index("mutationStarted = true;")
     assert capture < mutation
     verifier = _extract_method(source, "VerifySceneDefaultReadback")
-    assert "!u!1001 &" in verifier
-    assert "sourceFileId" in verifier and "m_IsActive" in verifier
-    assert 'expectedStates[item.Key] ? "1" : "0"' in verifier
-    assert '" + expectedValue' in verifier
+    assert "inMemory = true" in verifier
+    assert "sceneSaved = false" in verifier
+    assert "activeSelf" in verifier
+    assert "!u!1001 &" not in verifier
 
 
 def _capture_prefab_instance_id(object_id: int, prefab_id: int):

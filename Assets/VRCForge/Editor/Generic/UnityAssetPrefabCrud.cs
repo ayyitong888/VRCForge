@@ -219,6 +219,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Renderer page size, 1..128; default 64. Slots are returned completely or the response fails its size bound.", IsRequired = false)]
             public int rendererLimit { get; set; } = 64;
 
+            [VRCForgeInput("If true and the target .unity scene or .prefab is currently open in the Unity Editor, return live in-memory hierarchy/component inspection.", IsRequired = false)]
+            public bool includeLiveInspection { get; set; } = false;
+
             [VRCForgeInput("Exact signed decimal Unity local file ID of a persistent imported TextAsset child.", IsRequired = false)]
             public string localFileId { get; set; } = "";
 
@@ -240,6 +243,7 @@ namespace VRCForge.Editor
                 var request = @params ?? new JObject();
                 if ((request["includeObjects"] != null && request["includeObjects"].Type != JTokenType.Boolean)
                     || (request["includeRendererMaterials"] != null && request["includeRendererMaterials"].Type != JTokenType.Boolean)
+                    || (request["includeLiveInspection"] != null && request["includeLiveInspection"].Type != JTokenType.Boolean)
                     || (request["rendererOffset"] != null && request["rendererOffset"].Type != JTokenType.Integer)
                     || (request["rendererLimit"] != null && request["rendererLimit"].Type != JTokenType.Integer)
                     || (request["objectOffset"] != null && request["objectOffset"].Type != JTokenType.Integer)
@@ -295,12 +299,19 @@ namespace VRCForge.Editor
 
                 var prefabAssetType = PrefabUtility.GetPrefabAssetType(asset);
                 var isPrefab = prefabAssetType != PrefabAssetType.NotAPrefab && asset is GameObject;
+                TryBuildOpenEditorState(
+                    path,
+                    p.includeLiveInspection,
+                    out var isOpenInEditor,
+                    out var isOpenDirtyInEditor,
+                    out var openPrefabRoot,
+                    out var liveInspection);
                 string prefabRootName = null;
                 int prefabChildCount = 0;
                 int prefabComponentCount = 0;
                 if (isPrefab)
                 {
-                    var root = (GameObject)asset;
+                    var root = openPrefabRoot != null ? openPrefabRoot : (GameObject)asset;
                     prefabRootName = root.name;
                     prefabChildCount = root.transform.childCount;
                     prefabComponentCount = root.GetComponents<Component>().Count(c => c != null);
@@ -323,27 +334,36 @@ namespace VRCForge.Editor
                     prefabAssetType = prefabAssetType.ToString(),
                     prefabRootName,
                     prefabChildCount,
-                    prefabComponentCount
+                    prefabComponentCount,
+                    isOpenInEditor,
+                    isOpenDirtyInEditor
                 };
                 if (p.importedTextSearch != null && string.IsNullOrWhiteSpace(p.localFileId))
                     throw new InvalidOperationException("importedTextSearch requires an exact localFileId.");
                 if (p.importedTextSearch == null && !string.IsNullOrWhiteSpace(p.localFileId))
                     throw new InvalidOperationException("localFileId requires importedTextSearch.");
-                if (p.includeObjects || p.includeRendererMaterials || p.importedTextSearch != null)
+                if (p.includeObjects || p.includeRendererMaterials || p.importedTextSearch != null || (p.includeLiveInspection && liveInspection != null))
                 {
                     var expanded = JObject.FromObject(payload);
+                    if (p.includeLiveInspection && liveInspection != null)
+                        expanded["liveInspection"] = liveInspection;
                     if (p.includeObjects)
                         expanded["objectListing"] = ReadObjectListing(path, p.objectOffset, p.objectLimit);
                     if (p.includeRendererMaterials)
                     {
                         if (!isPrefab) throw new InvalidOperationException("Renderer material inspection requires a prefab GameObject asset.");
-                        expanded["rendererMaterialListing"] = ReadRendererMaterialListing((GameObject)asset, p.rendererOffset, p.rendererLimit);
+                        var rendererRoot = openPrefabRoot != null ? openPrefabRoot : (GameObject)asset;
+                        expanded["rendererMaterialListing"] = ReadRendererMaterialListing(rendererRoot, p.rendererOffset, p.rendererLimit);
                     }
                     if (p.importedTextSearch != null)
                         expanded["importedTextSearch"] = ReadImportedTextSearch(path, resolvedGuid, p.localFileId, p.importedTextSearch);
                     if (System.Text.Encoding.UTF8.GetByteCount(expanded.ToString(Newtonsoft.Json.Formatting.None)) > 256 * 1024)
                         throw new InvalidOperationException("Asset inspection response exceeds 256 KiB; request a smaller objectLimit or rendererLimit.");
-                    return VRCForgeToolResult.Completed("Read a bounded asset object page without importing or saving.", expanded);
+                    return VRCForgeToolResult.Completed(
+                        isOpenInEditor && liveInspection != null
+                            ? "Read live in-memory state from the open Unity Editor without parsing stale disk files."
+                            : "Read a bounded asset object page without importing or saving.",
+                        expanded);
                 }
                 return VRCForgeToolResult.Completed(
                     $"Asset '{asset.name}' ({(type != null ? type.Name : "unknown")}) at '{path}'.",
@@ -353,6 +373,114 @@ namespace VRCForge.Editor
             {
                 return VRCForgeToolResult.FailedWithException($"Get asset info failed: {ex.Message}", ex);
             }
+        }
+
+        private static void TryBuildOpenEditorState(
+            string assetPath,
+            bool includeLiveInspection,
+            out bool isOpenInEditor,
+            out bool isOpenDirtyInEditor,
+            out GameObject openPrefabRoot,
+            out JObject liveInspection)
+        {
+            isOpenInEditor = false;
+            isOpenDirtyInEditor = false;
+            openPrefabRoot = null;
+            liveInspection = null;
+            var normalized = AssetPrefabCore.NormalizeAssetPath(assetPath);
+            if (normalized.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+            {
+                for (var index = 0; index < UnityEngine.SceneManagement.SceneManager.sceneCount; index++)
+                {
+                    var scene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(index);
+                    if (!scene.IsValid() || !scene.isLoaded) continue;
+                    var scenePath = AssetPrefabCore.NormalizeAssetPath(scene.path);
+                    if (!string.Equals(scenePath, normalized, StringComparison.OrdinalIgnoreCase)) continue;
+                    isOpenInEditor = true;
+                    isOpenDirtyInEditor = scene.isDirty;
+                    if (includeLiveInspection)
+                        liveInspection = BuildLiveMemoryInspection(normalized, scene.GetRootGameObjects(), scene.isDirty);
+                    return;
+                }
+                return;
+            }
+            if (normalized.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+            {
+                var stage = PrefabStageUtility.GetCurrentPrefabStage();
+                if (stage != null && stage.prefabContentsRoot != null
+                    && string.Equals(AssetPrefabCore.NormalizeAssetPath(stage.assetPath), normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    isOpenInEditor = true;
+                    isOpenDirtyInEditor = stage.scene.isDirty;
+                    openPrefabRoot = stage.prefabContentsRoot;
+                    if (includeLiveInspection)
+                        liveInspection = BuildLiveMemoryInspection(normalized, new[] { openPrefabRoot }, stage.scene.isDirty);
+                }
+            }
+        }
+
+        private static JObject BuildLiveMemoryInspection(string assetPath, GameObject[] roots, bool sceneDirty)
+        {
+            var gameObjectCount = 0;
+            var componentCount = 0;
+            var rootNames = new JArray();
+            var findings = new JArray();
+            var pending = new Stack<Transform>();
+            if (roots != null)
+            {
+                foreach (var root in roots)
+                {
+                    if (root == null) continue;
+                    if (rootNames.Count < 128) rootNames.Add(root.name);
+                    pending.Push(root.transform);
+                }
+            }
+            while (pending.Count > 0)
+            {
+                var current = pending.Pop();
+                if (current == null) continue;
+                gameObjectCount++;
+                var components = current.GetComponents<Component>();
+                foreach (var component in components)
+                {
+                    if (component == null)
+                    {
+                        if (findings.Count < 128)
+                        {
+                            findings.Add(new JObject
+                            {
+                                ["severity"] = "error",
+                                ["code"] = "missing_script_reference",
+                                ["gameObjectPath"] = ComponentCrudCore.GetHierarchyPath(current),
+                            });
+                        }
+                    }
+                    else
+                    {
+                        componentCount++;
+                    }
+                }
+                for (var childIndex = current.childCount - 1; childIndex >= 0; childIndex--)
+                {
+                    pending.Push(current.GetChild(childIndex));
+                }
+            }
+            var status = findings.Count > 0 ? "errors_found" : "no_findings_in_checked_scope";
+            return new JObject
+            {
+                ["assetPath"] = assetPath,
+                ["source"] = "unity_live_memory",
+                ["isOpenInEditor"] = true,
+                ["sceneDirty"] = sceneDirty,
+                ["gameObjectCount"] = gameObjectCount,
+                ["componentCount"] = componentCount,
+                ["objectCount"] = gameObjectCount + componentCount,
+                ["rootNames"] = rootNames,
+                ["findings"] = findings,
+                ["status"] = status,
+                ["unityLoadVerified"] = true,
+                ["mutationStarted"] = false,
+            };
         }
 
         private static JObject ReadScriptCompilation(string path)
@@ -813,13 +941,12 @@ namespace VRCForge.Editor
                     continuationReserved = true;
                 }
 
-                // Require a clean saved scene and isolate this operation from prior Undo work.
-                beforeScene = SceneObjectCopyCore.ResolveSavedScene(scenePath, "prefab target scene");
+                beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(scene, "prefab target scene");
                 transformSnapshot = TransformPreservationSnapshot.Capture(
                     TransformPreservationSnapshot.FindHumanoidOwner(parent != null ? parent.transform : null));
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName($"Instantiate {instanceName}");
+                Undo.SetCurrentGroupName("VRCForge: Instantiate Prefab");
                 var instance = PrefabUtility.InstantiatePrefab(asset, scene) as GameObject;
                 if (instance == null)
                 {
@@ -882,11 +1009,9 @@ namespace VRCForge.Editor
                     prefabGuid = finalPrefabGuid,
                     activeSelf = readbackInstance.activeSelf
                 };
-                // Save synchronously, verify saved scene evidence, then resolve the object
-                // again. This does not reopen the scene or rebuild the Avatar.
-                var afterScene = ComponentCrudCore.SaveAndResolveScene(beforeScene);
+                var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
                 var persistedInstance = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    afterScene.Scene, goPath, "instantiated prefab persisted readback");
+                    afterScene.Scene, goPath, "instantiated prefab in-memory readback");
                 var persistedGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(persistedInstance).ToString();
                 var persistedPrefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(persistedInstance);
                 var persistedPrefabGuid = string.IsNullOrEmpty(persistedPrefabPath)
@@ -898,7 +1023,7 @@ namespace VRCForge.Editor
                 {
                     VRCForgeApprovedObjectReceipt.CancelReservation(continuationNonce);
                     continuationReserved = false;
-                    return CommittedFailure("Instantiated prefab persisted readback did not match the committed target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
+                    return CommittedFailure("Instantiated prefab in-memory readback did not match the committed target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
                 }
                 if (continuationReserved)
                 {
@@ -906,7 +1031,7 @@ namespace VRCForge.Editor
                     continuationReserved = false;
                     if (!string.Equals(boundGlobalObjectId, persistedGlobalObjectId, StringComparison.Ordinal))
                     {
-                        return CommittedFailure("Instantiated prefab continuation identity did not match persisted readback.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
+                        return CommittedFailure("Instantiated prefab continuation identity did not match in-memory readback.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
                     }
                 }
                 Undo.CollapseUndoOperations(undoGroup);
@@ -929,7 +1054,7 @@ namespace VRCForge.Editor
                     continuationCount,
                     before,
                     after,
-                    readback = new { persisted = true, data = after },
+                    readback = new { persisted = false, inMemory = true, data = after },
                     transformPreservation = new
                     {
                         ownerPath = transformPreservation.ownerPath,
@@ -939,22 +1064,25 @@ namespace VRCForge.Editor
                         skippedCount = transformPreservation.skippedCount,
                         preserved = transformPreservation.preserved,
                     },
-                    sceneSaved = true,
-                    persistedReadback = true,
+                    sceneSaved = false,
+                    saved = false,
+                    sceneDirty = afterScene.Scene.isDirty,
+                    inMemoryReadback = true,
+                    persistedReadback = false,
                     readbackVerified = true,
                     verified = true,
-                    saved = true,
                     changed = true,
-                    verification = new { state = "passed", checks = new[] { "scene_saved", "persisted_readback", "prefab_identity" } },
+                    verification = new { state = "passed", checks = new[] { "in_memory_readback", "prefab_identity" } },
                     mutationStarted = true,
                     committed = true,
                     commitState = "committed",
-                    persistenceState = "persisted",
+                    persistenceState = "in_memory",
                     readbackState = "verified",
                     pending = false,
-                    note = "已修改并落盘"
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    note = SceneObjectCopyCore.SceneNotSavedNotice
                 };
-                return VRCForgeToolResult.Completed($"Instantiated '{path}' as '{goPath}'.", payload);
+                return VRCForgeToolResult.Completed($"Instantiated '{path}' as '{goPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
             catch (Exception ex)
             {
@@ -996,19 +1124,6 @@ namespace VRCForge.Editor
             return result;
         }
 
-        private static VRCForgeToolResult CommittedFailure(string message, string gameObjectPath, string globalObjectId)
-        {
-            return VRCForgeToolResult.Failed(message, new
-            {
-                ok = false,
-                committed = true,
-                commitState = "unknown",
-                checkpointRecoveryRequired = true,
-                gameObjectPath = gameObjectPath ?? "",
-                globalObjectId = globalObjectId ?? "",
-            });
-        }
-
         private static VRCForgeToolResult CommittedFailure(
             string message,
             string gameObjectPath,
@@ -1026,15 +1141,9 @@ namespace VRCForge.Editor
                 {
                     Undo.FlushUndoRecordObjects();
                     Undo.RevertAllDownToGroup(undoGroup);
-                    EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                    if (!EditorSceneManager.SaveScene(beforeScene.Scene))
-                        throw new InvalidOperationException("Unity did not save the restored scene.");
-                    var restoredScene = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "prefab mutation cleanup");
+                    var restoredScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "prefab mutation cleanup");
                     restored = restoredScene.Guid == beforeScene.Guid
                         && restoredScene.Handle == beforeScene.Handle
-                        && restoredScene.FileDigest == beforeScene.FileDigest
-                        && restoredScene.MetaDigest == beforeScene.MetaDigest
-                        && restoredScene.MetaIdentity == beforeScene.MetaIdentity
                         && AssetPrefabCore.CountHierarchyPath(expectedAbsentPath ?? string.Empty, sceneHandle) == 0;
                     cleanupDetail = restored ? "The scoped pre-state was restored and verified." : "The restored scene or target residue did not match the pre-state.";
                 }
@@ -1100,6 +1209,8 @@ namespace VRCForge.Editor
         {
             var p = (@params ?? new JObject()).ToObject<UnpackPrefabParameters>() ?? new UnpackPrefabParameters();
             var mutationStarted = false;
+            var undoGroup = -1;
+            SavedSceneSnapshot beforeScene = null;
             var mutatedPath = "";
             var mutatedGlobalObjectId = "";
             try
@@ -1155,9 +1266,7 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
-                var beforeScene = completely
-                    ? SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(go)
-                    : ComponentCrudCore.ResolveSavedSceneFor(go);
+                beforeScene = ComponentCrudCore.ResolveSavedSceneFor(go);
                 var continuationConsumed = false;
                 if (!string.IsNullOrWhiteSpace(p.approvedObjectReceiptNonce))
                 {
@@ -1177,8 +1286,8 @@ namespace VRCForge.Editor
                     isPartOfAnyPrefab = PrefabUtility.IsPartOfAnyPrefab(go)
                 };
                 Undo.IncrementCurrentGroup();
-                var undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName($"Unpack {go.name}");
+                undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("VRCForge: Unpack Prefab");
                 mutationStarted = true;
                 PrefabUtility.UnpackPrefabInstance(go, unpackMode, InteractionMode.UserAction);
                 EditorUtility.SetDirty(go);
@@ -1196,11 +1305,11 @@ namespace VRCForge.Editor
                         completely
                             ? "Completely unpack readback still reports a nested prefab instance."
                             : "Prefab unpack readback still reports a prefab instance.",
-                        mutatedPath, mutatedGlobalObjectId);
+                        mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, goPath);
                 }
-                var afterScene = ComponentCrudCore.SaveAndResolveScene(beforeScene);
+                var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
                 var persistedObject = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    afterScene.Scene, goPath, "unpacked prefab persisted readback");
+                    afterScene.Scene, goPath, "unpacked prefab in-memory readback");
                 var persistedPath = ComponentCrudCore.GetHierarchyPath(persistedObject.transform);
                 var persistedGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(persistedObject).ToString();
                 var persistedPrefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(persistedObject);
@@ -1209,7 +1318,7 @@ namespace VRCForge.Editor
                 if (!IsPersistedUnpackMatch(goPath, readbackGlobalObjectId, persistedPath,
                     persistedGlobalObjectId, persistedPrefabPath, persistedIsPartOfAnyPrefab,
                     completely, persistedNestedPrefabInstanceCount))
-                    return CommittedFailure("Saved unpacked prefab readback differs from the committed target.", mutatedPath, mutatedGlobalObjectId);
+                    return CommittedFailure("Unpacked prefab in-memory readback differs from the committed target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, goPath);
                 if (continuationConsumed && !string.IsNullOrWhiteSpace(p.approvedObjectReceiptNonce))
                 {
                     VRCForgeApprovedObjectReceipt.AdvanceAfterVerifiedUnpack(
@@ -1243,29 +1352,32 @@ namespace VRCForge.Editor
                     , continuationConsumed
                     , before
                     , after
-                    , readback = new { persisted = true, data = after }
-                    , sceneSaved = true
-                    , persistedReadback = true
+                    , readback = new { persisted = false, inMemory = true, data = after }
+                    , sceneSaved = false
+                    , saved = false
+                    , sceneDirty = afterScene.Scene.isDirty
+                    , inMemoryReadback = true
+                    , persistedReadback = false
                     , readbackVerified = true
                     , verified = true
-                    , saved = true
                     , changed = true
-                    , verification = new { state = "passed", checks = new[] { "scene_saved", "persisted_readback", "unpacked_identity" } }
+                    , verification = new { state = "passed", checks = new[] { "in_memory_readback", "unpacked_identity" } }
                     , mutationStarted = true
                     , committed = true
                     , commitState = "committed"
-                    , persistenceState = "persisted"
+                    , persistenceState = "in_memory"
                     , readbackState = "verified"
                     , pending = false
-                    , note = "Unpacked and saved to disk"
+                    , sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice
+                    , note = SceneObjectCopyCore.SceneNotSavedNotice
                 };
-                return VRCForgeToolResult.Completed($"Unpacked prefab instance '{goPath}' ({modeLabel}).", payload);
+                return VRCForgeToolResult.Completed($"Unpacked prefab instance '{goPath}' ({modeLabel})（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
             catch (Exception ex)
             {
                 if (mutationStarted)
                 {
-                    return CommittedFailure($"Unpack prefab failed after mutation: {ex.Message}", mutatedPath, mutatedGlobalObjectId);
+                    return CommittedFailure($"Unpack prefab failed after mutation: {ex.Message}", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, mutatedPath);
                 }
                 return VRCForgeToolResult.FailedWithException($"Unpack prefab failed: {ex.Message}", ex);
             }
@@ -1290,15 +1402,38 @@ namespace VRCForge.Editor
                     && PrefabUtility.IsPartOfNonAssetPrefabInstance(item.gameObject));
         }
 
-        private static VRCForgeToolResult CommittedFailure(string message, string gameObjectPath, string globalObjectId)
+        private static VRCForgeToolResult CommittedFailure(
+            string message,
+            string gameObjectPath,
+            string globalObjectId,
+            SavedSceneSnapshot beforeScene,
+            int undoGroup,
+            string targetPath)
         {
+            var restored = false;
+            try
+            {
+                if (beforeScene != null && undoGroup >= 0)
+                {
+                    Undo.FlushUndoRecordObjects();
+                    Undo.RevertAllDownToGroup(undoGroup);
+                    var restoredObj = ComponentCrudCore.ResolveGameObject(targetPath);
+                    restored = restoredObj != null && PrefabUtility.IsPartOfAnyPrefab(restoredObj);
+                }
+            }
+            catch
+            {
+                restored = false;
+            }
             return VRCForgeToolResult.Failed(message, new
             {
                 ok = false,
                 mutationStarted = true,
-                committed = (bool?)null,
-                commitState = "unknown",
-                checkpointRecoveryRequired = true,
+                committed = restored ? (bool?)false : null,
+                commitState = restored ? "rolled_back" : "unknown",
+                checkpointRecoveryRequired = !restored,
+                restored,
+                cleanupVerified = restored,
                 gameObjectPath = gameObjectPath ?? "",
                 globalObjectId = globalObjectId ?? "",
             });

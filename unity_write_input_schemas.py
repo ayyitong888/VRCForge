@@ -67,7 +67,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "objectPath": {"type": "string", "description": "Exact scene object hierarchy path."},
             "active": {"type": "boolean", "description": "Desired active state; send a JSON boolean."},
-            "saveAssets": {"type": "boolean", "default": True, "description": "Persist the active state to the scene. Set false only for an explicitly authorized temporary Editor preview; the change remains in memory and is reported as pending."},
+            "saveAssets": {"type": "boolean", "default": False, "description": "Retained for compatibility; toggles update the open Unity scene in memory without auto-saving."},
         },
     },
     "vrcforge_unpack_prefab": {
@@ -1234,7 +1234,7 @@ _SETUP_OUTFIT_PROPERTIES = {
     'avatar_path': {'type': ['string', 'null'], 'description': 'Existing alias of avatarPath, taking precedence when both are supplied.'},
     'outfitPath': {'type': 'string', 'description': 'Exact existing outfit hierarchy path to set up.'},
     'outfit_path': {'type': 'string', 'description': 'Existing alias of outfitPath, taking precedence when both are supplied.'},
-    'saveScene': {'default': True, 'description': 'Save the scene after setup. Uses existing Python bool conversion: a nonempty string (including false) is true; null/zero/empty values are false.'},
+    'saveScene': {'default': False, 'description': 'Retained for schema compatibility; Setup Outfit modifies the open scene in memory without auto-saving.'},
     'save_scene': {'description': 'Existing alias of saveScene, taking precedence when present.'},
 }
 for _poll_name, _poll_default, _poll_description in (
@@ -1272,7 +1272,7 @@ _ADD_OUTFIT_PROPERTIES = {
 }
 for _outfit_flag, _outfit_default in (
     ('manageWardrobe', True), ('setupOutfit', True), ('unpackPrefab', False),
-    ('worldPositionStays', True), ('saveScene', True), ('addMenuToggle', True),
+    ('worldPositionStays', True), ('saveScene', False), ('addMenuToggle', True),
     ('setObjectsDefaultOff', True), ('subMenuOverflow', True),
 ):
     _ADD_OUTFIT_PROPERTIES[_outfit_flag] = {

@@ -57,22 +57,21 @@ if(result.ok || Target.weight!=100 || Target.gameObject.scene.isDirty)
  throw new Exception("late invalid row left partial mutation");''')
 
 
-@pytest.mark.parametrize('fault', ['write', 'save', 'recovery', 'memory', 'dirty'])
+@pytest.mark.parametrize('fault', ['write', 'recovery', 'memory'])
 def test_core_failure_requires_verified_disk_memory_and_dirty_recovery(tmp_path, fault):
-    flags = {'write': '', 'save': '', 'recovery': 'Fail=true;', 'memory': 'MemoryMismatch=true;', 'dirty': 'DirtyMismatch=true;'}
-    setup = 'WriteAnimationCurveTool.AssetEditRecovery.' + flags[fault] if flags[fault] else ''
-    setup += 'Renderer.ThrowAfterWrite=true;' if fault == 'write' else ''
-    expected = 'rolled_back' if fault in ('save', 'write') else 'unknown'
+    flags = {'write': '', 'recovery': 'Fail=true;', 'memory': 'MemoryMismatch=true;'}
+    setup = ('WriteAnimationCurveTool.AssetEditRecovery.' + flags[fault] if flags[fault] else '') + 'Renderer.ThrowAfterWrite=true;'
+    expected = 'rolled_back' if fault == 'write' else 'unknown'
     run_core(tmp_path, {'adjustments': [{'rendererPath': 'Avatar/Face', 'blendshapeName': 'Smile', 'targetWeight': 55}]}, setup + '''
-EditorSceneManager.Fail=true;var result=(VRCForgeToolResult)HandleCommand(request);
-if(result.ok || WriteAnimationCurveTool.AssetEditRecovery.Restores!=1)throw new Exception("failed save skipped recovery");
+var result=(VRCForgeToolResult)HandleCommand(request);
+if(result.ok || WriteAnimationCurveTool.AssetEditRecovery.Restores!=1)throw new Exception("failed write skipped recovery");
 var receipt=JObject.FromObject(result.payload);
 if((string)receipt["commitState"]!="''' + expected + '''")throw new Exception("incorrect recovery claim");
 if("''' + expected + '''"=="unknown" && receipt["committed"].Type!=JTokenType.Null)
  throw new Exception("uncertain mutation incorrectly claims not committed");
 if("''' + expected + '''"=="rolled_back" && (bool)receipt["committed"])
  throw new Exception("restored mutation claims committed");
-if((bool)receipt["checkpointRecoveryRequired"]!=''' + str(fault not in ('save', 'write')).lower() + ''')throw new Exception("incorrect checkpoint recovery flag");''')
+if((bool)receipt["checkpointRecoveryRequired"]!=''' + str(fault != 'write').lower() + ''')throw new Exception("incorrect checkpoint recovery flag");''')
 
 
 def test_core_retains_duplicate_order_and_unsaved_semantics(tmp_path):
@@ -83,15 +82,15 @@ Target.gameObject.scene.isDirty=true;
 var result=(VRCForgeToolResult)HandleCommand(request);var receipt=JObject.FromObject(result.payload);
 if(!result.ok || Target.weight!=70 || (float)receipt["applied"][1]["previousWeight"]!=55)
  throw new Exception("duplicate request order changed");
-if((bool)receipt["saved"] || !(bool)receipt["pending"] || WriteAnimationCurveTool.AssetEditRecovery.Captures!=0)
- throw new Exception("unsaved request persisted");''')
+if((bool)receipt["saved"] || (bool)receipt["sceneSaved"] || !(bool)receipt["inMemoryReadback"] || !(bool)receipt["readbackVerified"] || (bool)receipt["persistedReadback"] || (bool)receipt["pending"] || WriteAnimationCurveTool.AssetEditRecovery.Captures!=0)
+ throw new Exception("in-memory receipt contract changed");''')
 
 
 def test_core_refuses_dirty_scene_without_save_or_mutation(tmp_path):
     run_core(tmp_path, {'adjustments': [{'rendererPath': 'Avatar/Face', 'blendshapeName': 'Smile', 'targetWeight': 55}]}, '''
-Target.gameObject.scene.isDirty=true;var result=(VRCForgeToolResult)HandleCommand(request);
-if(result.ok || Target.weight!=100 || !Target.gameObject.scene.isDirty)
- throw new Exception("dirty baseline was overwritten");''')
+Target.gameObject.scene.isDirty=true;var result=(VRCForgeToolResult)HandleCommand(request);var receipt=JObject.FromObject(result.payload);
+if(!result.ok || Target.weight!=55 || !Target.gameObject.scene.isDirty || EditorSceneManager.SceneSaves!=0 || (bool)receipt["saved"] || !(bool)receipt["inMemoryReadback"])
+ throw new Exception("dirty scene should succeed in memory without auto-save");''')
 
 
 def test_actual_renderer_resolver_rejects_ambiguous_matches(tmp_path):

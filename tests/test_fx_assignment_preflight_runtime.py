@@ -15,20 +15,29 @@ def test_fx_assignment_rejects_unresolved_reference_before_creating_assets(tmp_p
     revision = os.environ.get("VRCFORGE_FX_ASSIGNMENT_GIT_REF")
     source = subprocess.check_output(["git", "show", f"{revision}:{path}"], text=True) if revision else (root / path).read_text(encoding="utf-8-sig")
     methods = "\n".join(_extract_method(source, signature) for signature in [
-        "internal static AnimatorController EnsureFxController", "internal static AnimatorController GetFxController"])
-    reader = source[source.index("internal static JObject ReadFxSceneReference"):source.index("        private static object DescribeAnimatorState")]
+        "internal static void EnsureNoBrokenFxReference",
+        "internal static AnimatorController EnsureFxController",
+        "internal static AnimatorController GetFxController"])
     program = r'''
 using System;using System.IO;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;
 class AnimatorController {public static int Created;public static AnimatorController CreateAnimatorControllerAtPath(string p){Created++;return new AnimatorController();}}
 class Scene {public bool isLoaded=true,isDirty;public string path;public bool IsValid()=>true;}
 class GameObject {public Scene scene=new Scene();}
-class VRCAvatarDescriptor {public string name="Avatar";public GameObject gameObject=new GameObject();public CustomAnimLayer[] baseAnimationLayers=Array.Empty<CustomAnimLayer>();public enum AnimLayerType{FX=4}public struct CustomAnimLayer {public AnimLayerType type;public bool isDefault;public object animatorController;}}
-struct GlobalObjectId {public ulong targetObjectId;public static GlobalObjectId GetGlobalObjectIdSlow(object o)=>new GlobalObjectId{targetObjectId=42};}
+class VRCAvatarDescriptor {public string name="Avatar";public GameObject gameObject=new GameObject();public bool brokenFxRef;public CustomAnimLayer[] baseAnimationLayers=Array.Empty<CustomAnimLayer>();public enum AnimLayerType{FX=4}public struct CustomAnimLayer {public AnimLayerType type;public bool isDefault;public object animatorController;}}
+sealed class SerializedProperty {
+ public bool isArray;public int arraySize,intValue,objectReferenceInstanceIDValue;public object objectReferenceValue;public VRCAvatarDescriptor owner;
+ public SerializedProperty GetArrayElementAtIndex(int i)=>new SerializedProperty{owner=owner};
+ public SerializedProperty FindPropertyRelative(string n)=>n=="type"?new SerializedProperty{intValue=(int)VRCAvatarDescriptor.AnimLayerType.FX}:new SerializedProperty{objectReferenceValue=null,objectReferenceInstanceIDValue=owner!=null&&owner.brokenFxRef?9100000:0};
+}
+sealed class SerializedObject : IDisposable {
+ private readonly VRCAvatarDescriptor owner;
+ public SerializedObject(VRCAvatarDescriptor d){owner=d;}
+ public SerializedProperty FindProperty(string n)=>n=="baseAnimationLayers"?new SerializedProperty{isArray=owner.brokenFxRef,arraySize=owner.brokenFxRef?1:0,owner=owner}:null;
+ public void Dispose(){}
+}
 static class Undo {public static void RegisterCreatedObjectUndo(object o,string n){}}
 static class EditorUtility {public static void SetDirty(object o){}}
 static class GeneratedAssetPaths {public static string UniqueAssetPath(string p)=>p;public static string ValidateNewAssetPath(string p)=>p;}
-static class SceneObjectCopyCore {public static void ReadStableAssetEvidence(string p,string l,Action<string,string> read){read(p,"");}}
-static class EnsureAnimatorStateTool {READER}
 static class Authoring {
  public static int Folders;static void EnsureAssetFolder(string p){Folders++;}static string Sanitize(string s,string fallback)=>s;
  METHODS
@@ -37,25 +46,23 @@ class Probe {
  static int failures;
  static void Check(bool ok,string name){Console.WriteLine((ok?"PASS ":"FAIL ")+name);if(!ok)failures++;}
  static bool Reject(VRCAvatarDescriptor d){try{Authoring.EnsureFxController(d,"Assets/Test","Assets/Test/FX.controller");return false;}catch(InvalidOperationException){return true;}}
- static string SceneText(bool occupied)=>"--- !u!114 &42\nMonoBehaviour:\n  baseAnimationLayers:\n  - isEnabled: 0\n    type: 4\n    animatorController: {fileID: "+(occupied?"9100000, guid: "+new string('a',32)+", type: 2":"0")+"}\n  specialAnimationLayers: []\n";
  static void Reset(){Authoring.Folders=0;AnimatorController.Created=0;}
  public static int Main(string[] args){
-  var descriptor=new VRCAvatarDescriptor();descriptor.gameObject.scene.path=args[0];
-  File.WriteAllText(args[0],SceneText(true));Reset();
+  var descriptor=new VRCAvatarDescriptor{brokenFxRef=true};
+  Reset();
   Check(Reject(descriptor)&&Authoring.Folders==0&&AnimatorController.Created==0,"unresolved serialized reference preserved without new artifacts");
-  descriptor.baseAnimationLayers=Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>();
-  File.WriteAllText(args[0],SceneText(false));descriptor.gameObject.scene.isDirty=true;Reset();
-  Check(Reject(descriptor)&&Authoring.Folders==0&&AnimatorController.Created==0,"dirty scene rejected before new assets");
-  descriptor.baseAnimationLayers=Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>();
-  descriptor.gameObject.scene.isDirty=false;Reset();
+  descriptor=new VRCAvatarDescriptor();descriptor.gameObject.scene.isDirty=true;Reset();
+  var dirtyCreated=Authoring.EnsureFxController(descriptor,"Assets/Test","Assets/Test/FX_dirty.controller");
+  Check(dirtyCreated!=null&&AnimatorController.Created==1&&ReferenceEquals(descriptor.baseAnimationLayers[0].animatorController,dirtyCreated),"dirty loaded scene allows creating and assigning FX controller in memory");
+  descriptor=new VRCAvatarDescriptor();descriptor.gameObject.scene.isDirty=false;Reset();
   var created=Authoring.EnsureFxController(descriptor,"Assets/Test","Assets/Test/FX.controller");
-  Check(created!=null&&AnimatorController.Created==1&&ReferenceEquals(descriptor.baseAnimationLayers[0].animatorController,created),"empty saved FX slot assigned normally");
+  Check(created!=null&&AnimatorController.Created==1&&ReferenceEquals(descriptor.baseAnimationLayers[0].animatorController,created),"empty FX slot assigned normally");
   descriptor.gameObject.scene.isDirty=true;Reset();
   Check(ReferenceEquals(Authoring.EnsureFxController(descriptor,"Assets/Test"),created)&&Authoring.Folders==0&&AnimatorController.Created==0,"existing controller reuse does not save unrelated scene edits");
   return failures==0?0:1;
  }
 }
-'''.replace("METHODS", methods).replace("READER", reader)
+'''.replace("METHODS", methods)
     base = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "dotnet"
     dotnet = shutil.which("dotnet")
     compilers = sorted((base / "sdk").glob("*/Roslyn/bincore/csc.dll"))

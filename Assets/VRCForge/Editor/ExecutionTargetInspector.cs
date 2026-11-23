@@ -42,8 +42,9 @@ namespace VRCForge.Editor
                 var project = new JObject { ["root"] = root, ["projectId"] = ComputeProjectId(root) };
                 var editor = new JObject { ["unityPid"] = System.Diagnostics.Process.GetCurrentProcess().Id, ["processStartTime"] = CurrentProcessStartTime(), ["coreInstanceId"] = GetCoreInstanceId() };
                 if (scope == "project") return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, null, null, null, null));
-                var scene = BuildScene(SceneManager.GetActiveScene(), parameters.includeSceneDigest ?? true);
-                if (scene == null) return VRCForgeToolResult.FailedWithCode("execution_target_scene_unavailable", "The current Unity scene has no saved scene identity.", BuildDiscovery(project, editor, scope, null));
+                var activeScene = SceneManager.GetActiveScene();
+                var scene = BuildScene(activeScene, parameters.includeSceneDigest ?? true);
+                if (scene == null) return VRCForgeToolResult.FailedWithCode("execution_target_scene_unavailable", "The current Unity scene is not loaded.", BuildDiscovery(project, editor, scope, null));
                 if (scope == "scene") return VRCForgeToolResult.Completed("Execution target discovered.", BuildTarget(scope, project, editor, scene, null, null, null));
                 if (scope == "component"
                     && string.IsNullOrWhiteSpace(parameters.objectGlobalObjectId)
@@ -53,7 +54,7 @@ namespace VRCForge.Editor
                     return VRCForgeToolResult.FailedWithCode("execution_target_paging_invalid", "offset must be greater than or equal to 0.", BuildDiscovery(project, editor, scope, null));
                 if (parameters.maxItems.HasValue && (parameters.maxItems.Value < 1 || parameters.maxItems.Value > 128))
                     return VRCForgeToolResult.FailedWithCode("execution_target_paging_invalid", "maxItems must be between 1 and 128.", BuildDiscovery(project, editor, scope, null));
-                var avatars = DiscoverAvatars(scene.Value<string>("assetPath"));
+                var avatars = DiscoverAvatars(activeScene);
                 var avatar = ResolveAvatar(avatars, parameters.avatarGlobalObjectId, parameters.objectGlobalObjectId, parameters.componentGlobalObjectId);
                 if ((scope == "object" || scope == "component")
                     && !string.IsNullOrWhiteSpace(parameters.objectGlobalObjectId)
@@ -165,7 +166,22 @@ namespace VRCForge.Editor
 
         private static JObject BuildScene(Scene scene, bool includeDigest)
         {
-            if (!scene.IsValid() || !scene.isLoaded || string.IsNullOrEmpty(scene.path)) return null;
+            if (!scene.IsValid() || !scene.isLoaded) return null;
+            if (string.IsNullOrWhiteSpace(scene.path))
+            {
+                var untitledId = "untitled:" + scene.handle.ToString(CultureInfo.InvariantCulture);
+                return new JObject
+                {
+                    ["assetPath"] = "",
+                    ["absolutePath"] = "",
+                    ["guid"] = untitledId,
+                    ["name"] = string.IsNullOrWhiteSpace(scene.name) ? "Untitled" : scene.name,
+                    ["handle"] = scene.handle,
+                    ["untitled"] = true,
+                    ["dirty"] = scene.isDirty,
+                    ["revision"] = untitledId
+                };
+            }
             var assetPath = scene.path.Replace('\\', '/'); var absolute = Path.GetFullPath(Path.Combine(GetProjectRoot(), assetPath.Replace('/', Path.DirectorySeparatorChar)));
             if (!File.Exists(absolute)) return null;
             var result = new JObject
@@ -173,6 +189,10 @@ namespace VRCForge.Editor
                 ["assetPath"] = assetPath,
                 ["absolutePath"] = absolute,
                 ["guid"] = ReadUnityMetaGuid(absolute + ".meta"),
+                ["name"] = scene.name,
+                ["handle"] = scene.handle,
+                ["untitled"] = false,
+                ["dirty"] = scene.isDirty,
                 ["revision"] = File.GetLastWriteTimeUtc(absolute).Ticks.ToString(CultureInfo.InvariantCulture)
             };
             if (includeDigest)
@@ -180,12 +200,12 @@ namespace VRCForge.Editor
             return result;
         }
 
-        private static List<JObject> DiscoverAvatars(string assetPath)
+        private static List<JObject> DiscoverAvatars(Scene activeScene)
         {
             var result = new List<JObject>(); var descriptorType = FindType(AvatarDescriptorTypeName); if (descriptorType == null) return result;
             foreach (var descriptor in Resources.FindObjectsOfTypeAll(descriptorType).OfType<Component>())
             {
-                if (descriptor == null || descriptor.gameObject == null || !descriptor.gameObject.scene.IsValid() || !descriptor.gameObject.scene.isLoaded || EditorUtility.IsPersistent(descriptor) || descriptor.gameObject.scene.path.Replace('\\', '/') != assetPath) continue;
+                if (descriptor == null || descriptor.gameObject == null || !descriptor.gameObject.scene.IsValid() || !descriptor.gameObject.scene.isLoaded || EditorUtility.IsPersistent(descriptor) || descriptor.gameObject.scene.handle != activeScene.handle) continue;
                 var id = GlobalObjectId.GetGlobalObjectIdSlow(descriptor.gameObject).ToString(); if (string.IsNullOrEmpty(id) || result.Any(item => item.Value<string>("globalObjectId") == id)) continue; result.Add(DescribeGameObject(descriptor.gameObject));
             }
             result.Sort((left, right) => string.CompareOrdinal(left.Value<string>("exactHierarchyPath"), right.Value<string>("exactHierarchyPath"))); return result;

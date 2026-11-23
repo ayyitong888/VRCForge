@@ -67,7 +67,7 @@ def test_writer_actual_save_segments_persist_scene_only_when_scope_enabled(tmp_p
         methods.append("static void " + name + "(bool enabled) { Setup(enabled); "
                        "var saveScope = new AssetScope(); "
                        "var sceneSaveScope = new WardrobeSceneSaveScope(enabled ? Target : null); "
-                       "Target.Scene.Dirty = enabled; Target.Scene.Active = !enabled; "
+                       "Target.Scene.Dirty = false; Target.Scene.Active = !enabled; "
                        + segment + ' Check(enabled, "' + name + '"); }')
     source = r'''
 using System;
@@ -76,18 +76,18 @@ namespace VRCForge.Editor {
     internal sealed class SavedSceneSnapshot { internal bool Dirty, Active = true, PersistedActive = true; }
     internal static class ComponentCrudCore {
         internal static SavedSceneSnapshot ResolveSavedSceneFor(UnityEngine.GameObject target) {
-            if (target.Scene.Dirty) throw new Exception("dirty scene reached mutation boundary");
+            if (target.Scene == null) throw new Exception("missing target scene");
             return target.Scene;
         }
-        internal static SavedSceneSnapshot SaveAndResolveScene(SavedSceneSnapshot scene) {
-            Probe.SceneSaves++;
-            scene.PersistedActive = scene.Active; scene.Dirty = false; return scene;
+        internal static SavedSceneSnapshot MarkSceneDirtyAndResolve(SavedSceneSnapshot scene) {
+            Probe.SceneMarks++;
+            scene.PersistedActive = scene.Active; scene.Dirty = true; return scene;
         }
     }
     internal static class AssetDatabase { internal static void Refresh() {} }
     internal sealed class AssetScope { internal void Save(params object[] roots) { Probe.AssetSaves++; } }
     internal static class Probe {
-        internal static int SceneSaves, AssetSaves;
+        internal static int SceneMarks, AssetSaves;
         internal static UnityEngine.GameObject Target;
         static SavedSceneSnapshot Unrelated;
         static object fxController = new object(), parametersAsset = new object(), clip = new object();
@@ -97,13 +97,13 @@ namespace VRCForge.Editor {
         class MenuOwner { internal object expressionsMenu = new object(); }
         static int failures;
         static void Setup(bool enabled) {
-            SceneSaves = AssetSaves = 0;
+            SceneMarks = AssetSaves = 0;
             Target = new UnityEngine.GameObject { Scene = new SavedSceneSnapshot() };
             Unrelated = new SavedSceneSnapshot { Dirty = true };
         }
         static void Check(bool enabled, string writer) {
-            bool pass = AssetSaves == 1 && SceneSaves == (enabled ? 1 : 0)
-                && !Target.Scene.Dirty && Target.Scene.PersistedActive == !enabled && Unrelated.Dirty;
+            bool pass = AssetSaves == 1 && SceneMarks == (enabled ? 1 : 0)
+                && Target.Scene.Dirty == enabled && Target.Scene.PersistedActive == !enabled && Unrelated.Dirty;
             Console.WriteLine((pass ? "PASS " : "FAIL ") + writer + " enabled=" + enabled);
             if (!pass) failures++;
         }
@@ -151,21 +151,21 @@ namespace VRCForge.Editor {
         internal bool PersistedActive = true;
     }
     internal static class ComponentCrudCore {
-        internal static int Preflights, Saves;
-        internal static bool FailSave;
-        internal static SavedSceneSnapshot LastSaved;
+        internal static int Preflights, Marks;
+        internal static bool FailMark;
+        internal static SavedSceneSnapshot LastMarked;
         internal static SavedSceneSnapshot ResolveSavedSceneFor(UnityEngine.GameObject target) {
             Preflights++;
-            if (target.Scene == null || target.Scene.Dirty)
-                throw new InvalidOperationException("saved clean scene required");
+            if (target.Scene == null)
+                throw new InvalidOperationException("loaded scene required");
             return target.Scene;
         }
-        internal static SavedSceneSnapshot SaveAndResolveScene(SavedSceneSnapshot scene) {
-            Saves++;
-            LastSaved = scene;
-            if (FailSave) throw new InvalidOperationException("scene save failed");
+        internal static SavedSceneSnapshot MarkSceneDirtyAndResolve(SavedSceneSnapshot scene) {
+            Marks++;
+            LastMarked = scene;
+            if (FailMark) throw new InvalidOperationException("scene mark dirty failed");
             scene.PersistedActive = scene.Active;
-            scene.Dirty = false;
+            scene.Dirty = true;
             return scene;
         }
     }
@@ -181,36 +181,35 @@ namespace VRCForge.Editor {
         public static int Main() {
             var untouched = new SavedSceneSnapshot { Dirty = true };
             new WardrobeSceneSaveScope(null).Save();
-            Check(ComponentCrudCore.Preflights == 0 && ComponentCrudCore.Saves == 0,
-                "null target does not preflight or save");
+            Check(ComponentCrudCore.Preflights == 0 && ComponentCrudCore.Marks == 0,
+                "null target does not preflight or mark scene dirty");
 
-            Check(Throws(() => new WardrobeSceneSaveScope(new UnityEngine.GameObject { Scene = untouched }),
-                "saved clean scene required") && ComponentCrudCore.Saves == 0 && untouched.Dirty,
-                "dirty target rejects before saving or changing scene");
+            var preDirtyTarget = new SavedSceneSnapshot { Dirty = true };
+            var dirtyScope = new WardrobeSceneSaveScope(new UnityEngine.GameObject { Scene = preDirtyTarget });
+            Check(ComponentCrudCore.Preflights == 1 && ComponentCrudCore.Marks == 0 && preDirtyTarget.Dirty,
+                "dirty target preflights without blocking or saving");
 
             Check(Throws(() => new WardrobeSceneSaveScope(new UnityEngine.GameObject()),
-                "saved clean scene required") && ComponentCrudCore.Saves == 0,
-                "missing saved scene preflight propagates");
+                "loaded scene required") && ComponentCrudCore.Marks == 0,
+                "missing scene preflight propagates");
 
             var target = new SavedSceneSnapshot();
             var scope = new WardrobeSceneSaveScope(new UnityEngine.GameObject { Scene = target });
-            Check(ComponentCrudCore.Preflights == 3 && ComponentCrudCore.Saves == 0,
-                "construction preflights without saving");
+            Check(ComponentCrudCore.Preflights == 3 && ComponentCrudCore.Marks == 0,
+                "construction preflights without marking dirty");
             target.Active = false;
-            target.Dirty = true;
             scope.Save();
-            Check(ComponentCrudCore.Saves == 1 && ReferenceEquals(ComponentCrudCore.LastSaved, target)
-                && !target.PersistedActive && !target.Dirty && untouched.Dirty && untouched.PersistedActive,
-                "save reaches captured target only and preserves unrelated dirty scene");
+            Check(ComponentCrudCore.Marks == 1 && ReferenceEquals(ComponentCrudCore.LastMarked, target)
+                && !target.PersistedActive && target.Dirty && untouched.Dirty && untouched.PersistedActive,
+                "mark dirty reaches captured target only and preserves unrelated dirty scene");
 
-            target.Dirty = true;
-            ComponentCrudCore.FailSave = true;
-            Check(Throws(() => scope.Save(), "scene save failed") && ComponentCrudCore.Saves == 2
+            ComponentCrudCore.FailMark = true;
+            Check(Throws(() => scope.Save(), "scene mark dirty failed") && ComponentCrudCore.Marks == 2
                 && target.Dirty && untouched.Dirty,
-                "save failure reaches caller without false success or compensation");
+                "mark dirty failure reaches caller without false success");
             new WardrobeSceneSaveScope(null).Save();
-            Check(ComponentCrudCore.Preflights == 3 && ComponentCrudCore.Saves == 2,
-                "null scope remains no-op even when persistence would fail");
+            Check(ComponentCrudCore.Preflights == 3 && ComponentCrudCore.Marks == 2,
+                "null scope remains no-op even when marking fails");
             return 0;
         }
     }

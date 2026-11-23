@@ -1331,6 +1331,8 @@ def finalize_add_modular_avatar_component_verification(
         source.update(mutationStarted=True, mutationApplied=True, changed=True)
         if source.get("sceneSaved") is True:
             source["persistenceState"] = "persisted"
+        elif source.get("inMemoryReadback") is True and source.get("readbackVerified") is True:
+            source["persistenceState"] = "in_memory"
 
     def failed(message: str, *, expected: Any = None, observed: Any = None,
                delta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1495,10 +1497,9 @@ def finalize_add_modular_avatar_component_verification(
         "fields": field_readback,
         "enumValues": field_enum_readback,
     }
-    # ExecuteAlways components may update the scene after the Core save. Exact
-    # configuration readback is still valid; expose pending persistence so the
-    # caller saves the scene rather than repeating a successful component add.
-    pending = not save_scene or inspected.get("sceneDirty") is True
+    # Ordinary scene writes modify the open Unity scene in memory without auto-saving.
+    # Exact configuration readback is still verified in memory and reported cleanly.
+    in_memory = source.get("sceneSaved") is not True or inspected.get("sceneDirty") is True
     return {
         **source,
         "verified": True,
@@ -1506,10 +1507,15 @@ def finalize_add_modular_avatar_component_verification(
         "mutationStarted": source.get("addedComponent") is True or source.get("updatedComponent") is True,
         "mutationApplied": source.get("addedComponent") is True or source.get("updatedComponent") is True,
         "changed": source.get("addedComponent") is True or source.get("updatedComponent") is True,
-        "commitState": "pending" if pending else "committed",
-        "pending": pending,
+        "sceneSaved": False if in_memory else True,
+        "inMemoryReadback": True if in_memory else source.get("inMemoryReadback", False),
+        "readbackVerified": True,
+        "persistedReadback": not in_memory,
+        "persistenceState": "in_memory" if in_memory else "persisted",
+        "commitState": "committed",
+        "pending": False,
         "sceneDirty": inspected.get("sceneDirty"),
-        **({"note": "Component configuration verified; save the target scene to persist the remaining changes. Do not add the component again."} if pending else {}),
+        **({"sceneSaveNotice": "改动在内存里，场景还没保存", "note": "Component configuration verified in memory (改动在内存里，场景还没保存); save the target scene when ready. Do not add the component again."} if in_memory else {}),
     }
 
 
@@ -1825,7 +1831,10 @@ class CreateWardrobeApprovedWriteService:
             verified = (
                 result.get("ok") is True
                 and result.get("verified") is True
-                and result.get("persistedReadback") is True
+                and (
+                    result.get("persistedReadback") is True
+                    or (result.get("inMemoryReadback") is True and result.get("readbackVerified") is True)
+                )
                 and result.get("committed") is True
                 and result.get("commitState") == "committed"
                 and isinstance(result.get("readback"), dict)
@@ -1870,12 +1879,19 @@ class CreateWardrobeApprovedWriteService:
             "Wardrobe skeleton created.",
             {"parameterName": request["parameterName"]},
         )
+        all_persisted = all(step["result"].get("persistedReadback") is True for step in steps)
         return {
             "schema": "vrcforge.create_wardrobe.receipt.v1",
             "ok": True,
             "status": "completed",
             "verified": True,
-            "persistedReadback": True,
+            "saved": all_persisted,
+            "sceneSaved": False,
+            "inMemoryReadback": not all_persisted,
+            "readbackVerified": True,
+            "persistedReadback": all_persisted,
+            "persistenceState": "persisted" if all_persisted else "in_memory",
+            **({} if all_persisted else {"sceneSaveNotice": "改动在内存里，场景还没保存"}),
             "committed": True,
             "commitState": "committed",
             "mutationStarted": True,
@@ -2040,7 +2056,7 @@ def build_setup_outfit_request(
             params.get("outfit_path") or params.get("outfitPath") or ""
         ).strip(),
         "confirmSetup": confirm,
-        "saveScene": bool(params.get("save_scene", params.get("saveScene", True))),
+        "saveScene": bool(params.get("save_scene", params.get("saveScene", False))),
     }
 
 

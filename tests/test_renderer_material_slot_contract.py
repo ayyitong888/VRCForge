@@ -49,10 +49,13 @@ def test_apply_binds_scene_identity_and_material_evidence_with_persisted_readbac
                   "expectedBeforeMaterialGuid", "expectedBeforeMaterialLocalId",
                   "expectedNewMaterialGuid", "expectedNewMaterialLocalId"):
         assert field in tool
-    assert 'EditorSceneManager.SaveScene' in tool
+    assert 'EditorSceneManager.SaveScene' not in tool
+    assert 'EditorSceneManager.MarkSceneDirty' in tool
     assert 'AssetDatabase.TryGetGUIDAndLocalFileIdentifier' in tool
     assert 'SceneObjectCopyCore.ResolveSceneForWrite' in tool
-    assert 'persistedReadback' in tool
+    assert 'inMemoryReadback' in tool
+    assert 'readbackVerified' in tool
+    assert 'SceneObjectCopyCore.SceneNotSavedNotice' in tool
     assert 'Undo.RegisterCompleteObjectUndo' in tool
     assert 'VerifySlots' in tool
 
@@ -71,9 +74,10 @@ def test_material_path_is_assets_mat_main_persistent_and_containment_checked():
 def test_undo_restoration_uses_exact_slot_readback_after_scene_save():
     tool = read(TOOL)
     rollback = tool.split("if (mutationStarted)", 1)[1].split("private static object Payload", 1)[0]
-    assert "!EditorSceneManager.SaveScene(target.Scene.Scene)" in rollback
+    assert "EditorSceneManager.SaveScene" not in rollback
+    assert "Undo.RevertAllDownToGroup" in rollback
     assert "restoredTarget.Renderer.sharedMaterials.Select(MaterialIdentity).SequenceEqual(beforeSlots)" in rollback
-    assert rollback.index("!EditorSceneManager.SaveScene") < rollback.index("restored = true")
+    assert rollback.index("Undo.RevertAllDownToGroup") < rollback.index("restored = true")
 
 
 def _preview():

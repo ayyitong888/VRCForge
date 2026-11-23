@@ -308,11 +308,11 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
             )
             if key in nested
         }
-        request.update({"preview": False, "saveScene": True, "overwrite": False})
+        request.update({"preview": False, "saveScene": False, "overwrite": False})
         return [("vrc_duplicate_scene_object", request)]
     if target_name == "vrcforge_toggle_scene_object":
-        save_assets = params.get("save_assets", params.get("saveAssets", True))
-        return [("vrc_toggle_scene_object", {"objectPath": str(params.get("object_path") or params.get("objectPath") or ""), "active": bool(params.get("active")), "saveAssets": save_assets is not False})]
+        save_assets = params.get("save_assets", params.get("saveAssets", False))
+        return [("vrc_toggle_scene_object", {"objectPath": str(params.get("object_path") or params.get("objectPath") or ""), "active": bool(params.get("active")), "saveAssets": save_assets is True})]
     if target_name == "vrcforge_remap_skinned_mesh_bone":
         return [("vrc_remap_skinned_mesh_bone", {
             "gameObjectPath": _gameobject_target(params),

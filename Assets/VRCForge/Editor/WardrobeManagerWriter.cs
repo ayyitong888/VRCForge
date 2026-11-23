@@ -210,15 +210,19 @@ namespace VRCForge.Editor
                         .Any(item => item != null && item != descriptor.transform
                             && (deleteObjects || item.gameObject.activeSelf));
                 var sceneSaveScope = new WardrobeSceneSaveScope(changesScene ? descriptor.gameObject : null);
+                Undo.IncrementCurrentGroup();
                 var undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName($"Manage wardrobe '{parameterName}'");
+                Undo.SetCurrentGroupName($"VRCForge: Manage Wardrobe '{parameterName}'");
                 ApplyAction(action, descriptor, context, targetValues, newName, deleteObjects, deactivateObjects, deleteGeneratedAssets, assetDir, new Queue<string>(plan.newMenuAssetPaths), @params);
                 saveScope.Save(saveRoots);
                 sceneSaveScope.Save();
                 AssetDatabase.Refresh();
                 Undo.CollapseUndoOperations(undoGroup);
 
-                return VRCForgeToolResult.Completed($"Wardrobe action '{action}' completed for '{parameterName}'.", new
+                var completedMessage = changesScene
+                    ? $"Wardrobe action '{action}' completed for '{parameterName}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"Wardrobe action '{action}' completed for '{parameterName}'.";
+                return VRCForgeToolResult.Completed(completedMessage, new
                 {
                     ok = true,
                     preview = false,
@@ -231,6 +235,13 @@ namespace VRCForge.Editor
                     deleteObjects,
                     deactivateObjects,
                     deleteGeneratedAssets,
+                    saved = !changesScene,
+                    sceneSaved = false,
+                    inMemoryReadback = changesScene,
+                    readbackVerified = true,
+                    persistedReadback = !changesScene,
+                    persistenceState = changesScene ? "in_memory" : "persisted",
+                    sceneSaveNotice = changesScene ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                     affectedMenuControls = plan.affectedMenuControls,
                     affectedFxStates = plan.affectedFxStates,
                     affectedObjects = plan.affectedObjects,

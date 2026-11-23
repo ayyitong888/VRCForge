@@ -103,7 +103,9 @@ namespace VRCForge.Editor
                 if (target == null)
                 {
                     var scenePath = RendererMaterialSlotTool.FindScenePath(rendererPath);
-                    var scene = plan.Scene != null && plan.Scene.Path == scenePath
+                    var scene = plan.Scene != null
+                        && (plan.Scene.Path == scenePath
+                            || (plan.Scene.IsUntitled && scenePath == "untitled:" + plan.Scene.Handle))
                         ? plan.Scene : SceneObjectCopyCore.ResolveSceneForWrite(scenePath, "renderer batch scene", approvedScene, "scene");
                     RendererMaterialSlotTool.ResolveTarget(rendererPath, rendererId, out target, scene);
                     if (plan.Scene == null) plan.Scene = scene;
@@ -144,11 +146,11 @@ namespace VRCForge.Editor
                 if (Encoding.UTF8.GetByteCount(sealedRequest.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Sealed renderer batch exceeds 512 KiB; split the batch.");
                 if (request["preview"]?.Value<bool>() == true)
                     return VRCForgeToolResult.Completed("Renderer assignments fully preflighted; no mutation.", new { schema = Schema, batch = true, preview = true, verified = true,
-                        mutationStarted = false, applied = false, committed = false, sceneSaved = false, persistedReadback = false, plan = plan.Evidence });
+                        mutationStarted = false, applied = false, committed = false, saved = false, sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, persistenceState = "preview", plan = plan.Evidence });
                 if (!(request["expectedBatchPlan"] is JObject)) throw new InvalidOperationException("A sealed expectedBatchPlan from preview is required.");
                 Verify(request["expectedBatchPlan"], plan.Evidence);
-                Undo.IncrementCurrentGroup(); undoGroup = Undo.GetCurrentGroup(); Undo.SetCurrentGroupName("Set VRCForge renderer material slots");
-                foreach (var target in plan.Targets) Undo.RegisterCompleteObjectUndo(target.Renderer, "Set VRCForge renderer material slots");
+                Undo.IncrementCurrentGroup(); undoGroup = Undo.GetCurrentGroup(); Undo.SetCurrentGroupName("VRCForge: Set Renderer Material Slots");
+                foreach (var target in plan.Targets) Undo.RegisterCompleteObjectUndo(target.Renderer, "VRCForge: Set Renderer Material Slots");
                 started = true;
                 foreach (var target in plan.Targets)
                 {
@@ -160,15 +162,18 @@ namespace VRCForge.Editor
                 }
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(plan.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(plan.Scene.Scene)) throw new InvalidOperationException("The renderer batch scene could not be saved.");
                 var sceneAfter = SceneEvidence(plan.Scene);
                 var actual = new JArray(plan.Targets.Select(RendererEvidence));
                 Verify(plan.Evidence["afterRenderers"], actual);
                 Undo.CollapseUndoOperations(undoGroup);
-                return VRCForgeToolResult.Completed("Renderer assignments saved and independently read back.", new { schema = Schema, batch = true, preview = false, verified = true,
-                    mutationStarted = true, applied = true, committed = true, commitState = "committed", commitStateKnown = true, sceneSaved = true, persistedReadback = true,
-                    assignmentCount = rows.Count, rendererCount = plan.Targets.Count, plan = plan.Evidence,
-                    readback = new { scene = sceneAfter, renderers = actual } });
+                return VRCForgeToolResult.Completed(
+                    "Renderer assignments applied in memory and independently read back (" + SceneObjectCopyCore.SceneNotSavedNotice + ").",
+                    new { schema = Schema, batch = true, preview = false, verified = true,
+                        mutationStarted = true, applied = true, committed = true, commitState = "committed", commitStateKnown = true,
+                        saved = false, sceneSaved = false, inMemoryReadback = true, readbackVerified = true, persistedReadback = false,
+                        persistenceState = "in_memory", sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                        assignmentCount = rows.Count, rendererCount = plan.Targets.Count, plan = plan.Evidence,
+                        readback = new { scene = sceneAfter, renderers = actual } });
             }
             catch (Exception exception)
             {
@@ -181,8 +186,7 @@ namespace VRCForge.Editor
                     try
                     {
                         Undo.RevertAllDownToGroup(undoGroup);
-                        if (!EditorSceneManager.SaveScene(plan.Scene.Scene)) throw new InvalidOperationException("Batch restoration save failed.");
-                        var restoredScene = SceneObjectCopyCore.ResolveSavedSceneOwner(plan.Scene.Path, "restored renderer batch scene");
+                        var restoredScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(plan.Scene.Scene, "restored renderer batch scene");
                         Verify(SceneEvidence(plan.Scene), SceneEvidence(restoredScene));
                         Verify(plan.Evidence["beforeRenderers"], ReadRenderers(plan, restoredScene));
                         restored = true;
@@ -193,7 +197,7 @@ namespace VRCForge.Editor
                     exception.Message,
                     exception,
                     new { schema = Schema, batch = true, verified = false, mutationStarted = started, applied = false, committed = false,
-                        sceneSaved = false, persistedReadback = false, restored, commitState = started ? (restored ? "rolled_back" : "unknown") : "not_started",
+                        sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, restored, commitState = started ? (restored ? "rolled_back" : "unknown") : "not_started",
                         commitStateKnown = !started || restored, checkpointRecoveryRequired = started && !restored });
             }
         }

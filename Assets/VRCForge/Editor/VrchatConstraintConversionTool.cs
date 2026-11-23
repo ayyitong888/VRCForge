@@ -79,12 +79,16 @@ namespace VRCForge.Editor
                         Payload(snapshot, null, true, false, false, false, consoleBefore));
                 }
 
-                if (!ReadBool(raw, "saveScene", false))
-                {
-                    throw new InvalidOperationException("saveScene must be true for constraint conversion.");
-                }
                 RequireExact(raw, "expectedSceneGuid", snapshot.SceneGuid);
-                RequireExact(raw, "expectedSceneFileDigest", snapshot.SceneFileDigest);
+                if (!snapshot.Scene.IsUntitled)
+                {
+                    RequireExact(raw, "expectedSceneFileDigest", snapshot.SceneFileDigest);
+                }
+                else if (!string.Equals((raw["expectedSceneFileDigest"]?.ToString() ?? string.Empty).Trim(),
+                    snapshot.SceneFileDigest ?? string.Empty, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("expectedSceneFileDigest no longer matches the current constraint state.");
+                }
                 RequireExact(raw, "expectedAvatarGlobalObjectId", snapshot.AvatarGlobalObjectId);
                 RequireExact(raw, "expectedComponentGlobalObjectId", snapshot.ComponentGlobalObjectId);
                 RequireExact(raw, "expectedBeforeDigest", snapshot.BeforeDigest);
@@ -96,8 +100,13 @@ namespace VRCForge.Editor
                 }
 
                 var mutationStarted = false;
+                var clipsSaved = false;
+                var undoGroup = -1;
                 try
                 {
+                    Undo.IncrementCurrentGroup();
+                    undoGroup = Undo.GetCurrentGroup();
+                    Undo.SetCurrentGroupName("VRCForge: Convert Unity Constraint");
                     mutationStarted = true;
                     var issuesGenerated = AvatarDynamicsSetup.DoConvertUnityConstraints(
                         new[] { immediate.Constraint },
@@ -105,11 +114,9 @@ namespace VRCForge.Editor
                         true);
                     Undo.FlushUndoRecordObjects();
                     SaveConvertedClips(immediate.Clips);
+                    clipsSaved = true;
                     EditorSceneManager.MarkSceneDirty(immediate.Scene.Scene);
-                    if (!EditorSceneManager.SaveScene(immediate.Scene.Scene))
-                    {
-                        throw new InvalidOperationException("The converted constraint scene could not be saved.");
-                    }
+                    Undo.CollapseUndoOperations(undoGroup);
                     var readback = Readback(immediate);
                     var payload = Payload(
                         immediate,
@@ -131,11 +138,27 @@ namespace VRCForge.Editor
                             payload);
                     }
                     return VRCForgeToolResult.Completed(
-                        "Converted one exact Unity constraint to the equivalent VRChat constraint and saved the scene.",
+                        "Converted one exact Unity constraint to the equivalent VRChat constraint in memory ("
+                        + SceneObjectCopyCore.SceneNotSavedNotice + ").",
                         payload);
                 }
                 catch (Exception exception) when (mutationStarted)
                 {
+                    var automaticRollbackAttempted = false;
+                    var restored = false;
+                    if (!clipsSaved && undoGroup >= 0)
+                    {
+                        automaticRollbackAttempted = true;
+                        try
+                        {
+                            Undo.RevertAllDownToGroup(undoGroup);
+                            restored = true;
+                        }
+                        catch
+                        {
+                            restored = false;
+                        }
+                    }
                     var after = UnityConsoleSnapshotReader.Capture(ConsoleEntryLimit);
                     return VRCForgeToolResult.FailedWithException("vrchat_constraint_conversion_failed_after_mutation",
                         exception.Message ?? "VRChat constraint conversion failed after mutation started.",
@@ -146,14 +169,15 @@ namespace VRCForge.Editor
                             ["schema"] = Schema,
                             ["operation"] = "convert_unity_constraint",
                             ["failureLayer"] = "vrchat_sdk_constraint_converter",
-                            ["failurePhase"] = "convert_or_save",
+                            ["failurePhase"] = "convert_or_readback",
                             ["mutationStarted"] = true,
                             ["writeOccurred"] = true,
                             ["committed"] = false,
-                            ["commitState"] = "unknown",
-                            ["requestMayHaveCommitted"] = true,
-                            ["checkpointRecoveryRequired"] = true,
-                            ["automaticRollbackAttempted"] = false,
+                            ["commitState"] = restored ? "rolled_back" : "unknown",
+                            ["requestMayHaveCommitted"] = !restored,
+                            ["checkpointRecoveryRequired"] = !restored,
+                            ["automaticRollbackAttempted"] = automaticRollbackAttempted,
+                            ["restored"] = restored,
                             ["consoleBefore"] = consoleBefore,
                             ["consoleAfter"] = after,
                             ["consoleDelta"] = VrchatAvatarUploadShared.ConsoleDelta(consoleBefore, after),
@@ -195,7 +219,7 @@ namespace VRCForge.Editor
         {
             if (AnimationMode.InAnimationMode())
                 throw new InvalidOperationException("Stop animation preview before constraint conversion.");
-            var scenePath = Required(raw, "scenePath", 1024);
+            var scenePath = (raw["scenePath"]?.ToString() ?? string.Empty).Trim();
             var avatarPath = Required(raw, "avatarPath", 2048);
             var gameObjectPath = Required(raw, "gameObjectPath", 4096);
             var componentTypeName = Required(raw, "componentType", 256);
@@ -207,11 +231,6 @@ namespace VRCForge.Editor
             }
 
             var scene = SceneObjectCopyCore.ResolveSavedScene(scenePath, "constraint conversion scene");
-            SceneObjectCopyCore.ReadStableAssetEvidence(scene.Path, "constraint conversion scene");
-            if (scene.Scene.isDirty)
-            {
-                throw new InvalidOperationException("The constraint scene must be saved and clean before conversion.");
-            }
             var avatar = VrchatAvatarUploadShared.ResolveExactAvatar(avatarPath);
             if (avatar.gameObject.scene.handle != scene.Scene.handle)
             {
@@ -252,8 +271,8 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("Animated constraints require one unambiguous source and no existing destination component.");
             var digestMaterial = new JObject
             {
-                ["sceneGuid"] = stable.Guid,
-                ["sceneFileDigest"] = stable.File.Digest,
+                ["sceneGuid"] = scene.Guid,
+                ["sceneFileDigest"] = scene.FileDigest,
                 ["avatarGlobalObjectId"] = avatarGlobalId,
                 ["gameObjectPath"] = gameObjectPath,
                 ["componentType"] = componentType.FullName,
@@ -268,9 +287,9 @@ namespace VRCForge.Editor
             return new Snapshot
             {
                 Scene = scene,
-                SceneGuid = stable.Guid,
-                SceneFileDigest = stable.File.Digest,
-                SceneMetaDigest = stable.Meta.Digest,
+                SceneGuid = scene.Guid,
+                SceneFileDigest = scene.FileDigest,
+                SceneMetaDigest = scene.MetaDigest,
                 Avatar = avatar,
                 AvatarPath = AvatarAuthoringCrudCore.GetTransformPath(avatar.transform),
                 AvatarGlobalObjectId = avatarGlobalId,
@@ -306,13 +325,11 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("The replacement VRChat constraint is missing.");
             }
-            var saved = SceneObjectCopyCore.ReadStableAssetEvidence(before.Scene.Path, "converted constraint scene");
-            if (saved.Guid != before.SceneGuid
-                || saved.Meta.Digest != before.SceneMetaDigest
-                || saved.File.Digest == before.SceneFileDigest
-                || before.Scene.Scene.isDirty)
+            var current = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(before.Scene.Scene, "converted constraint scene");
+            if (current.Guid != before.SceneGuid
+                || current.MetaDigest != before.SceneMetaDigest)
             {
-                throw new InvalidOperationException("Converted constraint scene identity or save readback is invalid.");
+                throw new InvalidOperationException("Converted constraint scene identity readback is invalid.");
             }
             return new JObject
             {
@@ -320,7 +337,7 @@ namespace VRCForge.Editor
                 ["vrcComponentCount"] = vrcComponents.Length,
                 ["vrcComponentType"] = before.VrcComponentType.FullName,
                 ["vrcComponentGlobalObjectId"] = GlobalObjectId.GetGlobalObjectIdSlow(replacement).ToString(),
-                ["sceneFileDigest"] = saved.File.Digest,
+                ["sceneFileDigest"] = current.FileDigest,
                 ["sceneDirty"] = before.Scene.Scene.isDirty,
             };
         }
@@ -364,6 +381,13 @@ namespace VRCForge.Editor
                 ["toolRoutingStarted"] = true,
                 ["mutationStarted"] = mutationStarted,
                 ["writeOccurred"] = mutationStarted,
+                ["saved"] = false,
+                ["sceneSaved"] = false,
+                ["inMemoryReadback"] = !preview && committed,
+                ["readbackVerified"] = !preview && committed,
+                ["persistedReadback"] = false,
+                ["persistenceState"] = preview ? "preview" : "in_memory",
+                ["sceneSaveNotice"] = !preview && committed ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                 ["committed"] = committed,
                 ["commitState"] = committed ? "committed" : "not_started",
                 ["checkpointRecoveryRequired"] = false,

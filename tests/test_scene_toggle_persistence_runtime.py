@@ -23,7 +23,7 @@ def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
     assert result['verified'] is True
     assert result['readback'] == payload['readback']
     assert result['result'] == payload
-    assert calls[0][2:] == (True, True)
+    assert calls[0][2:] == (True, False)
 
 
 def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
@@ -134,18 +134,19 @@ class EditorSceneManager {public static void MarkSceneDirty(Scene s){} public st
 class AssetDatabase {public static void SaveAssets(){Probe.GlobalSaves++;}}
 class ComponentCrudCore {public static GameObject ResolveGameObject(string s){Probe.LastPath=s;return Probe.Target.gameObject;}}
 class VRCForgeToolResult { public static VRCForgeToolResult FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message,payload); public static VRCForgeToolResult FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message,payload); public bool IsSuccessful;public object Payload;public static VRCForgeToolResult Completed(string s,object p=null)=>new VRCForgeToolResult{IsSuccessful=true,Payload=p};public static VRCForgeToolResult Failed(string s,object p=null)=>new VRCForgeToolResult{IsSuccessful=false,Payload=p};}
-class SetGameObjectActiveTool {public static object HandleCommand(JObject p){Probe.LastPath=p.Value<string>("gameObjectPath");Probe.ScopedSaves++;if(Probe.Fail)return VRCForgeToolResult.Failed("save failed");var old=Probe.Target.gameObject.activeSelf;Probe.Target.gameObject.SetActive(p.Value<bool>("active"));return VRCForgeToolResult.Completed("saved",new{gameObjectPath="Hat",oldActive=old,newActive=Probe.Target.gameObject.activeSelf,sceneSaved=true,persistedReadback=true,scenePath="Assets/Main.unity",sceneFileDigestAfter="digest"});}}
+class SetGameObjectActiveTool {public static object HandleCommand(JObject p){Probe.LastPath=p.Value<string>("gameObjectPath");Probe.ScopedSaves++;if(Probe.Fail)return VRCForgeToolResult.Failed("save failed");var old=Probe.Target.gameObject.activeSelf;Probe.Target.gameObject.SetActive(p.Value<bool>("active"));return VRCForgeToolResult.Completed("in memory",new{gameObjectPath="Hat",oldActive=old,newActive=Probe.Target.gameObject.activeSelf,saved=false,sceneSaved=false,inMemoryReadback=true,readbackVerified=true,persistedReadback=false,scenePath="Assets/Main.unity",sceneGuid="scene-guid",sceneHandle=1});}}
+class SceneObjectCopyCore {public const string SceneNotSavedNotice = "改动在内存里，场景还没保存";}
 class Probe {public static Transform Target=new Transform();public static int GlobalSaves,ScopedSaves;public static bool Fail;public static string LastPath;
 ''' + body + helpers + r'''
 static int Main(){var request=JObject.FromObject(new{objectPath="Hat",active=true});
 var r=(VRCForgeToolResult)HandleCommand(request);var p=JObject.FromObject(r.Payload);
-if(!r.IsSuccessful||GlobalSaves!=0||ScopedSaves!=1||p.Value<bool?>("persistedReadback")!=true||p.Value<bool?>("verified")!=true)throw new Exception("saved toggle lacks scoped persistence proof");
-Fail=true;r=(VRCForgeToolResult)HandleCommand(request);if(r.IsSuccessful)throw new Exception("save failure reported success");
+if(!r.IsSuccessful||GlobalSaves!=0||ScopedSaves!=1||p.Value<bool?>("saved")!=false||p.Value<bool?>("sceneSaved")!=false||p.Value<bool?>("inMemoryReadback")!=true||p.Value<bool?>("readbackVerified")!=true||p.Value<bool?>("persistedReadback")!=false||p.Value<bool?>("verified")!=true||p.Value<bool?>("pending")!=false||p.Value<string>("sceneSaveNotice")!=SceneObjectCopyCore.SceneNotSavedNotice)throw new Exception("toggle lacked verified in-memory receipt");
+Fail=true;r=(VRCForgeToolResult)HandleCommand(request);if(r.IsSuccessful)throw new Exception("failure reported success");
 Fail=false;request["saveAssets"]=false;request["active"]=false;var prior=ScopedSaves;r=(VRCForgeToolResult)HandleCommand(request);p=JObject.FromObject(r.Payload);
-if(!r.IsSuccessful||ScopedSaves!=prior||p.Value<bool>("saved")||!p.Value<bool>("pending")||Target.gameObject.activeSelf)throw new Exception("unsaved path changed contract");
+if(!r.IsSuccessful||ScopedSaves!=prior+1||p.Value<bool>("saved")||p.Value<bool>("pending")||Target.gameObject.activeSelf)throw new Exception("in-memory path changed contract");
 foreach(var exact in new[]{"Avatar/Part ","Avatar/Part"}){request["objectPath"]=exact;foreach(var save in new[]{false,true}){request["saveAssets"]=save;r=(VRCForgeToolResult)HandleCommand(request);if(!r.IsSuccessful||LastPath!=exact)throw new Exception("toggle changed exact path: ["+LastPath+"]");}}
 request.Remove("active");r=(VRCForgeToolResult)HandleCommand(request);if(r.IsSuccessful)throw new Exception("missing active mutated target");
-Console.WriteLine("PASS toggle scoped failure pending required");return 0;}}
+Console.WriteLine("PASS toggle verified in-memory receipt without auto-save");return 0;}}
 '''
     base = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'dotnet'
     compiler = sorted((base / 'sdk').glob('*/Roslyn/bincore/csc.dll'))[-1]

@@ -57,7 +57,7 @@ namespace VRCForge.Editor
         public const string ToolName = "vrc_create_component_feature";
 
         private static readonly HashSet<string> CommonRequestKeys = new HashSet<string>(
-            new[] { "scenePath", "gameObjectPath", "featureKind", "preview", "saveScene" },
+            new[] { "scenePath", "gameObjectPath", "featureKind", "preview" },
             StringComparer.Ordinal);
 
         private static readonly HashSet<string> ToggleRequestKeys = new HashSet<string>(
@@ -96,15 +96,11 @@ namespace VRCForge.Editor
                 var parameters = @params ?? throw new ComponentFeatureWriteException(
                     "Component feature arguments are required.");
                 var preview = ReadStrictBoolean(parameters, "preview");
-                var saveScene = ReadStrictBoolean(parameters, "saveScene");
+                var saveScene = parameters["saveScene"] == null ? false : ReadStrictBoolean(parameters, "saveScene");
                 var request = ParseRequest(parameters, preview);
                 if (preview && saveScene)
                 {
                     throw new ComponentFeatureWriteException("Component feature preview cannot save a scene.");
-                }
-                if (!preview && !saveScene)
-                {
-                    throw new ComponentFeatureWriteException("saveScene must be true for component feature apply.");
                 }
 
                 var snapshot = ComponentFeatureWriteCore.BuildPreview(request, preview ? null : parameters);
@@ -127,7 +123,7 @@ namespace VRCForge.Editor
         {
             Undo.IncrementCurrentGroup();
             var undoGroup = Undo.GetCurrentGroup();
-            Undo.SetCurrentGroupName("Create VRCForge component feature");
+            Undo.SetCurrentGroupName("VRCForge: Create Component Feature");
             Component created = null;
             var mutationStarted = false;
             try
@@ -135,25 +131,19 @@ namespace VRCForge.Editor
                 mutationStarted = true;
                 Undo.RegisterCompleteObjectUndo(
                     snapshot.Host.Host,
-                    "Create VRCForge component feature");
+                    "VRCForge: Create Component Feature");
                 ComponentFeatureWriteCore.InvokePublicCreate(snapshot, out created);
                 if (created == null)
                 {
                     throw new ComponentFeatureWriteException("The component feature component was not created.");
                 }
-                Undo.RegisterCreatedObjectUndo(created, "Create VRCForge component feature");
+                Undo.RegisterCreatedObjectUndo(created, "VRCForge: Create Component Feature");
                 EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Scene.Scene))
-                {
-                    throw new ComponentFeatureWriteException("The component feature scene could not be saved.");
-                }
                 var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath, priorScene: snapshot.Scene);
-                if (after.Dirty
-                    || after.Guid != snapshot.Scene.Guid
-                    || after.Handle != snapshot.Scene.Handle
-                    || after.FileDigest == snapshot.Scene.FileDigest)
+                if (after.Guid != snapshot.Scene.Guid
+                    || after.Handle != snapshot.Scene.Handle)
                 {
-                    throw new ComponentFeatureWriteException("The component feature saved scene evidence is invalid.");
+                    throw new ComponentFeatureWriteException("The component feature scene evidence is invalid.");
                 }
                 var components = ComponentFeatureWriteCore.GetRootComponents(
                     snapshot.Host.Host,
@@ -161,18 +151,18 @@ namespace VRCForge.Editor
                 if (components.Count != snapshot.Host.ComponentIndex + 1
                     || !ReferenceEquals(components[snapshot.Host.ComponentIndex], created))
                 {
-                    throw new ComponentFeatureWriteException("The component feature persisted component identity changed.");
+                    throw new ComponentFeatureWriteException("The component feature in-memory component identity changed.");
                 }
-                var persistedReadback = ComponentFeatureWriteCore.ReadExactFeature(
+                var inMemoryReadback = ComponentFeatureWriteCore.ReadExactFeature(
                     created,
                     snapshot.Request.FeatureKind);
-                ComponentFeatureWriteCore.VerifyReadback(snapshot, created, persistedReadback);
+                ComponentFeatureWriteCore.VerifyReadback(snapshot, created, inMemoryReadback);
                 Undo.CollapseUndoOperations(undoGroup);
                 return ComponentFeatureWriteCore.Success(
                     ComponentFeatureWriteCore.BuildApplyPayload(
                         snapshot,
                         created,
-                        persistedReadback,
+                        inMemoryReadback,
                         after));
             }
             catch (Exception exception)
@@ -215,22 +205,15 @@ namespace VRCForge.Editor
                     }
                 }
                 Undo.RevertAllDownToGroup(undoGroup);
-                EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Scene.Scene))
-                {
-                    return false;
-                }
-                var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath);
+                var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath, priorScene: snapshot.Scene);
                 var roots = ComponentFeatureWriteCore.GetRootComponents(
                     snapshot.Host.Host,
                     snapshot.Compatibility.RootComponentType);
                 return roots.Count == snapshot.Host.ComponentIndex
                     && after.Guid == snapshot.Scene.Guid
                     && after.Handle == snapshot.Scene.Handle
-                    && after.FileDigest == snapshot.Scene.FileDigest
                     && after.MetaDigest == snapshot.Scene.MetaDigest
-                    && after.MetaIdentity == snapshot.Scene.MetaIdentity
-                    && !after.Dirty;
+                    && after.MetaIdentity == snapshot.Scene.MetaIdentity;
             }
             catch
             {
@@ -251,6 +234,7 @@ namespace VRCForge.Editor
                 : ArmatureRequestKeys;
             var allowed = new HashSet<string>(CommonRequestKeys, StringComparer.Ordinal);
             allowed.UnionWith(featureKeys);
+            allowed.Add("saveScene");
             if (preview)
             {
                 allowed.Add("expectedProjectPath");
@@ -278,7 +262,7 @@ namespace VRCForge.Editor
 
             var request = new ComponentFeatureRequest
             {
-                ScenePath = NormalizeScenePath(ReadRequiredText(parameters, "scenePath", 2048)),
+                ScenePath = NormalizeScenePath(ReadOptionalText(parameters, "scenePath", 2048)),
                 GameObjectPath = NormalizeHierarchyPath(
                     ReadRequiredText(parameters, "gameObjectPath", 2048),
                     "gameObjectPath"),
@@ -382,14 +366,21 @@ namespace VRCForge.Editor
             JObject parameters,
             ComponentFeaturePreviewSnapshot snapshot)
         {
+            var sceneMatches = snapshot.Scene.IsUntitled
+                ? ReadRequiredText(parameters, "expectedSceneGuid", 128) == snapshot.Scene.Guid
+                    && ReadOptionalText(parameters, "expectedSceneFileDigest", 128) == snapshot.Scene.FileDigest
+                    && ReadOptionalText(parameters, "expectedSceneFileIdentity", 128) == snapshot.Scene.FileIdentity
+                    && ReadOptionalText(parameters, "expectedSceneMetaDigest", 128) == snapshot.Scene.MetaDigest
+                    && ReadOptionalText(parameters, "expectedSceneMetaIdentity", 128) == snapshot.Scene.MetaIdentity
+                : ReadRequiredHex(parameters, "expectedSceneGuid", 32) == snapshot.Scene.Guid
+                    && ReadRequiredHex(parameters, "expectedSceneFileDigest", 64) == snapshot.Scene.FileDigest
+                    && ReadRequiredHex(parameters, "expectedSceneFileIdentity", 64) == snapshot.Scene.FileIdentity
+                    && ReadRequiredHex(parameters, "expectedSceneMetaDigest", 64) == snapshot.Scene.MetaDigest
+                    && ReadRequiredHex(parameters, "expectedSceneMetaIdentity", 64) == snapshot.Scene.MetaIdentity;
             if (!ComponentFeatureWriteCore.ProjectPathMatches(
                     ReadRequiredText(parameters, "expectedProjectPath", 32768))
-                || ReadRequiredHex(parameters, "expectedSceneGuid", 32) != snapshot.Scene.Guid
+                || !sceneMatches
                 || ReadStrictInteger(parameters, "expectedSceneHandle") != snapshot.Scene.Handle
-                || ReadRequiredHex(parameters, "expectedSceneFileDigest", 64) != snapshot.Scene.FileDigest
-                || ReadRequiredHex(parameters, "expectedSceneFileIdentity", 64) != snapshot.Scene.FileIdentity
-                || ReadRequiredHex(parameters, "expectedSceneMetaDigest", 64) != snapshot.Scene.MetaDigest
-                || ReadRequiredHex(parameters, "expectedSceneMetaIdentity", 64) != snapshot.Scene.MetaIdentity
                 || ReadRequiredText(parameters, "expectedHostObjectId", 512) != snapshot.Host.ObjectId
                 || ReadRequiredText(parameters, "expectedComponentType", 512) != snapshot.Host.ComponentType
                 || ReadStrictInteger(parameters, "expectedComponentIndex") != snapshot.Host.ComponentIndex
@@ -502,18 +493,7 @@ namespace VRCForge.Editor
 
         private static string NormalizeScenePath(string value)
         {
-            var normalized = value.Replace('\\', '/');
-            var parts = normalized.Split('/');
-            if (!normalized.StartsWith("Assets/", StringComparison.Ordinal)
-                || !normalized.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)
-                || normalized.StartsWith("/", StringComparison.Ordinal)
-                || normalized.EndsWith("/", StringComparison.Ordinal)
-                || parts.Any(part => string.IsNullOrWhiteSpace(part) || part == "." || part == ".."))
-            {
-                throw new ComponentFeatureWriteException(
-                    "scenePath must select a saved scene under Assets/.");
-            }
-            return normalized;
+            return ComponentFeatureWriteCore.NormalizeScenePath(value);
         }
 
         private static string NormalizeHierarchyPath(string value, string label)

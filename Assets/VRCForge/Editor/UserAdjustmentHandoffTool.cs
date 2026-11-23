@@ -90,8 +90,8 @@ namespace VRCForge.Editor
             if (avatar == target || !target.transform.IsChildOf(avatar.transform))
                 throw new InvalidOperationException("The exact target is not inside the exact Avatar.");
             VerifyMode(avatar, target, mode);
-            if (string.IsNullOrWhiteSpace(target.scene.path))
-                throw new InvalidOperationException("The handoff requires an already-saved Scene.");
+            if (!target.scene.IsValid() || !target.scene.isLoaded)
+                throw new InvalidOperationException("The handoff target Scene is not loaded.");
 
             JObject state = null;
             GameObject proxy = null;
@@ -110,9 +110,12 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The handoff proxy contains additional user content; preserve it before completing the handoff.");
             }
 
-            var scenePath = target.scene.path.Replace('\\', '/');
-            var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath) ?? "";
-            if (sceneGuid.Length != 32) throw new InvalidOperationException("The Scene GUID is unavailable.");
+            var scenePath = (target.scene.path ?? "").Replace('\\', '/');
+            var sceneGuid = string.IsNullOrEmpty(scenePath)
+                ? "untitled:" + target.scene.handle
+                : (AssetDatabase.AssetPathToGUID(scenePath) ?? "");
+            if (!string.IsNullOrEmpty(scenePath) && sceneGuid.Length != 32)
+                throw new InvalidOperationException("The Scene GUID is unavailable.");
             if (state != null)
             {
                 RequireEqual(state["scenePath"], scenePath, "Scene path drifted.");
@@ -178,56 +181,58 @@ namespace VRCForge.Editor
                 ["preparePreviewDigest"] = s.PreviewDigest
             };
 
+            Undo.IncrementCurrentGroup();
+            var undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("VRCForge: Prepare User Adjustment Handoff");
             var proxy = new GameObject(proxyName);
             try
             {
-                Undo.RegisterCreatedObjectUndo(proxy, "Prepare VRCForge user adjustment handoff");
+                Undo.RegisterCreatedObjectUndo(proxy, "VRCForge: Prepare User Adjustment Handoff");
                 UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(proxy, s.Target.scene);
-                proxy.transform.SetParent(originalParent, true);
+                Undo.SetTransformParent(proxy.transform, originalParent, true, "VRCForge: Prepare User Adjustment Handoff");
                 proxy.transform.position = target.position;
                 proxy.transform.rotation = target.rotation;
                 SetWorldScale(proxy.transform, target.lossyScale);
-                target.SetParent(proxy.transform, true);
+                Undo.SetTransformParent(target, proxy.transform, true, "VRCForge: Prepare User Adjustment Handoff");
                 state["proxyGlobalObjectId"] = ObjectId(proxy);
                 Directory.CreateDirectory(StateRoot);
                 File.WriteAllText(StatePath(id), state.ToString(Newtonsoft.Json.Formatting.None), new UTF8Encoding(false));
+                Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(s.Target.scene);
-                if (!EditorSceneManager.SaveScene(s.Target.scene))
-                    throw new InvalidOperationException("Unity did not save the prepared handoff Scene.");
+                Undo.CollapseUndoOperations(undoGroup);
                 var targetReadback = Resolve(s.TargetId, "target readback");
                 var proxyReadback = Resolve(state["proxyGlobalObjectId"].ToString(), "proxy readback");
                 if (targetReadback.transform.parent != proxyReadback.transform)
                     throw new InvalidOperationException("The prepared target/proxy readback relationship changed.");
-                return VRCForgeToolResult.Completed("Adjustment proxy prepared; stop and let the user drag it.", new
-                {
-                    schema = ResultSchema, operation = "user_adjustment_prepare", ok = true,
-                    status = "awaiting_user", operationStatus = "user_confirmation_required",
-                    preview = false, verified = true, changed = true, mutationStarted = true,
-                    commitState = "committed", projectPath = s.ProjectPath, previewDigest = s.PreviewDigest,
-                    applyBinding = ApplyBinding(new Snapshot
+                return VRCForgeToolResult.Completed(
+                    $"Adjustment proxy prepared in memory; stop and let the user drag it（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
+                    new
                     {
-                        Action = s.Action, Mode = s.Mode, ProjectPath = s.ProjectPath,
-                        AvatarId = s.AvatarId, TargetId = s.TargetId, ScenePath = s.ScenePath,
-                        SceneGuid = s.SceneGuid, HierarchyDigest = s.HierarchyDigest, PreviewDigest = s.PreviewDigest,
-                        HandoffId = s.HandoffId, ProxyId = ObjectId(proxyReadback)
-                    }),
-                    handoffId = id, nextAction = "After the user finishes dragging, call action=finalize with the same exact identities.",
-                    readback = new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = s.TargetId, proxyGlobalObjectId = ObjectId(proxyReadback), targetPath = DisplayPath(targetReadback.transform), proxyPath = DisplayPath(proxyReadback.transform), scenePath = s.ScenePath, sceneGuid = s.SceneGuid }
-                });
+                        schema = ResultSchema, operation = "user_adjustment_prepare", ok = true,
+                        status = "awaiting_user", operationStatus = "user_confirmation_required",
+                        preview = false, verified = true, changed = true, mutationStarted = true,
+                        saved = false, sceneSaved = false, inMemoryReadback = true, readbackVerified = true,
+                        persistedReadback = false, persistenceState = "in_memory",
+                        sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                        commitState = "committed", projectPath = s.ProjectPath, previewDigest = s.PreviewDigest,
+                        applyBinding = ApplyBinding(new Snapshot
+                        {
+                            Action = s.Action, Mode = s.Mode, ProjectPath = s.ProjectPath,
+                            AvatarId = s.AvatarId, TargetId = s.TargetId, ScenePath = s.ScenePath,
+                            SceneGuid = s.SceneGuid, HierarchyDigest = s.HierarchyDigest, PreviewDigest = s.PreviewDigest,
+                            HandoffId = s.HandoffId, ProxyId = ObjectId(proxyReadback)
+                        }),
+                        handoffId = id, nextAction = "After the user finishes dragging, call action=finalize with the same exact identities.",
+                        readback = new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = s.TargetId, proxyGlobalObjectId = ObjectId(proxyReadback), targetPath = DisplayPath(targetReadback.transform), proxyPath = DisplayPath(proxyReadback.transform), scenePath = s.ScenePath, sceneGuid = s.SceneGuid }
+                    });
             }
             catch
             {
                 if (target == null || (target.parent != originalParent
                     && (proxy == null || target.parent != proxy.transform)))
                     throw new InvalidOperationException("The target hierarchy changed during prepare; proxy and recovery state were preserved.");
-                target.SetParent(originalParent, false);
-                target.localPosition = ReadVector(state["localPosition"], "localPosition");
-                target.localRotation = ReadQuaternion(state["localRotation"], "localRotation");
-                target.localScale = ReadVector(state["localScale"], "localScale");
-                if (proxy != null) UnityEngine.Object.DestroyImmediate(proxy);
-                EditorSceneManager.MarkSceneDirty(s.Target.scene);
-                if (!EditorSceneManager.SaveScene(s.Target.scene))
-                    throw new InvalidOperationException("The failed handoff rollback could not be saved; recovery state was retained.");
+                Undo.FlushUndoRecordObjects();
+                Undo.RevertAllDownToGroup(undoGroup);
                 var readback = Resolve(s.TargetId, "rollback target readback").transform;
                 if (readback != target || readback.parent != originalParent
                     || readback.localPosition != ReadVector(state["localPosition"], "localPosition")
@@ -241,6 +246,9 @@ namespace VRCForge.Editor
 
         private static object Complete(Snapshot s, bool finalize)
         {
+            Undo.IncrementCurrentGroup();
+            var undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName(finalize ? "VRCForge: Finalize User Adjustment Handoff" : "VRCForge: Abort User Adjustment Handoff");
             var target = s.Target.transform;
             var originalWorldPosition = target.position;
             var originalWorldRotation = target.rotation;
@@ -250,38 +258,46 @@ namespace VRCForge.Editor
             var originalLocalPosition = ReadVector(s.State["localPosition"], "localPosition");
             var originalLocalRotation = ReadQuaternion(s.State["localRotation"], "localRotation");
             var originalLocalScale = ReadVector(s.State["localScale"], "localScale");
+            Undo.RecordObject(target, undoGroup.ToString(CultureInfo.InvariantCulture));
             if (finalize)
             {
-                target.SetParent(parent, true);
+                Undo.SetTransformParent(target, parent, true, "VRCForge: Finalize User Adjustment Handoff");
                 target.position = originalWorldPosition;
                 target.rotation = originalWorldRotation;
                 SetWorldScale(target, originalWorldScale);
             }
             else
             {
-                target.SetParent(parent, false);
+                Undo.SetTransformParent(target, parent, false, "VRCForge: Abort User Adjustment Handoff");
                 target.localPosition = originalLocalPosition;
                 target.localRotation = originalLocalRotation;
                 target.localScale = originalLocalScale;
             }
-            UnityEngine.Object.DestroyImmediate(s.Proxy);
+            Undo.DestroyObjectImmediate(s.Proxy);
+            Undo.FlushUndoRecordObjects();
             EditorSceneManager.MarkSceneDirty(s.Target.scene);
-            if (!EditorSceneManager.SaveScene(s.Target.scene))
-                throw new InvalidOperationException("Unity did not save the completed handoff; the state record was retained.");
             var readback = Resolve(s.TargetId, "target readback");
             if (GlobalObjectId.TryParse(s.ProxyId, out var proxyId)
                 && GlobalObjectId.GlobalObjectIdentifierToObjectSlow(proxyId) != null)
                 throw new InvalidOperationException("The exact tool-created proxy still exists after cleanup.");
+            Undo.CollapseUndoOperations(undoGroup);
             File.Delete(StatePath(s.HandoffId));
-            return VRCForgeToolResult.Completed(finalize ? "User adjustment finalized." : "User adjustment aborted and restored.", new
-            {
-                schema = ResultSchema, operation = finalize ? "user_adjustment_finalize" : "user_adjustment_abort",
-                ok = true, status = finalize ? "finalized" : "aborted", preview = false, verified = true,
-                changed = true, mutationStarted = true, commitState = "committed", projectPath = s.ProjectPath,
-                applyBinding = ApplyBinding(s),
-                previewDigest = s.PreviewDigest,
-                readback = new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = ObjectId(readback), targetPath = DisplayPath(readback.transform), proxyDeleted = true, scenePath = s.ScenePath, sceneGuid = s.SceneGuid, hierarchyDigest = SceneHierarchyDigest(readback.scene) }
-            });
+            return VRCForgeToolResult.Completed(
+                (finalize ? "User adjustment finalized in memory" : "User adjustment aborted and restored in memory")
+                + $"（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
+                new
+                {
+                    schema = ResultSchema, operation = finalize ? "user_adjustment_finalize" : "user_adjustment_abort",
+                    ok = true, status = finalize ? "finalized" : "aborted", preview = false, verified = true,
+                    changed = true, mutationStarted = true,
+                    saved = false, sceneSaved = false, inMemoryReadback = true, readbackVerified = true,
+                    persistedReadback = false, persistenceState = "in_memory",
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    commitState = "committed", projectPath = s.ProjectPath,
+                    applyBinding = ApplyBinding(s),
+                    previewDigest = s.PreviewDigest,
+                    readback = new { avatarGlobalObjectId = s.AvatarId, targetGlobalObjectId = ObjectId(readback), targetPath = DisplayPath(readback.transform), proxyDeleted = true, scenePath = s.ScenePath, sceneGuid = s.SceneGuid, hierarchyDigest = SceneHierarchyDigest(readback.scene) }
+                });
         }
 
         private static object ApplyBinding(Snapshot s)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
-from execution_target import execution_target_identity, is_lexical_path_within, lexical_abspath, same_lexical_path
+from execution_target import execution_target_identity, is_lexical_path_within, is_untitled_scene_identity, lexical_abspath, same_lexical_path
 from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
 
 
@@ -85,11 +85,15 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
                                         approvedContinuationTools=continuation_tools)
         if type(instantiate.get("worldPositionStays")) is not bool or instantiate != expected_instantiate:
             raise ValueError("The sealed installation calls do not match their exact scene-only effects.")
-        if setup and calls[-1][1] != {
-            "projectPath": project, "avatarPath": owner["gameObjectPath"],
-            "outfitPath": facts["outfitPath"], "confirmSetup": True, "saveScene": True,
-            "approvedObjectReceiptNonce": nonce,
-        }:
+        if setup and (
+            not isinstance(calls[-1][1].get("saveScene"), bool)
+            or calls[-1][1] != {
+                "projectPath": project, "avatarPath": owner["gameObjectPath"],
+                "outfitPath": facts["outfitPath"], "confirmSetup": True,
+                "saveScene": calls[-1][1]["saveScene"],
+                "approvedObjectReceiptNonce": nonce,
+            }
+        ):
             raise ValueError("The sealed installation calls do not match their exact scene-only effects.")
         if unpack:
             unpack_tool, unpack_request = calls[1]
@@ -148,23 +152,29 @@ def prepare_scene_workflow_checkpoint(
     avatar = target.get("avatar") if isinstance(target.get("avatar"), dict) else {}
     obj = target.get("object") if isinstance(target.get("object"), dict) else {}
     component = target.get("component") if isinstance(target.get("component"), dict) else {}
-    scene_path = scene.get("assetPath")
-    absolute_scene_path = scene.get("absolutePath")
-    try:
-        expected_absolute_scene_path = Path(lexical_abspath(Path(project_root) / str(scene_path)))
-        target_project_root = str(project.get("root") or "")
-        target_absolute_scene_path = str(absolute_scene_path or "")
-        if not is_lexical_path_within(expected_absolute_scene_path, project_root):
-            raise ValueError("scene outside project")
-    except (OSError, RuntimeError, ValueError):
-        return reject("The approved write does not identify a saved scene inside the project.")
-    valid_scene_path = (
-        isinstance(scene_path, str)
-        and scene_path.startswith("Assets/")
-        and scene_path.lower().endswith(".unity")
-        and "\\" not in scene_path
-        and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
-    )
+    is_untitled = is_untitled_scene_identity(scene)
+    scene_path = "" if is_untitled else scene.get("assetPath")
+    absolute_scene_path = "" if is_untitled else scene.get("absolutePath")
+    if is_untitled:
+        valid_scene_path = True
+        scene_within_project = True
+    else:
+        try:
+            expected_absolute_scene_path = Path(lexical_abspath(Path(project_root) / str(scene_path)))
+            target_absolute_scene_path = str(absolute_scene_path or "")
+            if not is_lexical_path_within(expected_absolute_scene_path, project_root):
+                raise ValueError("scene outside project")
+            scene_within_project = same_lexical_path(target_absolute_scene_path, expected_absolute_scene_path)
+        except (OSError, RuntimeError, ValueError):
+            return reject("The approved write does not identify a scene inside the project.")
+        valid_scene_path = (
+            isinstance(scene_path, str)
+            and scene_path.startswith("Assets/")
+            and scene_path.lower().endswith(".unity")
+            and "\\" not in scene_path
+            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
+        )
+    target_project_root = str(project.get("root") or "")
     valid_identity = (
         scope in {"scene", "avatar", "object", "component"}
         and target.get("ambiguous") is not True
@@ -176,11 +186,11 @@ def prepare_scene_workflow_checkpoint(
         and bool(editor.get("processStartTime"))
         and bool(editor.get("coreInstanceId"))
         and valid_scene_path
-        and same_lexical_path(target_absolute_scene_path, expected_absolute_scene_path)
+        and scene_within_project
         and bool(scene.get("guid"))
     )
     if not valid_identity:
-        return reject("The approved write does not identify one complete saved-scene session.")
+        return reject("The approved write does not identify one complete loaded-scene session.")
     # An object being reparented into an Avatar is, by definition, outside
     # the Avatar before the write: Core discovery then reports avatar=null.
     # Require the Avatar section only when this target actually carries one;
@@ -223,25 +233,31 @@ def prepare_scene_workflow_checkpoint(
     if checkpoint_target == "vrcforge_duplicate_scene_object":
         # Copy's canonical request names the destination explicitly. Its sealed
         # preview and Core pre-mutation verification own both object identities;
-        # checkpoint only chooses the saved scene actually changed by the copy.
+        # checkpoint only chooses the loaded scene changed by the copy.
         destination_scene = request.get("targetParentScenePath")
         destination_parent = _hierarchy_path(request.get("targetParentPath"))
         destination_name = _hierarchy_path(request.get("targetName"))
+        dest_is_untitled = isinstance(destination_scene, str) and (
+            destination_scene == "" or destination_scene.startswith("untitled:")
+        )
+        valid_dest_scene = dest_is_untitled or (
+            isinstance(destination_scene, str)
+            and destination_scene.startswith("Assets/")
+            and destination_scene.lower().endswith(".unity")
+            and "\\" not in destination_scene
+            and all(part not in {"", ".", ".."} for part in destination_scene.split("/"))
+        )
         if (request.get("sourceScenePath") != scene_path
                 or request.get("expectedSourceSceneGuid") != scene.get("guid")
-                or not isinstance(destination_scene, str)
-                or not destination_scene.startswith("Assets/")
-                or not destination_scene.lower().endswith(".unity")
-                or "\\" in destination_scene
-                or any(part in {"", ".", ".."} for part in destination_scene.split("/"))
+                or not valid_dest_scene
                 or not destination_parent or not destination_name or "/" in destination_name
                 or request.get("expectedDestinationPath") != destination_parent + "/" + destination_name
                 or not request.get("expectedTargetSceneGuid")
                 or not request.get("expectedTargetParentObjectId")
                 or not request.get("expectedPreviewDigest")
-                or request.get("preview") is not False or request.get("saveScene") is not True):
+                or request.get("preview") is not False or type(request.get("saveScene")) is not bool):
             return reject("Duplicate must preserve the preview-bound source and exact target parent/scene destination.")
-        archive_scene_path = destination_scene
+        archive_scene_path = "" if dest_is_untitled else destination_scene
     selector_error = _selector_error(checkpoint_target, request, scope, avatar, obj, discover=discover, project_root=project_root)
     if selector_error:
         return reject(selector_error)
@@ -276,6 +292,15 @@ def prepare_scene_workflow_checkpoint(
             or execution_target_identity(targets[0]) != execution_target_identity(target)):
         return reject("The approved scene workflow identity changed before checkpointing.")
 
+    if not archive_scene_path:
+        prepared = prepare(project_root)
+        if prepared.get("ok") is not True:
+            return prepared
+        return {
+            **prepared,
+            "archiveAssetPaths": [],
+            "archiveScopeReason": "revalidated_untitled_scene_in_memory",
+        }
     prepared = prepare(project_root, checkpoint_files=[archive_scene_path])
     if prepared.get("ok") is not True:
         return prepared
@@ -317,9 +342,8 @@ def _selector_error(
         if (scope not in {"object", "component"}
                 or not object_path
                 or request.get("gameObjectPath") != object_path
-                or request.get("preview") is not False
-                or request.get("saveScene") is not True):
-            return "Component feature creation must select the exact bound host in one saved scene."
+                or request.get("preview") is not False):
+            return "Component feature creation must select the exact bound host in one loaded scene."
         return ""
     if checkpoint_target == "vrcforge_set_gameobject_active":
         if (scope not in {"object", "component"}
@@ -336,9 +360,8 @@ def _selector_error(
             or request.get("avatarPath") != avatar_path
             or not outfit_path
             or not outfit_path.startswith(avatar_path + "/")
-            or request.get("saveScene") is not True
         ):
-            return "Setup Outfit must save one strict descendant of the bound Avatar."
+            return "Setup Outfit must target one strict descendant of the bound Avatar."
         return ""
     if checkpoint_target == "vrcforge_delete_gameobject":
         # Deletion proves the object being removed, not a parent.

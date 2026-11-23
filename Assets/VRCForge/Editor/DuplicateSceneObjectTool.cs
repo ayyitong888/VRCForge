@@ -99,8 +99,9 @@ namespace VRCForge.Editor
 
         private static object Apply(DuplicatePreviewSnapshot snapshot)
         {
+            Undo.IncrementCurrentGroup();
             var undoGroup = Undo.GetCurrentGroup();
-            Undo.SetCurrentGroupName("Duplicate VRCForge scene object");
+            Undo.SetCurrentGroupName("VRCForge: Duplicate Scene Object");
             GameObject duplicate = null;
             var mutationStarted = false;
             try
@@ -144,7 +145,7 @@ namespace VRCForge.Editor
                         sourceWorldScale,
                         "in-memory duplicate");
                 }
-                Undo.RegisterCreatedObjectUndo(duplicate, "Duplicate VRCForge scene object");
+                Undo.RegisterCreatedObjectUndo(duplicate, "VRCForge: Duplicate Scene Object");
 
                 var inMemoryReadback = SceneObjectCopyCore.ResolveUniqueGameObject(
                     snapshot.Target.Scene.Scene,
@@ -156,10 +157,6 @@ namespace VRCForge.Editor
                 }
                 var hierarchyDigestBeforeSave = SceneObjectCopyCore.ComputeHierarchyDigest(duplicate);
                 EditorSceneManager.MarkSceneDirty(snapshot.Target.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Target.Scene.Scene))
-                {
-                    throw new SceneObjectCopyException("The duplicate target scene could not be saved.");
-                }
 
                 var readback = SceneObjectCopyCore.BuildSourceSnapshot(
                     SceneObjectCopyCore.ReadSavedScene(snapshot.Target.Scene, "duplicate target scene"),
@@ -168,7 +165,7 @@ namespace VRCForge.Editor
                     || readback.Scene.Handle != snapshot.Target.Scene.Handle
                     || readback.HierarchyDigest != hierarchyDigestBeforeSave)
                 {
-                    throw new SceneObjectCopyException("The duplicate persisted readback was not exact.");
+                    throw new SceneObjectCopyException("The duplicate in-memory readback was not exact.");
                 }
                 if (snapshot.PreserveWorldTransform)
                 {
@@ -177,13 +174,9 @@ namespace VRCForge.Editor
                         sourceWorldPosition,
                         sourceWorldRotation,
                         sourceWorldScale,
-                        "persisted duplicate");
+                        "in-memory duplicate");
                 }
-                if (readback.Scene.FileDigest == snapshot.Target.Scene.FileDigest)
-                {
-                    throw new SceneObjectCopyException("The duplicate target scene did not persist a change.");
-                }
-                var sameScene = snapshot.Source.Scene.Path == snapshot.Target.Scene.Path;
+                var sameScene = snapshot.Source.Scene.Handle == snapshot.Target.Scene.Handle;
                 SceneObjectCopyCore.VerifySourceUnchanged(snapshot.Source, false,
                     sameScene ? readback.Scene : null);
                 Undo.CollapseUndoOperations(undoGroup);
@@ -196,7 +189,14 @@ namespace VRCForge.Editor
                     preview = false,
                     verified = true,
                     changed = true,
-                    saved = true,
+                    saved = false,
+                    sceneSaved = false,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    persistenceState = "in_memory",
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    message = SceneObjectCopyCore.SceneNotSavedNotice,
                     mutationCount = 1,
                     source = new
                     {
@@ -208,21 +208,20 @@ namespace VRCForge.Editor
                         hierarchyDigestBefore = snapshot.Source.HierarchyDigest,
                         hierarchyDigestAfter = snapshot.Source.HierarchyDigest,
                         sceneFileDigestBefore = snapshot.Source.Scene.FileDigest,
-                        sceneFileDigestAfter = snapshot.Source.Scene.Path == snapshot.Target.Scene.Path
+                        sceneFileDigestAfter = sameScene
                             ? readback.Scene.FileDigest
                             : snapshot.Source.Scene.FileDigest,
                         sceneFileIdentityBefore = snapshot.Source.Scene.FileIdentity,
-                        sceneFileIdentityAfter = snapshot.Source.Scene.Path == snapshot.Target.Scene.Path
+                        sceneFileIdentityAfter = sameScene
                             ? readback.Scene.FileIdentity
                             : snapshot.Source.Scene.FileIdentity,
-                        sceneMetaDigest = snapshot.Source.Scene.Path == snapshot.Target.Scene.Path
+                        sceneMetaDigest = sameScene
                             ? readback.Scene.MetaDigest
                             : snapshot.Source.Scene.MetaDigest,
-                        sceneMetaIdentity = snapshot.Source.Scene.Path == snapshot.Target.Scene.Path
+                        sceneMetaIdentity = sameScene
                             ? readback.Scene.MetaIdentity
                             : snapshot.Source.Scene.MetaIdentity,
-                        sceneFileChangedByTargetWrite = snapshot.Source.Scene.Path
-                            == snapshot.Target.Scene.Path,
+                        sceneFileChangedByTargetWrite = false,
                         unchanged = true
                     },
                     target = new
@@ -255,7 +254,7 @@ namespace VRCForge.Editor
                 {
                     return SceneObjectCopyCore.Failure(exception);
                 }
-                var restored = CleanupFailedApply(snapshot, duplicate, true);
+                var restored = CleanupFailedApply(snapshot, duplicate, undoGroup, true);
                 return SceneObjectCopyCore.BuildMutationFailure(
                     SceneObjectCopyCore.DuplicateOperation,
                     restored, exception);
@@ -287,6 +286,7 @@ namespace VRCForge.Editor
         private static bool CleanupFailedApply(
             DuplicatePreviewSnapshot snapshot,
             GameObject duplicate,
+            int undoGroup,
             bool mutationStarted)
         {
             if (!mutationStarted)
@@ -299,26 +299,22 @@ namespace VRCForge.Editor
                 {
                     UnityEngine.Object.DestroyImmediate(duplicate);
                 }
-                EditorSceneManager.MarkSceneDirty(snapshot.Target.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Target.Scene.Scene))
-                {
-                    return false;
-                }
+                Undo.FlushUndoRecordObjects();
+                Undo.RevertAllDownToGroup(undoGroup);
                 if (snapshot.Target.Parent.transform.Cast<Transform>().Any(child =>
                     string.Equals(child.name, snapshot.Target.Name, StringComparison.OrdinalIgnoreCase)))
                 {
                     return false;
                 }
-                var restoredTargetScene = SceneObjectCopyCore.ResolveSavedScene(
-                    snapshot.Target.Scene.Path,
+                var restoredTargetScene = SceneObjectCopyCore.ReadSavedScene(
+                    snapshot.Target.Scene,
                     "target scene cleanup");
                 if (restoredTargetScene.Guid != snapshot.Target.Scene.Guid
-                    || restoredTargetScene.Handle != snapshot.Target.Scene.Handle
-                    || restoredTargetScene.FileDigest != snapshot.Target.Scene.FileDigest)
+                    || restoredTargetScene.Handle != snapshot.Target.Scene.Handle)
                 {
                     return false;
                 }
-                SceneObjectCopyCore.VerifySourceUnchanged(snapshot.Source, true);
+                SceneObjectCopyCore.VerifySourceUnchanged(snapshot.Source, false);
                 return true;
             }
             catch

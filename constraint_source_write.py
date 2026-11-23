@@ -140,9 +140,11 @@ def bind_authoritative_preview(
     for key, expected in (("ok", True), ("preview", True), ("verified", True)):
         if result.get(key) is not expected:
             raise ConstraintSourceWriteError(f"Constraint source preview {key} is invalid.")
-    for key in ("changed", "saved", "sceneDirtyBefore", "sceneDirtyAfter"):
+    for key in ("changed", "saved"):
         if _strict_bool(result.get(key), label=key):
             raise ConstraintSourceWriteError(f"Constraint source preview reported {key}.")
+    for key in ("sceneDirtyBefore", "sceneDirtyAfter"):
+        _strict_bool(result.get(key), label=key)
 
     actual_project = _canonical_project_path(result.get("projectPath"))
     if os.path.normcase(actual_project) != os.path.normcase(project_path):
@@ -150,44 +152,47 @@ def bind_authoritative_preview(
     scene_path = _safe_scene_path(result.get("scenePath"))
     if scene_path != requested["scenePath"]:
         raise ConstraintSourceWriteError("Constraint source preview changed the selected scene.")
-    scene_guid = _lower_hex(result.get("sceneGuid"), label="sceneGuid", pattern=_GUID_PATTERN)
+    is_untitled = _is_untitled_scene(scene_path, result.get("sceneGuid"))
+    scene_guid = _scene_guid(result.get("sceneGuid"), is_untitled=is_untitled)
     scene_handle = _strict_int(result.get("sceneHandle"), label="sceneHandle")
     if scene_handle == 0 or not -(2**31) <= scene_handle <= 2**31 - 1:
         raise ConstraintSourceWriteError("sceneHandle is invalid.")
-    scene_file_digest = _lower_hex(
+    scene_file_digest = _scene_hex_or_empty(
         result.get("sceneFileDigestBefore"),
         label="sceneFileDigestBefore",
         pattern=_DIGEST_PATTERN,
+        is_untitled=is_untitled,
     )
-    scene_file_after = _lower_hex(
+    scene_file_after = _scene_hex_or_empty(
         result.get("sceneFileDigestAfter"),
         label="sceneFileDigestAfter",
         pattern=_DIGEST_PATTERN,
+        is_untitled=is_untitled,
     )
-    scene_file_identity = _lower_hex(
+    scene_file_identity = _scene_hex_or_empty(
         result.get("sceneFileIdentity"),
         label="sceneFileIdentity",
         pattern=_DIGEST_PATTERN,
+        is_untitled=is_untitled,
     )
-    scene_meta_digest = _lower_hex(
+    scene_meta_digest = _scene_hex_or_empty(
         result.get("sceneMetaDigestBefore"),
         label="sceneMetaDigestBefore",
         pattern=_DIGEST_PATTERN,
+        is_untitled=is_untitled,
     )
-    scene_meta_after = _lower_hex(
+    scene_meta_after = _scene_hex_or_empty(
         result.get("sceneMetaDigestAfter"),
         label="sceneMetaDigestAfter",
         pattern=_DIGEST_PATTERN,
+        is_untitled=is_untitled,
     )
-    scene_meta_identity = _lower_hex(
+    scene_meta_identity = _scene_hex_or_empty(
         result.get("sceneMetaIdentity"),
         label="sceneMetaIdentity",
         pattern=_DIGEST_PATTERN,
+        is_untitled=is_untitled,
     )
-    if _strict_int(result.get("sceneFileLinkCount"), label="sceneFileLinkCount") != 1:
-        raise ConstraintSourceWriteError("The scene file must have exactly one filesystem link.")
-    if _strict_int(result.get("sceneMetaLinkCount"), label="sceneMetaLinkCount") != 1:
-        raise ConstraintSourceWriteError("The scene metadata must have exactly one filesystem link.")
     if scene_file_after != scene_file_digest or scene_meta_after != scene_meta_digest:
         raise ConstraintSourceWriteError("Constraint source preview changed the saved scene.")
 
@@ -273,7 +278,7 @@ def bind_authoritative_preview(
                 for item in requested["sources"]
             ],
             "preview": False,
-            "saveScene": True,
+            "saveScene": False,
             "expectedProjectPath": project_path,
             "expectedScenePath": scene_path,
             "expectedSceneGuid": scene_guid,
@@ -353,7 +358,7 @@ def compute_component_id(
 ) -> str:
     fields = [
         COMPONENT_DIGEST_SCHEMA,
-        _lower_hex(scene_guid, label="sceneGuid", pattern=_GUID_PATTERN),
+        _scene_guid(scene_guid, is_untitled=str(scene_guid or "").startswith("untitled:")),
         _bounded_text(component_global_id, label="componentGlobalId", max_length=512),
         _safe_hierarchy_path(game_object_path, label="gameObjectPath"),
         _bounded_text(component_type, label="componentType", max_length=512),
@@ -413,8 +418,31 @@ def _canonical_project_path(value: Any) -> str:
         raise ConstraintSourceWriteError("projectPath is invalid.") from exc
 
 
+def _is_untitled_scene(scene_path: str, scene_guid: Any) -> bool:
+    return (not scene_path or scene_path.startswith("untitled:")) and str(scene_guid or "").strip().startswith("untitled:")
+
+
+def _scene_guid(value: Any, *, is_untitled: bool) -> str:
+    if is_untitled:
+        parsed = _bounded_text(value, label="sceneGuid", max_length=64)
+        if not parsed.startswith("untitled:"):
+            raise ConstraintSourceWriteError("sceneGuid is invalid.")
+        return parsed
+    return _lower_hex(value, label="sceneGuid", pattern=_GUID_PATTERN)
+
+
+def _scene_hex_or_empty(value: Any, *, label: str, pattern: re.Pattern[str], is_untitled: bool) -> str:
+    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
+        return ""
+    return _lower_hex(value, label=label, pattern=pattern)
+
+
 def _safe_scene_path(value: Any) -> str:
-    raw = _bounded_text(value, label="scenePath", max_length=2048)
+    if not isinstance(value, str):
+        raise ConstraintSourceWriteError("scenePath must be text.")
+    raw = value.strip()
+    if raw == "" or raw.startswith("untitled:"):
+        return raw
     if "\\" in raw or raw.startswith("/") or raw.endswith("/"):
         raise ConstraintSourceWriteError("scenePath is outside Assets/.")
     path = PurePosixPath(raw)
@@ -424,7 +452,7 @@ def _safe_scene_path(value: Any) -> str:
         or any(part in {"", ".", ".."} for part in path.parts)
         or path.suffix.lower() != ".unity"
     ):
-        raise ConstraintSourceWriteError("scenePath must select a saved scene under Assets/.")
+        raise ConstraintSourceWriteError("scenePath must select a loaded project or untitled scene.")
     return path.as_posix()
 
 

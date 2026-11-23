@@ -17,19 +17,20 @@ class Renderer {public Go gameObject=new Go();public Mesh sharedMesh=new Mesh();
 class Mathf {public static float Clamp(float x,float min,float max)=>Math.Max(min,Math.Min(max,x));}
 class EditorUtility {public static void SetDirty(object o){}}
 class ComponentCrudCore {public static bool PrefabRecorded;public static void RecordPropertyPrefabOverride(object renderer){PrefabRecorded=true;}}
-class Undo {public static bool Pending;public static void RecordObject(object r,string s){Pending=true;}public static void FlushUndoRecordObjects(){if(Pending)Probe.Target.gameObject.scene.isDirty=true;Pending=false;}}
+class Undo {public static bool Pending;public static void RecordObject(object r,string s){}public static void FlushUndoRecordObjects(){Pending=false;}}
+class SceneObjectCopyCore {public const string SceneNotSavedNotice="改动在内存里，场景还没保存";}
 class AssetDatabase {public static int Saves;public static void SaveAssets(){Saves++;}}
-class EditorSceneManager {public static bool Fail;public static int GlobalSaves;public static void MarkSceneDirty(UnityEngine.SceneManagement.Scene s){s.isDirty=true;}public static bool SaveScene(UnityEngine.SceneManagement.Scene s){if(!ComponentCrudCore.PrefabRecorded)throw new Exception("prefab override was not recorded before saving");if(Fail)return false;s.isDirty=false;return true;}public static bool SaveOpenScenes(){GlobalSaves++;return SaveScene(Probe.Target.gameObject.scene);}}
+class EditorSceneManager {public static bool Fail;public static int GlobalSaves,SceneSaves;public static void MarkSceneDirty(UnityEngine.SceneManagement.Scene s){s.isDirty=true;}public static bool SaveScene(UnityEngine.SceneManagement.Scene s){SceneSaves++;return !Fail;}public static bool SaveOpenScenes(){GlobalSaves++;return !Fail;}}
 class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message,payload); public bool ok;public object payload;public static object Completed(string s,object p)=>new VRCForgeToolResult{ok=true,payload=p};public static object Failed(string s,object p=null)=>new VRCForgeToolResult{ok=false,payload=p};}
 class WriteAnimationCurveTool {public class AssetEditRecovery {float weight;bool dirty;public static bool Fail,MemoryMismatch,DirtyMismatch;public static int Restores,Captures;public void Capture(string p){Captures++;}public void Begin(){weight=Probe.Target.weight;dirty=Probe.Target.gameObject.scene.isDirty;}public void Complete(){}public bool Restore(){Restores++;if(!MemoryMismatch)Probe.Target.weight=weight;Probe.Target.gameObject.scene.isDirty=DirtyMismatch?!dirty:dirty;Undo.Pending=false;return !Fail;}}}
 class Probe {public static Renderer Target=new Renderer();static Renderer ResolveRenderer(string a,string r)=>Target;
 """+body+receipt+r"""
 static int Main(){var request=JObject.FromObject(new {adjustments=new[]{new {rendererPath="Avatar/Coat",blendshapeName="BigBreast",targetWeight=99}}});
-var result=(VRCForgeToolResult)HandleCommand(request);Undo.FlushUndoRecordObjects();if(!result.ok||Target.gameObject.scene.isDirty)throw new Exception("successful save left deferred dirty scene");
-if(AssetDatabase.Saves!=0||EditorSceneManager.GlobalSaves!=0)throw new Exception("saved unrelated assets/scenes");
-EditorSceneManager.Fail=true;result=(VRCForgeToolResult)HandleCommand(request);if(result.ok)throw new Exception("false save accepted");
-EditorSceneManager.Fail=false;request["saveAssets"]=false;result=(VRCForgeToolResult)HandleCommand(request);if(!result.ok||JObject.FromObject(result.payload).Value<bool>("saved"))throw new Exception("unsaved path claimed saved");
-Console.WriteLine("PASS flush scoped failure unsaved");return 0;}}
+var result=(VRCForgeToolResult)HandleCommand(request);var p=JObject.FromObject(result.payload);
+if(!result.ok||!Target.gameObject.scene.isDirty)throw new Exception("expected dirty in-memory scene after blendshape write");
+if(p.Value<bool>("saved")||p.Value<bool>("sceneSaved")||!p.Value<bool>("inMemoryReadback")||!p.Value<bool>("readbackVerified")||p.Value<bool>("persistedReadback")||p.Value<bool>("pending")||p.Value<string>("sceneSaveNotice")!=SceneObjectCopyCore.SceneNotSavedNotice)throw new Exception("missing in-memory readback receipt fields");
+if(AssetDatabase.Saves!=0||EditorSceneManager.GlobalSaves!=0||EditorSceneManager.SceneSaves!=0||WriteAnimationCurveTool.AssetEditRecovery.Captures!=0)throw new Exception("saved scene or captured asset unexpectedly");
+Console.WriteLine("PASS blendshape in-memory verified without save");return 0;}}
 """
  base=Path(os.environ.get("ProgramFiles","C:/Program Files"))/"dotnet";compiler=sorted((base/"sdk").glob("*/Roslyn/bincore/csc.dll"))[-1];refs=sorted((base/"packs/Microsoft.NETCore.App.Ref").glob("*/ref/netcoreapp3.1"))[-1];newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll";dotnet=shutil.which("dotnet")
  (tmp_path/"Probe.cs").write_text(code,encoding="utf-8");dll=tmp_path/"Probe.dll"

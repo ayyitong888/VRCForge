@@ -147,6 +147,7 @@ namespace VRCForge.Editor
         {
             var p = (@params ?? new JObject()).ToObject<CreateGameObjectParameters>() ?? new CreateGameObjectParameters();
             var mutationStarted = false;
+            var undoGroup = -1;
             SavedSceneSnapshot beforeScene = null;
             GameObject created = null;
             var createdPath = string.Empty;
@@ -162,7 +163,7 @@ namespace VRCForge.Editor
                     parent = ComponentCrudCore.ResolveGameObject(parentPath);
                 }
                 var resolvedParentPath = parent != null ? ComponentCrudCore.GetHierarchyPath(parent.transform) : null;
-                var targetScene = SceneManager.GetActiveScene();
+                var targetScene = parent != null ? parent.scene : SceneManager.GetActiveScene();
 
                 if (p.preview ?? false)
                 {
@@ -180,15 +181,7 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
-                if (parent != null && parent.scene.handle != targetScene.handle)
-                {
-                    return VRCForgeToolResult.Failed("Create GameObject requires the parent to belong to the active scene.");
-                }
-                beforeScene = SceneObjectCopyCore.ResolveSavedScene(targetScene.path, "target scene");
-                if (beforeScene.Handle != targetScene.handle)
-                {
-                    throw new InvalidOperationException("The active saved scene changed before creation.");
-                }
+                beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(targetScene, "target scene");
                 createdPath = string.IsNullOrEmpty(resolvedParentPath)
                     ? name
                     : resolvedParentPath + "/" + name;
@@ -197,7 +190,14 @@ namespace VRCForge.Editor
                     return VRCForgeToolResult.Failed("Create GameObject requires a unique destination hierarchy path.");
                 }
 
+                Undo.IncrementCurrentGroup();
+                undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("VRCForge: Create GameObject");
                 created = new GameObject(name);
+                if (created.scene != targetScene)
+                {
+                    SceneManager.MoveGameObjectToScene(created, targetScene);
+                }
                 mutationStarted = true;
                 Undo.RegisterCreatedObjectUndo(created, $"Create {name}");
                 if (parent != null)
@@ -207,12 +207,9 @@ namespace VRCForge.Editor
                 EditorUtility.SetDirty(created);
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(targetScene);
+                Undo.CollapseUndoOperations(undoGroup);
 
-                if (!EditorSceneManager.SaveScene(targetScene))
-                {
-                    throw new InvalidOperationException("The target scene could not be saved.");
-                }
-                var afterScene = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "saved target scene");
+                var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
                 var readback = SceneObjectCopyCore.ResolveUniqueGameObject(
                     afterScene.Scene,
                     createdPath,
@@ -220,12 +217,9 @@ namespace VRCForge.Editor
                 if (!ReferenceEquals(readback, created)
                     || AssetPrefabCore.CountHierarchyPath(createdPath, afterScene.Handle) != 1
                     || afterScene.Guid != beforeScene.Guid
-                    || afterScene.Handle != beforeScene.Handle
-                    || afterScene.FileDigest == beforeScene.FileDigest
-                    || afterScene.MetaDigest != beforeScene.MetaDigest
-                    || afterScene.MetaIdentity != beforeScene.MetaIdentity)
+                    || afterScene.Handle != beforeScene.Handle)
                 {
-                    throw new InvalidOperationException("The created GameObject persisted readback was not exact.");
+                    throw new InvalidOperationException("The created GameObject in-memory readback was not exact.");
                 }
                 var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(readback);
                 var payload = new
@@ -238,40 +232,38 @@ namespace VRCForge.Editor
                     instanceId = readback.GetInstanceID(),
                     globalObjectId = globalObjectId.ToString(),
                     scenePath = afterScene.Path,
-                    sceneSaved = true,
-                    persistedReadback = true,
-                    sceneFileDigestBefore = beforeScene.FileDigest,
-                    sceneFileDigestAfter = afterScene.FileDigest,
-                    sceneFileIdentityBefore = beforeScene.FileIdentity,
-                    sceneFileIdentityAfter = afterScene.FileIdentity
+                    sceneSaved = false,
+                    saved = false,
+                    sceneDirty = afterScene.Scene.isDirty,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    verified = true,
+                    committed = true,
+                    commitState = "committed",
+                    persistenceState = "in_memory",
+                    readbackState = "verified",
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    note = SceneObjectCopyCore.SceneNotSavedNotice,
+                    readback = new { persisted = false, inMemory = true, gameObjectPath = createdPath, globalObjectId = globalObjectId.ToString() }
                 };
-                return VRCForgeToolResult.Completed($"Created and saved GameObject '{createdPath}'.", payload);
+                return VRCForgeToolResult.Completed($"Created GameObject '{createdPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
             catch (Exception ex)
             {
                 var restored = !mutationStarted;
                 try
                 {
-                    if (mutationStarted && beforeScene != null)
+                    if (mutationStarted && beforeScene != null && undoGroup >= 0)
                     {
-                        if (created != null)
-                        {
-                            UnityEngine.Object.DestroyImmediate(created);
-                        }
-                        EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                        if (EditorSceneManager.SaveScene(beforeScene.Scene))
-                        {
-                            var cleanup = SceneObjectCopyCore.ResolveSavedScene(
-                                beforeScene.Path,
-                                "restored target scene");
-                            restored = cleanup.Guid == beforeScene.Guid
-                                && cleanup.Handle == beforeScene.Handle
-                                && cleanup.FileDigest == beforeScene.FileDigest
-                                && cleanup.FileIdentity == beforeScene.FileIdentity
-                                && cleanup.MetaDigest == beforeScene.MetaDigest
-                                && cleanup.MetaIdentity == beforeScene.MetaIdentity
-                                && AssetPrefabCore.CountHierarchyPath(createdPath, cleanup.Handle) == 0;
-                        }
+                        Undo.FlushUndoRecordObjects();
+                        Undo.RevertAllDownToGroup(undoGroup);
+                        var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(
+                            beforeScene.Scene,
+                            "restored target scene");
+                        restored = cleanup.Guid == beforeScene.Guid
+                            && cleanup.Handle == beforeScene.Handle
+                            && AssetPrefabCore.CountHierarchyPath(createdPath, cleanup.Handle) == 0;
                     }
                 }
                 catch
@@ -318,6 +310,7 @@ namespace VRCForge.Editor
         {
             var p = (@params ?? new JObject()).ToObject<RenameGameObjectParameters>() ?? new RenameGameObjectParameters();
             var mutationStarted = false;
+            var undoGroup = -1;
             SavedSceneSnapshot beforeScene = null;
             GameObject target = null;
             var oldName = string.Empty;
@@ -352,34 +345,27 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
-                beforeScene = SceneObjectCopyCore.ResolveSavedScene(target.scene.path, "target scene");
-                if (beforeScene.Handle != target.scene.handle)
-                {
-                    throw new InvalidOperationException("The target saved scene changed before renaming.");
-                }
+                beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
+                Undo.IncrementCurrentGroup();
+                undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("VRCForge: Rename GameObject");
                 Undo.RecordObject(target, $"Rename {oldName}");
                 target.name = newName;
                 mutationStarted = true;
                 EditorUtility.SetDirty(target);
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(target.scene);
-                if (!EditorSceneManager.SaveScene(target.scene))
-                {
-                    throw new InvalidOperationException("The target scene could not be saved.");
-                }
+                Undo.CollapseUndoOperations(undoGroup);
 
                 var newPath = ComponentCrudCore.GetHierarchyPath(target.transform);
-                var afterScene = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "saved target scene");
+                var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
                 var readback = SceneObjectCopyCore.ResolveUniqueGameObject(afterScene.Scene, newPath, "renamed object");
                 if (!ReferenceEquals(readback, target)
                     || readback.name != newName
                     || afterScene.Guid != beforeScene.Guid
-                    || afterScene.Handle != beforeScene.Handle
-                    || (newName != oldName && afterScene.FileDigest == beforeScene.FileDigest)
-                    || afterScene.MetaDigest != beforeScene.MetaDigest
-                    || afterScene.MetaIdentity != beforeScene.MetaIdentity)
+                    || afterScene.Handle != beforeScene.Handle)
                 {
-                    throw new InvalidOperationException("The renamed GameObject persisted readback was not exact.");
+                    throw new InvalidOperationException("The renamed GameObject in-memory readback was not exact.");
                 }
                 var payload = new
                 {
@@ -390,44 +376,44 @@ namespace VRCForge.Editor
                     oldPath,
                     gameObjectPath = newPath,
                     scenePath = afterScene.Path,
-                    sceneSaved = true,
-                    persistedReadback = true,
+                    sceneSaved = false,
+                    saved = false,
+                    sceneDirty = afterScene.Scene.isDirty,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    verified = true,
                     mutationStarted = true,
                     mutationApplied = true,
                     committed = true,
                     commitState = "committed",
+                    persistenceState = "in_memory",
+                    readbackState = "verified",
                     checkpointRecoveryRequired = false,
-                    sceneFileDigestBefore = beforeScene.FileDigest,
-                    sceneFileDigestAfter = afterScene.FileDigest
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    note = SceneObjectCopyCore.SceneNotSavedNotice,
+                    readback = new { persisted = false, inMemory = true, gameObjectPath = newPath, name = readback.name }
                 };
-                return VRCForgeToolResult.Completed($"Renamed '{oldName}' to '{readback.name}'.", payload);
+                return VRCForgeToolResult.Completed($"Renamed '{oldName}' to '{readback.name}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
             catch (Exception ex)
             {
                 var restored = !mutationStarted;
                 try
                 {
-                    if (mutationStarted && target != null && beforeScene != null)
+                    if (mutationStarted && target != null && beforeScene != null && undoGroup >= 0)
                     {
-                        target.name = oldName;
-                        EditorUtility.SetDirty(target);
-                        EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                        if (EditorSceneManager.SaveScene(beforeScene.Scene))
-                        {
-                            var cleanup = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "restored target scene");
-                            var restoredObject = SceneObjectCopyCore.ResolveUniqueGameObject(
-                                cleanup.Scene,
-                                ComponentCrudCore.GetHierarchyPath(target.transform),
-                                "restored object");
-                            restored = ReferenceEquals(restoredObject, target)
-                                && restoredObject.name == oldName
-                                && cleanup.Guid == beforeScene.Guid
-                                && cleanup.Handle == beforeScene.Handle
-                                && cleanup.FileDigest == beforeScene.FileDigest
-                                && cleanup.FileIdentity == beforeScene.FileIdentity
-                                && cleanup.MetaDigest == beforeScene.MetaDigest
-                                && cleanup.MetaIdentity == beforeScene.MetaIdentity;
-                        }
+                        Undo.FlushUndoRecordObjects();
+                        Undo.RevertAllDownToGroup(undoGroup);
+                        var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "restored target scene");
+                        var restoredObject = SceneObjectCopyCore.ResolveUniqueGameObject(
+                            cleanup.Scene,
+                            ComponentCrudCore.GetHierarchyPath(target.transform),
+                            "restored object");
+                        restored = ReferenceEquals(restoredObject, target)
+                            && restoredObject.name == oldName
+                            && cleanup.Guid == beforeScene.Guid
+                            && cleanup.Handle == beforeScene.Handle;
                     }
                 }
                 catch
@@ -480,14 +466,12 @@ namespace VRCForge.Editor
         {
             var p = (@params ?? new JObject()).ToObject<ReparentGameObjectParameters>() ?? new ReparentGameObjectParameters();
             var mutationStarted = false;
+            var undoGroup = -1;
             var readbackFailure = false;
             SavedSceneSnapshot beforeScene = null;
             GameObject target = null;
             Transform oldParent = null;
             var oldParentPath = (string)null;
-            var oldLocalPosition = Vector3.zero;
-            var oldLocalRotation = Quaternion.identity;
-            var oldLocalScale = Vector3.one;
             var oldSiblingIndex = 0;
             var oldPath = string.Empty;
             try
@@ -495,9 +479,6 @@ namespace VRCForge.Editor
                 target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
                 oldParent = target.transform.parent;
                 oldParentPath = oldParent != null ? ComponentCrudCore.GetHierarchyPath(oldParent) : null;
-                oldLocalPosition = target.transform.localPosition;
-                oldLocalRotation = target.transform.localRotation;
-                oldLocalScale = target.transform.localScale;
                 oldSiblingIndex = target.transform.GetSiblingIndex();
                 oldPath = ComponentCrudCore.GetHierarchyPath(target.transform);
 
@@ -583,11 +564,10 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
-                beforeScene = SceneObjectCopyCore.ResolveSavedScene(target.scene.path, "target scene");
-                if (beforeScene.Handle != target.scene.handle)
-                {
-                    throw new InvalidOperationException("The target saved scene changed before reparenting.");
-                }
+                beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
+                Undo.IncrementCurrentGroup();
+                undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("VRCForge: Reparent GameObject");
                 if (!sameParent || !requestedSiblingIndex.HasValue)
                 {
                     mutationStarted = true;
@@ -602,12 +582,9 @@ namespace VRCForge.Editor
                 EditorUtility.SetDirty(target);
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(target.scene);
-                if (!EditorSceneManager.SaveScene(target.scene))
-                {
-                    throw new InvalidOperationException("The target scene could not be saved.");
-                }
+                Undo.CollapseUndoOperations(undoGroup);
 
-                var afterScene = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "saved target scene");
+                var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
                 var newPath = ComponentCrudCore.GetHierarchyPath(target.transform);
                 var readback = SceneObjectCopyCore.ResolveUniqueGameObject(afterScene.Scene, newPath, "reparented object");
                 var readbackParentPath = readback.transform.parent != null
@@ -635,24 +612,11 @@ namespace VRCForge.Editor
                 {
                     readbackMismatches.Add("scene_handle_changed");
                 }
-                if ((!string.Equals(oldPath, newPath, StringComparison.Ordinal) || oldSiblingIndex != expectedSiblingIndex)
-                    && afterScene.FileDigest == beforeScene.FileDigest)
-                {
-                    readbackMismatches.Add("scene_file_unchanged");
-                }
-                if (afterScene.MetaDigest != beforeScene.MetaDigest)
-                {
-                    readbackMismatches.Add("scene_meta_digest_changed");
-                }
-                if (afterScene.MetaIdentity != beforeScene.MetaIdentity)
-                {
-                    readbackMismatches.Add("scene_meta_identity_changed");
-                }
                 if (readbackMismatches.Count > 0)
                 {
                     readbackFailure = true;
                     throw new InvalidOperationException(
-                        "The reparented GameObject persisted readback was not exact. Mismatches: "
+                        "The reparented GameObject in-memory readback was not exact. Mismatches: "
                         + string.Join(", ", readbackMismatches)
                         + ".");
                 }
@@ -668,20 +632,29 @@ namespace VRCForge.Editor
                     requestedSiblingIndex,
                     siblingIndex = readback.transform.GetSiblingIndex(),
                     scenePath = afterScene.Path,
-                    sceneSaved = true,
-                    persistedReadback = true,
+                    sceneSaved = false,
+                    saved = false,
+                    sceneDirty = afterScene.Scene.isDirty,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    verified = true,
                     mutationStarted = true,
                     mutationApplied = true,
                     committed = true,
                     commitState = "committed",
+                    persistenceState = "in_memory",
+                    readbackState = "verified",
                     checkpointRecoveryRequired = false,
-                    sceneFileDigestBefore = beforeScene.FileDigest,
-                    sceneFileDigestAfter = afterScene.FileDigest
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    note = SceneObjectCopyCore.SceneNotSavedNotice,
+                    readback = new { persisted = false, inMemory = true, gameObjectPath = newPath, siblingIndex = readback.transform.GetSiblingIndex() }
                 };
                 return VRCForgeToolResult.Completed(
-                    toRoot
-                        ? $"Moved '{target.name}' to the scene root."
-                        : $"Moved '{target.name}' under '{resolvedNewParentPath}'.",
+                    (toRoot
+                        ? $"Moved '{target.name}' to the scene root"
+                        : $"Moved '{target.name}' under '{resolvedNewParentPath}'")
+                    + $"（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     payload);
             }
             catch (Exception ex)
@@ -689,32 +662,20 @@ namespace VRCForge.Editor
                 var restored = !mutationStarted;
                 try
                 {
-                    if (mutationStarted && target != null && beforeScene != null)
+                    if (mutationStarted && target != null && beforeScene != null && undoGroup >= 0)
                     {
-                        target.transform.SetParent(oldParent, false);
-                        target.transform.localPosition = oldLocalPosition;
-                        target.transform.localRotation = oldLocalRotation;
-                        target.transform.localScale = oldLocalScale;
-                        target.transform.SetSiblingIndex(oldSiblingIndex);
-                        EditorUtility.SetDirty(target);
-                        EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                        if (EditorSceneManager.SaveScene(beforeScene.Scene))
-                        {
-                            var cleanup = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "restored target scene");
-                            var restoredObject = SceneObjectCopyCore.ResolveUniqueGameObject(cleanup.Scene, oldPath, "restored object");
-                            var restoredParentPath = restoredObject.transform.parent != null
-                                ? ComponentCrudCore.GetHierarchyPath(restoredObject.transform.parent)
-                                : null;
-                            restored = ReferenceEquals(restoredObject, target)
-                                && string.Equals(restoredParentPath, oldParentPath, StringComparison.Ordinal)
-                                && restoredObject.transform.GetSiblingIndex() == oldSiblingIndex
-                                && cleanup.Guid == beforeScene.Guid
-                                && cleanup.Handle == beforeScene.Handle
-                                && cleanup.FileDigest == beforeScene.FileDigest
-                                && cleanup.FileIdentity == beforeScene.FileIdentity
-                                && cleanup.MetaDigest == beforeScene.MetaDigest
-                                && cleanup.MetaIdentity == beforeScene.MetaIdentity;
-                        }
+                        Undo.FlushUndoRecordObjects();
+                        Undo.RevertAllDownToGroup(undoGroup);
+                        var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "restored target scene");
+                        var restoredObject = SceneObjectCopyCore.ResolveUniqueGameObject(cleanup.Scene, oldPath, "restored object");
+                        var restoredParentPath = restoredObject.transform.parent != null
+                            ? ComponentCrudCore.GetHierarchyPath(restoredObject.transform.parent)
+                            : null;
+                        restored = ReferenceEquals(restoredObject, target)
+                            && string.Equals(restoredParentPath, oldParentPath, StringComparison.Ordinal)
+                            && restoredObject.transform.GetSiblingIndex() == oldSiblingIndex
+                            && cleanup.Guid == beforeScene.Guid
+                            && cleanup.Handle == beforeScene.Handle;
                     }
                 }
                 catch
@@ -812,36 +773,27 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
-                beforeScene = SceneObjectCopyCore.ResolveSavedScene(target.scene.path, "target scene");
-                if (beforeScene.Handle != target.scene.handle)
-                {
-                    throw new InvalidOperationException("The target saved scene changed before deletion.");
-                }
+                beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName($"Delete {target.name}");
+                Undo.SetCurrentGroupName("VRCForge: Delete GameObject");
                 Undo.DestroyObjectImmediate(target);
                 mutationStarted = true;
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                if (!EditorSceneManager.SaveScene(beforeScene.Scene))
-                {
-                    throw new InvalidOperationException("The target scene could not be saved.");
-                }
-                var afterScene = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "saved target scene");
+                Undo.CollapseUndoOperations(undoGroup);
+
+                var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
                 if (!GlobalObjectId.TryParse(targetGlobalObjectId, out var persistedGlobalObjectId))
                 {
-                    throw new InvalidOperationException("The deleted GameObject GlobalObjectId could not be parsed for persisted readback.");
+                    throw new InvalidOperationException("The deleted GameObject GlobalObjectId could not be parsed for in-memory readback.");
                 }
                 var deletedStillExists = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(persistedGlobalObjectId) != null;
                 if (deletedStillExists
                     || afterScene.Guid != beforeScene.Guid
-                    || afterScene.Handle != beforeScene.Handle
-                    || afterScene.FileDigest == beforeScene.FileDigest
-                    || afterScene.MetaDigest != beforeScene.MetaDigest
-                    || afterScene.MetaIdentity != beforeScene.MetaIdentity)
+                    || afterScene.Handle != beforeScene.Handle)
                 {
-                    throw new InvalidOperationException("The deleted GameObject persisted readback was not exact.");
+                    throw new InvalidOperationException("The deleted GameObject in-memory readback was not exact.");
                 }
 
                 var payload = new
@@ -853,12 +805,22 @@ namespace VRCForge.Editor
                     childCount,
                     componentCount,
                     scenePath = afterScene.Path,
-                    sceneSaved = true,
-                    persistedReadback = true,
-                    sceneFileDigestBefore = beforeScene.FileDigest,
-                    sceneFileDigestAfter = afterScene.FileDigest
+                    sceneSaved = false,
+                    saved = false,
+                    sceneDirty = afterScene.Scene.isDirty,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    verified = true,
+                    committed = true,
+                    commitState = "committed",
+                    persistenceState = "in_memory",
+                    readbackState = "verified",
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    note = SceneObjectCopyCore.SceneNotSavedNotice,
+                    readback = new { persisted = false, inMemory = true, gameObjectPath = goPath, deleted = true }
                 };
-                return VRCForgeToolResult.Completed($"Deleted '{goPath}'.", payload);
+                return VRCForgeToolResult.Completed($"Deleted '{goPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
             catch (Exception ex)
             {
@@ -867,24 +829,17 @@ namespace VRCForge.Editor
                 {
                     if (mutationStarted && beforeScene != null && undoGroup >= 0)
                     {
+                        Undo.FlushUndoRecordObjects();
                         Undo.RevertAllDownToGroup(undoGroup);
-                        EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                        if (EditorSceneManager.SaveScene(beforeScene.Scene))
+                        var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "restored target scene");
+                        GameObject restoredObject = null;
+                        if (GlobalObjectId.TryParse(targetGlobalObjectId, out var restoredGlobalObjectId))
                         {
-                            var cleanup = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "restored target scene");
-                            GameObject restoredObject = null;
-                            if (GlobalObjectId.TryParse(targetGlobalObjectId, out var restoredGlobalObjectId))
-                            {
-                                restoredObject = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(restoredGlobalObjectId) as GameObject;
-                            }
-                            restored = restoredObject != null
-                                && cleanup.Guid == beforeScene.Guid
-                                && cleanup.Handle == beforeScene.Handle
-                                && cleanup.FileDigest == beforeScene.FileDigest
-                                && cleanup.FileIdentity == beforeScene.FileIdentity
-                                && cleanup.MetaDigest == beforeScene.MetaDigest
-                                && cleanup.MetaIdentity == beforeScene.MetaIdentity;
+                            restoredObject = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(restoredGlobalObjectId) as GameObject;
                         }
+                        restored = restoredObject != null
+                            && cleanup.Guid == beforeScene.Guid
+                            && cleanup.Handle == beforeScene.Handle;
                     }
                 }
                 catch
@@ -931,6 +886,7 @@ namespace VRCForge.Editor
         {
             var p = (@params ?? new JObject()).ToObject<SetGameObjectActiveParameters>() ?? new SetGameObjectActiveParameters();
             var mutationStarted = false;
+            var undoGroup = -1;
             SavedSceneSnapshot beforeScene = null;
             GameObject target = null;
             var originalActive = false;
@@ -964,24 +920,20 @@ namespace VRCForge.Editor
                 }
 
                 var targetScene = target.scene;
-                beforeScene = SceneObjectCopyCore.ResolveSavedScene(targetScene.path, "target scene");
-                if (beforeScene.Handle != targetScene.handle)
-                {
-                    throw new InvalidOperationException("The target saved scene changed before setting active state.");
-                }
+                beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(targetScene, "target scene");
 
+                Undo.IncrementCurrentGroup();
+                undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("VRCForge: Set GameObject Active");
                 Undo.RecordObject(target, $"Set Active {target.name}");
                 target.SetActive(active);
                 mutationStarted = true;
                 EditorUtility.SetDirty(target);
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(targetScene);
-                if (!EditorSceneManager.SaveScene(targetScene))
-                {
-                    throw new InvalidOperationException("The target scene could not be saved.");
-                }
+                Undo.CollapseUndoOperations(undoGroup);
 
-                var afterScene = SceneObjectCopyCore.ResolveSavedScene(beforeScene.Path, "saved target scene");
+                var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
                 var readback = SceneObjectCopyCore.ResolveUniqueGameObject(
                     afterScene.Scene,
                     goPath,
@@ -989,12 +941,9 @@ namespace VRCForge.Editor
                 if (!ReferenceEquals(readback, target)
                     || readback.activeSelf != active
                     || afterScene.Guid != beforeScene.Guid
-                    || afterScene.Handle != beforeScene.Handle
-                    || (active != oldActive && afterScene.FileDigest == beforeScene.FileDigest)
-                    || afterScene.MetaDigest != beforeScene.MetaDigest
-                    || afterScene.MetaIdentity != beforeScene.MetaIdentity)
+                    || afterScene.Handle != beforeScene.Handle)
                 {
-                    throw new InvalidOperationException("The active state persisted readback was not exact.");
+                    throw new InvalidOperationException("The active state in-memory readback was not exact.");
                 }
 
                 var payload = new
@@ -1006,38 +955,38 @@ namespace VRCForge.Editor
                     newActive = readback.activeSelf,
                     activeInHierarchy = readback.activeInHierarchy,
                     scenePath = afterScene.Path,
-                    sceneSaved = true,
-                    persistedReadback = true,
-                    sceneFileDigestBefore = beforeScene.FileDigest,
-                    sceneFileDigestAfter = afterScene.FileDigest,
-                    sceneFileIdentityBefore = beforeScene.FileIdentity,
-                    sceneFileIdentityAfter = afterScene.FileIdentity
+                    sceneSaved = false,
+                    saved = false,
+                    sceneDirty = afterScene.Scene.isDirty,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    verified = true,
+                    committed = true,
+                    commitState = "committed",
+                    persistenceState = "in_memory",
+                    readbackState = "verified",
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    note = SceneObjectCopyCore.SceneNotSavedNotice,
+                    readback = new { persisted = false, inMemory = true, gameObjectPath = goPath, active = readback.activeSelf }
                 };
-                return VRCForgeToolResult.Completed($"Set '{goPath}' active-self to {readback.activeSelf}.", payload);
+                return VRCForgeToolResult.Completed($"Set '{goPath}' active-self to {readback.activeSelf}（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
             }
             catch (Exception ex)
             {
                 var restored = !mutationStarted;
                 try
                 {
-                    if (mutationStarted && target != null && beforeScene != null)
+                    if (mutationStarted && target != null && beforeScene != null && undoGroup >= 0)
                     {
-                        target.SetActive(originalActive);
-                        EditorUtility.SetDirty(target);
-                        EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                        if (EditorSceneManager.SaveScene(beforeScene.Scene))
-                        {
-                            var cleanup = SceneObjectCopyCore.ResolveSavedScene(
-                                beforeScene.Path,
-                                "restored target scene");
-                            restored = cleanup.Guid == beforeScene.Guid
-                                && cleanup.Handle == beforeScene.Handle
-                                && cleanup.FileDigest == beforeScene.FileDigest
-                                && cleanup.FileIdentity == beforeScene.FileIdentity
-                                && cleanup.MetaDigest == beforeScene.MetaDigest
-                                && cleanup.MetaIdentity == beforeScene.MetaIdentity
-                                && target.activeSelf == originalActive;
-                        }
+                        Undo.FlushUndoRecordObjects();
+                        Undo.RevertAllDownToGroup(undoGroup);
+                        var cleanup = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(
+                            beforeScene.Scene,
+                            "restored target scene");
+                        restored = cleanup.Guid == beforeScene.Guid
+                            && cleanup.Handle == beforeScene.Handle
+                            && target.activeSelf == originalActive;
                     }
                 }
                 catch

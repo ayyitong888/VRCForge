@@ -279,7 +279,7 @@ namespace VRCForge.Editor
                 var sceneWasDirty = targetScene.IsValid() && targetScene.isDirty;
                 Undo.IncrementCurrentGroup();
                 var undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName($"Add {componentType.Name}");
+                Undo.SetCurrentGroupName($"VRCForge: {(updateExisting ? "Update" : "Add")} Modular Avatar {componentType.Name}");
                 var appliedRefs = new List<object>();
                 var appliedFields = new List<object>();
                 var sceneSaved = false;
@@ -310,19 +310,6 @@ namespace VRCForge.Editor
                     if (targetScene.IsValid())
                     {
                         UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(targetScene);
-                    }
-                    if (saveScene)
-                    {
-                        if (!targetScene.IsValid() || !targetScene.isLoaded || string.IsNullOrWhiteSpace(targetScene.path))
-                        {
-                            throw new InvalidOperationException(
-                                "Target scene must already be saved to disk before saveScene=true can be used.");
-                        }
-                        sceneSaved = UnityEditor.SceneManagement.EditorSceneManager.SaveScene(targetScene);
-                        if (!sceneSaved)
-                        {
-                            throw new InvalidOperationException("Unity did not save the target scene.");
-                        }
                     }
                 }
                 catch (Exception ex)
@@ -355,7 +342,7 @@ namespace VRCForge.Editor
                     resolvedComponents[resolvedComponentIndex]).ToString();
 
                 return VRCForgeToolResult.Completed(
-                    $"{(updateExisting ? "Updated" : "Added")} {componentType.Name} on '{target.name}'.",
+                    $"{(updateExisting ? "Updated" : "Added")} {componentType.Name} on '{target.name}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     new
                     {
                         ok = true,
@@ -370,16 +357,22 @@ namespace VRCForge.Editor
                         expectedComponentGlobalObjectId = updateExisting ? expectedComponentGlobalObjectId : null,
                         updatedComponent = updateExisting,
                         addedComponent = !updateExisting,
-                        saveScene,
-                        sceneSaved,
+                        saveScene = false,
+                        saved = false,
+                        sceneSaved = false,
+                        inMemoryReadback = true,
+                        readbackVerified = true,
+                        persistedReadback = false,
+                        persistenceState = "in_memory",
                         sceneDirty = targetScene.IsValid() && targetScene.isDirty,
                         references = appliedRefs,
                         fields = appliedFields,
                         warnings,
                         before,
                         after,
-                        pending = !sceneSaved,
-                        note = sceneSaved ? "已修改并落盘" : "已修改，尚未落盘"
+                        pending = false,
+                        sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                        note = SceneObjectCopyCore.SceneNotSavedNotice
                     });
             }
             catch (Exception ex)

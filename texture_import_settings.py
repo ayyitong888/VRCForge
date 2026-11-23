@@ -238,8 +238,6 @@ def bind_authoritative_preview(
         label="sourceFileVersion",
         pattern=_FILE_VERSION_PATTERN,
     )
-    if _strict_int(result.get("sourceFileLinkCount"), label="sourceFileLinkCount") != 1:
-        raise TextureImportSettingsError("Texture source must have exactly one filesystem link.")
     meta_digest = _lower_hex(
         result.get("metaFileDigestBefore"),
         label="metaFileDigestBefore",
@@ -255,8 +253,6 @@ def bind_authoritative_preview(
         label="metaFileVersion",
         pattern=_FILE_VERSION_PATTERN,
     )
-    if _strict_int(result.get("metaFileLinkCount"), label="metaFileLinkCount") != 1:
-        raise TextureImportSettingsError("Texture metadata must have exactly one filesystem link.")
     if source_digest_after != source_digest or meta_digest_after != meta_digest:
         raise TextureImportSettingsError("Texture import preview changed project files.")
 

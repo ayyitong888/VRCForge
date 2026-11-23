@@ -403,7 +403,7 @@ namespace VRCForge.Editor
 
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName("Write VRCForge avatar descriptor");
+                Undo.SetCurrentGroupName("VRCForge: Write Avatar Descriptor");
                 Undo.RegisterCompleteObjectUndo(descriptor, "Write avatar descriptor");
                 mutationStarted = true;
                 failureStage = "unity_mutation";
@@ -415,8 +415,8 @@ namespace VRCForge.Editor
                 {
                     Undo.RevertAllDownToGroup(undoGroup);
                     mutationStarted = false;
-                    var unchangedScene = SceneObjectCopyCore.ResolveSavedScene(
-                        beforeScene.Path,
+                    var unchangedScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(
+                        beforeScene.Scene,
                         "unchanged avatar descriptor readback");
                     var unchangedObject = SceneObjectCopyCore.ResolveUniqueGameObject(
                         unchangedScene.Scene,
@@ -432,8 +432,7 @@ namespace VRCForge.Editor
                         throw new InvalidOperationException("Avatar descriptor unchanged identity readback failed.");
                     }
                     var unchangedJson = EditorJsonUtility.ToJson(unchangedDescriptor);
-                    if (!string.Equals(unchangedJson, beforeJson, StringComparison.Ordinal)
-                        || !string.Equals(unchangedScene.FileDigest, beforeScene.FileDigest, StringComparison.Ordinal))
+                    if (!string.Equals(unchangedJson, beforeJson, StringComparison.Ordinal))
                     {
                         throw new InvalidOperationException("Avatar descriptor unchanged readback was not exact.");
                     }
@@ -454,11 +453,14 @@ namespace VRCForge.Editor
                             handle = descriptorGlobalObjectId
                         },
                         scenePath = beforeScene.Path,
-                        sceneSaved = true,
+                        sceneSaved = false,
                         verified = true,
-                        saved = true,
-                        readback = new { persisted = true, data = JToken.Parse(unchangedJson) },
-                        persistedReadback = true,
+                        saved = false,
+                        inMemoryReadback = true,
+                        readbackVerified = true,
+                        persistedReadback = false,
+                        persistenceState = "no_change",
+                        readback = new { persisted = false, inMemory = true, verified = true, data = JToken.Parse(unchangedJson) },
                         mutationStarted = false,
                         committed = true,
                         commitState = "committed",
@@ -468,9 +470,9 @@ namespace VRCForge.Editor
 
                 EditorUtility.SetDirty(descriptor);
                 EditorUtility.SetDirty(descriptor.gameObject);
-                failureStage = "scene_save";
-                var afterScene = ComponentCrudCore.SaveAndResolveScene(beforeScene);
-                failureStage = "persisted_readback";
+                failureStage = "scene_mark_dirty";
+                var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
+                failureStage = "in_memory_readback";
                 var readbackObject = SceneObjectCopyCore.ResolveUniqueGameObject(
                     afterScene.Scene,
                     avatarPath,
@@ -481,13 +483,12 @@ namespace VRCForge.Editor
                         GlobalObjectId.GetGlobalObjectIdSlow(readbackDescriptor).ToString(),
                         descriptorGlobalObjectId,
                         StringComparison.Ordinal)
-                    || !string.Equals(EditorJsonUtility.ToJson(readbackDescriptor), expectedJson, StringComparison.Ordinal)
-                    || afterScene.FileDigest == beforeScene.FileDigest)
+                    || !string.Equals(EditorJsonUtility.ToJson(readbackDescriptor), expectedJson, StringComparison.Ordinal))
                 {
-                    throw new InvalidOperationException("The avatar descriptor persisted readback was not exact.");
+                    throw new InvalidOperationException("The avatar descriptor in-memory readback was not exact.");
                 }
                 Undo.CollapseUndoOperations(undoGroup);
-                return VRCForgeToolResult.Completed("Avatar descriptor updated.", new
+                return VRCForgeToolResult.Completed($"Avatar descriptor updated in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.", new
                 {
                     ok = true,
                     preview = false,
@@ -504,11 +505,15 @@ namespace VRCForge.Editor
                         handle = descriptorGlobalObjectId
                     },
                     scenePath = afterScene.Path,
-                    sceneSaved = true,
+                    sceneSaved = false,
                     verified = true,
-                    saved = true,
-                    readback = new { persisted = true, data = JToken.Parse(EditorJsonUtility.ToJson(readbackDescriptor)) },
-                    persistedReadback = true,
+                    saved = false,
+                    inMemoryReadback = true,
+                    readbackVerified = true,
+                    persistedReadback = false,
+                    persistenceState = "in_memory",
+                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                    readback = new { persisted = false, inMemory = true, verified = true, data = JToken.Parse(EditorJsonUtility.ToJson(readbackDescriptor)) },
                     mutationStarted = true,
                     committed = true,
                     commitState = "committed",
@@ -924,7 +929,7 @@ namespace VRCForge.Editor
             {
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName("VRCForge curve/animator authoring");
+                Undo.SetCurrentGroupName("VRCForge: Curve and Animator Authoring");
             }
 
             internal void Complete() { Undo.CollapseUndoOperations(undoGroup); }
@@ -1731,11 +1736,21 @@ namespace VRCForge.Editor
                 }
                 var readbackTarget = ResolveMenu(readbackRoot, normalizedMenuPath, create: false, assetDir: assetDir, plannedMenuPaths: null);
                 var after = DescribeMenu(readbackTarget);
-                return VRCForgeToolResult.Completed($"Expression menu action '{action}' completed.", new
+                var completedMessage = rootWasMissing
+                    ? $"Expression menu action '{action}' completed（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"Expression menu action '{action}' completed.";
+                return VRCForgeToolResult.Completed(completedMessage, new
                 {
                     ok = true,
                     preview = false,
-                    schema = "vrcforge.expression_write.v1", verified = true, persistedReadback = true,
+                    schema = "vrcforge.expression_write.v1",
+                    verified = true,
+                    sceneSaved = false,
+                    inMemoryReadback = rootWasMissing,
+                    readbackVerified = true,
+                    persistedReadback = !rootWasMissing,
+                    persistenceState = rootWasMissing ? "in_memory" : "persisted",
+                    sceneSaveNotice = rootWasMissing ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                     committed = true, commitState = "committed", mutationStarted = true, mutationApplied = true,
                     readback = persistedReadback,
                     action,
@@ -2276,13 +2291,12 @@ namespace VRCForge.Editor
                 var createdController = controller == null;
                 recovery.Capture(controllerPath);
                 if (createsMotionClip) recovery.Capture(motionClipPath);
-                if (createdController) recovery.Capture(descriptor.gameObject.scene.path);
                 recovery.Begin();
-                if (createdController) Undo.RegisterCompleteObjectUndo(descriptor, "Assign new FX controller");
+                if (createdController) Undo.RegisterCompleteObjectUndo(descriptor, "VRCForge: Assign FX Controller");
                 mutationStarted = true;
                 failurePhase = "unity_mutation";
                 controller = AvatarPrimitiveCrudCore.ResolveAnimatorController(descriptor, @params, assetDir, controllerPath);
-                Undo.RegisterCompleteObjectUndo(controller, "Manage FX animator");
+                Undo.RegisterCompleteObjectUndo(controller, "VRCForge: Manage FX Animator");
                 Apply(action, controller, @params, animationAssetDir);
                 var expected = DescribeController(controller);
                 EditorUtility.SetDirty(controller);
@@ -2294,8 +2308,11 @@ namespace VRCForge.Editor
                     if (motion != null) AssetDatabase.SaveAssetIfDirty(motion);
                 }
                 if (EditorUtility.IsDirty(controller)) throw new InvalidOperationException("FX controller remained dirty after save.");
-                if (createdController && !UnityEditor.SceneManagement.EditorSceneManager.SaveScene(descriptor.gameObject.scene))
-                    throw new InvalidOperationException("Could not save the new Avatar FX controller reference.");
+                if (createdController)
+                {
+                    Undo.FlushUndoRecordObjects();
+                    UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(descriptor.gameObject.scene);
+                }
                 failurePhase = "persisted_readback";
                 AssetDatabase.ImportAsset(controllerPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var readbackController = AssetDatabase.LoadAssetAtPath<AnimatorController>(controllerPath)
@@ -2307,12 +2324,22 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Avatar FX controller assignment readback failed.");
                 var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(controllerPath, "FX authoring readback");
                 recovery.Complete();
-                return VRCForgeToolResult.Completed($"FX animator action '{action}' completed.", new
+                var fxMessage = createdController
+                    ? $"FX animator action '{action}' completed（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"FX animator action '{action}' completed.";
+                return VRCForgeToolResult.Completed(fxMessage, new
                 {
-                    schema = "vrcforge.fx_animator_write.v1", verified = true, persistedReadback = true,
+                    schema = "vrcforge.fx_animator_write.v1",
+                    verified = true,
+                    sceneSaved = false,
+                    inMemoryReadback = createdController,
+                    readbackVerified = true,
+                    persistedReadback = !createdController,
+                    persistenceState = createdController ? "in_memory" : "persisted",
+                    sceneSaveNotice = createdController ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                     mutationStarted = true, mutationApplied = true, committed = true, commitState = "committed",
                     checkpointRecoveryRequired = false, temporaryCleanupRequired = false,
-                    readback = new { persisted = true, controllerPath, assetGuid = evidence.Guid,
+                    readback = new { persisted = !createdController, inMemory = createdController, controllerPath, assetGuid = evidence.Guid,
                         fileDigest = evidence.File.Digest, state = UnityFxAnimatorBatch.Projection(actual) },
                     ok = true,
                     preview = false,

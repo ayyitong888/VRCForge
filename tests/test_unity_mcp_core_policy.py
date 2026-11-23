@@ -375,9 +375,10 @@ def test_pre_mutation_rejections_report_known_no_write_state() -> None:
     assert '["committed"] = false' in RESULT_CONTRACT
     assert '["commitState"] = "not_started"' in RESULT_CONTRACT
     assert '["commitStateKnown"] = true' in RESULT_CONTRACT
-    assert '"scene_unsaved_changes"' in COMPONENT_CRUD
-    assert '"scene_precondition"' in COMPONENT_CRUD
-    assert 'ex is UnsavedSceneException' in COMPONENT_CRUD
+    assert '"scene_unsaved_changes"' not in COMPONENT_CRUD
+    assert '"scene_precondition"' not in COMPONENT_CRUD
+    assert '"component_property_rejected_before_mutation"' in COMPONENT_CRUD
+    assert "UnsavedSceneException" not in COMPONENT_CRUD
 
 
 def test_core_error_diagnostics_use_only_fixed_machine_codes() -> None:

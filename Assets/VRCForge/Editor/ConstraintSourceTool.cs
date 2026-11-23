@@ -111,7 +111,7 @@ namespace VRCForge.Editor
             {
                 var parameters = @params ?? new JObject();
                 RejectUnknownRequestKeys(parameters);
-                var scenePath = ReadRequiredString(parameters, "scenePath");
+                var scenePath = (parameters["scenePath"]?.ToString() ?? string.Empty).Trim();
                 var gameObjectPath = ReadRequiredString(parameters, "gameObjectPath");
                 var constraintKind = ReadConstraintKind(parameters);
                 var componentIndex = ReadBoundedInt(parameters, "componentIndex", 0, 31);
@@ -121,10 +121,6 @@ namespace VRCForge.Editor
                 if (preview && saveScene)
                 {
                     throw new ConstraintSourceToolException("Preview cannot save a scene.");
-                }
-                if (!preview && !saveScene)
-                {
-                    throw new ConstraintSourceToolException("saveScene must be true for apply.");
                 }
 
                 var snapshot = CaptureSnapshot(
@@ -164,21 +160,21 @@ namespace VRCForge.Editor
         private static object Apply(ConstraintSourceSnapshot snapshot, JArray requestedSources)
         {
             var mutationStarted = false;
+            var undoGroup = -1;
             try
             {
-                Undo.RecordObject(snapshot.Component, "Set VRCForge constraint sources");
+                Undo.IncrementCurrentGroup();
+                undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("VRCForge: Set Constraint Sources");
+                Undo.RecordObject(snapshot.Component, "VRCForge: Set Constraint Sources");
                 mutationStarted = true;
                 TypedStructuredListCore.Apply(snapshot.Component, snapshot.Plan);
                 EditorUtility.SetDirty(snapshot.Component);
                 Undo.FlushUndoRecordObjects();
                 EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Scene.Scene))
-                {
-                    throw new ConstraintSourceToolException("The constraint scene could not be saved.");
-                }
 
                 var readback = CaptureSnapshot(
-                    snapshot.Scene.Path,
+                    snapshot.Scene.IsUntitled ? "untitled:" + snapshot.Scene.Handle : snapshot.Scene.Path,
                     snapshot.GameObjectPath,
                     snapshot.ConstraintKind,
                     snapshot.ComponentIndex,
@@ -191,17 +187,16 @@ namespace VRCForge.Editor
                     || readback.ComponentGlobalId != snapshot.ComponentGlobalId
                     || readback.BeforeSourcesDigest != snapshot.TargetSourcesDigest
                     || readback.TargetSourcesDigest != snapshot.TargetSourcesDigest
-                    || readback.WouldChange
-                    || readback.Scene.FileDigest == snapshot.Scene.FileDigest
-                    || readback.Scene.Scene.isDirty)
+                    || readback.WouldChange)
                 {
-                    throw new ConstraintSourceToolException("Constraint source persisted readback did not match the approved order.");
+                    throw new ConstraintSourceToolException("Constraint source in-memory readback did not match the approved order.");
                 }
-                return Success(snapshot, readback, false, true, true);
+                Undo.CollapseUndoOperations(undoGroup);
+                return Success(snapshot, readback, false, true, false);
             }
             catch (Exception exception) when (mutationStarted)
             {
-                var restored = TryRestoreBeforeSources(snapshot);
+                var restored = TryRestoreBeforeSources(snapshot, undoGroup);
                 return BuildMutationFailure(restored, exception);
             }
         }
@@ -228,7 +223,7 @@ namespace VRCForge.Editor
                 : VRCForgeToolResult.FailedWithException(message, message + " " + exception.Message, exception, payload);
         }
 
-        private static bool TryRestoreBeforeSources(ConstraintSourceSnapshot snapshot)
+        private static bool TryRestoreBeforeSources(ConstraintSourceSnapshot snapshot, int undoGroup)
         {
             try
             {
@@ -240,31 +235,33 @@ namespace VRCForge.Editor
                 {
                     return false;
                 }
-                TypedStructuredListCore.RestoreOriginal(snapshot.Component, snapshot.Plan);
-                EditorUtility.SetDirty(snapshot.Component);
                 Undo.FlushUndoRecordObjects();
-                EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Scene.Scene))
+                if (undoGroup >= 0)
                 {
-                    return false;
+                    Undo.RevertAllDownToGroup(undoGroup);
+                }
+                else
+                {
+                    TypedStructuredListCore.RestoreOriginal(snapshot.Component, snapshot.Plan);
+                    EditorUtility.SetDirty(snapshot.Component);
+                    Undo.FlushUndoRecordObjects();
                 }
                 var restored = CaptureSnapshot(
-                    snapshot.Scene.Path,
+                    snapshot.Scene.IsUntitled ? "untitled:" + snapshot.Scene.Handle : snapshot.Scene.Path,
                     snapshot.GameObjectPath,
                     snapshot.ConstraintKind,
                     snapshot.ComponentIndex,
-                    ToRequestArray(snapshot.BeforeSources)
+                    ToRequestArray(snapshot.BeforeSources),
+                    priorScene: snapshot.Scene
                 );
                 return restored.Scene.Guid == snapshot.Scene.Guid
                     && restored.Scene.Handle == snapshot.Scene.Handle
-                    && restored.Scene.FileDigest == snapshot.Scene.FileDigest
                     && restored.Scene.MetaDigest == snapshot.Scene.MetaDigest
                     && restored.Scene.MetaIdentity == snapshot.Scene.MetaIdentity
                     && restored.ComponentId == snapshot.ComponentId
                     && restored.ComponentGlobalId == snapshot.ComponentGlobalId
                     && restored.BeforeSourcesDigest == snapshot.BeforeSourcesDigest
-                    && !restored.WouldChange
-                    && !restored.Scene.Scene.isDirty;
+                    && !restored.WouldChange;
             }
             catch (Exception)
             {
@@ -337,9 +334,6 @@ namespace VRCForge.Editor
             var beforeDigest = ComputeSourcesDigest(beforeSources);
             var targetDigest = ComputeSourcesDigest(targetSources);
 
-            if (scene.Scene.isDirty)
-                throw new ConstraintSourceToolException("Constraint source inspection changed the scene.");
-
             return new ConstraintSourceSnapshot
             {
                 Scene = scene,
@@ -365,14 +359,19 @@ namespace VRCForge.Editor
 
         private static void ValidateExpected(JObject parameters, ConstraintSourceSnapshot snapshot)
         {
+            var expectedScenePath = (parameters["expectedScenePath"]?.ToString() ?? string.Empty).Trim();
+            var expectedSceneFileDigest = (parameters["expectedSceneFileDigest"]?.ToString() ?? string.Empty).Trim();
+            var expectedSceneFileIdentity = (parameters["expectedSceneFileIdentity"]?.ToString() ?? string.Empty).Trim();
+            var expectedSceneMetaDigest = (parameters["expectedSceneMetaDigest"]?.ToString() ?? string.Empty).Trim();
+            var expectedSceneMetaIdentity = (parameters["expectedSceneMetaIdentity"]?.ToString() ?? string.Empty).Trim();
             if (!MatchesCurrentProject(ReadRequiredString(parameters, "expectedProjectPath"))
-                || ReadRequiredString(parameters, "expectedScenePath") != snapshot.Scene.Path
+                || expectedScenePath != snapshot.Scene.Path
                 || ReadRequiredString(parameters, "expectedSceneGuid") != snapshot.Scene.Guid
                 || ReadNonZeroInt(parameters, "expectedSceneHandle") != snapshot.Scene.Handle
-                || ReadRequiredString(parameters, "expectedSceneFileDigest") != snapshot.Scene.FileDigest
-                || ReadRequiredString(parameters, "expectedSceneFileIdentity") != snapshot.Scene.FileIdentity
-                || ReadRequiredString(parameters, "expectedSceneMetaDigest") != snapshot.Scene.MetaDigest
-                || ReadRequiredString(parameters, "expectedSceneMetaIdentity") != snapshot.Scene.MetaIdentity
+                || expectedSceneFileDigest != snapshot.Scene.FileDigest
+                || expectedSceneFileIdentity != snapshot.Scene.FileIdentity
+                || expectedSceneMetaDigest != snapshot.Scene.MetaDigest
+                || expectedSceneMetaIdentity != snapshot.Scene.MetaIdentity
                 || ReadRequiredString(parameters, "expectedGameObjectPath") != snapshot.GameObjectPath
                 || ReadRequiredString(parameters, "expectedConstraintKind") != snapshot.ConstraintKind
                 || ReadRequiredString(parameters, "expectedComponentType") != snapshot.ComponentType
@@ -393,8 +392,13 @@ namespace VRCForge.Editor
             bool changed,
             bool saved)
         {
+            var message = preview
+                ? "Constraint source preview completed."
+                : (changed
+                    ? "Constraint source operation applied in memory (" + SceneObjectCopyCore.SceneNotSavedNotice + ")."
+                    : "Constraint source operation verified (no changes).");
             return VRCForgeToolResult.Completed(
-                preview ? "Constraint source preview completed." : "Constraint source operation verified.",
+                message,
                 new
                 {
                     schema = ResultSchema,
@@ -402,7 +406,13 @@ namespace VRCForge.Editor
                     preview,
                     verified = true,
                     changed,
-                    saved,
+                    saved = false,
+                    sceneSaved = false,
+                    inMemoryReadback = !preview && changed,
+                    readbackVerified = !preview && changed,
+                    persistedReadback = false,
+                    persistenceState = preview ? "preview" : (changed ? "in_memory" : "no_op"),
+                    sceneSaveNotice = !preview && changed ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                     wouldChange = before.WouldChange,
                     projectPath = CurrentProjectPath(),
                     scenePath = before.Scene.Path,
@@ -419,7 +429,7 @@ namespace VRCForge.Editor
                     sceneMetaIdentity = before.Scene.MetaIdentity,
                     sceneMetaLinkCount = 1,
                     sceneMetaIdentityAfter = after.Scene.MetaIdentity,
-                    sceneDirtyBefore = false,
+                    sceneDirtyBefore = before.Scene.Dirty,
                     sceneDirtyAfter = after.Scene.Scene.isDirty,
                     gameObjectPath = before.GameObjectPath,
                     constraintKind = before.ConstraintKind,

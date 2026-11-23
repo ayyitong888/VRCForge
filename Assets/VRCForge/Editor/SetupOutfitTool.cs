@@ -62,8 +62,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Must be true to actually run Setup Outfit. False returns a readiness preview.", IsRequired = false)]
             public bool? confirmSetup { get; set; } = false;
 
-            [VRCForgeInput("Save the target outfit scene after a confirmed setup.", IsRequired = false)]
-            public bool? saveScene { get; set; } = true;
+            [VRCForgeInput("Retained for schema compatibility; Setup Outfit updates the scene in memory without auto-saving.", IsRequired = false)]
+            public bool? saveScene { get; set; } = false;
 
             [VRCForgeInput("Existing Setup Outfit job id to poll.", IsRequired = false)]
             public string jobId { get; set; } = "";
@@ -80,9 +80,10 @@ namespace VRCForge.Editor
                     ? PreviewOrSetup(parameters)
                     : PollJob(parameters.jobId);
                 var action = DescribeAction(payload);
-                return VRCForgeToolResult.Completed(
-                    $"{action} Modular Avatar Setup Outfit for '{payload["outfitPath"]}'.",
-                    payload);
+                var message = string.Equals(payload["status"]?.ToString(), "completed", StringComparison.OrdinalIgnoreCase)
+                    ? $"{action} Modular Avatar Setup Outfit for '{payload["outfitPath"]}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"{action} Modular Avatar Setup Outfit for '{payload["outfitPath"]}'.";
+                return VRCForgeToolResult.Completed(message, payload);
             }
             catch (Exception ex)
             {
@@ -120,7 +121,7 @@ namespace VRCForge.Editor
                 outfitPath = previewPayload["outfitPath"]?.ToString() ?? parameters.outfitPath ?? "",
                 outfitGlobalObjectId = previewPayload["outfitGlobalObjectId"]?.ToString() ?? "",
                 approvedObjectReceiptNonce = (parameters.approvedObjectReceiptNonce ?? "").Trim(),
-                saveScene = parameters.saveScene != false,
+                saveScene = false,
             };
 
             lock (JobLock)
@@ -137,6 +138,7 @@ namespace VRCForge.Editor
             payload["jobId"] = jobId;
             payload["status"] = "pending";
             payload["createdUtc"] = job.createdUtc.ToString("o");
+            payload["saved"] = false;
             payload["sceneSaved"] = false;
             return payload;
         }
@@ -275,6 +277,9 @@ namespace VRCForge.Editor
             PersistJob(job);
             TransformPreservationSnapshot.Report transformPreservation = null;
             var setupEntryPoint = "";
+            Undo.IncrementCurrentGroup();
+            var undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("VRCForge: Setup Outfit");
             try
             {
                 setupEntryPoint = ExecuteSetupOutfit(outfit.gameObject);
@@ -283,10 +288,8 @@ namespace VRCForge.Editor
             {
                 transformPreservation = transformSnapshot.Restore(
                     "Preserve avatar transforms during Modular Avatar Setup Outfit");
-                if (transformPreservation.restoredCount > 0)
-                {
-                    EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene);
-                }
+                EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene);
+                Undo.CollapseUndoOperations(undoGroup);
             }
 
             var mergeAfter = outfit.GetComponentsInChildren(mergeArmatureType, true).Length;
@@ -298,7 +301,6 @@ namespace VRCForge.Editor
                 .ToDictionary(group => group.Key, group => group.Count());
 
             EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene);
-            var sceneSaved = parameters.saveScene != false && SaveTargetScene(outfit.gameObject.scene);
             var postOutfitGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(outfit.gameObject).ToString();
             if (!string.Equals(postOutfitGlobalObjectId, job.outfitGlobalObjectId, StringComparison.Ordinal))
             {
@@ -320,7 +322,13 @@ namespace VRCForge.Editor
             payload["mergeArmaturesBefore"] = existingMerge;
             payload["mergeArmaturesAfter"] = mergeAfter;
             payload["modularAvatarComponents"] = JObject.FromObject(componentTypes);
-            payload["sceneSaved"] = sceneSaved;
+            payload["saved"] = false;
+            payload["sceneSaved"] = false;
+            payload["inMemoryReadback"] = true;
+            payload["readbackVerified"] = true;
+            payload["persistedReadback"] = false;
+            payload["persistenceState"] = "in_memory";
+            payload["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice;
             payload["outfitGlobalObjectId"] = postOutfitGlobalObjectId;
             payload["committed"] = true;
             payload["commitState"] = "complete";
@@ -390,33 +398,6 @@ namespace VRCForge.Editor
                 ["ready"] = hasSkinnedMesh && avatarHasHumanoidHips,
                 ["warnings"] = new JArray(warnings),
             };
-        }
-
-        private static bool SaveTargetScene(Scene scene)
-        {
-            if (!scene.IsValid())
-            {
-                throw new InvalidOperationException("Outfit target scene is not valid; cannot save it.");
-            }
-            if (string.IsNullOrWhiteSpace(scene.path))
-            {
-                throw new InvalidOperationException(
-                    "Outfit target scene has not been saved to disk; save the scene once before running Setup Outfit with saveScene=true.");
-            }
-            // Setup Outfit records Undo changes which otherwise finalize after
-            // this same-frame save and can mark the scene dirty again.
-            Undo.FlushUndoRecordObjects();
-            if (!EditorSceneManager.SaveScene(scene))
-            {
-                throw new InvalidOperationException($"Could not save target scene: {scene.path}");
-            }
-            var savedScene = SceneObjectCopyCore.ResolveSavedScene(
-                scene.path, "Setup Outfit saved scene readback");
-            if (savedScene.Scene.handle != scene.handle)
-            {
-                throw new InvalidOperationException("Setup Outfit saved scene identity changed.");
-            }
-            return true;
         }
 
         private static void CompleteJob(string jobId, string status, JObject payload)

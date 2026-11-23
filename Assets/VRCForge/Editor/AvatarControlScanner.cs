@@ -510,56 +510,45 @@ namespace VRCForge.Editor
                 }
 
                 var normalized = NormalizePath(objectPath);
-                if (saveAssets)
+                var outcome = (VRCForgeToolResult)SetGameObjectActiveTool.HandleCommand(
+                    new JObject { ["gameObjectPath"] = normalized, ["active"] = active });
+                if (!outcome.IsSuccessful) return outcome;
+                var inMemory = JObject.FromObject(outcome.Payload);
+                if (inMemory["inMemoryReadback"]?.Value<bool>() != true
+                    || inMemory["readbackVerified"]?.Value<bool>() != true)
+                    return VRCForgeToolResult.Failed("Active-state update did not provide verified in-memory readback.", inMemory);
+                inMemory["schema"] = "vrcforge.scene_object_active.v1";
+                inMemory["objectPath"] = inMemory["gameObjectPath"];
+                inMemory["active"] = inMemory["newActive"];
+                inMemory["before"] = inMemory["oldActive"];
+                inMemory["after"] = inMemory["newActive"];
+                inMemory["saved"] = false;
+                inMemory["sceneSaved"] = false;
+                inMemory["inMemoryReadback"] = true;
+                inMemory["readbackVerified"] = true;
+                inMemory["persistedReadback"] = false;
+                inMemory["persistenceState"] = "in_memory";
+                inMemory["pending"] = false;
+                inMemory["verified"] = true;
+                inMemory["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice;
+                inMemory["note"] = SceneObjectCopyCore.SceneNotSavedNotice;
+                inMemory["readback"] = new JObject
                 {
-                    var outcome = (VRCForgeToolResult)SetGameObjectActiveTool.HandleCommand(
-                        new JObject { ["gameObjectPath"] = normalized, ["active"] = active });
-                    if (!outcome.IsSuccessful) return outcome;
-                    var persisted = JObject.FromObject(outcome.Payload);
-                    if (persisted["persistedReadback"]?.Value<bool>() != true)
-                        return VRCForgeToolResult.Failed("Active-state save did not provide persisted readback.", persisted);
-                    persisted["schema"] = "vrcforge.scene_object_active.v1";
-                    persisted["objectPath"] = persisted["gameObjectPath"];
-                    persisted["active"] = persisted["newActive"];
-                    persisted["before"] = persisted["oldActive"];
-                    persisted["after"] = persisted["newActive"];
-                    persisted["saved"] = true;
-                    persisted["pending"] = false;
-                    persisted["verified"] = true;
-                    persisted["readback"] = new JObject
+                    ["persisted"] = false,
+                    ["inMemory"] = true,
+                    ["verified"] = true,
+                    ["data"] = new JObject
                     {
-                        ["persisted"] = true,
-                        ["data"] = new JObject
-                        {
-                            ["objectPath"] = persisted["objectPath"],
-                            ["active"] = persisted["active"],
-                            ["scenePath"] = persisted["scenePath"],
-                            ["sceneFileDigest"] = persisted["sceneFileDigestAfter"]
-                        }
-                    };
-                    return VRCForgeToolResult.Completed($"Set {objectPath} active={active}.", persisted);
-                }
-
-                var target = ComponentCrudCore.ResolveGameObject(normalized).transform;
-                var beforeActive = target.gameObject.activeSelf;
-                Undo.RecordObject(target.gameObject, $"Set Active {target.name}");
-                target.gameObject.SetActive(active);
-                var afterActive = target.gameObject.activeSelf;
-                EditorUtility.SetDirty(target.gameObject);
-                EditorSceneManager.MarkSceneDirty(target.gameObject.scene);
-
+                        ["objectPath"] = inMemory["objectPath"],
+                        ["active"] = inMemory["active"],
+                        ["scenePath"] = inMemory["scenePath"],
+                        ["sceneGuid"] = inMemory["sceneGuid"],
+                        ["sceneHandle"] = inMemory["sceneHandle"]
+                    }
+                };
                 return VRCForgeToolResult.Completed(
-                    $"Set {objectPath} active={active}.",
-                    new
-                    {
-                        objectPath,
-                        active = afterActive,
-                        saved = saveAssets,
-                        before = beforeActive,
-                        after = afterActive,
-                        pending = !saveAssets,
-                        note = saveAssets ? "已修改并落盘" : "已修改，尚未落盘"
-                    });
+                    $"Set {objectPath} active={active} in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
+                    inMemory);
             }
             catch (Exception ex)
             {

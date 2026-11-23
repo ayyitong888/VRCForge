@@ -133,7 +133,7 @@ namespace VRCForge.Editor
 
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName("Revert VRCForge removed component override");
+                Undo.SetCurrentGroupName("VRCForge: Revert Removed Component Override");
                 mutationStarted = true;
                 failureStage = "unity_mutation";
                 PrefabUtility.RevertRemovedComponent(
@@ -143,9 +143,9 @@ namespace VRCForge.Editor
                 mutationApplied = true;
                 EditorUtility.SetDirty(target);
 
-                failureStage = "scene_save";
-                var afterScene = ComponentCrudCore.SaveAndResolveScene(beforeScene);
-                failureStage = "persisted_readback";
+                failureStage = "scene_mark_dirty";
+                var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
+                failureStage = "in_memory_readback";
                 var readbackTarget = SceneObjectCopyCore.ResolveUniqueGameObject(
                     afterScene.Scene,
                     exactPath,
@@ -165,10 +165,9 @@ namespace VRCForge.Editor
                     || afterRemoved.TotalCount != beforeRemoved.TotalCount - 1
                     || afterRemoved.TypeCount != beforeRemoved.TypeCount - 1
                     || afterRemoved.Match != null
-                    || restoredComponents.Length != 1
-                    || afterScene.FileDigest == beforeScene.FileDigest)
+                    || restoredComponents.Length != 1)
                 {
-                    throw new InvalidOperationException("The reverted removed component persisted readback was not exact.");
+                    throw new InvalidOperationException("The reverted removed component in-memory readback was not exact.");
                 }
 
                 var restored = restoredComponents[0];
@@ -183,7 +182,7 @@ namespace VRCForge.Editor
                     p.sourceComponentIndex.Value);
 
                 return VRCForgeToolResult.Completed(
-                    $"Restored removed '{componentType.Name}' source index {p.sourceComponentIndex.Value} on '{exactPath}'.",
+                    $"Restored removed '{componentType.Name}' source index {p.sourceComponentIndex.Value} on '{exactPath}' in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     new
                     {
                         action = "revert_removed_component",
@@ -200,8 +199,13 @@ namespace VRCForge.Editor
                         scenePath = afterScene.Path,
                         before,
                         after,
-                        sceneSaved = true,
-                        persistedReadback = true,
+                        saved = false,
+                        sceneSaved = false,
+                        inMemoryReadback = true,
+                        readbackVerified = true,
+                        persistedReadback = false,
+                        persistenceState = "in_memory",
+                        sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
                         mutationStarted = true,
                         committed = true,
                         commitState = "committed",

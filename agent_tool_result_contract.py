@@ -556,10 +556,16 @@ def _success_receipt_fields(
     # An observed readback is owned by the receipt that reports verification.
     # Approval/request parameters and an unrelated nested payload cannot be it.
     for view in _views(value, nested_keys=(*_CARRIER_KEYS, "payload", "completionVerification")):
+        in_memory_attested = (
+            view.get("persistedReadback") is False
+            and view.get("inMemoryReadback") is True
+            and view.get("readbackVerified") is True
+        )
         if (view.get("verified") is False or view.get("readbackVerified") is False
-                or view.get("persistedReadback") is False or view.get("preview") is True):
+                or (view.get("persistedReadback") is False and not in_memory_attested)
+                or view.get("preview") is True):
             continue
-        attested = view.get("persistedReadback") is True or view.get("readbackVerified") is True
+        attested = view.get("persistedReadback") is True or view.get("readbackVerified") is True or in_memory_attested
         readback = view.get("readback")
         if isinstance(readback, (Mapping, list)) and readback and (attested or view.get("verified") is True):
             evidence = project_structured_tool_evidence(
@@ -573,7 +579,7 @@ def _success_receipt_fields(
             # Older producers recorded the fact of readback without its body.
             # Preserve the attestation as stated, and keep looking for details.
             result["readbackEvidence"] = {
-                key: True for key in ("readbackVerified", "persistedReadback") if view.get(key) is True
+                key: True for key in ("readbackVerified", "persistedReadback", "inMemoryReadback") if view.get(key) is True
             }
     return result
 
@@ -912,7 +918,11 @@ def normalize_agent_tool_result(
             and (runtime_effect or (result.get("commitState") in {"complete", "no_change"}
                  and result.get("committed") is True))
             and not any(
-                view.get("verified") is False or view.get("persistedReadback") is False
+                view.get("verified") is False
+                or (
+                    view.get("persistedReadback") is False
+                    and not (view.get("inMemoryReadback") is True and view.get("readbackVerified") is True)
+                )
                 or view.get("partial") is True or view.get("preview") is True
                 or _status(view.get("status")) in {"partial", "interrupted", "rolled_back"}
                 for view in causal_views

@@ -41,22 +41,26 @@ def test_dirty_scene_resolver_is_strict_except_for_completely_unpack(tmp_path):
     source = _source("Assets/VRCForge/Editor/SceneObjectCopyCore.cs")
     strict = _method(source, r"internal static SavedSceneSnapshot ResolveSavedScene\(string rawPath, string label\)")
     unpack = _method(source, r"internal static SavedSceneSnapshot ResolveSavedSceneForPrefabUnpack\(GameObject gameObject\)")
+    snapshot = _method(source, r"internal static SavedSceneSnapshot ResolveLoadedSceneSnapshot\(Scene scene, string label\)")
     shared = _method(source, r"private static SavedSceneSnapshot ResolveSavedScene\(")
     loaded = (
-        _method(source, r"private static Scene ResolveLoadedSavedScene\(")
-        if "private static Scene ResolveLoadedSavedScene(" in source
+        _method(source, r"internal static Scene ResolveLoadedScene\(")
+        if "internal static Scene ResolveLoadedScene(" in source
         else ""
     )
     harness = r'''
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 class SceneObjectCopyException : Exception { public SceneObjectCopyException(string m):base(m){} }
-class SavedSceneSnapshot { public Scene Scene; public string Path, Guid, FileVersion, FileDigest, FileIdentity, MetaDigest, MetaIdentity; public int Handle; }
+class SavedSceneSnapshot { public Scene Scene; public string Path, Guid, FileVersion, FileDigest, FileIdentity, MetaDigest, MetaIdentity; public int Handle; public bool Dirty; }
 class StableFileEvidence { public string Digest, Identity; }
 class StableAssetEvidence { public string Guid, FileVersion; public StableFileEvidence File, Meta; }
+enum AssetPathToGUIDOptions { OnlyExistingAssets }
+static class AssetDatabase { public static string AssetPathToGUID(string p, AssetPathToGUIDOptions o) => "synthetic-guid"; }
 static class Probe {
  public static List<Scene> Scenes = new List<Scene>();
  public static StableAssetEvidence ReadStableAssetEvidence(string path,string label) => new StableAssetEvidence { Guid="synthetic-guid", File=new StableFileEvidence{Digest="file-digest",Identity="file-id"}, Meta=new StableFileEvidence{Digest="meta-digest",Identity="meta-id"} };
@@ -66,16 +70,18 @@ static class Probe {
 namespace UnityEngine { public class GameObject { public UnityEngine.SceneManagement.Scene scene; } }
 namespace UnityEngine.SceneManagement {
  public struct Scene { public bool valid,isLoaded,isDirty; public string path; public int handle; public bool IsValid()=>valid; }
- public static class SceneManager { public static int sceneCount=>Probe.Scenes.Count; public static Scene GetSceneAt(int i)=>Probe.Scenes[i]; }
+ public static class SceneManager { public static int sceneCount=>Probe.Scenes.Count; public static Scene GetSceneAt(int i)=>Probe.Scenes[i]; public static Scene GetActiveScene()=>Probe.Scenes.FirstOrDefault(); }
 }
 static class SceneObjectCopyCore {
  static string NormalizeSceneAssetPath(string p,string l)=>Probe.NormalizeSceneAssetPath(p,l);
  static string NormalizeSlashes(string p)=>Probe.NormalizeSlashes(p);
+ static string NormalizeGuid(string value,string label)=>value;
  static string SceneChangedAfterPreview="scene changed";
  static StableAssetEvidence ReadStableAssetEvidence(string p,string l,bool includeContentDigests=true,bool captureFileVersion=false,string expectedFileVersion=null,string expectedFileDigest=null,StableAssetEvidence approvedMetadata=null)=>Probe.ReadStableAssetEvidence(p,l);
  // production methods
  STRICT
  UNPACK
+ SNAPSHOT
  SHARED
  LOADED
 }
@@ -84,26 +90,29 @@ class Program {
  static void Throws(Action a,string expected){try{a();}catch(SceneObjectCopyException e){if(e.Message==expected)return;throw;}throw new Exception("expected resolver rejection: "+expected);}
  static void Main(){
   Probe.Scenes=new List<Scene>{Target(true)};
-  Throws(()=>SceneObjectCopyCore.ResolveSavedScene("Assets/Synthetic.unity","ordinary"),"The selected scene has unsaved changes.");
+  var dirtySaved=SceneObjectCopyCore.ResolveSavedScene("Assets/Synthetic.unity","ordinary");
+  if(dirtySaved.Handle!=17||!dirtySaved.Dirty)throw new Exception("dirty scene resolver regressed");
   var result=SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=Target(true)});
-  if(result.Path!="Assets/Synthetic.unity"||result.Guid!="synthetic-guid"||result.Handle!=17||result.FileIdentity!="file-id")throw new Exception("complete-unpack did not bind to the loaded saved scene evidence");
+  if(result.Path!="Assets/Synthetic.unity"||result.Guid!="synthetic-guid"||result.Handle!=17||!result.Dirty)throw new Exception("complete-unpack did not bind to loaded dirty scene");
+  var untitled=new Scene{valid=true,isLoaded=true,isDirty=true,path="",handle=29};
+  Probe.Scenes=new List<Scene>{untitled};
+  var untitledUnpack=SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=untitled});
+  if(untitledUnpack.Guid!="untitled:29"||untitledUnpack.Path!=""||untitledUnpack.Handle!=29)throw new Exception("untitled scene unpack resolution regressed");
   Probe.Scenes=new List<Scene>{Target(false)};
-  if(SceneObjectCopyCore.ResolveSavedScene("Assets/Synthetic.unity","ordinary").Handle!=17)throw new Exception("clean strict resolution regressed");
-  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(null),"Prefab unpack requires one loaded saved scene object.");
+  if(SceneObjectCopyCore.ResolveSavedScene("Assets/Synthetic.unity","ordinary").Handle!=17)throw new Exception("clean resolution regressed");
+  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(null),"Prefab unpack requires one loaded scene object.");
   var invalid=Target();invalid.valid=false;
-  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=invalid}),"Prefab unpack requires one loaded saved scene object.");
+  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=invalid}),"Prefab unpack requires one loaded scene object.");
   var unloaded=Target();unloaded.isLoaded=false;
-  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=unloaded}),"Prefab unpack requires one loaded saved scene object.");
-  var unsaved=Target();unsaved.path="";
-  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=unsaved}),"Prefab unpack requires one loaded saved scene object.");
+  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=unloaded}),"Prefab unpack requires one loaded scene object.");
   Probe.Scenes=new List<Scene>{Target(),Target()};
-  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=Target()}),"The saved scene selector is missing or ambiguous.");
+  Throws(()=>SceneObjectCopyCore.ResolveSavedScene("Assets/Synthetic.unity","ordinary"),"The scene selector is missing or ambiguous.");
   var other=Target();other.path="Assets/Other.unity";Probe.Scenes=new List<Scene>{other};
-  Throws(()=>SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(new GameObject{scene=Target()}),"The saved scene selector is missing or ambiguous.");
-  Console.WriteLine("PASS production dirty-scene resolver: complete-only exception, strict default, identity and ambiguity guards");
+  Throws(()=>SceneObjectCopyCore.ResolveSavedScene("Assets/Synthetic.unity","ordinary"),"The scene selector is missing or ambiguous.");
+  Console.WriteLine("PASS production in-memory scene resolver: dirty, untitled, identity and ambiguity guards");
  }
 }
-'''.replace("STRICT", strict).replace("UNPACK", unpack).replace("SHARED", shared).replace("LOADED", loaded)
+'''.replace("STRICT", strict).replace("UNPACK", unpack).replace("SNAPSHOT", snapshot).replace("SHARED", shared).replace("LOADED", loaded)
     dotnet = shutil.which("dotnet")
     base = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "dotnet"
     compilers = sorted((base / "sdk").glob("*/Roslyn/bincore/csc.dll"))
@@ -118,18 +127,22 @@ class Program {
     (tmp_path / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions":{"tfm":"netcoreapp3.1","framework":{"name":"Microsoft.NETCore.App","version":"3.1.0"}}}), encoding="utf-8")
     run = subprocess.run([dotnet, str(dll)], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert "PASS production dirty-scene resolver" in run.stdout
+    assert "PASS production in-memory scene resolver" in run.stdout
 
 
 def test_unpack_handler_checks_identity_before_resolver_then_consumes_receipt_and_saves():
     source = _source("Assets/VRCForge/Editor/Generic/UnityAssetPrefabCrud.cs")
     block = source[source.index("public static class UnpackPrefabTool"):]
     handler = _method(block, r"public static object HandleCommand\(JObject @params\)")
-    resolver = handler.index("SceneObjectCopyCore.ResolveSavedSceneForPrefabUnpack(go)")
+    resolver = handler.index("ComponentCrudCore.ResolveSavedSceneFor(go)")
     for guard in ("expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHash", "expectedScenePath", "IsOutermostPrefabInstanceRoot(go)"):
         assert handler.index(guard) < resolver, f"{guard} must precede scene resolver"
-    assert re.search(r"var beforeScene = completely\s*\? SceneObjectCopyCore\.ResolveSavedSceneForPrefabUnpack\(go\)\s*: ComponentCrudCore\.ResolveSavedSceneFor\(go\);", handler)
     assert resolver < handler.index("VRCForgeApprovedObjectReceipt.Consume(")
     assert handler.index("VRCForgeApprovedObjectReceipt.Consume(") < handler.index("PrefabUtility.UnpackPrefabInstance(")
-    assert handler.index("PrefabUtility.UnpackPrefabInstance(") < handler.index("ComponentCrudCore.SaveAndResolveScene(beforeScene)")
-    assert "var beforeScene = completely" in handler and "ResolveSavedSceneFor(go)" in handler
+    assert handler.index("PrefabUtility.UnpackPrefabInstance(") < handler.index("ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)")
+    assert 'Undo.SetCurrentGroupName("VRCForge: Unpack Prefab");' in handler
+    assert "EditorSceneManager.SaveScene" not in handler
+    assert "inMemoryReadback = true" in handler
+    assert "readbackVerified = true" in handler
+    assert "persistedReadback = false" in handler
+    assert "SceneObjectCopyCore.SceneNotSavedNotice" in handler

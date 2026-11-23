@@ -119,7 +119,7 @@ def bind_authoritative_preview(
     if compute_preview_digest(result) != preview_digest:
         raise SceneObjectCopyError("Scene object copy preview digest is invalid.")
 
-    requested_source_scene = _scene_asset_path(
+    requested_source_scene = _scene_or_untitled_path(
         nested.get("sourceScenePath"),
         label="sourceScenePath",
     )
@@ -128,7 +128,10 @@ def bind_authoritative_preview(
         label="sourceObjectPath",
     )
     if (
-        source["scenePath"] != requested_source_scene
+        (source["scenePath"] != requested_source_scene and not (
+            _is_untitled_scene(source["scenePath"], source["sceneGuid"])
+            and requested_source_scene in ("", f"untitled:{source['sceneHandle']}")
+        ))
         or source["objectPath"] != requested_source_object
     ):
         raise SceneObjectCopyError("The preview changed the requested source selector.")
@@ -226,7 +229,7 @@ def _bind_duplicate(
     result: dict[str, Any],
     preview_digest: str,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    requested_target_scene = _scene_asset_path(
+    requested_target_scene = _scene_or_untitled_path(
         nested.get("targetParentScenePath"),
         label="targetParentScenePath",
     )
@@ -244,14 +247,17 @@ def _bind_duplicate(
 
     target = _canonical_duplicate_target(result.get("target"))
     destination = requested_target_parent + "/" + requested_target_name
+    target_untitled = _is_untitled_scene(target["scenePath"], target["sceneGuid"])
     if (
-        target["scenePath"] != requested_target_scene
+        (target["scenePath"] != requested_target_scene and not (
+            target_untitled and requested_target_scene in ("", f"untitled:{target['sceneHandle']}")
+        ))
         or target["parentPath"] != requested_target_parent
         or target["name"] != requested_target_name
         or target["objectPath"] != destination
     ):
         raise SceneObjectCopyError("The preview changed the requested duplicate destination.")
-    if source["scenePath"] == target["scenePath"]:
+    if source["sceneHandle"] == target["sceneHandle"]:
         if source["objectPath"] == destination:
             raise SceneObjectCopyError("The requested duplicate destination is the source path.")
         if target["parentPath"] == source["objectPath"] or target["parentPath"].startswith(
@@ -267,7 +273,7 @@ def _bind_duplicate(
         "targetName": target["name"],
         "preserveWorldTransform": preserve_world_transform,
         "preview": False,
-        "saveScene": True,
+        "saveScene": False,
         "overwrite": False,
         "expectedProjectPath": project_path,
         "expectedSourceSceneGuid": source["sceneGuid"],
@@ -361,13 +367,11 @@ def _canonical_source(value: Any, *, persisted: bool) -> dict[str, Any]:
     source = _require_dict(value, "source")
     if source.get("pathUnique") is not True:
         raise SceneObjectCopyError("Source hierarchy path is not unique.")
+    scene_path = _scene_or_untitled_path(source.get("scenePath"), label="source.scenePath")
+    is_untitled = _is_untitled_scene(scene_path, source.get("sceneGuid"))
     normalized = {
-        "scenePath": _scene_asset_path(source.get("scenePath"), label="source.scenePath"),
-        "sceneGuid": _nonzero_hex(
-            source.get("sceneGuid"),
-            label="source.sceneGuid",
-            pattern=_GUID_PATTERN,
-        ),
+        "scenePath": scene_path,
+        "sceneGuid": _scene_guid(source.get("sceneGuid"), label="source.sceneGuid", is_untitled=is_untitled),
         "sceneHandle": _nonzero_int32(source.get("sceneHandle"), label="source.sceneHandle"),
         "objectPath": _scene_object_path(source.get("objectPath"), label="source.objectPath"),
         "objectId": _nonzero_hex(
@@ -384,7 +388,7 @@ def _canonical_source(value: Any, *, persisted: bool) -> dict[str, Any]:
     }
     if persisted:
         for key in ("sceneFileDigest", "sceneFileIdentity", "sceneMetaDigest", "sceneMetaIdentity"):
-            normalized[key] = _nonzero_hex(source.get(key), label=f"source.{key}", pattern=_DIGEST_PATTERN)
+            normalized[key] = _scene_hex_or_empty(source.get(key), label=f"source.{key}", pattern=_DIGEST_PATTERN, is_untitled=is_untitled)
     return normalized
 
 
@@ -398,13 +402,11 @@ def _canonical_duplicate_target(value: Any) -> dict[str, Any]:
     ):
         if target.get(key) is not expected:
             raise SceneObjectCopyError(f"Duplicate target {key} is invalid.")
+    scene_path = _scene_or_untitled_path(target.get("scenePath"), label="target.scenePath")
+    is_untitled = _is_untitled_scene(scene_path, target.get("sceneGuid"))
     normalized = {
-        "scenePath": _scene_asset_path(target.get("scenePath"), label="target.scenePath"),
-        "sceneGuid": _nonzero_hex(
-            target.get("sceneGuid"),
-            label="target.sceneGuid",
-            pattern=_GUID_PATTERN,
-        ),
+        "scenePath": scene_path,
+        "sceneGuid": _scene_guid(target.get("sceneGuid"), label="target.sceneGuid", is_untitled=is_untitled),
         "sceneHandle": _nonzero_int32(target.get("sceneHandle"), label="target.sceneHandle"),
         "parentPath": _scene_object_path(target.get("parentPath"), label="target.parentPath"),
         "parentObjectId": _nonzero_hex(
@@ -417,25 +419,29 @@ def _canonical_duplicate_target(value: Any) -> dict[str, Any]:
             label="target.parentHierarchyDigest",
             pattern=_DIGEST_PATTERN,
         ),
-        "sceneFileDigest": _nonzero_hex(
+        "sceneFileDigest": _scene_hex_or_empty(
             target.get("sceneFileDigest"),
             label="target.sceneFileDigest",
             pattern=_DIGEST_PATTERN,
+            is_untitled=is_untitled,
         ),
-        "sceneFileIdentity": _nonzero_hex(
+        "sceneFileIdentity": _scene_hex_or_empty(
             target.get("sceneFileIdentity"),
             label="target.sceneFileIdentity",
             pattern=_DIGEST_PATTERN,
+            is_untitled=is_untitled,
         ),
-        "sceneMetaDigest": _nonzero_hex(
+        "sceneMetaDigest": _scene_hex_or_empty(
             target.get("sceneMetaDigest"),
             label="target.sceneMetaDigest",
             pattern=_DIGEST_PATTERN,
+            is_untitled=is_untitled,
         ),
-        "sceneMetaIdentity": _nonzero_hex(
+        "sceneMetaIdentity": _scene_hex_or_empty(
             target.get("sceneMetaIdentity"),
             label="target.sceneMetaIdentity",
             pattern=_DIGEST_PATTERN,
+            is_untitled=is_untitled,
         ),
         "objectPath": _scene_object_path(target.get("objectPath"), label="target.objectPath"),
         "name": _object_name(target.get("name"), label="target.name"),
@@ -544,6 +550,36 @@ def _project_path(value: Any) -> str:
     ):
         raise SceneObjectCopyError("projectPath must be absolute.")
     return path
+
+
+def _is_untitled_scene(scene_path: Any, scene_guid: Any) -> bool:
+    raw_path = str(scene_path or "").strip()
+    raw_guid = str(scene_guid or "").strip()
+    return (not raw_path or raw_path.startswith("untitled:")) and raw_guid.startswith("untitled:")
+
+
+def _scene_or_untitled_path(value: Any, *, label: str) -> str:
+    if not isinstance(value, str):
+        raise SceneObjectCopyError(f"{label} must be text.")
+    raw = value.strip()
+    if raw == "" or raw.startswith("untitled:"):
+        return raw
+    return _scene_asset_path(raw, label=label)
+
+
+def _scene_guid(value: Any, *, label: str, is_untitled: bool) -> str:
+    if is_untitled:
+        parsed = _bounded_text(value, label=label, max_length=64)
+        if not parsed.startswith("untitled:"):
+            raise SceneObjectCopyError(f"{label} is invalid.")
+        return parsed
+    return _nonzero_hex(value, label=label, pattern=_GUID_PATTERN)
+
+
+def _scene_hex_or_empty(value: Any, *, label: str, pattern: re.Pattern[str], is_untitled: bool) -> str:
+    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
+        return ""
+    return _nonzero_hex(value, label=label, pattern=pattern)
 
 
 def _scene_asset_path(value: Any, *, label: str) -> str:

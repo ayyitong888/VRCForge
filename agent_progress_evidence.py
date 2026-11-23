@@ -89,11 +89,16 @@ def accepted_receipt(
         if outcome.get("targetEffectVerified") is False:
             return None
         committed = result.get("committed") is True or outcome.get("committed") is True
+        in_memory_verified = (
+            result.get("inMemoryReadback") is True and result.get("readbackVerified") is True
+        )
         verified = (
             outcome.get("readbackState") == "verified"
             or result.get("persistedReadback") is True
+            or in_memory_verified
         )
-        if (not committed or not verified or result.get("persistedReadback") is False
+        if (not committed or not verified
+                or (result.get("persistedReadback") is False and not in_memory_verified)
                 or result.get("verified") is False
                 or outcome.get("readbackState") in ("pending", "failed", "mismatch")):
             return None

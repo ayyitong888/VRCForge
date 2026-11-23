@@ -78,6 +78,7 @@ namespace VRCForge.Editor
         internal string MetaDigest = string.Empty;
         internal string MetaIdentity = string.Empty;
         internal bool Dirty;
+        internal bool IsUntitled;
 
         internal JObject ToPreviewPayload(ComponentFeatureSceneEvidence after)
         {
@@ -411,10 +412,6 @@ namespace VRCForge.Editor
             }
             var compatibility = ValidateCompatibility();
             var scene = ResolveSavedScene(request.ScenePath, captureVersion: true, approval: approval);
-            if (scene.Dirty)
-            {
-                throw new ComponentFeatureWriteException("Component feature writes require a clean saved scene.");
-            }
             var host = ResolveUniqueGameObject(scene.Scene, request.GameObjectPath, "feature host");
             ResolveRequestObjects(request, scene.Scene);
             var target = BuildTargetPayload(request);
@@ -625,7 +622,14 @@ namespace VRCForge.Editor
                 ["preview"] = false,
                 ["verified"] = true,
                 ["changed"] = true,
-                ["saved"] = true,
+                ["saved"] = false,
+                ["sceneSaved"] = false,
+                ["inMemoryReadback"] = true,
+                ["readbackVerified"] = true,
+                ["persistedReadback"] = false,
+                ["persistenceState"] = "in_memory",
+                ["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice,
+                ["message"] = SceneObjectCopyCore.SceneNotSavedNotice,
                 ["mutationCount"] = 1,
                 ["projectPath"] = snapshot.ProjectPath,
                 ["compatibility"] = snapshot.Compatibility.ToPayload(),
@@ -636,6 +640,7 @@ namespace VRCForge.Editor
                     ["path"] = after.Path,
                     ["guid"] = after.Guid,
                     ["handle"] = after.Handle,
+                    ["untitled"] = after.IsUntitled,
                     ["fileDigestBefore"] = snapshot.Scene.FileDigest,
                     ["fileDigestAfter"] = after.FileDigest,
                     ["fileIdentityBefore"] = snapshot.Scene.FileIdentity,
@@ -665,59 +670,46 @@ namespace VRCForge.Editor
         internal static ComponentFeatureSceneEvidence ResolveSavedScene(
             string assetPath, bool captureVersion = false, JObject approval = null, ComponentFeatureSceneEvidence priorScene = null)
         {
-            var normalized = NormalizeScenePath(assetPath);
-            var matches = Enumerable.Range(0, SceneManager.sceneCount)
-                .Select(SceneManager.GetSceneAt)
-                .Where(scene => scene.IsValid()
-                    && scene.isLoaded
-                    && string.Equals(
-                        (scene.path ?? string.Empty).Replace('\\', '/'),
-                        normalized,
-                        StringComparison.Ordinal))
-                .ToList();
-            if (matches.Count != 1)
-            {
-                throw new ComponentFeatureWriteException("The selected saved scene is not loaded exactly once.");
-            }
-            var scene = matches[0];
-            if (approval != null && scene.isDirty)
-                throw new ComponentFeatureWriteException(SceneObjectCopyCore.SceneChangedAfterPreview);
-            StableAssetEvidence stable;
+            SavedSceneSnapshot snap;
             try
             {
-                stable = SceneObjectCopyCore.ReadStableAssetEvidence(
-                    normalized,
-                    "component feature scene",
-                    captureFileVersion: captureVersion,
-                    expectedFileVersion: approval?["expectedSceneFileVersion"]?.Value<string>(),
-                    expectedFileDigest: approval?["expectedSceneFileDigest"]?.Value<string>(),
-                    approvedMetadata: priorScene == null
-                        ? SceneObjectCopyCore.SceneMetadataFromApproval(approval)
-                        : SceneObjectCopyCore.SceneMetadata(priorScene.Guid, priorScene.MetaDigest, priorScene.MetaIdentity));
+                if (priorScene != null)
+                {
+                    snap = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(priorScene.Scene, "component feature scene");
+                }
+                else
+                {
+                    var normalized = NormalizeScenePath(assetPath);
+                    snap = SceneObjectCopyCore.ResolveSavedScene(normalized, "component feature scene");
+                }
+                if (!snap.IsUntitled && approval != null && priorScene == null)
+                {
+                    SceneObjectCopyCore.ReadStableAssetEvidence(
+                        snap.Path,
+                        "component feature scene",
+                        captureFileVersion: captureVersion,
+                        expectedFileVersion: approval?["expectedSceneFileVersion"]?.Value<string>(),
+                        expectedFileDigest: approval?["expectedSceneFileDigest"]?.Value<string>(),
+                        approvedMetadata: SceneObjectCopyCore.SceneMetadataFromApproval(approval));
+                }
             }
             catch (SceneObjectCopyException exception)
             {
                 throw new ComponentFeatureWriteException(exception.Message);
             }
-            if (stable == null
-                || stable.File == null
-                || stable.Meta == null)
-            {
-                throw new ComponentFeatureWriteException(
-                    "The selected scene stable file evidence is invalid.");
-            }
             return new ComponentFeatureSceneEvidence
             {
-                Scene = scene,
-                Path = normalized,
-                Guid = stable.Guid,
-                Handle = scene.handle,
-                FileVersion = stable.FileVersion,
-                FileDigest = stable.File.Digest,
-                FileIdentity = stable.File.Identity,
-                MetaDigest = stable.Meta.Digest,
-                MetaIdentity = stable.Meta.Identity,
-                Dirty = scene.isDirty
+                Scene = snap.Scene,
+                Path = snap.Path,
+                Guid = snap.Guid,
+                Handle = snap.Handle,
+                FileVersion = snap.FileVersion,
+                FileDigest = snap.FileDigest,
+                FileIdentity = snap.FileIdentity,
+                MetaDigest = snap.MetaDigest,
+                MetaIdentity = snap.MetaIdentity,
+                Dirty = snap.Dirty,
+                IsUntitled = snap.IsUntitled
             };
         }
 
@@ -1448,9 +1440,13 @@ namespace VRCForge.Editor
             return ComputeFileSha256(assemblyPath);
         }
 
-        private static string NormalizeScenePath(string value)
+        internal static string NormalizeScenePath(string value)
         {
             var normalized = (value ?? string.Empty).Trim().Replace('\\', '/');
+            if (normalized.Length == 0 || normalized.StartsWith("untitled:", StringComparison.Ordinal))
+            {
+                return normalized;
+            }
             var parts = normalized.Split('/');
             if (!normalized.StartsWith("Assets/", StringComparison.Ordinal)
                 || !normalized.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)
@@ -1458,7 +1454,7 @@ namespace VRCForge.Editor
                 || normalized.EndsWith("/", StringComparison.Ordinal)
                 || parts.Any(part => string.IsNullOrWhiteSpace(part) || part == "." || part == ".."))
             {
-                throw new ComponentFeatureWriteException("scenePath must select a saved scene under Assets/.");
+                throw new ComponentFeatureWriteException("scenePath must select a loaded project or untitled scene.");
             }
             return normalized;
         }

@@ -36,7 +36,7 @@ namespace VRCForge.Editor
             new[]
             {
                 "scenePath", "gameObjectPath", "sourcePhysBonePaths", "makeParent",
-                "preview", "saveScene"
+                "preview"
             },
             StringComparer.Ordinal);
 
@@ -85,11 +85,11 @@ namespace VRCForge.Editor
                 var parameters = @params ?? throw new InvalidOperationException(
                     "AAO Merge PhysBone arguments are required.");
                 var preview = ReadBoolean(parameters, "preview");
-                var saveScene = ReadBoolean(parameters, "saveScene");
-                if (preview == saveScene)
+                var saveScene = parameters["saveScene"] == null ? false : ReadBoolean(parameters, "saveScene");
+                if (preview && saveScene)
                 {
                     throw new InvalidOperationException(
-                        "AAO Merge PhysBone requires preview=true/saveScene=false or preview=false/saveScene=true.");
+                        "AAO Merge PhysBone preview cannot save a scene.");
                 }
                 ValidateKeys(parameters, preview);
                 var request = ParseRequest(parameters);
@@ -127,7 +127,7 @@ namespace VRCForge.Editor
             }
             return new MergeRequest
             {
-                ScenePath = NormalizeScenePath(ReadText(parameters, "scenePath", 2048)),
+                ScenePath = NormalizeScenePath(parameters["scenePath"]?.ToString() ?? string.Empty),
                 HostPath = NormalizeHierarchyPath(ReadText(parameters, "gameObjectPath", 2048), "gameObjectPath"),
                 SourcePaths = normalized,
                 MakeParent = ReadBoolean(parameters, "makeParent")
@@ -138,10 +138,6 @@ namespace VRCForge.Editor
         {
             var compatibility = ValidateCompatibility();
             var scene = ComponentFeatureWriteCore.ResolveSavedScene(request.ScenePath, captureVersion: true, approval: approval);
-            if (scene.Dirty)
-            {
-                throw new InvalidOperationException("AAO Merge PhysBone requires a clean saved scene.");
-            }
             var host = ComponentFeatureWriteCore.ResolveUniqueGameObject(scene.Scene, request.HostPath, "AAO host");
             var existing = host.GetComponents(compatibility.MergeType);
             if (existing.Length != 0)
@@ -192,7 +188,7 @@ namespace VRCForge.Editor
         {
             Undo.IncrementCurrentGroup();
             var undoGroup = Undo.GetCurrentGroup();
-            Undo.SetCurrentGroupName("Configure AAO Merge PhysBone");
+            Undo.SetCurrentGroupName("VRCForge: Configure AAO Merge PhysBone");
             Component created = null;
             try
             {
@@ -209,17 +205,11 @@ namespace VRCForge.Editor
                     InvokeExact(snapshot.Compatibility.AccessorAddMethod, accessor, source.Component);
                 }
                 EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Scene.Scene))
-                {
-                    throw new InvalidOperationException("AAO Merge PhysBone scene save failed.");
-                }
                 var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath, priorScene: snapshot.Scene);
-                if (after.Dirty
-                    || after.Guid != snapshot.Scene.Guid
-                    || after.Handle != snapshot.Scene.Handle
-                    || after.FileDigest == snapshot.Scene.FileDigest)
+                if (after.Guid != snapshot.Scene.Guid
+                    || after.Handle != snapshot.Scene.Handle)
                 {
-                    throw new InvalidOperationException("AAO Merge PhysBone saved scene evidence is invalid.");
+                    throw new InvalidOperationException("AAO Merge PhysBone scene evidence is invalid.");
                 }
                 // Independent post-write readback: re-resolve scene, host and component;
                 // do not trust the object returned by Undo.AddComponent or the write accessor.
@@ -236,7 +226,14 @@ namespace VRCForge.Editor
                     ["preview"] = false,
                     ["verified"] = true,
                     ["changed"] = true,
-                    ["saved"] = true,
+                    ["saved"] = false,
+                    ["sceneSaved"] = false,
+                    ["inMemoryReadback"] = true,
+                    ["readbackVerified"] = true,
+                    ["persistedReadback"] = false,
+                    ["persistenceState"] = "in_memory",
+                    ["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice,
+                    ["message"] = SceneObjectCopyCore.SceneNotSavedNotice,
                     ["mutationCount"] = 1,
                     ["projectPath"] = snapshot.ProjectPath,
                     ["scene"] = ScenePayload(snapshot.Scene, after),
@@ -273,18 +270,12 @@ namespace VRCForge.Editor
                     UnityEngine.Object.DestroyImmediate(created);
                 }
                 Undo.RevertAllDownToGroup(undoGroup);
-                EditorSceneManager.MarkSceneDirty(snapshot.Scene.Scene);
-                if (!EditorSceneManager.SaveScene(snapshot.Scene.Scene))
-                {
-                    return false;
-                }
-                var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath);
+                var after = ComponentFeatureWriteCore.ResolveSavedScene(snapshot.Request.ScenePath, priorScene: snapshot.Scene);
                 var host = ComponentFeatureWriteCore.ResolveUniqueGameObject(
                     after.Scene,
                     snapshot.Request.HostPath,
                     "restored AAO host");
-                return !after.Dirty
-                    && ComponentFeatureWriteCore.SceneEvidenceMatches(snapshot.Scene, after)
+                return ComponentFeatureWriteCore.SceneEvidenceMatches(snapshot.Scene, after)
                     && host.GetComponents(snapshot.Compatibility.MergeType).Length == 0;
             }
             catch
@@ -405,13 +396,17 @@ namespace VRCForge.Editor
         {
             var expectedHandle = ReadInteger(parameters, "expectedSceneHandle");
             var expectedIndex = ReadInteger(parameters, "expectedComponentIndex");
+            var fileDigest = (parameters["expectedSceneFileDigest"]?.ToString() ?? string.Empty).Trim();
+            var fileIdentity = (parameters["expectedSceneFileIdentity"]?.ToString() ?? string.Empty).Trim();
+            var metaDigest = (parameters["expectedSceneMetaDigest"]?.ToString() ?? string.Empty).Trim();
+            var metaIdentity = (parameters["expectedSceneMetaIdentity"]?.ToString() ?? string.Empty).Trim();
             if (!ComponentFeatureWriteCore.ProjectPathMatches(ReadText(parameters, "expectedProjectPath", 4096))
                 || ReadText(parameters, "expectedSceneGuid", 64) != snapshot.Scene.Guid
                 || expectedHandle != snapshot.Scene.Handle
-                || ReadText(parameters, "expectedSceneFileDigest", 128) != snapshot.Scene.FileDigest
-                || ReadText(parameters, "expectedSceneFileIdentity", 128) != snapshot.Scene.FileIdentity
-                || ReadText(parameters, "expectedSceneMetaDigest", 128) != snapshot.Scene.MetaDigest
-                || ReadText(parameters, "expectedSceneMetaIdentity", 128) != snapshot.Scene.MetaIdentity
+                || fileDigest != snapshot.Scene.FileDigest
+                || fileIdentity != snapshot.Scene.FileIdentity
+                || metaDigest != snapshot.Scene.MetaDigest
+                || metaIdentity != snapshot.Scene.MetaIdentity
                 || ReadText(parameters, "expectedHostObjectId", 256) != snapshot.HostId
                 || ReadText(parameters, "expectedAaoPackageVersion", 128) != snapshot.Compatibility.PackageVersion
                 || expectedIndex != snapshot.ComponentIndex
@@ -428,6 +423,7 @@ namespace VRCForge.Editor
         private static void ValidateKeys(JObject parameters, bool preview)
         {
             var allowed = new HashSet<string>(RequestKeys, StringComparer.Ordinal);
+            allowed.Add("saveScene");
             if (preview)
             {
                 allowed.Add("expectedProjectPath");
@@ -622,14 +618,7 @@ namespace VRCForge.Editor
 
         private static string NormalizeScenePath(string value)
         {
-            var normalized = value.Replace('\\', '/');
-            if (!normalized.StartsWith("Assets/", StringComparison.Ordinal)
-                || !normalized.EndsWith(".unity", StringComparison.OrdinalIgnoreCase)
-                || normalized.Contains("//") || normalized.Split('/').Any(part => part == "." || part == ".."))
-            {
-                throw new InvalidOperationException("scenePath must be a canonical saved scene under Assets.");
-            }
-            return normalized;
+            return ComponentFeatureWriteCore.NormalizeScenePath(value);
         }
 
         private static string NormalizeHierarchyPath(string value, string label)

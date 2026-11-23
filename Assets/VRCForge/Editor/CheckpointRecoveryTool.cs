@@ -135,13 +135,9 @@ namespace VRCForge.Editor
                     .Where(IsSourceOnlyAssetPath).ToArray();
                 blockingDirtyAssetPaths = blockingDirtyAssetPaths
                     .Where(path => !IsSourceOnlyAssetPath(path)).ToArray();
-                // A dirty scene outside the declared file scope is neither captured
-                // by this checkpoint nor touched by the write; only in-scope (or
-                // unscoped) dirty scenes block, mirroring the dirty-asset rule.
-                var blockingDirtyScenePaths = dirtyScenePaths.Where(path => fileScope == null || fileScope.Contains(path)).ToArray();
-                var code = unsavedScenes.Length > 0 ? "unsaved_open_scene"
-                    : unsupportedScenes.Length > 0 ? "scene_outside_project_assets"
-                    : blockingDirtyScenePaths.Length > 0 || blockingDirtyAssetPaths.Length > 0 ? "dirty_editor_state" : "";
+                var blockingDirtyScenePaths = Array.Empty<string>();
+                var code = unsupportedScenes.Length > 0 ? "scene_outside_project_assets"
+                    : blockingDirtyAssetPaths.Length > 0 ? "dirty_editor_state" : "";
                 if (code.Length > 0)
                 {
                     var blockingPaths = new HashSet<string>(blockingDirtyAssetPaths, StringComparer.Ordinal);
@@ -154,16 +150,14 @@ namespace VRCForge.Editor
                                 .Distinct().OrderBy(name => name, StringComparer.Ordinal).ToArray(),
                             hasUnsavableImportedObjects = group.Any(entry => UnityAssetSaveTool.IsUnsavableImportedObject(entry.asset))
                         }).ToArray();
-                    var nextAction = code == "unsaved_open_scene"
-                        ? "Save the untitled scene under Assets with the scene save tool, then retry this write."
-                        : code == "scene_outside_project_assets"
-                            ? "Close or save the setup scene outside Assets, then retry this write."
-                            : blockingDirtyAssetObjects.Any(entry => entry.hasUnsavableImportedObjects)
-                                ? "Some dirty objects cannot be saved to their imported source. Inspect blockingDirtyAssetObjects and resolve those paths explicitly before retrying."
-                                : "Save the blocking scenes or assets with their scoped save tools, then retry this write.";
+                    var nextAction = code == "scene_outside_project_assets"
+                        ? "Close or save the setup scene outside Assets, then retry this write."
+                        : blockingDirtyAssetObjects.Any(entry => entry.hasUnsavableImportedObjects)
+                            ? "Some dirty objects cannot be saved to their imported source. Inspect blockingDirtyAssetObjects and resolve those paths explicitly before retrying."
+                            : "Save the blocking assets with their scoped save tools, then retry this write.";
                     return VRCForgeToolResult.Failed(code, new
                     {
-                        message = "A disk checkpoint cannot preserve unsaved editor state. Save intended changes explicitly before this asset write; open scenes must be under Assets.",
+                        message = "A disk checkpoint cannot preserve unsaved asset state. Save intended asset changes explicitly before this asset write; open scenes must be under Assets.",
                         nextAction, blocking = true, recoverable = false, unsavedScenes, unsupportedScenes,
                         dirtyScenePaths, blockingDirtyScenePaths, dirtyAssetPaths, blockingDirtyAssetPaths, blockingDirtyAssetObjects, benignDirtyAssetPaths, ignoredTransientScenes,
                         snapshotIncludesUnsavedState = false, saved = false,
@@ -176,8 +170,8 @@ namespace VRCForge.Editor
                 var activeScenePath = loadedScenes.Any(scene => scene == activeScene) ? activeScene.path : string.Empty;
                 return VRCForgeToolResult.Completed("Inspected saved state without saving scenes or assets.", new
                 {
-                    ok = true, projectPath = ProjectRoot(), scenes, activeScenePath,
-                    dirtyScenePaths, dirtyAssetPaths, blockingDirtyAssetPaths, ignoredTransientScenes, assetBaseline,
+                    ok = true, projectPath = ProjectRoot(), scenes, activeScenePath, unsavedScenes,
+                    dirtyScenePaths, dirtyAssetPaths, blockingDirtyAssetPaths, benignDirtyAssetPaths, ignoredTransientScenes, assetBaseline,
                     saved = false, mutationStarted = false, snapshotIncludesUnsavedState = false
                 });
             }

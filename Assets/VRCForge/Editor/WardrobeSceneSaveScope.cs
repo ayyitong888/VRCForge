@@ -6,6 +6,8 @@ namespace VRCForge.Editor
     {
         private readonly SavedSceneSnapshot scene;
 
+        internal bool TouchedScene => scene != null;
+
         internal WardrobeSceneSaveScope(GameObject target)
         {
             if (target != null)
@@ -15,7 +17,7 @@ namespace VRCForge.Editor
         internal void Save()
         {
             if (scene != null)
-                ComponentCrudCore.SaveAndResolveScene(scene);
+                ComponentCrudCore.MarkSceneDirtyAndResolve(scene);
         }
     }
 }

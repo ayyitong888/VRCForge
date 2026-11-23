@@ -82,13 +82,14 @@ def bind_authoritative_preview(
     component_type = _text(result.get("rendererComponentType"), "rendererComponentType", 512)
     component_index = _integer(result.get("rendererComponentIndex"), "rendererComponentIndex", 0, 1024)
 
-    scene_path = _asset_path(result.get("scenePath"), "scenePath", ".unity")
-    scene_guid = _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
+    scene_path = _scene_or_untitled_path(result.get("scenePath"), "scenePath")
+    is_untitled = _is_untitled_scene(scene_path, result.get("sceneGuid"))
+    scene_guid = _scene_guid(result.get("sceneGuid"), is_untitled=is_untitled)
     scene_handle = _integer(result.get("sceneHandle"), "sceneHandle", -2_147_483_648, 2_147_483_647)
     if scene_handle == 0:
         raise RendererMaterialSlotError("sceneHandle must be nonzero.")
 
-    scene_file = _scene_file_evidence(result)
+    scene_file = _scene_file_evidence(result, is_untitled=is_untitled)
 
     if "beforeMaterial" not in result:
         raise RendererMaterialSlotError("Preview is missing beforeMaterial evidence.")
@@ -159,9 +160,17 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     result = _object(payload, "apply result")
     if result.get("schema") != RESULT_SCHEMA or result.get("preview") is not False:
         raise RendererMaterialSlotError("Renderer material-slot apply schema is invalid.")
-    for key in ("mutationStarted", "applied", "committed", "sceneSaved", "persistedReadback"):
+    for key in ("mutationStarted", "applied", "committed"):
         if result.get(key) is not True:
             raise RendererMaterialSlotError(f"Apply field {key} must be true.")
+    persisted_ok = result.get("sceneSaved") is True and result.get("persistedReadback") is True
+    in_memory_ok = (
+        result.get("sceneSaved") is False
+        and result.get("inMemoryReadback") is True
+        and result.get("readbackVerified") is True
+    )
+    if not (persisted_ok or in_memory_ok):
+        raise RendererMaterialSlotError("Apply result must confirm verified persisted or in-memory readback.")
     if _hex(result.get("rendererComponentId"), "rendererComponentId", _DIGEST) != _hex(arguments.get("rendererComponentId"), "rendererComponentId", _DIGEST):
         raise RendererMaterialSlotError("Apply renderer identity does not match approval.")
     if _integer(result.get("slotIndex"), "slotIndex", 0, 1024) != _integer(arguments.get("slotIndex"), "slotIndex", 0, 1024):
@@ -177,15 +186,49 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     return result
 
 
-def _scene_file_evidence(scene: dict[str, Any]) -> dict[str, str]:
+def _is_untitled_scene(scene_path: str, scene_guid: Any) -> bool:
+    return (not scene_path or scene_path.startswith("untitled:")) and str(scene_guid or "").strip().startswith("untitled:")
+
+
+def _scene_or_untitled_path(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise RendererMaterialSlotError(f"{label} must be text.")
+    raw = value.strip()
+    if raw == "" or raw.startswith("untitled:"):
+        return raw
+    return _asset_path(raw, label, ".unity")
+
+
+def _scene_guid(value: Any, *, is_untitled: bool) -> str:
+    if is_untitled:
+        parsed = _text(value, "sceneGuid", 64)
+        if not parsed.startswith("untitled:"):
+            raise RendererMaterialSlotError("sceneGuid is invalid.")
+        return parsed
+    return _hex(value, "sceneGuid", _GUID)
+
+
+def _scene_hex_or_empty(value: Any, label: str, pattern: re.Pattern[str], *, is_untitled: bool) -> str:
+    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
+        return ""
+    return _hex(value, label, pattern)
+
+
+def _scene_text_or_empty(value: Any, label: str, limit: int, *, is_untitled: bool) -> str:
+    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
+        return ""
+    return _text(value, label, limit)
+
+
+def _scene_file_evidence(scene: dict[str, Any], *, is_untitled: bool = False) -> dict[str, str]:
     version = scene.get("sceneFileVersion")
     if not isinstance(version, str) or version and not re.fullmatch(r"[0-9]+(?::[0-9]+){3}", version):
         raise RendererMaterialSlotError("sceneFileVersion is invalid.")
     return {
         "sceneFileVersion": version,
-        "sceneFileDigest": _hex(scene.get("sceneFileDigest"), "sceneFileDigest", _DIGEST),
-        "sceneMetaDigest": _hex(scene.get("sceneMetaDigest"), "sceneMetaDigest", _DIGEST),
-        "sceneMetaIdentity": _text(scene.get("sceneMetaIdentity"), "sceneMetaIdentity", 512),
+        "sceneFileDigest": _scene_hex_or_empty(scene.get("sceneFileDigest"), "sceneFileDigest", _DIGEST, is_untitled=is_untitled),
+        "sceneMetaDigest": _scene_hex_or_empty(scene.get("sceneMetaDigest"), "sceneMetaDigest", _DIGEST, is_untitled=is_untitled),
+        "sceneMetaIdentity": _scene_text_or_empty(scene.get("sceneMetaIdentity"), "sceneMetaIdentity", 512, is_untitled=is_untitled),
     }
 
 
@@ -281,9 +324,10 @@ def _validate_batch_plan(rows: list[dict[str, Any]], value: Any) -> dict[str, An
     if set(plan) != {"scene", "beforeRenderers", "afterRenderers", "assignments"}:
         raise RendererMaterialSlotError("Batch plan fields are invalid.")
     scene = _object(plan["scene"], "scene")
-    _asset_path(scene.get("scenePath"), "scenePath", ".unity")
-    _hex(scene.get("sceneGuid"), "sceneGuid", _GUID)
-    _scene_file_evidence(scene)
+    scene_path = _scene_or_untitled_path(scene.get("scenePath"), "scenePath")
+    is_untitled = _is_untitled_scene(scene_path, scene.get("sceneGuid"))
+    _scene_guid(scene.get("sceneGuid"), is_untitled=is_untitled)
+    _scene_file_evidence(scene, is_untitled=is_untitled)
     if _integer(scene.get("sceneHandle"), "sceneHandle", -2147483648, 2147483647) == 0:
         raise RendererMaterialSlotError("sceneHandle must be nonzero.")
     before = plan["beforeRenderers"]
@@ -342,10 +386,14 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
     if target.get("scope") not in ("scene", "avatar"):
         raise RendererMaterialSlotError("Batch requires a scene or avatar ExecutionTarget envelope.")
     scene = _object(target.get("scene"), "ExecutionTarget scene")
-    expected_path = os.path.normcase(os.path.abspath(os.path.join(str(wrapper.get("projectPath") or ""), plan["scene"]["scenePath"])))
-    actual_path = os.path.normcase(os.path.abspath(str(scene.get("absolutePath") or scene.get("path") or "")))
-    if actual_path != expected_path or scene.get("guid") != plan["scene"]["sceneGuid"]:
-        raise RendererMaterialSlotError("Batch scene differs from its ExecutionTarget namespace.")
+    if _is_untitled_scene(plan["scene"]["scenePath"], plan["scene"]["sceneGuid"]):
+        if scene.get("guid") != plan["scene"]["sceneGuid"]:
+            raise RendererMaterialSlotError("Batch scene differs from its ExecutionTarget namespace.")
+    else:
+        expected_path = os.path.normcase(os.path.abspath(os.path.join(str(wrapper.get("projectPath") or ""), plan["scene"]["scenePath"])))
+        actual_path = os.path.normcase(os.path.abspath(str(scene.get("absolutePath") or scene.get("path") or "")))
+        if actual_path != expected_path or scene.get("guid") != plan["scene"]["sceneGuid"]:
+            raise RendererMaterialSlotError("Batch scene differs from its ExecutionTarget namespace.")
     if target["scope"] == "avatar":
         root = str(_object(target.get("avatar"), "ExecutionTarget avatar").get("exactHierarchyPath") or "")
         if not root or any(row["rendererPath"] != root and not row["rendererPath"].startswith(root + "/") for row in rows):
@@ -368,8 +416,15 @@ def _validate_batch_apply(arguments: dict[str, Any], payload: Any) -> dict[str, 
     result = _object(payload, "batch apply")
     if result.get("schema") != RESULT_SCHEMA or result.get("batch") is not True or result.get("preview") is not False:
         raise RendererMaterialSlotError("Batch apply schema is invalid.")
-    if any(result.get(key) is not True for key in ("verified", "mutationStarted", "applied", "committed", "sceneSaved", "persistedReadback", "commitStateKnown")) or result.get("commitState") != "committed":
-        raise RendererMaterialSlotError("Batch apply lacks verified persistence.")
+    if (
+        any(result.get(key) is not True for key in ("verified", "mutationStarted", "applied", "committed", "commitStateKnown"))
+        or result.get("commitState") != "committed"
+        or not (
+            (result.get("sceneSaved") is True and result.get("persistedReadback") is True)
+            or (result.get("sceneSaved") is False and result.get("inMemoryReadback") is True and result.get("readbackVerified") is True)
+        )
+    ):
+        raise RendererMaterialSlotError("Batch apply lacks verified persistence or in-memory readback.")
     if result.get("plan") != expected or result.get("assignmentCount") != len(rows) or result.get("rendererCount") != len(expected["beforeRenderers"]):
         raise RendererMaterialSlotError("Batch apply differs from sealed plan.")
     readback = _object(result.get("readback"), "batch readback")

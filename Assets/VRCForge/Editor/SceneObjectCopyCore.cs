@@ -18,6 +18,7 @@ namespace VRCForge.Editor
     internal static class SceneObjectCopyCore
     {
         internal const string SceneChangedAfterPreview = "该文件在预览后被修改";
+        internal const string SceneNotSavedNotice = "改动在内存里，场景还没保存";
         internal const string ResultSchema = "vrcforge.scene_object_copy.v1";
         internal const string ApprovalSchema = "vrcforge.scene_object_copy_approval.v1";
         internal const string DuplicateOperation = "duplicate_scene_object";
@@ -84,9 +85,12 @@ namespace VRCForge.Editor
             bool preserveWorldTransform,
             JObject approval = null)
         {
-            var normalizedSourceScenePath = NormalizeSceneAssetPath(sourceScenePath, "source scene");
+            var normalizedSourceScenePath = string.IsNullOrWhiteSpace(sourceScenePath)
+                ? string.Empty
+                : NormalizeSceneAssetPath(sourceScenePath, "source scene");
             var targetScene = ResolveSceneForWrite(targetScenePath, "target scene", approval, "expectedTargetScene");
-            var sourceScene = targetScene.Path == normalizedSourceScenePath
+            var sourceScene = (string.IsNullOrEmpty(normalizedSourceScenePath) && targetScene.IsUntitled)
+                || targetScene.Path == normalizedSourceScenePath
                 ? targetScene
                 : ResolveDuplicateSourceScene(normalizedSourceScenePath, approval);
             var sourceSnapshot = BuildSourceSnapshot(sourceScene, sourceObjectPath);
@@ -96,9 +100,10 @@ namespace VRCForge.Editor
             var destinationPath = targetParentPath + "/" + normalizedName;
             var nameCollision = targetParent.transform.Cast<Transform>().Any(child =>
                 string.Equals(child.name, normalizedName, StringComparison.OrdinalIgnoreCase));
-            var sameDestination = sourceSnapshot.Scene.Path == targetScene.Path
+            var sameScene = sourceSnapshot.Scene.Handle == targetScene.Handle;
+            var sameDestination = sameScene
                 && sourceSnapshot.ObjectPath == destinationPath;
-            var targetWithinSource = sourceSnapshot.Scene.Path == targetScene.Path
+            var targetWithinSource = sameScene
                 && targetParent.transform.IsChildOf(source.transform);
 
             if (nameCollision)
@@ -214,7 +219,6 @@ namespace VRCForge.Editor
         {
             VerifyProject(parameters);
             RequireFalse(parameters, "overwrite");
-            RequireTrue(parameters, "saveScene");
             RequireExpected(parameters, "expectedSourceSceneGuid", snapshot.Source.Scene.Guid);
             RequireExpected(parameters, "expectedSourceSceneHandle", snapshot.Source.Scene.Handle);
             RequireExpected(parameters, "expectedSourceObjectId", snapshot.Source.ObjectId);
@@ -276,19 +280,12 @@ namespace VRCForge.Editor
             bool requireSceneFileUnchanged,
             SavedSceneSnapshot scene = null)
         {
-            var current = scene ?? (requireSceneFileUnchanged
-                ? ResolveSavedScene(before.Scene.Path, "source scene")
-                : ResolveLoadedSceneIdentity(before.Scene.Path, "source scene"));
+            var current = scene ?? ResolveLoadedSceneIdentity(before.Scene.Path, "source scene");
             var after = BuildSourceSnapshot(current, before.ObjectPath);
             if (after.Scene.Guid != before.Scene.Guid
                 || after.Scene.Handle != before.Scene.Handle
                 || after.ObjectId != before.ObjectId
-                || after.HierarchyDigest != before.HierarchyDigest
-                || (requireSceneFileUnchanged
-                    && (after.Scene.FileDigest != before.Scene.FileDigest
-                        || after.Scene.FileIdentity != before.Scene.FileIdentity
-                        || after.Scene.MetaDigest != before.Scene.MetaDigest
-                        || after.Scene.MetaIdentity != before.Scene.MetaIdentity)))
+                || after.HierarchyDigest != before.HierarchyDigest)
             {
                 throw new SceneObjectCopyException("The source object changed during the operation.");
             }
@@ -318,21 +315,48 @@ namespace VRCForge.Editor
         internal static SavedSceneSnapshot ResolveSceneForWrite(
             string rawPath, string label, JObject approval, string expectedPrefix = "expectedScene")
         {
-            var version = approval?[expectedPrefix + "FileVersion"]?.Value<string>();
-            return ResolveSavedScene(rawPath, label, false, true, true, version,
-                approval?[expectedPrefix + "FileDigest"]?.Value<string>(),
-                string.IsNullOrEmpty(version) ? null : SceneMetadataFromApproval(approval, expectedPrefix));
+            return ResolveSavedScene(rawPath, label, true, true);
         }
 
         internal static SavedSceneSnapshot ResolveSavedScene(string rawPath, string label)
         {
-            return ResolveSavedScene(rawPath, label, false, true);
+            return ResolveSavedScene(rawPath, label, true, true);
         }
 
         internal static SavedSceneSnapshot ReadSavedScene(SavedSceneSnapshot before, string label)
         {
-            return ResolveSavedScene(before.Path, label, false, true,
-                approvedMetadata: SceneMetadata(before.Guid, before.MetaDigest, before.MetaIdentity));
+            return ResolveLoadedSceneSnapshot(before.Scene, label);
+        }
+
+        internal static SavedSceneSnapshot ResolveLoadedSceneSnapshot(Scene scene, string label)
+        {
+            if (!scene.IsValid() || !scene.isLoaded)
+            {
+                throw new SceneObjectCopyException($"The {label} is not a loaded Unity scene.");
+            }
+            var rawPath = NormalizeSlashes(scene.path);
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                return new SavedSceneSnapshot
+                {
+                    Scene = scene,
+                    Path = string.Empty,
+                    Guid = "untitled:" + scene.handle.ToString(CultureInfo.InvariantCulture),
+                    Handle = scene.handle,
+                    Dirty = scene.isDirty
+                };
+            }
+            var path = NormalizeSceneAssetPath(rawPath, label);
+            return new SavedSceneSnapshot
+            {
+                Scene = scene,
+                Path = path,
+                Guid = NormalizeGuid(
+                    AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets),
+                    label),
+                Handle = scene.handle,
+                Dirty = scene.isDirty
+            };
         }
 
         internal static StableAssetEvidence SceneMetadataFromApproval(JObject approval, string prefix = "expectedScene")
@@ -354,19 +378,16 @@ namespace VRCForge.Editor
 
         internal static SavedSceneSnapshot ResolveSavedSceneOwner(string rawPath, string label)
         {
-            return ResolveSavedScene(rawPath, label, false, false);
+            return ResolveSavedScene(rawPath, label, true, false);
         }
 
         internal static SavedSceneSnapshot ResolveSavedSceneForPrefabUnpack(GameObject gameObject)
         {
-            if (gameObject == null
-                || !gameObject.scene.IsValid()
-                || !gameObject.scene.isLoaded
-                || string.IsNullOrWhiteSpace(gameObject.scene.path))
+            if (gameObject == null || !gameObject.scene.IsValid() || !gameObject.scene.isLoaded)
             {
-                throw new SceneObjectCopyException("Prefab unpack requires one loaded saved scene object.");
+                throw new SceneObjectCopyException("Prefab unpack requires one loaded scene object.");
             }
-            return ResolveSavedScene(gameObject.scene.path, "prefab unpack target scene", true, true);
+            return ResolveLoadedSceneSnapshot(gameObject.scene, "prefab unpack target scene");
         }
 
         private static SavedSceneSnapshot ResolveSavedScene(
@@ -374,12 +395,22 @@ namespace VRCForge.Editor
             bool captureFileVersion = false, string expectedFileVersion = null, string expectedFileDigest = null,
             StableAssetEvidence approvedMetadata = null)
         {
-            var path = NormalizeSceneAssetPath(rawPath, label);
-            var sceneMatch = ResolveLoadedSavedScene(path, allowDirtyScene || !string.IsNullOrEmpty(expectedFileDigest));
-            if (!allowDirtyScene && sceneMatch.isDirty)
-                throw new SceneObjectCopyException(SceneChangedAfterPreview);
+            var sceneMatch = ResolveLoadedScene(rawPath, label, true);
+            var rawScenePath = NormalizeSlashes(sceneMatch.path);
+            if (string.IsNullOrWhiteSpace(rawScenePath))
+            {
+                return new SavedSceneSnapshot
+                {
+                    Scene = sceneMatch,
+                    Path = string.Empty,
+                    Guid = "untitled:" + sceneMatch.handle.ToString(CultureInfo.InvariantCulture),
+                    Handle = sceneMatch.handle,
+                    Dirty = sceneMatch.isDirty
+                };
+            }
+            var path = NormalizeSceneAssetPath(rawScenePath, label);
             var evidence = ReadStableAssetEvidence(path, label, includeContentDigests: includeContentDigests,
-                captureFileVersion: captureFileVersion, expectedFileVersion: expectedFileVersion, expectedFileDigest: expectedFileDigest,
+                captureFileVersion: captureFileVersion, expectedFileVersion: null, expectedFileDigest: null,
                 approvedMetadata: approvedMetadata);
             return new SavedSceneSnapshot
             {
@@ -387,6 +418,7 @@ namespace VRCForge.Editor
                 Path = path,
                 Guid = evidence.Guid,
                 Handle = sceneMatch.handle,
+                Dirty = sceneMatch.isDirty,
                 FileVersion = evidence.FileVersion,
                 FileDigest = evidence.File.Digest,
                 FileIdentity = evidence.File.Identity,
@@ -397,20 +429,56 @@ namespace VRCForge.Editor
 
         private static SavedSceneSnapshot ResolveLoadedSceneIdentity(string rawPath, string label)
         {
-            var path = NormalizeSceneAssetPath(rawPath, label);
-            var scene = ResolveLoadedSavedScene(path, false);
-            return new SavedSceneSnapshot
-            {
-                Scene = scene,
-                Path = path,
-                Guid = NormalizeGuid(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets), label),
-                Handle = scene.handle
-            };
+            var scene = ResolveLoadedScene(rawPath, label, true);
+            return ResolveLoadedSceneSnapshot(scene, label);
         }
 
-        private static Scene ResolveLoadedSavedScene(string path, bool allowDirtyScene)
+        internal static Scene ResolveLoadedScene(string rawPath, string label, bool allowUntitled = true)
         {
             var matches = new List<Scene>();
+            if (string.IsNullOrWhiteSpace(rawPath)
+                || rawPath.StartsWith("untitled:", StringComparison.Ordinal))
+            {
+                if (!allowUntitled)
+                {
+                    throw new SceneObjectCopyException("The scene path must be a saved Assets scene.");
+                }
+                if (!string.IsNullOrWhiteSpace(rawPath)
+                    && int.TryParse(rawPath.Substring("untitled:".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var requestedHandle))
+                {
+                    for (var index = 0; index < SceneManager.sceneCount; index++)
+                    {
+                        var candidate = SceneManager.GetSceneAt(index);
+                        if (candidate.IsValid()
+                            && candidate.isLoaded
+                            && string.IsNullOrWhiteSpace(candidate.path)
+                            && candidate.handle == requestedHandle)
+                        {
+                            return candidate;
+                        }
+                    }
+                    throw new SceneObjectCopyException("The scene selector is missing or ambiguous.");
+                }
+                var active = SceneManager.GetActiveScene();
+                if (active.IsValid() && active.isLoaded && string.IsNullOrWhiteSpace(active.path))
+                {
+                    return active;
+                }
+                for (var index = 0; index < SceneManager.sceneCount; index++)
+                {
+                    var scene = SceneManager.GetSceneAt(index);
+                    if (scene.IsValid() && scene.isLoaded && string.IsNullOrWhiteSpace(scene.path))
+                    {
+                        matches.Add(scene);
+                    }
+                }
+                if (matches.Count != 1)
+                {
+                    throw new SceneObjectCopyException("The scene selector is missing or ambiguous.");
+                }
+                return matches[0];
+            }
+            var path = NormalizeSceneAssetPath(rawPath, label);
             for (var index = 0; index < SceneManager.sceneCount; index++)
             {
                 var scene = SceneManager.GetSceneAt(index);
@@ -423,14 +491,9 @@ namespace VRCForge.Editor
             }
             if (matches.Count != 1)
             {
-                throw new SceneObjectCopyException("The saved scene selector is missing or ambiguous.");
+                throw new SceneObjectCopyException("The scene selector is missing or ambiguous.");
             }
-            var sceneMatch = matches[0];
-            if (!allowDirtyScene && sceneMatch.isDirty)
-            {
-                throw new UnsavedSceneException();
-            }
-            return sceneMatch;
+            return matches[0];
         }
 
         internal static GameObject ResolveUniqueGameObject(Scene scene, string rawPath, string label)
@@ -1506,6 +1569,8 @@ namespace VRCForge.Editor
         internal string Path = string.Empty;
         internal string Guid = string.Empty;
         internal int Handle;
+        internal bool Dirty;
+        internal bool IsUntitled => string.IsNullOrWhiteSpace(Path);
         internal string FileDigest = string.Empty;
         internal string FileIdentity = string.Empty;
         internal string MetaDigest = string.Empty;
@@ -1668,11 +1733,6 @@ namespace VRCForge.Editor
                 previewDigest = PreviewDigest
             };
         }
-    }
-
-    internal sealed class UnsavedSceneException : SceneObjectCopyException
-    {
-        internal UnsavedSceneException() : base("The selected scene has unsaved changes.") { }
     }
 
     internal class SceneObjectCopyException : InvalidOperationException

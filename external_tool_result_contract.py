@@ -457,10 +457,17 @@ def canonical_result_facts(
         readback_state = str(raw_readback).strip().casefold() if isinstance(raw_readback, str) else ""
         saved_false = any(source.get("saved") is False or source.get("sceneSaved") is False for source in expanded_sources)
         saved_true = any(source.get("saved") is True or source.get("sceneSaved") is True or source.get("persistedReadback") is True for source in expanded_sources)
+        in_memory_ok = any(
+            source.get("persistenceState") == "in_memory"
+            or (source.get("inMemoryReadback") is True and source.get("readbackVerified") is True)
+            for source in expanded_sources
+        )
         committed = facts.get("committed") is True and commit_state in {"complete", "no_change"}
         facts["persistenceState"] = persistence_state or (
-            "persisted" if committed and saved_true and not saved_false else commit_state
-            if commit_state in {"not_started", "pending", "unknown"} else "handler_reported"
+            "in_memory" if committed and in_memory_ok and not saved_true
+            else "persisted" if committed and saved_true and not saved_false
+            else commit_state if commit_state in {"not_started", "pending", "unknown"}
+            else "handler_reported"
         )
         if not readback_state:
             has_readback_evidence = any(

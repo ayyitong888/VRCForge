@@ -127,9 +127,9 @@ namespace VRCForge.Editor
                 }
 
                 var avatar = ComponentCrudCore.ResolveGameObject(p.avatarPath);
-                if (!avatar.scene.IsValid() || !avatar.scene.isLoaded || string.IsNullOrWhiteSpace(avatar.scene.path))
+                if (!avatar.scene.IsValid() || !avatar.scene.isLoaded)
                 {
-                    throw new InvalidOperationException("avatarPath must resolve in one loaded, saved scene.");
+                    throw new InvalidOperationException("avatarPath must resolve in one loaded Unity scene.");
                 }
 
                 var roots = ResolveTargetRoots(p.targetPaths, avatar.scene.handle);
@@ -146,11 +146,6 @@ namespace VRCForge.Editor
                     TargetComponents = components,
                     MaxResults = maxResults,
                 };
-
-                if (avatar.scene.isDirty)
-                {
-                    AddUnresolved(state, avatar.scene.path, "", "The scene has unsaved changes; save it before using this scan as deletion evidence.");
-                }
 
                 CollectSemanticTokens(state);
                 ScanSceneComponents(state);
@@ -1021,7 +1016,7 @@ namespace VRCForge.Editor
             var canonical = string.Join("\n", new[]
             {
                 NormalizePath(projectPath), NormalizePath(scenePath), ComponentCrudCore.GetHierarchyPath(avatar.transform),
-                SceneFileDigest(projectPath, scenePath),
+                SceneStateDigest(projectPath, avatar.scene, scenePath),
                 string.Join("\n", identities.OrderBy(item => item, StringComparer.Ordinal)),
             });
             using (var sha = SHA256.Create())
@@ -1030,8 +1025,18 @@ namespace VRCForge.Editor
             }
         }
 
-        private static string SceneFileDigest(string projectPath, string scenePath)
+        private static string SceneStateDigest(string projectPath, UnityEngine.SceneManagement.Scene scene, string scenePath)
         {
+            if (string.IsNullOrWhiteSpace(scenePath) || (scene.IsValid() && scene.isDirty))
+            {
+                var roots = scene.IsValid() && scene.isLoaded ? scene.GetRootGameObjects() : Array.Empty<GameObject>();
+                var summary = string.Join("\n", roots.Select(go => go != null ? $"{go.name}:{go.activeSelf}:{go.transform.childCount}" : string.Empty));
+                var material = $"{scene.handle}|{scene.name}|{scene.isDirty}|{roots.Length}\n{summary}";
+                using (var sha = SHA256.Create())
+                {
+                    return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(material))).Replace("-", "").ToLowerInvariant();
+                }
+            }
             var fullPath = Path.GetFullPath(Path.Combine(projectPath, scenePath.Replace('/', Path.DirectorySeparatorChar)));
             if (!File.Exists(fullPath))
             {

@@ -1,7 +1,7 @@
 """Bind property checkpoint files to a fresh read-only Core owner proof."""
 from pathlib import Path
 from typing import Any, Callable
-from execution_target import same_lexical_path
+from execution_target import is_untitled_scene_identity, same_lexical_path
 
 
 def prepare_component_property_checkpoint(
@@ -32,15 +32,19 @@ def prepare_component_property_checkpoint(
     serialized_path = request.get('serializedPropertyPath')
     if bool(direct_path) == bool(serialized_path):
         return rejected('The approved property write must identify one direct property or serialized property path.')
-    scene_path = scene.get('assetPath')
+    is_untitled = is_untitled_scene_identity(scene)
+    scene_path = '' if is_untitled else scene.get('assetPath')
+    valid_scene = is_untitled or (
+        isinstance(scene_path, str) and scene_path.startswith('Assets/')
+        and scene_path.lower().endswith('.unity') and '\\' not in scene_path
+        and all(part not in {'', '.', '..'} for part in scene_path.split('/'))
+    )
     if (not same_lexical_path(project.get('root'), project_root)
             or not obj.get('globalObjectId') or not component.get('globalObjectId')
             or request.get('gameObjectPath') != obj.get('exactHierarchyPath')
-            or not isinstance(scene_path, str) or not scene_path.startswith('Assets/')
-            or not scene_path.lower().endswith('.unity') or '\\' in scene_path
-            or any(part in {'', '.', '..'} for part in scene_path.split('/'))
+            or not valid_scene
             or not scene.get('guid')):
-        return rejected('The approved property write does not identify a saved scene component.')
+        return rejected('The approved property write does not identify a loaded scene component.')
 
     # Only actual read-only Core owner discovery is authoritative. Caller-supplied footprint
     # fields are deliberately ignored, including when the Core is older.
@@ -50,6 +54,7 @@ def prepare_component_property_checkpoint(
     scope = result.get('checkpointScope')
     if result.get('ok') is not True or not isinstance(scope, dict):
         return rejected('The loaded Core did not prove the property persistence owner; load the current Core.')
+    expected_archive_paths = [] if is_untitled else [scene_path]
     expected = {
         'schema': 'vrcforge.component_property_checkpoint.v1', 'ownerKind': 'scene',
         'scenePath': scene_path, 'sceneGuid': scene['guid'],
@@ -57,7 +62,7 @@ def prepare_component_property_checkpoint(
         'componentGlobalObjectId': component['globalObjectId'],
         'componentType': component['type'], 'componentIndex': request['componentIndex'],
         'propertyPath': direct_path if direct_path else serialized_path.split('.', 1)[0],
-        'archiveAssetPaths': [scene_path],
+        'archiveAssetPaths': expected_archive_paths,
     }
     if serialized_path:
         expected['serializedPropertyPath'] = serialized_path
@@ -68,6 +73,12 @@ def prepare_component_property_checkpoint(
     archive_scope = scope.get('archiveScope', 'scene')
     if archive_scope not in ('scene', 'project'):
         return rejected('The Core property checkpoint archive scope is invalid.')
+    if is_untitled:
+        prepared = prepare(project_root)
+        if prepared.get('ok') is not True:
+            return prepared
+        return {**prepared, 'archiveAssetPaths': [],
+                'archiveScopeReason': 'revalidated_untitled_scene_in_memory'}
     if archive_scope == 'project':
         prepared = prepare(project_root)
         if prepared.get('ok') is not True:

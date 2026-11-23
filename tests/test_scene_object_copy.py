@@ -193,7 +193,7 @@ def test_duplicate_preview_binds_every_expected_before_field() -> None:
 
     assert canonical["toolName"] == DUPLICATE_TOOL_NAME
     assert arguments["preview"] is False
-    assert arguments["saveScene"] is True
+    assert arguments["saveScene"] is False
     assert arguments["overwrite"] is False
     assert arguments["expectedProjectPath"] == "D:/DisposableUnityProject"
     assert arguments["expectedSourceSceneGuid"] == "a" * 32
@@ -442,7 +442,8 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
             "AssetDatabase.DeleteAsset",
             "AssetDatabase.CreateFolder",
             "RandomNumberGenerator.Create",
-            "EditorSceneManager.SaveScene",
+            "EditorSceneManager.MarkSceneDirty",
+            "SceneObjectCopyCore.SceneNotSavedNotice",
             "GetFileInformationByHandle",
             "NumberOfLinks",
             "ReadStableAssetEvidence",
@@ -459,6 +460,8 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
     )
     for fragment in required_fragments:
         assert fragment in source
+
+    assert "EditorSceneManager.SaveScene" not in source
 
     assert "GameObject.Find(" not in source
     assert "GenerateUniqueAssetPath" not in source

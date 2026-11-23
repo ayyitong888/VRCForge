@@ -321,14 +321,13 @@ def bind_authoritative_preview(
         raise ComponentFeatureWriteError("Component feature compatibility digest is invalid.")
 
     scene = _canonical_scene(result.get("scene"))
-    if scene["path"] != requested["scenePath"]:
+    requested_scene = requested["scenePath"]
+    if scene["path"] != requested_scene and not (scene.get("untitled") and requested_scene in ("", f"untitled:{scene['handle']}")):
         raise ComponentFeatureWriteError("Component feature preview changed the selected scene.")
     if scene["fileDigestAfter"] != scene["fileDigestBefore"]:
         raise ComponentFeatureWriteError("Component feature preview changed the scene file.")
     if scene["metaDigestAfter"] != scene["metaDigestBefore"]:
         raise ComponentFeatureWriteError("Component feature preview changed the scene metadata.")
-    if scene["dirtyBefore"] or scene["dirtyAfter"]:
-        raise ComponentFeatureWriteError("Component feature preview requires a clean saved scene.")
 
     host = _canonical_host(result.get("host"))
     if host["objectPath"] != requested["gameObjectPath"]:
@@ -371,7 +370,7 @@ def bind_authoritative_preview(
     canonical_nested.update(
         {
             "preview": False,
-            "saveScene": True,
+            "saveScene": False,
             "expectedProjectPath": project_path,
             "expectedSceneGuid": scene["guid"],
             "expectedSceneHandle": scene["handle"],
@@ -554,7 +553,7 @@ def _canonical_scene(value: Any) -> dict[str, Any]:
         "dirtyBefore",
         "dirtyAfter",
     }
-    if set(raw) - {"fileVersion"} != required:
+    if set(raw) - {"fileVersion", "untitled"} != required:
         raise ComponentFeatureWriteError("Component feature scene evidence is incomplete.")
     handle = _bounded_int(
         raw.get("handle"),
@@ -564,19 +563,24 @@ def _canonical_scene(value: Any) -> dict[str, Any]:
     )
     if handle == 0:
         raise ComponentFeatureWriteError("sceneHandle is out of range.")
+    path = _safe_scene_path(raw.get("path"))
+    raw_guid = str(raw.get("guid") or "").strip()
+    is_untitled = (raw.get("untitled") is True or not path or path.startswith("untitled:")) and raw_guid.startswith("untitled:")
     scene = {
-        "path": _safe_scene_path(raw.get("path")),
-        "guid": _lower_hex(raw.get("guid"), label="sceneGuid", pattern=_GUID_PATTERN),
+        "path": path,
+        "guid": raw_guid if is_untitled else _lower_hex(raw_guid, label="sceneGuid", pattern=_GUID_PATTERN),
         "handle": handle,
-        "fileDigestBefore": _lower_hex(raw.get("fileDigestBefore"), label="fileDigestBefore", pattern=_DIGEST_PATTERN),
-        "fileDigestAfter": _lower_hex(raw.get("fileDigestAfter"), label="fileDigestAfter", pattern=_DIGEST_PATTERN),
-        "fileIdentity": _lower_hex(raw.get("fileIdentity"), label="fileIdentity", pattern=_DIGEST_PATTERN),
-        "metaDigestBefore": _lower_hex(raw.get("metaDigestBefore"), label="metaDigestBefore", pattern=_DIGEST_PATTERN),
-        "metaDigestAfter": _lower_hex(raw.get("metaDigestAfter"), label="metaDigestAfter", pattern=_DIGEST_PATTERN),
-        "metaIdentity": _lower_hex(raw.get("metaIdentity"), label="metaIdentity", pattern=_DIGEST_PATTERN),
+        "fileDigestBefore": _scene_hex_or_empty(raw.get("fileDigestBefore"), label="fileDigestBefore", is_untitled=is_untitled),
+        "fileDigestAfter": _scene_hex_or_empty(raw.get("fileDigestAfter"), label="fileDigestAfter", is_untitled=is_untitled),
+        "fileIdentity": _scene_hex_or_empty(raw.get("fileIdentity"), label="fileIdentity", is_untitled=is_untitled),
+        "metaDigestBefore": _scene_hex_or_empty(raw.get("metaDigestBefore"), label="metaDigestBefore", is_untitled=is_untitled),
+        "metaDigestAfter": _scene_hex_or_empty(raw.get("metaDigestAfter"), label="metaDigestAfter", is_untitled=is_untitled),
+        "metaIdentity": _scene_hex_or_empty(raw.get("metaIdentity"), label="metaIdentity", is_untitled=is_untitled),
         "dirtyBefore": _strict_bool(raw.get("dirtyBefore"), label="dirtyBefore"),
         "dirtyAfter": _strict_bool(raw.get("dirtyAfter"), label="dirtyAfter"),
     }
+    if "untitled" in raw:
+        scene["untitled"] = _strict_bool(raw.get("untitled"), label="untitled")
     if "fileVersion" in raw:
         scene["fileVersion"] = _bounded_text(raw["fileVersion"], label="fileVersion", max_length=100)
     return scene
@@ -754,8 +758,18 @@ def _canonical_project_path(value: Any) -> str:
     return path.as_posix()
 
 
+def _scene_hex_or_empty(value: Any, *, label: str, is_untitled: bool) -> str:
+    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
+        return ""
+    return _lower_hex(value, label=label, pattern=_DIGEST_PATTERN)
+
+
 def _safe_scene_path(value: Any) -> str:
-    raw = _bounded_text(value, label="scenePath", max_length=2048)
+    if not isinstance(value, str):
+        raise ComponentFeatureWriteError("scenePath must be text.")
+    raw = value.strip()
+    if raw == "" or raw.startswith("untitled:"):
+        return raw
     if "\\" in raw or raw.startswith("/") or raw.endswith("/"):
         raise ComponentFeatureWriteError("scenePath is outside Assets/.")
     path = PurePosixPath(raw)
@@ -765,7 +779,7 @@ def _safe_scene_path(value: Any) -> str:
         or any(part in {"", ".", ".."} for part in path.parts)
         or path.suffix.lower() != ".unity"
     ):
-        raise ComponentFeatureWriteError("scenePath must select a saved scene under Assets/.")
+        raise ComponentFeatureWriteError("scenePath must select a loaded project or untitled scene.")
     return path.as_posix()
 
 

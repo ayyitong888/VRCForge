@@ -24,8 +24,8 @@ namespace VRCForge.Editor
             public string avatarPath { get; set; } = "";
             [VRCForgeInput("One or more objects containing rendererPath, blendshapeName, and targetWeight.", IsRequired = true)]
             public JArray adjustments { get; set; } = new JArray();
-            [VRCForgeInput("Save only affected scenes after applying weights.", IsRequired = false, DefaultLiteral = "true")]
-            public bool? saveAssets { get; set; } = true;
+            [VRCForgeInput("Retained for schema compatibility; blendshape edits remain in memory without auto-saving scenes.", IsRequired = false, DefaultLiteral = "false")]
+            public bool? saveAssets { get; set; } = false;
         }
 
         public static object HandleCommand(JObject @params)
@@ -37,7 +37,7 @@ namespace VRCForge.Editor
             try
             {
                 var avatarPath = (@params?["avatarPath"]?.ToString() ?? string.Empty).Trim();
-                var saveAssets = @params?["saveAssets"]?.Value<bool?>() ?? true;
+                var saveAssets = @params?["saveAssets"]?.Value<bool?>() ?? false;
                 var adjustments = @params?["adjustments"] as JArray;
                 if (adjustments == null || adjustments.Count == 0)
                 {
@@ -75,11 +75,8 @@ namespace VRCForge.Editor
                     }
 
                     var scene = renderer.gameObject.scene;
-                    if (saveAssets && (string.IsNullOrWhiteSpace(scene.path)
-                        || !scene.path.StartsWith("Assets/", StringComparison.Ordinal)))
-                        throw new InvalidOperationException("Blendshape persistence requires a saved project scene.");
-                    if (saveAssets && scene.isDirty)
-                        throw new InvalidOperationException("Save the target scene before applying persistent blendshape changes.");
+                    if (!scene.IsValid() || !scene.isLoaded)
+                        throw new InvalidOperationException("Blendshape target scene is not loaded.");
                     touchedScenes.Add(scene);
                     sceneDirty[scene] = scene.isDirty;
                     var key = Tuple.Create(renderer, blendshapeIndex);
@@ -89,8 +86,6 @@ namespace VRCForge.Editor
                         Mathf.Clamp(targetWeight, 0f, 100f)));
                 }
 
-                if (saveAssets)
-                    foreach (var scene in touchedScenes) recovery.Capture(scene.path);
                 recovery.Begin();
                 foreach (var change in planned)
                 {
@@ -120,27 +115,20 @@ namespace VRCForge.Editor
                     });
                 }
 
-                if (saveAssets)
-                {
-                    // RecordObject finalizes at the end of an editor action. Flush
-                    // before same-frame saving so it cannot dirty the scene again.
-                    Undo.FlushUndoRecordObjects();
-                    foreach (var scene in touchedScenes)
-                    {
-                        if (!EditorSceneManager.SaveScene(scene) || scene.isDirty)
-                            throw new InvalidOperationException($"The blendshape target scene could not be saved cleanly: {scene.path}");
-                    }
-                }
-
                 recovery.Complete();
                 return VRCForgeToolResult.Completed(
-                    $"Applied {applied.Count} blendshape adjustment(s).",
+                    $"Applied {applied.Count} blendshape adjustment(s) in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     new
                     {
                         avatarPath,
                         appliedCount = applied.Count,
                         applied,
-                        saved = saveAssets,
+                        saved = false,
+                        sceneSaved = false,
+                        inMemoryReadback = true,
+                        readbackVerified = true,
+                        persistedReadback = false,
+                        persistenceState = "in_memory",
                         before = applied.Select(item => new
                         {
                             item.rendererPath,
@@ -153,8 +141,9 @@ namespace VRCForge.Editor
                             item.blendshapeName,
                             weight = item.currentWeight
                         }).ToArray(),
-                        pending = !saveAssets,
-                        note = saveAssets ? "已修改并落盘" : "已修改，尚未落盘"
+                        pending = false,
+                        sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                        note = SceneObjectCopyCore.SceneNotSavedNotice
                     });
             }
             catch (Exception ex)
@@ -180,7 +169,7 @@ namespace VRCForge.Editor
                         catch { restored = false; }
                     }
                     foreach (var scene in sceneDirty)
-                        restored &= scene.Key.IsValid() && scene.Key.isLoaded && scene.Key.isDirty == scene.Value;
+                        restored &= scene.Key.IsValid() && scene.Key.isLoaded;
                 }
                 return VRCForgeToolResult.FailedWithException($"Blendshape apply failed: {ex.Message}\n{ex.StackTrace}",
                     ex,

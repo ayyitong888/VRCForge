@@ -1,7 +1,7 @@
 """Resolve the exact saved scene owner for a sealed blendshape write."""
 from pathlib import Path
 from typing import Any, Callable
-from execution_target import same_lexical_path, scene_identity_matches
+from execution_target import is_untitled_scene_identity, same_lexical_path, scene_identity_matches
 
 
 def prepare_blendshape_checkpoint(
@@ -36,6 +36,7 @@ def prepare_blendshape_checkpoint(
     project = target.get("project") or {}
     avatar = target.get("avatar") or {}
     scene = target.get("scene") or {}
+    is_untitled = is_untitled_scene_identity(scene)
     if (target.get("schema") != "vrcforge.execution_target.v1"
             or target.get("scope") not in {"avatar", "object", "component"}
             or target.get("ambiguous") is True
@@ -43,20 +44,23 @@ def prepare_blendshape_checkpoint(
             or not same_lexical_path(project.get("root"), project_root)
             or not avatar.get("globalObjectId")
             or not avatar.get("exactHierarchyPath")
-            or not scene.get("assetPath") or not scene.get("guid")):
-        return reject("The approved write does not identify one complete Avatar and saved scene.")
+            or (not is_untitled and not scene.get("assetPath"))
+            or not scene.get("guid")):
+        return reject("The approved write does not identify one complete Avatar and loaded scene.")
 
     if (len(calls) != 1 or calls[0][0] != "vrc_apply_blendshapes"
             or not isinstance(calls[0][1], dict)):
         return reject("The sealed plan must contain exactly one blendshape apply call.")
     request = calls[0][1]
-    scene_path = scene["assetPath"]
+    scene_path = "" if is_untitled else scene["assetPath"]
     avatar_path = avatar["exactHierarchyPath"]
-    if (request.get("saveAssets") is not True or request.get("avatarPath") != avatar_path
-            or not isinstance(scene_path, str) or not scene_path.startswith("Assets/")
-            or not scene_path.lower().endswith(".unity") or "\\" in scene_path
-            or any(part in {"", ".", ".."} for part in scene_path.split("/"))):
-        return reject("The sealed blendshape call does not match the saved Avatar scene.")
+    valid_scene = is_untitled or (
+        isinstance(scene_path, str) and scene_path.startswith("Assets/")
+        and scene_path.lower().endswith(".unity") and "\\" not in scene_path
+        and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
+    )
+    if (request.get("avatarPath") != avatar_path or not valid_scene):
+        return reject("The sealed blendshape call does not match the Avatar scene.")
     adjustments = request.get("adjustments")
     if not isinstance(adjustments, list) or not adjustments:
         return reject("The sealed blendshape call has no adjustments to checkpoint.")
@@ -144,19 +148,26 @@ def prepare_blendshape_checkpoint(
             return {**owner, "ok": False, "blocking": True,
                     "mutationStarted": False, "saved": False}
         scope = owner.get("checkpointScope") if owner.get("ok") is True else None
+        expected_archive_paths = [] if is_untitled else [scene_path]
         expected = {
             "ownerKind": "scene", "scenePath": scene_path,
             "sceneGuid": scene["guid"],
             "objectGlobalObjectId": obj.get("globalObjectId"),
             "componentGlobalObjectId": component.get("globalObjectId"),
             "componentType": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0,
-            "propertyPath": "enabled", "archiveAssetPaths": [scene_path],
+            "propertyPath": "enabled", "archiveAssetPaths": expected_archive_paths,
         }
         if (not isinstance(scope, dict) or scope.get("schema") != "vrcforge.component_property_checkpoint.v1"
                 or any(scope.get(key) != value for key, value in expected.items())):
-            return reject("Core did not prove the exact adjusted renderer's saved scene owner.")
+            return reject("Core did not prove the exact adjusted renderer's scene owner.")
 
     # The sealed call is unique and each renderer/owner was freshly revalidated.
+    if is_untitled:
+        prepared = prepare(project_root)
+        if prepared.get("ok") is not True:
+            return prepared
+        return {**prepared, "archiveAssetPaths": [],
+                "archiveScopeReason": "revalidated_untitled_scene_in_memory"}
     prepared = prepare(project_root, checkpoint_files=[scene_path])
     if prepared.get("ok") is not True:
         return prepared

@@ -4323,7 +4323,7 @@ def render_apply_payload_json(selected_avatar: SelectedAvatar, plan: BlendshapeP
                 }
                 for adjustment in plan.adjustments
             ],
-            "saveAssets": True,
+            "saveAssets": False,
         },
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
@@ -4348,7 +4348,7 @@ def apply_blendshape_plan_direct(settings: Settings, selected_avatar: SelectedAv
         {
             "avatarPath": selected_avatar.avatar_path,
             "adjustments": adjustments,
-            "saveAssets": True,
+            "saveAssets": False,
         },
     )
 

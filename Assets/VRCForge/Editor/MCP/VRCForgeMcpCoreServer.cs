@@ -2303,11 +2303,17 @@ namespace VRCForge.Editor
                         return false;
                     }
                 }
+                var sceneIsUntitled = scene != null && (scene["untitled"]?.Value<bool>() == true
+                    || (string.IsNullOrEmpty((string)scene["assetPath"])
+                        && ((string)scene["guid"] ?? string.Empty).StartsWith("untitled:", StringComparison.Ordinal)));
                 if (validateUnityObjectIdentities
                     && (scope == "avatar" || (scope == "object" || scope == "component") && target["avatar"] != null))
                 {
                     avatarObject = ResolveExecutionTargetGameObject(target["avatar"] as JObject);
-                    if (avatarObject == null || !string.Equals(avatarObject.scene.path.Replace('\\', '/'), (string)scene["assetPath"], StringComparison.Ordinal))
+                    var avatarSceneMatches = avatarObject != null && (sceneIsUntitled
+                        ? string.IsNullOrEmpty(avatarObject.scene.path)
+                        : string.Equals(avatarObject.scene.path.Replace('\\', '/'), (string)scene["assetPath"], StringComparison.Ordinal));
+                    if (!avatarSceneMatches)
                     {
                         failureCode = "execution_target_avatar_drifted";
                         return false;
@@ -2317,8 +2323,10 @@ namespace VRCForge.Editor
                     && (scope == "object" || scope == "component"))
                 {
                     targetObject = ResolveExecutionTargetGameObject(target["object"] as JObject);
-                    if (targetObject == null
-                        || !string.Equals(targetObject.scene.path.Replace('\\', '/'), (string)scene["assetPath"], StringComparison.Ordinal)
+                    var targetSceneMatches = targetObject != null && (sceneIsUntitled
+                        ? string.IsNullOrEmpty(targetObject.scene.path)
+                        : string.Equals(targetObject.scene.path.Replace('\\', '/'), (string)scene["assetPath"], StringComparison.Ordinal));
+                    if (!targetSceneMatches
                         || (avatarObject != null && targetObject != avatarObject && !targetObject.transform.IsChildOf(avatarObject.transform)))
                     {
                         failureCode = "execution_target_object_drifted";
@@ -2370,6 +2378,26 @@ namespace VRCForge.Editor
         private static bool ValidateExecutionTargetScene(JObject scene, string projectRoot)
         {
             if (scene == null) return false;
+            var rawAssetPath = scene["assetPath"]?.Type == JTokenType.String ? (string)scene["assetPath"] : null;
+            var rawAbsolutePath = scene["absolutePath"]?.Type == JTokenType.String ? (string)scene["absolutePath"] : null;
+            var expectedGuid = RequiredBoundedString(scene, "guid", 64);
+            var isUntitled = scene["untitled"]?.Value<bool>() == true
+                || (string.IsNullOrEmpty(rawAssetPath) && !string.IsNullOrEmpty(expectedGuid)
+                    && expectedGuid.StartsWith("untitled:", StringComparison.Ordinal));
+            if (isUntitled)
+            {
+                if (!string.IsNullOrEmpty(rawAssetPath) || !string.IsNullOrEmpty(rawAbsolutePath) || string.IsNullOrEmpty(expectedGuid))
+                {
+                    return false;
+                }
+                return RunOnMainThread(() =>
+                {
+                    var activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+                    return activeScene.IsValid() && activeScene.isLoaded
+                        && string.IsNullOrEmpty(activeScene.path)
+                        && string.Equals(expectedGuid, "untitled:" + activeScene.handle.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                });
+            }
             var assetPath = RequiredBoundedString(scene, "assetPath", 2048);
             var absolutePath = RequiredBoundedString(scene, "absolutePath", 4096);
             if (string.IsNullOrEmpty(assetPath) || !assetPath.StartsWith("Assets/", StringComparison.Ordinal)
@@ -2387,7 +2415,7 @@ namespace VRCForge.Editor
             })) return false;
             var guid = ReadUnityMetaGuid(expectedAbsolute + ".meta");
             // Content revisions belong to write/checkpoint state, not scene identity.
-            return string.Equals(RequiredBoundedString(scene, "guid", 64), guid, StringComparison.Ordinal);
+            return string.Equals(expectedGuid, guid, StringComparison.Ordinal);
         }
 
         private static string ReadUnityMetaGuid(string metaPath)

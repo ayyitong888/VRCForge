@@ -18615,7 +18615,7 @@ def reconcile_parameter_optimization_suggestions_with_controls(
     return parameter_payload
 
 
-def toggle_scene_object_direct(settings: Settings, object_path: str, active: bool, save_assets: bool = True) -> Any:
+def toggle_scene_object_direct(settings: Settings, object_path: str, active: bool, save_assets: bool = False) -> Any:
     return extract_tool_result_payload(
         invoke_unity_mcp(
             settings,
@@ -22014,7 +22014,7 @@ def convert_unity_constraint_execution_plan(
 ) -> list[tuple[str, dict[str, Any]]]:
     request = _constraint_conversion_core_request(params)
     request["preview"] = False
-    request["saveScene"] = True
+    request["saveScene"] = False
     return [("vrc_convert_unity_constraint", request)]
 
 
@@ -22758,7 +22758,7 @@ def prepare_authoritative_unity_checkpoint_sync(
     project_root: Path,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    from execution_target import execution_target_identity
+    from execution_target import execution_target_identity, is_untitled_scene_identity
 
     arguments = dict(arguments)
     checkpoint_target = arguments.pop("_checkpointTargetTool", "")
@@ -23006,20 +23006,25 @@ def prepare_authoritative_unity_checkpoint_sync(
         target = ensure_dict(arguments.get("executionTarget"))
         obj = ensure_dict(target.get("object"))
         component = ensure_dict(target.get("component"))
-        scene_path = ensure_dict(target.get("scene")).get("assetPath")
+        scene_mapping = ensure_dict(target.get("scene"))
+        scene_path = scene_mapping.get("assetPath")
+        untitled_scene = is_untitled_scene_identity(scene_mapping)
         # Preserve the exact bound-object checkpoint for the known native
         # CanvasGroup path. Other component add/remove callbacks can affect
         # project assets, so their checkpoint must cover the project.
         canvas_group_only = request.get("componentType") == "UnityEngine.CanvasGroup"
+        valid_saved_scene_path = (
+            isinstance(scene_path, str) and scene_path.startswith("Assets/")
+            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
+            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
+        )
         proven = (
             target.get("scope") in {"object", "component"}
             and bool(request.get("componentType"))
             and obj.get("globalObjectId")
             and request.get("gameObjectPath") == obj.get("exactHierarchyPath")
             and Path(str(ensure_dict(target.get("project")).get("root") or "")).resolve() == project_root.resolve()
-            and isinstance(scene_path, str) and scene_path.startswith("Assets/")
-            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
-            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
+            and (untitled_scene or valid_saved_scene_path)
             and (checkpoint_target != "vrcforge_remove_component" or (
                 target.get("scope") == "component" and component.get("globalObjectId")
                 and component.get("type")
@@ -23050,21 +23055,27 @@ def prepare_authoritative_unity_checkpoint_sync(
             return prepare_unity_checkpoint_sync(project_root)
         return {"ok": True, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
-                "archiveAssetPaths": [scene_path], "archiveScopeReason": "revalidated_native_component_scene_only"}
+                "archiveAssetPaths": [] if untitled_scene else [scene_path],
+                "archiveScopeReason": "revalidated_native_component_scene_only"}
     if checkpoint_target == "vrcforge_toggle_scene_object":
         target = ensure_dict(arguments.get("executionTarget"))
         obj = ensure_dict(target.get("object"))
-        scene_path = ensure_dict(target.get("scene")).get("assetPath")
+        scene_mapping = ensure_dict(target.get("scene"))
+        scene_path = scene_mapping.get("assetPath")
+        untitled_scene = is_untitled_scene_identity(scene_mapping)
         project = ensure_dict(target.get("project"))
         object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
+        valid_saved_scene_path = (
+            isinstance(scene_path, str) and scene_path.startswith("Assets/")
+            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
+            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
+        )
         if (target.get("schema") != "vrcforge.execution_target.v1"
                 or target.get("scope") not in {"object", "avatar"}
                 or target.get("ambiguous") is True or target.get("resolutionCandidateCount") != 1
                 or not obj.get("globalObjectId") or object_path != obj.get("exactHierarchyPath")
                 or Path(str(project.get("root") or "")).resolve() != project_root.resolve()
-                or not isinstance(scene_path, str) or not scene_path.startswith("Assets/")
-                or not scene_path.lower().endswith(".unity") or "\\" in scene_path
-                or any(part in {"", ".", ".."} for part in scene_path.split("/"))):
+                or not (untitled_scene or valid_saved_scene_path)):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved visibility write did not establish one exact scene target."}
         query = {"projectPath": str(project_root), "scope": target["scope"],
@@ -23082,7 +23093,8 @@ def prepare_authoritative_unity_checkpoint_sync(
                     "error": "The approved visibility target changed before checkpointing."}
         return {"ok": True, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
-                "archiveAssetPaths": [scene_path], "archiveScopeReason": "revalidated_visibility_scene_only"}
+                "archiveAssetPaths": [] if untitled_scene else [scene_path],
+                "archiveScopeReason": "revalidated_visibility_scene_only"}
     if checkpoint_target == "vrcforge_manage_expression_menu":
         preview = manage_expression_menu_sync(arguments, preview=True)
         plan = ensure_dict(preview.get("plan"))
@@ -24832,7 +24844,7 @@ def toggle_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "objectPath is required."}
     if "active" not in params:
         return {"ok": False, "error": "active (true/false) is required."}
-    save_assets = params.get("save_assets", params.get("saveAssets", True))
+    save_assets = params.get("save_assets", params.get("saveAssets", False))
     if type(save_assets) is not bool:
         return {"ok": False, "error": "saveAssets (true/false) must be an explicit boolean."}
     active = bool(params.get("active"))
@@ -27102,7 +27114,10 @@ def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     if (
         not preview
         and payload.get("ok") is not False
-        and payload.get("persistedReadback") is True
+        and (
+            payload.get("persistedReadback") is True
+            or (payload.get("inMemoryReadback") is True and payload.get("readbackVerified") is True)
+        )
     ):
         payload["verified"] = True
         payload["readback"] = {
@@ -27338,16 +27353,74 @@ def find_assets_sync(params: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _inspect_open_unity_asset_in_memory(project_path: str, asset_path: str) -> dict[str, Any] | None:
+    """Read live in-memory scene/prefab state from Unity Core when open in the Editor."""
+    normalized = str(asset_path or "").replace("\\", "/").lstrip("/")
+    if not normalized.casefold().endswith((".unity", ".prefab")):
+        return None
+    try:
+        req: dict[str, Any] = {"assetPath": normalized, "includeLiveInspection": True}
+        if str(project_path or "").strip():
+            req["projectPath"] = str(project_path).strip()
+        settings = load_dashboard_settings(build_agent_connection_request(req))
+        payload = ensure_dict_payload(
+            extract_tool_result_payload(
+                invoke_unity_mcp(settings, "vrc_get_asset_info", req)
+            ),
+            "live asset inspection",
+        )
+    except Exception:
+        return None
+    if payload.get("isOpenInEditor") is True and isinstance(payload.get("liveInspection"), Mapping):
+        return dict(payload)
+    return None
+
+
+def _build_live_memory_text_payload(
+    params: dict[str, Any],
+    payload: Mapping[str, Any],
+    live_inspection: Mapping[str, Any],
+) -> dict[str, Any]:
+    from asset_text_resources import _literal_text_search
+
+    snapshot_text = json.dumps(dict(live_inspection), ensure_ascii=False, indent=2)
+    encoded = snapshot_text.encode("utf-8")
+    source_sha = hashlib.sha256(encoded).hexdigest()
+    lines = snapshot_text.splitlines(keepends=True)
+    result: dict[str, Any] = {
+        "schema": "vrcforge.unity_live_memory_text.v1",
+        "source": "unity_live_memory",
+        "assetPath": str(payload.get("assetPath") or params.get("assetPath") or ""),
+        "assetGuid": str(payload.get("guid") or params.get("guid") or ""),
+        "isOpenInEditor": True,
+        "isOpenDirtyInEditor": bool(payload.get("isOpenDirtyInEditor", live_inspection.get("sceneDirty", False))),
+        "encoding": "utf-8",
+        "totalBytes": len(encoded),
+        "totalLines": len(lines),
+        "truncated": False,
+        "complete": True,
+        "sourceComplete": True,
+        "text": snapshot_text,
+        "liveInspection": dict(live_inspection),
+        "note": "场景/预制体当前已在 Unity Editor 中打开，已直接返回 Unity 实时内存状态（未读可能过期的磁盘文件）。",
+    }
+    if "textSearch" in params:
+        result["textSearch"] = _literal_text_search(snapshot_text, encoded, params, source_sha)
+    return result
+
+
 def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     asset_path = build_asset_path_target(params)
     guid = str(params.get("guid") or "").strip()
     if not asset_path and not guid:
         return {"ok": False, "error": "assetPath or guid is required."}
-    request = {"assetPath": asset_path, "guid": guid}
-    for key in ("includeObjects", "objectOffset", "objectLimit", "includeRendererMaterials", "rendererOffset", "rendererLimit", "localFileId", "importedTextSearch"):
+    request: dict[str, Any] = {"assetPath": asset_path, "guid": guid}
+    for key in ("includeObjects", "objectOffset", "objectLimit", "includeRendererMaterials", "rendererOffset", "rendererLimit", "localFileId", "importedTextSearch", "includeLiveInspection"):
         if key in params:
             request[key] = params[key]
+    if asset_path.casefold().endswith((".unity", ".prefab")):
+        request["includeLiveInspection"] = True
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_asset_info", request)),
@@ -27369,9 +27442,20 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
         or str(result_summary_status or "").casefold() in {"failed", "error"}
     ):
         return payload
+    resolved_asset_path = str(payload.get("assetPath") or asset_path or "")
+    if payload.get("isOpenInEditor") is True and resolved_asset_path.casefold().endswith((".unity", ".prefab")):
+        if not isinstance(payload.get("liveInspection"), Mapping):
+            refreshed = _inspect_open_unity_asset_in_memory(str(params.get("projectPath") or ""), resolved_asset_path)
+            if isinstance(refreshed, Mapping) and isinstance(refreshed.get("liveInspection"), Mapping):
+                payload["liveInspection"] = refreshed["liveInspection"]
+                payload["isOpenDirtyInEditor"] = bool(refreshed.get("isOpenDirtyInEditor", payload.get("isOpenDirtyInEditor", False)))
+        payload.setdefault("source", "unity_live_memory")
     if params.get("includeText") is True or params.get("textSearch") is not None:
-        from asset_text_resources import publish_asset_text
-        payload["text"] = publish_asset_text(AGENT_GATEWAY._mcp_resources, params, payload)
+        if payload.get("isOpenInEditor") is True and isinstance(payload.get("liveInspection"), Mapping):
+            payload["text"] = _build_live_memory_text_payload(params, payload, payload["liveInspection"])
+        else:
+            from asset_text_resources import publish_asset_text
+            payload["text"] = publish_asset_text(AGENT_GATEWAY._mcp_resources, params, payload)
     elif params.get("includeMetaText") is True:
         from asset_text_resources import publish_asset_meta
         payload["metaText"] = publish_asset_meta(AGENT_GATEWAY._mcp_resources, params, payload)
@@ -28470,9 +28554,52 @@ def register_agent_gateway_tools() -> None:
     def general_read_text_file_tool(params: object) -> dict[str, Any]:
         raw = general_params(params)
         allowed_roots = raw.pop("_generalAllowedRoots", [])
+        roots_list = allowed_roots if isinstance(allowed_roots, list) else []
+        raw_path_text = str(raw.get("path") or "").strip()
+        if raw_path_text.casefold().endswith((".unity", ".prefab")):
+            candidate_roots: list[Path] = []
+            if str(raw.get("projectPath") or "").strip():
+                candidate_roots.append(Path(os.path.abspath(str(raw["projectPath"]))))
+            for root_item in roots_list:
+                if str(root_item or "").strip():
+                    candidate_roots.append(Path(os.path.abspath(str(root_item))))
+            if not os.path.isabs(raw_path_text) and candidate_roots:
+                candidate_file = Path(os.path.abspath(candidate_roots[0] / raw_path_text))
+            else:
+                candidate_file = Path(os.path.abspath(raw_path_text))
+            if not candidate_roots or any(path_is_within(candidate_file, root_dir) for root_dir in candidate_roots):
+                for root_dir in candidate_roots:
+                    if not path_is_within(candidate_file, root_dir):
+                        continue
+                    rel_asset = os.path.relpath(candidate_file, root_dir).replace("\\", "/")
+                    if not rel_asset.startswith("Assets/"):
+                        continue
+                    live = _inspect_open_unity_asset_in_memory(str(root_dir), rel_asset)
+                    if isinstance(live, dict) and live.get("isOpenInEditor") is True and isinstance(live.get("liveInspection"), Mapping):
+                        live_text = json.dumps(dict(live["liveInspection"]), ensure_ascii=False, indent=2)
+                        lines = live_text.splitlines(keepends=True)
+                        s_line = raw.get("startLine")
+                        e_line = raw.get("endLine")
+                        if s_line is not None or e_line is not None:
+                            start_idx = max(1, int(s_line or 1))
+                            end_idx = min(len(lines), int(e_line if e_line is not None else len(lines)))
+                            live_text = "".join(lines[start_idx - 1:end_idx])
+                        return {
+                            "path": str(candidate_file),
+                            "assetPath": rel_asset,
+                            "source": "unity_live_memory",
+                            "isOpenInEditor": True,
+                            "isOpenDirtyInEditor": bool(live.get("isOpenDirtyInEditor", live["liveInspection"].get("sceneDirty", False))),
+                            "text": live_text,
+                            "summary": live_text,
+                            "truncated": False,
+                            "redacted": False,
+                            "liveInspection": dict(live["liveInspection"]),
+                            "note": "场景/预制体当前已在 Unity Editor 中打开，已返回 Unity 实时内存状态（未读可能过期的磁盘文本）。",
+                        }
         result = general_read_text_file(
             raw.get("path", ""),
-            allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
+            allowed_roots=roots_list,
             max_bytes=bounded_int(raw.get("maxBytes", raw.get("max_bytes", GENERAL_MAX_READ_BYTES)), GENERAL_MAX_READ_BYTES, GENERAL_MAX_READ_BYTES),
             start_line=raw.get("startLine"),
             end_line=raw.get("endLine"),
@@ -29326,7 +29453,11 @@ def register_agent_gateway_tools() -> None:
     from unity_host_diagnostics import register_host_diagnostic_tools
     register_host_diagnostic_tools(AGENT_GATEWAY)
     from unity_yaml_inspection import register_yaml_inspection
-    register_yaml_inspection(AGENT_GATEWAY, resolve_target_project)
+    register_yaml_inspection(
+        AGENT_GATEWAY,
+        resolve_target_project,
+        live_inspector=_inspect_open_unity_asset_in_memory,
+    )
     AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", scan_thry_avatar_performance_sync, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_recent_logs",

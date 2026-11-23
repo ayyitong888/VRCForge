@@ -25,13 +25,22 @@ namespace UnityEngine {
  public class Object {public string path;public string json="{}";public bool dirty;}
  public class Transform {public string path="Avatar";}
  public class GameObject {public Scene scene;public T[] GetComponentsInChildren<T>(bool b){return new T[0];}}
- public class Scene {public string path="Assets/Main.unity";public bool isLoaded=true,isDirty;public bool IsValid()=>true;public GameObject[] GetRootGameObjects()=>new GameObject[0];}
+ public class Scene {public string path="Assets/Main.unity";public int handle=1;public bool isLoaded=true,isDirty;public bool IsValid()=>true;public GameObject[] GetRootGameObjects()=>new GameObject[0];}
 }
 namespace UnityEditor.SceneManagement {public static class EditorSceneManager {
- public static void MarkSceneDirty(UnityEngine.Scene s){} public static bool SaveScene(UnityEngine.Scene s)=>true;
+ public static void MarkSceneDirty(UnityEngine.Scene s){s.isDirty=true;} public static bool SaveScene(UnityEngine.Scene s)=>true;
  
 }}
-class VRCAvatarDescriptor {public string name="Avatar";public UnityEngine.GameObject gameObject;public UnityEngine.Transform transform;public VRCExpressionsMenu expressionsMenu;public UnityEngine.Object expressionParameters;}
+class VRCAvatarDescriptor {public string name="Avatar";public bool brokenMenuRef;public UnityEngine.GameObject gameObject;public UnityEngine.Transform transform;public VRCExpressionsMenu expressionsMenu;public UnityEngine.Object expressionParameters;}
+class SerializedProperty {
+ public VRCAvatarDescriptor owner;public UnityEngine.Object objectReferenceValue;public int objectReferenceInstanceIDValue;
+}
+class SerializedObject : IDisposable {
+ readonly VRCAvatarDescriptor owner;
+ public SerializedObject(VRCAvatarDescriptor d){owner=d;}
+ public SerializedProperty FindProperty(string name)=>new SerializedProperty{owner=owner,objectReferenceValue=null,objectReferenceInstanceIDValue=(name=="expressionsMenu"&&owner!=null&&owner.brokenMenuRef)?11400000:0};
+ public void Dispose(){}
+}
 class VRCExpressionsMenu:UnityEngine.Object {public List<Control> controls=new List<Control>();public class Control{public enum ControlType{Toggle,SubMenu} public string name;public ControlType type;public VRCExpressionsMenu subMenu;}}
 static class AvatarPrimitiveCrudCore {public static string GetTransformPath(UnityEngine.Transform t)=>t.path;public static string NormalizePath(string p)=>p;public static void EnsureAssetFolder(string p){}}
 static class AvatarAuthoringCrudCore {public static string GetTransformPath(UnityEngine.Transform t)=>t.path;}
@@ -129,8 +138,9 @@ __MENU_WRITE_WRAPPER__
   AssetDatabase.saved.Clear();ExpressionWritePersistence.SaveAndVerify(before,linkRoot,null,false,true,new[]{linkRoot.path,newParent.path,newLeaf.path},newLeaf);
   Check(AssetDatabase.saved.OrderBy(x=>x).SequenceEqual(new[]{linkRoot.path,newParent.path,newLeaf.path}.OrderBy(x=>x))&&linked.dirty,"all planned newly created levels saved while external reference remains untouched");
   var d=new VRCAvatarDescriptor{gameObject=new UnityEngine.GameObject{scene=new UnityEngine.Scene{isDirty=true}}};
-  Check(Reject(()=>ExpressionWritePersistence.RequireCleanSceneForNewReference(d,true)),"new reference rejects dirty scene before mutation");
-  ExpressionWritePersistence.RequireCleanSceneForNewReference(d,false);Check(true,"existing asset edit need not save dirty scene");
+  ExpressionWritePersistence.RequireCleanSceneForNewReference(d,true);Check(true,"new reference allows dirty loaded scene in memory");
+  d.brokenMenuRef=true;Check(Reject(()=>ExpressionWritePersistence.RequireCleanSceneForNewReference(d,true)),"broken serialized reference rejects before mutation");
+  d.brokenMenuRef=false;ExpressionWritePersistence.RequireCleanSceneForNewReference(d,false);Check(true,"existing asset edit need not check descriptor reference");
   var guid=new string('a',32);
   var yaml="%YAML 1.1\n--- !u!114 &42\nMonoBehaviour:\n  expressionsMenu: {fileID: 11400000, guid: "+guid+",\n    type: 2}\n  expressionParameters: {fileID: 0}\n--- !u!114 &43\nMonoBehaviour:\n  expressionsMenu: {fileID: 0}\n";
   var reference=ExpressionWritePersistence.ReadDescriptorReference(yaml,42,"expressionsMenu");
@@ -141,11 +151,12 @@ __MENU_WRITE_WRAPPER__
   Check(Reject(()=>ExpressionWritePersistence.ReadDescriptorReference(yaml.Replace("&42\n","&42 stripped\n"),42,"expressionsMenu")),"prefab stripped descriptor rejects before unsupported reference write");
   d.gameObject.scene.isDirty=false;d.transform=new UnityEngine.Transform();
   var plan=MenuPlanProbe.Plan(null,d);
-  Check(((JArray)plan["plannedAssetPaths"]).Values<string>().Contains(d.gameObject.scene.path),"new root plan checkpoints descriptor scene before assigning reference");
+  Check(((JArray)plan["plannedAssetPaths"]).Values<string>().Contains(d.gameObject.scene.path),"new root plan tracks descriptor scene path");
   plan=MenuPlanProbe.Plan(linkRoot,d);
   Check(((JArray)plan["plannedAssetPaths"]).Values<string>().SequenceEqual(new[]{linkRoot.path}),"existing root plan keeps newly referenced external menu outside exact write scope");
-  AssetDatabase.saved.Clear();
-  Check(Reject(()=>ExpressionWritePersistence.SaveAndVerify(before,linkRoot,d,true,true,new[]{linkRoot.path},linkRoot))&&AssetDatabase.saved.Count==0,"unplanned descriptor scene rejects before asset saves");
+  AssetDatabase.saved.Clear();d.expressionsMenu=linkRoot;
+  var assignedReceipt=JObject.FromObject(ExpressionWritePersistence.SaveAndVerify(before,linkRoot,d,true,true,new[]{linkRoot.path},linkRoot));
+  Check((bool)assignedReceipt["inMemory"]&&!(bool)assignedReceipt["persisted"]&&!(bool)assignedReceipt["scene"]["sceneSaved"]&&d.gameObject.scene.isDirty&&AssetDatabase.saved.SequenceEqual(new[]{linkRoot.path}),"descriptor assignment marks scene dirty in memory without auto-saving scene");
   return failures==0?0:1;
  }
 }
@@ -167,4 +178,4 @@ __MENU_WRITE_WRAPPER__
     (tmp_path/"Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions":{"tfm":"netcoreapp3.1","framework":{"name":"Microsoft.NETCore.App","version":"3.1.0"}}}),encoding="utf-8")
     result=subprocess.run([dotnet,str(dll)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
-    assert result.stdout.count("PASS ")==25
+    assert result.stdout.count("PASS ")==26

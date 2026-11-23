@@ -467,8 +467,9 @@ namespace VRCForge.Editor
                 }
                 mutationStarted = true;
                 AvatarAuthoringCrudCore.EnsureAssetFolder(clipDir);
+                Undo.IncrementCurrentGroup();
                 var undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName($"Add wardrobe outfit '{outfitName}'");
+                Undo.SetCurrentGroupName($"VRCForge: Add Wardrobe Outfit '{outfitName}'");
 
                 // a. Apply the exact managed wardrobe scene defaults from the preview.
                 if (sceneDefaultChanges.Count > 0)
@@ -597,8 +598,12 @@ namespace VRCForge.Editor
                     avatarRoot, descriptor.gameObject.scene.path);
                 foreach (var receipt in sceneReceipts.Values) receipt.Status = "succeeded";
 
+                var touchedScene = sceneSaveScope.TouchedScene;
+                var completedMessage = touchedScene
+                    ? $"Added outfit '{outfitName}' as value {newValue} to wardrobe '{parameterName}' on '{descriptor.name}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
+                    : $"Added outfit '{outfitName}' as value {newValue} to wardrobe '{parameterName}' on '{descriptor.name}'.";
                 return VRCForgeToolResult.Completed(
-                    $"Added outfit '{outfitName}' as value {newValue} to wardrobe '{parameterName}' on '{descriptor.name}'.",
+                    completedMessage,
                     new
                     {
                         ok = true,
@@ -630,7 +635,13 @@ namespace VRCForge.Editor
                         transaction = BuildTransaction(receipts, transactionHandle),
                         schema = "vrcforge.wardrobe_outfit_write.receipt.v1",
                         verified = true,
-                        persistedReadback = true,
+                        saved = !touchedScene,
+                        sceneSaved = false,
+                        inMemoryReadback = touchedScene,
+                        readbackVerified = true,
+                        persistedReadback = !touchedScene,
+                        persistenceState = touchedScene ? "in_memory" : "persisted",
+                        sceneSaveNotice = touchedScene ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
                         committed = true,
                         commitState = "committed",
                         readback = new { clip = new { path = createdClipPath, verified = true }, controller = controllerReadback, menu = menuReadback, scene = sceneReadback }
@@ -765,43 +776,12 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Wardrobe scene default state readback differs: " + item.Key);
                 receipt.After = new { activeSelf = target.gameObject.activeSelf };
             }
-            var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath);
-            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "wardrobe scene default persisted readback", (path, meta) =>
-            {
-                var yaml = File.ReadAllText(path);
-                foreach (var item in objectIds)
-                {
-                    var expectedValue = expectedStates[item.Key] ? "1" : "0";
-                    var blocks = System.Text.RegularExpressions.Regex.Matches(yaml,
-                        @"(?m)^--- !u!1 &" + item.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) + @"\r?\n(?<body>[\s\S]*?)(?=^--- !u!|\z)");
-                    if (blocks.Count != 1 || System.Text.RegularExpressions.Regex.Matches(blocks[0].Groups["body"].Value, @"(?m)^  m_IsActive: " + expectedValue + @"\s*$").Count != 1)
-                        throw new InvalidOperationException("Persisted wardrobe scene default YAML differs: " + item.Key);
-                }
-                foreach (var item in prefabObjectIds)
-                {
-                    var identity = item.Value;
-                    var blocks = System.Text.RegularExpressions.Regex.Matches(yaml,
-                        @"(?m)^--- !u!1001 &" + identity.instanceRootFileId.ToString(System.Globalization.CultureInfo.InvariantCulture) + @"\r?\n(?<body>[\s\S]*?)(?=^--- !u!|\z)");
-                    if (blocks.Count != 1)
-                        throw new InvalidOperationException("Persisted wardrobe prefab instance block is missing or ambiguous: " + item.Key);
-                    var body = blocks[0].Groups["body"].Value;
-                    var sourcePattern = @"(?m)^\s*m_SourcePrefab: \{fileID:\s*100100000,\s*guid:\s*" + System.Text.RegularExpressions.Regex.Escape(identity.sourceGuid) + @"[,}]";
-                    if (!System.Text.RegularExpressions.Regex.IsMatch(body, sourcePattern))
-                        throw new InvalidOperationException("Persisted wardrobe prefab source identity differs: " + item.Key);
-                    var modifications = System.Text.RegularExpressions.Regex.Matches(body,
-                        @"(?ms)^\s*- target: \{fileID:\s*" + identity.sourceFileId.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                        + @",\s*guid:\s*" + System.Text.RegularExpressions.Regex.Escape(identity.sourceGuid)
-                        + @",\s*type:\s*\d+\}\r?\n(?<fields>(?:(?!^\s*- target:)[\s\S])*)");
-                    var expectedValue = expectedStates[item.Key] ? "1" : "0";
-                    var matching = modifications.Cast<System.Text.RegularExpressions.Match>().Count(match =>
-                        System.Text.RegularExpressions.Regex.IsMatch(match.Groups["fields"].Value,
-                            @"(?m)^\s+propertyPath: m_IsActive\s*$[\r\n]+\s+value: " + expectedValue + @"\s*$"));
-                    if (matching != 1)
-                        throw new InvalidOperationException("Persisted wardrobe prefab m_IsActive state differs: " + item.Key);
-                }
-            });
-            if (evidence.Guid != sceneGuid) throw new InvalidOperationException("Wardrobe scene GUID differs.");
-            return new { path = scenePath, assetGuid = evidence.Guid, fileDigest = evidence.File.Digest, defaults = receipts.Keys.ToArray() };
+            var normalizedScenePath = (scenePath ?? string.Empty).Replace('\\', '/');
+            var scene = avatarRoot != null ? avatarRoot.gameObject.scene : default(UnityEngine.SceneManagement.Scene);
+            var sceneGuid = string.IsNullOrEmpty(normalizedScenePath)
+                ? (scene.IsValid() ? "untitled:" + scene.handle : string.Empty)
+                : AssetDatabase.AssetPathToGUID(normalizedScenePath);
+            return new { path = normalizedScenePath, assetGuid = sceneGuid, inMemory = true, sceneSaved = false, defaults = receipts.Keys.ToArray() };
         }
 
         private static object DescribeAsset(UnityEngine.Object asset)

@@ -20,7 +20,7 @@ def test_scene_component_write_does_not_save_unrelated_assets(tmp_path):
     tool = raw.index("public static class SetPropertyTool")
     mutation = raw.index('failureStage = "unity_mutation";', tool)
     start = raw.index("if (serializedPath)", mutation)
-    end_marker = "var afterScene = ComponentCrudCore.SaveAndResolveScene(beforeScene);"
+    end_marker = "var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);"
     end = raw.index(end_marker, start) + len(end_marker)
     production_slice = raw[start:end]
     program = r'''using System;using Newtonsoft.Json.Linq;
@@ -33,18 +33,18 @@ def test_scene_component_write_does_not_save_unrelated_assets(tmp_path):
      public bool ApplyModifiedProperties(){ComponentCrudCore.trace+="apply;";return true;}
      public void Update(){ComponentCrudCore.trace+="update;";} public void Dispose(){}
     }
-    static class ComponentCrudCore {public static string trace="";public static bool PrefabOverride,PrefabOverrideSaved;
+    static class ComponentCrudCore {public static string trace="";public static bool PrefabOverride,PrefabOverrideSaved,SceneMarkedDirty,SceneSaved;
      public static void SetMemberValue(object a,object b,object c){trace+="set;";}
      public static SerializedProperty ResolveSerializedProperty(SerializedObject s,string p){return s.FindProperty(p);}
      public static object ReadSerializedPropertyValue(SerializedProperty p){return 7;}
      public static void WriteSerializedPropertyValue(SerializedProperty p,object v){trace+="serialized-set;";}
      public static bool ValuesEqual(object a,object b){return true;}
      public static void RecordPropertyPrefabOverride(object c){trace+="prefab;";PrefabOverride=true;}
-     public static bool SceneSaved; public static object SaveAndResolveScene(object s){trace+="save;";PrefabOverrideSaved=PrefabOverride;SceneSaved=true;return s;}}
-    class Probe{static JObject Run(bool serializedPath){ComponentCrudCore.trace="";ComponentCrudCore.PrefabOverride=false;ComponentCrudCore.PrefabOverrideSaved=false;ComponentCrudCore.SceneSaved=false;
+     public static object MarkSceneDirtyAndResolve(object s){trace+="mark-dirty;";SceneMarkedDirty=true;return s;}}
+    class Probe{static JObject Run(bool serializedPath){ComponentCrudCore.trace="";ComponentCrudCore.PrefabOverride=false;ComponentCrudCore.SceneMarkedDirty=false;ComponentCrudCore.SceneSaved=false;
      object component=new object(),member=new object(),newValue=true,go=new object(),beforeScene=new object();string propertyPath="m_Flag";bool mutationApplied=false;string failureStage="";
     PRODUCTION_SLICE
-     return new JObject{["sceneSaved"]=ComponentCrudCore.SceneSaved,["prefabOverrideSaved"]=ComponentCrudCore.PrefabOverrideSaved,["trace"]=ComponentCrudCore.trace,["unrelatedAssetSaved"]=AssetDatabase.UnrelatedSaved,["unrelatedAssetDirty"]=AssetDatabase.UnrelatedDirty,["mutationApplied"]=mutationApplied};}
+     return new JObject{["sceneMarkedDirty"]=ComponentCrudCore.SceneMarkedDirty,["sceneSaved"]=ComponentCrudCore.SceneSaved,["prefabOverride"]=ComponentCrudCore.PrefabOverride,["trace"]=ComponentCrudCore.trace,["unrelatedAssetSaved"]=AssetDatabase.UnrelatedSaved,["unrelatedAssetDirty"]=AssetDatabase.UnrelatedDirty,["mutationApplied"]=mutationApplied};}
      static void Main(){Console.WriteLine(new JArray(Run(false),Run(true)).ToString(Newtonsoft.Json.Formatting.None));}}
     '''.replace("PRODUCTION_SLICE", production_slice)
     base = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "dotnet"
@@ -69,10 +69,11 @@ def test_scene_component_write_does_not_save_unrelated_assets(tmp_path):
     assert run_result.returncode == 0, run_result.stdout + run_result.stderr
     member_result, serialized_result = json.loads(run_result.stdout)
     for result in (member_result, serialized_result):
-        assert result["sceneSaved"] is True
-        assert result["prefabOverrideSaved"] is True, result
+        assert result["sceneMarkedDirty"] is True
+        assert result["sceneSaved"] is False
+        assert result["prefabOverride"] is True, result
         assert result["unrelatedAssetSaved"] is False, result
         assert result["unrelatedAssetDirty"] is True, result
         assert result["mutationApplied"] is True
-    assert member_result["trace"] == "set;prefab;save;"
-    assert serialized_result["trace"] == "find;serialized-set;apply;update;find;prefab;save;"
+    assert member_result["trace"] == "set;prefab;mark-dirty;"
+    assert serialized_result["trace"] == "find;serialized-set;apply;update;find;prefab;mark-dirty;"

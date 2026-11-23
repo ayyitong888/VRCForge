@@ -572,16 +572,41 @@ def validated_unity_write_receipt_fields(payload: Any) -> dict[str, Any]:
     """
     if not isinstance(payload, dict) or not str(payload.get("schema") or "").startswith("vrcforge."):
         return {}
-    if any(key in payload for key in ("commitState", "committed", "mutationStarted", "persistedReadback", "readback")):
+    if any(key in payload for key in ("commitState", "committed", "mutationStarted", "readback")):
         return {}
+    saved = payload.get("saved")
+    in_memory_verified = (
+        saved is False
+        and payload.get("sceneSaved") is False
+        and payload.get("inMemoryReadback") is True
+        and payload.get("readbackVerified") is True
+    )
     if (
         payload.get("ok") is not True
         or payload.get("verified") is not True
-        or payload.get("saved") is not True
+        or (saved is not True and not (payload.get("changed") is False and saved is False) and not in_memory_verified)
         or payload.get("preview") is not False
         or not isinstance(payload.get("changed"), bool)
     ):
         return {}
+    if in_memory_verified:
+        return {
+            "schema": payload["schema"],
+            "verified": payload["verified"],
+            "saved": False,
+            "sceneSaved": False,
+            "inMemoryReadback": True,
+            "readbackVerified": True,
+            "persistedReadback": False,
+            "persistenceState": "in_memory",
+            "sceneSaveNotice": str(payload.get("sceneSaveNotice") or "改动在内存里，场景还没保存"),
+            "mutationStarted": payload["changed"],
+            "mutationApplied": payload["changed"],
+            "committed": True,
+            "commitState": "committed" if payload["changed"] else "no_change",
+            "commitStateKnown": True,
+            "readback": {"persisted": False, "inMemory": True, "verified": True, "data": deepcopy(payload)},
+        }
     return {
         "schema": payload["schema"],
         "verified": payload["verified"],

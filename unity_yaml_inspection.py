@@ -19,7 +19,12 @@ INPUT_SCHEMA = {"type": "object", "additionalProperties": False,
 _HEADER = re.compile(r"^--- !u!([0-9]+) &(-?[0-9]+)(?: stripped)?[ \t]*\r?$", re.MULTILINE)
 
 
-def inspect_unity_yaml(params: dict[str, Any], resolve_project: Callable[[str], str]) -> dict[str, Any]:
+def inspect_unity_yaml(
+    params: dict[str, Any],
+    resolve_project: Callable[[str], str],
+    *,
+    live_inspector: Callable[[str, str], dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
     root = Path(os.path.abspath(resolve_project(str(params["projectPath"]))))
     raw_asset_path = str(params["assetPath"] or "")
     rel_parts = [part for part in raw_asset_path.replace("\\", "/").split("/") if part]
@@ -32,6 +37,32 @@ def inspect_unity_yaml(params: dict[str, Any], resolve_project: Callable[[str], 
         within = False
     if has_parent_escape or is_absolute_or_drive or not within:
         raise ValueError("assetPath must remain inside the selected project.")
+    rel_from_root = os.path.relpath(path, root).replace("\\", "/")
+    if live_inspector is not None and rel_from_root.casefold().endswith((".unity", ".prefab")):
+        live = live_inspector(str(root), rel_from_root)
+        if isinstance(live, dict) and live.get("isOpenInEditor") is True and isinstance(live.get("liveInspection"), dict):
+            inspection = live["liveInspection"]
+            findings = list(inspection.get("findings") or [])
+            return {
+                "ok": True,
+                "assetPath": str(params["assetPath"]),
+                "source": "unity_live_memory",
+                "isOpenInEditor": True,
+                "isOpenDirtyInEditor": bool(live.get("isOpenDirtyInEditor", inspection.get("sceneDirty", False))),
+                "gameObjectCount": inspection.get("gameObjectCount"),
+                "componentCount": inspection.get("componentCount"),
+                "objectCount": inspection.get("objectCount"),
+                "rootNames": inspection.get("rootNames"),
+                "externalGuidCount": 0,
+                "findings": findings,
+                "status": inspection.get("status") or ("errors_found" if findings else "no_findings_in_checked_scope"),
+                "unchecked": [
+                    "Live Unity memory inspected because the scene/prefab is currently open in Unity Editor; disk YAML was not parsed."
+                ],
+                "unityLoadVerified": True,
+                "mutationStarted": False,
+                "note": "场景/预制体当前已在 Unity Editor 中打开，已从 Unity 实时内存读取最新状态（未读可能过期的磁盘 YAML）。",
+            }
     try:
         text = path.read_text(encoding="utf-8-sig")
         headers = _HEADER.findall(text)
@@ -98,7 +129,12 @@ def inspect_unity_yaml(params: dict[str, Any], resolve_project: Callable[[str], 
             "unchecked": unchecked, "unityLoadVerified": False, "mutationStarted": False}
 
 
-def register_yaml_inspection(gateway: Any, resolve_project: Callable[[str], str]) -> None:
+def register_yaml_inspection(
+    gateway: Any,
+    resolve_project: Callable[[str], str],
+    *,
+    live_inspector: Callable[[str, str], dict[str, Any] | None] | None = None,
+) -> None:
     gateway.register_tool(TOOL_NAME,
         "When to use: inspect a selected project's existing Unity YAML scene/prefab after suspected file damage, even when Unity is down. Reports syntax, duplicate object IDs, missing local references and zero script references; optional metadata lookup reports unresolved external GUIDs. When NOT to use: do not run before normal writes, repair files, or treat no findings as proof of Unity type/managed-reference validity. Negative example: offline text inspection cannot certify that a scene will load or play.",
-        "read/debug", lambda params: inspect_unity_yaml(params, resolve_project), write=False)
+        "read/debug", lambda params: inspect_unity_yaml(params, resolve_project, live_inspector=live_inspector), write=False)

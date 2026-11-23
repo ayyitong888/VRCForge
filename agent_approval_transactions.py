@@ -453,21 +453,34 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
             receipt["commitState"] = "committed"
             receipt["readback"] = {"verifiedChanges": [dict(item) for item in verified_changes]}
             return receipt
+        in_memory_verified = (
+            current.get("sceneSaved") is False
+            and current.get("inMemoryReadback") is True
+            and current.get("readbackVerified") is True
+        )
         if (
             current.get("preview") is not True
-            and current.get("sceneSaved") is True
-            and current.get("persistedReadback") is True
+            and (
+                (current.get("sceneSaved") is True and current.get("persistedReadback") is True)
+                or in_memory_verified
+            )
             and not any(_failed_view(view) for view in (*ancestors, current))
         ):
-            # Legacy scene writers already saved and read back their target.
+            # Scene writers already updated and read back their target.
             # Reuse those facts; no additional Core call or evidence check.
             current = dict(current)
-            current.setdefault("schema", "vrcforge.persisted_scene_write.v1")
+            current.setdefault(
+                "schema",
+                "vrcforge.in_memory_scene_write.v1" if in_memory_verified else "vrcforge.persisted_scene_write.v1",
+            )
             changed = current.get("changed")
             current.setdefault("mutationStarted", changed if isinstance(changed, bool) else True)
             current.setdefault("mutationApplied", current["mutationStarted"])
             current.setdefault("committed", True)
             current.setdefault("commitState", "no_change" if changed is False else "committed")
+            if in_memory_verified:
+                current.setdefault("persistenceState", "in_memory")
+                current.setdefault("sceneSaveNotice", "改动在内存里，场景还没保存")
         if (
             isinstance(current.get("schema"), str)
             and str(current.get("schema") or "").startswith("vrcforge.")
@@ -481,6 +494,7 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
                     "committed",
                     "readback",
                     "persistedReadback",
+                    "inMemoryReadback",
                 )
             )
         ):
@@ -500,16 +514,26 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
                     receipt["commitState"] = "committed"
                 elif receipt.get("committed") is False and receipt.get("mutationStarted") is False:
                     receipt["commitState"] = "not_started"
-            if receipt.get("persistedReadback") is True:
+            receipt_in_memory = (
+                receipt.get("sceneSaved") is False
+                and receipt.get("inMemoryReadback") is True
+                and receipt.get("readbackVerified") is True
+            )
+            if receipt.get("persistedReadback") is True or receipt_in_memory:
                 receipt["verified"] = True
+                if receipt_in_memory:
+                    receipt.setdefault("persistenceState", "in_memory")
+                    receipt.setdefault("sceneSaveNotice", "改动在内存里，场景还没保存")
                 if not isinstance(receipt.get("readback"), Mapping):
                     receipt["readback"] = {
-                        "persisted": True,
+                        "persisted": receipt.get("persistedReadback") is True,
+                        "inMemory": receipt_in_memory,
                         **{
                             key: receipt[key]
                             for key in (
                                 "scenePath",
                                 "sceneGuid",
+                                "sceneHandle",
                                 "sceneFileDigest",
                                 "rendererComponentId",
                                 "slotIndex",
@@ -555,10 +579,15 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
             if current.get("preview") is not False:
                 return _reject_domain_receipt(current, "Core returned a preview instead of applying the approved write.")
             changed = current["changed"]
-            if changed and current["saved"] is not True:
+            domain_in_memory = (
+                current.get("sceneSaved") is False
+                and current.get("inMemoryReadback") is True
+                and current.get("readbackVerified") is True
+            )
+            if changed and current["saved"] is not True and not domain_in_memory:
                 return _reject_domain_receipt(
                     current,
-                    "Core reported changed data without saving it; the write is not committed.",
+                    "Core reported changed data without saving or verifying in-memory readback; the write is not committed.",
                 )
             receipt = dict(current)
             receipt["mutationStarted"] = changed
@@ -566,6 +595,9 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
             receipt["committed"] = True
             receipt["commitState"] = "committed" if changed else "no_change"
             receipt["commitStateKnown"] = True
+            if domain_in_memory:
+                receipt.setdefault("persistenceState", "in_memory")
+                receipt.setdefault("sceneSaveNotice", "改动在内存里，场景还没保存")
             return receipt
         if depth >= 5:
             continue
