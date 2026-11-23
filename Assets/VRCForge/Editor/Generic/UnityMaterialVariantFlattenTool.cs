@@ -23,9 +23,8 @@ namespace VRCForge.Editor
         public sealed class Parameters
         {
             [VRCForgeInput("Exact project-relative Material asset path.", IsRequired = true)] public string assetPath { get; set; } = "";
-            [VRCForgeInput("Expected current Material GUID from preview.", IsRequired = false)] public string expectedGuid { get; set; } = "";
-            [VRCForgeInput("Expected current Material dependency hash from preview.", IsRequired = false)] public string expectedDependencyHash { get; set; } = "";
-            [VRCForgeInput("Expected current Material file digest from preview.", IsRequired = false)] public string expectedFileDigest { get; set; } = "";
+            [VRCForgeInput("Optional current Material GUID.", IsRequired = false)] public string expectedGuid { get; set; } = "";
+            [VRCForgeInput("Optional current Material dependency hash.", IsRequired = false)] public string expectedDependencyHash { get; set; } = "";
             [VRCForgeInput("Return the verified plan without mutation.", IsRequired = false)] public bool? preview { get; set; } = true;
         }
 
@@ -65,14 +64,8 @@ namespace VRCForge.Editor
                 var isVariant = target.isVariant;
                 if (isVariant && parent == null)
                     throw new InvalidOperationException("Material Variant has no resolvable parent; refusing to flatten.");
-                if (!preview && (string.IsNullOrWhiteSpace(p.expectedGuid) || string.IsNullOrWhiteSpace(p.expectedDependencyHash) || string.IsNullOrWhiteSpace(p.expectedFileDigest)))
-                    throw new InvalidOperationException("Verified GUID, dependency hash, and file digest are required for apply.");
                 if (!string.IsNullOrWhiteSpace(p.expectedGuid) && !string.Equals(guid, p.expectedGuid.Trim(), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Material GUID changed after preview.");
-                if (!string.IsNullOrWhiteSpace(p.expectedDependencyHash) && !string.Equals(dependencyHash, p.expectedDependencyHash.Trim(), StringComparison.Ordinal))
-                    throw new InvalidOperationException("Material dependency hash changed after preview.");
-                if (!string.IsNullOrWhiteSpace(p.expectedFileDigest) && !string.Equals(evidence.File.Digest, p.expectedFileDigest.Trim(), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Material file changed after preview.");
+                    throw new VRCForgeTargetChangedException("Material GUID changed before execution.");
                 if (!isVariant && parent == null)
                     return VRCForgeToolResult.Completed("Material is already independent; no change was required.",
                         Payload(path, guid, dependencyHash, evidence.File.Digest, before, false, false, "not_started", "not_applicable", "not_required", "no_change"));
@@ -108,6 +101,8 @@ namespace VRCForge.Editor
             }
             catch (Exception ex)
             {
+                if (!mutationStarted && ex is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(ex.Message, "write_preflight");
                 if (!mutationStarted)
                     return VRCForgeToolResult.FailedWithException("Material Variant flatten rejected: " + ex.Message,
                         ex,

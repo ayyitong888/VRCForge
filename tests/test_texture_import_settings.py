@@ -182,8 +182,6 @@ def test_streaming_mipmaps_preview_is_bound_into_receipts_and_approved_apply() -
     canonical, approval = bind_authoritative_preview(wrapper, payload)
 
     assert canonical["arguments"]["streamingMipmaps"] is True
-    assert canonical["arguments"]["expectedImporterSettingsDigest"] == before_digest
-    assert canonical["arguments"]["expectedTargetSettingsDigest"] == target_digest
     assert approval["change"]["before"]["streamingMipmaps"] is False
     assert approval["change"]["after"]["streamingMipmaps"] is True
 
@@ -336,13 +334,9 @@ def test_authoritative_preview_binds_asset_project_and_expected_before_receipts(
     assert nested["expectedProjectPath"] == PROJECT_PATH
     assert nested["expectedTextureAssetPath"] == "Assets/Avatar/Textures/Body.png"
     assert nested["expectedTextureAssetGuid"] == "a" * 32
-    assert nested["expectedSourceFileDigest"] == "b" * 64
     assert nested["expectedSourceFileVersion"] == "1:123:1:1234567:2345678:3456789:1024"
-    assert nested["expectedMetaFileDigest"] == "c" * 64
     assert nested["expectedMetaFileVersion"] == "2:123:1:1234567:2345678:3456789:1024"
     assert nested["expectedImporterType"] == "Default"
-    assert nested["expectedImporterSettingsDigest"] == compute_settings_digest("Default", before_settings())
-    assert nested["expectedTargetSettingsDigest"] == compute_settings_digest("Default", target_settings())
 
 
 @pytest.mark.parametrize(
@@ -410,11 +404,7 @@ def test_csharp_domain_module_keeps_preview_zero_write_and_apply_exact() -> None
     assert "TextureImporter.IsDefaultPlatformTextureFormatValid" in source
     assert "TextureImporter.IsPlatformTextureFormatValid" in source
     assert "GetFileInformationByHandle" in source
-    assert "CreateFile(" in source
-    assert "desiredAccess: 0" in source
-    assert "HoldMetaIdentity" in source
     assert "FileAccess.Read, FileShare.Read" in source
-    assert "LeaseFileObjectMatches(metaLease)" in source
     assert "numberOfLinks != 1" not in source
     assert "ReparsePoint" not in source
     assert "expectedSourceFileVersion" in source
@@ -440,12 +430,6 @@ def test_csharp_domain_module_keeps_preview_zero_write_and_apply_exact() -> None
     assert "metaFileDigestAfter: evidence.metaFileDigest" in preview_branch
     assert "importerSettingsDigestAfter: beforeSettingsDigest" in preview_branch
     handler = source.split("public static object HandleCommand", 1)[1].split("private static object BuildSuccessResponse", 1)[0]
-    guard = source.split("private static string ReadPreviewBoundDigest", 1)[1].split("private static string ComputeStreamSha256", 1)[0]
-    assert "if (preview) return ComputeStreamSha256(file)" in guard
-    assert "expectedVersion != currentVersion) && ComputeStreamSha256(file) != expectedDigest" in guard
-    assert 'InvalidOperationException("该文件在预览后被修改")' in guard
-    assert "ReadPreviewBoundDigest(source, preview" in handler
-    assert "ReadPreviewBoundDigest(meta, preview" in handler
     assert handler.index("if (preview || !wouldChange)") < handler.index("SetPlatformTextureSettings")
     assert handler.index(".SaveAndReimport();") < handler.index("ReadMetaDigest(evidence.metaFilePath)")
 

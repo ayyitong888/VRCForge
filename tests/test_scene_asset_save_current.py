@@ -62,9 +62,8 @@ def test_preview_binds_dirty_saved_scene_and_warns_checkpoint_is_unavailable(tmp
     prepared, approval = prepared_request(tmp_path)
 
     assert prepared["toolName"] == TOOL_NAME
-    assert prepared["arguments"]["expectedSceneWasDirty"] is True
-    assert prepared["arguments"]["expectedOpenSceneCount"] == 1
-    assert prepared["arguments"]["expectedSceneFileDigestBefore"] == "b" * 64
+    assert prepared["arguments"]["expectedProjectPath"] == str(project_path := tmp_path.resolve())
+    assert prepared["arguments"]["expectedSceneGuid"] == "1" * 32
     assert approval["schema"] == APPROVAL_SCHEMA
     assert approval["persistsExistingMemoryState"] is True
     assert approval["preSaveCheckpointAvailable"] is False
@@ -182,7 +181,7 @@ def test_external_preview_rejection_preserves_core_reason_at_gateway_boundary(
     assert details["errorCode"] == "scene_clean"
     assert details["mutationStarted"] is False
     assert details["committed"] is False
-    assert details["commitState"] == "not_started"
+    assert details["status"] == "not_executed"
     assert details["rawResult"]["message"] == "The active scene is clean."
 
 
@@ -227,7 +226,7 @@ def test_external_preview_rejection_exposes_nested_unity_core_reason(
     assert rejected["errorDetails"]["errorCode"] == "current_scene_save_rejected"
     assert rejected["errorDetails"]["rawResult"]["message"] == rejected["error"]
     assert rejected["errorDetails"]["mutationStarted"] is False
-    assert rejected["errorDetails"]["commitState"] == "not_started"
+    assert rejected["errorDetails"]["status"] == "not_executed"
 
 
 def test_apply_receipt_requires_committed_clean_scene_and_unchanged_metadata(tmp_path: Path) -> None:
@@ -250,12 +249,12 @@ def test_apply_receipt_requires_committed_clean_scene_and_unchanged_metadata(tmp
         "sceneIsDirty": False,
         "scenePath": arguments["scenePath"],
         "sceneGuid": arguments["expectedSceneGuid"],
-        "sceneHierarchyDigest": arguments["expectedSceneHierarchyDigest"],
+        "sceneHierarchyDigest": "a" * 64,
         "sceneFileDigestAfter": "f" * 64,
         "sceneFileIdentityAfter": "0" * 64,
-        "sceneMetaDigestAfter": arguments["expectedSceneMetaDigestBefore"],
-        "sceneMetaIdentityAfter": arguments["expectedSceneMetaIdentityBefore"],
-        "previewDigest": arguments["expectedPreviewDigest"],
+        "sceneMetaDigestAfter": "d" * 64,
+        "sceneMetaIdentityAfter": "e" * 64,
+        "previewDigest": "c" * 64,
     }
     assert validate_apply_result(arguments, payload) == payload
 

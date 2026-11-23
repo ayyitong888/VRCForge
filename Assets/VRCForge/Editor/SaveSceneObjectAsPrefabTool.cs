@@ -27,13 +27,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected source scene GUID.", IsRequired = false)] public string expectedSourceSceneGuid { get; set; } = "";
             [VRCForgeInput("Expected source scene handle.", IsRequired = false)] public int? expectedSourceSceneHandle { get; set; }
             [VRCForgeInput("Expected source object identity.", IsRequired = false)] public string expectedSourceObjectId { get; set; } = "";
-            [VRCForgeInput("Expected source hierarchy digest.", IsRequired = false)] public string expectedSourceHierarchyDigest { get; set; } = "";
             [VRCForgeInput("Expected prefab parent-folder GUID.", IsRequired = false)] public string expectedPrefabParentFolderGuid { get; set; } = "";
-            [VRCForgeInput("Expected prefab parent-folder identity.", IsRequired = false)] public string expectedPrefabParentFolderIdentity { get; set; } = "";
             [VRCForgeInput("Expected staging-root GUID.", IsRequired = false)] public string expectedStagingRootGuid { get; set; } = "";
-            [VRCForgeInput("Expected staging-root identity.", IsRequired = false)] public string expectedStagingRootIdentity { get; set; } = "";
             [VRCForgeInput("Expected fixed staging policy.", IsRequired = false)] public string expectedStagingPolicy { get; set; } = "";
-            [VRCForgeInput("Expected preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)

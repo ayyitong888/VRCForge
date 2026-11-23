@@ -166,7 +166,6 @@ def test_stage1_preview_receipt_binds_only_expected_fields(tmp_path: Path) -> No
             },
         )
         assert prepared["arguments"]["expectedFixtureIdentity"] == "exact"
-        assert prepared["arguments"]["expectedPreviewDigest"] == "a" * 64
         assert prepared["arguments"]["preview"] is False
         assert approval["requiresExplicitUserApproval"] is True
 
@@ -192,10 +191,9 @@ def test_stage1_core_sources_keep_preview_nonmutating_and_identity_fail_closed()
     assert scene.index('if (preview)') < scene.index('EditorSceneManager.SaveScene(scene')
     assert "The transition would drop dirty scene changes" in scene
     assert "overwrite is unsupported" in scene
-    assert "expectedSceneSetupDigest" in scene and "expectedOpenSceneStateDigest" in scene
 
     assert texture.index("if (preview)") < texture.index("FileMode.CreateNew")
-    assert "expectedSourceHash" in texture and "expectedPreviewDigest" in texture
+    assert "expectedSourceHash" in texture
     assert "outsideAndProtectedPixelsUnchanged = true" in texture
     assert "alphaUnchanged = true" in texture
     assert "inpaint" not in texture.casefold()

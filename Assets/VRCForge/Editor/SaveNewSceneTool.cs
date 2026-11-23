@@ -28,15 +28,7 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("Exact new scene asset path below Assets.", IsRequired = true)] public string scenePath { get; set; } = "";
             [VRCForgeInput("Return a non-mutating CreateNew preview.", IsRequired = false)] public bool? preview { get; set; } = false;
-            [VRCForgeInput("Expected active Unity project root from preview.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Expected unsaved scene handle.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
-            [VRCForgeInput("Expected unsaved scene name.", IsRequired = false)] public string expectedSceneName { get; set; } = "";
-            [VRCForgeInput("Expected unsaved-scene dirty flag.", IsRequired = false)] public bool? expectedSceneWasDirty { get; set; }
-            [VRCForgeInput("Expected root object count.", IsRequired = false)] public int? expectedRootObjectCount { get; set; }
-            [VRCForgeInput("Expected complete scene hierarchy digest.", IsRequired = false)] public string expectedSceneHierarchyDigest { get; set; } = "";
-            [VRCForgeInput("Expected project-wide dirty asset paths captured by preview.", IsRequired = false)] public string[] expectedDirtyAssetPaths { get; set; } = Array.Empty<string>();
-            [VRCForgeInput("Expected dirty asset set digest.", IsRequired = false)] public string expectedDirtyAssetDigest { get; set; } = "";
-            [VRCForgeInput("Expected authoritative preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
+            [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
@@ -55,7 +47,7 @@ namespace VRCForge.Editor
                         snapshot.ToPayload(true));
                 }
 
-                VerifyExpected(parameters, snapshot);
+                VerifyExpected(parameters);
                 if (!EditorSceneManager.SaveScene(snapshot.Scene, snapshot.ScenePath, false))
                 {
                     mutationStarted = SceneObjectCopyCore.AssetOrMetaExists(snapshot.ScenePath)
@@ -72,17 +64,17 @@ namespace VRCForge.Editor
                     ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(
                     snapshot.ScenePath,
-                    "new scene asset");
+                    "new scene asset",
+                    includeContentDigests: false);
                 var loaded = SceneManager.GetSceneByPath(snapshot.ScenePath);
                 if (!loaded.IsValid()
                     || !loaded.isLoaded
-                    || loaded.handle != snapshot.SceneHandle
                     || loaded.isDirty
-                    || ComputeSceneHierarchyDigest(loaded) != snapshot.SceneHierarchyDigest)
+                    || !SceneObjectCopyCore.AssetPathExists(snapshot.ScenePath))
                 {
                     return MutationFailure(
                         "scene_readback_failed",
-                        "The new scene asset was saved, but its loaded readback did not match the approved scene.",
+                        "The new scene asset was saved, but its loaded readback could not confirm a clean saved scene.",
                         true);
                 }
 
@@ -112,7 +104,7 @@ namespace VRCForge.Editor
                         dirtyAssetDigest = snapshot.DirtyAssetDigest,
                         saveScope = "scene_and_project_wide_assets",
                         rootObjectCount = loaded.rootCount,
-                        sceneHierarchyDigest = snapshot.SceneHierarchyDigest,
+                        sceneHierarchyDigest = ComputeSceneHierarchyDigest(loaded),
                         sceneFileDigest = evidence.File.Digest,
                         sceneFileIdentity = evidence.File.Identity,
                         sceneMetaDigest = evidence.Meta.Digest,
@@ -122,6 +114,10 @@ namespace VRCForge.Editor
             }
             catch (SceneObjectCopyException exception)
             {
+                if (!mutationStarted && exception.TargetChanged)
+                {
+                    return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
+                }
                 return VRCForgeToolResult.Failed(
                     "scene_save_rejected",
                     new
@@ -189,27 +185,13 @@ namespace VRCForge.Editor
             return snapshot;
         }
 
-        private static void VerifyExpected(JObject parameters, SceneSaveSnapshot snapshot)
+        private static void VerifyExpected(JObject parameters)
         {
-            if (!SceneObjectCopyCore.MatchesCurrentProject(parameters["expectedProjectPath"]?.ToString() ?? string.Empty)
-                || parameters["expectedSceneHandle"]?.Type != JTokenType.Integer
-                || parameters["expectedSceneHandle"].Value<int>() != snapshot.SceneHandle
-                || parameters["expectedSceneName"]?.Type != JTokenType.String
-                || parameters["expectedSceneName"].ToString() != snapshot.SceneName
-                || parameters["expectedSceneWasDirty"]?.Type != JTokenType.Boolean
-                || parameters["expectedSceneWasDirty"].Value<bool>() != snapshot.SceneWasDirty
-                || parameters["expectedRootObjectCount"]?.Type != JTokenType.Integer
-                || parameters["expectedRootObjectCount"].Value<int>() != snapshot.RootObjectCount
-                || !IsLowerHex(parameters["expectedSceneHierarchyDigest"]?.ToString(), 64)
-                || parameters["expectedSceneHierarchyDigest"].ToString() != snapshot.SceneHierarchyDigest
-                || parameters["expectedDirtyAssetPaths"]?.Type != JTokenType.Array
-                || !parameters["expectedDirtyAssetPaths"].Values<string>().SequenceEqual(snapshot.DirtyAssetPaths)
-                || !IsLowerHex(parameters["expectedDirtyAssetDigest"]?.ToString(), 64)
-                || parameters["expectedDirtyAssetDigest"].ToString() != snapshot.DirtyAssetDigest
-                || !IsLowerHex(parameters["expectedPreviewDigest"]?.ToString(), 64)
-                || parameters["expectedPreviewDigest"].ToString() != snapshot.PreviewDigest)
+            var expectedProjectPath = parameters["expectedProjectPath"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedProjectPath)
+                && !SceneObjectCopyCore.MatchesCurrentProject(expectedProjectPath))
             {
-                throw new SceneObjectCopyException("The unsaved scene or destination changed after preview.");
+                throw new SceneObjectCopyException("The active Unity project changed before saving.", false, true);
             }
         }
 
@@ -379,19 +361,8 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("Exact existing active scene path below Assets.", IsRequired = true)] public string scenePath { get; set; } = "";
             [VRCForgeInput("Return a non-mutating current-scene save preview.", IsRequired = false)] public bool? preview { get; set; } = false;
-            [VRCForgeInput("Expected active Unity project root from preview.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Expected active scene handle.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
-            [VRCForgeInput("Expected active scene name.", IsRequired = false)] public string expectedSceneName { get; set; } = "";
-            [VRCForgeInput("Expected dirty flag before saving.", IsRequired = false)] public bool? expectedSceneWasDirty { get; set; }
-            [VRCForgeInput("Expected open project scene count.", IsRequired = false)] public int? expectedOpenSceneCount { get; set; }
-            [VRCForgeInput("Expected root object count.", IsRequired = false)] public int? expectedRootObjectCount { get; set; }
-            [VRCForgeInput("Expected complete in-memory hierarchy digest.", IsRequired = false)] public string expectedSceneHierarchyDigest { get; set; } = "";
+            [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected existing scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
-            [VRCForgeInput("Expected on-disk scene digest before saving.", IsRequired = false)] public string expectedSceneFileDigestBefore { get; set; } = "";
-            [VRCForgeInput("Expected on-disk scene identity before saving.", IsRequired = false)] public string expectedSceneFileIdentityBefore { get; set; } = "";
-            [VRCForgeInput("Expected scene metadata digest before saving.", IsRequired = false)] public string expectedSceneMetaDigestBefore { get; set; } = "";
-            [VRCForgeInput("Expected scene metadata identity before saving.", IsRequired = false)] public string expectedSceneMetaIdentityBefore { get; set; } = "";
-            [VRCForgeInput("Expected authoritative preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
@@ -425,21 +396,18 @@ namespace VRCForge.Editor
 
                 var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(
                     snapshot.ScenePath,
-                    "saved current scene");
+                    "saved current scene",
+                    includeContentDigests: false);
                 var loaded = SceneManager.GetSceneByPath(snapshot.ScenePath);
                 if (!loaded.IsValid()
                     || !loaded.isLoaded
-                    || loaded.handle != snapshot.SceneHandle
                     || loaded.isDirty
-                    || loaded.rootCount != snapshot.RootObjectCount
-                    || ComputeSceneHierarchyDigest(loaded) != snapshot.SceneHierarchyDigest
-                    || evidence.Guid != snapshot.SceneGuid
-                    || evidence.Meta.Digest != snapshot.SceneMetaDigestBefore
-                    || evidence.Meta.Identity != snapshot.SceneMetaIdentityBefore)
+                    || !SceneObjectCopyCore.AssetPathExists(snapshot.ScenePath)
+                    || evidence.Guid != snapshot.SceneGuid)
                 {
                     return MutationFailure(
                         "current_scene_readback_failed",
-                        "The current scene save completed, but persisted readback did not match the approved in-memory scene.",
+                        "The current scene save completed, but readback could not confirm the clean saved scene.",
                         true);
                 }
 
@@ -468,7 +436,7 @@ namespace VRCForge.Editor
                         sceneIsDirty = loaded.isDirty,
                         openSceneCount = snapshot.OpenSceneCount,
                         rootObjectCount = loaded.rootCount,
-                        sceneHierarchyDigest = snapshot.SceneHierarchyDigest,
+                        sceneHierarchyDigest = ComputeSceneHierarchyDigest(loaded),
                         sceneFileDigestAfter = evidence.File.Digest,
                         sceneFileIdentityAfter = evidence.File.Identity,
                         sceneMetaDigestAfter = evidence.Meta.Digest,
@@ -478,6 +446,10 @@ namespace VRCForge.Editor
             }
             catch (SceneObjectCopyException exception)
             {
+                if (!mutationStarted && exception.TargetChanged)
+                {
+                    return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
+                }
                 return VRCForgeToolResult.Failed(
                     "current_scene_save_rejected",
                     new
@@ -547,33 +519,18 @@ namespace VRCForge.Editor
 
         private static void VerifyExpected(JObject parameters, CurrentSceneSaveSnapshot snapshot)
         {
-            if (!SceneObjectCopyCore.MatchesCurrentProject(parameters["expectedProjectPath"]?.ToString() ?? string.Empty)
-                || parameters["expectedSceneHandle"]?.Type != JTokenType.Integer
-                || parameters["expectedSceneHandle"].Value<int>() != snapshot.SceneHandle
-                || parameters["expectedSceneName"]?.Type != JTokenType.String
-                || parameters["expectedSceneName"].ToString() != snapshot.SceneName
-                || parameters["expectedSceneWasDirty"]?.Type != JTokenType.Boolean
-                || !parameters["expectedSceneWasDirty"].Value<bool>()
-                || parameters["expectedOpenSceneCount"]?.Type != JTokenType.Integer
-                || parameters["expectedOpenSceneCount"].Value<int>() != snapshot.OpenSceneCount
-                || parameters["expectedRootObjectCount"]?.Type != JTokenType.Integer
-                || parameters["expectedRootObjectCount"].Value<int>() != snapshot.RootObjectCount
-                || !ExpectedHex(parameters, "expectedSceneHierarchyDigest", snapshot.SceneHierarchyDigest, 64)
-                || !ExpectedHex(parameters, "expectedSceneGuid", snapshot.SceneGuid, 32)
-                || !ExpectedHex(parameters, "expectedSceneFileDigestBefore", snapshot.SceneFileDigestBefore, 64)
-                || !ExpectedHex(parameters, "expectedSceneFileIdentityBefore", snapshot.SceneFileIdentityBefore, 64)
-                || !ExpectedHex(parameters, "expectedSceneMetaDigestBefore", snapshot.SceneMetaDigestBefore, 64)
-                || !ExpectedHex(parameters, "expectedSceneMetaIdentityBefore", snapshot.SceneMetaIdentityBefore, 64)
-                || !ExpectedHex(parameters, "expectedPreviewDigest", snapshot.PreviewDigest, 64))
+            var expectedProjectPath = parameters["expectedProjectPath"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedProjectPath)
+                && !SceneObjectCopyCore.MatchesCurrentProject(expectedProjectPath))
             {
-                throw new SceneObjectCopyException("The current dirty scene changed after preview.");
+                throw new SceneObjectCopyException("The active Unity project changed before saving.", false, true);
             }
-        }
-
-        private static bool ExpectedHex(JObject parameters, string name, string expected, int length)
-        {
-            var value = parameters[name]?.ToString() ?? string.Empty;
-            return IsLowerHex(value, length) && value == expected;
+            var expectedGuid = parameters["expectedSceneGuid"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedGuid)
+                && !string.Equals(expectedGuid, snapshot.SceneGuid, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SceneObjectCopyException("The target scene GUID changed before saving.", false, true);
+            }
         }
 
         private static object MutationFailure(string code, string message, bool mutationStarted, Exception exception = null)

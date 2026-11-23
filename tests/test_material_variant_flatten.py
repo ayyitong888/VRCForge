@@ -14,10 +14,10 @@ def test_flatten_preview_and_write_share_exact_core_arguments():
     args = {"projectPath": "D:/Project", "assetPath": "Assets/Clothes.mat", "preview": True}
     jsonschema.validate(args, UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_preview_material_variant_flatten"])
     jsonschema.validate(args, EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_flatten_material_variant"])
-    wrapper = build_wrapper_arguments({**args, "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32, "expectedDependencyHash": "hash", "expectedFileDigest": "b" * 64})
+    wrapper = build_wrapper_arguments({**args, "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32, "expectedDependencyHash": "hash"})
     assert wrapper == {"toolName": TOOL_NAME, "projectPath": "D:/Project", "preview": True, "executionTarget": {"scope": "project"}, "arguments": {
         "assetPath": "Assets/Clothes.mat", "preview": True, "expectedGuid": "a" * 32,
-        "expectedDependencyHash": "hash", "expectedFileDigest": "b" * 64,
+        "expectedDependencyHash": "hash",
     }}
 
 
@@ -40,12 +40,11 @@ def test_approved_plan_carries_exact_preview_identity_and_false_preview():
     wrapper = build_wrapper_arguments({
         "projectPath": "D:/Project", "assetPath": "Assets/Clothes.mat", "preview": False,
         "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32,
-        "expectedDependencyHash": "hash", "expectedFileDigest": "b" * 64,
+        "expectedDependencyHash": "hash",
     })
     plan = dashboard_server.build_unity_mcp_write_execution_plan(wrapper)
     assert plan == [(TOOL_NAME, {"assetPath": "Assets/Clothes.mat", "preview": False,
-                                  "expectedGuid": "a" * 32, "expectedDependencyHash": "hash",
-                                  "expectedFileDigest": "b" * 64})]
+                                  "expectedGuid": "a" * 32, "expectedDependencyHash": "hash"})]
 
 
 def test_flatten_is_explicitly_registered_in_preview_and_approved_write_lanes():

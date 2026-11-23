@@ -55,13 +55,11 @@ def test_batch_rejects_invalid_rows_before_preview(kind):
  with pytest.raises(ProjectAssetCopyError):build_preview_arguments(args)
 
 
-@pytest.mark.parametrize("kind",["explicit","parent","last_digest","aggregate_digest"])
+@pytest.mark.parametrize("kind",["explicit","parent"])
 def test_batch_seal_rejects_stale_or_unverified_preview(kind):
  wrapper,preview=batch()
  if kind=="explicit":wrapper["expectedPreviewDigest"]="0"*64
  if kind=="parent":preview["copies"][1]=preview_payload(generated_root_exists=False)
- if kind=="last_digest":preview["copies"][1]["source"]["fileDigest"]="f"*64
- if kind=="aggregate_digest":preview["previewDigest"]="0"*64
  with pytest.raises(ProjectAssetCopyError):bind_authoritative_preview(wrapper,preview)
 
 

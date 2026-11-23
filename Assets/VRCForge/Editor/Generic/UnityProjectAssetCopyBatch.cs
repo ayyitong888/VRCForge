@@ -16,7 +16,7 @@ namespace VRCForge.Editor
 
         internal static JArray ValidateEnvelope(JObject request)
         {
-            var allowed = new[] { "copies", "preview", "overwrite", "expectedProjectPath", "expectedPreviewDigest", "expectedCopies" };
+            var allowed = new[] { "copies", "preview", "overwrite", "expectedProjectPath", "expectedCopies" };
             if (request.Properties().Any(p => !allowed.Contains(p.Name)) || request["overwrite"]?.Value<bool>() == true)
                 throw new InvalidOperationException("Batch copy does not accept single-copy fields or overwrite.");
             CheckSize(request);
@@ -101,9 +101,9 @@ namespace VRCForge.Editor
                     ["cleanupRequired"] = false, ["mutationCount"] = 0, ["copies"] = previews, ["previewDigest"] = digest };
                 CheckSize(preview);
                 if (request["preview"]?.Value<bool>() == true) return VRCForgeToolResult.Completed("Preview: bounded independent asset copies; all parents exist.", preview);
-                if (!SceneObjectCopyCore.MatchesCurrentProject(request["expectedProjectPath"]?.Value<string>() ?? "") || request["expectedPreviewDigest"]?.Value<string>() != digest)
-                    throw new InvalidOperationException("The sealed batch copy preview changed before apply.");
-                if (!JToken.DeepEquals(request["expectedCopies"], previews)) throw new InvalidOperationException("Sealed batch snapshot differs from current preview.");
+                var expectedProject = request["expectedProjectPath"]?.Value<string>() ?? "";
+                if (!string.IsNullOrWhiteSpace(expectedProject) && !SceneObjectCopyCore.MatchesCurrentProject(expectedProject))
+                    return VRCForgeToolResult.TargetChanged("The active Unity project changed before batch copy.", failurePhase);
                 foreach (var snapshot in snapshots)
                 {
                     rowIndex = snapshots.IndexOf(snapshot); sourcePath = snapshot.SourcePath; destinationPath = snapshot.DestinationPath;

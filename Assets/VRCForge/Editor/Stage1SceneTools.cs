@@ -44,28 +44,25 @@ namespace VRCForge.Editor
                 && value.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
         }
 
-        internal static void RequireExpected(JObject p, string name, string value, int length = -1)
+        internal static void RequireProject(JObject p)
         {
-            var actual = p["expected" + name];
-            var text = actual?.ToString() ?? string.Empty;
-            if (actual == null || actual.Type != JTokenType.String
-                || (length > 0 && !IsHex(text, length))
-                || !string.Equals(text, value ?? string.Empty, StringComparison.Ordinal))
-                throw new SceneObjectCopyException("The approved scene preview evidence changed before apply.");
+            var expected = p?["expectedProjectPath"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expected) && !SceneObjectCopyCore.MatchesCurrentProject(expected))
+                throw new SceneObjectCopyException("The selected Unity project does not match the active editor instance.", false, true);
+        }
+
+        internal static void RequireOptionalGuid(JObject p, string name, string value)
+        {
+            var actual = p?[name]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(actual) && !string.Equals(actual, value ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+                throw new SceneObjectCopyException($"Target scene changed before execution ({name}).", false, true);
         }
 
         internal static void RequireExpectedBool(JObject p, string name, bool value)
         {
             var actual = p["expected" + name];
-            if (actual == null || actual.Type != JTokenType.Boolean || actual.Value<bool>() != value)
-                throw new SceneObjectCopyException("The approved scene dirty-state evidence changed before apply.");
-        }
-
-        internal static void RequireExpectedInt(JObject p, string name, int value)
-        {
-            var actual = p["expected" + name];
-            if (actual == null || actual.Type != JTokenType.Integer || actual.Value<int>() != value)
-                throw new SceneObjectCopyException("The approved scene identity changed before apply.");
+            if (actual != null && actual.Type == JTokenType.Boolean && actual.Value<bool>() != value)
+                throw new SceneObjectCopyException($"Target scene state changed before execution (expected{name}).", false, true);
         }
 
         internal static string SetupDigest()
@@ -186,19 +183,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Absent destination scene path for save_as.", IsRequired = false)] public string destinationScenePath { get; set; } = "";
             [VRCForgeInput("Also save all modified project assets. Default false saves only the active scene.", IsRequired = false)] public bool? saveProjectAssets { get; set; } = false;
             [VRCForgeInput("Return a non-mutating preview.", IsRequired = false)] public bool? preview { get; set; } = false;
-            [VRCForgeInput("Expected active Unity project root from preview.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Expected preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
-            [VRCForgeInput("Expected scene handle.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
+            [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
-            [VRCForgeInput("Scene disk version captured by preview.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
-            [VRCForgeInput("Pending scene hierarchy digest captured by preview.", IsRequired = false)] public string expectedSceneHierarchyDigest { get; set; }
-            [VRCForgeInput("Expected scene file digest.", IsRequired = false)] public string expectedSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected scene file identity.", IsRequired = false)] public string expectedSceneFileIdentity { get; set; } = "";
-            [VRCForgeInput("Expected scene metadata digest.", IsRequired = false)] public string expectedSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Expected scene metadata identity.", IsRequired = false)] public string expectedSceneMetaIdentity { get; set; } = "";
-            [VRCForgeInput("Expected scene manager setup digest.", IsRequired = false)] public string expectedSceneSetupDigest { get; set; } = "";
-            [VRCForgeInput("Expected open-scene state digest.", IsRequired = false)] public string expectedOpenSceneStateDigest { get; set; } = "";
-            [VRCForgeInput("Expected dirty flag.", IsRequired = false)] public bool? expectedSceneDirty { get; set; }
         }
 
         public static object HandleCommand(JObject p)
@@ -222,81 +208,25 @@ namespace VRCForge.Editor
                 if (action == "save_as" && SceneObjectCopyCore.AssetOrMetaExists(destination))
                     throw new SceneObjectCopyException("The save_as destination or its metadata exists; overwrite is unsupported.");
                 if (action == "save_as") Stage1SceneToolCore.RequireDestinationParentExists(destination, action);
-                var savesExistingScene = action == "save";
-                StableAssetEvidence evidence;
-                if (!savesExistingScene && !preview)
-                {
-                    // Save As serializes the loaded source into a new asset. Reuse the
-                    // approved source file facts and resolve the current live scene GUID.
-                    evidence = new StableAssetEvidence
-                    {
-                        Guid = AssetDatabase.AssetPathToGUID(scenePath, AssetPathToGUIDOptions.OnlyExistingAssets),
-                        File = new StableFileEvidence
-                        {
-                            Digest = parameters["expectedSceneFileDigest"]?.Value<string>(),
-                            Identity = parameters["expectedSceneFileIdentity"]?.Value<string>()
-                        },
-                        Meta = new StableFileEvidence
-                        {
-                            Digest = parameters["expectedSceneMetaDigest"]?.Value<string>(),
-                            Identity = parameters["expectedSceneMetaIdentity"]?.Value<string>()
-                        }
-                    };
-                }
-                else
-                {
-                    evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "scene asset",
-                        captureFileVersion: savesExistingScene,
-                        expectedFileVersion: savesExistingScene && !preview ? parameters["expectedSceneFileVersion"]?.Value<string>() : null,
-                        expectedFileDigest: savesExistingScene && !preview ? parameters["expectedSceneFileDigest"]?.Value<string>() : null,
-                        approvedMetadata: savesExistingScene && !preview ? SceneObjectCopyCore.SceneMetadataFromApproval(parameters) : null);
-                }
-                var hierarchy = Stage1SceneToolCore.HierarchyDigest(scene);
-                if (savesExistingScene && !preview
-                    && ((parameters["expectedSceneDirty"]?.Value<bool?>() is bool expectedDirty && expectedDirty != scene.isDirty)
-                        || (parameters["expectedSceneHierarchyDigest"]?.Value<string>() is string expectedHierarchy && expectedHierarchy != hierarchy)))
-                    throw new SceneObjectCopyException(SceneObjectCopyCore.SceneChangedAfterPreview);
-                var setup = Stage1SceneToolCore.SetupDigest();
-                var open = Stage1SceneToolCore.OpenStateDigest();
+                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "scene asset", includeContentDigests: false);
                 var dirtyAssets = saveProjectAssets ? DirtyAssets() : Array.Empty<UnityEngine.Object>();
-                var assetState = string.Join("|", dirtyAssets.Select(asset => AssetDatabase.GetAssetPath(asset) + ":" + asset.GetInstanceID() + ":" + EditorUtility.GetDirtyCount(asset)));
-                var digest = Stage1SceneToolCore.Digest(new[] { Stage1SceneToolCore.SaveSchema, action, project, scenePath, destination, saveProjectAssets ? "true" : "false", scene.handle.ToString(CultureInfo.InvariantCulture), scene.isDirty ? "true" : "false", evidence.Guid, evidence.FileVersion ?? string.Empty, evidence.File.Digest, evidence.File.Identity, evidence.Meta.Digest, evidence.Meta.Identity, hierarchy, setup, open, assetState });
                 var binding = new Dictionary<string, object>
                 {
-                    ["expectedSceneHandle"] = scene.handle, ["expectedSceneGuid"] = evidence.Guid,
-                    ["expectedSceneFileDigest"] = evidence.File.Digest, ["expectedSceneFileIdentity"] = evidence.File.Identity,
-                    ["expectedSceneMetaDigest"] = evidence.Meta.Digest, ["expectedSceneMetaIdentity"] = evidence.Meta.Identity,
-                    ["expectedSceneDirty"] = scene.isDirty,
-                    ["expectedSceneSetupDigest"] = setup,
-                    ["expectedOpenSceneStateDigest"] = open
+                    ["expectedProjectPath"] = project,
+                    ["expectedSceneGuid"] = evidence.Guid,
                 };
-                if (savesExistingScene)
-                {
-                    binding["expectedSceneFileVersion"] = evidence.FileVersion ?? string.Empty;
-                    binding["expectedSceneHierarchyDigest"] = hierarchy;
-                }
                 if (preview)
-                    return VRCForgeToolResult.Completed("Scene save preview completed.", SavePayload(action, project, scenePath, destination, digest, binding, scene, evidence, hierarchy, setup, open, saveProjectAssets));
+                    return VRCForgeToolResult.Completed("Scene save preview completed.", SavePayload(action, project, scenePath, destination, string.Empty, binding, scene, evidence, string.Empty, string.Empty, string.Empty, saveProjectAssets));
 
-                Stage1SceneToolCore.RequireExpected(parameters, "ProjectPath", project);
-                Stage1SceneToolCore.RequireExpected(parameters, "PreviewDigest", digest, 64);
-                Stage1SceneToolCore.RequireExpectedInt(parameters, "SceneHandle", scene.handle);
-                Stage1SceneToolCore.RequireExpected(parameters, "SceneGuid", evidence.Guid, 32);
-                Stage1SceneToolCore.RequireExpected(parameters, "SceneFileDigest", evidence.File.Digest, 64);
-                Stage1SceneToolCore.RequireExpected(parameters, "SceneFileIdentity", evidence.File.Identity, 64);
-                Stage1SceneToolCore.RequireExpected(parameters, "SceneMetaDigest", evidence.Meta.Digest, 64);
-                Stage1SceneToolCore.RequireExpected(parameters, "SceneMetaIdentity", evidence.Meta.Identity, 64);
-                Stage1SceneToolCore.RequireExpected(parameters, "SceneSetupDigest", setup);
-                Stage1SceneToolCore.RequireExpected(parameters, "OpenSceneStateDigest", open);
-                Stage1SceneToolCore.RequireExpectedBool(parameters, "SceneDirty", scene.isDirty);
+                Stage1SceneToolCore.RequireProject(parameters);
+                Stage1SceneToolCore.RequireOptionalGuid(parameters, "expectedSceneGuid", evidence.Guid);
                 if (action == "save" && !scene.isDirty && dirtyAssets.Length == 0)
-                    return VRCForgeToolResult.Completed("No requested scene or project assets need saving.", SavePayload(action, project, scenePath, destination, digest, binding, scene, evidence, hierarchy, setup, open, saveProjectAssets, false, true));
+                    return VRCForgeToolResult.Completed("No requested scene or project assets need saving.", SavePayload(action, project, scenePath, destination, string.Empty, binding, scene, evidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, false, true));
                 if (action == "save_as" && SceneObjectCopyCore.AssetOrMetaExists(destination)) throw new SceneObjectCopyException("The save_as destination appeared after preview; overwrite is unsupported.");
                 if (action == "save_as") Stage1SceneToolCore.RequireDestinationParentExists(destination, action);
                 mutationStarted = true;
                 if ((action == "save_as" || scene.isDirty) && !EditorSceneManager.SaveScene(scene, action == "save_as" ? destination : scenePath, false))
                     throw new SceneObjectCopyException("Unity did not confirm the scene save.");
-                // Project-wide asset saves require their own explicit scope in the approved preview.
                 if (saveProjectAssets)
                 {
                     AssetDatabase.SaveAssets();
@@ -306,15 +236,17 @@ namespace VRCForge.Editor
                 {
                     AssetDatabase.ImportAsset(destination, ImportAssetOptions.ForceSynchronousImport);
                 }
-                var loaded = SceneManager.GetSceneByPath(action == "save_as" ? destination : scenePath);
-                var afterEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(action == "save_as" ? destination : scenePath, "saved scene asset",
-                    approvedMetadata: savesExistingScene ? SceneObjectCopyCore.SceneMetadata(evidence.Guid, evidence.Meta.Digest, evidence.Meta.Identity) : null);
-                if (!loaded.IsValid() || !loaded.isLoaded || loaded.isDirty || Stage1SceneToolCore.HierarchyDigest(loaded) != hierarchy)
-                    throw new SceneObjectCopyException("Scene save readback did not match the approved scene.");
-                return VRCForgeToolResult.Completed("Scene save committed and verified.", SavePayload(action, project, scenePath, destination, digest, binding, loaded, afterEvidence, hierarchy, Stage1SceneToolCore.SetupDigest(), Stage1SceneToolCore.OpenStateDigest(), saveProjectAssets, true, false));
+                var targetScenePath = action == "save_as" ? destination : scenePath;
+                var loaded = SceneManager.GetSceneByPath(targetScenePath);
+                var afterEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(targetScenePath, "saved scene asset", includeContentDigests: false);
+                if (!loaded.IsValid() || !loaded.isLoaded || loaded.isDirty || !SceneObjectCopyCore.AssetPathExists(targetScenePath))
+                    throw new SceneObjectCopyException("Scene save readback could not confirm a clean saved scene.");
+                return VRCForgeToolResult.Completed("Scene save committed and verified.", SavePayload(action, project, scenePath, destination, string.Empty, binding, loaded, afterEvidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, true, false));
             }
             catch (Exception ex)
             {
+                if (!mutationStarted && ex is SceneObjectCopyException controlled && controlled.TargetChanged)
+                    return VRCForgeToolResult.TargetChanged(controlled.Message, "write_preflight");
                 return VRCForgeToolResult.FailedWithException(mutationStarted ? "scene_save_failed_after_mutation" : "scene_save_rejected",
                     ex.Message,
                     ex,
@@ -355,16 +287,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact scene path below Assets.", IsRequired = false)] public string scenePath { get; set; } = "";
             [VRCForgeInput("Absent destination for new_saved.", IsRequired = false)] public string destinationScenePath { get; set; } = "";
             [VRCForgeInput("Return a non-mutating preview.", IsRequired = false)] public bool? preview { get; set; } = false;
-            [VRCForgeInput("Expected active Unity project root from preview.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Expected preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
-            [VRCForgeInput("Expected scene manager setup digest.", IsRequired = false)] public string expectedSceneSetupDigest { get; set; } = "";
-            [VRCForgeInput("Expected open-scene state digest.", IsRequired = false)] public string expectedOpenSceneStateDigest { get; set; } = "";
+            [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected destination absent assertion.", IsRequired = false)] public bool? expectedDestinationAbsent { get; set; }
             [VRCForgeInput("Expected target Scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
-            [VRCForgeInput("Expected target Scene file digest.", IsRequired = false)] public string expectedSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected target Scene file identity.", IsRequired = false)] public string expectedSceneFileIdentity { get; set; } = "";
-            [VRCForgeInput("Expected target Scene metadata digest.", IsRequired = false)] public string expectedSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Expected target Scene metadata identity.", IsRequired = false)] public string expectedSceneMetaIdentity { get; set; } = "";
         }
 
         public static object HandleCommand(JObject p)
@@ -391,34 +316,19 @@ namespace VRCForge.Editor
                 var loadedSceneOnly = action == "set_active" || action == "unload";
                 StableAssetEvidence targetEvidence = null;
                 if (action != "new_saved" && !loadedSceneOnly)
-                    targetEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "transition scene asset");
-                var setup = Stage1SceneToolCore.SetupDigest();
-                var open = Stage1SceneToolCore.OpenStateDigest();
-                var absent = action == "new_saved" && !SceneObjectCopyCore.AssetOrMetaExists(destination);
-                var digest = Stage1SceneToolCore.Digest(new[] { Stage1SceneToolCore.TransitionSchema, action, project, path, destination, setup, open, absent ? "true" : "false", targetEvidence == null ? "" : targetEvidence.Guid, targetEvidence == null ? "" : targetEvidence.File.Digest, targetEvidence == null ? "" : targetEvidence.File.Identity, targetEvidence == null ? "" : targetEvidence.Meta.Digest, targetEvidence == null ? "" : targetEvidence.Meta.Identity });
-                var binding = new Dictionary<string, object> { ["expectedSceneSetupDigest"] = setup, ["expectedOpenSceneStateDigest"] = open };
+                    targetEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "transition scene asset", includeContentDigests: false);
+                var binding = new Dictionary<string, object> { ["expectedProjectPath"] = project };
                 if (action == "new_saved") binding["expectedDestinationAbsent"] = true;
                 if (targetEvidence != null)
                 {
                     binding["expectedSceneGuid"] = targetEvidence.Guid;
-                    binding["expectedSceneFileDigest"] = targetEvidence.File.Digest;
-                    binding["expectedSceneFileIdentity"] = targetEvidence.File.Identity;
-                    binding["expectedSceneMetaDigest"] = targetEvidence.Meta.Digest;
-                    binding["expectedSceneMetaIdentity"] = targetEvidence.Meta.Identity;
                 }
                 if (parameters["preview"]?.Value<bool?>() ?? false)
-                    return VRCForgeToolResult.Completed("Scene transition preview completed.", TransitionPayload(action, project, path, destination, digest, binding, setup, open, false, new { }));
-                Stage1SceneToolCore.RequireExpected(parameters, "ProjectPath", project);
-                Stage1SceneToolCore.RequireExpected(parameters, "PreviewDigest", digest, 64);
-                Stage1SceneToolCore.RequireExpected(parameters, "SceneSetupDigest", setup, 64);
-                Stage1SceneToolCore.RequireExpected(parameters, "OpenSceneStateDigest", open, 64);
+                    return VRCForgeToolResult.Completed("Scene transition preview completed.", TransitionPayload(action, project, path, destination, string.Empty, binding, string.Empty, string.Empty, false, new { }));
+                Stage1SceneToolCore.RequireProject(parameters);
                 if (targetEvidence != null)
                 {
-                    Stage1SceneToolCore.RequireExpected(parameters, "SceneGuid", targetEvidence.Guid, 32);
-                    Stage1SceneToolCore.RequireExpected(parameters, "SceneFileDigest", targetEvidence.File.Digest, 64);
-                    Stage1SceneToolCore.RequireExpected(parameters, "SceneFileIdentity", targetEvidence.File.Identity, 64);
-                    Stage1SceneToolCore.RequireExpected(parameters, "SceneMetaDigest", targetEvidence.Meta.Digest, 64);
-                    Stage1SceneToolCore.RequireExpected(parameters, "SceneMetaIdentity", targetEvidence.Meta.Identity, 64);
+                    Stage1SceneToolCore.RequireOptionalGuid(parameters, "expectedSceneGuid", targetEvidence.Guid);
                 }
                 if (action == "new_saved")
                 {
@@ -445,7 +355,7 @@ namespace VRCForge.Editor
                     {
                         if (!target.IsValid() || !target.isLoaded) throw new SceneObjectCopyException("The requested scene is not loaded.");
                         if (SceneManager.GetActiveScene().handle == target.handle)
-                            return VRCForgeToolResult.Completed("The requested scene is already active.", TransitionPayload(action, project, path, destination, digest, binding, setup, open, false, Stage1SceneToolCore.Readback(target, includeHierarchy: false), true));
+                            return VRCForgeToolResult.Completed("The requested scene is already active.", TransitionPayload(action, project, path, destination, string.Empty, binding, string.Empty, string.Empty, false, Stage1SceneToolCore.Readback(target, includeHierarchy: false), true));
                         mutationStarted = true;
                         if (!SceneManager.SetActiveScene(target)) throw new SceneObjectCopyException("Could not set the requested scene active.");
                     }
@@ -484,11 +394,11 @@ namespace VRCForge.Editor
                 if (action == "set_active" && SceneManager.GetActiveScene().handle != readbackScene.handle)
                     throw new SceneObjectCopyException("The requested scene is not active in fresh readback.");
                 return VRCForgeToolResult.Completed("Scene transition committed and verified.", TransitionPayload(
-                    action, project, path, destination, digest, binding,
-                    Stage1SceneToolCore.SetupDigest(), Stage1SceneToolCore.OpenStateDigest(), true,
+                    action, project, path, destination, string.Empty, binding,
+                    string.Empty, string.Empty, true,
                     new
                     {
-                        scene = action == "unload" ? null : Stage1SceneToolCore.Readback(readbackScene, includeHierarchy: !loadedSceneOnly),
+                        scene = action == "unload" ? null : Stage1SceneToolCore.Readback(readbackScene, includeHierarchy: false),
                         path = readbackPath,
                         guid = readbackEvidence == null ? "" : readbackEvidence.Guid,
                         fileDigest = readbackEvidence == null ? "" : readbackEvidence.File.Digest,
@@ -499,6 +409,8 @@ namespace VRCForge.Editor
             }
             catch (Exception ex)
             {
+                if (!mutationStarted && ex is SceneObjectCopyException controlled && controlled.TargetChanged)
+                    return VRCForgeToolResult.TargetChanged(controlled.Message, "write_preflight");
                 return VRCForgeToolResult.FailedWithException(mutationStarted ? "scene_transition_failed_after_mutation" : "scene_transition_rejected",
                     ex.Message,
                     ex,

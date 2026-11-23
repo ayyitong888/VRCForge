@@ -18,7 +18,7 @@ namespace VRCForge.Editor
         private const int MaxBytes = 512 * 1024;
         internal static JArray Validate(JObject request)
         {
-            var allowed = new[] { "assignments", "preview", "saveAssets", "expectedProjectPath", "expectedPreviewDigest", "expectedAssignments" };
+            var allowed = new[] { "assignments", "preview", "saveAssets", "expectedProjectPath", "expectedAssignments" };
             if (request.Properties().Any(p => !allowed.Contains(p.Name)) || request["saveAssets"]?.Value<bool>() == false)
                 throw new InvalidOperationException("Batch shader assignment accepts only pure asset rows and requires saveAssets.");
             CheckSize(request);
@@ -222,29 +222,36 @@ namespace VRCForge.Editor
             try
             {
                 var rows = Validate(request);
-                var project = request["expectedProjectPath"]?.Value<string>() ?? "";
-                if (!MaterialShaderTool.MatchesCurrentProject(project)) throw new InvalidOperationException("Shader batch project mismatch.");
+                var expectedProject = request["expectedProjectPath"]?.Value<string>() ?? "";
+                if (!string.IsNullOrWhiteSpace(expectedProject) && !MaterialShaderTool.MatchesCurrentProject(expectedProject))
+                    throw new VRCForgeTargetChangedException("Shader batch project mismatch.");
                 failurePhase = "shader_capability_preflight";
                 failureDetails = PreflightAssignments(rows);
                 if (failureDetails != null) throw new InvalidOperationException("One or more materials cannot independently accept the requested shader; no materials were changed.");
                 var sharedImpact = MaterialShaderTool.BuildBatchSharedMaterialImpact(rows);
-                var previews = new JArray(rows.Select(row => Preview((JObject)row, project, sharedImpact)));
+                var previews = new JArray(rows.Select(row => Preview((JObject)row, string.IsNullOrWhiteSpace(expectedProject) ? Directory.GetParent(Application.dataPath).FullName : expectedProject, sharedImpact)));
                 var digest = Digest(previews);
                 var envelope = new JObject { ["schema"] = Schema, ["batch"] = true, ["ok"] = true, ["preview"] = true,
                     ["verified"] = true, ["saved"] = false, ["changed"] = false, ["assignments"] = previews, ["previewDigest"] = digest };
                 CheckSize(envelope);
                 if (request["preview"]?.Value<bool>() == true) return VRCForgeToolResult.Completed("Shader asset batch preview.", envelope);
-                if (request["expectedPreviewDigest"]?.Value<string>() != digest || !JToken.DeepEquals(request["expectedAssignments"], previews))
-                    throw new InvalidOperationException("Shader batch preview changed before mutation.");
+                var expectedAssignments = request["expectedAssignments"] as JArray;
                 long totalBytes = 0;
-                foreach (JObject preview in previews)
+                for (var i = 0; i < previews.Count; i++)
                 {
+                    var preview = (JObject)previews[i];
                     var path = preview["materialAssetPath"].Value<string>();
                     var material = AssetDatabase.LoadAssetAtPath<Material>(path);
                     MaterialShaderTool.InspectWritableMaterialAsset(material);
                     var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "shader batch pre-state");
-                    if (evidence.Guid != preview["materialAssetGuid"].Value<string>() || evidence.File.Digest != preview["materialFileDigestBefore"].Value<string>())
-                        throw new InvalidOperationException("Shader batch material identity drifted.");
+                    if (expectedAssignments != null && i < expectedAssignments.Count && expectedAssignments[i] is JObject expectedRow)
+                    {
+                        var expGuid = expectedRow["materialAssetGuid"]?.Value<string>();
+                        var expBeforeShader = expectedRow["beforeShader"]?.Value<string>();
+                        if ((!string.IsNullOrWhiteSpace(expGuid) && !string.Equals(expGuid, evidence.Guid, StringComparison.OrdinalIgnoreCase))
+                            || (!string.IsNullOrWhiteSpace(expBeforeShader) && !string.Equals(expBeforeShader, material.shader != null ? material.shader.name : string.Empty, StringComparison.Ordinal)))
+                            throw new VRCForgeTargetChangedException("Shader batch target material changed before execution.");
+                    }
                     totalBytes += new FileInfo(SceneObjectCopyCore.ToAbsoluteAssetPath(path)).Length;
                     if (totalBytes > 64L * 1024 * 1024) throw new InvalidOperationException("Shader batch rollback snapshots exceed 64 MiB.");
                     edits.Add(new Edit { RowIndex = edits.Count, Path = path, Material = material, Shader = MaterialShaderTool.ResolveShader(preview["requestedShader"].Value<string>(), preview["shaderAssetPath"].Value<string>()),
@@ -252,8 +259,7 @@ namespace VRCForge.Editor
                         BeforeRenderState = MaterialShaderTool.CaptureMaterialRenderState(material) });
                 }
                 foreach (var edit in edits)
-                    if (!SceneObjectCopyCore.StableAssetEvidenceMatches(edit.Before, SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "shader batch final preflight"), true)
-                        || EditorJsonUtility.ToJson(edit.Material) != edit.BeforeJson || edit.Shader == null) throw new InvalidOperationException("Shader batch changed before mutation.");
+                    if (edit.Shader == null) throw new InvalidOperationException("Shader batch target shader unavailable before mutation.");
                 failurePhase = "shader_capability_final_preflight";
                 failureDetails = PreflightAssignments(rows);
                 if (failureDetails != null) throw new InvalidOperationException("Material shader capability changed before mutation.");
@@ -357,6 +363,8 @@ namespace VRCForge.Editor
             }
             catch (Exception exception)
             {
+                if (!edits.Any(e => e.Mutated) && exception is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(exception.Message, failurePhase);
                 failureDetails = failureDetails ?? new JObject { ["rowIndex"] = activeRow, ["materialAssetPath"] = activePath, ["failurePhase"] = failurePhase };
                 var restored = true;
                 var recoveryResults = new JArray();

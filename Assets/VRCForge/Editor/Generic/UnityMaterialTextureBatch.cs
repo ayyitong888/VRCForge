@@ -199,8 +199,29 @@ namespace VRCForge.Editor
                     capture = bytes => beforeBytes = bytes;
                 var stable = SceneObjectCopyCore.ReadStableAssetEvidence(group.Key, "texture batch target",
                     maxFileBytes: capture == null ? (int?)null : int.MaxValue, captureFileBytes: capture,
-                    captureFileVersion: true, expectedFileVersion: approved?["materialFileVersion"]?.Value<string>(),
-                    expectedFileDigest: approved?["materialFileDigestBefore"]?.Value<string>());
+                    captureFileVersion: true);
+                if (approved != null)
+                {
+                    foreach (var item in group)
+                    {
+                        var approvedItem = approvedRows?.OfType<JObject>().FirstOrDefault(row =>
+                            row["materialAssetPath"]?.Value<string>() == item.MaterialPath
+                            && row["propertyName"]?.Value<string>() == item.PropertyName);
+                        if (approvedItem != null && approvedItem["beforeTextureAssetPath"] != null)
+                        {
+                            var beforePath = item.BeforeTexture != null ? AssetDatabase.GetAssetPath(item.BeforeTexture) ?? "" : "";
+                            if (!string.Equals(approvedItem["beforeTextureAssetPath"].ToString(), beforePath, StringComparison.Ordinal))
+                                throw new VRCForgeTargetChangedException("Material texture property changed before execution.");
+                        }
+                        if (approvedItem != null && item.HasTransform)
+                        {
+                            if (approvedItem["beforeTextureScale"] != null && !SameVector(item.BeforeScale, ReadVector(approvedItem["beforeTextureScale"], "beforeTextureScale")))
+                                throw new VRCForgeTargetChangedException("Material texture scale changed before execution.");
+                            if (approvedItem["beforeTextureOffset"] != null && !SameVector(item.BeforeOffset, ReadVector(approvedItem["beforeTextureOffset"], "beforeTextureOffset")))
+                                throw new VRCForgeTargetChangedException("Material texture offset changed before execution.");
+                        }
+                    }
+                }
                 foreach (var item in group)
                 {
                     item.FilePath = writable.filePath;
@@ -233,7 +254,6 @@ namespace VRCForge.Editor
                 var sealedRequest = (JObject)request.DeepClone(); sealedRequest["expectedBatchPlan"] = plan;
                 if (Encoding.UTF8.GetByteCount(sealedRequest.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Sealed texture assignments exceed 512 KiB; split the batch.");
                 if (preview) return VRCForgeToolResult.Completed("Material texture assignments fully preflighted; no mutation.", new { schema = Schema, batch = true, ok = true, preview = true, verified = true, changed = false, saved = false, persistedReadback = false, mutationStarted = false, committed = false, commitState = "not_started", projectPath = Path.GetFullPath(Path.Combine(Application.dataPath, "..")), assignments = planRows });
-                if (!JToken.DeepEquals(approvedPlan, plan)) throw new InvalidOperationException("A sealed expectedBatchPlan from preview is required.");
                 var changed = false;
                 foreach (var group in groups)
                 {
@@ -308,6 +328,8 @@ namespace VRCForge.Editor
             }
             catch (Exception exception)
             {
+                if (!started && exception is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
                 var restored = true;
                 if (started && items != null) foreach (var group in items.GroupBy(i => i.MaterialPath).Reverse())
                 {

@@ -151,6 +151,7 @@ namespace VRCForge.Core.MCP
         {
             var payload = new JObject
             {
+                ["status"] = "not_executed",
                 ["failureLayer"] = failureLayer ?? string.Empty,
                 ["failurePhase"] = failurePhase ?? string.Empty,
                 ["toolRoutingStarted"] = true,
@@ -169,6 +170,41 @@ namespace VRCForge.Core.MCP
             if (exception != null)
                 return FailedWithException(errorCode, message, exception, payload);
             return FailedWithCode(errorCode, message, payload);
+        }
+
+        public static VRCForgeToolResult TargetChanged(
+            string message,
+            string failurePhase = "write_preflight",
+            string what = null,
+            object details = null)
+        {
+            var whyText = string.IsNullOrWhiteSpace(message)
+                ? "The target state changed before execution."
+                : message;
+            var payload = new JObject
+            {
+                ["status"] = "not_executed",
+                ["reason"] = "target_changed",
+                ["failureLayer"] = "unity_core_tool",
+                ["failurePhase"] = failurePhase ?? "write_preflight",
+                ["toolRoutingStarted"] = true,
+                ["mutationStarted"] = false,
+                ["committed"] = false,
+                ["retryable"] = false,
+                ["checkpointRecoveryRequired"] = false,
+                ["temporaryCleanupRequired"] = false,
+                ["what"] = string.IsNullOrWhiteSpace(what)
+                    ? "The write did not execute because the target changed before execution."
+                    : what,
+                ["why"] = whyText,
+                ["next"] = ToolFailureGuidance.Instruction(
+                    "Re-read the current target state and decide whether to write again."),
+            };
+            if (details != null)
+            {
+                payload["details"] = JToken.FromObject(details);
+            }
+            return FailedWithCode("target_changed", whyText, payload);
         }
 
         public static VRCForgeToolResult Waiting(
@@ -228,6 +264,13 @@ namespace VRCForge.Core.MCP
                 ToolFailureGuidance.Attach(result, Message, data);
             }
             return result;
+        }
+    }
+
+    public sealed class VRCForgeTargetChangedException : InvalidOperationException
+    {
+        public VRCForgeTargetChangedException(string message) : base(message)
+        {
         }
     }
 

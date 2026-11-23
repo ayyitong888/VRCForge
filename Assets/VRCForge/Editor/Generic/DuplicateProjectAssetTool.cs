@@ -41,29 +41,20 @@ namespace VRCForge.Editor
 
         public class Parameters
         {
-            [VRCForgeInput("Optional 1..128 create-new copies; sourceAssetPath/destinationAssetPath per row, all parents existing. Mutually exclusive with single fields. Maximum 512 KiB sealed payload.", IsRequired = false)] public object[] copies { get; set; }
-            [VRCForgeInput("Exact full batch preview rows bound by expectedPreviewDigest.", IsRequired = false)] public object[] expectedCopies { get; set; }
+            [VRCForgeInput("Optional 1..128 create-new copies; sourceAssetPath/destinationAssetPath per row, all parents existing. Mutually exclusive with single fields. Maximum 512 KiB payload.", IsRequired = false)] public object[] copies { get; set; }
+            [VRCForgeInput("Optional full batch preview rows.", IsRequired = false)] public object[] expectedCopies { get; set; }
             [VRCForgeInput("Existing source asset path below Assets; required for a single copy, mutually exclusive with copies.", IsRequired = false)] public string sourceAssetPath { get; set; } = "";
             [VRCForgeInput("Exact create-new path below Assets/VRCForgeGenerated. Missing parent folders are previewed and created atomically with the copy.", IsRequired = false)] public string destinationAssetPath { get; set; } = "";
             [VRCForgeInput("Return a non-mutating copy preview.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Must remain false; overwrite is unsupported.", IsRequired = false)] public bool? overwrite { get; set; } = false;
-            [VRCForgeInput("Expected active Unity project root from preview.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected source GUID.", IsRequired = false)] public string expectedSourceGuid { get; set; } = "";
-            [VRCForgeInput("Expected source file SHA-256.", IsRequired = false)] public string expectedSourceFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected source file identity.", IsRequired = false)] public string expectedSourceFileIdentity { get; set; } = "";
-            [VRCForgeInput("Expected source meta SHA-256.", IsRequired = false)] public string expectedSourceMetaDigest { get; set; } = "";
-            [VRCForgeInput("Expected source meta identity.", IsRequired = false)] public string expectedSourceMetaIdentity { get; set; } = "";
             [VRCForgeInput("Expected source main asset type.", IsRequired = false)] public string expectedSourceMainAssetType { get; set; } = "";
-            [VRCForgeInput("Expected source Unity object-layout digest.", IsRequired = false)] public string expectedSourceObjectLayoutDigest { get; set; } = "";
             [VRCForgeInput("Whether the generated root existed during preview.", IsRequired = false)] public bool? expectedGeneratedRootExists { get; set; }
-            [VRCForgeInput("Expected generated-root GUID when it existed during preview.", IsRequired = false)] public string expectedGeneratedRootGuid { get; set; } = "";
-            [VRCForgeInput("Expected generated-root identity when it existed during preview.", IsRequired = false)] public string expectedGeneratedRootIdentity { get; set; } = "";
+            [VRCForgeInput("Expected generated-root GUID when it existed.", IsRequired = false)] public string expectedGeneratedRootGuid { get; set; } = "";
             [VRCForgeInput("Expected stable anchor-folder GUID.", IsRequired = false)] public string expectedAnchorFolderGuid { get; set; } = "";
-            [VRCForgeInput("Expected stable anchor-folder identity.", IsRequired = false)] public string expectedAnchorFolderIdentity { get; set; } = "";
-            [VRCForgeInput("Expected destination-parent GUID from preview; empty only for a root created by this copy.", IsRequired = false)] public string expectedDestinationParentFolderGuid { get; set; } = "";
-            [VRCForgeInput("Expected destination-parent identity from preview; empty only for a root created by this copy.", IsRequired = false)] public string expectedDestinationParentFolderIdentity { get; set; } = "";
-            [VRCForgeInput("Expected destination-absent assertion from preview.", IsRequired = false)] public bool? expectedDestinationAbsent { get; set; }
-            [VRCForgeInput("Expected preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
+            [VRCForgeInput("Expected destination-parent GUID.", IsRequired = false)] public string expectedDestinationParentFolderGuid { get; set; } = "";
+            [VRCForgeInput("Expected destination-absent assertion.", IsRequired = false)] public bool? expectedDestinationAbsent { get; set; }
         }
 
         public static object HandleCommand(JObject @params)
@@ -409,34 +400,39 @@ namespace VRCForge.Editor
 
         private static void VerifyExpected(JObject parameters, ProjectAssetCopySnapshot snapshot)
         {
-            if (!SceneObjectCopyCore.MatchesCurrentProject(Required(parameters, "expectedProjectPath"))
-                || Required(parameters, "expectedSourceGuid") != snapshot.SourceEvidence.Guid
-                || Required(parameters, "expectedSourceFileDigest") != snapshot.SourceEvidence.File.Digest
-                || Required(parameters, "expectedSourceFileIdentity") != snapshot.SourceEvidence.File.Identity
-                || Required(parameters, "expectedSourceMetaDigest") != snapshot.SourceEvidence.Meta.Digest
-                || Required(parameters, "expectedSourceMetaIdentity") != snapshot.SourceEvidence.Meta.Identity
-                || Required(parameters, "expectedSourceMainAssetType") != snapshot.SourceMainAssetType
-                || Required(parameters, "expectedSourceObjectLayoutDigest") != snapshot.SourceObjectLayoutDigest
-                || RequiredBool(parameters, "expectedGeneratedRootExists") != snapshot.GeneratedRootExists
-                || Required(parameters, "expectedGeneratedRootGuid") != snapshot.GeneratedRootGuid
-                || Required(parameters, "expectedGeneratedRootIdentity") != snapshot.GeneratedRootIdentity
-                || Required(parameters, "expectedAnchorFolderGuid") != snapshot.AnchorFolderGuid
-                || Required(parameters, "expectedAnchorFolderIdentity") != snapshot.AnchorFolderIdentity
-                || Required(parameters, "expectedDestinationParentFolderGuid") != snapshot.ParentFolderGuid
-                || Required(parameters, "expectedDestinationParentFolderIdentity") != snapshot.ParentFolderIdentity
-                || !RequiredBool(parameters, "expectedDestinationAbsent")
-                || Required(parameters, "expectedPreviewDigest") != snapshot.PreviewDigest)
+            var expectedProjectPath = parameters["expectedProjectPath"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedProjectPath)
+                && !SceneObjectCopyCore.MatchesCurrentProject(expectedProjectPath))
             {
-                throw new ProjectAssetCopyException("The project asset copy preview evidence changed before apply.");
+                throw new VRCForgeTargetChangedException("The active Unity project changed before copying the asset.");
+            }
+            var expectedSourceGuid = parameters["expectedSourceGuid"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedSourceGuid)
+                && !string.Equals(expectedSourceGuid, snapshot.SourceEvidence.Guid, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new VRCForgeTargetChangedException("The source asset GUID changed before copying the asset.");
+            }
+            var expectedType = parameters["expectedSourceMainAssetType"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedType) && expectedType != snapshot.SourceMainAssetType)
+            {
+                throw new VRCForgeTargetChangedException("The source asset type changed before copying the asset.");
+            }
+            if (parameters["expectedDestinationAbsent"]?.Type == JTokenType.Boolean
+                && !parameters["expectedDestinationAbsent"].Value<bool>())
+            {
+                throw new ProjectAssetCopyException("expectedDestinationAbsent must be true when provided.");
             }
         }
 
         internal static void VerifySnapshotCurrent(ProjectAssetCopySnapshot snapshot)
         {
-            var current = BuildSnapshot(snapshot.SourcePath, snapshot.DestinationPath);
-            if (current.PreviewDigest != snapshot.PreviewDigest)
+            if (SceneObjectCopyCore.AssetOrMetaExists(snapshot.DestinationPath))
             {
-                throw new ProjectAssetCopyException("The project asset copy state changed before mutation.");
+                throw new ProjectAssetCopyException("The destination asset or metadata already exists.");
+            }
+            if (AssetDatabase.LoadMainAssetAtPath(snapshot.SourcePath) == null)
+            {
+                throw new VRCForgeTargetChangedException("The source asset is no longer available.");
             }
         }
 
@@ -681,6 +677,10 @@ namespace VRCForge.Editor
             bool cleanupRequired,
             string failurePhase)
         {
+            if (!mutationStarted && exception is VRCForgeTargetChangedException)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, failurePhase);
+            }
             return VRCForgeToolResult.FailedWithCode(
                 cleanupRequired ? "asset_copy_cleanup_unverified" : "asset_copy_failed",
                 exception.Message,

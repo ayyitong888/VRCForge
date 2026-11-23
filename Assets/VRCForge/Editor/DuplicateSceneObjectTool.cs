@@ -33,22 +33,11 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected source scene GUID.", IsRequired = false)] public string expectedSourceSceneGuid { get; set; } = "";
             [VRCForgeInput("Expected source scene handle.", IsRequired = false)] public int? expectedSourceSceneHandle { get; set; }
             [VRCForgeInput("Expected source object identity.", IsRequired = false)] public string expectedSourceObjectId { get; set; } = "";
-            [VRCForgeInput("Expected source hierarchy digest.", IsRequired = false)] public string expectedSourceHierarchyDigest { get; set; } = "";
-            [VRCForgeInput("Expected source scene file digest.", IsRequired = false)] public string expectedSourceSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected source scene file identity.", IsRequired = false)] public string expectedSourceSceneFileIdentity { get; set; } = "";
-            [VRCForgeInput("Expected source scene meta digest.", IsRequired = false)] public string expectedSourceSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Expected source scene meta identity.", IsRequired = false)] public string expectedSourceSceneMetaIdentity { get; set; } = "";
             [VRCForgeInput("Expected target scene GUID.", IsRequired = false)] public string expectedTargetSceneGuid { get; set; } = "";
             [VRCForgeInput("Expected target scene handle.", IsRequired = false)] public int? expectedTargetSceneHandle { get; set; }
             [VRCForgeInput("Expected target parent object identity.", IsRequired = false)] public string expectedTargetParentObjectId { get; set; } = "";
-            [VRCForgeInput("Expected target parent hierarchy digest.", IsRequired = false)] public string expectedTargetParentHierarchyDigest { get; set; } = "";
             [VRCForgeInput("Target scene disk version captured by preview.", IsRequired = false)] public string expectedTargetSceneFileVersion { get; set; }
-            [VRCForgeInput("Expected target scene file digest.", IsRequired = false)] public string expectedTargetSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected target scene file identity.", IsRequired = false)] public string expectedTargetSceneFileIdentity { get; set; } = "";
-            [VRCForgeInput("Expected target scene meta digest.", IsRequired = false)] public string expectedTargetSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Expected target scene meta identity.", IsRequired = false)] public string expectedTargetSceneMetaIdentity { get; set; } = "";
             [VRCForgeInput("Expected destination hierarchy path.", IsRequired = false)] public string expectedDestinationPath { get; set; } = "";
-            [VRCForgeInput("Expected preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)

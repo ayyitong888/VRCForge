@@ -137,7 +137,7 @@ def build_instantiate_prefab_request(params: dict[str, Any], *, preview: bool | 
 
 _AVATAR_KEYS = (
     "animatorRootPath", "assetOnly",
-    "expectedSpeed", "expectedStateDigest",
+    "expectedSpeed",
     "expectedPlanAssetPaths",
     "edits",
     "curves", "clips",
@@ -299,12 +299,9 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
                 "sourceScenePath", "sourceObjectPath", "targetParentScenePath",
                 "targetParentPath", "targetName", "preserveWorldTransform",
                 "expectedProjectPath", "expectedSourceSceneGuid", "expectedSourceSceneHandle",
-                "expectedSourceObjectId", "expectedSourceHierarchyDigest", "expectedSourceSceneFileDigest",
-                "expectedSourceSceneFileIdentity", "expectedSourceSceneMetaDigest", "expectedSourceSceneMetaIdentity",
+                "expectedSourceObjectId",
                 "expectedTargetSceneGuid", "expectedTargetSceneHandle", "expectedTargetParentObjectId",
-                "expectedTargetParentHierarchyDigest", "expectedTargetSceneFileDigest", "expectedTargetSceneFileVersion", "expectedTargetSceneFileIdentity",
-                "expectedTargetSceneMetaDigest", "expectedTargetSceneMetaIdentity", "expectedDestinationPath",
-                "expectedPreviewDigest",
+                "expectedTargetSceneFileVersion", "expectedDestinationPath",
             )
             if key in nested
         }

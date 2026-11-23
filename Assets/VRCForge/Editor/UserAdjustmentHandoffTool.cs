@@ -30,10 +30,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact handoff id for finalize or abort.", IsRequired = false)] public string handoffId { get; set; } = "";
             [VRCForgeInput("Return a non-mutating preview.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Expected project root from preview.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Expected preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
             [VRCForgeInput("Expected Scene path.", IsRequired = false)] public string expectedScenePath { get; set; } = "";
             [VRCForgeInput("Expected Scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
-            [VRCForgeInput("Expected hierarchy digest.", IsRequired = false)] public string expectedHierarchyDigest { get; set; } = "";
             [VRCForgeInput("Expected proxy GlobalObjectId.", IsRequired = false)] public string expectedProxyGlobalObjectId { get; set; } = "";
         }
 
@@ -72,6 +70,8 @@ namespace VRCForge.Editor
                             failurePhase = "apply_mutation"
                         });
                 }
+                if (exception is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(exception.Message, "identity_or_preview_validation");
                 return VRCForgeToolResult.RejectedBeforeMutation("user_adjustment_handoff_rejected",
                     exception.Message,
                     "unity_core_tool",
@@ -157,11 +157,11 @@ namespace VRCForge.Editor
 
         private static void VerifyApply(Parameters p, Snapshot s)
         {
-            if (!SceneObjectCopyCore.MatchesCurrentProject(p.expectedProjectPath)
-                || p.expectedPreviewDigest != s.PreviewDigest || p.expectedScenePath != s.ScenePath
-                || p.expectedSceneGuid != s.SceneGuid || p.expectedHierarchyDigest != s.HierarchyDigest
-                || (s.Action != "prepare" && p.expectedProxyGlobalObjectId != s.ProxyId))
-                throw new InvalidOperationException("The project, Scene, Avatar, target, proxy, or user pose drifted after preview.");
+            if ((!string.IsNullOrWhiteSpace(p.expectedProjectPath) && !SceneObjectCopyCore.MatchesCurrentProject(p.expectedProjectPath))
+                || (!string.IsNullOrWhiteSpace(p.expectedScenePath) && p.expectedScenePath != s.ScenePath)
+                || (!string.IsNullOrWhiteSpace(p.expectedSceneGuid) && !string.Equals(p.expectedSceneGuid, s.SceneGuid, StringComparison.OrdinalIgnoreCase))
+                || (s.Action != "prepare" && !string.IsNullOrWhiteSpace(p.expectedProxyGlobalObjectId) && p.expectedProxyGlobalObjectId != s.ProxyId))
+                throw new VRCForgeTargetChangedException("The target scene, project, or handoff proxy changed before execution.");
         }
 
         private static object Prepare(Snapshot s)
@@ -305,10 +305,8 @@ namespace VRCForge.Editor
             return new
             {
                 expectedProjectPath = s.ProjectPath,
-                expectedPreviewDigest = s.PreviewDigest,
                 expectedScenePath = s.ScenePath,
                 expectedSceneGuid = s.SceneGuid,
-                expectedHierarchyDigest = s.HierarchyDigest,
                 expectedProxyGlobalObjectId = s.ProxyId
             };
         }

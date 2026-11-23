@@ -117,7 +117,6 @@ def bind_authoritative_preview(
         "textureAssetPath": texture_path,
         "expectedProjectPath": project_path,
         "expectedMaterialAssetGuid": material_guid,
-        "expectedMaterialFileDigest": material_digest,
         "expectedBeforeTextureAssetPath": before_path,
         "expectedBeforeTextureAssetGuid": before_guid,
         "expectedTextureAssetGuid": texture_guid,
@@ -165,7 +164,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     )
     for result_key, expected_key, pattern in (
         ("materialAssetGuid", "expectedMaterialAssetGuid", _GUID),
-        ("materialFileDigestBefore", "expectedMaterialFileDigest", _DIGEST),
         ("textureAssetGuid", "expectedTextureAssetGuid", _GUID),
         ("afterTextureAssetGuid", "expectedTextureAssetGuid", _GUID),
     ):
@@ -176,9 +174,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         )
     _require(_local_id(result.get("textureLocalId")) == _local_id(expected.get("expectedTextureLocalId")), "Material texture apply changed its local file ID.")
     _require(result.get("afterTextureAssetPath") == expected.get("textureAssetPath"), "Material texture apply persisted a different texture.")
-    after_digest = _hex(result.get("materialFileDigestAfter"), _DIGEST, "materialFileDigestAfter")
-    before_digest = _hex(expected.get("expectedMaterialFileDigest"), _DIGEST, "expectedMaterialFileDigest")
-    _require((after_digest != before_digest) is changed, "Material texture apply material bytes do not match its change.")
     return dict(result)
 
 

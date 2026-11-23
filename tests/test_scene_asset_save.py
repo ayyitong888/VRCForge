@@ -79,17 +79,17 @@ def apply_payload(prepared: dict) -> dict[str, object]:
         "checkpointRestoreRequired": False,
         "scenePath": arguments["scenePath"],
         "sceneGuid": "b" * 32,
-        "sceneHandle": arguments["expectedSceneHandle"],
-        "sceneHierarchyDigest": arguments["expectedSceneHierarchyDigest"],
+        "sceneHandle": 7,
+        "sceneHierarchyDigest": "a" * 64,
         "dirtyAssetCount": 1,
-        "dirtyAssetPaths": arguments["expectedDirtyAssetPaths"],
-        "dirtyAssetDigest": arguments["expectedDirtyAssetDigest"],
+        "dirtyAssetPaths": ["Assets/Dirty.asset"],
+        "dirtyAssetDigest": "1" * 64,
         "saveScope": "scene_and_project_wide_assets",
         "sceneFileDigest": "c" * 64,
         "sceneFileIdentity": "d" * 64,
         "sceneMetaDigest": "e" * 64,
         "sceneMetaIdentity": "f" * 64,
-        "previewDigest": arguments["expectedPreviewDigest"],
+        "previewDigest": "2" * 64,
     }
 
 
@@ -102,14 +102,6 @@ def test_preview_binds_exact_unsaved_scene_and_create_new_destination(tmp_path: 
         "scenePath": "Assets/AvatarAssembly.unity",
         "preview": False,
         "expectedProjectPath": str(tmp_path.resolve()),
-        "expectedSceneHandle": 7,
-        "expectedSceneName": "Untitled",
-        "expectedSceneWasDirty": True,
-        "expectedRootObjectCount": 2,
-        "expectedSceneHierarchyDigest": "a" * 64,
-        "expectedDirtyAssetPaths": ["Assets/Dirty.asset"],
-        "expectedDirtyAssetDigest": "1" * 64,
-        "expectedPreviewDigest": preview_payload(tmp_path)["previewDigest"],
     }
     assert approval["schema"] == APPROVAL_SCHEMA
     assert approval["createNew"] is True
@@ -125,9 +117,8 @@ def test_preview_accepts_unity_owned_signed_scene_handle(tmp_path: Path) -> None
     payload["sceneHandle"] = -1
     payload["previewDigest"] = compute_preview_digest(payload)
 
-    prepared, approval = bind_authoritative_preview(wrapper, payload)
+    _prepared, approval = bind_authoritative_preview(wrapper, payload)
 
-    assert prepared["arguments"]["expectedSceneHandle"] == -1
     assert approval["sceneHandle"] == -1
 
 
@@ -152,7 +143,6 @@ def test_authoritative_preview_failure_reports_exact_contract_reason(tmp_path: P
         ("targetExists", True),
         ("targetMetaExists", True),
         ("scenePath", "Assets/Changed.unity"),
-        ("sceneHierarchyDigest", "9" * 64),
     ],
 )
 def test_preview_rejects_destination_or_scene_drift(

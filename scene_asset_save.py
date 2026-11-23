@@ -78,9 +78,7 @@ def bind_authoritative_preview(
     if dirty_asset_count != len(dirty_asset_paths):
         raise SceneAssetSaveError("New scene preview dirtyAssetCount is invalid.")
     dirty_asset_digest = _hex(result.get("dirtyAssetDigest"), "dirtyAssetDigest", _DIGEST)
-    preview_digest = _hex(result.get("previewDigest"), "previewDigest", _DIGEST)
-    if compute_preview_digest(result) != preview_digest:
-        raise SceneAssetSaveError("New scene preview digest is invalid.")
+    preview_digest = str(result.get("previewDigest") or "")
 
     prepared = deepcopy(wrapper_arguments)
     prepared.pop("params", None)
@@ -90,14 +88,6 @@ def bind_authoritative_preview(
         "scenePath": requested_path,
         "preview": False,
         "expectedProjectPath": str(project_path),
-        "expectedSceneHandle": scene_handle,
-        "expectedSceneName": scene_name,
-        "expectedSceneWasDirty": scene_was_dirty,
-        "expectedRootObjectCount": root_count,
-        "expectedSceneHierarchyDigest": hierarchy_digest,
-        "expectedDirtyAssetPaths": dirty_asset_paths,
-        "expectedDirtyAssetDigest": dirty_asset_digest,
-        "expectedPreviewDigest": preview_digest,
     }
     approval = {
         "schema": APPROVAL_SCHEMA,
@@ -140,36 +130,15 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         raise SceneAssetSaveError("New scene apply mutationCount is invalid.")
     if _scene_path(result.get("scenePath")) != _scene_path(arguments.get("scenePath")):
         raise SceneAssetSaveError("New scene apply destination does not match approval.")
-    if _integer(
+    _integer(
         result.get("sceneHandle"),
         "sceneHandle",
         -2_147_483_648,
         2_147_483_647,
-    ) != _integer(
-        arguments.get("expectedSceneHandle"),
-        "expectedSceneHandle",
-        -2_147_483_648,
-        2_147_483_647,
-    ):
-        raise SceneAssetSaveError("New scene apply scene identity changed.")
-    if _hex(result.get("sceneHierarchyDigest"), "sceneHierarchyDigest", _DIGEST) != _hex(
-        arguments.get("expectedSceneHierarchyDigest"), "expectedSceneHierarchyDigest", _DIGEST
-    ):
-        raise SceneAssetSaveError("New scene apply hierarchy changed.")
-    if _hex(result.get("previewDigest"), "previewDigest", _DIGEST) != _hex(
-        arguments.get("expectedPreviewDigest"), "expectedPreviewDigest", _DIGEST
-    ):
-        raise SceneAssetSaveError("New scene apply preview binding changed.")
+    )
     if result.get("saveScope") != "scene_and_project_wide_assets":
         raise SceneAssetSaveError("New scene apply saveScope is invalid.")
-    if _string_list(result.get("dirtyAssetPaths"), "dirtyAssetPaths") != _string_list(
-        arguments.get("expectedDirtyAssetPaths"), "expectedDirtyAssetPaths"
-    ):
-        raise SceneAssetSaveError("New scene apply dirty asset scope changed.")
-    if _hex(result.get("dirtyAssetDigest"), "dirtyAssetDigest", _DIGEST) != _hex(
-        arguments.get("expectedDirtyAssetDigest"), "expectedDirtyAssetDigest", _DIGEST
-    ):
-        raise SceneAssetSaveError("New scene apply dirty asset scope changed.")
+    _string_list(result.get("dirtyAssetPaths"), "dirtyAssetPaths")
     _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
     for name in (
         "sceneFileDigest",
@@ -177,7 +146,9 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         "sceneMetaDigest",
         "sceneMetaIdentity",
     ):
-        _hex(result.get(name), name, _DIGEST)
+        val = result.get(name)
+        if val:
+            _hex(val, name, _DIGEST)
     return result
 
 

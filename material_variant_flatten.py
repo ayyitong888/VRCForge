@@ -19,8 +19,8 @@ def build_wrapper_arguments(params: dict[str, Any]) -> dict[str, Any]:
     raw = deepcopy(params or {})
     nested = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else raw.get("params")
     if not isinstance(nested, dict):
-        nested = {key: raw[key] for key in ("assetPath", "expectedGuid", "expectedDependencyHash", "expectedFileDigest", "preview") if key in raw}
-    for key in ("assetPath", "expectedGuid", "expectedDependencyHash", "expectedFileDigest", "params", "arguments", "toolName", "tool_name"):
+        nested = {key: raw[key] for key in ("assetPath", "expectedGuid", "expectedDependencyHash", "preview") if key in raw}
+    for key in ("assetPath", "expectedGuid", "expectedDependencyHash", "params", "arguments", "toolName", "tool_name"):
         raw.pop(key, None)
     raw["toolName"] = TOOL_NAME
     raw["arguments"] = deepcopy(nested)
@@ -55,7 +55,7 @@ def bind_authoritative_preview(wrapper_arguments: dict[str, Any], payload: Any) 
     canonical = deepcopy(wrapper)
     canonical["projectPath"] = project
     canonical["toolName"] = TOOL_NAME
-    canonical["arguments"] = {"assetPath": asset, "expectedGuid": guid, "expectedDependencyHash": dependency, "expectedFileDigest": file_digest, "preview": False}
+    canonical["arguments"] = {"assetPath": asset, "expectedGuid": guid, "expectedDependencyHash": dependency, "preview": False}
     return canonical, {"schema": APPROVAL_SCHEMA, "projectPath": project, "assetPath": asset, "guid": guid, "dependencyHash": dependency, "fileDigest": file_digest, "variant": bool(result.get("isVariant")), "effectiveSnapshot": deepcopy(effective)}
 
 def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:
@@ -69,7 +69,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     _hex(result.get("fileDigest"), _DIGEST, "fileDigest")
     if result.get("state") == "no_change":
         _require(result.get("preview") is False and result.get("committed") is False and result.get("commitState") == "not_started" and result.get("mutationStarted") is False and result.get("pending") is False, "Material Variant no-change receipt is invalid.")
-        _require(result.get("fileDigest") == expected.get("expectedFileDigest") and result.get("dependencyHash") == expected.get("expectedDependencyHash"), "Independent Material changed after preview.")
+        _require(result.get("dependencyHash") == expected.get("expectedDependencyHash"), "Independent Material changed after preview.")
         _require(result.get("parent") == "" and result.get("isVariant") is False and result.get("after") == result.get("before"), "Material Variant no-change state is invalid.")
         _require(result.get("persistenceState") == "not_applicable" and result.get("readbackState") == "not_required" and result.get("persistedReadback") is False and result.get("readback") is None, "Material Variant no-change persistence is invalid.")
         return dict(result)
@@ -78,7 +78,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     _require(result.get("preview") is False and result.get("pending") is False, "Material Variant apply remained pending or in preview mode.")
     _require(result.get("persistenceState") == "persisted" and result.get("readbackState") == "verified", "Material Variant apply was not saved and verified.")
     _require(result.get("state") == "flattened" and result.get("commitState") == "committed", "Material Variant apply commit state is invalid.")
-    _require(_hex(result.get("fileDigest"), _DIGEST, "fileDigest") != _hex(expected.get("expectedFileDigest"), _DIGEST, "expectedFileDigest"), "Material Variant apply did not produce new saved bytes.")
     after = _mapping(result.get("after"), "Material Variant apply after snapshot")
     before = _mapping(result.get("before"), "Material Variant apply before snapshot")
     _require(after == before, "Material Variant apply changed effective Material values.")

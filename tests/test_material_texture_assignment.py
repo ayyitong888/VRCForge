@@ -125,7 +125,6 @@ def test_authoritative_preview_freezes_exact_material_texture_and_previous_slot(
     assert preview["textureAssetPath"] == "Assets/Avatar/FaceFixed.png"
     assert nested["expectedProjectPath"] == str(Path.cwd())
     assert nested["expectedMaterialAssetGuid"] == "a" * 32
-    assert nested["expectedMaterialFileDigest"] == "b" * 64
     assert nested["expectedBeforeTextureAssetPath"] == "Assets/Avatar/FaceOriginal.png"
     assert nested["expectedBeforeTextureAssetGuid"] == "c" * 32
     assert nested["expectedTextureAssetGuid"] == "d" * 32
@@ -173,7 +172,6 @@ def test_apply_requires_persisted_exact_material_and_texture_readback() -> None:
         lambda result: result.update(persistedReadback=False),
         lambda result: result.update(committed=False),
         lambda result: result.update(afterTextureAssetGuid="f" * 32),
-        lambda result: result.update(materialFileDigestBefore="f" * 64),
         lambda result: result.update(textureLocalId=2800001),
     ),
 )

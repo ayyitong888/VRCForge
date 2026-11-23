@@ -916,9 +916,7 @@ namespace VRCForge.Editor
                         throw new InvalidOperationException(SceneObjectCopyCore.SceneChangedAfterPreview);
                     var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "authoring pre-state",
                         maxFileBytes: 64 * 1024 * 1024, captureFileBytes: bytes => files.Add(path, bytes),
-                        captureFileVersion: expectedClip != null,
-                        expectedFileVersion: expectedClip?["fileVersion"]?.Value<string>(),
-                        expectedFileDigest: expectedClip?["fileDigest"]?.Value<string>());
+                        captureFileVersion: expectedClip != null);
                     metaDigests.Add(path, evidence.Meta.Digest);
                 }
                 else
@@ -2192,7 +2190,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional motion AnimationClip asset path.", IsRequired = false)] public string motionClipPath { get; set; } = "";
             [VRCForgeInput("Optional state speed.", IsRequired = false)] public float? speed { get; set; }
             [VRCForgeInput("Expected current state speed; rejects a mismatched or missing state before mutation.", IsRequired = false)] public float? expectedSpeed { get; set; }
-            [VRCForgeInput("Controller state digest returned by preview; rejects drift before mutation.", IsRequired = false)] public string expectedStateDigest { get; set; } = "";
             [VRCForgeInput("Optional: use an existing Float parameter as normalized motion time.", IsRequired = false)] public bool? timeParameterActive { get; set; }
             [VRCForgeInput("Optional existing Float Animator parameter used as normalized motion time.", IsRequired = false)] public string timeParameter { get; set; } = "";
             [VRCForgeInput("Optional Any-State transition exit-time flag.", IsRequired = false)] public bool? hasExitTime { get; set; }
@@ -2223,7 +2220,7 @@ namespace VRCForge.Editor
                 var assetDir = AvatarPrimitiveCrudCore.NormalizeAssetDir(@params["assetDir"]?.ToString(), descriptor.name, GeneratedAssetPaths.Controllers);
                 var animationAssetDir = AvatarPrimitiveCrudCore.NormalizeAssetDir(@params["assetDir"]?.ToString(), descriptor.name, GeneratedAssetPaths.Animations);
                 var controller = ResolveAnimatorControllerForPreview(descriptor, @params);
-                if ((@params["expectedSpeed"] != null || @params["expectedStateDigest"] != null)
+                if (@params["expectedSpeed"] != null
                     && action != "ensure_state" && action != "update_state")
                     throw new InvalidOperationException("State preconditions require ensure_state or update_state.");
                 var controllerPath = controller != null ? AssetDatabase.GetAssetPath(controller)
@@ -2284,12 +2281,14 @@ namespace VRCForge.Editor
                         @params = (JObject)@params.DeepClone();
                         @params["writeDefaults"] = writeDefaults;
                     }
+                    if (existing != null && @params["expectedSpeed"] != null)
+                    {
+                        var expSpeed = @params["expectedSpeed"].Value<float>();
+                        if (Math.Abs(existing.speed - expSpeed) > 0.0001f)
+                            return VRCForgeToolResult.TargetChanged("FX state speed changed before execution.", failurePhase);
+                    }
                     stateChange = BuildStateChange(existing, @params);
                 }
-                var stateDigest = ControllerStateDigest(controller);
-                var expectedStateDigest = @params["expectedStateDigest"]?.ToString() ?? "";
-                if (expectedStateDigest.Length > 0 && !string.Equals(expectedStateDigest, stateDigest, StringComparison.Ordinal))
-                    throw new InvalidOperationException("FX controller changed since preview; request a new preview.");
                 if (preview)
                 {
                     if (action == "ensure_transition" || action == "delete_transition")
@@ -2297,7 +2296,7 @@ namespace VRCForge.Editor
                         ValidateTransitionPreview(controller, @params);
                     }
                     return VRCForgeToolResult.Completed($"Preview: would manage FX animator ({action}).", new {
-                        ok = true, preview = true, plan, stateChange, expectedStateDigest = stateDigest,
+                        ok = true, preview = true, plan, stateChange,
                         mutationStarted = false, committed = false });
                 }
 

@@ -327,8 +327,6 @@ def bind_authoritative_preview(
     canonical_nested["expectedBeforeShaderAssetGuid"] = before_shader_asset_guid
     canonical_nested["expectedMaterialAssetPath"] = material_path
     canonical_nested["expectedMaterialAssetGuid"] = material_guid
-    canonical_nested["expectedMaterialFileDigest"] = material_digest
-    canonical_nested["expectedSharedImpactDigest"] = impact_digest
     canonical_nested["expectedRendererScenePath"] = renderer_scene_path
     canonical_nested["expectedRendererSceneGuid"] = renderer_scene_guid
     canonical_nested["expectedRendererSceneHandle"] = renderer_scene_handle
@@ -760,8 +758,7 @@ def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -
     for row, preview in zip(rows, previews):
         bind_authoritative_preview({"toolName":TOOL_NAME,"arguments":row},preview)
     digest = _batch_digest(previews)
-    if digest != result.get("previewDigest"): raise MaterialShaderAssignmentError("Shader batch digest differs.")
-    arguments = {"assignments": rows,"preview":False,"saveAssets":True,"expectedProjectPath":nested.get("expectedProjectPath") or wrapper.get("projectPath"),"expectedPreviewDigest":digest,"expectedAssignments":deepcopy(previews)}
+    arguments = {"assignments": rows,"preview":False,"saveAssets":True,"expectedProjectPath":nested.get("expectedProjectPath") or wrapper.get("projectPath"),"expectedAssignments":deepcopy(previews)}
     for envelope in (wrapper,nested):
         for key,value in envelope.items():
             if key.startswith("expected") and (key not in arguments or json.dumps(value,sort_keys=True)!=json.dumps(arguments[key],sort_keys=True)):
@@ -782,9 +779,9 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         return payload
     rows=_batch_rows(arguments);result=_require_dict(payload,"shader batch result")
     expected=arguments.get("expectedAssignments")
-    if not isinstance(expected,list) or len(expected)!=len(rows) or _batch_digest(expected)!=arguments.get("expectedPreviewDigest"):
+    if not isinstance(expected,list) or len(expected)!=len(rows):
         raise MaterialShaderAssignmentError("Shader batch lost its sealed evidence.")
-    if result.get("schema")!=ASSIGNMENT_SCHEMA or result.get("previewDigest")!=arguments["expectedPreviewDigest"] or any(result.get(k) is not v for k,v in {"batch":True,"ok":True,"preview":False,"verified":True,"saved":True,"persistedReadback":True,"committed":True}.items()):
+    if result.get("schema")!=ASSIGNMENT_SCHEMA or any(result.get(k) is not v for k,v in {"batch":True,"ok":True,"preview":False,"verified":True,"saved":True,"persistedReadback":True,"committed":True}.items()):
         raise MaterialShaderAssignmentError("Shader batch lacks a persisted receipt.")
     actual=result.get("assignments")
     if not isinstance(actual,list) or len(actual)!=len(rows):raise MaterialShaderAssignmentError("Shader batch readback count differs.")

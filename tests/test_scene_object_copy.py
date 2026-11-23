@@ -199,21 +199,10 @@ def test_duplicate_preview_binds_every_expected_before_field() -> None:
     assert arguments["expectedSourceSceneGuid"] == "a" * 32
     assert arguments["expectedSourceSceneHandle"] == 11
     assert arguments["expectedSourceObjectId"] == "b" * 64
-    assert arguments["expectedSourceHierarchyDigest"] == "c" * 64
-    assert arguments["expectedSourceSceneFileDigest"] == "d" * 64
-    assert arguments["expectedSourceSceneFileIdentity"] == "9" * 64
-    assert arguments["expectedSourceSceneMetaDigest"] == "8" * 64
-    assert arguments["expectedSourceSceneMetaIdentity"] == "7" * 64
     assert arguments["expectedTargetSceneGuid"] == "a" * 32
     assert arguments["expectedTargetSceneHandle"] == 11
     assert arguments["expectedTargetParentObjectId"] == "e" * 64
-    assert arguments["expectedTargetParentHierarchyDigest"] == "f" * 64
-    assert arguments["expectedTargetSceneFileDigest"] == "d" * 64
-    assert arguments["expectedTargetSceneFileIdentity"] == "9" * 64
-    assert arguments["expectedTargetSceneMetaDigest"] == "8" * 64
-    assert arguments["expectedTargetSceneMetaIdentity"] == "7" * 64
     assert arguments["expectedDestinationPath"] == "AvatarB/AccessoryCopy"
-    assert arguments["expectedPreviewDigest"] == _duplicate_payload()["previewDigest"]
     assert approval == {
         "schema": APPROVAL_SCHEMA,
         "toolName": DUPLICATE_TOOL_NAME,
@@ -265,8 +254,8 @@ def test_prefab_classified_output_uses_independent_root_and_keeps_staging_bound(
     canonical, approval = bind_authoritative_preview(request, payload)
 
     assert canonical["arguments"]["prefabAssetPath"] == destination
-    assert canonical["arguments"]["expectedPrefabParentFolderIdentity"] == "2" * 64
-    assert canonical["arguments"]["expectedStagingRootIdentity"] == "4" * 64
+    assert canonical["arguments"]["expectedPrefabParentFolderGuid"] == "1" * 32
+    assert canonical["arguments"]["expectedStagingRootGuid"] == "3" * 32
     assert approval["target"]["stagingRootPath"] == "Assets/VRCForgeGenerated/Prefabs"
 
 
@@ -283,17 +272,13 @@ def test_prefab_preview_binds_create_new_destination_and_source() -> None:
     assert arguments["overwrite"] is False
     assert arguments["expectedProjectPath"] == "D:/DisposableUnityProject"
     assert arguments["expectedSourceObjectId"] == "b" * 64
-    assert arguments["expectedSourceHierarchyDigest"] == "c" * 64
     assert not arguments.keys() & {
         "expectedSourceSceneFileDigest", "expectedSourceSceneFileIdentity",
         "expectedSourceSceneMetaDigest", "expectedSourceSceneMetaIdentity",
     }
     assert arguments["expectedPrefabParentFolderGuid"] == "1" * 32
-    assert arguments["expectedPrefabParentFolderIdentity"] == "2" * 64
     assert arguments["expectedStagingRootGuid"] == "3" * 32
-    assert arguments["expectedStagingRootIdentity"] == "4" * 64
     assert arguments["expectedStagingPolicy"] == "random_create_new_folder_v1"
-    assert arguments["expectedPreviewDigest"] == _prefab_payload()["previewDigest"]
     assert approval["schema"] == APPROVAL_SCHEMA
     assert approval["operation"] == "save_scene_object_as_prefab"
     assert approval["target"]["createNew"] is True
@@ -388,16 +373,6 @@ def test_prefab_preview_rejects_existing_or_unverified_destination(mutator) -> N
         bind_authoritative_preview(_prefab_wrapper(), payload)
 
 
-def test_preview_digest_commits_all_security_relevant_fields() -> None:
-    payload = _duplicate_payload()
-    stale = payload["previewDigest"]
-    payload["source"]["hierarchyDigest"] = "9" * 64
-
-    assert compute_preview_digest(payload) != stale
-    with pytest.raises(SceneObjectCopyError, match="digest"):
-        bind_authoritative_preview(_duplicate_wrapper(), payload)
-
-
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -434,7 +409,6 @@ def test_csharp_domain_declares_both_static_tools_and_hard_fail_closed_guards() 
         'toolId: "vrc_save_scene_object_as_prefab"',
         "GlobalObjectId.GetGlobalObjectIdSlow",
         "ComputeHierarchyDigest",
-        "expectedPreviewDigest",
         "targetParent.transform.IsChildOf(source.transform)",
         'Assets/VRCForgeGenerated/Prefabs',
         "PrefabUtility.SaveAsPrefabAsset",

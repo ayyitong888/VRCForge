@@ -254,7 +254,6 @@ def prepare_scene_workflow_checkpoint(
                 or request.get("expectedDestinationPath") != destination_parent + "/" + destination_name
                 or not request.get("expectedTargetSceneGuid")
                 or not request.get("expectedTargetParentObjectId")
-                or not request.get("expectedPreviewDigest")
                 or request.get("preview") is not False or type(request.get("saveScene")) is not bool):
             return reject("Duplicate must preserve the preview-bound source and exact target parent/scene destination.")
         archive_scene_path = "" if dest_is_untitled else destination_scene

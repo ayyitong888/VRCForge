@@ -1848,11 +1848,8 @@ namespace VRCForge.Editor
             }
             foreach (var retiredKey in new[]
             {
-                "expectedRunIdDigest",
-                "expectedProjectPathDigest",
                 "expectedUnityProcessId",
                 "expectedUnityProcessStartedAtUtc",
-                "expectedUnityExecutableDigest",
             })
             {
                 if (arguments.Property(retiredKey) != null)

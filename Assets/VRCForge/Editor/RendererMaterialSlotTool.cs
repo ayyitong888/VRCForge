@@ -27,14 +27,10 @@ namespace VRCForge.Editor
             [VRCForgeInput("Required stable RendererComponentIdentity id.", IsRequired = false)] public string rendererComponentId { get; set; } = "";
             [VRCForgeInput("One zero-based sharedMaterials slot; required when assignments is absent.", IsRequired = false)] public int? slotIndex { get; set; }
             [VRCForgeInput("One persistent Assets/*.mat main asset; required when assignments is absent.", IsRequired = false)] public string newMaterialAssetPath { get; set; } = "";
-            [VRCForgeInput("Exact active Unity project root.", IsRequired = true)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Optional project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Return all validated preconditions without mutation.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Preview scene path.", IsRequired = false)] public string expectedScenePath { get; set; } = "";
             [VRCForgeInput("Preview scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
-            [VRCForgeInput("Preview scene disk version.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
-            [VRCForgeInput("Preview scene content digest.", IsRequired = false)] public string expectedSceneFileDigest { get; set; }
-            [VRCForgeInput("Preview scene metadata digest.", IsRequired = false)] public string expectedSceneMetaDigest { get; set; }
-            [VRCForgeInput("Preview scene metadata identity.", IsRequired = false)] public string expectedSceneMetaIdentity { get; set; }
             [VRCForgeInput("Preview scene handle.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
             [VRCForgeInput("Preview renderer component type.", IsRequired = false)] public string expectedRendererComponentType { get; set; } = "";
             [VRCForgeInput("Preview renderer component index.", IsRequired = false)] public int? expectedRendererComponentIndex { get; set; }
@@ -120,6 +116,8 @@ namespace VRCForge.Editor
                 if (!mutationStarted)
                     return VRCForgeToolResult.RejectedBeforeMutation("renderer_material_slot_rejected", exception.Message,
                         "unity_core_tool", "pre_mutation_validation", exception: exception);
+                if (!mutationStarted && exception is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
                 if (mutationStarted)
                 {
                     try
@@ -178,7 +176,7 @@ namespace VRCForge.Editor
         private static string Required(JObject p, string key) { var v = p?[key]?.ToString()?.Trim(); if (string.IsNullOrEmpty(v)) throw new InvalidOperationException(key + " is required."); return v; }
         private static int RequiredInt(JObject p, string key) { if (p?[key]?.Type != JTokenType.Integer) throw new InvalidOperationException(key + " is required."); return p[key].Value<int>(); }
         private static string LowerHex(JObject p, string key, int length, bool required) { var v = p?[key]?.ToString()?.Trim() ?? ""; if (required && (v.Length != length || v.Any(c => !Uri.IsHexDigit(c)))) throw new InvalidOperationException(key + " must be a lowercase hexadecimal identity."); return v.ToLowerInvariant(); }
-        internal static void RequireProject(JObject p) { var expected = Required(p, "expectedProjectPath"); var actual = Path.GetFullPath(Directory.GetParent(Application.dataPath).FullName).TrimEnd('\\', '/'); if (!string.Equals(actual, Path.GetFullPath(expected).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("The Unity project no longer matches the verified preview."); }
+        internal static void RequireProject(JObject p) { var expected = p?["expectedProjectPath"]?.ToString()?.Trim(); if (string.IsNullOrWhiteSpace(expected)) return; var actual = Path.GetFullPath(Directory.GetParent(Application.dataPath).FullName).TrimEnd('\\', '/'); if (!string.Equals(actual, Path.GetFullPath(expected).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) throw new VRCForgeTargetChangedException("The Unity project no longer matches the selected project."); }
         internal static string NormalizeMaterialPath(string raw) { var p = raw.Replace('\\', '/'); if (!p.StartsWith("Assets/", StringComparison.Ordinal) || !p.EndsWith(".mat", StringComparison.Ordinal) || p.Contains("..") || p.StartsWith("Packages/", StringComparison.Ordinal)) throw new InvalidOperationException("newMaterialAssetPath must be one main persistent Assets/*.mat asset."); return p; }
         internal static SavedSceneSnapshot ResolveTarget(string rendererPath, string componentId, out Target output, SavedSceneSnapshot observedScene = null)
         {
@@ -247,17 +245,25 @@ namespace VRCForge.Editor
         {
             var nullEvidence = p["expectedBeforeMaterialIsNull"];
             var expectsNull = nullEvidence?.Type == JTokenType.Boolean && nullEvidence.Value<bool>();
-            var beforeMatches = before == null
+            var beforeSpecified = nullEvidence != null || new[] { "expectedBeforeMaterialAssetPath", "expectedBeforeMaterialGuid", "expectedBeforeMaterialLocalId" }.Any(key => p.Property(key) != null);
+            var beforeMatches = !beforeSpecified || (before == null
                 ? expectsNull && !new[] { "expectedBeforeMaterialAssetPath", "expectedBeforeMaterialGuid", "expectedBeforeMaterialLocalId" }.Any(key => p.Property(key) != null)
-                : nullEvidence == null && Required(p, "expectedBeforeMaterialAssetPath") == before.Path
-                    && Required(p, "expectedBeforeMaterialGuid") == before.Guid && p["expectedBeforeMaterialLocalId"]?.Value<long>() == before.LocalId;
+                : nullEvidence == null
+                    && (p.Property("expectedBeforeMaterialAssetPath") == null || Required(p, "expectedBeforeMaterialAssetPath") == before.Path)
+                    && (p.Property("expectedBeforeMaterialGuid") == null || Required(p, "expectedBeforeMaterialGuid") == before.Guid)
+                    && (p["expectedBeforeMaterialLocalId"] == null || p["expectedBeforeMaterialLocalId"].Value<long>() == before.LocalId));
             var expectedScenePath = (p?["expectedScenePath"]?.ToString()?.Trim() ?? "").Replace('\\', '/');
-            if (expectedScenePath != s.Path || Required(p, "expectedSceneGuid") != s.Guid
-                || p["expectedSceneHandle"]?.Value<int>() != s.Handle || Required(p, "expectedRendererComponentType") != t.Identity.componentType
-                || p["expectedRendererComponentIndex"]?.Value<int>() != t.Identity.componentIndex || Required(p, "rendererComponentId") != id
-                || p["slotIndex"]?.Value<int>() != slot || Required(p, "expectedNewMaterialGuid") != next.Guid
-                || p["expectedNewMaterialLocalId"]?.Value<long>() != next.LocalId || !beforeMatches)
-                throw new InvalidOperationException("The current state no longer matches the verified preview.");
+            var expectedSceneGuid = p?["expectedSceneGuid"]?.ToString()?.Trim() ?? "";
+            var expectedCompType = p?["expectedRendererComponentType"]?.ToString()?.Trim() ?? "";
+            var expectedNewMatGuid = p?["expectedNewMaterialGuid"]?.ToString()?.Trim() ?? "";
+            if ((!string.IsNullOrEmpty(expectedScenePath) && expectedScenePath != s.Path)
+                || (!string.IsNullOrEmpty(expectedSceneGuid) && !string.Equals(expectedSceneGuid, s.Guid, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(expectedCompType) && expectedCompType != t.Identity.componentType)
+                || (p["expectedRendererComponentIndex"] != null && p["expectedRendererComponentIndex"].Value<int>() != t.Identity.componentIndex)
+                || (!string.IsNullOrEmpty(expectedNewMatGuid) && !string.Equals(expectedNewMatGuid, next.Guid, StringComparison.OrdinalIgnoreCase))
+                || (p["expectedNewMaterialLocalId"] != null && p["expectedNewMaterialLocalId"].Value<long>() != next.LocalId)
+                || !beforeMatches)
+                throw new VRCForgeTargetChangedException("The renderer material slot target changed before execution.");
         }
         private static void VerifySlots(Renderer r, string[] before, int slot, MaterialEvidence next)
         {

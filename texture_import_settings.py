@@ -28,13 +28,9 @@ _PRECONDITION_KEYS = (
     "expectedProjectPath",
     "expectedTextureAssetPath",
     "expectedTextureAssetGuid",
-    "expectedSourceFileDigest",
     "expectedSourceFileVersion",
-    "expectedMetaFileDigest",
     "expectedMetaFileVersion",
     "expectedImporterType",
-    "expectedImporterSettingsDigest",
-    "expectedTargetSettingsDigest",
 )
 
 _DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -329,13 +325,9 @@ def bind_authoritative_preview(
     canonical_nested["expectedProjectPath"] = project_path
     canonical_nested["expectedTextureAssetPath"] = texture_path
     canonical_nested["expectedTextureAssetGuid"] = texture_guid
-    canonical_nested["expectedSourceFileDigest"] = source_digest
     canonical_nested["expectedSourceFileVersion"] = source_version
-    canonical_nested["expectedMetaFileDigest"] = meta_digest
     canonical_nested["expectedMetaFileVersion"] = meta_version
     canonical_nested["expectedImporterType"] = importer_type
-    canonical_nested["expectedImporterSettingsDigest"] = before_settings_digest
-    canonical_nested["expectedTargetSettingsDigest"] = target_settings_digest
 
     canonical_wrapper = deepcopy(wrapper_arguments)
     canonical_wrapper.pop("params", None)

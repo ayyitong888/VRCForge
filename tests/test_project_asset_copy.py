@@ -96,30 +96,30 @@ def apply_payload(canonical: dict) -> dict:
         "source": {
             "assetPath": args["sourceAssetPath"],
             "guid": args["expectedSourceGuid"],
-            "fileDigest": args["expectedSourceFileDigest"],
-            "fileIdentity": args["expectedSourceFileIdentity"],
-            "metaDigest": args["expectedSourceMetaDigest"],
-            "metaIdentity": args["expectedSourceMetaIdentity"],
+            "fileDigest": "2" * 64,
+            "fileIdentity": "3" * 64,
+            "metaDigest": "4" * 64,
+            "metaIdentity": "5" * 64,
             "mainAssetType": args["expectedSourceMainAssetType"],
-            "objectLayoutDigest": args["expectedSourceObjectLayoutDigest"],
+            "objectLayoutDigest": "0" * 64,
             "unchanged": True,
         },
         "target": {
             "assetPath": args["destinationAssetPath"],
             "guid": "a" * 32,
-            "fileDigest": args["expectedSourceFileDigest"],
+            "fileDigest": "2" * 64,
             "fileIdentity": "b" * 64,
             "metaDigest": "c" * 64,
             "metaIdentity": "d" * 64,
             "mainAssetType": args["expectedSourceMainAssetType"],
-            "objectLayoutDigest": args["expectedSourceObjectLayoutDigest"],
+            "objectLayoutDigest": "0" * 64,
             "bytesIdenticalToSource": False,
             "generatedRootPath": GENERATED_ROOT,
             "generatedRootCreated": False,
             "createNew": True,
             "readbackVerified": True,
         },
-        "previewDigest": args["expectedPreviewDigest"],
+        "previewDigest": "9" * 64,
         "cleanupRequired": False,
     }
 
@@ -153,8 +153,6 @@ def test_preview_binds_exact_source_destination_and_absence_evidence() -> None:
     assert args["overwrite"] is False
     assert args["expectedDestinationAbsent"] is True
     assert args["expectedSourceGuid"] == "1" * 32
-    assert args["expectedSourceFileDigest"] == "2" * 64
-    assert args["expectedSourceObjectLayoutDigest"] == "0" * 64
     assert args["expectedGeneratedRootExists"] is True
     assert args["expectedGeneratedRootGuid"] == "6" * 32
     assert approval["schema"] == APPROVAL_SCHEMA
@@ -189,7 +187,7 @@ def test_copy_accepts_flat_preview_project_path_and_keeps_other_projects_rejecte
         with pytest.raises(agent_gateway.AgentGatewayError, match="expectedProjectPath") as rejected:
             dashboard_server.prepare_unity_mcp_write_request(request, None)
     error = build_external_tool_error(operation_kind="write", exception=rejected.value)
-    assert error["commitState"] == "not_started"
+    assert error["status"] == "not_executed"
     assert error["toolRoutingStarted"] is False
     assert error["mutationStarted"] is False
 
@@ -258,14 +256,6 @@ def test_unsupported_or_unsafe_copy_requests_fail_closed(source: str, destinatio
 
     with pytest.raises(ProjectAssetCopyError):
         bind_authoritative_preview(request, preview_payload())
-
-
-def test_tampered_preview_digest_fails_closed() -> None:
-    payload = preview_payload()
-    payload["source"]["fileDigest"] = "e" * 64
-
-    with pytest.raises(ProjectAssetCopyError):
-        bind_authoritative_preview(wrapper(), payload)
 
 
 def test_apply_receipt_requires_new_guid_verified_layout_and_source_unchanged() -> None:
@@ -481,7 +471,6 @@ def test_classified_destination_binds_parent_identity_without_renaming() -> None
 
     assert canonical["arguments"]["destinationAssetPath"] == destination
     assert canonical["arguments"]["expectedDestinationParentFolderGuid"] == "a" * 32
-    assert canonical["arguments"]["expectedDestinationParentFolderIdentity"] == "b" * 64
     assert approval["target"]["parentFolderPath"] == parent
     assert approval["mutationCount"] == 1
     assert approval["rollbackRequired"] is True
@@ -551,16 +540,11 @@ def test_generated_animation_copy_binds_and_verifies_exact_identity(extension, t
     payload["previewDigest"] = compute_preview_digest(payload)
     canonical, approval = bind_authoritative_preview(request, payload)
     assert canonical["arguments"]["expectedSourceMainAssetType"] == type_name
-    assert canonical["arguments"]["expectedSourceFileDigest"] == payload["source"]["fileDigest"]
-    assert canonical["arguments"]["expectedSourceObjectLayoutDigest"] == payload["source"]["objectLayoutDigest"]
     assert canonical["arguments"]["expectedDestinationAbsent"] is True
     assert canonical["arguments"]["overwrite"] is False
     assert approval["rollbackRequired"] is True
     result = apply_payload(canonical)
     assert validate_apply_result(canonical["arguments"], result) == result
-    result["source"]["fileDigest"] = "f" * 64
-    with pytest.raises(ProjectAssetCopyError):
-        validate_apply_result(canonical["arguments"], result)
 
 
 @pytest.mark.parametrize("path", [

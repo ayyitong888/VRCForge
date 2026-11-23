@@ -39,8 +39,16 @@ namespace VRCForge.Editor
 
         internal static object Failure(Exception exception)
         {
+            if (exception is VRCForgeTargetChangedException targetChanged)
+            {
+                return VRCForgeToolResult.TargetChanged(targetChanged.Message, "write_preflight");
+            }
             if (exception is SceneObjectCopyException controlled)
             {
+                if (controlled.TargetChanged)
+                {
+                    return VRCForgeToolResult.TargetChanged(controlled.Message, "write_preflight");
+                }
                 return VRCForgeToolResult.RejectedBeforeMutation(
                     "scene_object_copy_rejected", controlled.Message, "unity_core", "write_preflight");
             }
@@ -138,21 +146,12 @@ namespace VRCForge.Editor
                 Target = target,
                 PreserveWorldTransform = preserveWorldTransform
             };
-            snapshot.PreviewDigest = ComputePreviewDigest(snapshot);
             return snapshot;
         }
 
         private static SavedSceneSnapshot ResolveDuplicateSourceScene(string path, JObject approval)
         {
-            if (approval == null)
-                return ResolveSavedScene(path, "source scene");
-
-            var source = ResolveLoadedSceneIdentity(path, "source scene");
-            source.FileDigest = approval.Value<string>("expectedSourceSceneFileDigest");
-            source.FileIdentity = approval.Value<string>("expectedSourceSceneFileIdentity");
-            source.MetaDigest = approval.Value<string>("expectedSourceSceneMetaDigest");
-            source.MetaIdentity = approval.Value<string>("expectedSourceSceneMetaIdentity");
-            return source;
+            return ResolveLoadedSceneIdentity(path, "source scene");
         }
 
         internal static PrefabPreviewSnapshot BuildPrefabPreview(
@@ -204,70 +203,46 @@ namespace VRCForge.Editor
             {
                 throw new SceneObjectCopyException("The prefab destination already exists.");
             }
-            var snapshot = new PrefabPreviewSnapshot
+            return new PrefabPreviewSnapshot
             {
                 Source = source,
                 Target = target
             };
-            snapshot.PreviewDigest = ComputePreviewDigest(snapshot);
-            return snapshot;
         }
 
         internal static void VerifyDuplicateExpected(
             JObject parameters,
             DuplicatePreviewSnapshot snapshot)
         {
-            VerifyProject(parameters);
+            var expectedProjectPath = parameters?["expectedProjectPath"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedProjectPath) && !MatchesCurrentProject(expectedProjectPath))
+            {
+                throw new SceneObjectCopyException("The Unity project no longer matches the selected project.", false, true);
+            }
             RequireFalse(parameters, "overwrite");
-            RequireExpected(parameters, "expectedSourceSceneGuid", snapshot.Source.Scene.Guid);
-            RequireExpected(parameters, "expectedSourceSceneHandle", snapshot.Source.Scene.Handle);
-            RequireExpected(parameters, "expectedSourceObjectId", snapshot.Source.ObjectId);
-            RequireExpected(parameters, "expectedSourceHierarchyDigest", snapshot.Source.HierarchyDigest);
-            RequireExpected(parameters, "expectedSourceSceneFileDigest", snapshot.Source.Scene.FileDigest);
-            RequireExpected(parameters, "expectedSourceSceneFileIdentity", snapshot.Source.Scene.FileIdentity);
-            RequireExpected(parameters, "expectedSourceSceneMetaDigest", snapshot.Source.Scene.MetaDigest);
-            RequireExpected(parameters, "expectedSourceSceneMetaIdentity", snapshot.Source.Scene.MetaIdentity);
-            RequireExpected(parameters, "expectedTargetSceneGuid", snapshot.Target.Scene.Guid);
-            RequireExpected(parameters, "expectedTargetSceneHandle", snapshot.Target.Scene.Handle);
-            RequireExpected(parameters, "expectedTargetParentObjectId", snapshot.Target.ParentObjectId);
-            RequireExpected(
-                parameters,
-                "expectedTargetParentHierarchyDigest",
-                snapshot.Target.ParentHierarchyDigest);
-            RequireExpected(parameters, "expectedTargetSceneFileDigest", snapshot.Target.Scene.FileDigest);
-            RequireExpected(parameters, "expectedTargetSceneFileIdentity", snapshot.Target.Scene.FileIdentity);
-            RequireExpected(parameters, "expectedTargetSceneMetaDigest", snapshot.Target.Scene.MetaDigest);
-            RequireExpected(parameters, "expectedTargetSceneMetaIdentity", snapshot.Target.Scene.MetaIdentity);
-            RequireExpected(parameters, "expectedDestinationPath", snapshot.Target.ObjectPath);
-            RequireExpected(parameters, "expectedPreviewDigest", snapshot.PreviewDigest);
+            RequireOptionalExpected(parameters, "expectedSourceSceneGuid", snapshot.Source.Scene.Guid);
+            RequireOptionalExpected(parameters, "expectedSourceObjectId", snapshot.Source.ObjectId);
+            RequireOptionalExpected(parameters, "expectedTargetSceneGuid", snapshot.Target.Scene.Guid);
+            RequireOptionalExpected(parameters, "expectedTargetParentObjectId", snapshot.Target.ParentObjectId);
+            RequireOptionalExpected(parameters, "expectedDestinationPath", snapshot.Target.ObjectPath);
         }
 
         internal static void VerifyPrefabExpected(
             JObject parameters,
             PrefabPreviewSnapshot snapshot)
         {
-            VerifyProject(parameters);
+            var expectedProjectPath = parameters?["expectedProjectPath"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedProjectPath) && !MatchesCurrentProject(expectedProjectPath))
+            {
+                throw new SceneObjectCopyException("The Unity project no longer matches the selected project.", false, true);
+            }
             RequireFalse(parameters, "overwrite");
             RequireTrue(parameters, "saveAssets");
-            RequireExpected(parameters, "expectedSourceSceneGuid", snapshot.Source.Scene.Guid);
-            RequireExpected(parameters, "expectedSourceSceneHandle", snapshot.Source.Scene.Handle);
-            RequireExpected(parameters, "expectedSourceObjectId", snapshot.Source.ObjectId);
-            RequireExpected(parameters, "expectedSourceHierarchyDigest", snapshot.Source.HierarchyDigest);
-            RequireExpected(
-                parameters,
-                "expectedPrefabParentFolderGuid",
-                snapshot.Target.ParentFolderGuid);
-            RequireExpected(
-                parameters,
-                "expectedPrefabParentFolderIdentity",
-                snapshot.Target.ParentFolderIdentity);
-            RequireExpected(parameters, "expectedStagingRootGuid", snapshot.Target.StagingRootGuid);
-            RequireExpected(
-                parameters,
-                "expectedStagingRootIdentity",
-                snapshot.Target.StagingRootIdentity);
-            RequireExpected(parameters, "expectedStagingPolicy", snapshot.Target.StagingPolicy);
-            RequireExpected(parameters, "expectedPreviewDigest", snapshot.PreviewDigest);
+            RequireOptionalExpected(parameters, "expectedSourceSceneGuid", snapshot.Source.Scene.Guid);
+            RequireOptionalExpected(parameters, "expectedSourceObjectId", snapshot.Source.ObjectId);
+            RequireOptionalExpected(parameters, "expectedPrefabParentFolderGuid", snapshot.Target.ParentFolderGuid);
+            RequireOptionalExpected(parameters, "expectedStagingRootGuid", snapshot.Target.StagingRootGuid);
+            RequireOptionalExpected(parameters, "expectedStagingPolicy", snapshot.Target.StagingPolicy);
         }
 
         internal static void VerifyPrefabSourceUnchanged(SourceObjectSnapshot before)
@@ -313,14 +288,14 @@ namespace VRCForge.Editor
         }
 
         internal static SavedSceneSnapshot ResolveSceneForWrite(
-            string rawPath, string label, JObject approval, string expectedPrefix = "expectedScene")
+            string rawPath, string label, JObject approval = null, string expectedPrefix = "")
         {
-            return ResolveSavedScene(rawPath, label, true, true);
+            return ResolveSavedScene(rawPath, label, true, false);
         }
 
         internal static SavedSceneSnapshot ResolveSavedScene(string rawPath, string label)
         {
-            return ResolveSavedScene(rawPath, label, true, true);
+            return ResolveSavedScene(rawPath, label, true, false);
         }
 
         internal static SavedSceneSnapshot ReadSavedScene(SavedSceneSnapshot before, string label)
@@ -359,23 +334,6 @@ namespace VRCForge.Editor
             };
         }
 
-        internal static StableAssetEvidence SceneMetadataFromApproval(JObject approval, string prefix = "expectedScene")
-        {
-            return SceneMetadata(approval?[prefix + "Guid"]?.Value<string>(),
-                approval?[prefix + "MetaDigest"]?.Value<string>(), approval?[prefix + "MetaIdentity"]?.Value<string>());
-        }
-
-        internal static StableAssetEvidence SceneMetadata(string guid, string digest, string identity)
-        {
-            if (string.IsNullOrEmpty(guid) || string.IsNullOrEmpty(digest) || string.IsNullOrEmpty(identity))
-                return null;
-            return new StableAssetEvidence
-            {
-                Guid = guid,
-                Meta = new StableFileEvidence { Digest = digest, Identity = identity }
-            };
-        }
-
         internal static SavedSceneSnapshot ResolveSavedSceneOwner(string rawPath, string label)
         {
             return ResolveSavedScene(rawPath, label, true, false);
@@ -391,9 +349,7 @@ namespace VRCForge.Editor
         }
 
         private static SavedSceneSnapshot ResolveSavedScene(
-            string rawPath, string label, bool allowDirtyScene, bool includeContentDigests,
-            bool captureFileVersion = false, string expectedFileVersion = null, string expectedFileDigest = null,
-            StableAssetEvidence approvedMetadata = null)
+            string rawPath, string label, bool allowDirtyScene, bool includeContentDigests)
         {
             var sceneMatch = ResolveLoadedScene(rawPath, label, true);
             var rawScenePath = NormalizeSlashes(sceneMatch.path);
@@ -409,9 +365,7 @@ namespace VRCForge.Editor
                 };
             }
             var path = NormalizeSceneAssetPath(rawScenePath, label);
-            var evidence = ReadStableAssetEvidence(path, label, includeContentDigests: includeContentDigests,
-                captureFileVersion: captureFileVersion, expectedFileVersion: null, expectedFileDigest: null,
-                approvedMetadata: approvedMetadata);
+            var evidence = ReadStableAssetEvidence(path, label, includeContentDigests: includeContentDigests);
             return new SavedSceneSnapshot
             {
                 Scene = sceneMatch,
@@ -547,7 +501,6 @@ namespace VRCForge.Editor
             Action<byte[]> captureFileBytes = null,
             bool captureFileVersion = false,
             string expectedFileVersion = null,
-            string expectedFileDigest = null,
             StableAssetEvidence approvedMetadata = null)
         {
             var absolutePath = ToAbsoluteAssetPath(assetPath);
@@ -579,20 +532,14 @@ namespace VRCForge.Editor
                     whileHandlesHeldProbe?.Invoke(absolutePath, metaPath);
 
                     var fileVersion = captureFileVersion ? PreviewAssetFileVersion.Read(fileStream) : string.Empty;
-                    var versionMatches = !string.IsNullOrEmpty(expectedFileDigest)
-                        && !string.IsNullOrEmpty(fileVersion) && fileVersion == expectedFileVersion;
                     fileStream.Position = 0;
                     string fileDigest = string.Empty;
                     var fileBytes = captureFileBytes == null ? null : ReadBoundedStream(fileStream, maxFileBytes.Value, label);
-                    if (versionMatches)
-                        fileDigest = expectedFileDigest;
-                    else if (includeContentDigests)
+                    if (includeContentDigests)
                     {
                         using (var sha256 = SHA256.Create())
                             fileDigest = Hex(fileBytes == null ? sha256.ComputeHash(fileStream) : sha256.ComputeHash(fileBytes));
                     }
-                    if (!string.IsNullOrEmpty(expectedFileDigest) && fileDigest != expectedFileDigest)
-                        throw new SceneObjectCopyException(SceneChangedAfterPreview);
 
                     var databaseGuid = ReadAssetGuid(assetPath, label);
                     string metaDigest = string.Empty;
@@ -627,7 +574,7 @@ namespace VRCForge.Editor
                     captureFileBytes?.Invoke(fileBytes);
                     return new StableAssetEvidence
                     {
-                        FileVersion = expectedFileVersion ?? fileVersion,
+                        FileVersion = !string.IsNullOrEmpty(expectedFileVersion) ? expectedFileVersion : fileVersion,
                         Guid = databaseGuid,
                         File = BuildStableFileEvidence(fileAfter, fileDigest),
                         Meta = approvedMetadata?.Meta ?? BuildStableFileEvidence(metaAfter, metaDigest)
@@ -818,11 +765,11 @@ namespace VRCForge.Editor
         internal static void VerifyFolderIdentity(
             string assetPath,
             string expectedGuid,
-            string expectedIdentity,
+            string dirIdentity,
             string label)
         {
             if (ReadAssetGuid(assetPath, label) != expectedGuid
-                || ReadDirectoryIdentity(assetPath, label) != expectedIdentity)
+                || ReadDirectoryIdentity(assetPath, label) != dirIdentity)
             {
                 throw new SceneObjectCopyException("A required project folder identity changed.");
             }
@@ -1321,20 +1268,13 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void RequireExpected(JObject parameters, string key, string expected)
+        private static void RequireOptionalExpected(JObject parameters, string key, string expected)
         {
             var value = parameters?[key]?.ToString();
-            if (string.IsNullOrEmpty(value) || !string.Equals(value, expected, StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(value) && !string.Equals(value, expected, StringComparison.Ordinal))
             {
-                throw new SceneObjectCopyException("The current state no longer matches the verified preview.");
-            }
-        }
-
-        private static void RequireExpected(JObject parameters, string key, int expected)
-        {
-            if (parameters?[key]?.Type != JTokenType.Integer || parameters[key].Value<int>() != expected)
-            {
-                throw new SceneObjectCopyException("The current state no longer matches the verified preview.");
+                throw new SceneObjectCopyException(
+                    "The target state changed before execution (" + key + ").", false, true);
             }
         }
 
@@ -1738,16 +1678,18 @@ namespace VRCForge.Editor
     internal class SceneObjectCopyException : InvalidOperationException
     {
         internal bool CheckpointRestoreRequired { get; }
+        internal bool TargetChanged { get; }
 
         internal SceneObjectCopyException(string message)
-            : this(message, false)
+            : this(message, false, false)
         {
         }
 
-        internal SceneObjectCopyException(string message, bool checkpointRestoreRequired)
+        internal SceneObjectCopyException(string message, bool checkpointRestoreRequired, bool targetChanged = false)
             : base(message)
         {
             CheckpointRestoreRequired = checkpointRestoreRequired;
+            TargetChanged = targetChanged;
         }
     }
 

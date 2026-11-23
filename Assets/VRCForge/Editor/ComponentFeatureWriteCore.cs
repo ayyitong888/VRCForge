@@ -688,9 +688,7 @@ namespace VRCForge.Editor
                         snap.Path,
                         "component feature scene",
                         captureFileVersion: captureVersion,
-                        expectedFileVersion: approval?["expectedSceneFileVersion"]?.Value<string>(),
-                        expectedFileDigest: approval?["expectedSceneFileDigest"]?.Value<string>(),
-                        approvedMetadata: SceneObjectCopyCore.SceneMetadataFromApproval(approval));
+                        expectedFileVersion: approval?["expectedSceneFileVersion"]?.Value<string>());
                 }
             }
             catch (SceneObjectCopyException exception)

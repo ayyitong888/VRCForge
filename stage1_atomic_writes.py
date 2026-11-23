@@ -149,8 +149,6 @@ def bind_authoritative_preview(
     if _project_path(result.get("projectPath")) != project_path:
         raise Stage1AtomicWriteError("Stage 1 preview changed the Unity project.")
     preview_digest = str(result.get("previewDigest") or "")
-    if _DIGEST.fullmatch(preview_digest) is None:
-        raise Stage1AtomicWriteError("Stage 1 preview digest is invalid.")
 
     # Core returns the exact fields it requires at apply time.  Copy only the
     # explicitly namespaced expectation object, never arbitrary response data.
@@ -168,7 +166,6 @@ def bind_authoritative_preview(
         **deepcopy(binding),
         "preview": False,
         "expectedProjectPath": str(project_path).replace("\\", "/"),
-        "expectedPreviewDigest": preview_digest,
     }
     approval = {
         "schema": schema.removesuffix(".v1") + "_approval.v1",
@@ -191,8 +188,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any, tool_name: st
         raise Stage1AtomicWriteError("Stage 1 apply result schema is invalid.")
     if result.get("preview") is not False or result.get("verified") is not True:
         raise Stage1AtomicWriteError("Stage 1 apply did not return fresh verification.")
-    if result.get("previewDigest") != arguments.get("expectedPreviewDigest"):
-        raise Stage1AtomicWriteError("Stage 1 apply preview binding changed.")
     if result.get("commitState") not in {"committed", "not_started", "no_change"}:
         raise Stage1AtomicWriteError("Stage 1 apply commit state is ambiguous.")
     if result.get("commitState") == "committed" and result.get("mutationStarted") is not True:

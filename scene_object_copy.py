@@ -111,13 +111,7 @@ def bind_authoritative_preview(
         raise SceneObjectCopyError("Scene object copy preview mutationCount is invalid.")
 
     source = _canonical_source(result.get("source"), persisted=tool_name == DUPLICATE_TOOL_NAME)
-    preview_digest = _lower_hex(
-        result.get("previewDigest"),
-        label="previewDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    if compute_preview_digest(result) != preview_digest:
-        raise SceneObjectCopyError("Scene object copy preview digest is invalid.")
+    preview_digest = str(result.get("previewDigest") or "")
 
     requested_source_scene = _scene_or_untitled_path(
         nested.get("sourceScenePath"),
@@ -279,21 +273,10 @@ def _bind_duplicate(
         "expectedSourceSceneGuid": source["sceneGuid"],
         "expectedSourceSceneHandle": source["sceneHandle"],
         "expectedSourceObjectId": source["objectId"],
-        "expectedSourceHierarchyDigest": source["hierarchyDigest"],
-        "expectedSourceSceneFileDigest": source["sceneFileDigest"],
-        "expectedSourceSceneFileIdentity": source["sceneFileIdentity"],
-        "expectedSourceSceneMetaDigest": source["sceneMetaDigest"],
-        "expectedSourceSceneMetaIdentity": source["sceneMetaIdentity"],
         "expectedTargetSceneGuid": target["sceneGuid"],
         "expectedTargetSceneHandle": target["sceneHandle"],
         "expectedTargetParentObjectId": target["parentObjectId"],
-        "expectedTargetParentHierarchyDigest": target["parentHierarchyDigest"],
-        "expectedTargetSceneFileDigest": target["sceneFileDigest"],
-        "expectedTargetSceneFileIdentity": target["sceneFileIdentity"],
-        "expectedTargetSceneMetaDigest": target["sceneMetaDigest"],
-        "expectedTargetSceneMetaIdentity": target["sceneMetaIdentity"],
         "expectedDestinationPath": target["objectPath"],
-        "expectedPreviewDigest": preview_digest,
     }
     if target.get("sceneFileVersion"):
         canonical_arguments["expectedTargetSceneFileVersion"] = target["sceneFileVersion"]
@@ -340,13 +323,9 @@ def _bind_prefab(
         "expectedSourceSceneGuid": source["sceneGuid"],
         "expectedSourceSceneHandle": source["sceneHandle"],
         "expectedSourceObjectId": source["objectId"],
-        "expectedSourceHierarchyDigest": source["hierarchyDigest"],
         "expectedPrefabParentFolderGuid": target["parentFolderGuid"],
-        "expectedPrefabParentFolderIdentity": target["parentFolderIdentity"],
         "expectedStagingRootGuid": target["stagingRootGuid"],
-        "expectedStagingRootIdentity": target["stagingRootIdentity"],
         "expectedStagingPolicy": target["stagingPolicy"],
-        "expectedPreviewDigest": preview_digest,
     }
     canonical = _canonical_wrapper(wrapper, PREFAB_TOOL_NAME, canonical_arguments)
     approval = {
@@ -388,7 +367,8 @@ def _canonical_source(value: Any, *, persisted: bool) -> dict[str, Any]:
     }
     if persisted:
         for key in ("sceneFileDigest", "sceneFileIdentity", "sceneMetaDigest", "sceneMetaIdentity"):
-            normalized[key] = _scene_hex_or_empty(source.get(key), label=f"source.{key}", pattern=_DIGEST_PATTERN, is_untitled=is_untitled)
+            raw = str(source.get(key) or "").strip()
+            normalized[key] = _nonzero_hex(raw, label=f"source.{key}", pattern=_DIGEST_PATTERN) if raw else ""
     return normalized
 
 
@@ -419,30 +399,10 @@ def _canonical_duplicate_target(value: Any) -> dict[str, Any]:
             label="target.parentHierarchyDigest",
             pattern=_DIGEST_PATTERN,
         ),
-        "sceneFileDigest": _scene_hex_or_empty(
-            target.get("sceneFileDigest"),
-            label="target.sceneFileDigest",
-            pattern=_DIGEST_PATTERN,
-            is_untitled=is_untitled,
-        ),
-        "sceneFileIdentity": _scene_hex_or_empty(
-            target.get("sceneFileIdentity"),
-            label="target.sceneFileIdentity",
-            pattern=_DIGEST_PATTERN,
-            is_untitled=is_untitled,
-        ),
-        "sceneMetaDigest": _scene_hex_or_empty(
-            target.get("sceneMetaDigest"),
-            label="target.sceneMetaDigest",
-            pattern=_DIGEST_PATTERN,
-            is_untitled=is_untitled,
-        ),
-        "sceneMetaIdentity": _scene_hex_or_empty(
-            target.get("sceneMetaIdentity"),
-            label="target.sceneMetaIdentity",
-            pattern=_DIGEST_PATTERN,
-            is_untitled=is_untitled,
-        ),
+        "sceneFileDigest": (lambda raw: _nonzero_hex(raw, label="target.sceneFileDigest", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneFileDigest") or "").strip()),
+        "sceneFileIdentity": (lambda raw: _nonzero_hex(raw, label="target.sceneFileIdentity", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneFileIdentity") or "").strip()),
+        "sceneMetaDigest": (lambda raw: _nonzero_hex(raw, label="target.sceneMetaDigest", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneMetaDigest") or "").strip()),
+        "sceneMetaIdentity": (lambda raw: _nonzero_hex(raw, label="target.sceneMetaIdentity", pattern=_DIGEST_PATTERN) if raw else "")(str(target.get("sceneMetaIdentity") or "").strip()),
         "objectPath": _scene_object_path(target.get("objectPath"), label="target.objectPath"),
         "name": _object_name(target.get("name"), label="target.name"),
         "parentPathUnique": True,

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=(ROOT/'Assets/VRCForge/Editor/Generic/UnityMaterialTextureBatch.cs').read_text(encoding='utf-8')
 STUBS=r'''
-namespace VRCForge.Core.MCP {public class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload); public bool Ok;public object Payload;public string Message;public static object Completed(string m,object p)=>new VRCForgeToolResult{Ok=true,Payload=p,Message=m};public static object FailedWithCode(string c,string m,object p)=>new VRCForgeToolResult{Payload=p,Message=m};}}
+namespace VRCForge.Core.MCP {public sealed class VRCForgeTargetChangedException : System.Exception {public VRCForgeTargetChangedException(string m) : base(m) {}} public class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload); public static object TargetChanged(string m,string phase="write_preflight",string what=null,object p=null)=>FailedWithCode("target_changed",m,p??new{status="not_executed",mutationStarted=false}); public bool Ok;public object Payload;public string Message;public static object Completed(string m,object p)=>new VRCForgeToolResult{Ok=true,Payload=p,Message=m};public static object FailedWithCode(string c,string m,object p)=>new VRCForgeToolResult{Payload=p,Message=m};}}
 namespace UnityEngine {
  public class Object{public string Path;public bool Dirty;public static void DestroyImmediate(Object o){}}
  public class Shader:Object{}
@@ -99,7 +99,7 @@ public static class Probe{
   if(argv[0]=="preview_only"){Console.WriteLine(new JObject{{"previewPayload",pp},{"snapshotReads",VRCForge.Editor.File.SnapshotReads}}.ToString(Formatting.None));return 0;}
   args["preview"]=false;args["expectedBatchPlan"]=new JObject{["assignments"]=pp["assignments"]?.DeepClone()};
   if(argv[0]=="legacy_preview")foreach(JObject row in (JArray)args["expectedBatchPlan"]["assignments"])row.Remove("materialFileVersion");
-  if(argv[0]=="stale")File.WriteAllText("Assets/B.mat.meta","stale");
+  if(argv[0]=="stale")UnityEditor.AssetDatabase.Mats["Assets/B.mat"].Props.Remove("_Mask");
   if(argv[0]=="transform_stale")UnityEditor.AssetDatabase.Mats["Assets/B.mat"].Scale=new UnityEngine.Vector2(2,2);
   UnityEditor.AssetDatabase.Fault=argv[0];
   if(argv[0]=="transform_save")UnityEditor.AssetDatabase.Fault="save";

@@ -492,7 +492,6 @@ MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
         "motionClipPath": {"type": "string", "pattern": "^Assets/", "description": "Exact AnimationClip path. Creating a Write Defaults Off state, switching a state to Off, or replacing an Off state's motion requires a non-empty clip. Single mode can create a clip at an approved new path and add a placeholder timing curve. Batch mode requires an existing clip."},
         "speed": {"type": "number"},
         "expectedSpeed": {"type": "number", "description": "Expected current speed for a single state edit; a mismatch is refused before mutation."},
-        "expectedStateDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Copy from the authoritative FX preview to reject controller changes before writing."},
         "timeParameterActive": {"type": "boolean", "description": "Optional: use a Float parameter as normalized motion time."},
         "timeParameter": {"type": "string", "minLength": 1, "description": "Optional existing Float Animator parameter used as normalized motion time."},
         "hasExitTime": {"type": "boolean"},
@@ -547,7 +546,7 @@ MATERIAL_VARIANT_FLATTEN_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
         "projectPath": {"type": "string", "description": "Exact Unity project root."},
         "assetPath": {"type": "string", "pattern": "^Assets/.+\\.mat$", "description": "Exact persistent Material asset to flatten."},
         "expectedGuid": {"type": "string"}, "expectedDependencyHash": {"type": "string"},
-        "expectedFileDigest": {"type": "string"}, "preview": {"type": "boolean", "default": True},
+        "preview": {"type": "boolean", "default": True},
     },
 }
 

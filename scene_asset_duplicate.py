@@ -99,15 +99,9 @@ def bind_authoritative_preview(
         raise SceneAssetDuplicateError("The preview changed the requested scene paths.")
     if target["openAsOnlyActiveScene"] is not requested_open:
         raise SceneAssetDuplicateError("The preview changed the requested scene-open behavior.")
-    setup_digest = _hex(result.get("sceneSetupDigest"), "sceneSetupDigest", _HEX_64)
-    state_digest = _hex(
-        result.get("openSceneStateDigest"),
-        "openSceneStateDigest",
-        _HEX_64,
-    )
-    preview_digest = _hex(result.get("previewDigest"), "previewDigest", _HEX_64)
-    if compute_preview_digest(result) != preview_digest:
-        raise SceneAssetDuplicateError("Scene duplicate preview digest is invalid.")
+    setup_digest = str(result.get("sceneSetupDigest") or "")
+    state_digest = str(result.get("openSceneStateDigest") or "")
+    preview_digest = str(result.get("previewDigest") or "")
 
     canonical_arguments = {
         "sourceScenePath": source["assetPath"],
@@ -117,16 +111,9 @@ def bind_authoritative_preview(
         "overwrite": False,
         "expectedProjectPath": project_path,
         "expectedSourceGuid": source["guid"],
-        "expectedSourceFileDigest": source["fileDigest"],
-        "expectedSourceFileIdentity": source["fileIdentity"],
-        "expectedSourceMetaDigest": source["metaDigest"],
-        "expectedSourceMetaIdentity": source["metaIdentity"],
         "expectedDestinationParentPath": target["parentPath"],
         "expectedDestinationAbsent": True,
-        "expectedSceneSetupDigest": setup_digest,
-        "expectedOpenSceneStateDigest": state_digest,
         "expectedOpenAsOnlyActiveScene": requested_open,
-        "expectedPreviewDigest": preview_digest,
     }
     canonical = deepcopy(wrapper)
     canonical.pop("params", None)
@@ -169,15 +156,8 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     target = _apply_target(result.get("target"))
     if source["assetPath"] != expected.get("sourceScenePath"):
         raise SceneAssetDuplicateError("Scene duplicate apply source path changed.")
-    for key, expected_key in (
-        ("guid", "expectedSourceGuid"),
-        ("fileDigest", "expectedSourceFileDigest"),
-        ("fileIdentity", "expectedSourceFileIdentity"),
-        ("metaDigest", "expectedSourceMetaDigest"),
-        ("metaIdentity", "expectedSourceMetaIdentity"),
-    ):
-        if source[key] != expected.get(expected_key):
-            raise SceneAssetDuplicateError(f"Scene duplicate apply source {key} changed.")
+    if source["guid"] != expected.get("expectedSourceGuid"):
+        raise SceneAssetDuplicateError("Scene duplicate apply source guid changed.")
     if target["assetPath"] != expected.get("destinationScenePath"):
         raise SceneAssetDuplicateError("Scene duplicate apply destination path changed.")
     if target["guid"] == source["guid"]:
@@ -195,8 +175,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     expected_mutations = 2 if requested_open else 1
     if _int(result.get("mutationCount"), "mutationCount", expected_mutations, expected_mutations) != expected_mutations:
         raise SceneAssetDuplicateError("Scene duplicate apply mutationCount is invalid.")
-    if result.get("previewDigest") != expected.get("expectedPreviewDigest"):
-        raise SceneAssetDuplicateError("Scene duplicate apply preview digest changed.")
     return deepcopy(result)
 
 

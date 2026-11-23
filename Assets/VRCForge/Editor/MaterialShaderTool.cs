@@ -71,8 +71,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Keyword-only edits for one independent material, exclusive with shader assignment and renderer selectors.", IsRequired = false)] public object[] keywordChanges { get; set; }
             [VRCForgeInput("Sealed keyword preview identity and effective state.", IsRequired = false)] public object expectedKeywordEvidence { get; set; }
             [VRCForgeInput("Optional 1..128 pure asset shader assignments; mutually exclusive with single fields. Maximum sealed payload 512 KiB.", IsRequired = false)] public object[] assignments { get; set; }
-            [VRCForgeInput("Full batch preview evidence.", IsRequired = false)] public object[] expectedAssignments { get; set; }
-            [VRCForgeInput("Digest of the ordered batch preview.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
+            [VRCForgeInput("Optional full batch preview rows.", IsRequired = false)] public object[] expectedAssignments { get; set; }
             [VRCForgeInput("Target shader name; required for single assignment.", IsRequired = false)] public string shaderName { get; set; } = "";
             [VRCForgeInput("Optional exact shader asset path.", IsRequired = false)] public string shaderAssetPath { get; set; } = "";
             [VRCForgeInput("Either renderer hierarchy path or persistent material path is required.", IsRequired = false)] public string rendererPath { get; set; } = "";
@@ -85,10 +84,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected current material shader name from preview.", IsRequired = false)] public string expectedBeforeShader { get; set; } = "";
             [VRCForgeInput("Expected current shader asset path from preview.", IsRequired = false)] public string expectedBeforeShaderAssetPath { get; set; } = "";
             [VRCForgeInput("Expected current shader asset GUID from preview.", IsRequired = false)] public string expectedBeforeShaderAssetGuid { get; set; } = "";
-            [VRCForgeInput("Expected persistent material asset path from preview.", IsRequired = false)] public string expectedMaterialAssetPath { get; set; } = "";
-            [VRCForgeInput("Expected persistent material asset GUID from preview.", IsRequired = false)] public string expectedMaterialAssetGuid { get; set; } = "";
-            [VRCForgeInput("Expected persistent material file digest from preview.", IsRequired = false)] public string expectedMaterialFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected shared-material impact digest from preview.", IsRequired = false)] public string expectedSharedImpactDigest { get; set; } = "";
+            [VRCForgeInput("Expected persistent material asset path.", IsRequired = false)] public string expectedMaterialAssetPath { get; set; } = "";
+            [VRCForgeInput("Expected persistent material asset GUID.", IsRequired = false)] public string expectedMaterialAssetGuid { get; set; } = "";
             [VRCForgeInput("Expected renderer scene path from preview.", IsRequired = false)] public string expectedRendererScenePath { get; set; } = "";
             [VRCForgeInput("Expected renderer scene GUID from preview.", IsRequired = false)] public string expectedRendererSceneGuid { get; set; } = "";
             [VRCForgeInput("Expected renderer scene handle from preview.", IsRequired = false)] public int? expectedRendererSceneHandle { get; set; }
@@ -129,8 +126,6 @@ namespace VRCForge.Editor
                 var expectedBeforeShaderAssetGuid = NormalizeHex(@params?["expectedBeforeShaderAssetGuid"]?.ToString(), 32, allowEmpty: true);
                 var expectedMaterialAssetPath = NormalizeOptionalAssetPath(@params?["expectedMaterialAssetPath"]?.ToString(), allowPackages: false);
                 var expectedMaterialAssetGuid = NormalizeHex(@params?["expectedMaterialAssetGuid"]?.ToString(), 32, allowEmpty: true);
-                var expectedMaterialFileDigest = NormalizeHex(@params?["expectedMaterialFileDigest"]?.ToString(), 64, allowEmpty: true);
-                var expectedSharedImpactDigest = NormalizeHex(@params?["expectedSharedImpactDigest"]?.ToString(), 64, allowEmpty: true);
                 var expectedRendererScenePath = NormalizeOptionalAssetPath(@params?["expectedRendererScenePath"]?.ToString(), allowPackages: false);
                 var expectedRendererSceneGuid = NormalizeHex(@params?["expectedRendererSceneGuid"]?.ToString(), 32, allowEmpty: true);
                 var expectedRendererSceneHandle = @params?["expectedRendererSceneHandle"]?.Value<int?>() ?? -1;
@@ -148,9 +143,9 @@ namespace VRCForge.Editor
                 {
                     return RejectBeforeMutation("shaderName is required.");
                 }
-                if (!MatchesCurrentProject(expectedProjectPath))
+                if (!string.IsNullOrWhiteSpace(expectedProjectPath) && !MatchesCurrentProject(expectedProjectPath))
                 {
-                    return RejectBeforeMutation("The selected Unity project does not match the active editor instance.");
+                    return VRCForgeToolResult.TargetChanged("The selected Unity project does not match the active editor instance.");
                 }
 
                 if (!string.IsNullOrWhiteSpace(rendererPath) && !string.IsNullOrWhiteSpace(materialAssetPath))
@@ -160,27 +155,6 @@ namespace VRCForge.Editor
                 if (!string.IsNullOrWhiteSpace(materialAssetPath) && !string.IsNullOrWhiteSpace(rendererComponentId))
                 {
                     return RejectBeforeMutation("rendererComponentId cannot be combined with materialAssetPath.");
-                }
-
-                if (!preview
-                    && (string.IsNullOrWhiteSpace(expectedBeforeShader)
-                        || string.IsNullOrWhiteSpace(expectedMaterialAssetPath)
-                        || string.IsNullOrWhiteSpace(expectedMaterialAssetGuid)
-                        || string.IsNullOrWhiteSpace(expectedMaterialFileDigest)
-                        || string.IsNullOrWhiteSpace(expectedSharedImpactDigest)
-                        || @params?["expectedBeforeShaderAssetPath"] == null
-                        || @params?["expectedBeforeShaderAssetGuid"] == null
-                        || @params?["expectedShaderAssetPath"] == null
-                        || @params?["expectedShaderAssetGuid"] == null
-                        || (!string.IsNullOrWhiteSpace(rendererPath)
-                            && (@params?["expectedRendererScenePath"] == null
-                                || @params?["expectedRendererSceneGuid"] == null
-                                || expectedRendererSceneHandle == 0
-                                || string.IsNullOrWhiteSpace(expectedRendererComponentId)
-                                || string.IsNullOrWhiteSpace(expectedRendererComponentType)
-                                || expectedRendererComponentIndex < 0))))
-                {
-                    return RejectBeforeMutation("Verified material and shader preconditions are required for apply.");
                 }
 
                 if (!preview && !saveAssets)
@@ -198,10 +172,10 @@ namespace VRCForge.Editor
                     ? string.Empty
                     : NormalizeHex(AssetDatabase.AssetPathToGUID(resolvedShaderAssetPath), 32, allowEmpty: false);
                 if (!preview
-                    && (!string.Equals(resolvedShaderAssetPath, expectedShaderAssetPath, StringComparison.Ordinal)
-                        || !string.Equals(resolvedShaderAssetGuid, expectedShaderAssetGuid, StringComparison.OrdinalIgnoreCase)))
+                    && ((!string.IsNullOrEmpty(expectedShaderAssetPath) && !string.Equals(resolvedShaderAssetPath, expectedShaderAssetPath, StringComparison.Ordinal))
+                        || (!string.IsNullOrEmpty(expectedShaderAssetGuid) && !string.Equals(resolvedShaderAssetGuid, expectedShaderAssetGuid, StringComparison.OrdinalIgnoreCase))))
                 {
-                    return RejectBeforeMutation("The resolved shader asset no longer matches the verified preview.");
+                    return VRCForgeToolResult.TargetChanged("The resolved shader asset no longer matches the expected shader.");
                 }
 
                 var target = ResolveMaterialTarget(rendererPath, rendererComponentId, materialAssetPath, slotIndex);
@@ -228,28 +202,26 @@ namespace VRCForge.Editor
                     : NormalizeHex(AssetDatabase.AssetPathToGUID(beforeShaderAssetPath), 32, allowEmpty: false);
                 if (!string.IsNullOrWhiteSpace(expectedBeforeShader)
                     && (!string.Equals(beforeShader, expectedBeforeShader, StringComparison.Ordinal)
-                        || !string.Equals(beforeShaderAssetPath, expectedBeforeShaderAssetPath, StringComparison.Ordinal)
-                        || !string.Equals(beforeShaderAssetGuid, expectedBeforeShaderAssetGuid, StringComparison.OrdinalIgnoreCase)))
+                        || (!string.IsNullOrEmpty(expectedBeforeShaderAssetPath) && !string.Equals(beforeShaderAssetPath, expectedBeforeShaderAssetPath, StringComparison.Ordinal))
+                        || (!string.IsNullOrEmpty(expectedBeforeShaderAssetGuid) && !string.Equals(beforeShaderAssetGuid, expectedBeforeShaderAssetGuid, StringComparison.OrdinalIgnoreCase))))
                 {
-                    return RejectBeforeMutation("The material shader no longer matches the verified preview.");
+                    return VRCForgeToolResult.TargetChanged("The material shader changed before execution.");
                 }
                 if (!preview
-                    && (!string.Equals(persistentMaterialPath, expectedMaterialAssetPath, StringComparison.Ordinal)
-                        || !string.Equals(materialEvidence.assetGuid, expectedMaterialAssetGuid, StringComparison.OrdinalIgnoreCase)
-                        || !string.Equals(materialEvidence.fileDigest, expectedMaterialFileDigest, StringComparison.OrdinalIgnoreCase)))
+                    && ((!string.IsNullOrEmpty(expectedMaterialAssetPath) && !string.Equals(persistentMaterialPath, expectedMaterialAssetPath, StringComparison.Ordinal))
+                        || (!string.IsNullOrEmpty(expectedMaterialAssetGuid) && !string.Equals(materialEvidence.assetGuid, expectedMaterialAssetGuid, StringComparison.OrdinalIgnoreCase))))
                 {
-                    return RejectBeforeMutation("The material asset no longer matches the verified preview.");
+                    return VRCForgeToolResult.TargetChanged("The material asset identity no longer matches the expected target.");
                 }
                 if (!preview
                     && !string.IsNullOrWhiteSpace(rendererPath)
-                    && (!string.Equals(target.rendererScenePath, expectedRendererScenePath, StringComparison.Ordinal)
-                        || !string.Equals(target.rendererSceneGuid, expectedRendererSceneGuid, StringComparison.OrdinalIgnoreCase)
-                        || target.rendererSceneHandle != expectedRendererSceneHandle
-                        || !string.Equals(target.rendererComponentId, expectedRendererComponentId, StringComparison.OrdinalIgnoreCase)
-                        || !string.Equals(target.rendererComponentType, expectedRendererComponentType, StringComparison.Ordinal)
-                        || target.rendererComponentIndex != expectedRendererComponentIndex))
+                    && ((!string.IsNullOrEmpty(expectedRendererScenePath) && !string.Equals(target.rendererScenePath, expectedRendererScenePath, StringComparison.Ordinal))
+                        || (!string.IsNullOrEmpty(expectedRendererSceneGuid) && !string.Equals(target.rendererSceneGuid, expectedRendererSceneGuid, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrEmpty(expectedRendererComponentId) && !string.Equals(target.rendererComponentId, expectedRendererComponentId, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrEmpty(expectedRendererComponentType) && !string.Equals(target.rendererComponentType, expectedRendererComponentType, StringComparison.Ordinal))
+                        || (expectedRendererComponentIndex >= 0 && target.rendererComponentIndex != expectedRendererComponentIndex)))
                 {
-                    return RejectBeforeMutation("The renderer component no longer matches the verified preview.");
+                    return VRCForgeToolResult.TargetChanged("The renderer component no longer matches the expected target.");
                 }
 
                 var sharedImpactResult = ResolveSharedMaterialImpact(target.material, materialEvidence, context);
@@ -257,19 +229,11 @@ namespace VRCForge.Editor
                 var sharedImpactDigest = sharedImpactResult.digest;
                 var sharedImpactDisplayDigest = sharedImpactResult.displayDigest;
                 var sharedImpactTailDigest = sharedImpactResult.tailDigest;
-                if (!preview && !string.Equals(sharedImpactDigest, expectedSharedImpactDigest, StringComparison.OrdinalIgnoreCase))
-                {
-                    return RejectBeforeMutation("Shared material impact changed after the verified preview.");
-                }
                 var wouldChange = beforeShaderObject != shader;
                 var changed = false;
                 var materialFileDigestAfter = materialEvidence.fileDigest;
                 if (!preview && wouldChange)
                 {
-                    if (!string.Equals(ComputeFileSha256(materialEvidence.filePath), materialEvidence.fileDigest, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return RejectBeforeMutation("The material file changed after the verified preview.");
-                    }
                     mutatedMaterial = target.material;
                     beforeShaderForRestore = beforeShaderObject;
                     evidenceForRestore = materialEvidence;
@@ -1163,9 +1127,7 @@ namespace VRCForge.Editor
             public bool? saveAssets { get; set; } = true;
             [VRCForgeInput("Material asset GUID frozen by preview.", IsRequired = false)]
             public string expectedMaterialAssetGuid { get; set; } = string.Empty;
-            [VRCForgeInput("Material file SHA-256 frozen by preview.", IsRequired = false)]
-            public string expectedMaterialFileDigest { get; set; } = string.Empty;
-            [VRCForgeInput("Current texture asset path frozen by preview.", IsRequired = false)]
+            [VRCForgeInput("Current texture asset path.", IsRequired = false)]
             public string expectedBeforeTextureAssetPath { get; set; } = string.Empty;
             [VRCForgeInput("Current texture asset GUID frozen by preview.", IsRequired = false)]
             public string expectedBeforeTextureAssetGuid { get; set; } = string.Empty;
@@ -1196,9 +1158,9 @@ namespace VRCForge.Editor
                 var expectedProjectPath = (@params?["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
                 var preview = @params?["preview"]?.Value<bool?>() ?? false;
                 var saveAssets = @params?["saveAssets"]?.Value<bool?>() ?? true;
-                if (!MaterialShaderTool.MatchesCurrentProject(expectedProjectPath))
+                if (!string.IsNullOrWhiteSpace(expectedProjectPath) && !MaterialShaderTool.MatchesCurrentProject(expectedProjectPath))
                 {
-                    throw new InvalidOperationException("The selected Unity project does not match the active Editor.");
+                    throw new VRCForgeTargetChangedException("The selected Unity project does not match the active Editor.");
                 }
                 if (string.IsNullOrWhiteSpace(propertyName))
                 {
@@ -1243,24 +1205,18 @@ namespace VRCForge.Editor
                     {
                         throw new InvalidOperationException("saveAssets must be true for material texture apply.");
                     }
-                    if (!string.Equals(
-                            MaterialShaderTool.NormalizeHex(@params?["expectedMaterialAssetGuid"]?.ToString(), 32, allowEmpty: false),
-                            evidence.assetGuid, StringComparison.OrdinalIgnoreCase)
-                        || !string.Equals(
-                            MaterialShaderTool.NormalizeHex(@params?["expectedMaterialFileDigest"]?.ToString(), 64, allowEmpty: false),
-                            evidence.fileDigest, StringComparison.OrdinalIgnoreCase)
-                        || !string.Equals(
-                            (@params?["expectedBeforeTextureAssetPath"]?.ToString() ?? string.Empty).Trim(),
-                            beforeTexturePath, StringComparison.Ordinal)
-                        || !string.Equals(
-                            (@params?["expectedBeforeTextureAssetGuid"]?.ToString() ?? string.Empty).Trim(),
-                            beforeTextureGuid, StringComparison.OrdinalIgnoreCase)
-                        || !string.Equals(
-                            MaterialShaderTool.NormalizeHex(@params?["expectedTextureAssetGuid"]?.ToString(), 32, allowEmpty: false),
-                            textureGuid, StringComparison.OrdinalIgnoreCase)
-                        || @params?["expectedTextureLocalId"]?.Value<long>() != textureLocalId)
+                    var expMatGuid = MaterialShaderTool.NormalizeHex(@params?["expectedMaterialAssetGuid"]?.ToString(), 32, allowEmpty: true);
+                    var expTexGuid = MaterialShaderTool.NormalizeHex(@params?["expectedTextureAssetGuid"]?.ToString(), 32, allowEmpty: true);
+                    var expBeforePath = @params?["expectedBeforeTextureAssetPath"];
+                    var expBeforeGuid = @params?["expectedBeforeTextureAssetGuid"];
+                    var expTexLocalId = @params?["expectedTextureLocalId"]?.Value<long?>();
+                    if ((!string.IsNullOrEmpty(expMatGuid) && !string.Equals(expMatGuid, evidence.assetGuid, StringComparison.OrdinalIgnoreCase))
+                        || (expBeforePath != null && !string.Equals(expBeforePath.ToString().Trim(), beforeTexturePath, StringComparison.Ordinal))
+                        || (expBeforeGuid != null && !string.Equals(expBeforeGuid.ToString().Trim(), beforeTextureGuid, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrEmpty(expTexGuid) && !string.Equals(expTexGuid, textureGuid, StringComparison.OrdinalIgnoreCase))
+                        || (expTexLocalId.HasValue && expTexLocalId.Value != textureLocalId))
                     {
-                        throw new InvalidOperationException("The material or texture no longer matches its verified preview.");
+                        throw new VRCForgeTargetChangedException("The material texture target changed before execution.");
                     }
                 }
 
@@ -1342,6 +1298,8 @@ namespace VRCForge.Editor
             {
                 if (!mutationStarted)
                 {
+                    if (exception is VRCForgeTargetChangedException)
+                        return VRCForgeToolResult.TargetChanged(exception.Message, failurePhase);
                     return VRCForgeToolResult.RejectedBeforeMutation("material_texture_rejected",
                         exception.Message,
                         "unity_core_tool",

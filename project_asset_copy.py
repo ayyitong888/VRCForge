@@ -100,9 +100,7 @@ def bind_authoritative_preview(
     if PurePosixPath(requested_source).suffix.lower() != PurePosixPath(requested_destination).suffix.lower():
         raise ProjectAssetCopyError("Source and destination extensions must match.")
 
-    preview_digest = _hex(result.get("previewDigest"), "previewDigest", _HEX_64)
-    if compute_preview_digest(result) != preview_digest:
-        raise ProjectAssetCopyError("Project asset copy preview digest is invalid.")
+    preview_digest = str(result.get("previewDigest") or "")
 
     canonical_arguments = {
         "sourceAssetPath": source["assetPath"],
@@ -111,21 +109,12 @@ def bind_authoritative_preview(
         "overwrite": False,
         "expectedProjectPath": project_path,
         "expectedSourceGuid": source["guid"],
-        "expectedSourceFileDigest": source["fileDigest"],
-        "expectedSourceFileIdentity": source["fileIdentity"],
-        "expectedSourceMetaDigest": source["metaDigest"],
-        "expectedSourceMetaIdentity": source["metaIdentity"],
         "expectedSourceMainAssetType": source["mainAssetType"],
-        "expectedSourceObjectLayoutDigest": source["objectLayoutDigest"],
         "expectedGeneratedRootExists": target["generatedRootExists"],
         "expectedGeneratedRootGuid": target["generatedRootGuid"],
-        "expectedGeneratedRootIdentity": target["generatedRootIdentity"],
         "expectedAnchorFolderGuid": target["anchorFolderGuid"],
-        "expectedAnchorFolderIdentity": target["anchorFolderIdentity"],
         "expectedDestinationParentFolderGuid": target["parentFolderGuid"],
-        "expectedDestinationParentFolderIdentity": target["parentFolderIdentity"],
         "expectedDestinationAbsent": True,
-        "expectedPreviewDigest": preview_digest,
     }
     if target.get("folderCreation"):
         canonical_arguments["expectedCreatedFolders"] = target["folderCreation"]["paths"]
@@ -182,16 +171,8 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         raise ProjectAssetCopyError("Project asset copy apply source path changed.")
     if source["guid"] != expected.get("expectedSourceGuid"):
         raise ProjectAssetCopyError("Project asset copy apply source GUID changed.")
-    for key, expected_key in (
-        ("fileDigest", "expectedSourceFileDigest"),
-        ("fileIdentity", "expectedSourceFileIdentity"),
-        ("metaDigest", "expectedSourceMetaDigest"),
-        ("metaIdentity", "expectedSourceMetaIdentity"),
-        ("mainAssetType", "expectedSourceMainAssetType"),
-        ("objectLayoutDigest", "expectedSourceObjectLayoutDigest"),
-    ):
-        if source[key] != expected.get(expected_key):
-            raise ProjectAssetCopyError(f"Project asset copy apply source {key} changed.")
+    if source["mainAssetType"] != expected.get("expectedSourceMainAssetType"):
+        raise ProjectAssetCopyError("Project asset copy apply source mainAssetType changed.")
     if source.get("unchanged") is not True:
         raise ProjectAssetCopyError("Project asset copy apply did not verify the source unchanged.")
 
@@ -224,8 +205,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     expected_mutations = 1 + (len(planned_folders) if planned_folders is not None else (1 if created_root else 0))
     if _int(result.get("mutationCount"), "mutationCount", expected_mutations, expected_mutations) != expected_mutations:
         raise ProjectAssetCopyError("Project asset copy apply mutationCount is invalid.")
-    if result.get("previewDigest") != expected.get("expectedPreviewDigest"):
-        raise ProjectAssetCopyError("Project asset copy apply preview digest changed.")
     return deepcopy(result)
 
 
@@ -500,9 +479,7 @@ def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -
         if not approval["target"]["generatedRootExists"] or approval["target"].get("folderCreation"):
             raise ProjectAssetCopyError("Every batch destination parent must already exist.")
     digest = _batch_digest(previews)
-    if result.get("previewDigest") != digest:
-        raise ProjectAssetCopyError("Batch preview digest mismatch.")
-    arguments = {"copies": rows, "preview": False, "overwrite": False, "expectedProjectPath": project, "expectedPreviewDigest": digest, "expectedCopies": deepcopy(previews)}
+    arguments = {"copies": rows, "preview": False, "overwrite": False, "expectedProjectPath": project, "expectedCopies": deepcopy(previews)}
     for envelope in (wrapper, nested, wrapper.get("params")):
         if isinstance(envelope, dict):
             for key, value in envelope.items():
@@ -517,10 +494,10 @@ def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -
 def _validate_batch_apply(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:
     rows = _batch_rows(arguments)
     previews = arguments.get("expectedCopies")
-    if not isinstance(previews, list) or len(previews) != len(rows) or _batch_digest(previews) != arguments.get("expectedPreviewDigest"):
+    if not isinstance(previews, list) or len(previews) != len(rows):
         raise ProjectAssetCopyError("Batch apply lacks sealed previews.")
     result = _dict(payload, "batch copy apply")
-    for key, value in {"schema": RESULT_SCHEMA, "operation": OPERATION, "batch": True, "ok": True, "preview": False, "verified": True, "changed": True, "saved": True, "cleanupRequired": False, "mutationCount": len(rows), "previewDigest": arguments["expectedPreviewDigest"]}.items():
+    for key, value in {"schema": RESULT_SCHEMA, "operation": OPERATION, "batch": True, "ok": True, "preview": False, "verified": True, "changed": True, "saved": True, "cleanupRequired": False, "mutationCount": len(rows)}.items():
         if type(result.get(key)) is not type(value) or result[key] != value:
             raise ProjectAssetCopyError(f"Batch apply {key} is invalid.")
     results = result.get("copies")

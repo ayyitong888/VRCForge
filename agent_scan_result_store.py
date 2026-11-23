@@ -253,15 +253,8 @@ class ScanResultStore:
         readback = outcome.get("readback")
         if not isinstance(binding, dict) or not isinstance(readback, dict):
             return False
-        for expected, actual in (
-            ("expectedSceneGuid", "guid"),
-            ("expectedSceneFileDigest", "fileDigest"),
-            ("expectedSceneFileIdentity", "fileIdentity"),
-            ("expectedSceneMetaDigest", "metaDigest"),
-            ("expectedSceneMetaIdentity", "metaIdentity"),
-        ):
-            if binding.get(expected) != readback.get(actual):
-                return False
+        if binding.get("expectedSceneGuid") != readback.get("guid"):
+            return False
         return True
 
     def generation(self, project_root: str | Path) -> int:

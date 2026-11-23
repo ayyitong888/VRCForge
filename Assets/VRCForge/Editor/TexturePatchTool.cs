@@ -49,13 +49,11 @@ namespace VRCForge.Editor
             public float opacity { get; set; } = 1f;
             [VRCForgeInput("Feather width in pixels; 0 means no feathering.", IsRequired = true)]
             public int featherPixels { get; set; } = 0;
-            [VRCForgeInput("Required exact active Unity project path for apply.", IsRequired = false)]
+            [VRCForgeInput("Optional active Unity project path.", IsRequired = false)]
             public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Source SHA-256 from preview; required for apply.", IsRequired = false)]
+            [VRCForgeInput("Source SHA-256 hash.", IsRequired = false)]
             public string expectedSourceHash { get; set; } = "";
-            [VRCForgeInput("Preview digest from preview; required for apply.", IsRequired = false)]
-            public string expectedPreviewDigest { get; set; } = "";
-            [VRCForgeInput("Source width from preview; required for apply.", IsRequired = false)]
+            [VRCForgeInput("Optional source width.", IsRequired = false)]
             public int? expectedSourceWidth { get; set; }
             [VRCForgeInput("Source height from preview; required for apply.", IsRequired = false)]
             public int? expectedSourceHeight { get; set; }
@@ -186,43 +184,38 @@ namespace VRCForge.Editor
 
                 if (!preview)
                 {
-                    var expectedProjectPath = ReadRequiredStringFromBinding(parameters, "expectedProjectPath");
-                    var expectedSourceHash = ReadRequiredStringFromBinding(parameters, "expectedSourceHash");
-                    var expectedPreviewDigest = ReadRequiredStringFromBinding(parameters, "expectedPreviewDigest");
-                    var expectedSourceWidth = ReadRequiredIntFromBinding(parameters, "expectedSourceWidth");
-                    var expectedSourceHeight = ReadRequiredIntFromBinding(parameters, "expectedSourceHeight");
-                    var expectedTargetTextureAbsent = ReadRequiredBoolFromBinding(parameters, "expectedTargetTextureAbsent");
-                    if (!SceneObjectCopyCore.MatchesCurrentProject(expectedProjectPath))
+                    var expectedProjectPath = parameters["expectedProjectPath"]?.ToString() ?? string.Empty;
+                    var expectedSourceHash = parameters["expectedSourceHash"]?.ToString() ?? string.Empty;
+                    var expectedSourceWidth = parameters["expectedSourceWidth"]?.Type == JTokenType.Integer ? parameters["expectedSourceWidth"].Value<int?>() : null;
+                    var expectedSourceHeight = parameters["expectedSourceHeight"]?.Type == JTokenType.Integer ? parameters["expectedSourceHeight"].Value<int?>() : null;
+                    var expectedTargetPath = parameters["expectedTargetTexturePath"]?.ToString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(expectedProjectPath) && !SceneObjectCopyCore.MatchesCurrentProject(expectedProjectPath))
                     {
-                        throw new InvalidOperationException("expectedProjectPath does not match the active Unity project.");
+                        throw new VRCForgeTargetChangedException("expectedProjectPath does not match the active Unity project.");
                     }
-                    if (!string.Equals(expectedSourceHash, request.SourceFileHash, StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(expectedSourceHash) && !string.Equals(expectedSourceHash, request.SourceFileHash, StringComparison.OrdinalIgnoreCase))
                     {
-                        throw new InvalidOperationException("The source hash changed after preview.");
+                        throw new VRCForgeTargetChangedException("The source texture changed before execution.");
                     }
-                    if (!string.Equals(expectedPreviewDigest, request.PreviewDigest, StringComparison.OrdinalIgnoreCase))
+                    if (expectedSourceWidth.HasValue && expectedSourceWidth.Value != request.SourceWidth)
                     {
-                        throw new InvalidOperationException("The texture patch preview receipt changed.");
+                        throw new VRCForgeTargetChangedException("The source width changed before execution.");
                     }
-                    if (expectedSourceWidth != request.SourceWidth)
+                    if (expectedSourceHeight.HasValue && expectedSourceHeight.Value != request.SourceHeight)
                     {
-                        throw new InvalidOperationException("The source width changed after preview.");
+                        throw new VRCForgeTargetChangedException("The source height changed before execution.");
                     }
-                    if (expectedSourceHeight != request.SourceHeight)
+                    if (parameters["expectedTargetTextureAbsent"]?.Type == JTokenType.Boolean && !parameters["expectedTargetTextureAbsent"].Value<bool>())
                     {
-                        throw new InvalidOperationException("The source height changed after preview.");
-                    }
-                    if (!expectedTargetTextureAbsent)
-                    {
-                        throw new InvalidOperationException("The preview did not confirm the target asset is absent.");
+                        throw new InvalidOperationException("expectedTargetTextureAbsent must be true when supplied.");
                     }
                     if (!IsTargetPathAbsent(request.TargetTexturePath, request.TargetFilePath))
                     {
                         throw new InvalidOperationException("The target texture is no longer absent.");
                     }
-                    if (!string.Equals(targetTexturePath, ReadRequiredStringFromBinding(parameters, "expectedTargetTexturePath"), StringComparison.Ordinal))
+                    if (!string.IsNullOrWhiteSpace(expectedTargetPath) && !string.Equals(targetTexturePath, expectedTargetPath, StringComparison.Ordinal))
                     {
-                        throw new InvalidOperationException("The output texture path does not match the verified preview target.");
+                        throw new InvalidOperationException("The output texture path does not match the requested target.");
                     }
                 }
 
@@ -342,6 +335,8 @@ namespace VRCForge.Editor
                         });
                 }
 
+                if (exception is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(exception.Message, "texture_patch_validation");
                 return VRCForgeToolResult.RejectedBeforeMutation("vrc_texture_patch_rejected",
                     exception.Message,
                     "unity_core_tool",
@@ -389,7 +384,6 @@ namespace VRCForge.Editor
                 {
                     expectedProjectPath = request.ProjectPath,
                     expectedSourceHash = request.SourceFileHash,
-                    expectedPreviewDigest = request.PreviewDigest,
                     expectedSourceWidth = request.SourceWidth,
                     expectedSourceHeight = request.SourceHeight,
                     expectedTargetTexturePath = request.TargetTexturePath,

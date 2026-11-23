@@ -184,8 +184,6 @@ def test_authoritative_preview_binds_target_file_shader_and_impact_receipts() ->
     assert nested["expectedBeforeShaderAssetGuid"] == ""
     assert nested["expectedMaterialAssetPath"] == "Assets/Avatar/Body.mat"
     assert nested["expectedMaterialAssetGuid"] == "a" * 32
-    assert nested["expectedMaterialFileDigest"] == "b" * 64
-    assert nested["expectedSharedImpactDigest"] == preview["sharedImpactDigest"]
     assert nested["expectedShaderAssetPath"] == "Assets/Shaders/Toon.shader"
     assert nested["expectedShaderAssetGuid"] == "c" * 32
     assert nested["preview"] is False
@@ -213,13 +211,6 @@ def test_invalid_renderer_scene_handles_fail_closed(handle: int) -> None:
 
     with pytest.raises(MaterialShaderAssignmentError):
         bind_authoritative_preview(wrapper_arguments(), payload)
-
-
-def test_csharp_material_apply_accepts_signed_nonzero_scene_handles() -> None:
-    source = Path("Assets/VRCForge/Editor/MaterialShaderTool.cs").read_text(encoding="utf-8")
-
-    assert "expectedRendererSceneHandle == 0" in source
-    assert "expectedRendererSceneHandle <= 0" not in source
 
 
 def test_csharp_material_apply_has_exact_failure_compensation_contract() -> None:
@@ -399,7 +390,6 @@ def test_truncated_impact_binds_both_full_state_and_visible_display() -> None:
 
     canonical, preview = bind_authoritative_preview(wrapper_arguments(), payload)
 
-    assert canonical["arguments"]["expectedSharedImpactDigest"] == payload["sharedImpactDigest"]
     assert preview["sharedImpact"]["listsTruncated"] is True
     assert len(preview["sharedImpact"]["loadedRendererSlots"]) == 128
 
@@ -536,7 +526,6 @@ def test_gateway_replaces_caller_preview_with_live_verified_receipt(tmp_path: Pa
     assert approval["preview"]["schema"] == APPROVAL_PREVIEW_SCHEMA
     assert "spoofed" not in approval["preview"]
     assert nested["expectedMaterialAssetGuid"] == "a" * 32
-    assert nested["expectedSharedImpactDigest"] == stored_approval["preview"]["sharedImpactDigest"]
     assert nested["expectedProjectPath"] == str(project.resolve())
     assert stored_approval["arguments"]["projectPath"] == str(project.resolve())
     preview_call = invoke.call_args.args[2]

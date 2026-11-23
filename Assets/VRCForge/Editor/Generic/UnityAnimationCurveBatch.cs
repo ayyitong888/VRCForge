@@ -157,9 +157,7 @@ namespace VRCForge.Editor
                     var edit = new PreparedClip { Path = path, Clip = clip };
                     edit.Before = SceneObjectCopyCore.ReadStableAssetEvidence(path, "multi-clip preflight",
                         maxFileBytes: remaining, captureFileBytes: preview ? (Action<byte[]>)null : bytes => edit.Bytes = bytes,
-                        captureFileVersion: preview || file != null,
-                        expectedFileVersion: file?["fileVersion"]?.Value<string>(),
-                        expectedFileDigest: file?["fileDigest"]?.Value<string>());
+                        captureFileVersion: preview || file != null);
                     edit.PreviewFile = preview
                         ? WriteAnimationCurveTool.ObserveClipFile(arguments, path, clip, true, edit.Before)
                         : file;

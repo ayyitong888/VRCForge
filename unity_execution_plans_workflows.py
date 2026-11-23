@@ -144,7 +144,7 @@ def _add_outfit_part(params: dict[str, Any]) -> WorkflowPlan:
 
 
 def _add_modular_avatar_component(params: dict[str, Any]) -> WorkflowPlan:
-    if any(key in params for key in ("primitiveLive", "primitive_live", "expectedSceneIdentity", "expected_scene_identity")):
+    if any(key in params for key in ("primitiveLive", "primitive_live")):
         raise ValueError("vrcforge_add_modular_avatar_component needs frozen live-instance identity/readback.")
     return [
         (

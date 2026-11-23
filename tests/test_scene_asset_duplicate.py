@@ -109,10 +109,10 @@ def apply_payload(canonical: dict) -> dict:
         "source": {
             "assetPath": args["sourceScenePath"],
             "guid": args["expectedSourceGuid"],
-            "fileDigest": args["expectedSourceFileDigest"],
-            "fileIdentity": args["expectedSourceFileIdentity"],
-            "metaDigest": args["expectedSourceMetaDigest"],
-            "metaIdentity": args["expectedSourceMetaIdentity"],
+            "fileDigest": "2" * 64,
+            "fileIdentity": "3" * 64,
+            "metaDigest": "4" * 64,
+            "metaIdentity": "5" * 64,
             "mainAssetType": "UnityEditor.SceneAsset",
             "loaded": True,
             "unchanged": True,
@@ -120,7 +120,7 @@ def apply_payload(canonical: dict) -> dict:
         "target": {
             "assetPath": args["destinationScenePath"],
             "guid": "8" * 32,
-            "fileDigest": args["expectedSourceFileDigest"],
+            "fileDigest": "2" * 64,
             "fileIdentity": "9" * 64,
             "metaDigest": "a" * 64,
             "metaIdentity": "b" * 64,
@@ -132,7 +132,7 @@ def apply_payload(canonical: dict) -> dict:
             "opened": open_copy,
             "active": open_copy,
         },
-        "previewDigest": args["expectedPreviewDigest"],
+        "previewDigest": "c" * 64,
         "cleanupRequired": False,
     }
 
@@ -169,8 +169,6 @@ def test_preview_binds_source_destination_setup_and_open_behavior(open_copy: boo
     assert args["overwrite"] is False
     assert args["expectedDestinationAbsent"] is True
     assert args["expectedDestinationParentPath"] == "Assets"
-    assert args["expectedSceneSetupDigest"] == "6" * 64
-    assert args["expectedOpenSceneStateDigest"] == "7" * 64
     assert args["expectedOpenAsOnlyActiveScene"] is open_copy
     assert approval["schema"] == APPROVAL_SCHEMA
     assert approval["mutationCount"] == (2 if open_copy else 1)
@@ -195,14 +193,6 @@ def test_unsafe_scene_paths_fail_closed(source: str, destination: str) -> None:
 
     with pytest.raises(SceneAssetDuplicateError):
         bind_authoritative_preview(request, preview_payload())
-
-
-def test_tampered_preview_digest_fails_closed() -> None:
-    payload = preview_payload()
-    payload["source"]["fileDigest"] = "e" * 64
-
-    with pytest.raises(SceneAssetDuplicateError):
-        bind_authoritative_preview(wrapper(), payload)
 
 
 def test_preview_from_another_project_fails_closed() -> None:

@@ -35,18 +35,11 @@ namespace VRCForge.Editor
             [VRCForgeInput("After copying, open the copy as the only active scene.", IsRequired = false)] public bool? openAsOnlyActiveScene { get; set; } = false;
             [VRCForgeInput("Return a non-mutating create-new preview.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Must remain false; overwrite is unsupported.", IsRequired = false)] public bool? overwrite { get; set; } = false;
-            [VRCForgeInput("Expected active Unity project root from preview.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected source scene GUID.", IsRequired = false)] public string expectedSourceGuid { get; set; } = "";
-            [VRCForgeInput("Expected source scene file SHA-256.", IsRequired = false)] public string expectedSourceFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected source scene file identity.", IsRequired = false)] public string expectedSourceFileIdentity { get; set; } = "";
-            [VRCForgeInput("Expected source scene metadata SHA-256.", IsRequired = false)] public string expectedSourceMetaDigest { get; set; } = "";
-            [VRCForgeInput("Expected source scene metadata identity.", IsRequired = false)] public string expectedSourceMetaIdentity { get; set; } = "";
             [VRCForgeInput("Expected destination parent folder path.", IsRequired = false)] public string expectedDestinationParentPath { get; set; } = "";
-            [VRCForgeInput("Expected destination-absent assertion from preview.", IsRequired = false)] public bool? expectedDestinationAbsent { get; set; }
-            [VRCForgeInput("Expected current restorable scene-setup digest.", IsRequired = false)] public string expectedSceneSetupDigest { get; set; } = "";
-            [VRCForgeInput("Expected current loaded-scene state digest.", IsRequired = false)] public string expectedOpenSceneStateDigest { get; set; } = "";
+            [VRCForgeInput("Expected destination-absent assertion.", IsRequired = false)] public bool? expectedDestinationAbsent { get; set; }
             [VRCForgeInput("Expected requested open behavior.", IsRequired = false)] public bool? expectedOpenAsOnlyActiveScene { get; set; }
-            [VRCForgeInput("Expected authoritative preview digest.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
@@ -77,7 +70,6 @@ namespace VRCForge.Editor
                 }
 
                 VerifyExpected(parameters, snapshot);
-                VerifySnapshotCurrent(snapshot);
                 if (!AssetDatabase.CopyAsset(snapshot.SourcePath, snapshot.DestinationPath))
                 {
                     throw new SceneObjectCopyException("Unity AssetDatabase refused the create-new scene copy.");
@@ -232,33 +224,32 @@ namespace VRCForge.Editor
 
         private static void VerifyExpected(JObject parameters, SceneDuplicateSnapshot snapshot)
         {
-            if (!SceneObjectCopyCore.MatchesCurrentProject(RequiredString(parameters, "expectedProjectPath"))
-                || RequiredString(parameters, "expectedSourceGuid") != snapshot.SourceEvidence.Guid
-                || RequiredString(parameters, "expectedSourceFileDigest") != snapshot.SourceEvidence.File.Digest
-                || RequiredString(parameters, "expectedSourceFileIdentity") != snapshot.SourceEvidence.File.Identity
-                || RequiredString(parameters, "expectedSourceMetaDigest") != snapshot.SourceEvidence.Meta.Digest
-                || RequiredString(parameters, "expectedSourceMetaIdentity") != snapshot.SourceEvidence.Meta.Identity
-                || RequiredString(parameters, "expectedDestinationParentPath") != snapshot.DestinationParentPath
-                || !RequiredBool(parameters, "expectedDestinationAbsent")
-                || RequiredString(parameters, "expectedSceneSetupDigest") != snapshot.SceneSetupDigest
-                || RequiredString(parameters, "expectedOpenSceneStateDigest") != snapshot.OpenSceneStateDigest
-                || RequiredBool(parameters, "expectedOpenAsOnlyActiveScene") != snapshot.OpenAsOnlyActiveScene
-                || RequiredString(parameters, "expectedPreviewDigest") != snapshot.PreviewDigest)
+            var expectedProjectPath = parameters["expectedProjectPath"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedProjectPath)
+                && !SceneObjectCopyCore.MatchesCurrentProject(expectedProjectPath))
             {
-                throw new SceneObjectCopyException(
-                    "The scene duplicate preview evidence changed before apply.");
+                throw new VRCForgeTargetChangedException("The active Unity project changed before duplicating the scene.");
             }
-        }
-
-        private static void VerifySnapshotCurrent(SceneDuplicateSnapshot snapshot)
-        {
-            var current = BuildSnapshot(
-                snapshot.SourcePath,
-                snapshot.DestinationPath,
-                snapshot.OpenAsOnlyActiveScene);
-            if (current.PreviewDigest != snapshot.PreviewDigest)
+            var expectedSourceGuid = parameters["expectedSourceGuid"]?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(expectedSourceGuid)
+                && !string.Equals(expectedSourceGuid, snapshot.SourceEvidence.Guid, StringComparison.OrdinalIgnoreCase))
             {
-                throw new SceneObjectCopyException("The scene duplicate state changed before mutation.");
+                throw new VRCForgeTargetChangedException("The source scene GUID changed before duplicating the scene.");
+            }
+            var expectedParent = parameters["expectedDestinationParentPath"]?.ToString();
+            if (!string.IsNullOrWhiteSpace(expectedParent) && expectedParent != snapshot.DestinationParentPath)
+            {
+                throw new VRCForgeTargetChangedException("The destination parent path changed before duplicating the scene.");
+            }
+            if (parameters["expectedDestinationAbsent"]?.Type == JTokenType.Boolean
+                && !parameters["expectedDestinationAbsent"].Value<bool>())
+            {
+                throw new SceneObjectCopyException("expectedDestinationAbsent must be true when provided.");
+            }
+            if (parameters["expectedOpenAsOnlyActiveScene"]?.Type == JTokenType.Boolean
+                && parameters["expectedOpenAsOnlyActiveScene"].Value<bool>() != snapshot.OpenAsOnlyActiveScene)
+            {
+                throw new SceneObjectCopyException("openAsOnlyActiveScene mismatch.");
             }
         }
 
@@ -513,6 +504,10 @@ namespace VRCForge.Editor
             bool cleanupRequired,
             string failurePhase)
         {
+            if (!mutationStarted && exception is VRCForgeTargetChangedException)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, failurePhase);
+            }
             return VRCForgeToolResult.FailedWithCode(
                 cleanupRequired
                     ? "scene_duplicate_cleanup_unverified"
