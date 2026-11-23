@@ -34,7 +34,7 @@ namespace VRCForge.Editor
         private const string ApprovedExecutionMetaKey = "io.vrcforge/approvedExecution";
         private const int MaxFrameBytes = 1024 * 1024;
         private const int MaxResponseFrameBytes = 8 * 1024 * 1024;
-        private const int MaxClients = 4;
+        private const int MaxClients = 32;
         private const int SocketTimeoutMilliseconds = 15000;
         private const int ThreadJoinMilliseconds = 2000;
         private const int InvocationQueueTimeoutMilliseconds = 120000;
@@ -864,7 +864,7 @@ namespace VRCForge.Editor
             var client = (TcpClient)state;
             try
             {
-                client.ReceiveTimeout = SocketTimeoutMilliseconds;
+                client.ReceiveTimeout = 0;
                 client.SendTimeout = SocketTimeoutMilliseconds;
                 using (client)
                 using (var stream = client.GetStream())

@@ -20,6 +20,7 @@ from unity_mcp_core_client import (
     MODERN_PROTOCOL_VERSION,
     TRANSPORT_SCHEMA,
     UnityMcpCoreClient,
+    close_cached_core_connections,
 )
 from unity_mcp_tool_contract import (
     CORE_IDENTITY,
@@ -139,6 +140,7 @@ class _FakeMultiCore:
     def __init__(self, replies: dict[str, object]) -> None:
         self._replies = replies
         self.requests: list[str] = []
+        self._active_connection: socket.socket | None = None
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.bind(("127.0.0.1", 0))
         self._listener.listen(4)
@@ -154,8 +156,13 @@ class _FakeMultiCore:
                     connection, _ = listener.accept()
                 except OSError:
                     return
-                with connection:
-                    self._serve(connection)
+                self._active_connection = connection
+                try:
+                    with connection:
+                        self._serve(connection)
+                finally:
+                    if self._active_connection is connection:
+                        self._active_connection = None
         finally:
             listener.close()
 
@@ -181,7 +188,16 @@ class _FakeMultiCore:
         _write_message(connection, payload)
 
     def close(self) -> None:
-        self._listener.close()
+        try:
+            self._listener.close()
+        except OSError:
+            pass
+        active = self._active_connection
+        if active is not None:
+            try:
+                active.close()
+            except OSError:
+                pass
         self._thread.join(3)
         assert not self._thread.is_alive(), "fake Core thread did not stop"
 
@@ -215,7 +231,10 @@ def core_endpoint(tmp_path: Path):
         "projectIdSource": "normalized_project_path_sha256",
         "toolCount": EXPECTED_TOOL_COUNT,
     }
-    return project, descriptor_dir / "mcp-core.json", descriptor
+    try:
+        yield project, descriptor_dir / "mcp-core.json", descriptor
+    finally:
+        close_cached_core_connections(project)
 
 
 def _start_core(core_endpoint, replies: dict[str, object]):

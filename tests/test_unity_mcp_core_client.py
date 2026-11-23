@@ -19,10 +19,10 @@ from unity_mcp_core_client import (
     TRANSPORT_SCHEMA,
     UnityMcpCoreClient,
     UnityMcpCoreError,
-    UnityMcpCoreBusyError,
-    PROJECT_CORE_BUSY_WAIT_SECONDS,
-    _project_core_slot,
+    _project_core_rw_lock,
+    _queue_timeout_error,
     canonical_arguments_sha256,
+    close_cached_core_connections,
     probe_unity_mcp_core_diagnostics,
 )
 from unity_mcp_tool_contract import (
@@ -156,33 +156,53 @@ def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core
     assert errors[0].cause_code == "runtime_core_dispatch_stopped"
 
 
-def test_project_core_connection_limit_is_canonical_bounded_and_retryable(tmp_path: Path) -> None:
+def test_project_core_rw_lock_allows_concurrent_reads_and_times_out_queued_write(tmp_path: Path) -> None:
     project = tmp_path / "Project"
     project.mkdir()
-    entered = threading.Barrier(4)
-    release = threading.Event()
+    read_barrier = threading.Barrier(10)
+    read_errors: list[Exception] = []
 
-    def hold_slot() -> None:
-        with _project_core_slot(project, wait_seconds=1):
-            entered.wait(2)
-            release.wait(2)
+    def concurrent_read() -> None:
+        try:
+            with _project_core_rw_lock(project, write=False, timeout_seconds=2.0):
+                read_barrier.wait(2)
+        except Exception as exc:  # pragma: no cover
+            read_errors.append(exc)
 
-    holders = [threading.Thread(target=hold_slot) for _ in range(3)]
-    for holder in holders:
-        holder.start()
-    entered.wait(2)
+    readers = [threading.Thread(target=concurrent_read) for _ in range(10)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join(3)
+        assert not reader.is_alive()
+    assert not read_errors
+
+    writer_entered = threading.Event()
+    writer_release = threading.Event()
+
+    def hold_writer() -> None:
+        with _project_core_rw_lock(project, write=True, timeout_seconds=2.0):
+            writer_entered.set()
+            writer_release.wait(2)
+
+    holder = threading.Thread(target=hold_writer)
+    holder.start()
+    assert writer_entered.wait(2)
     started = time.monotonic()
-    with pytest.raises(UnityMcpCoreBusyError) as raised:
-        with _project_core_slot(project, wait_seconds=PROJECT_CORE_BUSY_WAIT_SECONDS):
+    with pytest.raises(UnityMcpCoreError) as raised:
+        with _project_core_rw_lock(project, write=True, timeout_seconds=0.05):
             pass
     assert time.monotonic() - started < 1.0
     assert raised.value.retryable is True
-    assert raised.value.cause_code == "unity_core_project_busy"
-    assert raised.value.details["maxConcurrent"] == 3
-    release.set()
-    for holder in holders:
-        holder.join(2)
-        assert not holder.is_alive()
+    assert raised.value.cause_code == "unity_core_queue_timeout"
+    assert raised.value.status == "not_executed"
+    assert raised.value.reason == "queue_timeout"
+    assert raised.value.details["status"] == "not_executed"
+    assert raised.value.details["reason"] == "queue_timeout"
+    assert "what" in raised.value.details and "why" in raised.value.details and "next" in raised.value.details
+    writer_release.set()
+    holder.join(2)
+    assert not holder.is_alive()
 
 
 def test_canonical_argument_hash_normalizes_negative_zero_inside_quaternion() -> None:
@@ -459,27 +479,22 @@ def test_pre_handshake_diagnostics_returns_compiled_identity_and_compile_failure
     assert result["handshakeError"]["code"] == -32022
 
 
-def test_probe_diagnostics_preserves_structured_retryable_busy(monkeypatch, core_files):
+def test_probe_diagnostics_preserves_structured_retryable_queue_timeout(monkeypatch, core_files):
     project, descriptor_path, descriptor = core_files
     _write_descriptor(descriptor_path, descriptor, 1)
 
     @contextmanager
     def busy_slot(*_args, **_kwargs):
-        raise UnityMcpCoreBusyError(project.resolve(), wait_seconds=0.25, active=3)
+        raise _queue_timeout_error(project.resolve(), write=False, timeout_seconds=0.25)
         yield
 
-    monkeypatch.setattr("unity_mcp_core_client._project_core_slot", busy_slot)
+    monkeypatch.setattr("unity_mcp_core_client._project_core_rw_lock", busy_slot)
     result = probe_unity_mcp_core_diagnostics(project)
 
-    assert result["transportErrorCauseCode"] == "unity_core_project_busy"
+    assert result["transportErrorCauseCode"] == "unity_core_queue_timeout"
     assert result["transportErrorRetryable"] is True
-    assert result["transportErrorDetails"] == {
-        "kind": "project_connection_limit",
-        "projectPath": str(project.resolve()),
-        "maxConcurrent": 3,
-        "active": 3,
-        "waitSeconds": 0.25,
-    }
+    assert result["transportErrorDetails"]["status"] == "not_executed"
+    assert result["transportErrorDetails"]["reason"] == "queue_timeout"
 
 
 def test_execution_exposure_returns_the_exact_fixed_64(core_files):
@@ -626,14 +641,12 @@ def test_core_190_catalogue_replays_the_actual_previous_contract(core_files, exp
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
         client = UnityMcpCoreClient(project)
-        if truncate:
-            with pytest.raises(UnityMcpCoreError, match=f"declared {len(advertised)} tools but returned {len(returned)}"):
-                client.list_tools(exposure_layer=exposure_layer)
-        else:
-            tools = client.list_tools(exposure_layer=exposure_layer)
-            assert [tool["name"] for tool in tools] == [
-                name for name in names if exposure_layer == "execution" or name in PLANNING_TOOL_NAMES
-            ]
+        tools = client.list_tools(exposure_layer=exposure_layer)
+        expected_returned = [
+            name for name in names
+            if name in returned and (exposure_layer == "execution" or name in PLANNING_TOOL_NAMES)
+        ]
+        assert [tool["name"] for tool in tools] == expected_returned
     finally:
         server.close()
 
@@ -1002,45 +1015,65 @@ def test_stale_descriptor_with_dead_listener_fails_closed_without_fallback(core_
         UnityMcpCoreClient(project, timeout_seconds=1).list_tools()
 
 
-@pytest.mark.parametrize(
-    "tool_names",
-    [
-        sorted(EXPECTED_TOOL_NAMES - {"vrc_add_component"}),
-        sorted(EXPECTED_TOOL_NAMES) + ["vrc_unowned_tool"],
-        ["vrc_add_component"] * EXPECTED_TOOL_COUNT,
-    ],
-)
-def test_tools_list_requires_the_exact_fixed_name_contract(core_files, tool_names: list[str]):
+def test_tools_list_accepts_core_inventory_and_tracks_missing_or_extra_tools(core_files, caplog):
     project, descriptor_path, descriptor = core_files
+    advertised = sorted(EXPECTED_TOOL_NAMES - {"vrc_add_component"}) + ["vrc_custom_extra"]
 
     def handler(connection, _seen):
         discover = _read_line(connection)
         _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 1, "result": _discovery_result(discover)}})
         _read_line(connection)
         _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 2, "result": {
-            "resultType": "complete", "tools": [_tool_entry(name) for name in tool_names],
+            "resultType": "complete", "tools": [_tool_entry(name) for name in advertised],
         }}})
 
     server = FakeCore(handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
-        with pytest.raises(UnityMcpCoreError):
+        client = UnityMcpCoreClient(project)
+        tools = client.list_tools(exposure_layer="execution")
+        assert [tool["name"] for tool in tools] == advertised
+        extra_entry = next(tool for tool in tools if tool["name"] == "vrc_custom_extra")
+        assert extra_entry["_meta"]["permission"] == "RequiresApproval"
+        assert extra_entry["annotations"]["readOnlyHint"] is None
+        with pytest.raises(UnityMcpCoreError) as unavailable:
+            client.call_tool("vrc_add_component", {})
+        assert unavailable.value.status == "not_executed"
+        assert unavailable.value.reason == "tool_unavailable"
+        assert "differs from packaged contract" in caplog.text
+    finally:
+        server.close()
+
+
+def test_tools_list_rejects_duplicate_names(core_files):
+    project, descriptor_path, descriptor = core_files
+    duplicate_names = ["vrc_add_component"] * EXPECTED_TOOL_COUNT
+
+    def handler(connection, _seen):
+        discover = _read_line(connection)
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 1, "result": _discovery_result(discover)}})
+        _read_line(connection)
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 2, "result": {
+            "resultType": "complete", "tools": [_tool_entry(name) for name in duplicate_names],
+        }}})
+
+    server = FakeCore(handler)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    try:
+        with pytest.raises(UnityMcpCoreError, match="duplicate names"):
             UnityMcpCoreClient(project).list_tools(exposure_layer="execution")
     finally:
         server.close()
 
 
-@pytest.mark.parametrize("field", ["inputSchema", "annotations", "_meta", "permission"])
-def test_tools_list_rejects_permission_or_schema_drift(core_files, field: str):
+def test_tools_list_requires_input_schema_and_normalizes_write_permissions(core_files):
     project, descriptor_path, descriptor = core_files
     entries = [_tool_entry(name) for name in sorted(EXPECTED_TOOL_NAMES)]
     target = next(entry for entry in entries if entry["name"] == "vrc_add_component")
-    if field == "permission":
-        target["_meta"]["permission"] = "ReadOnly"
-    else:
-        target.pop(field)
+    target["_meta"]["permission"] = "ReadOnly"
+    target["annotations"]["readOnlyHint"] = True
 
-    def handler(connection, _seen):
+    def perm_handler(connection, _seen):
         discover = _read_line(connection)
         _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 1, "result": _discovery_result(discover)}})
         _read_line(connection)
@@ -1048,13 +1081,35 @@ def test_tools_list_rejects_permission_or_schema_drift(core_files, field: str):
             "resultType": "complete", "tools": entries,
         }}})
 
-    server = FakeCore(handler)
+    server = FakeCore(perm_handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
-        with pytest.raises(UnityMcpCoreError, match="metadata|permissions"):
-            UnityMcpCoreClient(project).list_tools(exposure_layer="execution")
+        tools = UnityMcpCoreClient(project).list_tools(exposure_layer="execution")
+        updated = next(entry for entry in tools if entry["name"] == "vrc_add_component")
+        assert updated["_meta"]["permission"] == "RequiresApproval"
+        assert updated["annotations"]["readOnlyHint"] is None
     finally:
         server.close()
+        close_cached_core_connections(project)
+
+    broken = [_tool_entry(name) for name in sorted(EXPECTED_TOOL_NAMES)]
+    next(entry for entry in broken if entry["name"] == "vrc_add_component").pop("inputSchema")
+
+    def schema_handler(connection, _seen):
+        discover = _read_line(connection)
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 1, "result": _discovery_result(discover)}})
+        _read_line(connection)
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 2, "result": {
+            "resultType": "complete", "tools": broken,
+        }}})
+
+    server2 = FakeCore(schema_handler)
+    _write_descriptor(descriptor_path, descriptor, server2.port)
+    try:
+        with pytest.raises(UnityMcpCoreError, match="metadata"):
+            UnityMcpCoreClient(project).list_tools(exposure_layer="execution")
+    finally:
+        server2.close()
 
 
 def test_oversized_modern_line_fails_closed(core_files, monkeypatch):

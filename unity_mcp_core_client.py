@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import math
 import os
+import select
 import socket
 import struct
 import threading
@@ -49,8 +51,8 @@ SUPPORTED_PROTOCOL_VERSIONS = (MODERN_PROTOCOL_VERSION,)
 MAX_FRAME_BYTES = 1024 * 1024
 MAX_RESPONSE_FRAME_BYTES = 8 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 5.0
-PROJECT_CORE_MAX_CONCURRENT = 3
-PROJECT_CORE_BUSY_WAIT_SECONDS = 0.25
+_MAX_IDLE_CONNECTIONS_PER_PROJECT = 16
+logger = logging.getLogger(__name__)
 _ACTIVE_CALL_AUDIT_CAPTURE: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "vrcforge_unity_mcp_call_audit_capture",
     default=None,
@@ -96,31 +98,117 @@ class UnityMcpRuntimeStopped(UnityMcpCoreError):
     retryable = False
 
 
-class UnityMcpCoreBusyError(UnityMcpCoreError):
-    """The exact project has reached its bounded Core connection capacity."""
+class _ProjectCoreRWLock:
+    """Writer-preferring per-project RW lock: reads run concurrently, writes queue."""
 
-    cause_code = "unity_core_project_busy"
-    retryable = True
-
-    def __init__(self, project_root: Path, *, wait_seconds: float, active: int) -> None:
-        self.details = {
-            "kind": "project_connection_limit",
-            "projectPath": str(project_root),
-            "maxConcurrent": PROJECT_CORE_MAX_CONCURRENT,
-            "active": active,
-            "waitSeconds": wait_seconds,
-        }
-        super().__init__(
-            f"Unity MCP Core is busy for project '{project_root}' "
-            f"({PROJECT_CORE_MAX_CONCURRENT} concurrent connections already active)."
-        )
+    def __init__(self) -> None:
+        self.condition = threading.Condition()
+        self.active_readers = 0
+        self.active_writer = False
+        self.waiting_writers = 0
 
 
-_PROJECT_CORE_CONDITION = threading.Condition()
-_PROJECT_CORE_ACTIVE: dict[str, int] = {}
+_PROJECT_RW_LOCKS_GUARD = threading.Lock()
+_PROJECT_RW_LOCKS: dict[str, _ProjectCoreRWLock] = {}
+_PROJECT_POOL_LOCK = threading.Lock()
+_PROJECT_CONNECTION_POOLS: dict[tuple[str, str, int, str, str], list[socket.socket]] = {}
+_PROJECT_TOOL_CATALOG_LOCK = threading.Lock()
+_PROJECT_TOOL_CATALOGS: dict[tuple[str, str, int, str, str], dict[str, Any]] = {}
 _PROJECT_SESSION_LOCK = threading.Lock()
 _PROJECT_SESSION_TOKENS: dict[str, str] = {}
 _SESSION_RESUME_RETRY_SECONDS = 0.1
+
+
+def _get_project_rw_lock(project_key: str) -> _ProjectCoreRWLock:
+    with _PROJECT_RW_LOCKS_GUARD:
+        lock = _PROJECT_RW_LOCKS.get(project_key)
+        if lock is None:
+            lock = _ProjectCoreRWLock()
+            _PROJECT_RW_LOCKS[project_key] = lock
+        return lock
+
+
+def _queue_timeout_error(
+    project_root: Path,
+    *,
+    write: bool,
+    timeout_seconds: float,
+) -> UnityMcpCoreError:
+    op = "write" if write else "read"
+    err = UnityMcpCoreError(
+        f"Unity MCP Core queued {op} timed out after {timeout_seconds:g}s waiting for project '{project_root}'."
+    )
+    err.cause_code = "unity_core_queue_timeout"
+    err.retryable = True
+    err.status = "not_executed"
+    err.reason = "queue_timeout"
+    err.request_sent = False
+    err.tool_routing_started = False
+    err.mutation_started = False
+    err.committed = False
+    err.commit_state = "not_started"
+    err.details = {
+        "kind": "project_queue_timeout",
+        "status": "not_executed",
+        "reason": "queue_timeout",
+        "operation": op,
+        "projectPath": str(project_root),
+        "timeoutSeconds": timeout_seconds,
+        "requestSent": False,
+        "safeToRetry": True,
+        "commitState": "not_started",
+        "what": f"Unity {op} request was not sent because it timed out waiting in the queue.",
+        "why": f"排队超时: queued {op} waited {timeout_seconds:g}s while active Unity Core work held the project lock.",
+        "next": {
+            "action": "follow_instruction",
+            "instruction": "The request did not execute; retry after current Unity Core operations finish.",
+        },
+    }
+    return err
+
+
+def _safe_close_socket(sock: socket.socket | None) -> None:
+    if sock is None:
+        return
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def _socket_is_closed(sock: socket.socket) -> bool:
+    try:
+        readable, _, exceptional = select.select([sock], [], [sock], 0)
+    except (OSError, ValueError):
+        return True
+    if exceptional:
+        return True
+    if not readable:
+        return False
+    try:
+        peek = sock.recv(1, socket.MSG_PEEK)
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        return True
+    return peek == b""
+
+
+def close_cached_core_connections(project_root: str | Path | None = None) -> None:
+    target_key = _session_cache_key(project_root) if project_root is not None else None
+    to_close: list[socket.socket] = []
+    with _PROJECT_POOL_LOCK:
+        for binding in list(_PROJECT_CONNECTION_POOLS):
+            if target_key is None or binding[0] == target_key:
+                to_close.extend(_PROJECT_CONNECTION_POOLS.pop(binding, ()))
+    for sock in to_close:
+        _safe_close_socket(sock)
+    with _PROJECT_TOOL_CATALOG_LOCK:
+        if target_key is None:
+            _PROJECT_TOOL_CATALOGS.clear()
+        else:
+            for binding in [k for k in _PROJECT_TOOL_CATALOGS if k[0] == target_key]:
+                _PROJECT_TOOL_CATALOGS.pop(binding, None)
 
 
 def _attach_connection_outcome(
@@ -204,36 +292,63 @@ def clear_cached_session_token(project_root: str | Path | None = None) -> None:
             _PROJECT_SESSION_TOKENS.clear()
         else:
             _PROJECT_SESSION_TOKENS.pop(_session_cache_key(project_root), None)
+    close_cached_core_connections(project_root)
 
 
 @contextmanager
-def _project_core_slot(project_root: str | Path, *, wait_seconds: float = PROJECT_CORE_BUSY_WAIT_SECONDS) -> Iterator[None]:
-    """Bound Core work per canonical project without queueing or replaying calls."""
+def _project_core_rw_lock(
+    project_root: str | Path,
+    *,
+    write: bool,
+    timeout_seconds: float,
+) -> Iterator[None]:
+    """Serialize Core writes per project while allowing concurrent reads."""
 
     root = _resolve_project_root(project_root)
-    key = str(root).casefold() if os.name == "nt" else str(root)
-    deadline = time.monotonic() + max(0.0, float(wait_seconds))
-    with _PROJECT_CORE_CONDITION:
-        while _PROJECT_CORE_ACTIVE.get(key, 0) >= PROJECT_CORE_MAX_CONCURRENT:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise UnityMcpCoreBusyError(
-                    root,
-                    wait_seconds=max(0.0, float(wait_seconds)),
-                    active=_PROJECT_CORE_ACTIVE.get(key, 0),
-                )
-            _PROJECT_CORE_CONDITION.wait(remaining)
-        _PROJECT_CORE_ACTIVE[key] = _PROJECT_CORE_ACTIVE.get(key, 0) + 1
-    try:
-        yield
-    finally:
-        with _PROJECT_CORE_CONDITION:
-            active = _PROJECT_CORE_ACTIVE.get(key, 0) - 1
-            if active > 0:
-                _PROJECT_CORE_ACTIVE[key] = active
-            else:
-                _PROJECT_CORE_ACTIVE.pop(key, None)
-            _PROJECT_CORE_CONDITION.notify_all()
+    key = _session_cache_key(root)
+    rw_lock = _get_project_rw_lock(key)
+    effective_timeout = max(0.0, float(timeout_seconds))
+    deadline = time.monotonic() + effective_timeout
+
+    if write:
+        with rw_lock.condition:
+            rw_lock.waiting_writers += 1
+            decremented = False
+            try:
+                while rw_lock.active_writer or rw_lock.active_readers > 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise _queue_timeout_error(root, write=True, timeout_seconds=effective_timeout)
+                    rw_lock.condition.wait(remaining)
+                rw_lock.waiting_writers -= 1
+                decremented = True
+                rw_lock.active_writer = True
+            except BaseException:
+                if not decremented:
+                    rw_lock.waiting_writers = max(0, rw_lock.waiting_writers - 1)
+                    rw_lock.condition.notify_all()
+                raise
+        try:
+            yield
+        finally:
+            with rw_lock.condition:
+                rw_lock.active_writer = False
+                rw_lock.condition.notify_all()
+    else:
+        with rw_lock.condition:
+            while rw_lock.active_writer or rw_lock.waiting_writers > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _queue_timeout_error(root, write=False, timeout_seconds=effective_timeout)
+                rw_lock.condition.wait(remaining)
+            rw_lock.active_readers += 1
+        try:
+            yield
+        finally:
+            with rw_lock.condition:
+                rw_lock.active_readers = max(0, rw_lock.active_readers - 1)
+                if rw_lock.active_readers == 0:
+                    rw_lock.condition.notify_all()
 
 
 def probe_unity_mcp_core_diagnostics(
@@ -287,7 +402,7 @@ def probe_unity_mcp_core_diagnostics(
         "handshakeError": None,
     }
     try:
-        with _project_core_slot(root):
+        with _project_core_rw_lock(root, write=False, timeout_seconds=timeout_seconds):
             with socket.create_connection(("127.0.0.1", port), timeout_seconds) as connection:
                 connection.settimeout(timeout_seconds)
                 core_info_response = _probe_core_request(connection, token, 0, "server/core-info", {})
@@ -398,6 +513,75 @@ def _record_unity_mcp_core_call_audit(audit: dict[str, Any]) -> None:
         captured.append(dict(audit))
 
 
+def _version_mismatch_error(actual_version: str) -> UnityMcpCoreError:
+    actual_clean = str(actual_version or "").strip()[:80]
+    actual_display = actual_clean or "unknown"
+    failure = UnityMcpCoreError(
+        f"Unity MCP Core version ({actual_display}) does not match VRCForge App version ({PRODUCT_VERSION}). "
+        f"Re-import the VRCForge .unitypackage ({PRODUCT_VERSION}) in Unity to update Core."
+    )
+    failure.cause_code = "unity_core_version_mismatch"
+    failure.status = "not_executed"
+    failure.reason = "unity_core_version_mismatch"
+    failure.retryable = False
+    failure.request_sent = False
+    failure.tool_routing_started = False
+    failure.mutation_started = False
+    failure.committed = False
+    failure.commit_state = "not_started"
+    failure.details = {
+        "kind": "core_version_mismatch",
+        "status": "not_executed",
+        "reason": "unity_core_version_mismatch",
+        "expectedVersion": PRODUCT_VERSION,
+        "actualVersion": actual_clean,
+        "requestSent": False,
+        "safeToRetry": False,
+        "what": (
+            f"Unity MCP Core connection refused due to version mismatch "
+            f"(Core {actual_display}, App {PRODUCT_VERSION})."
+        ),
+        "why": f"Core version '{actual_display}' does not match App version '{PRODUCT_VERSION}'.",
+        "next": {
+            "action": "follow_instruction",
+            "instruction": (
+                f"Re-import the bundled VRCForge .unitypackage (v{PRODUCT_VERSION}) in Unity "
+                f"or update the App/Core pair so both match."
+            ),
+        },
+    }
+    return failure
+
+
+def _unavailable_tool_error(name: str) -> UnityMcpCoreError:
+    err = UnityMcpCoreError(f"Unity MCP Core tool '{name}' is unavailable in the connected Unity project.")
+    err.cause_code = "unity_core_tool_unavailable"
+    err.status = "not_executed"
+    err.reason = "tool_unavailable"
+    err.retryable = False
+    err.request_sent = False
+    err.tool_routing_started = False
+    err.mutation_started = False
+    err.committed = False
+    err.commit_state = "not_started"
+    err.details = {
+        "kind": "tool_unavailable",
+        "status": "not_executed",
+        "reason": "tool_unavailable",
+        "tool": name,
+        "requestSent": False,
+        "safeToRetry": False,
+        "commitState": "not_started",
+        "what": f"Unity tool '{name}' was not executed because it is unavailable.",
+        "why": f"The connected Unity MCP Core did not advertise '{name}' in its active tool catalogue.",
+        "next": {
+            "action": "follow_instruction",
+            "instruction": "Update or re-import the VRCForge Unity package in Unity, or inspect tools/list for available tools.",
+        },
+    }
+    return err
+
+
 class UnityMcpCoreClient:
     """Client for the sole VRCForge MCP 2026-07-28 Core contract."""
 
@@ -411,6 +595,7 @@ class UnityMcpCoreClient:
         if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool) or not 0 < timeout_seconds <= 600:
             raise ValueError("timeout_seconds must be between 0 and 600 seconds.")
         self._timeout_seconds = float(timeout_seconds)
+        self._allow_previous_contract = bool(allow_previous_contract)
         self._connection = self._load_connection_with_resume_wait(
             project_root,
             allow_previous_contract=allow_previous_contract,
@@ -488,24 +673,16 @@ class UnityMcpCoreClient:
                 or result.get("instanceId") != self._connection.instance_id \
                 or result.get("projectId") != self._connection.project_id:
             raise UnityMcpCoreError("Unity MCP Core identity or project binding is invalid.")
-        if result.get("coreVersion") != PRODUCT_VERSION:
-            failure = UnityMcpCoreError(
-                "Unity MCP Core version does not match this VRCForge App."
-            )
-            failure.cause_code = "unity_core_version_mismatch"
-            failure.details = {
-                "kind": "core_version_mismatch",
-                "expectedVersion": PRODUCT_VERSION,
-                "actualVersion": str(result.get("coreVersion") or "")[:80],
-            }
-            raise failure
+        actual_version = str(result.get("coreVersion") or "")
+        if not self._allow_previous_contract and actual_version != PRODUCT_VERSION:
+            raise _version_mismatch_error(actual_version)
         return result
 
     def list_tools(self, *, exposure_layer: str = "planning") -> list[dict[str, Any]]:
         if exposure_layer not in {"planning", "execution"}:
             raise ValueError("exposure_layer must be planning or execution.")
-        # For an older revision without a packaged catalogue, validate the full
-        # inventory against its descriptor before projecting its planning tools.
+        # For an older revision without a packaged catalogue, fetch execution layer
+        # when appropriate and filter on return.
         layer = "execution" if self._expected_tool_names is None else exposure_layer
         result = self._request("tools/list", {"exposureLayer": layer})
         tools = result.get("tools") if isinstance(result, dict) else None
@@ -518,54 +695,61 @@ class UnityMcpCoreClient:
         if len(returned_names) != len(names):
             raise UnityMcpCoreError("Unity MCP Core returned duplicate names in its tools list.")
         internal = returned_names & SCAN_SCOPE_TOOL_NAMES
-        if internal and internal != SCAN_SCOPE_TOOL_NAMES:
-            raise UnityMcpCoreError("Unity MCP Core returned an incomplete scan-scope tool pair.")
         public = returned_names - internal
-        expected = self._expected_tool_names
-        if expected is None:
-            if len(names) != self._connection.tool_count:
-                raise UnityMcpCoreError(
-                    f"Unity MCP Core declared {self._connection.tool_count} tools but returned {len(names)}."
-                )
-            if public - EXPECTED_TOOL_NAMES:
-                raise UnityMcpCoreError("Unity MCP Core advertised tools outside the App's supported catalogue.")
-        else:
-            if layer == "planning":
-                expected = expected & PLANNING_TOOL_NAMES
-            if public != expected:
-                raise UnityMcpCoreError(
-                    f"Unity MCP Core {layer} catalogue differs from its packaged contract "
-                    f"({len(expected - public)} missing, {len(public - expected)} unexpected)."
-                )
+
+        expected_base = self._expected_tool_names or EXPECTED_TOOL_NAMES
+        expected_scope = expected_base & PLANNING_TOOL_NAMES if layer == "planning" else expected_base
+        missing = sorted(expected_scope - public)
+        extra = sorted(public - expected_base)
+        if missing or extra:
+            logger.warning(
+                "Unity MCP Core %s tool catalogue differs from packaged contract "
+                "(missing=%s, extra=%s); keeping Core connection active.",
+                exposure_layer,
+                missing,
+                extra,
+            )
+
+        binding = self._binding_key()
+        with _PROJECT_TOOL_CATALOG_LOCK:
+            entry = _PROJECT_TOOL_CATALOGS.setdefault(
+                binding,
+                {"full": False, "available": set(), "unavailable": set()},
+            )
+            if layer == "execution":
+                entry["full"] = True
+                entry["available"] = set(public)
+                entry["unavailable"] = set(missing)
+            else:
+                entry["available"] = set(entry["available"]) | set(public)
+                entry["unavailable"] = (set(entry["unavailable"]) - set(public)) | set(missing)
+
+        normalized_tools: list[dict[str, Any]] = []
         for tool in tools:
             name = tool["name"]
             input_schema = tool.get("inputSchema")
-            annotations = tool.get("annotations")
-            metadata = tool.get("_meta")
-            description = tool.get("description")
-            if not isinstance(input_schema, dict) or input_schema.get("type") != "object" \
-                    or not isinstance(annotations, dict) or not isinstance(metadata, dict):
+            if not isinstance(input_schema, dict) or input_schema.get("type") != "object":
                 raise UnityMcpCoreError("Unity MCP Core tool metadata is invalid.")
-            is_read_only = name in READ_ONLY_TOOL_NAMES or name in SCAN_SCOPE_TOOL_NAMES
-            if annotations.get("readOnlyHint") is not (True if is_read_only else None) \
-                    or annotations.get("destructiveHint") is not (None if is_read_only else True) \
-                    or metadata.get("permission") != ("ReadOnly" if is_read_only else "RequiresApproval") \
-                    or not isinstance(metadata.get("whenToUse"), str) or not metadata["whenToUse"].strip() \
-                    or not isinstance(metadata.get("doNotUse"), str) or not metadata["doNotUse"].strip() \
-                    or not isinstance(metadata.get("negativeExample"), str) or not metadata["negativeExample"].strip() \
-                    or metadata.get("exposureLayer") not in {"planning", "execution"} \
-                    or not isinstance(description, str) \
-                    or "When to use:" not in description \
-                    or "When NOT to use:" not in description \
-                    or "Negative example:" not in description:
-                raise UnityMcpCoreError("Unity MCP Core tool permissions do not match the packaged VRCForge tools.")
-        # The optional Core capability is for backend freshness checks only; keep
-        # the fixed model and catalog tool surface unchanged.
-        return [
-            tool for tool in tools if tool["name"] not in SCAN_SCOPE_TOOL_NAMES
-            and (layer == exposure_layer
-                 or (tool["name"] in PLANNING_TOOL_NAMES and tool["_meta"]["exposureLayer"] == "planning"))
-        ]
+            if name in SCAN_SCOPE_TOOL_NAMES:
+                continue
+            item = dict(tool)
+            annotations = dict(tool["annotations"]) if isinstance(tool.get("annotations"), dict) else {}
+            metadata = dict(tool["_meta"]) if isinstance(tool.get("_meta"), dict) else {}
+            is_read_only = name in READ_ONLY_TOOL_NAMES
+            if not is_read_only:
+                # Undeclared/extra Core tools stay write-classified and go through approval.
+                annotations["readOnlyHint"] = None
+                annotations["destructiveHint"] = True
+                metadata["permission"] = "RequiresApproval"
+            elif "permission" not in metadata:
+                metadata["permission"] = "ReadOnly"
+            item["annotations"] = annotations
+            item["_meta"] = metadata
+            if layer == exposure_layer or (
+                name in PLANNING_TOOL_NAMES or metadata.get("exposureLayer") == "planning"
+            ):
+                normalized_tools.append(item)
+        return normalized_tools
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None,
                   *, execution_context: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -575,6 +759,14 @@ class UnityMcpCoreClient:
             raise ValueError("tool arguments must be an object.")
         if execution_context is not None and not isinstance(execution_context, dict):
             raise ValueError("execution_context must be an object.")
+        if name not in SCAN_SCOPE_TOOL_NAMES:
+            with _PROJECT_TOOL_CATALOG_LOCK:
+                catalog = _PROJECT_TOOL_CATALOGS.get(self._binding_key())
+            if isinstance(catalog, dict) and (
+                name in catalog.get("unavailable", ())
+                or (catalog.get("full") is True and name not in catalog.get("available", ()))
+            ):
+                raise _unavailable_tool_error(name)
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_SETUP_OUTFIT_POLL_LANE:
             if name != "vrc_setup_outfit" or not _is_strict_setup_outfit_job_poll(arguments):
                 raise ValueError("Setup Outfit job polling requires exact jobId arguments.")
@@ -773,22 +965,76 @@ class UnityMcpCoreClient:
                 if time.monotonic() >= deadline:
                     raise self._unresolved_write_operation(execution_context, snapshot) from exc
 
+    def _binding_key(self) -> tuple[str, str, int, str, str]:
+        return (
+            _session_cache_key(self._connection.project_root),
+            self._connection.host,
+            self._connection.port,
+            self._connection.instance_id,
+            self._connection.discovery_token,
+        )
+
+    def _evict_project_bindings(self, *, keep_binding: tuple[str, str, int, str, str] | None = None) -> None:
+        project_key = _session_cache_key(self._connection.project_root)
+        to_close: list[socket.socket] = []
+        with _PROJECT_POOL_LOCK:
+            for existing in list(_PROJECT_CONNECTION_POOLS):
+                if existing[0] == project_key and existing != keep_binding:
+                    to_close.extend(_PROJECT_CONNECTION_POOLS.pop(existing, ()))
+        for sock in to_close:
+            _safe_close_socket(sock)
+        with _PROJECT_TOOL_CATALOG_LOCK:
+            for existing in list(_PROJECT_TOOL_CATALOGS):
+                if existing[0] == project_key and existing != keep_binding:
+                    _PROJECT_TOOL_CATALOGS.pop(existing, None)
+
+    def _checkout_connection(self) -> tuple[socket.socket, bool]:
+        binding = self._binding_key()
+        self._evict_project_bindings(keep_binding=binding)
+        while True:
+            sock: socket.socket | None = None
+            with _PROJECT_POOL_LOCK:
+                bucket = _PROJECT_CONNECTION_POOLS.get(binding)
+                if bucket:
+                    sock = bucket.pop()
+                    if not bucket:
+                        _PROJECT_CONNECTION_POOLS.pop(binding, None)
+            if sock is None:
+                break
+            if not _socket_is_closed(sock):
+                try:
+                    sock.settimeout(self._timeout_seconds)
+                    return sock, True
+                except OSError:
+                    _safe_close_socket(sock)
+                    continue
+            _safe_close_socket(sock)
+        return self._open_and_discover(), False
+
+    def _checkin_connection(self, sock: socket.socket) -> None:
+        if _socket_is_closed(sock):
+            _safe_close_socket(sock)
+            return
+        binding = self._binding_key()
+        with _PROJECT_POOL_LOCK:
+            bucket = _PROJECT_CONNECTION_POOLS.setdefault(binding, [])
+            if len(bucket) >= _MAX_IDLE_CONNECTIONS_PER_PROJECT:
+                _safe_close_socket(sock)
+                return
+            bucket.append(sock)
+
     def _validate_discovery_response(self, discovery: Any) -> None:
         supported = discovery.get("supportedVersions") if isinstance(discovery, dict) else None
         session_resumed = isinstance(discovery, dict) and discovery.get("sessionResumed") is True
         if not isinstance(supported, list) or not all(isinstance(version, str) for version in supported) \
                 or self._connection.negotiated_protocol_version not in supported \
                 or discovery.get("coreIdentity") != self._connection.core_identity \
-                or discovery.get("handshakeProtocol") != self._connection.handshake_protocol \
-                or discovery.get("productVersion") != self._connection.product_version \
-                or discovery.get("toolContractVersion") != self._connection.tool_contract_version \
                 or (not session_resumed and discovery.get("instanceId") != self._connection.instance_id) \
-                or discovery.get("projectId") != self._connection.project_id \
-                or discovery.get("protocolRange") != {
-                    "minimum": self._connection.minimum_protocol_version,
-                    "maximum": self._connection.maximum_protocol_version,
-                }:
+                or discovery.get("projectId") != self._connection.project_id:
             raise UnityMcpCoreError("Unity MCP Core modern discovery failed.")
+        actual_version = str(discovery.get("coreVersion") or discovery.get("productVersion") or "")
+        if not self._allow_previous_contract and actual_version != PRODUCT_VERSION:
+            raise _version_mismatch_error(actual_version)
         discovered_token = discovery.get("sessionToken") if isinstance(discovery, dict) else None
         if isinstance(discovered_token, str) and discovered_token.strip():
             set_cached_session_token(self._connection.project_root, discovered_token.strip())
@@ -809,16 +1055,23 @@ class UnityMcpCoreClient:
                     else max(0.05, deadline - time.monotonic())
                 )
                 connection = self._open_connection(timeout=remaining)
+                logger.info(
+                    "Unity MCP Core connected (%s:%s, project=%s)",
+                    self._connection.host,
+                    self._connection.port,
+                    self._connection.project_root,
+                )
                 self._send_modern(connection, 1, "server/discover", {})
                 discovery = self._receive_modern_response(connection, 1)
                 self._validate_discovery_response(discovery)
+                logger.info(
+                    "Unity MCP Core handshake completed (project=%s, version=%s)",
+                    self._connection.project_root,
+                    discovery.get("coreVersion") or discovery.get("productVersion") or self._connection.product_version,
+                )
                 return connection
             except (OSError, UnicodeError, json.JSONDecodeError, UnityMcpCoreConnectionError) as exc:
-                if connection is not None:
-                    try:
-                        connection.close()
-                    except OSError:
-                        pass
+                _safe_close_socket(connection)
                 if deadline is None or time.monotonic() >= deadline:
                     timed_out = (
                         deadline is not None
@@ -839,9 +1092,15 @@ class UnityMcpCoreClient:
                     ) from exc
                 time.sleep(min(_SESSION_RESUME_RETRY_SECONDS, max(0.0, deadline - time.monotonic())))
                 try:
-                    self._connection = load_unity_mcp_core_connection(self._connection.project_root)
+                    self._connection = load_unity_mcp_core_connection(
+                        self._connection.project_root,
+                        allow_previous_contract=self._allow_previous_contract,
+                    )
                 except UnityMcpCoreConnectionError:
                     pass
+            except Exception:
+                _safe_close_socket(connection)
+                raise
 
     def _single_modern_request(
         self,
@@ -851,11 +1110,21 @@ class UnityMcpCoreClient:
         execution_context: dict[str, Any] | None,
         request_id: int | None = None,
     ) -> Any:
+        is_write = (
+            method == "tools/call"
+            and isinstance(execution_context, dict)
+            and execution_context.get("lane") in {"approved_write", "external_mcp_write"}
+        )
         sent_state = {"sent": False}
         try:
-            with _project_core_slot(self._connection.project_root):
-                with self._open_and_discover() as connection:
-                    call_id = request_id if request_id is not None else 2
+            with _project_core_rw_lock(
+                self._connection.project_root,
+                write=is_write,
+                timeout_seconds=self._timeout_seconds,
+            ):
+                connection, reused = self._checkout_connection()
+                call_id = request_id if request_id is not None else 2
+                try:
                     self._send_modern(
                         connection,
                         call_id,
@@ -864,7 +1133,45 @@ class UnityMcpCoreClient:
                         execution_context=execution_context,
                         mark_sent=lambda: sent_state.__setitem__("sent", True),
                     )
-                    return self._receive_modern_response(connection, call_id)
+                    response = self._receive_modern_response(connection, call_id)
+                except (OSError, UnityMcpCoreConnectionError):
+                    _safe_close_socket(connection)
+                    if not reused or (is_write and sent_state["sent"]):
+                        raise
+                    logger.info(
+                        "Unity MCP Core pooled connection closed; reconnecting (%s)",
+                        self._connection.project_root,
+                    )
+                    self._evict_project_bindings()
+                    try:
+                        self._connection = load_unity_mcp_core_connection(
+                            self._connection.project_root,
+                            allow_previous_contract=self._allow_previous_contract,
+                        )
+                    except UnityMcpCoreConnectionError:
+                        pass
+                    sent_state["sent"] = False
+                    fresh = self._open_and_discover()
+                    try:
+                        self._send_modern(
+                            fresh,
+                            call_id,
+                            method,
+                            params,
+                            execution_context=execution_context,
+                            mark_sent=lambda: sent_state.__setitem__("sent", True),
+                        )
+                        response = self._receive_modern_response(fresh, call_id)
+                    except Exception:
+                        _safe_close_socket(fresh)
+                        raise
+                    self._checkin_connection(fresh)
+                    return response
+                except Exception:
+                    _safe_close_socket(connection)
+                    raise
+                self._checkin_connection(connection)
+                return response
         except UnityMcpCoreConnectionError as exc:
             timed_out = (
                 isinstance(exc, TimeoutError)
