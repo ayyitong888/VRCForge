@@ -856,7 +856,7 @@ def test_strict_checkpoint_revalidates_canonical_state_without_saving(
         "toolName": nested_tool,
         "arguments": {
             "operationKind": "parameter",
-            "expectedPlanDigest": "a" * 64,
+            "expectedSceneGuid": "a" * 32,
         },
     }
     apply_arguments = {

@@ -1,24 +1,20 @@
 from __future__ import annotations
 
-import hashlib
-import json
-import os
-import re
 from copy import deepcopy
+import os
 from pathlib import Path, PurePosixPath
+import re
 from typing import Any
 
 
 RESULT_SCHEMA = "vrcforge.atomic_reference_rename.v1"
 APPROVAL_PREVIEW_SCHEMA = "vrcforge.atomic_reference_rename_approval.v1"
-PLAN_DIGEST_SCHEMA = "vrcforge.atomic_reference_rename_plan.v1"
 TOOL_NAME = "vrc_atomic_reference_rename"
 
 _COMMON_KEYS = {"operationKind", "scenePath", "avatarPath"}
 _OBJECT_KEYS = {"targetObjectPath", "newName"}
 _PARAMETER_KEYS = {"oldParameterName", "newParameterName"}
 _CONTROL_KEYS = {"preview", "saveScene"}
-_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _PARAMETER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _OBJECT_NAME_PATTERN = re.compile(r"^[^/\\\x00-\x1f]{1,128}$")
@@ -42,8 +38,7 @@ _PARAMETER_REFERENCE_KINDS = {
 _REFERENCE_KINDS = _OBJECT_REFERENCE_KINDS | _PARAMETER_REFERENCE_KINDS
 _MAX_ASSETS = 4096
 _MAX_REFERENCES = 16384
-_MAX_RAW_REPLACEMENTS = _MAX_REFERENCES * 2
-_MAX_ASSET_BYTES = 64 * 1024 * 1024
+_MAX_UNHANDLED_PREVIEW_FILES = 10
 _PREVIEW_RESULT_KEYS = {
     "schema",
     "ok",
@@ -60,10 +55,8 @@ _PREVIEW_RESULT_KEYS = {
     "scan",
     "assets",
     "references",
-    "beforeStateDigest",
-    "targetStateDigest",
-    "planDigestSchema",
-    "planDigest",
+    "unhandledFileCount",
+    "unhandledFiles",
 }
 
 
@@ -173,14 +166,14 @@ def bind_authoritative_preview(
     scan = _canonical_scan(result.get("scan"))
     assets = _canonical_assets(result.get("assets"))
     references = _canonical_references(result.get("references"), requested)
+    unhandled_file_count, unhandled_files = _canonical_unhandled(
+        result.get("unhandledFileCount"),
+        result.get("unhandledFiles"),
+    )
     if scan["assetCount"] != len(assets):
         raise AtomicReferenceRenameError("Atomic rename asset inventory count drifted.")
     if scan["knownReferenceCount"] != len(references):
         raise AtomicReferenceRenameError("Atomic rename reference count drifted.")
-    if scan["unknownReferenceCount"] or scan["unresolvedReferenceCount"]:
-        raise AtomicReferenceRenameError("Atomic rename preview contains unresolved references.")
-    if sum(asset["mutationCount"] for asset in assets) != len(references):
-        raise AtomicReferenceRenameError("Atomic rename mutation inventory drifted.")
     reference_counts_by_asset: dict[str, int] = {}
     for reference in references:
         asset_path = reference["assetPath"]
@@ -189,40 +182,6 @@ def bind_authoritative_preview(
     if asset_counts != reference_counts_by_asset:
         raise AtomicReferenceRenameError("Atomic rename asset coverage drifted.")
 
-    before_digest = _lower_hex(
-        result.get("beforeStateDigest"),
-        label="beforeStateDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    target_digest = _lower_hex(
-        result.get("targetStateDigest"),
-        label="targetStateDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    if before_digest == target_digest:
-        raise AtomicReferenceRenameError("Atomic rename target state is unchanged.")
-    if result.get("planDigestSchema") != PLAN_DIGEST_SCHEMA:
-        raise AtomicReferenceRenameError("Atomic rename plan digest schema is invalid.")
-    plan_digest = _lower_hex(
-        result.get("planDigest"),
-        label="planDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    canonical_plan = {
-        "operation": operation,
-        "scene": scene,
-        "avatar": avatar,
-        "target": target,
-        "scan": scan,
-        "assets": assets,
-        "references": references,
-        "beforeStateDigest": before_digest,
-        "targetStateDigest": target_digest,
-    }
-    _validate_plan_coverage(canonical_plan)
-    if plan_digest != compute_plan_digest(canonical_plan):
-        raise AtomicReferenceRenameError("Atomic rename plan digest is invalid.")
-
     canonical_nested = deepcopy(requested)
     canonical_nested.update(
         {
@@ -230,18 +189,7 @@ def bind_authoritative_preview(
             "saveScene": True,
             "expectedProjectPath": project_path,
             "expectedSceneGuid": scene["guid"],
-            "expectedSceneHandle": scene["handle"],
-            "expectedSceneFileDigest": scene["fileDigestBefore"],
-            "expectedSceneFileIdentity": scene["fileIdentity"],
-            "expectedSceneMetaDigest": scene["metaDigestBefore"],
-            "expectedSceneMetaIdentity": scene["metaIdentity"],
             "expectedAvatarObjectId": avatar["objectId"],
-            "expectedTargetIdentityDigest": target["identityDigest"],
-            "expectedAssemblySetDigest": scan["assemblySetDigest"],
-            "expectedAssetInventoryDigest": scan["assetInventoryDigest"],
-            "expectedBeforeStateDigest": before_digest,
-            "expectedTargetStateDigest": target_digest,
-            "expectedPlanDigest": plan_digest,
         }
     )
     canonical_wrapper = {
@@ -263,9 +211,8 @@ def bind_authoritative_preview(
         "assetCount": len(assets),
         "referenceCount": len(references),
         "referenceCountsByKind": _reference_counts(references),
-        "beforeStateDigest": before_digest,
-        "afterStateDigest": target_digest,
-        "planDigest": plan_digest,
+        "unhandledFileCount": unhandled_file_count,
+        "unhandledFiles": unhandled_files,
         "mutationCount": len(references),
         "rollbackRequired": True,
     }
@@ -291,67 +238,16 @@ def validate_apply_result(
     if os.path.normcase(project_path) != os.path.normcase(expected_project):
         raise AtomicReferenceRenameError("Atomic rename apply project binding is invalid.")
 
-    expected = {
-        "sceneGuid": _lower_hex(
-            nested.get("expectedSceneGuid"), label="expectedSceneGuid", pattern=_GUID_PATTERN
-        ),
-        "sceneHandle": _nonzero_int32(
-            nested.get("expectedSceneHandle"), label="expectedSceneHandle"
-        ),
-        "sceneFileDigest": _lower_hex(
-            nested.get("expectedSceneFileDigest"),
-            label="expectedSceneFileDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "sceneFileIdentity": _lower_hex(
-            nested.get("expectedSceneFileIdentity"),
-            label="expectedSceneFileIdentity",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "sceneMetaDigest": _lower_hex(
-            nested.get("expectedSceneMetaDigest"),
-            label="expectedSceneMetaDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "sceneMetaIdentity": _lower_hex(
-            nested.get("expectedSceneMetaIdentity"),
-            label="expectedSceneMetaIdentity",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "avatarObjectId": _global_object_id(
-            nested.get("expectedAvatarObjectId"), label="expectedAvatarObjectId"
-        ),
-        "targetIdentityDigest": _lower_hex(
-            nested.get("expectedTargetIdentityDigest"),
-            label="expectedTargetIdentityDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "assemblySetDigest": _lower_hex(
-            nested.get("expectedAssemblySetDigest"),
-            label="expectedAssemblySetDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "assetInventoryDigest": _lower_hex(
-            nested.get("expectedAssetInventoryDigest"),
-            label="expectedAssetInventoryDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "beforeStateDigest": _lower_hex(
-            nested.get("expectedBeforeStateDigest"),
-            label="expectedBeforeStateDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "targetStateDigest": _lower_hex(
-            nested.get("expectedTargetStateDigest"),
-            label="expectedTargetStateDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "planDigest": _lower_hex(
-            nested.get("expectedPlanDigest"),
-            label="expectedPlanDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-    }
+    expected_scene_guid = (
+        _lower_hex(nested.get("expectedSceneGuid"), label="expectedSceneGuid", pattern=_GUID_PATTERN)
+        if nested.get("expectedSceneGuid") not in (None, "")
+        else ""
+    )
+    expected_avatar_id = (
+        _global_object_id(nested.get("expectedAvatarObjectId"), label="expectedAvatarObjectId")
+        if nested.get("expectedAvatarObjectId") not in (None, "")
+        else ""
+    )
 
     result = _require_dict(payload, "apply result")
     result_keys = {
@@ -367,12 +263,10 @@ def validate_apply_result(
         "scene",
         "avatar",
         "target",
+        "assets",
         "references",
-        "approvedPlan",
-        "beforeStateDigest",
-        "targetStateDigest",
-        "planDigestSchema",
-        "planDigest",
+        "unhandledFileCount",
+        "unhandledFiles",
         "readback",
         "readbackExact",
         "checkpointRestoreRequired",
@@ -394,45 +288,20 @@ def validate_apply_result(
     if os.path.normcase(actual_project) != os.path.normcase(project_path):
         raise AtomicReferenceRenameError("Atomic rename apply changed the selected project.")
 
-    approved_plan = _canonical_result_plan(result.get("approvedPlan"), requested)
-    _validate_plan_coverage(approved_plan)
-    if approved_plan["scene"]["guid"] != expected["sceneGuid"]:
-        raise AtomicReferenceRenameError("Atomic rename approved scene GUID drifted.")
-    if approved_plan["scene"]["handle"] != expected["sceneHandle"]:
-        raise AtomicReferenceRenameError("Atomic rename approved scene handle drifted.")
-    for key, plan_key in (
-        ("sceneFileDigest", "fileDigestBefore"),
-        ("sceneFileIdentity", "fileIdentity"),
-        ("sceneMetaDigest", "metaDigestBefore"),
-        ("sceneMetaIdentity", "metaIdentity"),
-    ):
-        if approved_plan["scene"][plan_key] != expected[key]:
-            raise AtomicReferenceRenameError("Atomic rename approved scene evidence drifted.")
-    if approved_plan["avatar"]["objectId"] != expected["avatarObjectId"]:
-        raise AtomicReferenceRenameError("Atomic rename approved avatar drifted.")
-    if approved_plan["target"]["identityDigest"] != expected["targetIdentityDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename approved target drifted.")
-    if approved_plan["scan"]["assemblySetDigest"] != expected["assemblySetDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename approved assembly set drifted.")
-    if approved_plan["scan"]["assetInventoryDigest"] != expected["assetInventoryDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename approved asset inventory drifted.")
-    if approved_plan["beforeStateDigest"] != expected["beforeStateDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename approved before-state drifted.")
-    if approved_plan["targetStateDigest"] != expected["targetStateDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename approved target-state drifted.")
-    if compute_plan_digest(approved_plan) != expected["planDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename approved plan digest is invalid.")
-
     operation = _canonical_operation(result.get("operation"), requested)
+    scene = _canonical_scene(result.get("scene"), requested["scenePath"])
+    if expected_scene_guid and scene["guid"] != expected_scene_guid:
+        raise AtomicReferenceRenameError("Atomic rename apply scene GUID drifted.")
     avatar = _canonical_avatar(result.get("avatar"), requested["avatarPath"])
+    if expected_avatar_id and avatar["objectId"] != expected_avatar_id:
+        raise AtomicReferenceRenameError("Atomic rename apply avatar drifted.")
     target = _canonical_target(result.get("target"), requested)
-    if operation != approved_plan["operation"] or avatar != approved_plan["avatar"]:
-        raise AtomicReferenceRenameError("Atomic rename apply identity projection drifted.")
-    if target != approved_plan["target"]:
-        raise AtomicReferenceRenameError("Atomic rename apply target projection drifted.")
+    assets = _canonical_assets(result.get("assets"))
     references = _canonical_references(result.get("references"), requested)
-    if references != approved_plan["references"]:
-        raise AtomicReferenceRenameError("Atomic rename apply reference projection drifted.")
+    unhandled_file_count, unhandled_files = _canonical_unhandled(
+        result.get("unhandledFileCount"),
+        result.get("unhandledFiles"),
+    )
     mutation_count = _bounded_int(
         result.get("mutationCount"),
         label="mutationCount",
@@ -441,48 +310,14 @@ def validate_apply_result(
     )
     if mutation_count != len(references):
         raise AtomicReferenceRenameError("Atomic rename apply mutation count drifted.")
-    before_digest = _lower_hex(
-        result.get("beforeStateDigest"), label="beforeStateDigest", pattern=_DIGEST_PATTERN
-    )
-    target_digest = _lower_hex(
-        result.get("targetStateDigest"), label="targetStateDigest", pattern=_DIGEST_PATTERN
-    )
-    plan_digest = _lower_hex(
-        result.get("planDigest"), label="planDigest", pattern=_DIGEST_PATTERN
-    )
-    if (
-        before_digest != expected["beforeStateDigest"]
-        or target_digest != expected["targetStateDigest"]
-        or result.get("planDigestSchema") != PLAN_DIGEST_SCHEMA
-        or plan_digest != expected["planDigest"]
-    ):
-        raise AtomicReferenceRenameError("Atomic rename apply approval digest drifted.")
-
-    scene_will_change = any(
-        asset["assetPath"] == requested["scenePath"] for asset in approved_plan["assets"]
-    )
-    scene = _canonical_apply_scene(result.get("scene"), requested["scenePath"], expected)
-    if scene_will_change:
-        approved_scene_asset = next(
-            asset
-            for asset in approved_plan["assets"]
-            if asset["assetPath"] == requested["scenePath"]
-        )
-        if scene["fileDigestAfter"] != approved_scene_asset["targetFileDigest"]:
-            raise AtomicReferenceRenameError(
-                "Atomic rename apply scene does not match its exact target bytes."
-            )
-    elif (
-        scene["fileDigestAfter"] != scene["fileDigestBefore"]
-        or scene["fileIdentityAfter"] != scene["fileIdentityBefore"]
-    ):
-        raise AtomicReferenceRenameError("Atomic rename apply changed an out-of-plan scene.")
 
     readback = _canonical_apply_readback(
         result.get("readback"),
         requested=requested,
-        approved=approved_plan,
-        expected=expected,
+        operation=operation,
+        avatar=avatar,
+        target=target,
+        references=references,
         apply_scene=scene,
     )
     return {
@@ -498,12 +333,10 @@ def validate_apply_result(
         "scene": scene,
         "avatar": avatar,
         "target": target,
+        "assets": assets,
         "references": references,
-        "approvedPlan": approved_plan,
-        "beforeStateDigest": before_digest,
-        "targetStateDigest": target_digest,
-        "planDigestSchema": PLAN_DIGEST_SCHEMA,
-        "planDigest": plan_digest,
+        "unhandledFileCount": unhandled_file_count,
+        "unhandledFiles": unhandled_files,
         "readback": readback,
         "readbackExact": True,
         "checkpointRestoreRequired": False,
@@ -524,243 +357,6 @@ def validate_authoritative_apply_result(
         },
         payload,
     )
-
-
-def compute_plan_digest(plan: dict[str, Any]) -> str:
-    payload = {"schema": PLAN_DIGEST_SCHEMA, **deepcopy(plan)}
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _canonical_result_plan(value: Any, requested: dict[str, Any]) -> dict[str, Any]:
-    plan = _require_dict(value, "atomic rename plan")
-    expected_keys = {
-        "operation",
-        "scene",
-        "avatar",
-        "target",
-        "scan",
-        "assets",
-        "references",
-        "beforeStateDigest",
-        "targetStateDigest",
-    }
-    if set(plan) != expected_keys:
-        raise AtomicReferenceRenameError("Atomic rename plan shape is invalid.")
-    return {
-        "operation": _canonical_operation(plan.get("operation"), requested),
-        "scene": _canonical_scene(plan.get("scene"), requested["scenePath"]),
-        "avatar": _canonical_avatar(plan.get("avatar"), requested["avatarPath"]),
-        "target": _canonical_target(plan.get("target"), requested),
-        "scan": _canonical_scan(plan.get("scan")),
-        "assets": _canonical_assets(plan.get("assets")),
-        "references": _canonical_references(plan.get("references"), requested),
-        "beforeStateDigest": _lower_hex(
-            plan.get("beforeStateDigest"),
-            label="beforeStateDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-        "targetStateDigest": _lower_hex(
-            plan.get("targetStateDigest"),
-            label="targetStateDigest",
-            pattern=_DIGEST_PATTERN,
-        ),
-    }
-
-
-def _validate_plan_coverage(plan: dict[str, Any]) -> None:
-    scan = plan["scan"]
-    assets = plan["assets"]
-    references = plan["references"]
-    if plan["beforeStateDigest"] == plan["targetStateDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename target state is unchanged.")
-    if scan["assetCount"] != len(assets):
-        raise AtomicReferenceRenameError("Atomic rename asset inventory count drifted.")
-    if scan["knownReferenceCount"] != len(references):
-        raise AtomicReferenceRenameError("Atomic rename reference count drifted.")
-    if scan["unknownReferenceCount"] or scan["unresolvedReferenceCount"]:
-        raise AtomicReferenceRenameError("Atomic rename plan contains unresolved references.")
-    if sum(asset["mutationCount"] for asset in assets) != len(references):
-        raise AtomicReferenceRenameError("Atomic rename mutation inventory drifted.")
-    expected_counts: dict[str, int] = {}
-    for reference in references:
-        path = reference["assetPath"]
-        expected_counts[path] = expected_counts.get(path, 0) + 1
-    actual_counts = {asset["assetPath"]: asset["mutationCount"] for asset in assets}
-    if actual_counts != expected_counts:
-        raise AtomicReferenceRenameError("Atomic rename asset coverage drifted.")
-    operation = plan["operation"]
-    if operation["kind"] == "game_object":
-        before_token = operation["before"].rsplit("/", 1)[-1]
-        after_token = operation["after"].rsplit("/", 1)[-1]
-    else:
-        before_token = operation["before"]
-        after_token = operation["after"]
-    byte_delta = len(after_token.encode("utf-8")) - len(before_token.encode("utf-8"))
-    for asset in assets:
-        expected_target_length = (
-            asset["fileLength"] + byte_delta * asset["rawReplacementCount"]
-        )
-        if asset["targetFileLength"] != expected_target_length:
-            raise AtomicReferenceRenameError(
-                "Atomic rename asset target length does not match its exact replacement plan."
-            )
-    _validate_target_evidence(plan)
-    if plan["beforeStateDigest"] != _compute_state_digest(plan, after=False):
-        raise AtomicReferenceRenameError("Atomic rename before-state evidence is invalid.")
-    if plan["targetStateDigest"] != _compute_state_digest(plan, after=True):
-        raise AtomicReferenceRenameError("Atomic rename target-state evidence is invalid.")
-
-
-def _validate_target_evidence(plan: dict[str, Any]) -> None:
-    operation = plan["operation"]
-    target = plan["target"]
-    references = plan["references"]
-    if operation["kind"] == "game_object":
-        definitions = [reference for reference in references if reference["kind"] == "hierarchy_object"]
-        if len(definitions) != 1:
-            raise AtomicReferenceRenameError("Atomic rename object target coverage is invalid.")
-        definition = definitions[0]
-        if (
-            definition["assetPath"] != plan["scene"]["path"]
-            or definition["objectId"] != target["objectId"]
-            or definition["propertyPath"] != "m_Name"
-        ):
-            raise AtomicReferenceRenameError("Atomic rename object target evidence drifted.")
-        expected_identity = _sha256_fields(
-            "vrcforge.atomic_object_target.v1",
-            plan["scene"]["guid"],
-            plan["scene"]["fileIdentity"],
-            target["objectId"],
-            target["parentObjectId"],
-            target["objectPath"],
-            target["newObjectPath"],
-        )
-    else:
-        definitions = [
-            reference for reference in references if reference["kind"] == "expression_parameter"
-        ]
-        if len(definitions) != 1:
-            raise AtomicReferenceRenameError("Atomic rename parameter target coverage is invalid.")
-        definition = definitions[0]
-        definition_assets = [
-            asset for asset in plan["assets"] if asset["assetPath"] == definition["assetPath"]
-        ]
-        if (
-            len(definition_assets) != 1
-            or definition_assets[0]["assetGuid"] != target["definitionAssetGuid"]
-        ):
-            raise AtomicReferenceRenameError("Atomic rename parameter target evidence drifted.")
-        expected_identity = _sha256_fields(
-            "vrcforge.atomic_parameter_target.v1",
-            target["definitionAssetGuid"],
-            definition["objectId"],
-            target["oldParameterName"],
-            target["newParameterName"],
-        )
-    if target["identityDigest"] != expected_identity:
-        raise AtomicReferenceRenameError("Atomic rename target identity is invalid.")
-
-
-def _compute_state_digest(plan: dict[str, Any], *, after: bool) -> str:
-    fields = [
-        "vrcforge.atomic_reference_state.v1",
-        plan["operation"]["kind"],
-        plan["scene"]["guid"],
-        plan["scene"]["fileIdentity"],
-        plan["avatar"]["objectId"],
-        plan["target"]["identityDigest"],
-        plan["scan"]["assemblySetDigest"],
-        plan["scan"]["assetInventoryDigest"],
-    ]
-    for reference in plan["references"]:
-        fields.extend(
-            [
-                reference["kind"],
-                reference["assetPath"],
-                reference["objectId"],
-                reference["propertyPath"],
-                reference["after"] if after else reference["before"],
-            ]
-        )
-    return _sha256_fields(*fields)
-
-
-def _sha256_fields(*fields: str) -> str:
-    value = "".join(f"{len(field.encode('utf-16-le')) // 2}:{field}" for field in fields)
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _canonical_apply_scene(
-    value: Any,
-    requested_path: str,
-    expected: dict[str, Any],
-) -> dict[str, Any]:
-    scene = _require_dict(value, "apply scene receipt")
-    expected_keys = {
-        "path",
-        "guid",
-        "handle",
-        "fileDigestBefore",
-        "fileDigestAfter",
-        "fileIdentityBefore",
-        "fileIdentityAfter",
-        "metaDigestBefore",
-        "metaDigestAfter",
-        "metaIdentityBefore",
-        "metaIdentityAfter",
-        "dirtyBefore",
-        "dirtyAfter",
-    }
-    if set(scene) != expected_keys:
-        raise AtomicReferenceRenameError("Atomic rename apply scene receipt shape is invalid.")
-    canonical = {
-        "path": _safe_asset_path(scene.get("path"), suffix=".unity"),
-        "guid": _lower_hex(scene.get("guid"), label="scene guid", pattern=_GUID_PATTERN),
-        "handle": _nonzero_int32(scene.get("handle"), label="scene handle"),
-        "fileDigestBefore": _lower_hex(
-            scene.get("fileDigestBefore"), label="scene file digest", pattern=_DIGEST_PATTERN
-        ),
-        "fileDigestAfter": _lower_hex(
-            scene.get("fileDigestAfter"), label="scene file digest", pattern=_DIGEST_PATTERN
-        ),
-        "fileIdentityBefore": _lower_hex(
-            scene.get("fileIdentityBefore"), label="scene file identity", pattern=_DIGEST_PATTERN
-        ),
-        "fileIdentityAfter": _lower_hex(
-            scene.get("fileIdentityAfter"), label="scene file identity", pattern=_DIGEST_PATTERN
-        ),
-        "metaDigestBefore": _lower_hex(
-            scene.get("metaDigestBefore"), label="scene meta digest", pattern=_DIGEST_PATTERN
-        ),
-        "metaDigestAfter": _lower_hex(
-            scene.get("metaDigestAfter"), label="scene meta digest", pattern=_DIGEST_PATTERN
-        ),
-        "metaIdentityBefore": _lower_hex(
-            scene.get("metaIdentityBefore"), label="scene meta identity", pattern=_DIGEST_PATTERN
-        ),
-        "metaIdentityAfter": _lower_hex(
-            scene.get("metaIdentityAfter"), label="scene meta identity", pattern=_DIGEST_PATTERN
-        ),
-        "dirtyBefore": _strict_bool(scene.get("dirtyBefore"), label="dirtyBefore"),
-        "dirtyAfter": _strict_bool(scene.get("dirtyAfter"), label="dirtyAfter"),
-    }
-    if canonical["path"] != requested_path:
-        raise AtomicReferenceRenameError("Atomic rename apply scene path drifted.")
-    if canonical["guid"] != expected["sceneGuid"] or canonical["handle"] != expected["sceneHandle"]:
-        raise AtomicReferenceRenameError("Atomic rename apply scene identity drifted.")
-    if (
-        canonical["fileDigestBefore"] != expected["sceneFileDigest"]
-        or canonical["fileIdentityBefore"] != expected["sceneFileIdentity"]
-        or canonical["metaDigestBefore"] != expected["sceneMetaDigest"]
-        or canonical["metaDigestAfter"] != expected["sceneMetaDigest"]
-        or canonical["metaIdentityBefore"] != expected["sceneMetaIdentity"]
-        or canonical["metaIdentityAfter"] != expected["sceneMetaIdentity"]
-        or canonical["dirtyBefore"]
-        or canonical["dirtyAfter"]
-    ):
-        raise AtomicReferenceRenameError("Atomic rename apply scene evidence drifted.")
-    return canonical
 
 
 def _reverse_request(requested: dict[str, Any]) -> dict[str, Any]:
@@ -791,8 +387,10 @@ def _canonical_apply_readback(
     value: Any,
     *,
     requested: dict[str, Any],
-    approved: dict[str, Any],
-    expected: dict[str, Any],
+    operation: dict[str, str],
+    avatar: dict[str, str],
+    target: dict[str, str],
+    references: list[dict[str, str]],
     apply_scene: dict[str, Any],
 ) -> dict[str, Any]:
     readback = _require_dict(value, "apply readback")
@@ -804,93 +402,60 @@ def _canonical_apply_readback(
         "scan",
         "assets",
         "references",
-        "beforeStateDigest",
-        "targetStateDigest",
-        "planDigestSchema",
-        "planDigest",
+        "unhandledFileCount",
+        "unhandledFiles",
     }
     if set(readback) != expected_keys:
         raise AtomicReferenceRenameError("Atomic rename apply readback shape is invalid.")
     reverse_requested = _reverse_request(requested)
-    canonical_plan = _canonical_result_plan(
-        {key: readback[key] for key in expected_keys if key not in {"planDigestSchema", "planDigest"}},
-        reverse_requested,
-    )
-    _validate_plan_coverage(canonical_plan)
-    if readback.get("planDigestSchema") != PLAN_DIGEST_SCHEMA:
-        raise AtomicReferenceRenameError("Atomic rename readback plan schema is invalid.")
-    readback_digest = _lower_hex(
-        readback.get("planDigest"), label="readback planDigest", pattern=_DIGEST_PATTERN
-    )
-    if readback_digest != compute_plan_digest(canonical_plan):
-        raise AtomicReferenceRenameError("Atomic rename readback plan digest is invalid.")
-    if canonical_plan["scan"]["assemblySetDigest"] != expected["assemblySetDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename readback assembly set drifted.")
-    if canonical_plan["scan"]["assetInventoryDigest"] == expected["assetInventoryDigest"]:
-        raise AtomicReferenceRenameError("Atomic rename readback asset inventory did not change.")
-    if canonical_plan["scan"]["objectCount"] != approved["scan"]["objectCount"]:
-        raise AtomicReferenceRenameError("Atomic rename readback object inventory drifted.")
-    if canonical_plan["avatar"] != approved["avatar"]:
+    reverse_op = _canonical_operation(readback.get("operation"), reverse_requested)
+    if reverse_op != {"kind": operation["kind"], "before": operation["after"], "after": operation["before"]}:
+        raise AtomicReferenceRenameError("Atomic rename readback operation does not reverse the apply.")
+    reverse_scene = _canonical_scene(readback.get("scene"), requested["scenePath"])
+    if reverse_scene["guid"] != apply_scene["guid"]:
+        raise AtomicReferenceRenameError("Atomic rename readback scene GUID drifted.")
+    reverse_avatar = _canonical_avatar(readback.get("avatar"), requested["avatarPath"])
+    if reverse_avatar != avatar:
         raise AtomicReferenceRenameError("Atomic rename readback avatar drifted.")
+    reverse_target = _canonical_target(readback.get("target"), reverse_requested)
     if requested["operationKind"] == "game_object":
-        stable_target_keys = ("objectId", "parentObjectId")
-    else:
-        stable_target_keys = ("definitionAssetGuid",)
-    if any(
-        canonical_plan["target"][key] != approved["target"][key]
-        for key in stable_target_keys
-    ):
-        raise AtomicReferenceRenameError("Atomic rename readback target identity drifted.")
+        if (
+            reverse_target["objectId"] != target["objectId"]
+            or reverse_target["parentObjectId"] != target["parentObjectId"]
+            or reverse_target["objectPath"] != target["newObjectPath"]
+        ):
+            raise AtomicReferenceRenameError("Atomic rename readback target object drifted.")
+    elif reverse_target["definitionAssetGuid"] != target["definitionAssetGuid"]:
+        raise AtomicReferenceRenameError("Atomic rename readback target parameter drifted.")
 
-    approved_references = approved["references"]
-    reverse_references = canonical_plan["references"]
-    if len(approved_references) != len(reverse_references):
-        raise AtomicReferenceRenameError("Atomic rename readback reference count drifted.")
-    for before, after in zip(approved_references, reverse_references, strict=True):
-        for key in ("kind", "assetPath", "objectId", "propertyPath"):
-            if before[key] != after[key]:
-                raise AtomicReferenceRenameError("Atomic rename readback reference identity drifted.")
-        if before["before"] != after["after"] or before["after"] != after["before"]:
+    reverse_scan = _canonical_scan(readback.get("scan"))
+    reverse_assets = _canonical_assets(readback.get("assets"))
+    reverse_references = _canonical_references(readback.get("references"), reverse_requested)
+    reverse_unhandled_count, reverse_unhandled_files = _canonical_unhandled(
+        readback.get("unhandledFileCount"),
+        readback.get("unhandledFiles"),
+    )
+
+    reverse_by_key = {
+        (item["kind"], item["assetPath"], item["objectId"], item["propertyPath"]): item
+        for item in reverse_references
+    }
+    for ref in references:
+        key = (ref["kind"], ref["assetPath"], ref["objectId"], ref["propertyPath"])
+        actual = reverse_by_key.get(key)
+        if actual is None or actual["before"] != ref["after"] or actual["after"] != ref["before"]:
             raise AtomicReferenceRenameError("Atomic rename readback reference value drifted.")
 
-    approved_assets = approved["assets"]
-    reverse_assets = canonical_plan["assets"]
-    if len(approved_assets) != len(reverse_assets):
-        raise AtomicReferenceRenameError("Atomic rename readback asset count drifted.")
-    for before, after in zip(approved_assets, reverse_assets, strict=True):
-        for key in (
-            "assetPath",
-            "assetGuid",
-            "metaDigest",
-            "mutationCount",
-            "rawReplacementCount",
-        ):
-            if before[key] != after[key]:
-                raise AtomicReferenceRenameError("Atomic rename readback asset identity drifted.")
-        if (
-            after["fileDigest"] != before["targetFileDigest"]
-            or after["fileLength"] != before["targetFileLength"]
-            or after["targetFileDigest"] != before["fileDigest"]
-            or after["targetFileLength"] != before["fileLength"]
-        ):
-            raise AtomicReferenceRenameError(
-                "Atomic rename readback asset bytes do not match the exact projection."
-            )
-
-    scene = canonical_plan["scene"]
-    if (
-        scene["guid"] != apply_scene["guid"]
-        or scene["handle"] != apply_scene["handle"]
-        or scene["fileDigestBefore"] != apply_scene["fileDigestAfter"]
-        or scene["fileIdentity"] != apply_scene["fileIdentityAfter"]
-        or scene["metaDigestBefore"] != apply_scene["metaDigestAfter"]
-        or scene["metaIdentity"] != apply_scene["metaIdentityAfter"]
-    ):
-        raise AtomicReferenceRenameError("Atomic rename readback scene evidence drifted.")
     return {
-        **canonical_plan,
-        "planDigestSchema": PLAN_DIGEST_SCHEMA,
-        "planDigest": readback_digest,
+        "operation": reverse_op,
+        "scene": reverse_scene,
+        "avatar": reverse_avatar,
+        "target": reverse_target,
+        "scan": reverse_scan,
+        "assets": reverse_assets,
+        "references": reverse_references,
+        "unhandledFileCount": reverse_unhandled_count,
+        "unhandledFiles": reverse_unhandled_files,
     }
 
 
@@ -920,12 +485,6 @@ def _canonical_scene(value: Any, requested_path: str) -> dict[str, Any]:
         "path",
         "guid",
         "handle",
-        "fileDigestBefore",
-        "fileDigestAfter",
-        "fileIdentity",
-        "metaDigestBefore",
-        "metaDigestAfter",
-        "metaIdentity",
         "dirtyBefore",
         "dirtyAfter",
     }
@@ -935,23 +494,11 @@ def _canonical_scene(value: Any, requested_path: str) -> dict[str, Any]:
         "path": _safe_asset_path(scene.get("path"), suffix=".unity"),
         "guid": _lower_hex(scene.get("guid"), label="scene guid", pattern=_GUID_PATTERN),
         "handle": _nonzero_int32(scene.get("handle"), label="scene handle"),
-        "fileDigestBefore": _lower_hex(scene.get("fileDigestBefore"), label="scene file digest", pattern=_DIGEST_PATTERN),
-        "fileDigestAfter": _lower_hex(scene.get("fileDigestAfter"), label="scene file digest", pattern=_DIGEST_PATTERN),
-        "fileIdentity": _lower_hex(scene.get("fileIdentity"), label="scene file identity", pattern=_DIGEST_PATTERN),
-        "metaDigestBefore": _lower_hex(scene.get("metaDigestBefore"), label="scene meta digest", pattern=_DIGEST_PATTERN),
-        "metaDigestAfter": _lower_hex(scene.get("metaDigestAfter"), label="scene meta digest", pattern=_DIGEST_PATTERN),
-        "metaIdentity": _lower_hex(scene.get("metaIdentity"), label="scene meta identity", pattern=_DIGEST_PATTERN),
         "dirtyBefore": _strict_bool(scene.get("dirtyBefore"), label="scene dirtyBefore"),
         "dirtyAfter": _strict_bool(scene.get("dirtyAfter"), label="scene dirtyAfter"),
     }
     if canonical["path"] != requested_path:
         raise AtomicReferenceRenameError("Atomic rename scene path drifted.")
-    if canonical["fileDigestBefore"] != canonical["fileDigestAfter"]:
-        raise AtomicReferenceRenameError("Atomic rename preview changed the scene file.")
-    if canonical["metaDigestBefore"] != canonical["metaDigestAfter"]:
-        raise AtomicReferenceRenameError("Atomic rename preview changed scene metadata.")
-    if canonical["dirtyBefore"] or canonical["dirtyAfter"]:
-        raise AtomicReferenceRenameError("Atomic rename requires a clean saved scene.")
     return canonical
 
 
@@ -976,12 +523,11 @@ def _canonical_target(value: Any, requested: dict[str, Any]) -> dict[str, str]:
     target = _require_dict(value, "target")
     kind = requested["operationKind"]
     if kind == "game_object":
-        expected_keys = {"kind", "objectPath", "objectId", "parentObjectId", "newObjectPath", "identityDigest"}
+        expected_keys = {"kind", "objectPath", "objectId", "parentObjectId", "newObjectPath"}
     else:
-        expected_keys = {"kind", "oldParameterName", "newParameterName", "definitionAssetGuid", "identityDigest"}
+        expected_keys = {"kind", "oldParameterName", "newParameterName", "definitionAssetGuid"}
     if set(target) != expected_keys or target.get("kind") != kind:
         raise AtomicReferenceRenameError("Atomic rename target receipt shape is invalid.")
-    identity = _lower_hex(target.get("identityDigest"), label="target identity", pattern=_DIGEST_PATTERN)
     if kind == "game_object":
         object_path = _safe_hierarchy_path(target.get("objectPath"), label="target object path")
         new_path = _safe_hierarchy_path(target.get("newObjectPath"), label="new object path")
@@ -993,7 +539,6 @@ def _canonical_target(value: Any, requested: dict[str, Any]) -> dict[str, str]:
             "objectId": _global_object_id(target.get("objectId"), label="target object id"),
             "parentObjectId": _global_object_id(target.get("parentObjectId"), label="parent object id"),
             "newObjectPath": new_path,
-            "identityDigest": identity,
         }
     old_name = _parameter_name(target.get("oldParameterName"), label="oldParameterName")
     new_name = _parameter_name(target.get("newParameterName"), label="newParameterName")
@@ -1004,32 +549,43 @@ def _canonical_target(value: Any, requested: dict[str, Any]) -> dict[str, str]:
         "oldParameterName": old_name,
         "newParameterName": new_name,
         "definitionAssetGuid": _lower_hex(target.get("definitionAssetGuid"), label="definition asset guid", pattern=_GUID_PATTERN),
-        "identityDigest": identity,
     }
 
 
 def _canonical_scan(value: Any) -> dict[str, Any]:
     scan = _require_dict(value, "scan")
     expected = {
-        "assemblySetDigest",
-        "assetInventoryDigest",
         "objectCount",
         "assetCount",
         "knownReferenceCount",
         "unknownReferenceCount",
         "unresolvedReferenceCount",
+        "unhandledFileCount",
+        "unhandledFiles",
     }
     if set(scan) != expected:
         raise AtomicReferenceRenameError("Atomic rename scan receipt shape is invalid.")
+    unhandled_count, unhandled_files = _canonical_unhandled(
+        scan.get("unhandledFileCount"),
+        scan.get("unhandledFiles"),
+    )
     return {
-        "assemblySetDigest": _lower_hex(scan.get("assemblySetDigest"), label="assembly set digest", pattern=_DIGEST_PATTERN),
-        "assetInventoryDigest": _lower_hex(scan.get("assetInventoryDigest"), label="asset inventory digest", pattern=_DIGEST_PATTERN),
         "objectCount": _bounded_int(scan.get("objectCount"), label="objectCount", minimum=1, maximum=1_000_000),
         "assetCount": _bounded_int(scan.get("assetCount"), label="assetCount", minimum=1, maximum=_MAX_ASSETS),
         "knownReferenceCount": _bounded_int(scan.get("knownReferenceCount"), label="knownReferenceCount", minimum=1, maximum=_MAX_REFERENCES),
-        "unknownReferenceCount": _bounded_int(scan.get("unknownReferenceCount"), label="unknownReferenceCount", minimum=0, maximum=_MAX_REFERENCES),
+        "unknownReferenceCount": _bounded_int(scan.get("unknownReferenceCount"), label="unknownReferenceCount", minimum=0, maximum=1_000_000),
         "unresolvedReferenceCount": _bounded_int(scan.get("unresolvedReferenceCount"), label="unresolvedReferenceCount", minimum=0, maximum=_MAX_REFERENCES),
+        "unhandledFileCount": unhandled_count,
+        "unhandledFiles": unhandled_files,
     }
+
+
+def _canonical_unhandled(raw_count: Any, raw_files: Any) -> tuple[int, list[str]]:
+    count = _bounded_int(raw_count, label="unhandledFileCount", minimum=0, maximum=1_000_000)
+    if not isinstance(raw_files, list) or len(raw_files) > _MAX_UNHANDLED_PREVIEW_FILES or len(raw_files) > count:
+        raise AtomicReferenceRenameError("Atomic rename unhandledFiles list is invalid.")
+    files = [_safe_asset_path(item) for item in raw_files]
+    return count, files
 
 
 def _canonical_assets(value: Any) -> list[dict[str, Any]]:
@@ -1038,63 +594,24 @@ def _canonical_assets(value: Any) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for raw in value:
         item = _require_dict(raw, "asset receipt")
-        if set(item) != {
-            "assetPath",
-            "assetGuid",
-            "fileDigest",
-            "fileLength",
-            "targetFileDigest",
-            "targetFileLength",
-            "metaDigest",
-            "fileIdentity",
-            "mutationCount",
-            "rawReplacementCount",
-        }:
+        if set(item) != {"assetPath", "assetGuid", "mutationCount"}:
             raise AtomicReferenceRenameError("Atomic rename asset receipt shape is invalid.")
-        canonical = {
-            "assetPath": _safe_asset_path(item.get("assetPath")),
-            "assetGuid": _lower_hex(item.get("assetGuid"), label="asset guid", pattern=_GUID_PATTERN),
-            "fileDigest": _lower_hex(item.get("fileDigest"), label="asset file digest", pattern=_DIGEST_PATTERN),
-            "fileLength": _bounded_int(
-                item.get("fileLength"),
-                label="asset fileLength",
-                minimum=1,
-                maximum=_MAX_ASSET_BYTES,
-            ),
-            "targetFileDigest": _lower_hex(
-                item.get("targetFileDigest"),
-                label="asset target file digest",
-                pattern=_DIGEST_PATTERN,
-            ),
-            "targetFileLength": _bounded_int(
-                item.get("targetFileLength"),
-                label="asset targetFileLength",
-                minimum=1,
-                maximum=_MAX_ASSET_BYTES,
-            ),
-            "metaDigest": _lower_hex(item.get("metaDigest"), label="asset meta digest", pattern=_DIGEST_PATTERN),
-            "fileIdentity": _lower_hex(item.get("fileIdentity"), label="asset file identity", pattern=_DIGEST_PATTERN),
-            "mutationCount": _bounded_int(item.get("mutationCount"), label="asset mutationCount", minimum=1, maximum=_MAX_REFERENCES),
-            "rawReplacementCount": _bounded_int(
-                item.get("rawReplacementCount"),
-                label="asset rawReplacementCount",
-                minimum=1,
-                maximum=_MAX_RAW_REPLACEMENTS,
-            ),
-        }
-        if canonical["fileDigest"] == canonical["targetFileDigest"]:
-            raise AtomicReferenceRenameError("Atomic rename asset target bytes are unchanged.")
-        if canonical["rawReplacementCount"] < canonical["mutationCount"]:
-            raise AtomicReferenceRenameError(
-                "Atomic rename raw replacement coverage is incomplete."
-            )
-        result.append(canonical)
+        result.append(
+            {
+                "assetPath": _safe_asset_path(item.get("assetPath")),
+                "assetGuid": _lower_hex(item.get("assetGuid"), label="asset guid", pattern=_GUID_PATTERN),
+                "mutationCount": _bounded_int(
+                    item.get("mutationCount"),
+                    label="asset mutationCount",
+                    minimum=1,
+                    maximum=_MAX_REFERENCES,
+                ),
+            }
+        )
     if len({item["assetPath"] for item in result}) != len(result):
         raise AtomicReferenceRenameError("Atomic rename asset inventory contains duplicates.")
     if len({item["assetGuid"] for item in result}) != len(result):
         raise AtomicReferenceRenameError("Atomic rename asset inventory contains duplicate GUIDs.")
-    if len({item["fileIdentity"] for item in result}) != len(result):
-        raise AtomicReferenceRenameError("Atomic rename asset inventory contains aliased files.")
     if result != sorted(result, key=lambda item: (item["assetPath"], item["assetGuid"])):
         raise AtomicReferenceRenameError("Atomic rename asset inventory must be sorted.")
     return result
