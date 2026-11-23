@@ -250,6 +250,10 @@ namespace VRCForge.Editor
 
         internal static object Failure(Exception exception)
         {
+            if (exception is VRCForgeTargetChangedException)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
+            }
             if (exception is ComponentFeatureWriteException controlled)
             {
                 return VRCForgeToolResult.RejectedBeforeMutation(

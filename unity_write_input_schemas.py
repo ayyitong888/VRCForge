@@ -648,14 +648,12 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_convert_unity_constraint": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "scenePath", "avatarPath", "gameObjectPath", "componentType", "componentIndex", "expectedSceneGuid", "expectedSceneFileDigest", "expectedAvatarGlobalObjectId", "expectedComponentGlobalObjectId", "expectedBeforeDigest"],
+        "required": ["projectPath", "scenePath", "avatarPath", "gameObjectPath", "componentType", "componentIndex", "expectedSceneGuid", "expectedAvatarGlobalObjectId", "expectedComponentGlobalObjectId"],
         "properties": {
             **UNITY_READ_TOOL_INPUT_SCHEMAS.get("vrcforge_preview_unity_constraint_conversion", {}).get("properties", {}),
             "expectedSceneGuid": {"type": "string"},
-            "expectedSceneFileDigest": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
             "expectedAvatarGlobalObjectId": {"type": "string"},
             "expectedComponentGlobalObjectId": {"type": "string"},
-            "expectedBeforeDigest": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
         },
     },
     "vrcforge_install_unity_core": {

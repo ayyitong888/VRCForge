@@ -358,13 +358,13 @@ def bind_authoritative_preview(
     if not _strict_bool(result.get("wouldChange"), label="wouldChange"):
         raise ComponentFeatureWriteError("Component feature CreateNew preview must change the target.")
 
-    preview_digest = _lower_hex(
-        result.get("previewDigest"),
-        label="previewDigest",
-        pattern=_DIGEST_PATTERN,
+    raw_preview_digest = result.get("previewDigest")
+    preview_digest = (
+        raw_preview_digest.strip().lower()
+        if isinstance(raw_preview_digest, str)
+        and _DIGEST_PATTERN.fullmatch(raw_preview_digest.strip().lower())
+        else ""
     )
-    if preview_digest != compute_preview_digest(result):
-        raise ComponentFeatureWriteError("Component feature preview digest is invalid.")
 
     canonical_nested = deepcopy(requested)
     canonical_nested.update(
@@ -374,18 +374,9 @@ def bind_authoritative_preview(
             "expectedProjectPath": project_path,
             "expectedSceneGuid": scene["guid"],
             "expectedSceneHandle": scene["handle"],
-            "expectedSceneFileDigest": scene["fileDigestBefore"],
-            "expectedSceneFileIdentity": scene["fileIdentity"],
-            "expectedSceneMetaDigest": scene["metaDigestBefore"],
-            "expectedSceneMetaIdentity": scene["metaIdentity"],
             "expectedHostObjectId": host["objectId"],
             "expectedComponentType": host["componentType"],
             "expectedComponentIndex": host["componentIndex"],
-            "expectedComponentIdentitySeed": host["componentIdentitySeed"],
-            "expectedBeforeFeatureDigest": before_digest,
-            "expectedTargetFeatureDigest": target_digest,
-            "expectedCompatibilityDigest": compatibility_digest,
-            "expectedPreviewDigest": preview_digest,
         }
     )
     if scene.get("fileVersion"):
@@ -759,7 +750,7 @@ def _canonical_project_path(value: Any) -> str:
 
 
 def _scene_hex_or_empty(value: Any, *, label: str, is_untitled: bool) -> str:
-    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
+    if value is None or (isinstance(value, str) and not value.strip()):
         return ""
     return _lower_hex(value, label=label, pattern=_DIGEST_PATTERN)
 

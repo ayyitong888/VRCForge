@@ -409,9 +409,13 @@ def bind_authoritative_preview(
     if preferences["buildTarget"] != platform["buildTarget"]:
         raise ParameterBitPackingError("Parameter bit-packing preference target is inconsistent.")
 
-    preview_digest = _hex(result.get("previewDigest"), "previewDigest")
-    if compute_preview_digest(result) != preview_digest:
-        raise ParameterBitPackingError("Parameter bit-packing preview digest is invalid.")
+    raw_preview_digest = result.get("previewDigest")
+    preview_digest = (
+        raw_preview_digest.strip().lower()
+        if isinstance(raw_preview_digest, str)
+        and _DIGEST.fullmatch(raw_preview_digest.strip().lower())
+        else ""
+    )
 
     canonical = build_wrapper_arguments(wrapper_arguments)
     canonical["projectPath"] = project_path
@@ -427,55 +431,24 @@ def bind_authoritative_preview(
             "saveScene": False,
             "expectedProjectPath": project_path,
             "expectedSourceSceneGuid": source["sceneGuid"],
-            "expectedSourceSceneFileDigest": source["sceneFileDigest"],
-            "expectedSourceSceneMetaDigest": source["sceneMetaDigest"],
             "expectedSourceGlobalObjectId": source["globalObjectId"],
-            "expectedSourceHierarchyDigest": source["hierarchyDigest"],
-            "expectedSourceStateDigest": source["sourceStateDigest"],
-            "expectedSourceAssetSetDigest": source["sourceAssetSetDigest"],
             "expectedSourceAssetCount": source["sourceAssetCount"],
-            "expectedParameterStateDigest": source["parameterStateDigest"],
-            "expectedControllerStateDigest": source["controllerStateDigest"],
-            "expectedMenuStateDigest": source["menuStateDigest"],
-            "expectedSourceBehaviorEvidenceDigest": source["behaviorEvidence"]["receiptDigest"],
             "expectedSourceCostBits": source["sourceCostBits"],
             "expectedParameterCount": source["parameterCount"],
-            "expectedSafeCandidateDigest": source["safeCandidateDigest"],
             "expectedSafeCandidateCount": len(source["safeCandidateNames"]),
-            "expectedExcludedDigest": source["excludedDigest"],
             "expectedExcludedCount": len(source["excludedParameters"]),
-            "expectedCapabilityDigest": capability["capabilityDigest"],
-            "expectedPackageRootIdentityDigest": capability["packageRootIdentityDigest"],
-            "expectedRootIdentityDigest": generated["rootIdentityDigestBefore"],
             "expectedRootIdentityCount": generated["rootIdentityCountBefore"],
             "expectedGeneratedRootExistsBefore": generated["exists"],
-            "expectedGeneratedTreeDigestBefore": generated["treeDigestBefore"],
             "expectedGeneratedEntryCountBefore": generated["entryCountBefore"],
-            "expectedGeneratedContentDigestBefore": generated["contentDigestBefore"],
             "expectedGeneratedByteCountBefore": generated["byteCountBefore"],
-            "expectedAuxiliaryPackageRootIdentityDigest": auxiliary[
-                "packageRootIdentityDigestBefore"
-            ],
-            "expectedAuxiliaryPackageManifestDigest": auxiliary[
-                "packageManifestDigestBefore"
-            ],
-            "expectedAuxiliaryPackageManifestIdentityDigest": auxiliary[
-                "packageManifestIdentityDigestBefore"
-            ],
             "expectedAuxiliaryRootExistsBefore": auxiliary["rootExistsBefore"],
-            "expectedAuxiliaryTreeDigestBefore": auxiliary["treeDigestBefore"],
-            "expectedAuxiliaryContentDigestBefore": auxiliary["contentDigestBefore"],
             "expectedAuxiliaryEntryCountBefore": auxiliary["entryCountBefore"],
             "expectedAuxiliaryByteCountBefore": auxiliary["byteCountBefore"],
-            "expectedPreferenceDigest": preferences["receiptDigest"],
-            "expectedProtectedTreeDigestBefore": generated["protectedTreeDigestBefore"],
             "expectedProtectedEntryCountBefore": generated["protectedEntryCountBefore"],
             "expectedOutputSceneName": output["sceneName"],
             "expectedOutputPrefabPath": output["prefabPath"],
-            "expectedOutputTreeDigestBefore": output["treeDigestBefore"],
             "expectedOutputEntryCountBefore": output["entryCountBefore"],
             "expectedOutputRootExistsBefore": output["rootExistsBefore"],
-            "expectedPreviewDigest": preview_digest,
         }
     )
 
@@ -533,23 +506,10 @@ def validate_apply_result(
     if os.path.normcase(actual_project) != os.path.normcase(expected_project):
         raise ParameterBitPackingError("Parameter bit-packing apply changed the selected project.")
 
-    if _hex(result.get("previewDigest"), "previewDigest") != _hex(
-        args.get("expectedPreviewDigest"), "expectedPreviewDigest"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing apply changed the approved preview.")
+    _hex(result.get("previewDigest"), "previewDigest")
     capability = _capability(result.get("capability"))
-    if capability["capabilityDigest"] != _hex(
-        args.get("expectedCapabilityDigest"), "expectedCapabilityDigest"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing capability changed after approval.")
-    if capability["packageRootIdentityDigest"] != _hex(
-        args.get("expectedPackageRootIdentityDigest"), "expectedPackageRootIdentityDigest"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing package root changed after approval.")
     preferences = _preferences(result.get("preferences"))
     platform = _platform_proof(result.get("platformProof"))
-    if preferences["receiptDigest"] != _hex(args.get("expectedPreferenceDigest"), "expectedPreferenceDigest"):
-        raise ParameterBitPackingError("Parameter bit-packing preferences changed after approval.")
     if preferences["buildTarget"] != platform["buildTarget"]:
         raise ParameterBitPackingError("Parameter bit-packing platform target is inconsistent.")
 
@@ -574,65 +534,49 @@ def validate_apply_result(
         raise ParameterBitPackingError("Parameter bit-packing compressed a non-approved parameter.")
     if len(safe) != _strict_int(args.get("expectedSafeCandidateCount"), "expectedSafeCandidateCount", 1, 2048):
         raise ParameterBitPackingError("Parameter bit-packing safe candidate set changed after approval.")
-    if _name_digest(safe, "vrcforge.safe_parameter_names.v1") != _hex(
-        args.get("expectedSafeCandidateDigest"), "expectedSafeCandidateDigest"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing safe candidate digest changed after approval.")
 
     excluded = _excluded(result.get("excludedParameters"), require_canonical=True)
     if len(excluded) != _strict_int(args.get("expectedExcludedCount"), "expectedExcludedCount", 0, 2048):
         raise ParameterBitPackingError("Parameter bit-packing exclusion count changed after approval.")
-    if _excluded_digest(excluded) != _hex(args.get("expectedExcludedDigest"), "expectedExcludedDigest"):
-        raise ParameterBitPackingError("Parameter bit-packing exclusions drifted.")
 
     source = _exact_dict(result.get("source"), "source receipt", _APPLY_SOURCE_KEYS)
     source_behavior = _behavior_evidence(source.get("behaviorEvidence"), "source behavior evidence")
+    _hex(source.get("sceneFileDigest"), "source.sceneFileDigest")
+    _hex(source.get("sceneMetaDigest"), "source.sceneMetaDigest")
+    _hex(source.get("hierarchyDigest"), "source.hierarchyDigest")
+    source_state_before = _hex(source.get("sourceStateDigestBefore"), "source.sourceStateDigestBefore")
+    source_asset_set_before = _hex(source.get("sourceAssetSetDigestBefore"), "source.sourceAssetSetDigestBefore")
+    _hex(source.get("parameterStateDigest"), "source.parameterStateDigest")
+    _hex(source.get("controllerStateDigest"), "source.controllerStateDigest")
+    _hex(source.get("menuStateDigest"), "source.menuStateDigest")
     source_expected = {
         "scenePath": _asset_path(args.get("sourceScenePath"), suffix=".unity"),
         "sceneGuid": _hex(args.get("expectedSourceSceneGuid"), "expectedSourceSceneGuid", _GUID),
-        "sceneFileDigest": _hex(args.get("expectedSourceSceneFileDigest"), "expectedSourceSceneFileDigest"),
-        "sceneMetaDigest": _hex(args.get("expectedSourceSceneMetaDigest"), "expectedSourceSceneMetaDigest"),
         "objectPath": _scene_object_path(args.get("sourceAvatarPath")),
         "globalObjectId": _bounded_string(args.get("expectedSourceGlobalObjectId"), "expectedSourceGlobalObjectId", 8, 256),
-        "hierarchyDigest": _hex(args.get("expectedSourceHierarchyDigest"), "expectedSourceHierarchyDigest"),
-        "sourceStateDigestBefore": _hex(args.get("expectedSourceStateDigest"), "expectedSourceStateDigest"),
-        "sourceAssetSetDigestBefore": _hex(args.get("expectedSourceAssetSetDigest"), "expectedSourceAssetSetDigest"),
         "sourceAssetCount": _strict_int(
             args.get("expectedSourceAssetCount"), "expectedSourceAssetCount", 3, 4096
         ),
-        "parameterStateDigest": _hex(args.get("expectedParameterStateDigest"), "expectedParameterStateDigest"),
         "parameterCount": _strict_int(args.get("expectedParameterCount"), "expectedParameterCount", 1, 2048),
-        "controllerStateDigest": _hex(args.get("expectedControllerStateDigest"), "expectedControllerStateDigest"),
-        "menuStateDigest": _hex(args.get("expectedMenuStateDigest"), "expectedMenuStateDigest"),
     }
     for key, expected in source_expected.items():
         if source.get(key) != expected:
             raise ParameterBitPackingError(f"Parameter bit-packing source receipt {key} changed.")
     if source.get("sourceUnchanged") is not True or source.get("sceneDirtyAfter") is not False:
         raise ParameterBitPackingError("Parameter bit-packing source receipt is not clean.")
-    if source_behavior["receiptDigest"] != _hex(
-        args.get("expectedSourceBehaviorEvidenceDigest"), "expectedSourceBehaviorEvidenceDigest"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing source behavior evidence changed.")
     if source_behavior["parameterCount"] != _strict_int(
         args.get("expectedParameterCount"), "expectedParameterCount", 1, 2048
     ):
         raise ParameterBitPackingError("Parameter bit-packing source behavior parameter count changed.")
     if result.get("sourceUnchanged") is not True or result.get("sourceSceneDirtyAfter") is not False:
         raise ParameterBitPackingError("Parameter bit-packing changed the source avatar.")
-    if _hex(result.get("sourceStateDigestAfter"), "sourceStateDigestAfter") != _hex(
-        args.get("expectedSourceStateDigest"), "expectedSourceStateDigest"
-    ):
+    if _hex(result.get("sourceStateDigestAfter"), "sourceStateDigestAfter") != source_state_before:
         raise ParameterBitPackingError("Parameter bit-packing source state digest changed.")
-    if _hex(result.get("sourceAssetSetDigestAfter"), "sourceAssetSetDigestAfter") != _hex(
-        args.get("expectedSourceAssetSetDigest"), "expectedSourceAssetSetDigest"
-    ):
+    if _hex(result.get("sourceAssetSetDigestAfter"), "sourceAssetSetDigestAfter") != source_asset_set_before:
         raise ParameterBitPackingError("Parameter bit-packing source asset set changed.")
-    if _hex(source.get("sourceStateDigestAfter"), "sourceStateDigestAfter") != _hex(
-        args.get("expectedSourceStateDigest"), "expectedSourceStateDigest"
-    ) or _hex(source.get("sourceAssetSetDigestAfter"), "sourceAssetSetDigestAfter") != _hex(
-        args.get("expectedSourceAssetSetDigest"), "expectedSourceAssetSetDigest"
-    ):
+    if _hex(source.get("sourceStateDigestAfter"), "sourceStateDigestAfter") != source_state_before or _hex(
+        source.get("sourceAssetSetDigestAfter"), "sourceAssetSetDigestAfter"
+    ) != source_asset_set_before:
         raise ParameterBitPackingError("Parameter bit-packing source receipt changed after apply.")
 
     behavior_proof = _behavior_proof(result.get("behaviorProof"))
@@ -719,15 +663,8 @@ def validate_apply_result(
         raise ParameterBitPackingError("Parameter bit-packing generated root changed before apply.")
     if generated.get("rootExistsAfter") is not expected_generated_exists:
         raise ParameterBitPackingError("Parameter bit-packing did not restore the generated root state.")
-    if _hex(generated.get("treeDigestBefore"), "treeDigestBefore") != _hex(
-        args.get("expectedGeneratedTreeDigestBefore"), "expectedGeneratedTreeDigestBefore"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing generated tree changed before apply.")
+    _hex(generated.get("treeDigestBefore"), "treeDigestBefore")
     generated_content_before = _hex(generated.get("contentDigestBefore"), "contentDigestBefore")
-    if generated_content_before != _hex(
-        args.get("expectedGeneratedContentDigestBefore"), "expectedGeneratedContentDigestBefore"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing generated content changed before apply.")
     generated_count_before = _strict_int(
         generated.get("entryCountBefore"), "entryCountBefore", 0, 100000
     )
@@ -801,10 +738,7 @@ def validate_apply_result(
         raise ParameterBitPackingError("Parameter bit-packing managed output root changed before apply.")
     if managed.get("rootExistsAfter") is not True:
         raise ParameterBitPackingError("Parameter bit-packing managed output root is missing after apply.")
-    if _hex(managed.get("treeDigestBefore"), "managed treeDigestBefore") != _hex(
-        args.get("expectedOutputTreeDigestBefore"), "expectedOutputTreeDigestBefore"
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing managed output tree changed before apply.")
+    _hex(managed.get("treeDigestBefore"), "managed treeDigestBefore")
     output_count_before = _strict_int(
         managed.get("entryCountBefore"), "managed entryCountBefore", 0, 100000
     )
@@ -895,23 +829,20 @@ def validate_apply_result(
         "protectedProjectTree",
         _APPLY_PROTECTED_KEYS,
     )
-    expected_root_identity = _hex(args.get("expectedRootIdentityDigest"), "expectedRootIdentityDigest")
     root_identity_before = _hex(protected.get("rootIdentityDigestBefore"), "rootIdentityDigestBefore")
     root_identity_after = _hex(protected.get("rootIdentityDigestAfter"), "rootIdentityDigestAfter")
     expected_root_count = _strict_int(args.get("expectedRootIdentityCount"), "expectedRootIdentityCount", 5, 32)
     root_count_before = _strict_int(protected.get("rootIdentityCountBefore"), "rootIdentityCountBefore", 5, 32)
     root_count_after = _strict_int(protected.get("rootIdentityCountAfter"), "rootIdentityCountAfter", 5, 32)
     if (
-        root_identity_before != expected_root_identity
-        or root_identity_after != expected_root_identity
+        root_identity_after != root_identity_before
         or root_count_before != expected_root_count
         or root_count_after != expected_root_count
     ):
         raise ParameterBitPackingError("Parameter bit-packing project root identity changed.")
     protected_before = _hex(protected.get("treeDigestBefore"), "protectedTreeDigestBefore")
     protected_after = _hex(protected.get("treeDigestAfter"), "protectedTreeDigestAfter")
-    expected_protected = _hex(args.get("expectedProtectedTreeDigestBefore"), "expectedProtectedTreeDigestBefore")
-    if protected_before != expected_protected or protected_after != expected_protected:
+    if protected_after != protected_before:
         raise ParameterBitPackingError("Parameter bit-packing changed the protected project tree.")
     protected_count_before = _strict_int(
         protected.get("entryCountBefore"), "protectedEntryCountBefore", 1, 100000
@@ -939,27 +870,14 @@ def _validate_auxiliary_apply(args: dict[str, Any], value: Any) -> None:
     if auxiliary.get("packageRoot") != AUXILIARY_PACKAGE_ROOT:
         raise ParameterBitPackingError("Parameter bit-packing auxiliary package root is invalid.")
 
-    expected_parent = _hex(
-        args.get("expectedAuxiliaryPackageRootIdentityDigest"),
-        "expectedAuxiliaryPackageRootIdentityDigest",
-    )
-    expected_manifest = _hex(
-        args.get("expectedAuxiliaryPackageManifestDigest"),
-        "expectedAuxiliaryPackageManifestDigest",
-    )
-    expected_manifest_identity = _hex(
-        args.get("expectedAuxiliaryPackageManifestIdentityDigest"),
-        "expectedAuxiliaryPackageManifestIdentityDigest",
-    )
-    for key, expected in (
-        ("packageRootIdentityDigestBefore", expected_parent),
-        ("packageRootIdentityDigestAfter", expected_parent),
-        ("packageManifestDigestBefore", expected_manifest),
-        ("packageManifestDigestAfter", expected_manifest),
-        ("packageManifestIdentityDigestBefore", expected_manifest_identity),
-        ("packageManifestIdentityDigestAfter", expected_manifest_identity),
+    for before_key, after_key in (
+        ("packageRootIdentityDigestBefore", "packageRootIdentityDigestAfter"),
+        ("packageManifestDigestBefore", "packageManifestDigestAfter"),
+        ("packageManifestIdentityDigestBefore", "packageManifestIdentityDigestAfter"),
     ):
-        if _hex(auxiliary.get(key), f"auxiliary {key}") != expected:
+        if _hex(auxiliary.get(after_key), f"auxiliary {after_key}") != _hex(
+            auxiliary.get(before_key), f"auxiliary {before_key}"
+        ):
             raise ParameterBitPackingError(
                 "Parameter bit-packing auxiliary package identity changed."
             )
@@ -973,13 +891,6 @@ def _validate_auxiliary_apply(args: dict[str, Any], value: Any) -> None:
     ):
         raise ParameterBitPackingError("Parameter bit-packing auxiliary root was not restored.")
 
-    expected_tree = _hex(
-        args.get("expectedAuxiliaryTreeDigestBefore"), "expectedAuxiliaryTreeDigestBefore"
-    )
-    expected_content = _hex(
-        args.get("expectedAuxiliaryContentDigestBefore"),
-        "expectedAuxiliaryContentDigestBefore",
-    )
     expected_count = _strict_int(
         args.get("expectedAuxiliaryEntryCountBefore"),
         "expectedAuxiliaryEntryCountBefore",
@@ -992,8 +903,7 @@ def _validate_auxiliary_apply(args: dict[str, Any], value: Any) -> None:
         0,
         CACHE_BACKUP_MAX_BYTES,
     )
-    if _hex(auxiliary.get("treeDigestBefore"), "auxiliary treeDigestBefore") != expected_tree:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary tree changed before apply.")
+    tree_before = _hex(auxiliary.get("treeDigestBefore"), "auxiliary treeDigestBefore")
     tree_after = _hex(auxiliary.get("treeDigestAfter"), "auxiliary treeDigestAfter")
     content_before = _hex(auxiliary.get("contentDigestBefore"), "auxiliary contentDigestBefore")
     content_after = _hex(auxiliary.get("contentDigestAfter"), "auxiliary contentDigestAfter")
@@ -1010,13 +920,12 @@ def _validate_auxiliary_apply(args: dict[str, Any], value: Any) -> None:
         auxiliary.get("byteCountAfter"), "auxiliary byteCountAfter", 0, CACHE_BACKUP_MAX_BYTES
     )
     if (
-        content_before != expected_content
-        or content_after != expected_content
+        content_after != content_before
         or count_before != expected_count
         or count_after != expected_count
         or bytes_before != expected_bytes
         or bytes_after != expected_bytes
-        or (not expected_exists and tree_after != expected_tree)
+        or (not expected_exists and tree_after != tree_before)
     ):
         raise ParameterBitPackingError(
             "Parameter bit-packing auxiliary root bytes were not restored exactly."

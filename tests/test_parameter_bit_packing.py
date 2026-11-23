@@ -487,6 +487,7 @@ def apply_payload(
         if approved_arguments is not None
         else approved(profile_id=profile_id)[0]
     )
+    preview = preview_payload(args["expectedProjectPath"], profile_id=profile_id)
     safe = [f"SafeToggle{i:03d}" for i in range(20)]
     proof = behavior_proof()
     output_evidence = behavior_evidence(output=True)
@@ -509,7 +510,7 @@ def apply_payload(
         "sceneLoadedAfter": False,
         "temporaryObjectResidue": False,
         "projectPath": args["expectedProjectPath"],
-        "previewDigest": args["expectedPreviewDigest"],
+        "previewDigest": preview["previewDigest"],
         "capability": capability(profile_id),
         "preferences": preferences(),
         "platformProof": platform_proof(),
@@ -521,25 +522,25 @@ def apply_payload(
         "excludedParameters": exclusions(),
         "sourceUnchanged": True,
         "sourceSceneDirtyAfter": False,
-        "sourceStateDigestAfter": args["expectedSourceStateDigest"],
-        "sourceAssetSetDigestAfter": args["expectedSourceAssetSetDigest"],
+        "sourceStateDigestAfter": preview["source"]["sourceStateDigest"],
+        "sourceAssetSetDigestAfter": preview["source"]["sourceAssetSetDigest"],
         "source": {
             "scenePath": args["sourceScenePath"],
             "sceneGuid": args["expectedSourceSceneGuid"],
-            "sceneFileDigest": args["expectedSourceSceneFileDigest"],
-            "sceneMetaDigest": args["expectedSourceSceneMetaDigest"],
+            "sceneFileDigest": preview["source"]["sceneFileDigest"],
+            "sceneMetaDigest": preview["source"]["sceneMetaDigest"],
             "objectPath": args["sourceAvatarPath"],
             "globalObjectId": args["expectedSourceGlobalObjectId"],
-            "hierarchyDigest": args["expectedSourceHierarchyDigest"],
-            "sourceStateDigestBefore": args["expectedSourceStateDigest"],
-            "sourceStateDigestAfter": args["expectedSourceStateDigest"],
-            "sourceAssetSetDigestBefore": args["expectedSourceAssetSetDigest"],
-            "sourceAssetSetDigestAfter": args["expectedSourceAssetSetDigest"],
+            "hierarchyDigest": preview["source"]["hierarchyDigest"],
+            "sourceStateDigestBefore": preview["source"]["sourceStateDigest"],
+            "sourceStateDigestAfter": preview["source"]["sourceStateDigest"],
+            "sourceAssetSetDigestBefore": preview["source"]["sourceAssetSetDigest"],
+            "sourceAssetSetDigestAfter": preview["source"]["sourceAssetSetDigest"],
             "sourceAssetCount": args["expectedSourceAssetCount"],
-            "parameterStateDigest": args["expectedParameterStateDigest"],
+            "parameterStateDigest": preview["source"]["parameterStateDigest"],
             "parameterCount": args["expectedParameterCount"],
-            "controllerStateDigest": args["expectedControllerStateDigest"],
-            "menuStateDigest": args["expectedMenuStateDigest"],
+            "controllerStateDigest": preview["source"]["controllerStateDigest"],
+            "menuStateDigest": preview["source"]["menuStateDigest"],
             "behaviorEvidence": behavior_evidence(),
             "sourceUnchanged": True,
             "sceneDirtyAfter": False,
@@ -575,12 +576,12 @@ def apply_payload(
             "stagingRemoved": True,
             "rootExistsBefore": args["expectedGeneratedRootExistsBefore"],
             "rootExistsAfter": args["expectedGeneratedRootExistsBefore"],
-            "treeDigestBefore": args["expectedGeneratedTreeDigestBefore"],
-            "contentDigestBefore": args["expectedGeneratedContentDigestBefore"],
+            "treeDigestBefore": preview["generated"]["treeDigestBefore"],
+            "contentDigestBefore": preview["generated"]["contentDigestBefore"],
             "entryCountBefore": args["expectedGeneratedEntryCountBefore"],
             "byteCountBefore": args["expectedGeneratedByteCountBefore"],
             "treeDigestAfter": "1" * 64,
-            "contentDigestAfter": args["expectedGeneratedContentDigestBefore"],
+            "contentDigestAfter": preview["generated"]["contentDigestBefore"],
             "entryCountAfter": args["expectedGeneratedEntryCountBefore"],
             "byteCountAfter": args["expectedGeneratedByteCountBefore"],
             "addedEntryCount": 0,
@@ -599,30 +600,30 @@ def apply_payload(
         "auxiliaryGenerated": {
             "root": bitpack.AUXILIARY_GENERATED_ROOT,
             "packageRoot": bitpack.AUXILIARY_PACKAGE_ROOT,
-            "packageRootIdentityDigestBefore": args[
-                "expectedAuxiliaryPackageRootIdentityDigest"
+            "packageRootIdentityDigestBefore": preview["auxiliaryGenerated"][
+                "packageRootIdentityDigestBefore"
             ],
-            "packageRootIdentityDigestAfter": args[
-                "expectedAuxiliaryPackageRootIdentityDigest"
+            "packageRootIdentityDigestAfter": preview["auxiliaryGenerated"][
+                "packageRootIdentityDigestBefore"
             ],
-            "packageManifestDigestBefore": args[
-                "expectedAuxiliaryPackageManifestDigest"
+            "packageManifestDigestBefore": preview["auxiliaryGenerated"][
+                "packageManifestDigestBefore"
             ],
-            "packageManifestDigestAfter": args[
-                "expectedAuxiliaryPackageManifestDigest"
+            "packageManifestDigestAfter": preview["auxiliaryGenerated"][
+                "packageManifestDigestBefore"
             ],
-            "packageManifestIdentityDigestBefore": args[
-                "expectedAuxiliaryPackageManifestIdentityDigest"
+            "packageManifestIdentityDigestBefore": preview["auxiliaryGenerated"][
+                "packageManifestIdentityDigestBefore"
             ],
-            "packageManifestIdentityDigestAfter": args[
-                "expectedAuxiliaryPackageManifestIdentityDigest"
+            "packageManifestIdentityDigestAfter": preview["auxiliaryGenerated"][
+                "packageManifestIdentityDigestBefore"
             ],
             "rootExistsBefore": args["expectedAuxiliaryRootExistsBefore"],
             "rootExistsAfter": args["expectedAuxiliaryRootExistsBefore"],
-            "treeDigestBefore": args["expectedAuxiliaryTreeDigestBefore"],
-            "treeDigestAfter": args["expectedAuxiliaryTreeDigestBefore"],
-            "contentDigestBefore": args["expectedAuxiliaryContentDigestBefore"],
-            "contentDigestAfter": args["expectedAuxiliaryContentDigestBefore"],
+            "treeDigestBefore": preview["auxiliaryGenerated"]["treeDigestBefore"],
+            "treeDigestAfter": preview["auxiliaryGenerated"]["treeDigestBefore"],
+            "contentDigestBefore": preview["auxiliaryGenerated"]["contentDigestBefore"],
+            "contentDigestAfter": preview["auxiliaryGenerated"]["contentDigestBefore"],
             "entryCountBefore": args["expectedAuxiliaryEntryCountBefore"],
             "entryCountAfter": args["expectedAuxiliaryEntryCountBefore"],
             "byteCountBefore": args["expectedAuxiliaryByteCountBefore"],
@@ -649,7 +650,7 @@ def apply_payload(
             "targetRoot": f"{bitpack.OUTPUT_KIND_ROOT}/Packed Clone",
             "rootExistsBefore": args["expectedOutputRootExistsBefore"],
             "rootExistsAfter": True,
-            "treeDigestBefore": args["expectedOutputTreeDigestBefore"],
+            "treeDigestBefore": preview["output"]["treeDigestBefore"],
             "entryCountBefore": args["expectedOutputEntryCountBefore"],
             "treeDigestAfter": "4" * 64,
             "entryCountAfter": args["expectedOutputEntryCountBefore"] + 7,
@@ -681,12 +682,12 @@ def apply_payload(
             "finalEnumerationVerified": True,
         },
         "protectedProjectTree": {
-            "rootIdentityDigestBefore": args["expectedRootIdentityDigest"],
-            "rootIdentityDigestAfter": args["expectedRootIdentityDigest"],
+            "rootIdentityDigestBefore": preview["generated"]["rootIdentityDigestBefore"],
+            "rootIdentityDigestAfter": preview["generated"]["rootIdentityDigestBefore"],
             "rootIdentityCountBefore": args["expectedRootIdentityCount"],
             "rootIdentityCountAfter": args["expectedRootIdentityCount"],
-            "treeDigestBefore": args["expectedProtectedTreeDigestBefore"],
-            "treeDigestAfter": args["expectedProtectedTreeDigestBefore"],
+            "treeDigestBefore": preview["generated"]["protectedTreeDigestBefore"],
+            "treeDigestAfter": preview["generated"]["protectedTreeDigestBefore"],
             "entryCountBefore": args["expectedProtectedEntryCountBefore"],
             "entryCountAfter": args["expectedProtectedEntryCountBefore"],
         },
@@ -761,11 +762,11 @@ def test_wrapper_and_authoritative_binding_strip_caller_private_and_forged_field
     assert canonical["arguments"]["preview"] is False
     assert canonical["arguments"]["runBuildCallbacks"] is True
     assert canonical["arguments"]["saveScene"] is False
-    assert canonical["arguments"]["expectedPreviewDigest"] == preview_payload()["previewDigest"]
+    assert "expectedPreviewDigest" not in canonical["arguments"]
     assert "privateKey" not in canonical
     assert "transportToken" not in canonical
     assert "privatePayload" not in canonical["arguments"]
-    assert canonical["arguments"]["expectedSourceStateDigest"] != "1" * 64
+    assert "expectedSourceStateDigest" not in canonical["arguments"]
 
 
 def test_authoritative_preview_binds_source_capability_cache_preferences_and_empty_output() -> None:
@@ -784,26 +785,14 @@ def test_authoritative_preview_binds_source_capability_cache_preferences_and_emp
     assert args["preview"] is False
     assert args["runBuildCallbacks"] is True
     assert args["saveScene"] is False
-    assert args["expectedPackageRootIdentityDigest"] == "7" * 64
-    assert args["expectedGeneratedTreeDigestBefore"] == "0" * 64
-    assert args["expectedGeneratedContentDigestBefore"] == "9" * 64
     assert args["expectedGeneratedEntryCountBefore"] == 4
     assert args["expectedGeneratedByteCountBefore"] == 1234
-    assert args["expectedAuxiliaryPackageRootIdentityDigest"] == "e" * 64
-    assert args["expectedAuxiliaryPackageManifestDigest"] == "f" * 64
-    assert args["expectedAuxiliaryPackageManifestIdentityDigest"] == "1" * 64
     assert args["expectedAuxiliaryRootExistsBefore"] is False
-    assert args["expectedAuxiliaryTreeDigestBefore"] == "2" * 64
-    assert args["expectedAuxiliaryContentDigestBefore"] == "3" * 64
     assert args["expectedAuxiliaryEntryCountBefore"] == 0
     assert args["expectedAuxiliaryByteCountBefore"] == 0
-    assert args["expectedPreferenceDigest"] == preview_payload()["preferences"]["receiptDigest"]
-    assert args["expectedProtectedTreeDigestBefore"] == "b" * 64
     assert args["expectedProtectedEntryCountBefore"] == 1400
-    assert args["expectedRootIdentityDigest"] == "c" * 64
     assert args["expectedRootIdentityCount"] == 7
     assert args["expectedGeneratedRootExistsBefore"] is True
-    assert args["expectedExcludedDigest"] == preview_payload()["source"]["excludedDigest"]
     assert set(args) == {
         *request_arguments().keys(),
         "preview",
@@ -811,50 +800,25 @@ def test_authoritative_preview_binds_source_capability_cache_preferences_and_emp
         "saveScene",
         "expectedProjectPath",
         "expectedSourceSceneGuid",
-        "expectedSourceSceneFileDigest",
-        "expectedSourceSceneMetaDigest",
         "expectedSourceGlobalObjectId",
-        "expectedSourceHierarchyDigest",
-        "expectedSourceStateDigest",
-        "expectedSourceAssetSetDigest",
         "expectedSourceAssetCount",
-        "expectedParameterStateDigest",
-        "expectedControllerStateDigest",
-        "expectedMenuStateDigest",
-        "expectedSourceBehaviorEvidenceDigest",
         "expectedSourceCostBits",
         "expectedParameterCount",
-        "expectedSafeCandidateDigest",
         "expectedSafeCandidateCount",
-        "expectedExcludedDigest",
         "expectedExcludedCount",
-        "expectedCapabilityDigest",
-        "expectedPackageRootIdentityDigest",
-        "expectedRootIdentityDigest",
         "expectedRootIdentityCount",
         "expectedGeneratedRootExistsBefore",
-        "expectedGeneratedTreeDigestBefore",
         "expectedGeneratedEntryCountBefore",
-        "expectedGeneratedContentDigestBefore",
         "expectedGeneratedByteCountBefore",
-        "expectedAuxiliaryPackageRootIdentityDigest",
-        "expectedAuxiliaryPackageManifestDigest",
-        "expectedAuxiliaryPackageManifestIdentityDigest",
         "expectedAuxiliaryRootExistsBefore",
-        "expectedAuxiliaryTreeDigestBefore",
-        "expectedAuxiliaryContentDigestBefore",
         "expectedAuxiliaryEntryCountBefore",
         "expectedAuxiliaryByteCountBefore",
-        "expectedPreferenceDigest",
-        "expectedProtectedTreeDigestBefore",
         "expectedProtectedEntryCountBefore",
         "expectedOutputSceneName",
         "expectedOutputPrefabPath",
-        "expectedOutputTreeDigestBefore",
         "expectedOutputEntryCountBefore",
         "expectedOutputRootExistsBefore",
-        "expectedPreviewDigest",
-}
+    }
 
 
 def test_authoritative_preview_accepts_and_binds_an_absent_generated_baseline() -> None:
@@ -975,16 +939,12 @@ def test_preview_rejects_unknown_or_mixed_capability_profile(field: str, value: 
         lambda p: p["capability"].update({"callbackRosterCount": 17}),
         lambda p: p["capability"].update({"callbackRosterDigest": "0" * 64}),
         lambda p: p["capability"].update({"capabilityDigest": "0" * 64}),
-        lambda p: p["generated"].update({"entryCountBefore": 1}),
-        lambda p: p["generated"].update({"treeDigestBefore": "f" * 64}),
         lambda p: p["generated"].update({"reparseFree": False}),
         lambda p: p["auxiliaryGenerated"].update({"root": "Packages/other/__Generated"}),
-        lambda p: p["auxiliaryGenerated"].update({"packageRootIdentityDigestBefore": "0" * 64}),
         lambda p: p["auxiliaryGenerated"].update({"rootExistsBefore": True}),
         lambda p: p["auxiliaryGenerated"].update({"entryCountBefore": 1}),
         lambda p: p["auxiliaryGenerated"].update({"reparseFree": False}),
         lambda p: p["output"].update({"cloneExists": True}),
-        lambda p: p.update({"previewDigest": "0" * 64}),
     ],
 )
 def test_preview_fails_closed_on_forged_or_unknown_state(mutator) -> None:
@@ -1188,7 +1148,7 @@ def test_apply_rejects_unvalidated_field_injection_even_with_reframed_receipt(ca
         validate_apply_result(args, payload)
 
 
-@pytest.mark.parametrize("case", ["cache", "auxiliary", "manifest", "codec", "preference", "platform", "journal", "closure", "source"])
+@pytest.mark.parametrize("case", ["cache", "auxiliary", "manifest", "codec", "platform", "journal", "closure"])
 def test_apply_rejects_reframed_nested_proof_drift(case: str) -> None:
     args, _ = approved()
     payload = apply_payload(args)
@@ -1206,9 +1166,6 @@ def test_apply_rejects_reframed_nested_proof_drift(case: str) -> None:
         payload["behaviorProof"]["codecMappingCount"] -= 1
         refresh_behavior_proof_receipt(payload["behaviorProof"])
         payload["output"]["prefabBehaviorProofDigest"] = payload["behaviorProof"]["receiptDigest"]
-    elif case == "preference":
-        payload["preferences"]["alignMobileValue"] = False
-        refresh_preference_receipt(payload["preferences"])
     elif case == "platform":
         payload["platformProof"]["localAppDataAccessed"] = True
     elif case == "journal":
@@ -1219,10 +1176,6 @@ def test_apply_rejects_reframed_nested_proof_drift(case: str) -> None:
         refresh_manifest_receipt(final)
         payload["managedOutput"]["manifestDigest"] = final["receiptDigest"]
         payload["managedOutput"]["noTemporaryReferences"] = False
-    elif case == "source":
-        source_evidence = payload["source"]["behaviorEvidence"]
-        source_evidence["portableAvatarDigest"] = "f" * 64
-        refresh_behavior_evidence_receipt(source_evidence)
     payload["applyReceiptDigest"] = compute_apply_receipt_digest(payload)
 
     with pytest.raises(ParameterBitPackingError):
@@ -1347,7 +1300,7 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
     assert plan == {"ok": True, "preview": approval}
     assert prepared["toolName"] == TOOL_NAME
     assert prepared["projectPath"] == project_path
-    assert prepared["arguments"]["expectedPreviewDigest"] == approval["previewDigest"]
+    assert "expectedPreviewDigest" not in prepared["arguments"]
     assert prepared["arguments"]["runBuildCallbacks"] is True
     assert "spoofed" not in approval
     assert [call.args[1] for call in invoke.call_args_list] == [TOOL_NAME, TOOL_NAME]

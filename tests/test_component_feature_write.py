@@ -275,15 +275,9 @@ def test_authoritative_preview_binds_scene_component_and_compatibility(arguments
     assert arguments["saveScene"] is False
     assert arguments["expectedSceneGuid"] == "1" * 32
     assert arguments["expectedSceneHandle"] == -1322
-    assert arguments["expectedSceneFileDigest"] == "2" * 64
-    assert arguments["expectedSceneMetaDigest"] == "4" * 64
     assert arguments["expectedHostObjectId"] == "GlobalObjectId_V1-2-300-0-0"
     assert arguments["expectedComponentType"] == "VF.Model.VRCFury"
     assert arguments["expectedComponentIndex"] == 0
-    assert arguments["expectedBeforeFeatureDigest"] == payload["beforeFeatureDigest"]
-    assert arguments["expectedTargetFeatureDigest"] == payload["targetFeatureDigest"]
-    assert arguments["expectedCompatibilityDigest"] == payload["compatibilityDigest"]
-    assert arguments["expectedPreviewDigest"] == payload["previewDigest"]
     assert approval["schema"] == APPROVAL_PREVIEW_SCHEMA
     assert approval["change"]["createNew"] is True
     assert approval["mutationCount"] == 1
@@ -329,7 +323,6 @@ def test_package_release_evidence_is_committed_but_not_version_pinned() -> None:
 
     canonical, approval = bind_authoritative_preview(wrapper(request), payload)
 
-    assert canonical["arguments"]["expectedCompatibilityDigest"] == payload["compatibilityDigest"]
     assert approval["target"]["compatibility"][key] == value
 
 
@@ -440,10 +433,6 @@ def test_csharp_domain_is_fixed_schema_public_api_only() -> None:
         "BindingFlags.Public",
         "TypedStructuredListCore.ReadManagedReference",
         "StructuredManagedReferenceSchema",
-        "expectedBeforeFeatureDigest",
-        "expectedTargetFeatureDigest",
-        "expectedCompatibilityDigest",
-        "expectedPreviewDigest",
         'allowed.Add("expectedProjectPath")',
         "Undo.RegisterCreatedObjectUndo",
         "SceneObjectCopyCore.ReadStableAssetEvidence",

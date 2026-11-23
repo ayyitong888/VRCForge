@@ -36,22 +36,13 @@ namespace VRCForge.Editor
             [VRCForgeInput("One to eight target objects with targetKind, target, and optional offset; required only for armature_link.", IsRequired = false)] public JArray linkTargets { get; set; } = new JArray();
             [VRCForgeInput("Link recursively; required only for armature_link.", IsRequired = false)] public bool? recursive { get; set; }
             [VRCForgeInput("Align linked transforms; required only for armature_link.", IsRequired = false)] public bool? align { get; set; }
-            [VRCForgeInput("Verified project path from preview; required for apply (allowed for preview receipt binding).", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Verified scene GUID from preview; required for apply.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
-            [VRCForgeInput("Verified scene handle from preview; required for apply.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
+            [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Verified scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
+            [VRCForgeInput("Verified scene handle from preview; optional target check for apply.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
             [VRCForgeInput("Scene disk version captured by preview.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
-            [VRCForgeInput("Verified scene file digest from preview; required for apply.", IsRequired = false)] public string expectedSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Verified scene file identity from preview; required for apply.", IsRequired = false)] public string expectedSceneFileIdentity { get; set; } = "";
-            [VRCForgeInput("Verified scene metadata digest from preview; required for apply.", IsRequired = false)] public string expectedSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Verified scene metadata identity from preview; required for apply.", IsRequired = false)] public string expectedSceneMetaIdentity { get; set; } = "";
-            [VRCForgeInput("Verified host object identity from preview; required for apply.", IsRequired = false)] public string expectedHostObjectId { get; set; } = "";
-            [VRCForgeInput("Verified component type from preview; required for apply.", IsRequired = false)] public string expectedComponentType { get; set; } = "";
-            [VRCForgeInput("Verified component index from preview; required for apply.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
-            [VRCForgeInput("Verified component identity seed from preview; required for apply.", IsRequired = false)] public string expectedComponentIdentitySeed { get; set; } = "";
-            [VRCForgeInput("Verified existing feature digest from preview; required for apply.", IsRequired = false)] public string expectedBeforeFeatureDigest { get; set; } = "";
-            [VRCForgeInput("Verified target feature digest from preview; required for apply.", IsRequired = false)] public string expectedTargetFeatureDigest { get; set; } = "";
-            [VRCForgeInput("Verified compatibility digest from preview; required for apply.", IsRequired = false)] public string expectedCompatibilityDigest { get; set; } = "";
-            [VRCForgeInput("Verified preview digest from preview; required for apply.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
+            [VRCForgeInput("Verified host object identity from preview; optional target check for apply.", IsRequired = false)] public string expectedHostObjectId { get; set; } = "";
+            [VRCForgeInput("Verified component type from preview; optional target check for apply.", IsRequired = false)] public string expectedComponentType { get; set; } = "";
+            [VRCForgeInput("Verified component index from preview; optional target check for apply.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
         }
 
         public const string ToolName = "vrc_create_component_feature";
@@ -74,18 +65,9 @@ namespace VRCForge.Editor
                 "expectedProjectPath",
                 "expectedSceneGuid",
                 "expectedSceneHandle",
-                "expectedSceneFileDigest",
-                "expectedSceneFileIdentity",
-                "expectedSceneMetaDigest",
-                "expectedSceneMetaIdentity",
                 "expectedHostObjectId",
                 "expectedComponentType",
-                "expectedComponentIndex",
-                "expectedComponentIdentitySeed",
-                "expectedBeforeFeatureDigest",
-                "expectedTargetFeatureDigest",
-                "expectedCompatibilityDigest",
-                "expectedPreviewDigest"
+                "expectedComponentIndex"
             },
             StringComparer.Ordinal);
 
@@ -262,11 +244,6 @@ namespace VRCForge.Editor
             {
                 throw new ComponentFeatureWriteException("Component feature arguments are incomplete.");
             }
-            if (!preview && ExpectedKeys.Any(key => parameters.Property(key, StringComparison.Ordinal) == null))
-            {
-                throw new ComponentFeatureWriteException(
-                    "Verified component feature preconditions are required for apply.");
-            }
 
             var request = new ComponentFeatureRequest
             {
@@ -374,34 +351,41 @@ namespace VRCForge.Editor
             JObject parameters,
             ComponentFeaturePreviewSnapshot snapshot)
         {
-            var sceneMatches = snapshot.Scene.IsUntitled
-                ? ReadRequiredText(parameters, "expectedSceneGuid", 128) == snapshot.Scene.Guid
-                    && ReadOptionalText(parameters, "expectedSceneFileDigest", 128) == snapshot.Scene.FileDigest
-                    && ReadOptionalText(parameters, "expectedSceneFileIdentity", 128) == snapshot.Scene.FileIdentity
-                    && ReadOptionalText(parameters, "expectedSceneMetaDigest", 128) == snapshot.Scene.MetaDigest
-                    && ReadOptionalText(parameters, "expectedSceneMetaIdentity", 128) == snapshot.Scene.MetaIdentity
-                : ReadRequiredHex(parameters, "expectedSceneGuid", 32) == snapshot.Scene.Guid
-                    && ReadRequiredHex(parameters, "expectedSceneFileDigest", 64) == snapshot.Scene.FileDigest
-                    && ReadRequiredHex(parameters, "expectedSceneFileIdentity", 64) == snapshot.Scene.FileIdentity
-                    && ReadRequiredHex(parameters, "expectedSceneMetaDigest", 64) == snapshot.Scene.MetaDigest
-                    && ReadRequiredHex(parameters, "expectedSceneMetaIdentity", 64) == snapshot.Scene.MetaIdentity;
-            if (!ComponentFeatureWriteCore.ProjectPathMatches(
-                    ReadRequiredText(parameters, "expectedProjectPath", 32768))
-                || !sceneMatches
-                || ReadStrictInteger(parameters, "expectedSceneHandle") != snapshot.Scene.Handle
-                || ReadRequiredText(parameters, "expectedHostObjectId", 512) != snapshot.Host.ObjectId
-                || ReadRequiredText(parameters, "expectedComponentType", 512) != snapshot.Host.ComponentType
-                || ReadStrictInteger(parameters, "expectedComponentIndex") != snapshot.Host.ComponentIndex
-                || ReadRequiredHex(parameters, "expectedComponentIdentitySeed", 64)
-                    != snapshot.Host.ComponentIdentitySeed
-                || ReadRequiredHex(parameters, "expectedBeforeFeatureDigest", 64) != snapshot.BeforeDigest
-                || ReadRequiredHex(parameters, "expectedTargetFeatureDigest", 64) != snapshot.TargetDigest
-                || ReadRequiredHex(parameters, "expectedCompatibilityDigest", 64)
-                    != snapshot.Compatibility.Digest
-                || ReadRequiredHex(parameters, "expectedPreviewDigest", 64) != snapshot.PreviewDigest)
+            var expectedProjectPath = (parameters["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedProjectPath)
+                && !ComponentFeatureWriteCore.ProjectPathMatches(expectedProjectPath))
             {
-                throw new ComponentFeatureWriteException(
-                    "Component feature state changed after the verified preview.");
+                throw new VRCForgeTargetChangedException("Component feature target project changed before execution.");
+            }
+            var expectedSceneGuid = (parameters["expectedSceneGuid"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedSceneGuid)
+                && !string.Equals(expectedSceneGuid, snapshot.Scene.Guid, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new VRCForgeTargetChangedException("Component feature target scene GUID changed before execution.");
+            }
+            var handleToken = parameters["expectedSceneHandle"];
+            if (handleToken != null && handleToken.Type != JTokenType.Null
+                && ReadStrictInteger(parameters, "expectedSceneHandle") != snapshot.Scene.Handle)
+            {
+                throw new VRCForgeTargetChangedException("Component feature target scene handle changed before execution.");
+            }
+            var expectedHostObjectId = (parameters["expectedHostObjectId"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedHostObjectId)
+                && !string.Equals(expectedHostObjectId, snapshot.Host.ObjectId, StringComparison.Ordinal))
+            {
+                throw new VRCForgeTargetChangedException("Component feature target host changed before execution.");
+            }
+            var expectedComponentType = (parameters["expectedComponentType"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedComponentType)
+                && !string.Equals(expectedComponentType, snapshot.Host.ComponentType, StringComparison.Ordinal))
+            {
+                throw new VRCForgeTargetChangedException("Component feature target type changed before execution.");
+            }
+            var indexToken = parameters["expectedComponentIndex"];
+            if (indexToken != null && indexToken.Type != JTokenType.Null
+                && ReadStrictInteger(parameters, "expectedComponentIndex") != snapshot.Host.ComponentIndex)
+            {
+                throw new VRCForgeTargetChangedException("Component feature component index changed before execution.");
             }
         }
 
@@ -460,16 +444,6 @@ namespace VRCForge.Editor
                 throw new ComponentFeatureWriteException(key + " is out of range.");
             }
             return (int)value;
-        }
-
-        private static string ReadRequiredHex(JObject source, string key, int length)
-        {
-            var value = ReadRequiredText(source, key, length).ToLowerInvariant();
-            if (value.Length != length || value.Any(character => !Uri.IsHexDigit(character)))
-            {
-                throw new ComponentFeatureWriteException(key + " is invalid.");
-            }
-            return value;
         }
 
         private static List<string> ReadUniquePathArray(

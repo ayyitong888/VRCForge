@@ -53,13 +53,8 @@ def test_aao_merge_physbone_preview_is_zero_write_and_apply_is_receipt_bound() -
         "sourcePhysBonePaths must be unique",
         "must contain exactly one VRCPhysBone",
         "expectedProjectPath",
-        "expectedSceneFileDigest",
         "expectedHostObjectId",
         "expectedAaoPackageVersion",
-        "expectedSourceDigest",
-        "expectedBeforeStateDigest",
-        "expectedTargetStateDigest",
-        "expectedPreviewDigest",
         "ValidateExpected(parameters, snapshot)",
     ):
         assert fragment in text

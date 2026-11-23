@@ -44,18 +44,12 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
             [VRCForgeInput("Expected scene handle.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
             [VRCForgeInput("Scene disk version captured by preview.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
-            [VRCForgeInput("Expected scene file digest.", IsRequired = false)] public string expectedSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Expected scene file identity.", IsRequired = false)] public string expectedSceneFileIdentity { get; set; } = "";
-            [VRCForgeInput("Expected scene meta digest.", IsRequired = false)] public string expectedSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Expected scene meta identity.", IsRequired = false)] public string expectedSceneMetaIdentity { get; set; } = "";
             [VRCForgeInput("Expected constraint host hierarchy path.", IsRequired = false)] public string expectedGameObjectPath { get; set; } = "";
             [VRCForgeInput("Expected constraint kind.", IsRequired = false)] public string expectedConstraintKind { get; set; } = "";
             [VRCForgeInput("Expected concrete constraint component type.", IsRequired = false)] public string expectedComponentType { get; set; } = "";
             [VRCForgeInput("Expected constraint component index.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
             [VRCForgeInput("Expected constraint component identity.", IsRequired = false)] public string expectedComponentId { get; set; } = "";
             [VRCForgeInput("Expected constraint component GlobalObjectId.", IsRequired = false)] public string expectedComponentGlobalId { get; set; } = "";
-            [VRCForgeInput("Expected pre-change source digest.", IsRequired = false)] public string expectedBeforeSourcesDigest { get; set; } = "";
-            [VRCForgeInput("Expected requested source digest.", IsRequired = false)] public string expectedTargetSourcesDigest { get; set; } = "";
         }
 
         private static readonly Dictionary<string, string> ComponentTypes =
@@ -84,18 +78,12 @@ namespace VRCForge.Editor
                 "expectedSceneGuid",
                 "expectedSceneHandle",
                 "expectedSceneFileVersion",
-                "expectedSceneFileDigest",
-                "expectedSceneFileIdentity",
-                "expectedSceneMetaDigest",
-                "expectedSceneMetaIdentity",
                 "expectedGameObjectPath",
                 "expectedConstraintKind",
                 "expectedComponentType",
                 "expectedComponentIndex",
                 "expectedComponentId",
-                "expectedComponentGlobalId",
-                "expectedBeforeSourcesDigest",
-                "expectedTargetSourcesDigest"
+                "expectedComponentGlobalId"
             },
             StringComparer.Ordinal
         );
@@ -143,6 +131,10 @@ namespace VRCForge.Editor
                     return Success(snapshot, snapshot, false, false, false);
                 }
                 return Apply(snapshot, sources);
+            }
+            catch (VRCForgeTargetChangedException exception)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
             }
             catch (Exception exception) when (exception is ConstraintSourceToolException || exception is SceneObjectCopyException)
             {
@@ -367,30 +359,38 @@ namespace VRCForge.Editor
 
         private static void ValidateExpected(JObject parameters, ConstraintSourceSnapshot snapshot)
         {
+            var expectedProjectPath = (parameters["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedProjectPath) && !MatchesCurrentProject(expectedProjectPath))
+                throw new VRCForgeTargetChangedException("Constraint target project changed before execution.");
             var expectedScenePath = (parameters["expectedScenePath"]?.ToString() ?? string.Empty).Trim();
-            var expectedSceneFileDigest = (parameters["expectedSceneFileDigest"]?.ToString() ?? string.Empty).Trim();
-            var expectedSceneFileIdentity = (parameters["expectedSceneFileIdentity"]?.ToString() ?? string.Empty).Trim();
-            var expectedSceneMetaDigest = (parameters["expectedSceneMetaDigest"]?.ToString() ?? string.Empty).Trim();
-            var expectedSceneMetaIdentity = (parameters["expectedSceneMetaIdentity"]?.ToString() ?? string.Empty).Trim();
-            if (!MatchesCurrentProject(ReadRequiredString(parameters, "expectedProjectPath"))
-                || expectedScenePath != snapshot.Scene.Path
-                || ReadRequiredString(parameters, "expectedSceneGuid") != snapshot.Scene.Guid
-                || ReadNonZeroInt(parameters, "expectedSceneHandle") != snapshot.Scene.Handle
-                || expectedSceneFileDigest != snapshot.Scene.FileDigest
-                || expectedSceneFileIdentity != snapshot.Scene.FileIdentity
-                || expectedSceneMetaDigest != snapshot.Scene.MetaDigest
-                || expectedSceneMetaIdentity != snapshot.Scene.MetaIdentity
-                || ReadRequiredString(parameters, "expectedGameObjectPath") != snapshot.GameObjectPath
-                || ReadRequiredString(parameters, "expectedConstraintKind") != snapshot.ConstraintKind
-                || ReadRequiredString(parameters, "expectedComponentType") != snapshot.ComponentType
-                || ReadBoundedInt(parameters, "expectedComponentIndex", 0, 31) != snapshot.ComponentIndex
-                || ReadRequiredString(parameters, "expectedComponentId") != snapshot.ComponentId
-                || ReadRequiredString(parameters, "expectedComponentGlobalId") != snapshot.ComponentGlobalId
-                || ReadRequiredString(parameters, "expectedBeforeSourcesDigest") != snapshot.BeforeSourcesDigest
-                || ReadRequiredString(parameters, "expectedTargetSourcesDigest") != snapshot.TargetSourcesDigest)
-            {
-                throw new ConstraintSourceToolException("Verified constraint source preconditions no longer match.");
-            }
+            if (!string.IsNullOrEmpty(expectedScenePath) && expectedScenePath != snapshot.Scene.Path)
+                throw new VRCForgeTargetChangedException("Constraint target scene path changed before execution.");
+            var expectedSceneGuid = (parameters["expectedSceneGuid"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedSceneGuid) && !string.Equals(expectedSceneGuid, snapshot.Scene.Guid, StringComparison.OrdinalIgnoreCase))
+                throw new VRCForgeTargetChangedException("Constraint target scene GUID changed before execution.");
+            if (parameters["expectedSceneHandle"] != null
+                && parameters["expectedSceneHandle"].Type != JTokenType.Null
+                && ReadNonZeroInt(parameters, "expectedSceneHandle") != snapshot.Scene.Handle)
+                throw new VRCForgeTargetChangedException("Constraint target scene handle changed before execution.");
+            var expectedGameObjectPath = (parameters["expectedGameObjectPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedGameObjectPath) && expectedGameObjectPath != snapshot.GameObjectPath)
+                throw new VRCForgeTargetChangedException("Constraint target GameObject changed before execution.");
+            var expectedConstraintKind = (parameters["expectedConstraintKind"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedConstraintKind) && expectedConstraintKind != snapshot.ConstraintKind)
+                throw new VRCForgeTargetChangedException("Constraint kind changed before execution.");
+            var expectedComponentType = (parameters["expectedComponentType"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedComponentType) && expectedComponentType != snapshot.ComponentType)
+                throw new VRCForgeTargetChangedException("Constraint component type changed before execution.");
+            if (parameters["expectedComponentIndex"] != null
+                && parameters["expectedComponentIndex"].Type != JTokenType.Null
+                && ReadBoundedInt(parameters, "expectedComponentIndex", 0, 31) != snapshot.ComponentIndex)
+                throw new VRCForgeTargetChangedException("Constraint component index changed before execution.");
+            var expectedComponentId = (parameters["expectedComponentId"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedComponentId) && expectedComponentId != snapshot.ComponentId)
+                throw new VRCForgeTargetChangedException("Constraint component ID changed before execution.");
+            var expectedComponentGlobalId = (parameters["expectedComponentGlobalId"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedComponentGlobalId) && expectedComponentGlobalId != snapshot.ComponentGlobalId)
+                throw new VRCForgeTargetChangedException("Constraint component GlobalObjectId changed before execution.");
         }
 
         private static object Success(

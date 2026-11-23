@@ -24,6 +24,7 @@ from external_tool_result_contract import (
     external_exception_raw_result,
     external_write_failure_view,
     is_gesture_manager_entry_pending,
+    is_mcp_error_status,
     strip_deleted_status_fields,
 )
 from prepared_file_imports import prepared_source_read_scope

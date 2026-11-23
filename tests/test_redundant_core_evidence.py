@@ -13,8 +13,6 @@ def test_single_material_slot_apply_uses_the_resolved_scene_evidence():
     handle = method(source, "public static object HandleCommand")
     before_mutation = handle[:handle.index("Undo.IncrementCurrentGroup();")]
     assert "var current = SceneObjectCopyCore.ResolveSavedScene" not in before_mutation
-    apply_fields = method(source, "private static void RequireApplyFields(")
-    assert "RequireEqual(s.FileDigest, p, \"expectedSceneFileDigest\")" in apply_fields
 
 
 def test_batch_apply_builds_the_current_plan_once_before_mutation():

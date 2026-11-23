@@ -177,12 +177,8 @@ def test_authoritative_preview_binds_every_identity_and_preserves_list_order() -
     arguments = canonical["arguments"]
     assert arguments["expectedProjectPath"] == PROJECT_PATH.replace("/", "\\")
     assert arguments["expectedSceneGuid"] == SCENE_GUID
-    assert arguments["expectedSceneFileIdentity"] == SCENE_IDENTITY
-    assert arguments["expectedSceneMetaIdentity"] == META_IDENTITY
     assert arguments["expectedComponentId"] == COMPONENT_ID
     assert arguments["expectedComponentGlobalId"] == COMPONENT_GLOBAL_ID
-    assert arguments["expectedBeforeSourcesDigest"] == compute_sources_digest([])
-    assert arguments["expectedTargetSourcesDigest"] == compute_sources_digest(preview_payload()["targetSources"])
     assert [item["sourcePath"] for item in arguments["sources"]] == ["Avatar/SourceA", "Avatar/SourceB"]
     assert arguments["preview"] is False
     assert arguments["saveScene"] is False
@@ -252,8 +248,6 @@ def test_csharp_core_exposes_only_registered_typed_schemas() -> None:
     assert 'toolId: "vrc_set_constraint_sources"' in tool
     assert '@params["propertyPath"]' not in tool
     assert '@params["memberName"]' not in tool
-    assert "expectedSceneFileIdentity" in tool
-    assert "expectedSceneMetaIdentity" in tool
     assert "checkpointRestoreRequired" in tool
     assert "TryRestoreBeforeSources" in tool
     capture = method(tool, "private static ConstraintSourceSnapshot CaptureSnapshot(")

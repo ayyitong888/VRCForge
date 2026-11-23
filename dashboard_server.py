@@ -22041,10 +22041,8 @@ def _constraint_conversion_core_request(params: dict[str, Any]) -> dict[str, Any
         "componentType",
         "componentIndex",
         "expectedSceneGuid",
-        "expectedSceneFileDigest",
         "expectedAvatarGlobalObjectId",
         "expectedComponentGlobalObjectId",
-        "expectedBeforeDigest",
     ):
         if key in source:
             request[key] = source[key]

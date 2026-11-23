@@ -34,8 +34,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected avatar identity from preview.", IsRequired = false)] public string expectedAvatarGlobalObjectId { get; set; } = string.Empty;
             [VRCForgeInput("Expected component identity from preview.", IsRequired = false)] public string expectedComponentGlobalObjectId { get; set; } = string.Empty;
             [VRCForgeInput("Expected scene GUID from preview.", IsRequired = false)] public string expectedSceneGuid { get; set; } = string.Empty;
-            [VRCForgeInput("Expected scene file digest from preview.", IsRequired = false)] public string expectedSceneFileDigest { get; set; } = string.Empty;
-            [VRCForgeInput("Expected pre-conversion digest from preview.", IsRequired = false)] public string expectedBeforeDigest { get; set; } = string.Empty;
         }
 
         public const string ToolName = "vrc_convert_unity_constraint";
@@ -79,25 +77,11 @@ namespace VRCForge.Editor
                         Payload(snapshot, null, true, false, false, false, consoleBefore));
                 }
 
-                RequireExact(raw, "expectedSceneGuid", snapshot.SceneGuid);
-                if (!snapshot.Scene.IsUntitled)
-                {
-                    RequireExact(raw, "expectedSceneFileDigest", snapshot.SceneFileDigest);
-                }
-                else if (!string.Equals((raw["expectedSceneFileDigest"]?.ToString() ?? string.Empty).Trim(),
-                    snapshot.SceneFileDigest ?? string.Empty, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException("expectedSceneFileDigest no longer matches the current constraint state.");
-                }
-                RequireExact(raw, "expectedAvatarGlobalObjectId", snapshot.AvatarGlobalObjectId);
-                RequireExact(raw, "expectedComponentGlobalObjectId", snapshot.ComponentGlobalObjectId);
-                RequireExact(raw, "expectedBeforeDigest", snapshot.BeforeDigest);
+                RequireOptionalTarget(raw, "expectedSceneGuid", snapshot.SceneGuid);
+                RequireOptionalTarget(raw, "expectedAvatarGlobalObjectId", snapshot.AvatarGlobalObjectId);
+                RequireOptionalTarget(raw, "expectedComponentGlobalObjectId", snapshot.ComponentGlobalObjectId);
 
-                var immediate = Inspect(raw);
-                if (!string.Equals(immediate.BeforeDigest, snapshot.BeforeDigest, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException("The Unity constraint changed after preview.");
-                }
+                var immediate = snapshot;
 
                 var mutationStarted = false;
                 var clipsSaved = false;
@@ -185,6 +169,10 @@ namespace VRCForge.Editor
                             ["exceptionMessage"] = exception.Message ?? string.Empty,
                         });
                 }
+            }
+            catch (VRCForgeTargetChangedException exception)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
             }
             catch (Exception exception)
             {
@@ -485,7 +473,7 @@ namespace VRCForge.Editor
         {
             return new JArray(edits.Select(e => new JObject { ["clipPath"] = e.Path, ["assetGuid"] = e.Before.Guid,
                 ["fileDigestBefore"] = e.Before.File.Digest, ["metaDigest"] = e.Before.Meta.Digest,
-                ["expectedCurvesDigest"] = StableHash(e.ExpectedCurves), ["savedFileDigest"] = e.SavedDigest }));
+                ["curvesDigest"] = StableHash(e.ExpectedCurves), ["savedFileDigest"] = e.SavedDigest }));
         }
 
         private static void SaveConvertedClips(List<ClipEdit> edits)
@@ -553,12 +541,19 @@ namespace VRCForge.Editor
             return (bool)token;
         }
 
-        private static void RequireExact(JObject raw, string name, string actual)
+        private static void RequireOptionalTarget(JObject raw, string name, string actual)
         {
-            var expected = Required(raw, name, 4096);
+            var token = raw[name];
+            if (token == null || token.Type == JTokenType.Null) return;
+            if (token.Type != JTokenType.String)
+            {
+                throw new InvalidOperationException(name + " must be a string.");
+            }
+            var expected = token.Value<string>()?.Trim() ?? string.Empty;
+            if (expected.Length == 0) return;
             if (!string.Equals(expected, actual ?? string.Empty, StringComparison.Ordinal))
             {
-                throw new InvalidOperationException(name + " no longer matches the current constraint state.");
+                throw new VRCForgeTargetChangedException(name + " no longer matches the current constraint state.");
             }
         }
 

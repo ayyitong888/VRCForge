@@ -44,12 +44,8 @@ namespace VRCForge.Editor
             new[]
             {
                 "expectedProjectPath", "expectedSceneGuid", "expectedSceneHandle",
-                "expectedSceneFileDigest", "expectedSceneFileIdentity",
-                "expectedSceneMetaDigest", "expectedSceneMetaIdentity",
                 "expectedHostObjectId", "expectedAaoPackageVersion",
-                "expectedComponentIndex", "expectedSourceDigest",
-                "expectedBeforeStateDigest", "expectedTargetStateDigest",
-                "expectedPreviewDigest"
+                "expectedComponentIndex"
             },
             StringComparer.Ordinal);
 
@@ -61,21 +57,13 @@ namespace VRCForge.Editor
             [VRCForgeInput("AAO Make Parent value.", IsRequired = true)] public bool makeParent { get; set; }
             [VRCForgeInput("Return a verified non-mutating plan.", IsRequired = true)] public bool preview { get; set; }
             [VRCForgeInput("Must be false for preview and true for apply.", IsRequired = true)] public bool saveScene { get; set; }
-            [VRCForgeInput("Verified project path from preview; required for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Verified scene GUID from preview; required for apply.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
-            [VRCForgeInput("Verified scene handle from preview; required for apply.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
+            [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Verified scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
+            [VRCForgeInput("Verified scene handle from preview; optional target check for apply.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
             [VRCForgeInput("Scene disk version captured by preview.", IsRequired = false)] public string expectedSceneFileVersion { get; set; }
-            [VRCForgeInput("Verified scene file digest from preview; required for apply.", IsRequired = false)] public string expectedSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Verified scene file identity from preview; required for apply.", IsRequired = false)] public string expectedSceneFileIdentity { get; set; } = "";
-            [VRCForgeInput("Verified scene metadata digest from preview; required for apply.", IsRequired = false)] public string expectedSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Verified scene metadata identity from preview; required for apply.", IsRequired = false)] public string expectedSceneMetaIdentity { get; set; } = "";
-            [VRCForgeInput("Verified host object identity from preview; required for apply.", IsRequired = false)] public string expectedHostObjectId { get; set; } = "";
-            [VRCForgeInput("Verified AAO package version from preview; required for apply.", IsRequired = false)] public string expectedAaoPackageVersion { get; set; } = "";
-            [VRCForgeInput("Verified new component index from preview; required for apply.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
-            [VRCForgeInput("Verified exact source identity digest from preview; required for apply.", IsRequired = false)] public string expectedSourceDigest { get; set; } = "";
-            [VRCForgeInput("Verified pre-mutation state digest from preview; required for apply.", IsRequired = false)] public string expectedBeforeStateDigest { get; set; } = "";
-            [VRCForgeInput("Verified target state digest from preview; required for apply.", IsRequired = false)] public string expectedTargetStateDigest { get; set; } = "";
-            [VRCForgeInput("Verified preview digest from preview; required for apply.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
+            [VRCForgeInput("Verified host object identity from preview; optional target check for apply.", IsRequired = false)] public string expectedHostObjectId { get; set; } = "";
+            [VRCForgeInput("Verified AAO package version from preview; optional target check for apply.", IsRequired = false)] public string expectedAaoPackageVersion { get; set; } = "";
+            [VRCForgeInput("Verified new component index from preview; optional target check for apply.", IsRequired = false)] public int? expectedComponentIndex { get; set; }
         }
 
         public static object HandleCommand(JObject @params)
@@ -100,6 +88,10 @@ namespace VRCForge.Editor
                 }
                 ValidateExpected(parameters, snapshot);
                 return Apply(snapshot);
+            }
+            catch (VRCForgeTargetChangedException exception)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
             }
             catch (Exception exception)
             {
@@ -402,29 +394,41 @@ namespace VRCForge.Editor
 
         private static void ValidateExpected(JObject parameters, MergeSnapshot snapshot)
         {
-            var expectedHandle = ReadInteger(parameters, "expectedSceneHandle");
-            var expectedIndex = ReadInteger(parameters, "expectedComponentIndex");
-            var fileDigest = (parameters["expectedSceneFileDigest"]?.ToString() ?? string.Empty).Trim();
-            var fileIdentity = (parameters["expectedSceneFileIdentity"]?.ToString() ?? string.Empty).Trim();
-            var metaDigest = (parameters["expectedSceneMetaDigest"]?.ToString() ?? string.Empty).Trim();
-            var metaIdentity = (parameters["expectedSceneMetaIdentity"]?.ToString() ?? string.Empty).Trim();
-            if (!ComponentFeatureWriteCore.ProjectPathMatches(ReadText(parameters, "expectedProjectPath", 4096))
-                || ReadText(parameters, "expectedSceneGuid", 64) != snapshot.Scene.Guid
-                || expectedHandle != snapshot.Scene.Handle
-                || fileDigest != snapshot.Scene.FileDigest
-                || fileIdentity != snapshot.Scene.FileIdentity
-                || metaDigest != snapshot.Scene.MetaDigest
-                || metaIdentity != snapshot.Scene.MetaIdentity
-                || ReadText(parameters, "expectedHostObjectId", 256) != snapshot.HostId
-                || ReadText(parameters, "expectedAaoPackageVersion", 128) != snapshot.Compatibility.PackageVersion
-                || expectedIndex != snapshot.ComponentIndex
-                || ReadText(parameters, "expectedSourceDigest", 128) != snapshot.SourceDigest
-                || ReadText(parameters, "expectedBeforeStateDigest", 128) != snapshot.BeforeDigest
-                || ReadText(parameters, "expectedTargetStateDigest", 128) != snapshot.TargetDigest
-                || ReadText(parameters, "expectedPreviewDigest", 128) != snapshot.PreviewDigest)
+            var projectPath = (parameters["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(projectPath)
+                && !ComponentFeatureWriteCore.ProjectPathMatches(projectPath))
             {
-                throw new InvalidOperationException(
-                    "AAO Merge PhysBone state changed after the verified preview.");
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target project changed before execution.");
+            }
+            var sceneGuid = (parameters["expectedSceneGuid"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(sceneGuid)
+                && !string.Equals(sceneGuid, snapshot.Scene.Guid, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target scene changed before execution.");
+            }
+            if (parameters["expectedSceneHandle"] != null
+                && parameters["expectedSceneHandle"].Type != JTokenType.Null
+                && ReadInteger(parameters, "expectedSceneHandle") != snapshot.Scene.Handle)
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target scene handle changed before execution.");
+            }
+            var hostObjectId = (parameters["expectedHostObjectId"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(hostObjectId)
+                && !string.Equals(hostObjectId, snapshot.HostId, StringComparison.Ordinal))
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone target host changed before execution.");
+            }
+            var packageVersion = (parameters["expectedAaoPackageVersion"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(packageVersion)
+                && !string.Equals(packageVersion, snapshot.Compatibility.PackageVersion, StringComparison.Ordinal))
+            {
+                throw new VRCForgeTargetChangedException("AAO package version changed before execution.");
+            }
+            if (parameters["expectedComponentIndex"] != null
+                && parameters["expectedComponentIndex"].Type != JTokenType.Null
+                && ReadInteger(parameters, "expectedComponentIndex") != snapshot.ComponentIndex)
+            {
+                throw new VRCForgeTargetChangedException("AAO Merge PhysBone component index changed before execution.");
             }
         }
 
@@ -445,8 +449,7 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("AAO Merge PhysBone arguments contain unsupported fields.");
             }
-            if (RequestKeys.Any(key => parameters.Property(key, StringComparison.Ordinal) == null)
-                || (!preview && ExpectedKeys.Any(key => parameters.Property(key, StringComparison.Ordinal) == null)))
+            if (RequestKeys.Any(key => parameters.Property(key, StringComparison.Ordinal) == null))
             {
                 throw new InvalidOperationException("AAO Merge PhysBone arguments are incomplete.");
             }

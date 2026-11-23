@@ -37,51 +37,26 @@ namespace VRCForge.Editor
             [VRCForgeInput("Return the verified plan without mutation.", IsRequired = false, DefaultLiteral = "false")] public bool? preview { get; set; } = false;
             [VRCForgeInput("Run public build callbacks. Must be false for preview and true for apply.", IsRequired = false, DefaultLiteral = "false")] public bool? runBuildCallbacks { get; set; } = false;
             [VRCForgeInput("Must remain false; this tool never saves a scene.", IsRequired = false, DefaultLiteral = "false")] public bool? saveScene { get; set; } = false;
-            [VRCForgeInput("Verified project path from preview; required for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Verified source or output digest/identity receipt from preview; required for apply where named.", IsRequired = false)] public string expectedSourceSceneGuid { get; set; } = "";
-            [VRCForgeInput("Verified source scene file digest from preview; required for apply.", IsRequired = false)] public string expectedSourceSceneFileDigest { get; set; } = "";
-            [VRCForgeInput("Verified source scene metadata digest from preview; required for apply.", IsRequired = false)] public string expectedSourceSceneMetaDigest { get; set; } = "";
-            [VRCForgeInput("Verified source avatar global object ID from preview; required for apply.", IsRequired = false)] public string expectedSourceGlobalObjectId { get; set; } = "";
-            [VRCForgeInput("Verified source hierarchy digest from preview; required for apply.", IsRequired = false)] public string expectedSourceHierarchyDigest { get; set; } = "";
-            [VRCForgeInput("Verified source state digest from preview; required for apply.", IsRequired = false)] public string expectedSourceStateDigest { get; set; } = "";
-            [VRCForgeInput("Verified source asset-set digest from preview; required for apply.", IsRequired = false)] public string expectedSourceAssetSetDigest { get; set; } = "";
-            [VRCForgeInput("Verified source asset count from preview; required for apply.", IsRequired = false)] public int? expectedSourceAssetCount { get; set; }
-            [VRCForgeInput("Verified parameter state digest from preview; required for apply.", IsRequired = false)] public string expectedParameterStateDigest { get; set; } = "";
-            [VRCForgeInput("Verified controller state digest from preview; required for apply.", IsRequired = false)] public string expectedControllerStateDigest { get; set; } = "";
-            [VRCForgeInput("Verified menu state digest from preview; required for apply.", IsRequired = false)] public string expectedMenuStateDigest { get; set; } = "";
-            [VRCForgeInput("Verified source behavior evidence digest from preview; required for apply.", IsRequired = false)] public string expectedSourceBehaviorEvidenceDigest { get; set; } = "";
-            [VRCForgeInput("Verified source cost bits from preview; required for apply.", IsRequired = false)] public int? expectedSourceCostBits { get; set; }
-            [VRCForgeInput("Verified parameter count from preview; required for apply.", IsRequired = false)] public int? expectedParameterCount { get; set; }
-            [VRCForgeInput("Verified safe candidate digest from preview; required for apply.", IsRequired = false)] public string expectedSafeCandidateDigest { get; set; } = "";
-            [VRCForgeInput("Verified safe candidate count from preview; required for apply.", IsRequired = false)] public int? expectedSafeCandidateCount { get; set; }
-            [VRCForgeInput("Verified excluded parameter digest from preview; required for apply.", IsRequired = false)] public string expectedExcludedDigest { get; set; } = "";
-            [VRCForgeInput("Verified excluded parameter count from preview; required for apply.", IsRequired = false)] public int? expectedExcludedCount { get; set; }
-            [VRCForgeInput("Verified capability digest from preview; required for apply.", IsRequired = false)] public string expectedCapabilityDigest { get; set; } = "";
-            [VRCForgeInput("Verified package root identity digest from preview; required for apply.", IsRequired = false)] public string expectedPackageRootIdentityDigest { get; set; } = "";
-            [VRCForgeInput("Verified project root identity digest from preview; required for apply.", IsRequired = false)] public string expectedRootIdentityDigest { get; set; } = "";
-            [VRCForgeInput("Verified project root identity count from preview; required for apply.", IsRequired = false)] public int? expectedRootIdentityCount { get; set; }
-            [VRCForgeInput("Verified generated-root existence from preview; required for apply.", IsRequired = false)] public bool? expectedGeneratedRootExistsBefore { get; set; }
-            [VRCForgeInput("Verified generated tree digest from preview; required for apply.", IsRequired = false)] public string expectedGeneratedTreeDigestBefore { get; set; } = "";
-            [VRCForgeInput("Verified generated tree entry count from preview; required for apply.", IsRequired = false)] public int? expectedGeneratedEntryCountBefore { get; set; }
-            [VRCForgeInput("Verified generated tree content digest from preview; required for apply.", IsRequired = false)] public string expectedGeneratedContentDigestBefore { get; set; } = "";
-            [VRCForgeInput("Verified generated tree byte count from preview; required for apply.", IsRequired = false)] public long? expectedGeneratedByteCountBefore { get; set; }
-            [VRCForgeInput("Verified auxiliary package root identity digest from preview; required for apply.", IsRequired = false)] public string expectedAuxiliaryPackageRootIdentityDigest { get; set; } = "";
-            [VRCForgeInput("Verified auxiliary package manifest digest from preview; required for apply.", IsRequired = false)] public string expectedAuxiliaryPackageManifestDigest { get; set; } = "";
-            [VRCForgeInput("Verified auxiliary package manifest identity from preview; required for apply.", IsRequired = false)] public string expectedAuxiliaryPackageManifestIdentityDigest { get; set; } = "";
-            [VRCForgeInput("Verified auxiliary generated-root existence from preview; required for apply.", IsRequired = false)] public bool? expectedAuxiliaryRootExistsBefore { get; set; }
-            [VRCForgeInput("Verified auxiliary tree digest from preview; required for apply.", IsRequired = false)] public string expectedAuxiliaryTreeDigestBefore { get; set; } = "";
-            [VRCForgeInput("Verified auxiliary tree content digest from preview; required for apply.", IsRequired = false)] public string expectedAuxiliaryContentDigestBefore { get; set; } = "";
-            [VRCForgeInput("Verified auxiliary tree entry count from preview; required for apply.", IsRequired = false)] public int? expectedAuxiliaryEntryCountBefore { get; set; }
-            [VRCForgeInput("Verified auxiliary tree byte count from preview; required for apply.", IsRequired = false)] public long? expectedAuxiliaryByteCountBefore { get; set; }
-            [VRCForgeInput("Verified preference digest from preview; required for apply.", IsRequired = false)] public string expectedPreferenceDigest { get; set; } = "";
-            [VRCForgeInput("Verified protected tree digest from preview; required for apply.", IsRequired = false)] public string expectedProtectedTreeDigestBefore { get; set; } = "";
-            [VRCForgeInput("Verified protected tree entry count from preview; required for apply.", IsRequired = false)] public int? expectedProtectedEntryCountBefore { get; set; }
-            [VRCForgeInput("Verified output scene name from preview; required for apply.", IsRequired = false)] public string expectedOutputSceneName { get; set; } = "";
-            [VRCForgeInput("Verified output prefab path from preview; required for apply.", IsRequired = false)] public string expectedOutputPrefabPath { get; set; } = "";
-            [VRCForgeInput("Verified output tree digest from preview; required for apply.", IsRequired = false)] public string expectedOutputTreeDigestBefore { get; set; } = "";
-            [VRCForgeInput("Verified output tree entry count from preview; required for apply.", IsRequired = false)] public int? expectedOutputEntryCountBefore { get; set; }
-            [VRCForgeInput("Verified output-root existence from preview; required for apply.", IsRequired = false)] public bool? expectedOutputRootExistsBefore { get; set; }
-            [VRCForgeInput("Verified preview digest from preview; required for apply.", IsRequired = false)] public string expectedPreviewDigest { get; set; } = "";
+            [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Verified source scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSourceSceneGuid { get; set; } = "";
+            [VRCForgeInput("Verified source avatar global object ID from preview; optional target check for apply.", IsRequired = false)] public string expectedSourceGlobalObjectId { get; set; } = "";
+            [VRCForgeInput("Verified source asset count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedSourceAssetCount { get; set; }
+            [VRCForgeInput("Verified source cost bits from preview; optional target check for apply.", IsRequired = false)] public int? expectedSourceCostBits { get; set; }
+            [VRCForgeInput("Verified parameter count from preview; optional target check for apply.", IsRequired = false)] public int? expectedParameterCount { get; set; }
+            [VRCForgeInput("Verified safe candidate count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedSafeCandidateCount { get; set; }
+            [VRCForgeInput("Verified excluded parameter count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedExcludedCount { get; set; }
+            [VRCForgeInput("Verified project root identity count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedRootIdentityCount { get; set; }
+            [VRCForgeInput("Verified generated-root existence from preview; optional metadata for apply.", IsRequired = false)] public bool? expectedGeneratedRootExistsBefore { get; set; }
+            [VRCForgeInput("Verified generated tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedGeneratedEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified generated tree byte count from preview; optional metadata for apply.", IsRequired = false)] public long? expectedGeneratedByteCountBefore { get; set; }
+            [VRCForgeInput("Verified auxiliary generated-root existence from preview; optional metadata for apply.", IsRequired = false)] public bool? expectedAuxiliaryRootExistsBefore { get; set; }
+            [VRCForgeInput("Verified auxiliary tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedAuxiliaryEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified auxiliary tree byte count from preview; optional metadata for apply.", IsRequired = false)] public long? expectedAuxiliaryByteCountBefore { get; set; }
+            [VRCForgeInput("Verified protected tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedProtectedEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified output scene name from preview; optional target check for apply.", IsRequired = false)] public string expectedOutputSceneName { get; set; } = "";
+            [VRCForgeInput("Verified output prefab path from preview; optional target check for apply.", IsRequired = false)] public string expectedOutputPrefabPath { get; set; } = "";
+            [VRCForgeInput("Verified output tree entry count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedOutputEntryCountBefore { get; set; }
+            [VRCForgeInput("Verified output-root existence from preview; optional metadata for apply.", IsRequired = false)] public bool? expectedOutputRootExistsBefore { get; set; }
         }
 
         private const string ResultSchema = "vrcforge.parameter_bit_packing.v2";
@@ -211,49 +186,24 @@ namespace VRCForge.Editor
         {
             "expectedProjectPath",
             "expectedSourceSceneGuid",
-            "expectedSourceSceneFileDigest",
-            "expectedSourceSceneMetaDigest",
             "expectedSourceGlobalObjectId",
-            "expectedSourceHierarchyDigest",
-            "expectedSourceStateDigest",
-            "expectedSourceAssetSetDigest",
             "expectedSourceAssetCount",
-            "expectedParameterStateDigest",
-            "expectedControllerStateDigest",
-            "expectedMenuStateDigest",
-            "expectedSourceBehaviorEvidenceDigest",
             "expectedSourceCostBits",
             "expectedParameterCount",
-            "expectedSafeCandidateDigest",
             "expectedSafeCandidateCount",
-            "expectedExcludedDigest",
             "expectedExcludedCount",
-            "expectedCapabilityDigest",
-            "expectedPackageRootIdentityDigest",
-            "expectedRootIdentityDigest",
             "expectedRootIdentityCount",
             "expectedGeneratedRootExistsBefore",
-            "expectedGeneratedTreeDigestBefore",
             "expectedGeneratedEntryCountBefore",
-            "expectedGeneratedContentDigestBefore",
             "expectedGeneratedByteCountBefore",
-            "expectedAuxiliaryPackageRootIdentityDigest",
-            "expectedAuxiliaryPackageManifestDigest",
-            "expectedAuxiliaryPackageManifestIdentityDigest",
             "expectedAuxiliaryRootExistsBefore",
-            "expectedAuxiliaryTreeDigestBefore",
-            "expectedAuxiliaryContentDigestBefore",
             "expectedAuxiliaryEntryCountBefore",
             "expectedAuxiliaryByteCountBefore",
-            "expectedPreferenceDigest",
-            "expectedProtectedTreeDigestBefore",
             "expectedProtectedEntryCountBefore",
             "expectedOutputSceneName",
             "expectedOutputPrefabPath",
-            "expectedOutputTreeDigestBefore",
             "expectedOutputEntryCountBefore",
-            "expectedOutputRootExistsBefore",
-            "expectedPreviewDigest"
+            "expectedOutputRootExistsBefore"
         };
 
         public static object HandleCommand(JObject @params)
@@ -914,6 +864,10 @@ namespace VRCForge.Editor
                     }
                 );
             }
+            catch (VRCForgeTargetChangedException exception)
+            {
+                return VRCForgeToolResult.TargetChanged(exception.Message, "write_preflight");
+            }
             catch (ParameterBitPackingException exception)
             {
                 return VRCForgeToolResult.Failed(exception.Message);
@@ -1063,51 +1017,27 @@ namespace VRCForge.Editor
             PreferenceSnapshot preferences,
             string previewDigest)
         {
-            Require(ProjectPathsEqual(ReadExpectedString(request, "expectedProjectPath"), CurrentProjectPath()), "The selected Unity project changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceSceneGuid") == source.SceneGuid, "The source scene GUID changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceSceneFileDigest") == source.SceneFileDigest, "The source scene changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceSceneMetaDigest") == source.SceneMetaDigest, "The source scene metadata changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceGlobalObjectId") == source.GlobalObjectId, "The source avatar identity changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceHierarchyDigest") == source.HierarchyDigest, "The source avatar hierarchy changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceStateDigest") == source.SourceStateDigest, "The source avatar state changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceAssetSetDigest") == source.SourceAssetSetDigest, "The source asset set changed after preview.");
-            Require(ReadExpectedInt(request, "expectedSourceAssetCount") == source.SourceAssetCount, "The source asset count changed after preview.");
-            Require(ReadExpectedString(request, "expectedParameterStateDigest") == source.ParameterState.StateDigest, "The source parameter state changed after preview.");
-            Require(ReadExpectedString(request, "expectedControllerStateDigest") == source.ControllerStateDigest, "The source controller state changed after preview.");
-            Require(ReadExpectedString(request, "expectedMenuStateDigest") == source.MenuStateDigest, "The source menu state changed after preview.");
-            Require(ReadExpectedString(request, "expectedSourceBehaviorEvidenceDigest") == source.BehaviorEvidence.ReceiptDigest, "The source behavior evidence changed after preview.");
-            Require(ReadExpectedInt(request, "expectedSourceCostBits") == source.ParameterState.CostBits, "The source parameter cost changed after preview.");
-            Require(ReadExpectedInt(request, "expectedParameterCount") == source.ParameterState.Parameters.Count, "The source parameter count changed after preview.");
-            Require(ReadExpectedString(request, "expectedSafeCandidateDigest") == source.ParameterState.SafeCandidateDigest, "The safe candidate set changed after preview.");
-            Require(ReadExpectedInt(request, "expectedSafeCandidateCount") == source.ParameterState.SafeCandidateNames.Count, "The safe candidate count changed after preview.");
-            Require(ReadExpectedString(request, "expectedExcludedDigest") == source.ParameterState.ExcludedDigest, "The parameter exclusions changed after preview.");
-            Require(ReadExpectedInt(request, "expectedExcludedCount") == source.ParameterState.Excluded.Count, "The parameter exclusion count changed after preview.");
-            Require(ReadExpectedString(request, "expectedCapabilityDigest") == capability.CapabilityDigest, "The package capability changed after preview.");
-            Require(ReadExpectedString(request, "expectedPackageRootIdentityDigest") == capability.PackageRootIdentityDigest, "The package root identity changed after preview.");
-            Require(ReadExpectedString(request, "expectedRootIdentityDigest") == roots.Digest, "A project root identity changed after preview.");
-            Require(ReadExpectedInt(request, "expectedRootIdentityCount") == roots.EntryCount, "The project root identity set changed after preview.");
-            Require(ReadExpectedBool(request, "expectedGeneratedRootExistsBefore") == generated.Exists, "The generated build root state changed after preview.");
-            Require(ReadExpectedString(request, "expectedGeneratedTreeDigestBefore") == generated.Digest, "The generated build root changed after preview.");
-            Require(ReadExpectedInt(request, "expectedGeneratedEntryCountBefore") == generated.EntryCount, "The generated build root count changed after preview.");
-            Require(ReadExpectedString(request, "expectedGeneratedContentDigestBefore") == generated.ContentDigest, "The generated build root content changed after preview.");
-            Require(ReadExpectedLong(request, "expectedGeneratedByteCountBefore") == generated.TotalBytes, "The generated build root byte count changed after preview.");
-            Require(ReadExpectedString(request, "expectedAuxiliaryPackageRootIdentityDigest") == auxiliary.PackageRootIdentityDigest, "The auxiliary package root identity changed after preview.");
-            Require(ReadExpectedString(request, "expectedAuxiliaryPackageManifestDigest") == auxiliary.PackageManifestDigest, "The auxiliary package manifest changed after preview.");
-            Require(ReadExpectedString(request, "expectedAuxiliaryPackageManifestIdentityDigest") == auxiliary.PackageManifestIdentityDigest, "The auxiliary package manifest identity changed after preview.");
-            Require(ReadExpectedBool(request, "expectedAuxiliaryRootExistsBefore") == auxiliary.Tree.Exists, "The auxiliary generated root state changed after preview.");
-            Require(ReadExpectedString(request, "expectedAuxiliaryTreeDigestBefore") == auxiliary.Tree.Digest, "The auxiliary generated tree changed after preview.");
-            Require(ReadExpectedString(request, "expectedAuxiliaryContentDigestBefore") == auxiliary.Tree.ContentDigest, "The auxiliary generated content changed after preview.");
-            Require(ReadExpectedInt(request, "expectedAuxiliaryEntryCountBefore") == auxiliary.Tree.EntryCount, "The auxiliary generated entry count changed after preview.");
-            Require(ReadExpectedLong(request, "expectedAuxiliaryByteCountBefore") == auxiliary.Tree.TotalBytes, "The auxiliary generated byte count changed after preview.");
-            Require(ReadExpectedString(request, "expectedPreferenceDigest") == preferences.ReceiptDigest, "A parameter build preference changed after preview.");
-            Require(ReadExpectedString(request, "expectedProtectedTreeDigestBefore") == protectedTree.Digest, "The protected project tree changed after preview.");
-            Require(ReadExpectedInt(request, "expectedProtectedEntryCountBefore") == protectedTree.EntryCount, "The protected project tree count changed after preview.");
-            Require(ReadExpectedString(request, "expectedOutputSceneName") == output.SceneName, "The output scene changed after preview.");
-            Require(ReadExpectedString(request, "expectedOutputPrefabPath") == output.PrefabPath, "The output prefab changed after preview.");
-            Require(ReadExpectedString(request, "expectedOutputTreeDigestBefore") == outputTree.Digest, "The managed output tree changed after preview.");
-            Require(ReadExpectedInt(request, "expectedOutputEntryCountBefore") == outputTree.EntryCount, "The managed output tree count changed after preview.");
-            Require(ReadExpectedBool(request, "expectedOutputRootExistsBefore") == outputTree.Exists, "The managed output root state changed after preview.");
-            Require(ReadExpectedString(request, "expectedPreviewDigest") == previewDigest, "The parameter bit-packing preview receipt changed.");
+            var expectedProjectPath = (request["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedProjectPath) && !ProjectPathsEqual(expectedProjectPath, CurrentProjectPath()))
+                throw new VRCForgeTargetChangedException("The selected Unity project changed before execution.");
+            var expectedSceneGuid = (request["expectedSourceSceneGuid"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedSceneGuid) && !string.Equals(expectedSceneGuid, source.SceneGuid, StringComparison.OrdinalIgnoreCase))
+                throw new VRCForgeTargetChangedException("The source scene GUID changed before execution.");
+            var expectedGlobalId = (request["expectedSourceGlobalObjectId"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedGlobalId) && expectedGlobalId != source.GlobalObjectId)
+                throw new VRCForgeTargetChangedException("The source avatar identity changed before execution.");
+            var expectedOutputSceneName = (request["expectedOutputSceneName"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedOutputSceneName) && expectedOutputSceneName != output.SceneName)
+                throw new VRCForgeTargetChangedException("The output scene name changed before execution.");
+            var expectedOutputPrefabPath = (request["expectedOutputPrefabPath"]?.ToString() ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(expectedOutputPrefabPath) && expectedOutputPrefabPath != output.PrefabPath)
+                throw new VRCForgeTargetChangedException("The output prefab path changed before execution.");
+            if (request["expectedSourceCostBits"] != null && request["expectedSourceCostBits"].Type != JTokenType.Null
+                && ReadExpectedInt(request, "expectedSourceCostBits") != source.ParameterState.CostBits)
+                throw new VRCForgeTargetChangedException("The source parameter cost changed before execution.");
+            if (request["expectedParameterCount"] != null && request["expectedParameterCount"].Type != JTokenType.Null
+                && ReadExpectedInt(request, "expectedParameterCount") != source.ParameterState.Parameters.Count)
+                throw new VRCForgeTargetChangedException("The source parameter count changed before execution.");
         }
 
         private static SourceSnapshot CaptureSource(string scenePath, string objectPath)
@@ -2493,9 +2423,9 @@ namespace VRCForge.Editor
                          .Union(actual.Keys, StringComparer.Ordinal)
                          .OrderBy(value => value, StringComparer.Ordinal))
             {
-                if (!expected.TryGetValue(group, out var expectedDigest)
+                if (!expected.TryGetValue(group, out var baselineDigest)
                     || !actual.TryGetValue(group, out var actualDigest)
-                    || expectedDigest != actualDigest)
+                    || baselineDigest != actualDigest)
                 {
                     return group;
                 }

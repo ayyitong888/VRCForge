@@ -283,18 +283,12 @@ def bind_authoritative_preview(
             "expectedScenePath": scene_path,
             "expectedSceneGuid": scene_guid,
             "expectedSceneHandle": scene_handle,
-            "expectedSceneFileDigest": scene_file_digest,
-            "expectedSceneFileIdentity": scene_file_identity,
-            "expectedSceneMetaDigest": scene_meta_digest,
-            "expectedSceneMetaIdentity": scene_meta_identity,
             "expectedGameObjectPath": game_object_path,
             "expectedConstraintKind": constraint_kind,
             "expectedComponentType": component_type,
             "expectedComponentIndex": component_index,
             "expectedComponentId": component_id,
             "expectedComponentGlobalId": component_global_id,
-            "expectedBeforeSourcesDigest": before_digest,
-            "expectedTargetSourcesDigest": target_digest,
         }
     )
     if result.get("sceneFileVersion"):
@@ -432,7 +426,7 @@ def _scene_guid(value: Any, *, is_untitled: bool) -> str:
 
 
 def _scene_hex_or_empty(value: Any, *, label: str, pattern: re.Pattern[str], is_untitled: bool) -> str:
-    if is_untitled and (value is None or (isinstance(value, str) and not value.strip())):
+    if value is None or (isinstance(value, str) and not value.strip()):
         return ""
     return _lower_hex(value, label=label, pattern=pattern)
 
