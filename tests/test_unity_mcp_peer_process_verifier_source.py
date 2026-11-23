@@ -16,19 +16,21 @@ def test_peer_verifier_is_windows_owner_pid_fail_closed_contract() -> None:
     assert "evidence = null;" in source
     assert "IPAddress.Loopback" in source
     assert 'ReadExpectedProcessPath(processId, "vrcforge_backend", out processStartTimeUtcTicks)' in source
-    assert 'ReadExpectedProcessPath(parentProcessId, "VRCForge", out parentProcessStartTimeUtcTicks)' in source
-    assert "VerifyManagedProcessLayout(processPath, parentProcessPath)" in source
-    assert 'Path.Combine(root, "backend", "vrcforge_backend.exe")' in source
+    assert "vrcforge_backend.exe" in source
+    assert "ProcessStartTimeUtcTicks" in source
+    # 一 · 1: handshake-only vrcforge_backend.exe pairing without parent-process, fixed-dir, or reparse checks.
+    assert "ReadParentProcessId" not in source
+    assert "VerifyManagedProcessLayout" not in source
+    assert "CreateToolhelp32Snapshot" not in source
+    assert "IsRegularFileWithoutReparse" not in source
+    assert "IsDirectoryWithoutReparse" not in source
+    assert "ParentProcessStartTimeUtcTicks" not in source
+    assert 'Path.Combine(root, "backend", "vrcforge_backend.exe")' not in source
     assert 'Path.Combine(root, "payload-integrity.json")' not in source
     assert "VRCForgeMcpTrustedRelease.AssetPath" not in source
     assert 'manifest["desktopSha256"]' not in source
     assert 'manifest["backendSha256"]' not in source
     assert "SHA256.Create()" not in source
-    assert "CreateToolhelp32Snapshot" in source
-    assert "ProcessStartTimeUtcTicks" in source
-    assert "ParentProcessStartTimeUtcTicks" in source
-    assert "IsRegularFileWithoutReparse" in source
-    assert "IsDirectoryWithoutReparse" in source
     assert "return false;" in source
 
 

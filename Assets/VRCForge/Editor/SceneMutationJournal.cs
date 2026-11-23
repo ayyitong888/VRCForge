@@ -15,23 +15,23 @@ using VRCForge.Core.MCP;
 namespace VRCForge.Editor
 {
     /// <summary>
-    /// Bounded, session-scoped in-memory mutation journal for precision scene rollback.
-    /// Rollback inspects live fields before writing old values so later user edits are
-    /// preserved and listed in the receipt, while structural mutations rely on
-    /// HideAndDontSave clones cleaned up on consume, expiry, eviction, scene close,
-    /// assembly reload, or editor quit.
+    /// Bounded, Unity-Editor-session in-memory mutation journal for precision scene rollback.
+    /// Metadata and HideAndDontSave snapshot object IDs persist in Unity SessionState across
+    /// script compilation / C# domain reloads and are cleared only on Unity exit (or eviction
+    /// above MaxEntries = 32, scene close, or one-time rollback consumption).
     /// </summary>
     [InitializeOnLoad]
     public static class SceneMutationJournal
     {
         public const int MaxEntries = 32;
-        public static readonly TimeSpan DefaultTtl = TimeSpan.FromMinutes(15);
 
-        private static readonly string FallbackDomainInstanceId = "domain_" + Guid.NewGuid().ToString("N");
+        private const string JournalSessionStateKey = "VRCForge.SceneMutationJournal.State.v1";
+
         private static readonly object JournalGate = new object();
         private static readonly List<JournalEntry> Entries = new List<JournalEntry>();
         private static readonly Dictionary<string, JournalEntry> EntryById =
             new Dictionary<string, JournalEntry>(StringComparer.Ordinal);
+        private static bool loadedFromSessionState;
 
         private static readonly HashSet<string> SkippedRootSerializedProperties = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -46,22 +46,17 @@ namespace VRCForge.Editor
 
         static SceneMutationJournal()
         {
-            AssemblyReloadEvents.beforeAssemblyReload -= HandleBeforeDomainOrQuit;
-            AssemblyReloadEvents.beforeAssemblyReload += HandleBeforeDomainOrQuit;
-            EditorApplication.quitting -= HandleBeforeDomainOrQuit;
-            EditorApplication.quitting += HandleBeforeDomainOrQuit;
+            EditorApplication.quitting -= HandleEditorQuitting;
+            EditorApplication.quitting += HandleEditorQuitting;
             EditorSceneManager.sceneClosing -= HandleSceneClosing;
             EditorSceneManager.sceneClosing += HandleSceneClosing;
         }
 
-        public static string EffectiveInstanceId
-        {
-            get
-            {
-                var coreId = VRCForgeMcpCoreServer.CurrentInstanceId;
-                return !string.IsNullOrWhiteSpace(coreId) ? coreId.Trim() : FallbackDomainInstanceId;
-            }
-        }
+        public static string EffectiveSessionToken => VRCForgeMcpCoreServer.EnsureSessionToken();
+
+        // Compatibility alias so existing tool payloads reporting `coreInstanceId` emit
+        // the durable SessionState session token across domain reloads.
+        public static string EffectiveInstanceId => EffectiveSessionToken;
 
         public static int ActiveSnapshotCount
         {
@@ -69,6 +64,7 @@ namespace VRCForge.Editor
             {
                 lock (JournalGate)
                 {
+                    EnsureLoadedFromSessionStateLocked();
                     var count = 0;
                     foreach (var entry in Entries)
                     {
@@ -88,6 +84,7 @@ namespace VRCForge.Editor
             {
                 lock (JournalGate)
                 {
+                    EnsureLoadedFromSessionStateLocked();
                     return Entries.Count;
                 }
             }
@@ -97,45 +94,15 @@ namespace VRCForge.Editor
         {
             lock (JournalGate)
             {
+                EnsureLoadedFromSessionStateLocked();
                 foreach (var entry in Entries)
                 {
                     entry.DisposeSnapshots();
                 }
                 Entries.Clear();
                 EntryById.Clear();
-            }
-        }
-
-        public static void PruneExpired(DateTime? nowUtc = null)
-        {
-            var now = nowUtc ?? DateTime.UtcNow;
-            lock (JournalGate)
-            {
-                for (var i = Entries.Count - 1; i >= 0; i--)
-                {
-                    var entry = Entries[i];
-                    if (now > entry.ExpiresAtUtc)
-                    {
-                        entry.DisposeSnapshots();
-                        EntryById.Remove(entry.JournalEntryId);
-                        Entries.RemoveAt(i);
-                    }
-                }
-            }
-        }
-
-        internal static void ExpireEntryForTesting(string journalEntryId)
-        {
-            if (string.IsNullOrWhiteSpace(journalEntryId))
-            {
-                return;
-            }
-            lock (JournalGate)
-            {
-                if (EntryById.TryGetValue(journalEntryId.Trim(), out var entry))
-                {
-                    entry.ExpiresAtUtc = DateTime.UtcNow.AddSeconds(-5);
-                }
+                loadedFromSessionState = true;
+                EraseSessionStateSafely();
             }
         }
 
@@ -147,14 +114,30 @@ namespace VRCForge.Editor
             }
             lock (JournalGate)
             {
+                EnsureLoadedFromSessionStateLocked();
                 if (EntryById.TryGetValue(journalEntryId.Trim(), out var entry))
                 {
                     entry.DisposeSnapshots();
+                    SaveToSessionStateLocked();
                 }
             }
         }
 
-        private static void HandleBeforeDomainOrQuit()
+        internal static void SimulateDomainReloadForTesting()
+        {
+            lock (JournalGate)
+            {
+                EnsureLoadedFromSessionStateLocked();
+                SaveToSessionStateLocked();
+                Entries.Clear();
+                EntryById.Clear();
+                loadedFromSessionState = false;
+                EnsureLoadedFromSessionStateLocked();
+            }
+            VRCForgeMcpCoreServer.SimulateDomainReloadForTesting();
+        }
+
+        private static void HandleEditorQuitting()
         {
             ClearAllSnapshots();
         }
@@ -163,20 +146,212 @@ namespace VRCForge.Editor
         {
             lock (JournalGate)
             {
+                EnsureLoadedFromSessionStateLocked();
+                var changed = false;
                 foreach (var entry in Entries)
                 {
                     if (entry.SceneHandle == scene.handle)
                     {
                         entry.SnapshotDisposedBySceneClose = true;
                         entry.DisposeSnapshots();
+                        changed = true;
                     }
+                }
+                if (changed)
+                {
+                    SaveToSessionStateLocked();
                 }
             }
         }
 
+        private static void EnsureLoadedFromSessionStateLocked()
+        {
+            if (loadedFromSessionState)
+            {
+                return;
+            }
+            loadedFromSessionState = true;
+            string raw;
+            try
+            {
+                raw = SessionState.GetString(JournalSessionStateKey, string.Empty);
+            }
+            catch
+            {
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return;
+            }
+            try
+            {
+                var root = JObject.Parse(raw);
+                var arr = root["entries"] as JArray;
+                if (arr == null)
+                {
+                    return;
+                }
+                Entries.Clear();
+                EntryById.Clear();
+                foreach (var item in arr.OfType<JObject>())
+                {
+                    var entry = JournalEntry.FromJson(item);
+                    if (entry != null && !string.IsNullOrEmpty(entry.JournalEntryId))
+                    {
+                        Entries.Add(entry);
+                        EntryById[entry.JournalEntryId] = entry;
+                    }
+                }
+            }
+            catch
+            {
+                Entries.Clear();
+                EntryById.Clear();
+            }
+        }
+
+        private static void SaveToSessionStateLocked()
+        {
+            try
+            {
+                if (Entries.Count == 0)
+                {
+                    SessionState.EraseString(JournalSessionStateKey);
+                    return;
+                }
+                var arr = new JArray();
+                foreach (var entry in Entries)
+                {
+                    arr.Add(entry.ToJson());
+                }
+                var doc = new JObject
+                {
+                    ["schema"] = "vrcforge.scene_mutation_journal.v2",
+                    ["entries"] = arr
+                };
+                SessionState.SetString(JournalSessionStateKey, doc.ToString(Newtonsoft.Json.Formatting.None));
+            }
+            catch
+            {
+                // Ignore SessionState persistence failures outside Editor main thread.
+            }
+        }
+
+        private static void EraseSessionStateSafely()
+        {
+            try
+            {
+                SessionState.EraseString(JournalSessionStateKey);
+            }
+            catch
+            {
+                // Ignore cleanup exceptions outside Editor main thread.
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Snapshot Handles & Object Identity Persistence
+        // ------------------------------------------------------------------
+
+        internal struct ObjectRef
+        {
+            public int InstanceId;
+            public string AssetPath;
+            public string Name;
+            public string TypeName;
+
+            public static ObjectRef From(UnityEngine.Object obj)
+            {
+                if (obj == null)
+                {
+                    return default;
+                }
+                var path = string.Empty;
+                try
+                {
+                    if (EditorUtility.IsPersistent(obj))
+                    {
+                        path = AssetDatabase.GetAssetPath(obj) ?? string.Empty;
+                    }
+                }
+                catch
+                {
+                    path = string.Empty;
+                }
+                return new ObjectRef
+                {
+                    InstanceId = obj.GetInstanceID(),
+                    AssetPath = path,
+                    Name = obj.name ?? string.Empty,
+                    TypeName = obj.GetType().AssemblyQualifiedName ?? obj.GetType().FullName ?? string.Empty
+                };
+            }
+
+            public T Resolve<T>() where T : UnityEngine.Object
+            {
+                if (InstanceId != 0)
+                {
+                    var obj = EditorUtility.InstanceIDToObject(InstanceId) as T;
+                    if (obj != null)
+                    {
+                        return obj;
+                    }
+                }
+                if (!string.IsNullOrEmpty(AssetPath))
+                {
+                    var main = AssetDatabase.LoadMainAssetAtPath(AssetPath) as T;
+                    if (main != null && (string.IsNullOrEmpty(Name) || string.Equals(main.name, Name, StringComparison.Ordinal)))
+                    {
+                        return main;
+                    }
+                    foreach (var candidate in AssetDatabase.LoadAllAssetsAtPath(AssetPath))
+                    {
+                        if (candidate is T typed && (string.IsNullOrEmpty(Name) || string.Equals(typed.name, Name, StringComparison.Ordinal)))
+                        {
+                            return typed;
+                        }
+                    }
+                }
+                return null;
+            }
+
+            public JObject ToJson()
+            {
+                return new JObject
+                {
+                    ["id"] = InstanceId,
+                    ["assetPath"] = AssetPath ?? string.Empty,
+                    ["name"] = Name ?? string.Empty,
+                    ["type"] = TypeName ?? string.Empty
+                };
+            }
+
+            public static ObjectRef FromJson(JObject obj)
+            {
+                if (obj == null)
+                {
+                    return default;
+                }
+                return new ObjectRef
+                {
+                    InstanceId = obj["id"]?.Value<int>() ?? 0,
+                    AssetPath = obj["assetPath"]?.Value<string>() ?? string.Empty,
+                    Name = obj["name"]?.Value<string>() ?? string.Empty,
+                    TypeName = obj["type"]?.Value<string>() ?? string.Empty
+                };
+            }
+        }
+
+        private static UnityEngine.Object ResolveByInstanceId(int instanceId, string assetPath = "")
+        {
+            return new ObjectRef { InstanceId = instanceId, AssetPath = assetPath ?? string.Empty }.Resolve<UnityEngine.Object>();
+        }
+
         public sealed class StructuralSnapshotHandle : IDisposable
         {
-            internal GameObject Clone;
+            private GameObject _clone;
+            internal int CloneInstanceId;
             internal string PrefabAssetPath = string.Empty;
             internal string PrefabAssetGuid = string.Empty;
             internal PropertyModification[] PrefabModifications;
@@ -184,6 +359,23 @@ namespace VRCForge.Editor
             internal SerializedStateSnapshot ComponentSerializedState;
             internal string ComponentJson = string.Empty;
             internal bool Committed;
+
+            internal GameObject Clone
+            {
+                get
+                {
+                    if (_clone == null && CloneInstanceId != 0)
+                    {
+                        _clone = EditorUtility.InstanceIDToObject(CloneInstanceId) as GameObject;
+                    }
+                    return _clone;
+                }
+                set
+                {
+                    _clone = value;
+                    CloneInstanceId = value != null ? value.GetInstanceID() : 0;
+                }
+            }
 
             internal bool IsLive => Clone != null;
 
@@ -198,18 +390,86 @@ namespace VRCForge.Editor
 
             internal void DestroyClone()
             {
-                if (Clone != null)
+                var target = Clone;
+                if (target != null)
                 {
                     try
                     {
-                        UnityEngine.Object.DestroyImmediate(Clone);
+                        UnityEngine.Object.DestroyImmediate(target);
                     }
                     catch
                     {
                         // Ignore cleanup exceptions on already-torn-down Unity objects.
                     }
-                    Clone = null;
                 }
+                _clone = null;
+                CloneInstanceId = 0;
+            }
+
+            internal JObject ToJson()
+            {
+                var mods = new JArray();
+                if (PrefabModifications != null)
+                {
+                    foreach (var m in PrefabModifications)
+                    {
+                        if (m == null)
+                        {
+                            continue;
+                        }
+                        mods.Add(new JObject
+                        {
+                            ["propertyPath"] = m.propertyPath ?? string.Empty,
+                            ["value"] = m.value ?? string.Empty,
+                            ["target"] = ObjectRef.From(m.target).ToJson(),
+                            ["objectReference"] = ObjectRef.From(m.objectReference).ToJson()
+                        });
+                    }
+                }
+                return new JObject
+                {
+                    ["cloneInstanceId"] = CloneInstanceId,
+                    ["prefabAssetPath"] = PrefabAssetPath ?? string.Empty,
+                    ["prefabAssetGuid"] = PrefabAssetGuid ?? string.Empty,
+                    ["prefabModifications"] = mods,
+                    ["hasAddedSubObjectsOrComponents"] = HasAddedSubObjectsOrComponents,
+                    ["componentJson"] = ComponentJson ?? string.Empty,
+                    ["componentSerializedState"] = ComponentSerializedState != null ? ComponentSerializedState.ToJson() : null,
+                    ["committed"] = Committed
+                };
+            }
+
+            internal static StructuralSnapshotHandle FromJson(JObject obj)
+            {
+                if (obj == null)
+                {
+                    return null;
+                }
+                var modsList = new List<PropertyModification>();
+                if (obj["prefabModifications"] is JArray modsArr)
+                {
+                    foreach (var mObj in modsArr.OfType<JObject>())
+                    {
+                        modsList.Add(new PropertyModification
+                        {
+                            propertyPath = mObj["propertyPath"]?.Value<string>() ?? string.Empty,
+                            value = mObj["value"]?.Value<string>() ?? string.Empty,
+                            target = ObjectRef.FromJson(mObj["target"] as JObject).Resolve<UnityEngine.Object>(),
+                            objectReference = ObjectRef.FromJson(mObj["objectReference"] as JObject).Resolve<UnityEngine.Object>()
+                        });
+                    }
+                }
+                return new StructuralSnapshotHandle
+                {
+                    CloneInstanceId = obj["cloneInstanceId"]?.Value<int>() ?? 0,
+                    PrefabAssetPath = obj["prefabAssetPath"]?.Value<string>() ?? string.Empty,
+                    PrefabAssetGuid = obj["prefabAssetGuid"]?.Value<string>() ?? string.Empty,
+                    PrefabModifications = modsList.Count > 0 ? modsList.ToArray() : null,
+                    HasAddedSubObjectsOrComponents = obj["hasAddedSubObjectsOrComponents"]?.Value<bool>() ?? false,
+                    ComponentJson = obj["componentJson"]?.Value<string>() ?? string.Empty,
+                    ComponentSerializedState = SerializedStateSnapshot.FromJson(obj["componentSerializedState"] as JObject),
+                    Committed = obj["committed"]?.Value<bool>() ?? true
+                };
             }
         }
 
@@ -611,9 +871,7 @@ namespace VRCForge.Editor
 
         private static string CommitRecords(string toolId, string operationName, Scene scene, IEnumerable<MutationRecord> records)
         {
-            PruneExpired();
             var id = "smj_" + Guid.NewGuid().ToString("N");
-            var now = DateTime.UtcNow;
             var scenePath = scene.IsValid() ? (scene.path ?? string.Empty).Replace("\\", "/") : string.Empty;
             var sceneGuid = !string.IsNullOrEmpty(scenePath)
                 ? AssetDatabase.AssetPathToGUID(scenePath)
@@ -622,19 +880,19 @@ namespace VRCForge.Editor
             var entry = new JournalEntry
             {
                 JournalEntryId = id,
-                CoreInstanceId = EffectiveInstanceId,
+                SessionToken = EffectiveSessionToken,
                 ToolId = toolId ?? string.Empty,
                 OperationName = string.IsNullOrWhiteSpace(operationName) ? "Scene Change" : operationName.Trim(),
                 ScenePath = scenePath,
                 SceneGuid = sceneGuid ?? string.Empty,
                 SceneHandle = scene.IsValid() ? scene.handle : 0,
-                CreatedAtUtc = now,
-                ExpiresAtUtc = now + DefaultTtl
+                CreatedAtUtc = DateTime.UtcNow
             };
             entry.Records.AddRange(records);
 
             lock (JournalGate)
             {
+                EnsureLoadedFromSessionStateLocked();
                 while (Entries.Count >= MaxEntries)
                 {
                     var oldest = Entries[0];
@@ -644,6 +902,7 @@ namespace VRCForge.Editor
                 }
                 Entries.Add(entry);
                 EntryById[id] = entry;
+                SaveToSessionStateLocked();
             }
             return id;
         }
@@ -654,7 +913,7 @@ namespace VRCForge.Editor
 
         public static VRCForgeToolResult Rollback(
             IReadOnlyList<string> journalEntryIds,
-            string expectedCoreInstanceId = "",
+            string expectedSessionToken = "",
             string checkpointId = "")
         {
             if (journalEntryIds == null || journalEntryIds.Count == 0)
@@ -664,23 +923,24 @@ namespace VRCForge.Editor
                     "rollback_failed / 快照已丢失：未提供任何内存场景回滚记录 ID，未执行部分恢复。",
                     checkpointId,
                     Array.Empty<string>(),
-                    expectedCoreInstanceId);
+                    expectedSessionToken);
             }
 
-            if (!string.IsNullOrWhiteSpace(expectedCoreInstanceId)
-                && !string.Equals(expectedCoreInstanceId.Trim(), EffectiveInstanceId, StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(expectedSessionToken)
+                && !string.Equals(expectedSessionToken.Trim(), EffectiveSessionToken, StringComparison.Ordinal))
             {
                 return RollbackFailed(
                     "scene_snapshot_lost",
-                    "rollback_failed / 快照已丢失：Unity 已重启或发生域重载，内存快照已丢失，未执行部分恢复。",
+                    "rollback_failed / 快照已丢失：Unity 会话令牌已失效（Unity 已重启），内存快照已丢失，未执行部分恢复。",
                     checkpointId,
                     journalEntryIds,
-                    expectedCoreInstanceId);
+                    expectedSessionToken);
             }
 
             List<JournalEntry> orderedEntries;
             lock (JournalGate)
             {
+                EnsureLoadedFromSessionStateLocked();
                 orderedEntries = new List<JournalEntry>(journalEntryIds.Count);
                 foreach (var rawId in journalEntryIds)
                 {
@@ -689,10 +949,10 @@ namespace VRCForge.Editor
                     {
                         return RollbackFailed(
                             "scene_snapshot_lost",
-                            "rollback_failed / 快照已丢失：找不到对应的内存场景回滚快照（Unity 可能已重启），未执行部分恢复。",
+                            "rollback_failed / 快照已丢失：找不到对应的内存场景回滚快照（Unity 可能已重启或超出 32 条上限被清理），未执行部分恢复。",
                             checkpointId,
                             journalEntryIds,
-                            expectedCoreInstanceId);
+                            expectedSessionToken);
                     }
                     if (entry.Consumed)
                     {
@@ -701,20 +961,8 @@ namespace VRCForge.Editor
                             "rollback_failed：该一次性场景回滚点已被使用，不能重复回滚。",
                             checkpointId,
                             journalEntryIds,
-                            expectedCoreInstanceId,
+                            expectedSessionToken,
                             snapshotLost: false);
-                    }
-                    if (DateTime.UtcNow > entry.ExpiresAtUtc)
-                    {
-                        entry.DisposeSnapshots();
-                        EntryById.Remove(entry.JournalEntryId);
-                        Entries.Remove(entry);
-                        return RollbackFailed(
-                            "scene_snapshot_expired",
-                            "rollback_failed / 快照已丢失：场景回滚点已超过 15 分钟有效期并已清理，未执行部分恢复。",
-                            checkpointId,
-                            journalEntryIds,
-                            expectedCoreInstanceId);
                     }
                     if (entry.SnapshotDisposedBySceneClose)
                     {
@@ -723,7 +971,7 @@ namespace VRCForge.Editor
                             "rollback_failed / 快照已丢失：目标场景在回滚前已关闭，内存快照已释放，未执行部分恢复。",
                             checkpointId,
                             journalEntryIds,
-                            expectedCoreInstanceId);
+                            expectedSessionToken);
                     }
                     foreach (var record in entry.Records)
                     {
@@ -734,7 +982,7 @@ namespace VRCForge.Editor
                                 $"rollback_failed / 快照已丢失：{lostReason}，未执行部分恢复。",
                                 checkpointId,
                                 journalEntryIds,
-                                expectedCoreInstanceId);
+                                expectedSessionToken);
                         }
                     }
                     if (!orderedEntries.Contains(entry))
@@ -743,7 +991,6 @@ namespace VRCForge.Editor
                     }
                 }
             }
-            PruneExpired();
 
             var targetScenes = new HashSet<Scene>();
             foreach (var entry in orderedEntries)
@@ -756,37 +1003,37 @@ namespace VRCForge.Editor
                         "rollback_failed / 快照已丢失：目标场景未加载，无法执行内存回滚。",
                         checkpointId,
                         journalEntryIds,
-                        expectedCoreInstanceId);
+                        expectedSessionToken);
                 }
                 targetScenes.Add(liveScene);
             }
 
-            var context = new RollbackExecutionContext(targetScenes.FirstOrDefault());
-            var primaryOp = orderedEntries[orderedEntries.Count - 1].OperationName;
-            var undoGroupName = $"VRCForge: Rollback {primaryOp}";
-
+            // Apply mutations in reverse chronological order so chained operations (e.g.
+            // InstantiatePrefab -> UnpackPrefab) roll back cleanly from newest to oldest.
+            var context = new RollbackExecutionContext(targetScenes.First());
+            var undoGroupName = "VRCForge: Rollback Scene Edits";
             Undo.IncrementCurrentGroup();
             var undoGroup = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName(undoGroupName);
 
-            for (var e = orderedEntries.Count - 1; e >= 0; e--)
+            for (var entryIndex = orderedEntries.Count - 1; entryIndex >= 0; entryIndex--)
             {
-                var entry = orderedEntries[e];
-                for (var r = entry.Records.Count - 1; r >= 0; r--)
+                var entry = orderedEntries[entryIndex];
+                for (var recIndex = entry.Records.Count - 1; recIndex >= 0; recIndex--)
                 {
-                    entry.Records[r].ApplyRollback(context);
+                    entry.Records[recIndex].ApplyRollback(context);
                 }
             }
 
-            Undo.FlushUndoRecordObjects();
-            if (context.RevertedItems.Count > 0)
+            foreach (var touched in context.TouchedScenes)
             {
-                foreach (var scene in context.TouchedScenes.Concat(targetScenes).Where(s => s.IsValid() && s.isLoaded).Distinct())
+                if (touched.IsValid() && touched.isLoaded)
                 {
-                    EditorSceneManager.MarkSceneDirty(scene);
+                    EditorSceneManager.MarkSceneDirty(touched);
                 }
             }
             Undo.CollapseUndoOperations(undoGroup);
+            Undo.FlushUndoRecordObjects();
 
             lock (JournalGate)
             {
@@ -795,6 +1042,7 @@ namespace VRCForge.Editor
                     entry.Consumed = true;
                     entry.DisposeSnapshots();
                 }
+                SaveToSessionStateLocked();
             }
 
             var revertedArray = context.RevertedItems.ToArray();
@@ -811,7 +1059,8 @@ namespace VRCForge.Editor
                 status,
                 checkpointId = checkpointId ?? string.Empty,
                 journalEntryIds = orderedEntries.Select(e => e.JournalEntryId).ToArray(),
-                coreInstanceId = EffectiveInstanceId,
+                sessionToken = EffectiveSessionToken,
+                coreInstanceId = EffectiveSessionToken,
                 revertedItems = revertedArray,
                 revertedCount = revertedArray.Length,
                 skippedUserEdits = skippedArray,
@@ -834,11 +1083,10 @@ namespace VRCForge.Editor
             string message,
             string checkpointId,
             IReadOnlyList<string> journalEntryIds,
-            string expectedCoreInstanceId,
+            string expectedSessionToken,
             bool snapshotLost = true)
         {
-            return VRCForgeToolResult.FailedWithCode(
-                errorCode,
+            return VRCForgeToolResult.Failed(
                 message,
                 new
                 {
@@ -846,6 +1094,8 @@ namespace VRCForge.Editor
                     phase = "rollback_scene",
                     status = "rollback_failed",
                     errorCode,
+                    code = errorCode,
+                    error = message,
                     message,
                     snapshotLost,
                     partialRestore = false,
@@ -853,9 +1103,11 @@ namespace VRCForge.Editor
                     sceneSaved = false,
                     saved = false,
                     checkpointId = checkpointId ?? string.Empty,
-                    journalEntryIds = (journalEntryIds ?? Array.Empty<string>()).ToArray(),
-                    expectedCoreInstanceId = expectedCoreInstanceId ?? string.Empty,
-                    actualCoreInstanceId = EffectiveInstanceId
+                    journalEntryIds = journalEntryIds?.ToArray() ?? Array.Empty<string>(),
+                    expectedSessionToken = expectedSessionToken ?? string.Empty,
+                    actualSessionToken = EffectiveSessionToken,
+                    expectedCoreInstanceId = expectedSessionToken ?? string.Empty,
+                    actualCoreInstanceId = EffectiveSessionToken
                 });
         }
 
@@ -951,6 +1203,112 @@ namespace VRCForge.Editor
                     && Mathf.Abs(a.w + b.w) <= 1e-4f);
         }
 
+        private static JArray WriteVec2(Vector2 v) => new JArray(v.x, v.y);
+        private static JArray WriteVec3(Vector3 v) => new JArray(v.x, v.y, v.z);
+        private static JArray WriteVec4(Vector4 v) => new JArray(v.x, v.y, v.z, v.w);
+        private static JArray WriteQuat(Quaternion q) => new JArray(q.x, q.y, q.z, q.w);
+        private static JArray WriteColor(Color c) => new JArray(c.r, c.g, c.b, c.a);
+        private static JArray WriteRect(Rect r) => new JArray(r.x, r.y, r.width, r.height);
+        private static JArray WriteBounds(Bounds b) => new JArray(b.center.x, b.center.y, b.center.z, b.size.x, b.size.y, b.size.z);
+        private static JArray WriteVec2Int(Vector2Int v) => new JArray(v.x, v.y);
+        private static JArray WriteVec3Int(Vector3Int v) => new JArray(v.x, v.y, v.z);
+        private static JArray WriteRectInt(RectInt r) => new JArray(r.x, r.y, r.width, r.height);
+        private static JArray WriteBoundsInt(BoundsInt b) => new JArray(b.position.x, b.position.y, b.position.z, b.size.x, b.size.y, b.size.z);
+
+        private static Vector2 ReadVec2(JToken t) => t is JArray a && a.Count >= 2 ? new Vector2((float)a[0], (float)a[1]) : Vector2.zero;
+        private static Vector3 ReadVec3(JToken t) => t is JArray a && a.Count >= 3 ? new Vector3((float)a[0], (float)a[1], (float)a[2]) : Vector3.zero;
+        private static Vector4 ReadVec4(JToken t) => t is JArray a && a.Count >= 4 ? new Vector4((float)a[0], (float)a[1], (float)a[2], (float)a[3]) : Vector4.zero;
+        private static Quaternion ReadQuat(JToken t) => t is JArray a && a.Count >= 4 ? new Quaternion((float)a[0], (float)a[1], (float)a[2], (float)a[3]) : Quaternion.identity;
+        private static Color ReadColor(JToken t) => t is JArray a && a.Count >= 4 ? new Color((float)a[0], (float)a[1], (float)a[2], (float)a[3]) : Color.clear;
+        private static Rect ReadRect(JToken t) => t is JArray a && a.Count >= 4 ? new Rect((float)a[0], (float)a[1], (float)a[2], (float)a[3]) : default;
+        private static Bounds ReadBounds(JToken t) => t is JArray a && a.Count >= 6 ? new Bounds(new Vector3((float)a[0], (float)a[1], (float)a[2]), new Vector3((float)a[3], (float)a[4], (float)a[5])) : default;
+        private static Vector2Int ReadVec2Int(JToken t) => t is JArray a && a.Count >= 2 ? new Vector2Int((int)a[0], (int)a[1]) : Vector2Int.zero;
+        private static Vector3Int ReadVec3Int(JToken t) => t is JArray a && a.Count >= 3 ? new Vector3Int((int)a[0], (int)a[1], (int)a[2]) : Vector3Int.zero;
+        private static RectInt ReadRectInt(JToken t) => t is JArray a && a.Count >= 4 ? new RectInt((int)a[0], (int)a[1], (int)a[2], (int)a[3]) : default;
+        private static BoundsInt ReadBoundsInt(JToken t) => t is JArray a && a.Count >= 6 ? new BoundsInt(new Vector3Int((int)a[0], (int)a[1], (int)a[2]), new Vector3Int((int)a[3], (int)a[4], (int)a[5])) : default;
+
+        private static JObject EncodeTypedValue(object value)
+        {
+            if (value == null) return new JObject { ["kind"] = "null" };
+            if (value is bool b) return new JObject { ["kind"] = "bool", ["v"] = b };
+            if (value is int i) return new JObject { ["kind"] = "int", ["v"] = i };
+            if (value is long l) return new JObject { ["kind"] = "long", ["v"] = l };
+            if (value is float f) return new JObject { ["kind"] = "float", ["v"] = f };
+            if (value is double d) return new JObject { ["kind"] = "double", ["v"] = d };
+            if (value is string s) return new JObject { ["kind"] = "string", ["v"] = s };
+            if (value is Vector2 v2) return new JObject { ["kind"] = "vec2", ["v"] = WriteVec2(v2) };
+            if (value is Vector3 v3) return new JObject { ["kind"] = "vec3", ["v"] = WriteVec3(v3) };
+            if (value is Vector4 v4) return new JObject { ["kind"] = "vec4", ["v"] = WriteVec4(v4) };
+            if (value is Quaternion q) return new JObject { ["kind"] = "quat", ["v"] = WriteQuat(q) };
+            if (value is Color c) return new JObject { ["kind"] = "color", ["v"] = WriteColor(c) };
+            if (value is Color32 c32) return new JObject { ["kind"] = "color32", ["v"] = WriteColor(c32) };
+            if (value is Rect r) return new JObject { ["kind"] = "rect", ["v"] = WriteRect(r) };
+            if (value is Bounds bo) return new JObject { ["kind"] = "bounds", ["v"] = WriteBounds(bo) };
+            if (value is Vector2Int v2i) return new JObject { ["kind"] = "vec2i", ["v"] = WriteVec2Int(v2i) };
+            if (value is Vector3Int v3i) return new JObject { ["kind"] = "vec3i", ["v"] = WriteVec3Int(v3i) };
+            if (value is RectInt ri) return new JObject { ["kind"] = "recti", ["v"] = WriteRectInt(ri) };
+            if (value is BoundsInt bi) return new JObject { ["kind"] = "boundsi", ["v"] = WriteBoundsInt(bi) };
+            if (value is LayerMask lm) return new JObject { ["kind"] = "layermask", ["v"] = lm.value };
+            if (value is UnityEngine.Object uo)
+            {
+                return new JObject { ["kind"] = "uobj", ["ref"] = ObjectRef.From(uo).ToJson() };
+            }
+            if (value.GetType().IsEnum)
+            {
+                return new JObject
+                {
+                    ["kind"] = "enum",
+                    ["type"] = value.GetType().AssemblyQualifiedName,
+                    ["v"] = Convert.ToInt64(value, CultureInfo.InvariantCulture)
+                };
+            }
+            return new JObject
+            {
+                ["kind"] = "json",
+                ["type"] = value.GetType().AssemblyQualifiedName,
+                ["v"] = JToken.FromObject(value)
+            };
+        }
+
+        private static object DecodeTypedValue(JObject obj)
+        {
+            if (obj == null) return null;
+            switch (obj["kind"]?.Value<string>())
+            {
+                case "null": return null;
+                case "bool": return obj["v"]?.Value<bool>() ?? false;
+                case "int": return obj["v"]?.Value<int>() ?? 0;
+                case "long": return obj["v"]?.Value<long>() ?? 0L;
+                case "float": return obj["v"]?.Value<float>() ?? 0f;
+                case "double": return obj["v"]?.Value<double>() ?? 0d;
+                case "string": return obj["v"]?.Value<string>();
+                case "vec2": return ReadVec2(obj["v"]);
+                case "vec3": return ReadVec3(obj["v"]);
+                case "vec4": return ReadVec4(obj["v"]);
+                case "quat": return ReadQuat(obj["v"]);
+                case "color": return ReadColor(obj["v"]);
+                case "color32": return (Color32)ReadColor(obj["v"]);
+                case "rect": return ReadRect(obj["v"]);
+                case "bounds": return ReadBounds(obj["v"]);
+                case "vec2i": return ReadVec2Int(obj["v"]);
+                case "vec3i": return ReadVec3Int(obj["v"]);
+                case "recti": return ReadRectInt(obj["v"]);
+                case "boundsi": return ReadBoundsInt(obj["v"]);
+                case "layermask": return (LayerMask)(obj["v"]?.Value<int>() ?? 0);
+                case "uobj": return ObjectRef.FromJson(obj["ref"] as JObject).Resolve<UnityEngine.Object>();
+                case "enum":
+                    var enumType = Type.GetType(obj["type"]?.Value<string>() ?? string.Empty);
+                    var rawEnumVal = obj["v"]?.Value<long>() ?? 0L;
+                    return enumType != null ? Enum.ToObject(enumType, rawEnumVal) : (object)(int)rawEnumVal;
+                case "json":
+                    var jsonType = Type.GetType(obj["type"]?.Value<string>() ?? string.Empty);
+                    var tok = obj["v"];
+                    if (tok == null || jsonType == null) return null;
+                    return tok.ToObject(jsonType);
+                default: return null;
+            }
+        }
+
         // ------------------------------------------------------------------
         // Supporting Data Structures & Subtree Baseline
         // ------------------------------------------------------------------
@@ -975,14 +1333,13 @@ namespace VRCForge.Editor
         private sealed class JournalEntry
         {
             public string JournalEntryId = string.Empty;
-            public string CoreInstanceId = string.Empty;
+            public string SessionToken = string.Empty;
             public string ToolId = string.Empty;
             public string OperationName = string.Empty;
             public string ScenePath = string.Empty;
             public string SceneGuid = string.Empty;
             public int SceneHandle;
             public DateTime CreatedAtUtc;
-            public DateTime ExpiresAtUtc;
             public bool Consumed;
             public bool SnapshotDisposedBySceneClose;
             public readonly List<MutationRecord> Records = new List<MutationRecord>();
@@ -993,6 +1350,59 @@ namespace VRCForge.Editor
                 {
                     record.DisposeSnapshots();
                 }
+            }
+
+            public JObject ToJson()
+            {
+                var recs = new JArray();
+                foreach (var r in Records)
+                {
+                    recs.Add(r.ToJson());
+                }
+                return new JObject
+                {
+                    ["id"] = JournalEntryId ?? string.Empty,
+                    ["sessionToken"] = SessionToken ?? string.Empty,
+                    ["toolId"] = ToolId ?? string.Empty,
+                    ["operationName"] = OperationName ?? string.Empty,
+                    ["scenePath"] = ScenePath ?? string.Empty,
+                    ["sceneGuid"] = SceneGuid ?? string.Empty,
+                    ["sceneHandle"] = SceneHandle,
+                    ["createdAtTicks"] = CreatedAtUtc.Ticks,
+                    ["consumed"] = Consumed,
+                    ["snapshotDisposedBySceneClose"] = SnapshotDisposedBySceneClose,
+                    ["records"] = recs
+                };
+            }
+
+            public static JournalEntry FromJson(JObject obj)
+            {
+                if (obj == null) return null;
+                var entry = new JournalEntry
+                {
+                    JournalEntryId = obj["id"]?.Value<string>() ?? string.Empty,
+                    SessionToken = obj["sessionToken"]?.Value<string>() ?? string.Empty,
+                    ToolId = obj["toolId"]?.Value<string>() ?? string.Empty,
+                    OperationName = obj["operationName"]?.Value<string>() ?? string.Empty,
+                    ScenePath = obj["scenePath"]?.Value<string>() ?? string.Empty,
+                    SceneGuid = obj["sceneGuid"]?.Value<string>() ?? string.Empty,
+                    SceneHandle = obj["sceneHandle"]?.Value<int>() ?? 0,
+                    CreatedAtUtc = new DateTime(obj["createdAtTicks"]?.Value<long>() ?? DateTime.UtcNow.Ticks, DateTimeKind.Utc),
+                    Consumed = obj["consumed"]?.Value<bool>() ?? false,
+                    SnapshotDisposedBySceneClose = obj["snapshotDisposedBySceneClose"]?.Value<bool>() ?? false
+                };
+                if (obj["records"] is JArray arr)
+                {
+                    foreach (var rObj in arr.OfType<JObject>())
+                    {
+                        var rec = MutationRecord.FromJson(rObj);
+                        if (rec != null)
+                        {
+                            entry.Records.Add(rec);
+                        }
+                    }
+                }
+                return entry;
             }
         }
 
@@ -1051,7 +1461,7 @@ namespace VRCForge.Editor
             {
                 public string Name;
                 public bool ActiveSelf;
-                public Transform Parent;
+                public int ParentId;
                 public int SiblingIndex;
                 public Vector3 LocalPosition;
                 public Quaternion LocalRotation;
@@ -1062,6 +1472,11 @@ namespace VRCForge.Editor
             {
                 public string TypeName;
                 public string Json;
+            }
+
+            private SubtreeBaseline(string rootRelativePath)
+            {
+                RootRelativePath = rootRelativePath ?? string.Empty;
             }
 
             private SubtreeBaseline(GameObject root)
@@ -1077,7 +1492,7 @@ namespace VRCForge.Editor
                     {
                         Name = t.name,
                         ActiveSelf = t.gameObject.activeSelf,
-                        Parent = t.parent,
+                        ParentId = t.parent != null ? t.parent.GetInstanceID() : 0,
                         SiblingIndex = t.GetSiblingIndex(),
                         LocalPosition = t.localPosition,
                         LocalRotation = t.localRotation,
@@ -1137,7 +1552,8 @@ namespace VRCForge.Editor
                     {
                         findings.Add($"activeChanged:{currentPath}");
                     }
-                    if (t.parent != expectedTransform.Parent)
+                    var currentParentId = t.parent != null ? t.parent.GetInstanceID() : 0;
+                    if (currentParentId != expectedTransform.ParentId)
                     {
                         findings.Add($"reparented:{currentPath}");
                     }
@@ -1179,6 +1595,75 @@ namespace VRCForge.Editor
                 }
 
                 return findings;
+            }
+
+            public JObject ToJson()
+            {
+                var tArr = new JArray();
+                foreach (var pair in Transforms)
+                {
+                    tArr.Add(new JObject
+                    {
+                        ["id"] = pair.Key,
+                        ["name"] = pair.Value.Name ?? string.Empty,
+                        ["active"] = pair.Value.ActiveSelf,
+                        ["parentId"] = pair.Value.ParentId,
+                        ["sibling"] = pair.Value.SiblingIndex,
+                        ["pos"] = WriteVec3(pair.Value.LocalPosition),
+                        ["rot"] = WriteQuat(pair.Value.LocalRotation),
+                        ["scale"] = WriteVec3(pair.Value.LocalScale)
+                    });
+                }
+                var cArr = new JArray();
+                foreach (var pair in Components)
+                {
+                    cArr.Add(new JObject
+                    {
+                        ["id"] = pair.Key,
+                        ["type"] = pair.Value.TypeName ?? string.Empty,
+                        ["json"] = pair.Value.Json ?? string.Empty
+                    });
+                }
+                return new JObject
+                {
+                    ["root"] = RootRelativePath ?? string.Empty,
+                    ["transforms"] = tArr,
+                    ["components"] = cArr
+                };
+            }
+
+            public static SubtreeBaseline FromJson(JObject obj)
+            {
+                if (obj == null) return null;
+                var b = new SubtreeBaseline(obj["root"]?.Value<string>() ?? string.Empty);
+                if (obj["transforms"] is JArray tArr)
+                {
+                    foreach (var item in tArr.OfType<JObject>())
+                    {
+                        b.Transforms[item["id"]?.Value<int>() ?? 0] = new TransformNodeBaseline
+                        {
+                            Name = item["name"]?.Value<string>() ?? string.Empty,
+                            ActiveSelf = item["active"]?.Value<bool>() ?? true,
+                            ParentId = item["parentId"]?.Value<int>() ?? 0,
+                            SiblingIndex = item["sibling"]?.Value<int>() ?? 0,
+                            LocalPosition = ReadVec3(item["pos"]),
+                            LocalRotation = ReadQuat(item["rot"]),
+                            LocalScale = ReadVec3(item["scale"])
+                        };
+                    }
+                }
+                if (obj["components"] is JArray cArr)
+                {
+                    foreach (var item in cArr.OfType<JObject>())
+                    {
+                        b.Components[item["id"]?.Value<int>() ?? 0] = new ComponentBaseline
+                        {
+                            TypeName = item["type"]?.Value<string>() ?? string.Empty,
+                            Json = item["json"]?.Value<string>() ?? string.Empty
+                        };
+                    }
+                }
+                return b;
             }
         }
 
@@ -1259,6 +1744,38 @@ namespace VRCForge.Editor
                     serialized.ApplyModifiedPropertiesWithoutUndo();
                 }
             }
+
+            internal JObject ToJson()
+            {
+                var leavesObj = new JObject();
+                foreach (var pair in Leaves) leavesObj[pair.Key] = pair.Value.ToJson();
+                var arraysObj = new JObject();
+                foreach (var pair in Arrays) arraysObj[pair.Key] = pair.Value.ToJson();
+                return new JObject { ["leaves"] = leavesObj, ["arrays"] = arraysObj };
+            }
+
+            internal static SerializedStateSnapshot FromJson(JObject obj)
+            {
+                if (obj == null) return null;
+                var snap = new SerializedStateSnapshot();
+                if (obj["leaves"] is JObject leavesObj)
+                {
+                    foreach (var prop in leavesObj.Properties())
+                    {
+                        var leaf = SerializedLeafValue.FromJson(prop.Value as JObject);
+                        if (leaf != null) snap.Leaves[prop.Name] = leaf;
+                    }
+                }
+                if (obj["arrays"] is JObject arraysObj)
+                {
+                    foreach (var prop in arraysObj.Properties())
+                    {
+                        var arr = SerializedArrayValue.FromJson(prop.Value as JObject);
+                        if (arr != null) snap.Arrays[prop.Name] = arr;
+                    }
+                }
+                return snap;
+            }
         }
 
         internal sealed class SerializedArrayValue
@@ -1282,12 +1799,8 @@ namespace VRCForge.Editor
                 while (iter.Next(enterChildren) && !SerializedProperty.EqualContents(iter, end))
                 {
                     enterChildren = false;
-                    if (iter.propertyType == SerializedPropertyType.ArraySize)
-                    {
-                        leaves.Add(new KeyValuePair<string, SerializedLeafValue>(
-                            iter.propertyPath, SerializedLeafValue.Read(iter)));
-                    }
-                    else if (SerializedLeafValue.IsSupportedLeaf(iter.propertyType))
+                    if (iter.propertyType == SerializedPropertyType.ArraySize
+                        || SerializedLeafValue.IsSupportedLeaf(iter.propertyType))
                     {
                         leaves.Add(new KeyValuePair<string, SerializedLeafValue>(
                             iter.propertyPath, SerializedLeafValue.Read(iter)));
@@ -1307,14 +1820,8 @@ namespace VRCForge.Editor
                 if (a.Size != b.Size || a.ElementLeaves.Count != b.ElementLeaves.Count) return false;
                 for (var i = 0; i < a.ElementLeaves.Count; i++)
                 {
-                    if (!string.Equals(a.ElementLeaves[i].Key, b.ElementLeaves[i].Key, StringComparison.Ordinal))
-                    {
-                        return false;
-                    }
-                    if (!SerializedLeafValue.AreEqual(a.ElementLeaves[i].Value, b.ElementLeaves[i].Value))
-                    {
-                        return false;
-                    }
+                    if (!string.Equals(a.ElementLeaves[i].Key, b.ElementLeaves[i].Key, StringComparison.Ordinal)) return false;
+                    if (!SerializedLeafValue.AreEqual(a.ElementLeaves[i].Value, b.ElementLeaves[i].Value)) return false;
                 }
                 return true;
             }
@@ -1328,10 +1835,7 @@ namespace VRCForge.Editor
                 foreach (var item in ElementLeaves)
                 {
                     var child = serialized.FindProperty(item.Key);
-                    if (child == null)
-                    {
-                        continue;
-                    }
+                    if (child == null) continue;
                     if (child.propertyType == SerializedPropertyType.ArraySize)
                     {
                         child.intValue = item.Value.IntValue;
@@ -1341,6 +1845,32 @@ namespace VRCForge.Editor
                         item.Value.Write(child);
                     }
                 }
+            }
+
+            public JObject ToJson()
+            {
+                var items = new JArray();
+                foreach (var pair in ElementLeaves)
+                {
+                    items.Add(new JObject { ["k"] = pair.Key, ["v"] = pair.Value.ToJson() });
+                }
+                return new JObject { ["size"] = Size, ["elements"] = items };
+            }
+
+            public static SerializedArrayValue FromJson(JObject obj)
+            {
+                if (obj == null) return null;
+                var list = new List<KeyValuePair<string, SerializedLeafValue>>();
+                if (obj["elements"] is JArray arr)
+                {
+                    foreach (var item in arr.OfType<JObject>())
+                    {
+                        list.Add(new KeyValuePair<string, SerializedLeafValue>(
+                            item["k"]?.Value<string>() ?? string.Empty,
+                            SerializedLeafValue.FromJson(item["v"] as JObject)));
+                    }
+                }
+                return new SerializedArrayValue(obj["size"]?.Value<int>() ?? 0, list);
             }
         }
 
@@ -1365,13 +1895,15 @@ namespace VRCForge.Editor
             public Vector3Int Vector3IntValue;
             public RectInt RectIntValue;
             public BoundsInt BoundsIntValue;
-            public UnityEngine.Object ObjectValue;
+            public ObjectRef ObjectRefValue;
             public Keyframe[] CurveKeys;
             public WrapMode CurvePreWrap;
             public WrapMode CurvePostWrap;
             public GradientColorKey[] GradientColors;
             public GradientAlphaKey[] GradientAlphas;
             public GradientMode GradientMode;
+
+            public UnityEngine.Object ObjectValue => ObjectRefValue.Resolve<UnityEngine.Object>();
 
             public static bool IsSupportedLeaf(SerializedPropertyType type)
             {
@@ -1415,67 +1947,33 @@ namespace VRCForge.Editor
                 };
                 switch (prop.propertyType)
                 {
-                    case SerializedPropertyType.Boolean:
-                        v.BoolValue = prop.boolValue;
-                        break;
+                    case SerializedPropertyType.Boolean: v.BoolValue = prop.boolValue; break;
                     case SerializedPropertyType.Integer:
                         if (v.RawNumericType == "long" || v.RawNumericType == "ulong") v.LongValue = prop.longValue;
                         else v.IntValue = prop.intValue;
                         break;
                     case SerializedPropertyType.ArraySize:
                     case SerializedPropertyType.LayerMask:
-                    case SerializedPropertyType.Character:
-                        v.IntValue = prop.intValue;
-                        break;
-                    case SerializedPropertyType.Enum:
-                        v.IntValue = prop.enumValueIndex;
-                        break;
+                    case SerializedPropertyType.Character: v.IntValue = prop.intValue; break;
+                    case SerializedPropertyType.Enum: v.IntValue = prop.enumValueIndex; break;
                     case SerializedPropertyType.Float:
                         if (v.RawNumericType == "double") v.DoubleValue = prop.doubleValue;
                         else v.FloatValue = prop.floatValue;
                         break;
-                    case SerializedPropertyType.String:
-                        v.StringValue = prop.stringValue;
-                        break;
-                    case SerializedPropertyType.Color:
-                        v.ColorValue = prop.colorValue;
-                        break;
-                    case SerializedPropertyType.Vector2:
-                        v.Vector2Value = prop.vector2Value;
-                        break;
-                    case SerializedPropertyType.Vector3:
-                        v.Vector3Value = prop.vector3Value;
-                        break;
-                    case SerializedPropertyType.Vector4:
-                        v.Vector4Value = prop.vector4Value;
-                        break;
-                    case SerializedPropertyType.Quaternion:
-                        v.QuaternionValue = prop.quaternionValue;
-                        break;
-                    case SerializedPropertyType.Rect:
-                        v.RectValue = prop.rectValue;
-                        break;
-                    case SerializedPropertyType.Bounds:
-                        v.BoundsValue = prop.boundsValue;
-                        break;
-                    case SerializedPropertyType.Vector2Int:
-                        v.Vector2IntValue = prop.vector2IntValue;
-                        break;
-                    case SerializedPropertyType.Vector3Int:
-                        v.Vector3IntValue = prop.vector3IntValue;
-                        break;
-                    case SerializedPropertyType.RectInt:
-                        v.RectIntValue = prop.rectIntValue;
-                        break;
-                    case SerializedPropertyType.BoundsInt:
-                        v.BoundsIntValue = prop.boundsIntValue;
-                        break;
-                    case SerializedPropertyType.ObjectReference:
-                        v.ObjectValue = prop.objectReferenceValue;
-                        break;
-                    case SerializedPropertyType.ExposedReference:
-                        v.ObjectValue = prop.exposedReferenceValue;
-                        break;
+                    case SerializedPropertyType.String: v.StringValue = prop.stringValue; break;
+                    case SerializedPropertyType.Color: v.ColorValue = prop.colorValue; break;
+                    case SerializedPropertyType.Vector2: v.Vector2Value = prop.vector2Value; break;
+                    case SerializedPropertyType.Vector3: v.Vector3Value = prop.vector3Value; break;
+                    case SerializedPropertyType.Vector4: v.Vector4Value = prop.vector4Value; break;
+                    case SerializedPropertyType.Quaternion: v.QuaternionValue = prop.quaternionValue; break;
+                    case SerializedPropertyType.Rect: v.RectValue = prop.rectValue; break;
+                    case SerializedPropertyType.Bounds: v.BoundsValue = prop.boundsValue; break;
+                    case SerializedPropertyType.Vector2Int: v.Vector2IntValue = prop.vector2IntValue; break;
+                    case SerializedPropertyType.Vector3Int: v.Vector3IntValue = prop.vector3IntValue; break;
+                    case SerializedPropertyType.RectInt: v.RectIntValue = prop.rectIntValue; break;
+                    case SerializedPropertyType.BoundsInt: v.BoundsIntValue = prop.boundsIntValue; break;
+                    case SerializedPropertyType.ObjectReference: v.ObjectRefValue = ObjectRef.From(prop.objectReferenceValue); break;
+                    case SerializedPropertyType.ExposedReference: v.ObjectRefValue = ObjectRef.From(prop.exposedReferenceValue); break;
                     case SerializedPropertyType.AnimationCurve:
                         var curve = prop.animationCurveValue;
                         if (curve != null)
@@ -1502,67 +2000,33 @@ namespace VRCForge.Editor
             {
                 switch (PropertyType)
                 {
-                    case SerializedPropertyType.Boolean:
-                        prop.boolValue = BoolValue;
-                        break;
+                    case SerializedPropertyType.Boolean: prop.boolValue = BoolValue; break;
                     case SerializedPropertyType.Integer:
                         if (RawNumericType == "long" || RawNumericType == "ulong") prop.longValue = LongValue;
                         else prop.intValue = IntValue;
                         break;
                     case SerializedPropertyType.ArraySize:
                     case SerializedPropertyType.LayerMask:
-                    case SerializedPropertyType.Character:
-                        prop.intValue = IntValue;
-                        break;
-                    case SerializedPropertyType.Enum:
-                        prop.enumValueIndex = IntValue;
-                        break;
+                    case SerializedPropertyType.Character: prop.intValue = IntValue; break;
+                    case SerializedPropertyType.Enum: prop.enumValueIndex = IntValue; break;
                     case SerializedPropertyType.Float:
                         if (RawNumericType == "double") prop.doubleValue = DoubleValue;
                         else prop.floatValue = FloatValue;
                         break;
-                    case SerializedPropertyType.String:
-                        prop.stringValue = StringValue;
-                        break;
-                    case SerializedPropertyType.Color:
-                        prop.colorValue = ColorValue;
-                        break;
-                    case SerializedPropertyType.Vector2:
-                        prop.vector2Value = Vector2Value;
-                        break;
-                    case SerializedPropertyType.Vector3:
-                        prop.vector3Value = Vector3Value;
-                        break;
-                    case SerializedPropertyType.Vector4:
-                        prop.vector4Value = Vector4Value;
-                        break;
-                    case SerializedPropertyType.Quaternion:
-                        prop.quaternionValue = QuaternionValue;
-                        break;
-                    case SerializedPropertyType.Rect:
-                        prop.rectValue = RectValue;
-                        break;
-                    case SerializedPropertyType.Bounds:
-                        prop.boundsValue = BoundsValue;
-                        break;
-                    case SerializedPropertyType.Vector2Int:
-                        prop.vector2IntValue = Vector2IntValue;
-                        break;
-                    case SerializedPropertyType.Vector3Int:
-                        prop.vector3IntValue = Vector3IntValue;
-                        break;
-                    case SerializedPropertyType.RectInt:
-                        prop.rectIntValue = RectIntValue;
-                        break;
-                    case SerializedPropertyType.BoundsInt:
-                        prop.boundsIntValue = BoundsIntValue;
-                        break;
-                    case SerializedPropertyType.ObjectReference:
-                        prop.objectReferenceValue = ObjectValue;
-                        break;
-                    case SerializedPropertyType.ExposedReference:
-                        prop.exposedReferenceValue = ObjectValue;
-                        break;
+                    case SerializedPropertyType.String: prop.stringValue = StringValue; break;
+                    case SerializedPropertyType.Color: prop.colorValue = ColorValue; break;
+                    case SerializedPropertyType.Vector2: prop.vector2Value = Vector2Value; break;
+                    case SerializedPropertyType.Vector3: prop.vector3Value = Vector3Value; break;
+                    case SerializedPropertyType.Vector4: prop.vector4Value = Vector4Value; break;
+                    case SerializedPropertyType.Quaternion: prop.quaternionValue = QuaternionValue; break;
+                    case SerializedPropertyType.Rect: prop.rectValue = RectValue; break;
+                    case SerializedPropertyType.Bounds: prop.boundsValue = BoundsValue; break;
+                    case SerializedPropertyType.Vector2Int: prop.vector2IntValue = Vector2IntValue; break;
+                    case SerializedPropertyType.Vector3Int: prop.vector3IntValue = Vector3IntValue; break;
+                    case SerializedPropertyType.RectInt: prop.rectIntValue = RectIntValue; break;
+                    case SerializedPropertyType.BoundsInt: prop.boundsIntValue = BoundsIntValue; break;
+                    case SerializedPropertyType.ObjectReference: prop.objectReferenceValue = ObjectValue; break;
+                    case SerializedPropertyType.ExposedReference: prop.exposedReferenceValue = ObjectValue; break;
                     case SerializedPropertyType.AnimationCurve:
                         if (CurveKeys != null)
                         {
@@ -1598,8 +2062,7 @@ namespace VRCForge.Editor
                     case SerializedPropertyType.ArraySize:
                     case SerializedPropertyType.LayerMask:
                     case SerializedPropertyType.Character:
-                    case SerializedPropertyType.Enum:
-                        return a.IntValue == b.IntValue;
+                    case SerializedPropertyType.Enum: return a.IntValue == b.IntValue;
                     case SerializedPropertyType.Float:
                         return a.RawNumericType == "double"
                             ? Math.Abs(a.DoubleValue - b.DoubleValue) <= 1e-9d
@@ -1614,36 +2077,25 @@ namespace VRCForge.Editor
                     case SerializedPropertyType.Vector2:
                         return Mathf.Abs(a.Vector2Value.x - b.Vector2Value.x) <= 1e-4f
                             && Mathf.Abs(a.Vector2Value.y - b.Vector2Value.y) <= 1e-4f;
-                    case SerializedPropertyType.Vector3:
-                        return VectorsApproxEqual(a.Vector3Value, b.Vector3Value);
+                    case SerializedPropertyType.Vector3: return VectorsApproxEqual(a.Vector3Value, b.Vector3Value);
                     case SerializedPropertyType.Vector4:
                         return Mathf.Abs(a.Vector4Value.x - b.Vector4Value.x) <= 1e-4f
                             && Mathf.Abs(a.Vector4Value.y - b.Vector4Value.y) <= 1e-4f
                             && Mathf.Abs(a.Vector4Value.z - b.Vector4Value.z) <= 1e-4f
                             && Mathf.Abs(a.Vector4Value.w - b.Vector4Value.w) <= 1e-4f;
-                    case SerializedPropertyType.Quaternion:
-                        return QuaternionsApproxEqual(a.QuaternionValue, b.QuaternionValue);
-                    case SerializedPropertyType.Rect:
-                        return a.RectValue.Equals(b.RectValue);
-                    case SerializedPropertyType.Bounds:
-                        return a.BoundsValue.Equals(b.BoundsValue);
-                    case SerializedPropertyType.Vector2Int:
-                        return a.Vector2IntValue.Equals(b.Vector2IntValue);
-                    case SerializedPropertyType.Vector3Int:
-                        return a.Vector3IntValue.Equals(b.Vector3IntValue);
-                    case SerializedPropertyType.RectInt:
-                        return a.RectIntValue.Equals(b.RectIntValue);
-                    case SerializedPropertyType.BoundsInt:
-                        return a.BoundsIntValue.Equals(b.BoundsIntValue);
+                    case SerializedPropertyType.Quaternion: return QuaternionsApproxEqual(a.QuaternionValue, b.QuaternionValue);
+                    case SerializedPropertyType.Rect: return a.RectValue.Equals(b.RectValue);
+                    case SerializedPropertyType.Bounds: return a.BoundsValue.Equals(b.BoundsValue);
+                    case SerializedPropertyType.Vector2Int: return a.Vector2IntValue.Equals(b.Vector2IntValue);
+                    case SerializedPropertyType.Vector3Int: return a.Vector3IntValue.Equals(b.Vector3IntValue);
+                    case SerializedPropertyType.RectInt: return a.RectIntValue.Equals(b.RectIntValue);
+                    case SerializedPropertyType.BoundsInt: return a.BoundsIntValue.Equals(b.BoundsIntValue);
                     case SerializedPropertyType.ObjectReference:
                     case SerializedPropertyType.ExposedReference:
-                        return a.ObjectValue == b.ObjectValue;
-                    case SerializedPropertyType.AnimationCurve:
-                        return CurvesEqual(a, b);
-                    case SerializedPropertyType.Gradient:
-                        return GradientsEqual(a, b);
-                    default:
-                        return false;
+                        return a.ObjectRefValue.InstanceId == b.ObjectRefValue.InstanceId && a.ObjectValue == b.ObjectValue;
+                    case SerializedPropertyType.AnimationCurve: return CurvesEqual(a, b);
+                    case SerializedPropertyType.Gradient: return GradientsEqual(a, b);
+                    default: return false;
                 }
             }
 
@@ -1681,10 +2133,159 @@ namespace VRCForge.Editor
                 }
                 return true;
             }
+
+            public JObject ToJson()
+            {
+                var obj = new JObject
+                {
+                    ["pt"] = (int)PropertyType,
+                    ["nt"] = RawNumericType ?? string.Empty
+                };
+                switch (PropertyType)
+                {
+                    case SerializedPropertyType.Boolean: obj["b"] = BoolValue; break;
+                    case SerializedPropertyType.Integer:
+                        if (RawNumericType == "long" || RawNumericType == "ulong") obj["l"] = LongValue;
+                        else obj["i"] = IntValue;
+                        break;
+                    case SerializedPropertyType.ArraySize:
+                    case SerializedPropertyType.LayerMask:
+                    case SerializedPropertyType.Character:
+                    case SerializedPropertyType.Enum: obj["i"] = IntValue; break;
+                    case SerializedPropertyType.Float:
+                        if (RawNumericType == "double") obj["d"] = DoubleValue;
+                        else obj["f"] = FloatValue;
+                        break;
+                    case SerializedPropertyType.String: obj["s"] = StringValue; break;
+                    case SerializedPropertyType.Color: obj["c"] = WriteColor(ColorValue); break;
+                    case SerializedPropertyType.Vector2: obj["v2"] = WriteVec2(Vector2Value); break;
+                    case SerializedPropertyType.Vector3: obj["v3"] = WriteVec3(Vector3Value); break;
+                    case SerializedPropertyType.Vector4: obj["v4"] = WriteVec4(Vector4Value); break;
+                    case SerializedPropertyType.Quaternion: obj["q"] = WriteQuat(QuaternionValue); break;
+                    case SerializedPropertyType.Rect: obj["r"] = WriteRect(RectValue); break;
+                    case SerializedPropertyType.Bounds: obj["bo"] = WriteBounds(BoundsValue); break;
+                    case SerializedPropertyType.Vector2Int: obj["v2i"] = WriteVec2Int(Vector2IntValue); break;
+                    case SerializedPropertyType.Vector3Int: obj["v3i"] = WriteVec3Int(Vector3IntValue); break;
+                    case SerializedPropertyType.RectInt: obj["ri"] = WriteRectInt(RectIntValue); break;
+                    case SerializedPropertyType.BoundsInt: obj["bi"] = WriteBoundsInt(BoundsIntValue); break;
+                    case SerializedPropertyType.ObjectReference:
+                    case SerializedPropertyType.ExposedReference:
+                        obj["or"] = ObjectRefValue.ToJson();
+                        break;
+                    case SerializedPropertyType.AnimationCurve:
+                        obj["pre"] = (int)CurvePreWrap;
+                        obj["post"] = (int)CurvePostWrap;
+                        var keys = new JArray();
+                        if (CurveKeys != null)
+                        {
+                            foreach (var k in CurveKeys)
+                            {
+                                keys.Add(new JArray(k.time, k.value, k.inTangent, k.outTangent, k.inWeight, k.outWeight, (int)k.weightedMode));
+                            }
+                        }
+                        obj["keys"] = keys;
+                        break;
+                    case SerializedPropertyType.Gradient:
+                        obj["gm"] = (int)GradientMode;
+                        var ck = new JArray();
+                        if (GradientColors != null)
+                        {
+                            foreach (var c in GradientColors) ck.Add(new JObject { ["c"] = WriteColor(c.color), ["t"] = c.time });
+                        }
+                        var ak = new JArray();
+                        if (GradientAlphas != null)
+                        {
+                            foreach (var a in GradientAlphas) ak.Add(new JObject { ["a"] = a.alpha, ["t"] = a.time });
+                        }
+                        obj["ck"] = ck;
+                        obj["ak"] = ak;
+                        break;
+                }
+                return obj;
+            }
+
+            public static SerializedLeafValue FromJson(JObject obj)
+            {
+                if (obj == null) return null;
+                var v = new SerializedLeafValue
+                {
+                    PropertyType = (SerializedPropertyType)(obj["pt"]?.Value<int>() ?? 0),
+                    RawNumericType = obj["nt"]?.Value<string>() ?? string.Empty
+                };
+                switch (v.PropertyType)
+                {
+                    case SerializedPropertyType.Boolean: v.BoolValue = obj["b"]?.Value<bool>() ?? false; break;
+                    case SerializedPropertyType.Integer:
+                        if (v.RawNumericType == "long" || v.RawNumericType == "ulong") v.LongValue = obj["l"]?.Value<long>() ?? 0L;
+                        else v.IntValue = obj["i"]?.Value<int>() ?? 0;
+                        break;
+                    case SerializedPropertyType.ArraySize:
+                    case SerializedPropertyType.LayerMask:
+                    case SerializedPropertyType.Character:
+                    case SerializedPropertyType.Enum: v.IntValue = obj["i"]?.Value<int>() ?? 0; break;
+                    case SerializedPropertyType.Float:
+                        if (v.RawNumericType == "double") v.DoubleValue = obj["d"]?.Value<double>() ?? 0d;
+                        else v.FloatValue = obj["f"]?.Value<float>() ?? 0f;
+                        break;
+                    case SerializedPropertyType.String: v.StringValue = obj["s"]?.Value<string>(); break;
+                    case SerializedPropertyType.Color: v.ColorValue = ReadColor(obj["c"]); break;
+                    case SerializedPropertyType.Vector2: v.Vector2Value = ReadVec2(obj["v2"]); break;
+                    case SerializedPropertyType.Vector3: v.Vector3Value = ReadVec3(obj["v3"]); break;
+                    case SerializedPropertyType.Vector4: v.Vector4Value = ReadVec4(obj["v4"]); break;
+                    case SerializedPropertyType.Quaternion: v.QuaternionValue = ReadQuat(obj["q"]); break;
+                    case SerializedPropertyType.Rect: v.RectValue = ReadRect(obj["r"]); break;
+                    case SerializedPropertyType.Bounds: v.BoundsValue = ReadBounds(obj["bo"]); break;
+                    case SerializedPropertyType.Vector2Int: v.Vector2IntValue = ReadVec2Int(obj["v2i"]); break;
+                    case SerializedPropertyType.Vector3Int: v.Vector3IntValue = ReadVec3Int(obj["v3i"]); break;
+                    case SerializedPropertyType.RectInt: v.RectIntValue = ReadRectInt(obj["ri"]); break;
+                    case SerializedPropertyType.BoundsInt: v.BoundsIntValue = ReadBoundsInt(obj["bi"]); break;
+                    case SerializedPropertyType.ObjectReference:
+                    case SerializedPropertyType.ExposedReference:
+                        v.ObjectRefValue = ObjectRef.FromJson(obj["or"] as JObject);
+                        break;
+                    case SerializedPropertyType.AnimationCurve:
+                        v.CurvePreWrap = (WrapMode)(obj["pre"]?.Value<int>() ?? 0);
+                        v.CurvePostWrap = (WrapMode)(obj["post"]?.Value<int>() ?? 0);
+                        if (obj["keys"] is JArray keys)
+                        {
+                            var ks = new List<Keyframe>(keys.Count);
+                            foreach (var item in keys.OfType<JArray>())
+                            {
+                                if (item.Count < 4) continue;
+                                var kf = new Keyframe((float)item[0], (float)item[1], (float)item[2], (float)item[3]);
+                                if (item.Count >= 7)
+                                {
+                                    kf.inWeight = (float)item[4];
+                                    kf.outWeight = (float)item[5];
+                                    kf.weightedMode = (WeightedMode)(int)item[6];
+                                }
+                                ks.Add(kf);
+                            }
+                            v.CurveKeys = ks.ToArray();
+                        }
+                        break;
+                    case SerializedPropertyType.Gradient:
+                        v.GradientMode = (GradientMode)(obj["gm"]?.Value<int>() ?? 0);
+                        if (obj["ck"] is JArray ck)
+                        {
+                            v.GradientColors = ck.OfType<JObject>()
+                                .Select(c => new GradientColorKey(ReadColor(c["c"]), c["t"]?.Value<float>() ?? 0f))
+                                .ToArray();
+                        }
+                        if (obj["ak"] is JArray ak)
+                        {
+                            v.GradientAlphas = ak.OfType<JObject>()
+                                .Select(a => new GradientAlphaKey(a["a"]?.Value<float>() ?? 1f, a["t"]?.Value<float>() ?? 0f))
+                                .ToArray();
+                        }
+                        break;
+                }
+                return v;
+            }
         }
 
         // ------------------------------------------------------------------
-        // Mutation Records
+        // Mutation Records (Object IDs Persisted in SessionState)
         // ------------------------------------------------------------------
 
         private abstract class MutationRecord
@@ -1697,20 +2298,62 @@ namespace VRCForge.Editor
             }
             public virtual void DisposeSnapshots() { }
             public abstract void ApplyRollback(RollbackExecutionContext context);
+            public abstract JObject ToJson();
+
+            public static MutationRecord FromJson(JObject obj)
+            {
+                if (obj == null) return null;
+                switch (obj["kind"]?.Value<string>())
+                {
+                    case "created_go": return CreatedGameObjectRecord.FromJson(obj);
+                    case "deleted_go": return DeletedGameObjectRecord.FromJson(obj);
+                    case "go_name": return GameObjectNameRecord.FromJson(obj);
+                    case "go_active": return GameObjectActiveRecord.FromJson(obj);
+                    case "go_parent": return GameObjectParentRecord.FromJson(obj);
+                    case "created_comp": return CreatedComponentRecord.FromJson(obj);
+                    case "removed_comp": return RemovedComponentRecord.FromJson(obj);
+                    case "comp_prop": return ComponentPropertyRecord.FromJson(obj);
+                    case "blendshape": return BlendshapeWeightRecord.FromJson(obj);
+                    case "mat_slot": return MaterialSlotRecord.FromJson(obj);
+                    case "mesh_bone": return SkinnedMeshBoneRecord.FromJson(obj);
+                    case "comp_diff": return ComponentSerializedDiffRecord.FromJson(obj);
+                    case "unpack_prefab": return UnpackedPrefabRecord.FromJson(obj);
+                    case "subtree_snap": return HierarchySubtreeSnapshotRecord.FromJson(obj);
+                    default: return null;
+                }
+            }
         }
 
         private sealed class CreatedGameObjectRecord : MutationRecord
         {
-            private readonly GameObject _target;
+            private readonly int _targetId;
             private readonly string _targetPath;
             private readonly SubtreeBaseline _baseline;
 
             public CreatedGameObjectRecord(GameObject target)
+                : this(target.GetInstanceID(), ComponentCrudCore.GetHierarchyPath(target.transform), SubtreeBaseline.Capture(target))
             {
-                _target = target;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(target.transform);
-                _baseline = SubtreeBaseline.Capture(target);
             }
+
+            private CreatedGameObjectRecord(int targetId, string targetPath, SubtreeBaseline baseline)
+            {
+                _targetId = targetId;
+                _targetPath = targetPath ?? string.Empty;
+                _baseline = baseline;
+            }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "created_go",
+                ["targetId"] = _targetId,
+                ["targetPath"] = _targetPath,
+                ["baseline"] = _baseline?.ToJson()
+            };
+
+            public new static CreatedGameObjectRecord FromJson(JObject obj) => new CreatedGameObjectRecord(
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["targetPath"]?.Value<string>() ?? string.Empty,
+                SubtreeBaseline.FromJson(obj["baseline"] as JObject));
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
@@ -1728,7 +2371,7 @@ namespace VRCForge.Editor
                 }
                 else
                 {
-                    current = _target;
+                    current = ResolveByInstanceId(_targetId) as GameObject;
                 }
 
                 if (current == null)
@@ -1761,7 +2404,7 @@ namespace VRCForge.Editor
         private sealed class DeletedGameObjectRecord : MutationRecord
         {
             private readonly StructuralSnapshotHandle _snapshot;
-            private readonly Transform _originalParent;
+            private readonly int _originalParentId;
             private readonly string _originalParentPath;
             private readonly int _originalSiblingIndex;
             private readonly string _originalPath;
@@ -1782,9 +2425,34 @@ namespace VRCForge.Editor
                 Vector3 originalLocalPos,
                 Quaternion originalLocalRot,
                 Vector3 originalLocalScale)
+                : this(
+                    snapshot,
+                    originalParent != null ? originalParent.GetInstanceID() : 0,
+                    originalParentPath,
+                    originalSiblingIndex,
+                    originalPath,
+                    originalName,
+                    originalActiveSelf,
+                    originalLocalPos,
+                    originalLocalRot,
+                    originalLocalScale)
+            {
+            }
+
+            private DeletedGameObjectRecord(
+                StructuralSnapshotHandle snapshot,
+                int originalParentId,
+                string originalParentPath,
+                int originalSiblingIndex,
+                string originalPath,
+                string originalName,
+                bool originalActiveSelf,
+                Vector3 originalLocalPos,
+                Quaternion originalLocalRot,
+                Vector3 originalLocalScale)
             {
                 _snapshot = snapshot;
-                _originalParent = originalParent;
+                _originalParentId = originalParentId;
                 _originalParentPath = originalParentPath ?? string.Empty;
                 _originalSiblingIndex = originalSiblingIndex;
                 _originalPath = originalPath ?? string.Empty;
@@ -1794,6 +2462,33 @@ namespace VRCForge.Editor
                 _originalLocalRot = originalLocalRot;
                 _originalLocalScale = originalLocalScale;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "deleted_go",
+                ["snapshot"] = _snapshot?.ToJson(),
+                ["parentId"] = _originalParentId,
+                ["parentPath"] = _originalParentPath,
+                ["sibling"] = _originalSiblingIndex,
+                ["originalPath"] = _originalPath,
+                ["originalName"] = _originalName,
+                ["active"] = _originalActiveSelf,
+                ["pos"] = WriteVec3(_originalLocalPos),
+                ["rot"] = WriteQuat(_originalLocalRot),
+                ["scale"] = WriteVec3(_originalLocalScale)
+            };
+
+            public new static DeletedGameObjectRecord FromJson(JObject obj) => new DeletedGameObjectRecord(
+                StructuralSnapshotHandle.FromJson(obj["snapshot"] as JObject),
+                obj["parentId"]?.Value<int>() ?? 0,
+                obj["parentPath"]?.Value<string>() ?? string.Empty,
+                obj["sibling"]?.Value<int>() ?? 0,
+                obj["originalPath"]?.Value<string>() ?? string.Empty,
+                obj["originalName"]?.Value<string>() ?? string.Empty,
+                obj["active"]?.Value<bool>() ?? true,
+                ReadVec3(obj["pos"]),
+                ReadQuat(obj["rot"]),
+                ReadVec3(obj["scale"]));
 
             public override int LiveSnapshotCount => _snapshot != null && _snapshot.IsLive ? 1 : 0;
 
@@ -1815,15 +2510,16 @@ namespace VRCForge.Editor
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (!string.IsNullOrEmpty(_originalParentPath) && _originalParent == null)
+                var originalParent = _originalParentId != 0 ? ResolveByInstanceId(_originalParentId) as Transform : null;
+                if (!string.IsNullOrEmpty(_originalParentPath) && originalParent == null)
                 {
                     context.AddSkipped("deleted_gameobject", _originalPath, "original_parent_deleted_by_user");
                     return;
                 }
 
-                var targetScene = _originalParent != null ? _originalParent.gameObject.scene : context.DefaultScene;
-                var occupied = _originalParent != null
-                    ? FindDirectChild(_originalParent, _originalName)
+                var targetScene = originalParent != null ? originalParent.gameObject.scene : context.DefaultScene;
+                var occupied = originalParent != null
+                    ? FindDirectChild(originalParent, _originalName)
                     : FindChildWithSameNameAtRoot(targetScene, _originalName);
                 if (occupied != null)
                 {
@@ -1854,13 +2550,13 @@ namespace VRCForge.Editor
                     }
                 }
 
-                restored.transform.SetParent(_originalParent, false);
+                restored.transform.SetParent(originalParent, false);
                 restored.name = _originalName;
                 restored.transform.localPosition = _originalLocalPos;
                 restored.transform.localRotation = _originalLocalRot;
                 restored.transform.localScale = _originalLocalScale;
                 restored.SetActive(_originalActiveSelf);
-                var siblingCount = _originalParent != null ? _originalParent.childCount : targetScene.rootCount;
+                var siblingCount = originalParent != null ? originalParent.childCount : targetScene.rootCount;
                 restored.transform.SetSiblingIndex(Mathf.Clamp(_originalSiblingIndex, 0, Math.Max(0, siblingCount - 1)));
                 Undo.RegisterCreatedObjectUndo(restored, "VRCForge: Restore Deleted GameObject");
                 EditorUtility.SetDirty(restored);
@@ -1871,96 +2567,138 @@ namespace VRCForge.Editor
 
         private sealed class GameObjectNameRecord : MutationRecord
         {
-            private readonly GameObject _target;
+            private readonly int _targetId;
             private readonly string _beforeName;
             private readonly string _agentWrittenName;
             private readonly string _targetPath;
 
             public GameObjectNameRecord(GameObject target, string beforeName, string agentWrittenName)
+                : this(target.GetInstanceID(), beforeName, agentWrittenName, ComponentCrudCore.GetHierarchyPath(target.transform))
             {
-                _target = target;
+            }
+
+            private GameObjectNameRecord(int targetId, string beforeName, string agentWrittenName, string targetPath)
+            {
+                _targetId = targetId;
                 _beforeName = beforeName;
                 _agentWrittenName = agentWrittenName;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(target.transform);
+                _targetPath = targetPath ?? string.Empty;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "go_name",
+                ["targetId"] = _targetId,
+                ["beforeName"] = _beforeName ?? string.Empty,
+                ["agentWrittenName"] = _agentWrittenName ?? string.Empty,
+                ["targetPath"] = _targetPath
+            };
+
+            public new static GameObjectNameRecord FromJson(JObject obj) => new GameObjectNameRecord(
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["beforeName"]?.Value<string>() ?? string.Empty,
+                obj["agentWrittenName"]?.Value<string>() ?? string.Empty,
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_target == null)
+                var target = ResolveByInstanceId(_targetId) as GameObject;
+                if (target == null)
                 {
                     context.AddSkipped("gameobject_name", _targetPath, "object_deleted_by_user");
                     return;
                 }
-                if (!string.Equals(_target.name, _agentWrittenName, StringComparison.Ordinal))
+                if (!string.Equals(target.name, _agentWrittenName, StringComparison.Ordinal))
                 {
                     context.AddSkipped("gameobject_name", _targetPath, "field_modified_by_user", new JObject
                     {
                         ["field"] = "name",
                         ["beforeValue"] = _beforeName,
                         ["agentWrittenValue"] = _agentWrittenName,
-                        ["currentValue"] = _target.name
+                        ["currentValue"] = target.name
                     });
                     return;
                 }
-                Undo.RecordObject(_target, "Rollback GameObject Name");
-                _target.name = _beforeName;
-                EditorUtility.SetDirty(_target);
-                context.TouchedScenes.Add(_target.scene);
-                context.AddReverted("gameobject_name", ComponentCrudCore.GetHierarchyPath(_target.transform), $"Restored name '{_agentWrittenName}' -> '{_beforeName}'.");
+                Undo.RecordObject(target, "Rollback GameObject Name");
+                target.name = _beforeName;
+                EditorUtility.SetDirty(target);
+                context.TouchedScenes.Add(target.scene);
+                context.AddReverted("gameobject_name", ComponentCrudCore.GetHierarchyPath(target.transform), $"Restored name '{_agentWrittenName}' -> '{_beforeName}'.");
             }
         }
 
         private sealed class GameObjectActiveRecord : MutationRecord
         {
-            private readonly GameObject _target;
+            private readonly int _targetId;
             private readonly bool _beforeActive;
             private readonly bool _agentWrittenActive;
             private readonly string _targetPath;
 
             public GameObjectActiveRecord(GameObject target, bool beforeActive, bool agentWrittenActive)
+                : this(target.GetInstanceID(), beforeActive, agentWrittenActive, ComponentCrudCore.GetHierarchyPath(target.transform))
             {
-                _target = target;
+            }
+
+            private GameObjectActiveRecord(int targetId, bool beforeActive, bool agentWrittenActive, string targetPath)
+            {
+                _targetId = targetId;
                 _beforeActive = beforeActive;
                 _agentWrittenActive = agentWrittenActive;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(target.transform);
+                _targetPath = targetPath ?? string.Empty;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "go_active",
+                ["targetId"] = _targetId,
+                ["beforeActive"] = _beforeActive,
+                ["agentWrittenActive"] = _agentWrittenActive,
+                ["targetPath"] = _targetPath
+            };
+
+            public new static GameObjectActiveRecord FromJson(JObject obj) => new GameObjectActiveRecord(
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["beforeActive"]?.Value<bool>() ?? true,
+                obj["agentWrittenActive"]?.Value<bool>() ?? true,
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_target == null)
+                var target = ResolveByInstanceId(_targetId) as GameObject;
+                if (target == null)
                 {
                     context.AddSkipped("gameobject_active", _targetPath, "object_deleted_by_user");
                     return;
                 }
-                if (_target.activeSelf != _agentWrittenActive)
+                if (target.activeSelf != _agentWrittenActive)
                 {
                     context.AddSkipped("gameobject_active", _targetPath, "field_modified_by_user", new JObject
                     {
                         ["field"] = "activeSelf",
                         ["beforeValue"] = _beforeActive,
                         ["agentWrittenValue"] = _agentWrittenActive,
-                        ["currentValue"] = _target.activeSelf
+                        ["currentValue"] = target.activeSelf
                     });
                     return;
                 }
-                Undo.RecordObject(_target, "Rollback GameObject Active");
-                _target.SetActive(_beforeActive);
-                EditorUtility.SetDirty(_target);
-                context.TouchedScenes.Add(_target.scene);
+                Undo.RecordObject(target, "Rollback GameObject Active");
+                target.SetActive(_beforeActive);
+                EditorUtility.SetDirty(target);
+                context.TouchedScenes.Add(target.scene);
                 context.AddReverted("gameobject_active", _targetPath, $"Restored activeSelf {_agentWrittenActive} -> {_beforeActive}.");
             }
         }
 
         private sealed class GameObjectParentRecord : MutationRecord
         {
-            private readonly GameObject _target;
-            private readonly Transform _beforeParent;
+            private readonly int _targetId;
+            private readonly int _beforeParentId;
             private readonly string _beforeParentPath;
             private readonly int _beforeSiblingIndex;
             private readonly Vector3 _beforeLocalPos;
             private readonly Quaternion _beforeLocalRot;
             private readonly Vector3 _beforeLocalScale;
-            private readonly Transform _agentParent;
+            private readonly int _agentParentId;
             private readonly int _agentSiblingIndex;
             private readonly Vector3 _agentLocalPos;
             private readonly Quaternion _agentLocalRot;
@@ -1975,31 +2713,97 @@ namespace VRCForge.Editor
                 Vector3 beforeLocalPos,
                 Quaternion beforeLocalRot,
                 Vector3 beforeLocalScale)
+                : this(
+                    target.GetInstanceID(),
+                    beforeParent != null ? beforeParent.GetInstanceID() : 0,
+                    beforeParentPath,
+                    beforeSiblingIndex,
+                    beforeLocalPos,
+                    beforeLocalRot,
+                    beforeLocalScale,
+                    target.transform.parent != null ? target.transform.parent.GetInstanceID() : 0,
+                    target.transform.GetSiblingIndex(),
+                    target.transform.localPosition,
+                    target.transform.localRotation,
+                    target.transform.localScale,
+                    ComponentCrudCore.GetHierarchyPath(target.transform))
             {
-                _target = target;
-                _beforeParent = beforeParent;
+            }
+
+            private GameObjectParentRecord(
+                int targetId,
+                int beforeParentId,
+                string beforeParentPath,
+                int beforeSiblingIndex,
+                Vector3 beforeLocalPos,
+                Quaternion beforeLocalRot,
+                Vector3 beforeLocalScale,
+                int agentParentId,
+                int agentSiblingIndex,
+                Vector3 agentLocalPos,
+                Quaternion agentLocalRot,
+                Vector3 agentLocalScale,
+                string targetPath)
+            {
+                _targetId = targetId;
+                _beforeParentId = beforeParentId;
                 _beforeParentPath = beforeParentPath ?? string.Empty;
                 _beforeSiblingIndex = beforeSiblingIndex;
                 _beforeLocalPos = beforeLocalPos;
                 _beforeLocalRot = beforeLocalRot;
                 _beforeLocalScale = beforeLocalScale;
-                _agentParent = target.transform.parent;
-                _agentSiblingIndex = target.transform.GetSiblingIndex();
-                _agentLocalPos = target.transform.localPosition;
-                _agentLocalRot = target.transform.localRotation;
-                _agentLocalScale = target.transform.localScale;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(target.transform);
+                _agentParentId = agentParentId;
+                _agentSiblingIndex = agentSiblingIndex;
+                _agentLocalPos = agentLocalPos;
+                _agentLocalRot = agentLocalRot;
+                _agentLocalScale = agentLocalScale;
+                _targetPath = targetPath ?? string.Empty;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "go_parent",
+                ["targetId"] = _targetId,
+                ["beforeParentId"] = _beforeParentId,
+                ["beforeParentPath"] = _beforeParentPath,
+                ["beforeSibling"] = _beforeSiblingIndex,
+                ["beforePos"] = WriteVec3(_beforeLocalPos),
+                ["beforeRot"] = WriteQuat(_beforeLocalRot),
+                ["beforeScale"] = WriteVec3(_beforeLocalScale),
+                ["agentParentId"] = _agentParentId,
+                ["agentSibling"] = _agentSiblingIndex,
+                ["agentPos"] = WriteVec3(_agentLocalPos),
+                ["agentRot"] = WriteQuat(_agentLocalRot),
+                ["agentScale"] = WriteVec3(_agentLocalScale),
+                ["targetPath"] = _targetPath
+            };
+
+            public new static GameObjectParentRecord FromJson(JObject obj) => new GameObjectParentRecord(
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["beforeParentId"]?.Value<int>() ?? 0,
+                obj["beforeParentPath"]?.Value<string>() ?? string.Empty,
+                obj["beforeSibling"]?.Value<int>() ?? 0,
+                ReadVec3(obj["beforePos"]),
+                ReadQuat(obj["beforeRot"]),
+                ReadVec3(obj["beforeScale"]),
+                obj["agentParentId"]?.Value<int>() ?? 0,
+                obj["agentSibling"]?.Value<int>() ?? 0,
+                ReadVec3(obj["agentPos"]),
+                ReadQuat(obj["agentRot"]),
+                ReadVec3(obj["agentScale"]),
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_target == null)
+                var target = ResolveByInstanceId(_targetId) as GameObject;
+                if (target == null)
                 {
                     context.AddSkipped("gameobject_parent", _targetPath, "object_deleted_by_user");
                     return;
                 }
-                var t = _target.transform;
-                if (t.parent != _agentParent
+                var t = target.transform;
+                var currentParentId = t.parent != null ? t.parent.GetInstanceID() : 0;
+                if (currentParentId != _agentParentId
                     || t.GetSiblingIndex() != _agentSiblingIndex
                     || !VectorsApproxEqual(t.localPosition, _agentLocalPos)
                     || !QuaternionsApproxEqual(t.localRotation, _agentLocalRot)
@@ -2008,66 +2812,97 @@ namespace VRCForge.Editor
                     context.AddSkipped("gameobject_parent", _targetPath, "transform_modified_by_user");
                     return;
                 }
-                if (!string.IsNullOrEmpty(_beforeParentPath) && _beforeParent == null)
+                var beforeParent = _beforeParentId != 0 ? ResolveByInstanceId(_beforeParentId) as Transform : null;
+                if (!string.IsNullOrEmpty(_beforeParentPath) && beforeParent == null)
                 {
                     context.AddSkipped("gameobject_parent", _targetPath, "original_parent_deleted_by_user");
                     return;
                 }
-                Undo.SetTransformParent(t, _beforeParent, false, "Rollback GameObject Parent");
+                Undo.SetTransformParent(t, beforeParent, false, "Rollback GameObject Parent");
                 Undo.RecordObject(t, "Rollback GameObject Local Transform");
                 t.localPosition = _beforeLocalPos;
                 t.localRotation = _beforeLocalRot;
                 t.localScale = _beforeLocalScale;
-                var maxCount = _beforeParent != null ? _beforeParent.childCount : _target.scene.rootCount;
+                var maxCount = beforeParent != null ? beforeParent.childCount : target.scene.rootCount;
                 Undo.SetSiblingIndex(t, Mathf.Clamp(_beforeSiblingIndex, 0, Math.Max(0, maxCount - 1)), "Rollback Sibling Index");
-                EditorUtility.SetDirty(_target);
-                context.TouchedScenes.Add(_target.scene);
+                EditorUtility.SetDirty(target);
+                context.TouchedScenes.Add(target.scene);
                 context.AddReverted("gameobject_parent", ComponentCrudCore.GetHierarchyPath(t), "Restored original parent, sibling index, and local transform.");
             }
         }
 
         private sealed class CreatedComponentRecord : MutationRecord
         {
-            private readonly GameObject _host;
-            private readonly Component _created;
+            private readonly int _hostId;
+            private readonly int _createdId;
             private readonly string _componentTypeName;
             private readonly string _agentWrittenJson;
             private readonly string _targetPath;
 
             public CreatedComponentRecord(GameObject host, Component created)
+                : this(
+                    host.GetInstanceID(),
+                    created.GetInstanceID(),
+                    created.GetType().FullName ?? created.GetType().Name,
+                    EditorJsonUtility.ToJson(created),
+                    ComponentCrudCore.GetHierarchyPath(host.transform) + "#" + (created.GetType().FullName ?? created.GetType().Name))
             {
-                _host = host;
-                _created = created;
-                _componentTypeName = created.GetType().FullName ?? created.GetType().Name;
-                _agentWrittenJson = EditorJsonUtility.ToJson(created);
-                _targetPath = ComponentCrudCore.GetHierarchyPath(host.transform) + "#" + _componentTypeName;
             }
+
+            private CreatedComponentRecord(int hostId, int createdId, string componentTypeName, string agentWrittenJson, string targetPath)
+            {
+                _hostId = hostId;
+                _createdId = createdId;
+                _componentTypeName = componentTypeName ?? string.Empty;
+                _agentWrittenJson = agentWrittenJson ?? string.Empty;
+                _targetPath = targetPath ?? string.Empty;
+            }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "created_comp",
+                ["hostId"] = _hostId,
+                ["createdId"] = _createdId,
+                ["typeName"] = _componentTypeName,
+                ["agentJson"] = _agentWrittenJson,
+                ["targetPath"] = _targetPath
+            };
+
+            public new static CreatedComponentRecord FromJson(JObject obj) => new CreatedComponentRecord(
+                obj["hostId"]?.Value<int>() ?? 0,
+                obj["createdId"]?.Value<int>() ?? 0,
+                obj["typeName"]?.Value<string>() ?? string.Empty,
+                obj["agentJson"]?.Value<string>() ?? string.Empty,
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_host == null || _created == null)
+                var host = ResolveByInstanceId(_hostId) as GameObject;
+                var created = ResolveByInstanceId(_createdId) as Component;
+                if (host == null || created == null)
                 {
                     context.AddSkipped("created_component", _targetPath, "already_removed_by_user");
                     return;
                 }
-                var currentJson = EditorJsonUtility.ToJson(_created);
+                var currentJson = EditorJsonUtility.ToJson(created);
                 if (!string.Equals(currentJson, _agentWrittenJson, StringComparison.Ordinal))
                 {
                     context.AddSkipped("created_component", _targetPath, "component_modified_by_user");
                     return;
                 }
-                context.TouchedScenes.Add(_host.scene);
-                Undo.DestroyObjectImmediate(_created);
-                EditorUtility.SetDirty(_host);
+                context.TouchedScenes.Add(host.scene);
+                Undo.DestroyObjectImmediate(created);
+                EditorUtility.SetDirty(host);
                 context.AddReverted("created_component", _targetPath, $"Removed untouched agent-added {_componentTypeName}.");
             }
         }
 
         private sealed class RemovedComponentRecord : MutationRecord
         {
-            private readonly GameObject _host;
+            private readonly int _hostId;
             private readonly StructuralSnapshotHandle _snapshot;
             private readonly Type _componentType;
+            private readonly string _componentTypeAssemblyQualifiedName;
             private readonly int _expectedCountAfterRemove;
             private readonly string _targetPath;
 
@@ -2076,19 +2911,59 @@ namespace VRCForge.Editor
                 StructuralSnapshotHandle snapshot,
                 Type componentType,
                 int expectedCountAfterRemove)
+                : this(
+                    host.GetInstanceID(),
+                    snapshot,
+                    componentType,
+                    componentType.AssemblyQualifiedName ?? componentType.FullName ?? string.Empty,
+                    expectedCountAfterRemove,
+                    ComponentCrudCore.GetHierarchyPath(host.transform) + "#" + (componentType.FullName ?? componentType.Name))
             {
-                _host = host;
+            }
+
+            private RemovedComponentRecord(
+                int hostId,
+                StructuralSnapshotHandle snapshot,
+                Type componentType,
+                string componentTypeAqn,
+                int expectedCountAfterRemove,
+                string targetPath)
+            {
+                _hostId = hostId;
                 _snapshot = snapshot;
-                _componentType = componentType;
+                _componentType = componentType ?? Type.GetType(componentTypeAqn ?? string.Empty);
+                _componentTypeAssemblyQualifiedName = componentTypeAqn ?? string.Empty;
                 _expectedCountAfterRemove = expectedCountAfterRemove;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(host.transform) + "#" + (componentType.FullName ?? componentType.Name);
+                _targetPath = targetPath ?? string.Empty;
+            }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "removed_comp",
+                ["hostId"] = _hostId,
+                ["snapshot"] = _snapshot?.ToJson(),
+                ["typeAqn"] = _componentTypeAssemblyQualifiedName,
+                ["expectedCount"] = _expectedCountAfterRemove,
+                ["targetPath"] = _targetPath
+            };
+
+            public new static RemovedComponentRecord FromJson(JObject obj)
+            {
+                var typeAqn = obj["typeAqn"]?.Value<string>() ?? string.Empty;
+                return new RemovedComponentRecord(
+                    obj["hostId"]?.Value<int>() ?? 0,
+                    StructuralSnapshotHandle.FromJson(obj["snapshot"] as JObject),
+                    Type.GetType(typeAqn),
+                    typeAqn,
+                    obj["expectedCount"]?.Value<int>() ?? 0,
+                    obj["targetPath"]?.Value<string>() ?? string.Empty);
             }
 
             public override int LiveSnapshotCount => _snapshot != null && _snapshot.IsLive ? 1 : 0;
 
             public override bool HasRequiredLiveSnapshots(out string reason)
             {
-                if (_snapshot == null || !_snapshot.IsLive)
+                if (_snapshot == null || !_snapshot.IsLive || _componentType == null)
                 {
                     reason = $"移除组件 '{_targetPath}' 的内存快照已失效";
                     return false;
@@ -2104,17 +2979,18 @@ namespace VRCForge.Editor
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_host == null)
+                var host = ResolveByInstanceId(_hostId) as GameObject;
+                if (host == null)
                 {
                     context.AddSkipped("removed_component", _targetPath, "host_deleted_by_user");
                     return;
                 }
-                if (_host.GetComponents(_componentType).Length != _expectedCountAfterRemove)
+                if (host.GetComponents(_componentType).Length != _expectedCountAfterRemove)
                 {
                     context.AddSkipped("removed_component", _targetPath, "user_modified_components_of_type");
                     return;
                 }
-                var restored = Undo.AddComponent(_host, _componentType);
+                var restored = Undo.AddComponent(host, _componentType);
                 if (restored == null)
                 {
                     context.AddSkipped("removed_component", _targetPath, "unity_refused_readd_component");
@@ -2127,15 +3003,15 @@ namespace VRCForge.Editor
                 _snapshot.ComponentSerializedState?.ApplyFullRestore(restored);
                 ComponentCrudCore.RecordPropertyPrefabOverride(restored);
                 EditorUtility.SetDirty(restored);
-                EditorUtility.SetDirty(_host);
-                context.TouchedScenes.Add(_host.scene);
+                EditorUtility.SetDirty(host);
+                context.TouchedScenes.Add(host.scene);
                 context.AddReverted("removed_component", _targetPath, $"Restored removed {_componentType.Name} component.");
             }
         }
 
         private sealed class ComponentPropertyRecord : MutationRecord
         {
-            private readonly Component _target;
+            private readonly int _targetId;
             private readonly bool _isSerializedPath;
             private readonly string _propertyPath;
             private readonly object _beforeValue;
@@ -2148,18 +3024,55 @@ namespace VRCForge.Editor
                 string propertyPath,
                 object beforeValue,
                 object agentWrittenValue)
+                : this(
+                    target.GetInstanceID(),
+                    isSerializedPath,
+                    propertyPath,
+                    beforeValue,
+                    agentWrittenValue,
+                    ComponentCrudCore.GetHierarchyPath(target.transform) + "." + propertyPath)
             {
-                _target = target;
+            }
+
+            private ComponentPropertyRecord(
+                int targetId,
+                bool isSerializedPath,
+                string propertyPath,
+                object beforeValue,
+                object agentWrittenValue,
+                string targetPath)
+            {
+                _targetId = targetId;
                 _isSerializedPath = isSerializedPath;
-                _propertyPath = propertyPath;
+                _propertyPath = propertyPath ?? string.Empty;
                 _beforeValue = beforeValue;
                 _agentWrittenValue = agentWrittenValue;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(target.transform) + "." + propertyPath;
+                _targetPath = targetPath ?? string.Empty;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "comp_prop",
+                ["targetId"] = _targetId,
+                ["serialized"] = _isSerializedPath,
+                ["propertyPath"] = _propertyPath,
+                ["before"] = EncodeTypedValue(_beforeValue),
+                ["agentWritten"] = EncodeTypedValue(_agentWrittenValue),
+                ["targetPath"] = _targetPath
+            };
+
+            public new static ComponentPropertyRecord FromJson(JObject obj) => new ComponentPropertyRecord(
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["serialized"]?.Value<bool>() ?? false,
+                obj["propertyPath"]?.Value<string>() ?? string.Empty,
+                DecodeTypedValue(obj["before"] as JObject),
+                DecodeTypedValue(obj["agentWritten"] as JObject),
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_target == null)
+                var target = ResolveByInstanceId(_targetId) as Component;
+                if (target == null)
                 {
                     context.AddSkipped("component_property", _targetPath, "component_deleted_by_user");
                     return;
@@ -2167,7 +3080,7 @@ namespace VRCForge.Editor
                 object currentValue;
                 if (_isSerializedPath)
                 {
-                    using (var serialized = new SerializedObject(_target))
+                    using (var serialized = new SerializedObject(target))
                     {
                         var prop = ComponentCrudCore.ResolveSerializedProperty(serialized, _propertyPath);
                         currentValue = ComponentCrudCore.ReadSerializedPropertyValue(prop);
@@ -2181,15 +3094,15 @@ namespace VRCForge.Editor
                             });
                             return;
                         }
-                        Undo.RecordObject(_target, "Rollback Component SerializedProperty");
+                        Undo.RecordObject(target, "Rollback Component SerializedProperty");
                         ComponentCrudCore.WriteSerializedPropertyValue(prop, _beforeValue);
                         serialized.ApplyModifiedProperties();
                     }
                 }
                 else
                 {
-                    var member = ComponentCrudCore.ResolveMember(_target.GetType(), _propertyPath);
-                    currentValue = ComponentCrudCore.GetMemberValue(_target, member);
+                    var member = ComponentCrudCore.ResolveMember(target.GetType(), _propertyPath);
+                    currentValue = ComponentCrudCore.GetMemberValue(target, member);
                     if (!ComponentCrudCore.ValuesEqual(currentValue, _agentWrittenValue))
                     {
                         context.AddSkipped("component_property", _targetPath, "field_modified_by_user", new JObject
@@ -2200,15 +3113,15 @@ namespace VRCForge.Editor
                         });
                         return;
                     }
-                    Undo.RecordObject(_target, "Rollback Component Property");
-                    ComponentCrudCore.SetMemberValue(_target, member, _beforeValue);
+                    Undo.RecordObject(target, "Rollback Component Property");
+                    ComponentCrudCore.SetMemberValue(target, member, _beforeValue);
                 }
 
-                ComponentCrudCore.RecordPropertyPrefabOverride(_target);
-                EditorUtility.SetDirty(_target);
-                EditorUtility.SetDirty(_target.gameObject);
-                context.TouchedScenes.Add(_target.gameObject.scene);
-                context.AddReverted("component_property", _targetPath, $"Restored {_target.GetType().Name}.{_propertyPath}.");
+                ComponentCrudCore.RecordPropertyPrefabOverride(target);
+                EditorUtility.SetDirty(target);
+                EditorUtility.SetDirty(target.gameObject);
+                context.TouchedScenes.Add(target.gameObject.scene);
+                context.AddReverted("component_property", _targetPath, $"Restored {target.GetType().Name}.{_propertyPath}.");
             }
 
             private static JToken SafeJsonDescribe(object value)
@@ -2220,7 +3133,7 @@ namespace VRCForge.Editor
 
         private sealed class BlendshapeWeightRecord : MutationRecord
         {
-            private readonly SkinnedMeshRenderer _renderer;
+            private readonly int _rendererId;
             private readonly int _index;
             private readonly string _blendshapeName;
             private readonly float _beforeWeight;
@@ -2233,23 +3146,54 @@ namespace VRCForge.Editor
                 string blendshapeName,
                 float beforeWeight,
                 float agentWrittenWeight)
+                : this(
+                    renderer.GetInstanceID(),
+                    index,
+                    blendshapeName,
+                    beforeWeight,
+                    agentWrittenWeight,
+                    ComponentCrudCore.GetHierarchyPath(renderer.transform) + "." + (blendshapeName ?? string.Empty))
             {
-                _renderer = renderer;
+            }
+
+            private BlendshapeWeightRecord(int rendererId, int index, string blendshapeName, float beforeWeight, float agentWrittenWeight, string targetPath)
+            {
+                _rendererId = rendererId;
                 _index = index;
                 _blendshapeName = blendshapeName ?? string.Empty;
                 _beforeWeight = beforeWeight;
                 _agentWrittenWeight = agentWrittenWeight;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(renderer.transform) + "." + _blendshapeName;
+                _targetPath = targetPath ?? string.Empty;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "blendshape",
+                ["rendererId"] = _rendererId,
+                ["index"] = _index,
+                ["name"] = _blendshapeName,
+                ["before"] = _beforeWeight,
+                ["agentWritten"] = _agentWrittenWeight,
+                ["targetPath"] = _targetPath
+            };
+
+            public new static BlendshapeWeightRecord FromJson(JObject obj) => new BlendshapeWeightRecord(
+                obj["rendererId"]?.Value<int>() ?? 0,
+                obj["index"]?.Value<int>() ?? 0,
+                obj["name"]?.Value<string>() ?? string.Empty,
+                obj["before"]?.Value<float>() ?? 0f,
+                obj["agentWritten"]?.Value<float>() ?? 0f,
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_renderer == null || _renderer.sharedMesh == null || _index < 0 || _index >= _renderer.sharedMesh.blendShapeCount)
+                var renderer = ResolveByInstanceId(_rendererId) as SkinnedMeshRenderer;
+                if (renderer == null || renderer.sharedMesh == null || _index < 0 || _index >= renderer.sharedMesh.blendShapeCount)
                 {
                     context.AddSkipped("blendshape_weight", _targetPath, "renderer_or_blendshape_missing");
                     return;
                 }
-                var current = _renderer.GetBlendShapeWeight(_index);
+                var current = renderer.GetBlendShapeWeight(_index);
                 if (Mathf.Abs(current - _agentWrittenWeight) > 1e-3f)
                 {
                     context.AddSkipped("blendshape_weight", _targetPath, "field_modified_by_user", new JObject
@@ -2260,21 +3204,21 @@ namespace VRCForge.Editor
                     });
                     return;
                 }
-                Undo.RecordObject(_renderer, "Rollback Blendshape Weight");
-                _renderer.SetBlendShapeWeight(_index, _beforeWeight);
-                ComponentCrudCore.RecordPropertyPrefabOverride(_renderer);
-                EditorUtility.SetDirty(_renderer);
-                context.TouchedScenes.Add(_renderer.gameObject.scene);
+                Undo.RecordObject(renderer, "Rollback Blendshape Weight");
+                renderer.SetBlendShapeWeight(_index, _beforeWeight);
+                ComponentCrudCore.RecordPropertyPrefabOverride(renderer);
+                EditorUtility.SetDirty(renderer);
+                context.TouchedScenes.Add(renderer.gameObject.scene);
                 context.AddReverted("blendshape_weight", _targetPath, $"Restored blendshape '{_blendshapeName}' {_agentWrittenWeight} -> {_beforeWeight}.");
             }
         }
 
         private sealed class MaterialSlotRecord : MutationRecord
         {
-            private readonly Renderer _renderer;
+            private readonly int _rendererId;
             private readonly int _slotIndex;
-            private readonly Material _beforeMaterial;
-            private readonly Material _agentWrittenMaterial;
+            private readonly ObjectRef _beforeMaterialRef;
+            private readonly ObjectRef _agentWrittenMaterialRef;
             private readonly string _targetPath;
 
             public MaterialSlotRecord(
@@ -2282,52 +3226,82 @@ namespace VRCForge.Editor
                 int slotIndex,
                 Material beforeMaterial,
                 Material agentWrittenMaterial)
+                : this(
+                    renderer.GetInstanceID(),
+                    slotIndex,
+                    ObjectRef.From(beforeMaterial),
+                    ObjectRef.From(agentWrittenMaterial),
+                    $"{ComponentCrudCore.GetHierarchyPath(renderer.transform)}.sharedMaterials[{slotIndex}]")
             {
-                _renderer = renderer;
-                _slotIndex = slotIndex;
-                _beforeMaterial = beforeMaterial;
-                _agentWrittenMaterial = agentWrittenMaterial;
-                _targetPath = $"{ComponentCrudCore.GetHierarchyPath(renderer.transform)}.sharedMaterials[{slotIndex}]";
             }
+
+            private MaterialSlotRecord(int rendererId, int slotIndex, ObjectRef beforeRef, ObjectRef agentWrittenRef, string targetPath)
+            {
+                _rendererId = rendererId;
+                _slotIndex = slotIndex;
+                _beforeMaterialRef = beforeRef;
+                _agentWrittenMaterialRef = agentWrittenRef;
+                _targetPath = targetPath ?? string.Empty;
+            }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "mat_slot",
+                ["rendererId"] = _rendererId,
+                ["slotIndex"] = _slotIndex,
+                ["beforeRef"] = _beforeMaterialRef.ToJson(),
+                ["agentRef"] = _agentWrittenMaterialRef.ToJson(),
+                ["targetPath"] = _targetPath
+            };
+
+            public new static MaterialSlotRecord FromJson(JObject obj) => new MaterialSlotRecord(
+                obj["rendererId"]?.Value<int>() ?? 0,
+                obj["slotIndex"]?.Value<int>() ?? 0,
+                ObjectRef.FromJson(obj["beforeRef"] as JObject),
+                ObjectRef.FromJson(obj["agentRef"] as JObject),
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_renderer == null)
+                var renderer = ResolveByInstanceId(_rendererId) as Renderer;
+                if (renderer == null)
                 {
                     context.AddSkipped("material_slot", _targetPath, "renderer_deleted_by_user");
                     return;
                 }
-                var slots = _renderer.sharedMaterials;
+                var slots = renderer.sharedMaterials;
                 if (_slotIndex < 0 || _slotIndex >= slots.Length)
                 {
                     context.AddSkipped("material_slot", _targetPath, "slot_index_out_of_range");
                     return;
                 }
-                if (slots[_slotIndex] != _agentWrittenMaterial)
+                var agentWrittenMaterial = _agentWrittenMaterialRef.Resolve<Material>();
+                var beforeMaterial = _beforeMaterialRef.Resolve<Material>();
+                if (slots[_slotIndex] != agentWrittenMaterial)
                 {
                     context.AddSkipped("material_slot", _targetPath, "field_modified_by_user", new JObject
                     {
                         ["slotIndex"] = _slotIndex,
-                        ["agentWrittenMaterial"] = _agentWrittenMaterial != null ? _agentWrittenMaterial.name : null,
+                        ["agentWrittenMaterial"] = agentWrittenMaterial != null ? agentWrittenMaterial.name : null,
                         ["currentMaterial"] = slots[_slotIndex] != null ? slots[_slotIndex].name : null
                     });
                     return;
                 }
-                Undo.RegisterCompleteObjectUndo(_renderer, "Rollback Renderer Material Slot");
-                slots[_slotIndex] = _beforeMaterial;
-                _renderer.sharedMaterials = slots;
-                EditorUtility.SetDirty(_renderer);
-                context.TouchedScenes.Add(_renderer.gameObject.scene);
+                Undo.RegisterCompleteObjectUndo(renderer, "Rollback Renderer Material Slot");
+                slots[_slotIndex] = beforeMaterial;
+                renderer.sharedMaterials = slots;
+                EditorUtility.SetDirty(renderer);
+                context.TouchedScenes.Add(renderer.gameObject.scene);
                 context.AddReverted("material_slot", _targetPath, $"Restored material slot {_slotIndex}.");
             }
         }
 
         private sealed class SkinnedMeshBoneRecord : MutationRecord
         {
-            private readonly SkinnedMeshRenderer _renderer;
+            private readonly int _rendererId;
             private readonly int _boneIndex;
-            private readonly Transform _beforeBone;
-            private readonly Transform _agentWrittenBone;
+            private readonly int _beforeBoneId;
+            private readonly int _agentWrittenBoneId;
             private readonly string _targetPath;
 
             public SkinnedMeshBoneRecord(
@@ -2335,37 +3309,67 @@ namespace VRCForge.Editor
                 int boneIndex,
                 Transform beforeBone,
                 Transform agentWrittenBone)
+                : this(
+                    renderer.GetInstanceID(),
+                    boneIndex,
+                    beforeBone != null ? beforeBone.GetInstanceID() : 0,
+                    agentWrittenBone != null ? agentWrittenBone.GetInstanceID() : 0,
+                    $"{ComponentCrudCore.GetHierarchyPath(renderer.transform)}.bones[{boneIndex}]")
             {
-                _renderer = renderer;
-                _boneIndex = boneIndex;
-                _beforeBone = beforeBone;
-                _agentWrittenBone = agentWrittenBone;
-                _targetPath = $"{ComponentCrudCore.GetHierarchyPath(renderer.transform)}.bones[{boneIndex}]";
             }
+
+            private SkinnedMeshBoneRecord(int rendererId, int boneIndex, int beforeBoneId, int agentWrittenBoneId, string targetPath)
+            {
+                _rendererId = rendererId;
+                _boneIndex = boneIndex;
+                _beforeBoneId = beforeBoneId;
+                _agentWrittenBoneId = agentWrittenBoneId;
+                _targetPath = targetPath ?? string.Empty;
+            }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "mesh_bone",
+                ["rendererId"] = _rendererId,
+                ["boneIndex"] = _boneIndex,
+                ["beforeBoneId"] = _beforeBoneId,
+                ["agentBoneId"] = _agentWrittenBoneId,
+                ["targetPath"] = _targetPath
+            };
+
+            public new static SkinnedMeshBoneRecord FromJson(JObject obj) => new SkinnedMeshBoneRecord(
+                obj["rendererId"]?.Value<int>() ?? 0,
+                obj["boneIndex"]?.Value<int>() ?? 0,
+                obj["beforeBoneId"]?.Value<int>() ?? 0,
+                obj["agentBoneId"]?.Value<int>() ?? 0,
+                obj["targetPath"]?.Value<string>() ?? string.Empty);
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_renderer == null)
+                var renderer = ResolveByInstanceId(_rendererId) as SkinnedMeshRenderer;
+                if (renderer == null)
                 {
                     context.AddSkipped("skinned_mesh_bone", _targetPath, "renderer_deleted_by_user");
                     return;
                 }
-                var bones = _renderer.bones;
+                var bones = renderer.bones;
                 if (_boneIndex < 0 || _boneIndex >= bones.Length)
                 {
                     context.AddSkipped("skinned_mesh_bone", _targetPath, "bone_index_out_of_range");
                     return;
                 }
-                if (bones[_boneIndex] != _agentWrittenBone)
+                var agentWrittenBone = _agentWrittenBoneId != 0 ? ResolveByInstanceId(_agentWrittenBoneId) as Transform : null;
+                var beforeBone = _beforeBoneId != 0 ? ResolveByInstanceId(_beforeBoneId) as Transform : null;
+                if (bones[_boneIndex] != agentWrittenBone)
                 {
                     context.AddSkipped("skinned_mesh_bone", _targetPath, "field_modified_by_user");
                     return;
                 }
-                Undo.RecordObject(_renderer, "Rollback SkinnedMesh Bone");
-                bones[_boneIndex] = _beforeBone;
-                _renderer.bones = bones;
-                EditorUtility.SetDirty(_renderer);
-                context.TouchedScenes.Add(_renderer.gameObject.scene);
+                Undo.RecordObject(renderer, "Rollback SkinnedMesh Bone");
+                bones[_boneIndex] = beforeBone;
+                renderer.bones = bones;
+                EditorUtility.SetDirty(renderer);
+                context.TouchedScenes.Add(renderer.gameObject.scene);
                 context.AddReverted("skinned_mesh_bone", _targetPath, $"Restored bone slot {_boneIndex}.");
             }
         }
@@ -2386,7 +3390,7 @@ namespace VRCForge.Editor
                 public SerializedArrayValue AgentWritten;
             }
 
-            private readonly Component _target;
+            private readonly int _targetId;
             private readonly string _targetPath;
             private readonly List<LeafDiff> _leafDiffs;
             private readonly List<ArrayDiff> _arrayDiffs;
@@ -2394,12 +3398,13 @@ namespace VRCForge.Editor
             public bool HasChanges => _leafDiffs.Count > 0 || _arrayDiffs.Count > 0;
 
             private ComponentSerializedDiffRecord(
-                Component target,
+                int targetId,
+                string targetPath,
                 List<LeafDiff> leafDiffs,
                 List<ArrayDiff> arrayDiffs)
             {
-                _target = target;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(target.transform) + "#" + target.GetType().Name;
+                _targetId = targetId;
+                _targetPath = targetPath ?? string.Empty;
                 _leafDiffs = leafDiffs;
                 _arrayDiffs = arrayDiffs;
             }
@@ -2438,19 +3443,81 @@ namespace VRCForge.Editor
                         });
                     }
                 }
-                return new ComponentSerializedDiffRecord(target, leafDiffs, arrayDiffs);
+                return new ComponentSerializedDiffRecord(
+                    target.GetInstanceID(),
+                    ComponentCrudCore.GetHierarchyPath(target.transform) + "#" + target.GetType().Name,
+                    leafDiffs,
+                    arrayDiffs);
+            }
+
+            public override JObject ToJson()
+            {
+                var lArr = new JArray();
+                foreach (var d in _leafDiffs)
+                {
+                    lArr.Add(new JObject { ["p"] = d.PropertyPath, ["b"] = d.Before.ToJson(), ["a"] = d.AgentWritten.ToJson() });
+                }
+                var aArr = new JArray();
+                foreach (var d in _arrayDiffs)
+                {
+                    aArr.Add(new JObject { ["p"] = d.PropertyPath, ["b"] = d.Before.ToJson(), ["a"] = d.AgentWritten.ToJson() });
+                }
+                return new JObject
+                {
+                    ["kind"] = "comp_diff",
+                    ["targetId"] = _targetId,
+                    ["targetPath"] = _targetPath,
+                    ["leaves"] = lArr,
+                    ["arrays"] = aArr
+                };
+            }
+
+            public new static ComponentSerializedDiffRecord FromJson(JObject obj)
+            {
+                var leafDiffs = new List<LeafDiff>();
+                if (obj["leaves"] is JArray lArr)
+                {
+                    foreach (var d in lArr.OfType<JObject>())
+                    {
+                        leafDiffs.Add(new LeafDiff
+                        {
+                            PropertyPath = d["p"]?.Value<string>() ?? string.Empty,
+                            Before = SerializedLeafValue.FromJson(d["b"] as JObject),
+                            AgentWritten = SerializedLeafValue.FromJson(d["a"] as JObject)
+                        });
+                    }
+                }
+                var arrayDiffs = new List<ArrayDiff>();
+                if (obj["arrays"] is JArray aArr)
+                {
+                    foreach (var d in aArr.OfType<JObject>())
+                    {
+                        arrayDiffs.Add(new ArrayDiff
+                        {
+                            PropertyPath = d["p"]?.Value<string>() ?? string.Empty,
+                            Before = SerializedArrayValue.FromJson(d["b"] as JObject),
+                            AgentWritten = SerializedArrayValue.FromJson(d["a"] as JObject)
+                        });
+                    }
+                }
+                return new ComponentSerializedDiffRecord(
+                    obj["targetId"]?.Value<int>() ?? 0,
+                    obj["targetPath"]?.Value<string>() ?? string.Empty,
+                    leafDiffs,
+                    arrayDiffs);
             }
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {
-                if (_target == null)
+                var target = ResolveByInstanceId(_targetId) as Component;
+                if (target == null)
                 {
                     context.AddSkipped("component_fields", _targetPath, "component_deleted_by_user");
                     return;
                 }
                 var anyApplied = false;
-                Undo.RecordObject(_target, "Rollback Component Fields");
-                using (var serialized = new SerializedObject(_target))
+                Undo.RecordObject(target, "Rollback Component Fields");
+                using (var serialized = new SerializedObject(target))
                 {
                     serialized.UpdateIfRequiredOrScript();
 
@@ -2495,10 +3562,10 @@ namespace VRCForge.Editor
                     if (anyApplied)
                     {
                         serialized.ApplyModifiedProperties();
-                        ComponentCrudCore.RecordPropertyPrefabOverride(_target);
-                        EditorUtility.SetDirty(_target);
-                        EditorUtility.SetDirty(_target.gameObject);
-                        context.TouchedScenes.Add(_target.gameObject.scene);
+                        ComponentCrudCore.RecordPropertyPrefabOverride(target);
+                        EditorUtility.SetDirty(target);
+                        EditorUtility.SetDirty(target.gameObject);
+                        context.TouchedScenes.Add(target.gameObject.scene);
                     }
                 }
             }
@@ -2507,8 +3574,8 @@ namespace VRCForge.Editor
         private sealed class UnpackedPrefabRecord : MutationRecord
         {
             private readonly StructuralSnapshotHandle _snapshot;
-            private readonly GameObject _unpackedTarget;
-            private readonly Transform _beforeParent;
+            private readonly int _unpackedTargetId;
+            private readonly int _beforeParentId;
             private readonly int _beforeSiblingIndex;
             private readonly string _beforeName;
             private readonly bool _beforeActiveSelf;
@@ -2528,19 +3595,75 @@ namespace VRCForge.Editor
                 Vector3 beforeLocalPos,
                 Quaternion beforeLocalRot,
                 Vector3 beforeLocalScale)
+                : this(
+                    snapshot,
+                    unpackedTarget.GetInstanceID(),
+                    beforeParent != null ? beforeParent.GetInstanceID() : 0,
+                    beforeSiblingIndex,
+                    beforeName,
+                    beforeActiveSelf,
+                    beforeLocalPos,
+                    beforeLocalRot,
+                    beforeLocalScale,
+                    ComponentCrudCore.GetHierarchyPath(unpackedTarget.transform),
+                    SubtreeBaseline.Capture(unpackedTarget))
+            {
+            }
+
+            private UnpackedPrefabRecord(
+                StructuralSnapshotHandle snapshot,
+                int unpackedTargetId,
+                int beforeParentId,
+                int beforeSiblingIndex,
+                string beforeName,
+                bool beforeActiveSelf,
+                Vector3 beforeLocalPos,
+                Quaternion beforeLocalRot,
+                Vector3 beforeLocalScale,
+                string targetPath,
+                SubtreeBaseline postUnpackBaseline)
             {
                 _snapshot = snapshot;
-                _unpackedTarget = unpackedTarget;
-                _beforeParent = beforeParent;
+                _unpackedTargetId = unpackedTargetId;
+                _beforeParentId = beforeParentId;
                 _beforeSiblingIndex = beforeSiblingIndex;
                 _beforeName = beforeName ?? string.Empty;
                 _beforeActiveSelf = beforeActiveSelf;
                 _beforeLocalPos = beforeLocalPos;
                 _beforeLocalRot = beforeLocalRot;
                 _beforeLocalScale = beforeLocalScale;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(unpackedTarget.transform);
-                _postUnpackBaseline = SubtreeBaseline.Capture(unpackedTarget);
+                _targetPath = targetPath ?? string.Empty;
+                _postUnpackBaseline = postUnpackBaseline;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "unpack_prefab",
+                ["snapshot"] = _snapshot?.ToJson(),
+                ["targetId"] = _unpackedTargetId,
+                ["beforeParentId"] = _beforeParentId,
+                ["beforeSibling"] = _beforeSiblingIndex,
+                ["beforeName"] = _beforeName,
+                ["active"] = _beforeActiveSelf,
+                ["pos"] = WriteVec3(_beforeLocalPos),
+                ["rot"] = WriteQuat(_beforeLocalRot),
+                ["scale"] = WriteVec3(_beforeLocalScale),
+                ["targetPath"] = _targetPath,
+                ["baseline"] = _postUnpackBaseline?.ToJson()
+            };
+
+            public new static UnpackedPrefabRecord FromJson(JObject obj) => new UnpackedPrefabRecord(
+                StructuralSnapshotHandle.FromJson(obj["snapshot"] as JObject),
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["beforeParentId"]?.Value<int>() ?? 0,
+                obj["beforeSibling"]?.Value<int>() ?? 0,
+                obj["beforeName"]?.Value<string>() ?? string.Empty,
+                obj["active"]?.Value<bool>() ?? true,
+                ReadVec3(obj["pos"]),
+                ReadQuat(obj["rot"]),
+                ReadVec3(obj["scale"]),
+                obj["targetPath"]?.Value<string>() ?? string.Empty,
+                SubtreeBaseline.FromJson(obj["baseline"] as JObject));
 
             public override int LiveSnapshotCount => _snapshot != null && _snapshot.IsLive ? 1 : 0;
 
@@ -2583,7 +3706,7 @@ namespace VRCForge.Editor
                 }
                 else
                 {
-                    current = _unpackedTarget;
+                    current = ResolveByInstanceId(_unpackedTargetId) as GameObject;
                 }
 
                 if (current == null)
@@ -2606,6 +3729,7 @@ namespace VRCForge.Editor
                     }
                 }
 
+                var beforeParent = _beforeParentId != 0 ? ResolveByInstanceId(_beforeParentId) as Transform : null;
                 var prefabAsset = AssetDatabase.LoadMainAssetAtPath(_snapshot.PrefabAssetPath) as GameObject;
                 var targetScene = current.scene;
                 var restored = PrefabUtility.InstantiatePrefab(prefabAsset, targetScene) as GameObject;
@@ -2618,13 +3742,13 @@ namespace VRCForge.Editor
                 {
                     PrefabUtility.SetPropertyModifications(restored, _snapshot.PrefabModifications);
                 }
-                restored.transform.SetParent(_beforeParent, false);
+                restored.transform.SetParent(beforeParent, false);
                 restored.name = _beforeName;
                 restored.transform.localPosition = _beforeLocalPos;
                 restored.transform.localRotation = _beforeLocalRot;
                 restored.transform.localScale = _beforeLocalScale;
                 restored.SetActive(_beforeActiveSelf);
-                var siblingCount = _beforeParent != null ? _beforeParent.childCount : targetScene.rootCount;
+                var siblingCount = beforeParent != null ? beforeParent.childCount : targetScene.rootCount;
                 restored.transform.SetSiblingIndex(Mathf.Clamp(_beforeSiblingIndex, 0, Math.Max(0, siblingCount - 1)));
                 Undo.RegisterCreatedObjectUndo(restored, "VRCForge: Restore Pre-Unpack Prefab");
                 Undo.DestroyObjectImmediate(current);
@@ -2639,8 +3763,8 @@ namespace VRCForge.Editor
         private sealed class HierarchySubtreeSnapshotRecord : MutationRecord
         {
             private readonly StructuralSnapshotHandle _snapshot;
-            private readonly GameObject _target;
-            private readonly Transform _beforeParent;
+            private readonly int _targetId;
+            private readonly int _beforeParentId;
             private readonly int _beforeSiblingIndex;
             private readonly string _beforeName;
             private readonly bool _beforeActiveSelf;
@@ -2660,19 +3784,75 @@ namespace VRCForge.Editor
                 Vector3 beforeLocalPos,
                 Quaternion beforeLocalRot,
                 Vector3 beforeLocalScale)
+                : this(
+                    snapshot,
+                    target.GetInstanceID(),
+                    beforeParent != null ? beforeParent.GetInstanceID() : 0,
+                    beforeSiblingIndex,
+                    beforeName,
+                    beforeActiveSelf,
+                    beforeLocalPos,
+                    beforeLocalRot,
+                    beforeLocalScale,
+                    ComponentCrudCore.GetHierarchyPath(target.transform),
+                    SubtreeBaseline.Capture(target))
+            {
+            }
+
+            private HierarchySubtreeSnapshotRecord(
+                StructuralSnapshotHandle snapshot,
+                int targetId,
+                int beforeParentId,
+                int beforeSiblingIndex,
+                string beforeName,
+                bool beforeActiveSelf,
+                Vector3 beforeLocalPos,
+                Quaternion beforeLocalRot,
+                Vector3 beforeLocalScale,
+                string targetPath,
+                SubtreeBaseline postBaseline)
             {
                 _snapshot = snapshot;
-                _target = target;
-                _beforeParent = beforeParent;
+                _targetId = targetId;
+                _beforeParentId = beforeParentId;
                 _beforeSiblingIndex = beforeSiblingIndex;
                 _beforeName = beforeName ?? string.Empty;
                 _beforeActiveSelf = beforeActiveSelf;
                 _beforeLocalPos = beforeLocalPos;
                 _beforeLocalRot = beforeLocalRot;
                 _beforeLocalScale = beforeLocalScale;
-                _targetPath = ComponentCrudCore.GetHierarchyPath(target.transform);
-                _postBaseline = SubtreeBaseline.Capture(target);
+                _targetPath = targetPath ?? string.Empty;
+                _postBaseline = postBaseline;
             }
+
+            public override JObject ToJson() => new JObject
+            {
+                ["kind"] = "subtree_snap",
+                ["snapshot"] = _snapshot?.ToJson(),
+                ["targetId"] = _targetId,
+                ["beforeParentId"] = _beforeParentId,
+                ["beforeSibling"] = _beforeSiblingIndex,
+                ["beforeName"] = _beforeName,
+                ["active"] = _beforeActiveSelf,
+                ["pos"] = WriteVec3(_beforeLocalPos),
+                ["rot"] = WriteQuat(_beforeLocalRot),
+                ["scale"] = WriteVec3(_beforeLocalScale),
+                ["targetPath"] = _targetPath,
+                ["baseline"] = _postBaseline?.ToJson()
+            };
+
+            public new static HierarchySubtreeSnapshotRecord FromJson(JObject obj) => new HierarchySubtreeSnapshotRecord(
+                StructuralSnapshotHandle.FromJson(obj["snapshot"] as JObject),
+                obj["targetId"]?.Value<int>() ?? 0,
+                obj["beforeParentId"]?.Value<int>() ?? 0,
+                obj["beforeSibling"]?.Value<int>() ?? 0,
+                obj["beforeName"]?.Value<string>() ?? string.Empty,
+                obj["active"]?.Value<bool>() ?? true,
+                ReadVec3(obj["pos"]),
+                ReadQuat(obj["rot"]),
+                ReadVec3(obj["scale"]),
+                obj["targetPath"]?.Value<string>() ?? string.Empty,
+                SubtreeBaseline.FromJson(obj["baseline"] as JObject));
 
             public override int LiveSnapshotCount => _snapshot != null && _snapshot.IsLive ? 1 : 0;
 
@@ -2699,12 +3879,13 @@ namespace VRCForge.Editor
                     context.AddSkipped("hierarchy_subtree", _targetPath, "preserved_due_to_later_user_edits");
                     return;
                 }
-                if (_target == null)
+                var target = ResolveByInstanceId(_targetId) as GameObject;
+                if (target == null)
                 {
                     context.AddSkipped("hierarchy_subtree", _targetPath, "object_deleted_by_user");
                     return;
                 }
-                var modifications = _postBaseline.FindUserModifications(_target);
+                var modifications = _postBaseline.FindUserModifications(target);
                 if (modifications.Count > 0)
                 {
                     context.UserProtectedPaths.Add(_targetPath);
@@ -2715,7 +3896,8 @@ namespace VRCForge.Editor
                     return;
                 }
 
-                var targetScene = _target.scene;
+                var beforeParent = _beforeParentId != 0 ? ResolveByInstanceId(_beforeParentId) as Transform : null;
+                var targetScene = target.scene;
                 GameObject restored = null;
                 if (!string.IsNullOrEmpty(_snapshot.PrefabAssetPath) && !_snapshot.HasAddedSubObjectsOrComponents)
                 {
@@ -2739,16 +3921,16 @@ namespace VRCForge.Editor
                     }
                 }
 
-                restored.transform.SetParent(_beforeParent, false);
+                restored.transform.SetParent(beforeParent, false);
                 restored.name = _beforeName;
                 restored.transform.localPosition = _beforeLocalPos;
                 restored.transform.localRotation = _beforeLocalRot;
                 restored.transform.localScale = _beforeLocalScale;
                 restored.SetActive(_beforeActiveSelf);
-                var siblingCount = _beforeParent != null ? _beforeParent.childCount : targetScene.rootCount;
+                var siblingCount = beforeParent != null ? beforeParent.childCount : targetScene.rootCount;
                 restored.transform.SetSiblingIndex(Mathf.Clamp(_beforeSiblingIndex, 0, Math.Max(0, siblingCount - 1)));
                 Undo.RegisterCreatedObjectUndo(restored, "VRCForge: Restore Pre-Operation Subtree");
-                Undo.DestroyObjectImmediate(_target);
+                Undo.DestroyObjectImmediate(target);
                 EditorUtility.SetDirty(restored);
                 context.TouchedScenes.Add(restored.scene);
                 context.BatchRestoredPaths.Add(_targetPath);

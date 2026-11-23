@@ -1135,3 +1135,95 @@ def test_shared_core_auth_reloads_rotated_project_credentials(core_files):
     assert (second.port, second.discovery_token, second.instance_id) == diagnostic[2:5]
     assert second.port == 2345
     assert second.instance_id == "restarted-instance"
+
+
+def test_session_token_cached_on_discover_and_reused_after_domain_reload_reconnect(core_files):
+    from unity_mcp_core_client import clear_cached_session_token, get_cached_session_token
+
+    project, descriptor_path, descriptor = core_files
+    clear_cached_session_token(project)
+    seen_discovers = []
+    seen_calls = []
+    phase = {"step": 0}
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    listener.settimeout(5)
+    port = listener.getsockname()[1]
+    _write_descriptor(descriptor_path, descriptor, port)
+    server_errors = []
+
+    def serve_loop():
+        try:
+            # Conn 1: initial pairing issues sessionToken="sess_pair_1"
+            conn1, _ = listener.accept()
+            with conn1:
+                conn1.settimeout(5)
+                d1 = _read_line(conn1)
+                seen_discovers.append(d1)
+                res1 = _discovery_result(d1)
+                res1["sessionToken"] = "sess_pair_1"
+                res1["sessionResumed"] = False
+                _write_line(conn1, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": d1["message"]["id"], "result": res1}})
+                c1 = _read_line(conn1)
+                seen_calls.append(c1)
+                _write_line(conn1, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": c1["message"]["id"], "result": _successful_tool_result()}})
+
+            # Simulate Unity domain reload: rotate descriptor file's instanceId on a fresh port shortly after first call
+            time.sleep(0.2)
+            listener2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener2.bind(("127.0.0.1", 0))
+            listener2.listen(4)
+            listener2.settimeout(5)
+            new_descriptor = dict(descriptor)
+            new_descriptor["instanceId"] = "instance-after-reload"
+            _write_descriptor(descriptor_path, new_descriptor, listener2.getsockname()[1])
+            try:
+                conn2, _ = listener2.accept()
+                with conn2:
+                    conn2.settimeout(5)
+                    d2 = _read_line(conn2)
+                    seen_discovers.append(d2)
+                    res2 = _discovery_result(d2)
+                    # Simulate Core returning SessionState-persisted sessionToken and rotated instanceId while resuming session
+                    res2["instanceId"] = "instance-after-reload"
+                    res2["sessionToken"] = "sess_pair_1"
+                    res2["sessionResumed"] = True
+                    _write_line(conn2, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": d2["message"]["id"], "result": res2}})
+                    c2 = _read_line(conn2)
+                    seen_calls.append(c2)
+                    _write_line(conn2, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": c2["message"]["id"], "result": _successful_tool_result()}})
+            finally:
+                listener2.close()
+        except Exception as exc:
+            server_errors.append(exc)
+
+    thread = threading.Thread(target=serve_loop, daemon=True)
+    thread.start()
+    try:
+        # 1) Initial discover + call (not yet cached -> caches "sess_pair_1")
+        r1 = UnityMcpCoreClient(project, timeout_seconds=5).call_tool("vrc_get_property", {})
+        assert r1["structuredContent"]["success"] is True
+        assert get_cached_session_token(project) == "sess_pair_1"
+
+        # Close original listener so second client hits transient disconnect and waits for domain reload
+        listener.close()
+        phase["step"] = 1
+
+        r2 = UnityMcpCoreClient(project, timeout_seconds=5).call_tool(
+            "vrc_write", {}, execution_context={"approvalId": "a1"}
+        )
+        assert r2["structuredContent"]["success"] is True
+    finally:
+        listener.close()
+        thread.join(5)
+        clear_cached_session_token(project)
+
+    assert not server_errors
+    assert len(seen_discovers) == 2
+    assert "io.vrcforge/sessionToken" not in seen_discovers[0]["message"]["params"]["_meta"]
+    assert seen_discovers[1]["message"]["params"]["_meta"]["io.vrcforge/sessionToken"] == "sess_pair_1"
+    # Even before the second discover rotated the descriptor in Client 1, Client 2 sent cached sessionToken in both _meta and approvedExecution
+    call2_meta = seen_calls[1]["message"]["params"]["_meta"]
+    assert call2_meta["io.vrcforge/sessionToken"] == "sess_pair_1"
+    assert call2_meta["io.vrcforge/approvedExecution"]["sessionToken"] == "sess_pair_1"

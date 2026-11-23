@@ -711,6 +711,7 @@ from unity_mcp_core_client import (
     APP_UNITYPACKAGE_IMPORT_POLL_LANE,
     UnityMcpCoreClient,
     UnityMcpCoreError,
+    get_cached_session_token,
     load_unity_mcp_core_connection,
     probe_unity_mcp_core_diagnostics,
 )
@@ -22390,17 +22391,22 @@ def rollback_unity_scene_precision_sync(
         return snapshot_lost_result(
             "rollback_failed / 快照已丢失：检查点未绑定任何内存场景回滚记录，未执行部分恢复。"
         )
-    expected_core_id = str(
-        checkpoint.get("coreInstanceId")
-        or ensure_dict(ensure_dict(checkpoint.get("executionTarget")).get("editor")).get("coreInstanceId")
+    from unity_mcp_core_client import get_cached_session_token
+
+    expected_session_token = str(
+        checkpoint.get("sessionToken")
+        or checkpoint.get("coreInstanceId")
+        or ensure_dict(checkpoint.get("unityPrepare")).get("sessionToken")
+        or get_cached_session_token(project_root)
         or ensure_dict(checkpoint.get("unityPrepare")).get("coreInstanceId")
+        or ensure_dict(ensure_dict(checkpoint.get("executionTarget")).get("editor")).get("coreInstanceId")
         or ""
     ).strip()
     request: dict[str, Any] = {
         "projectPath": str(project_root),
         "phase": "rollback_scene",
         "checkpointId": str(checkpoint.get("id") or ""),
-        "expectedCoreInstanceId": expected_core_id,
+        "expectedSessionToken": expected_session_token,
     }
     if len(journal_ids) == 1:
         request["journalEntryId"] = journal_ids[0]
@@ -22461,7 +22467,7 @@ def rollback_unity_scene_precision_sync(
         "code": error_code,
         "error": message,
         "message": message,
-        "snapshotLost": bool(normalized.get("snapshotLost", error_code in {"scene_snapshot_lost", "scene_snapshot_expired"})),
+        "snapshotLost": bool(normalized.get("snapshotLost", error_code == "scene_snapshot_lost")),
         "partialRestore": bool(normalized.get("partialRestore", False)),
         "mutationStarted": bool(normalized.get("mutationStarted", False)),
         "sceneSaved": False,
@@ -22531,6 +22537,22 @@ def _safe_transport_result(result: McpResult) -> dict[str, Any]:
         "stderr": _redact_dashboard_text(str(result.stderr or "")[:500]),
         "payload": _bounded_dashboard_value(result.payload if isinstance(result.payload, dict) else {}),
     }
+
+
+def _resolve_scene_precision_session_token(
+    project_root: Path,
+    editor: dict[str, Any] | None = None,
+    prepared: dict[str, Any] | None = None,
+) -> str:
+    editor_map = ensure_dict(editor)
+    prepared_map = ensure_dict(prepared)
+    return str(
+        editor_map.get("sessionToken")
+        or prepared_map.get("sessionToken")
+        or get_cached_session_token(project_root)
+        or editor_map.get("coreInstanceId")
+        or ""
+    )
 
 
 def normalize_unity_checkpoint_result(
@@ -23162,12 +23184,14 @@ def prepare_authoritative_unity_checkpoint_sync(
             # boundary. Use the established full-project checkpoint so any
             # project asset side effects remain recoverable.
             return prepare_unity_checkpoint_sync(project_root)
+        component_editor = ensure_dict(target.get("editor"))
         return {"ok": True, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
                 "checkpointStrategy": "scene_precision",
                 "scenePath": "" if untitled_scene else scene_path,
                 "sceneGuid": str(scene_mapping.get("guid") or ""),
-                "coreInstanceId": str(ensure_dict(target.get("editor")).get("coreInstanceId") or ""),
+                "coreInstanceId": str(component_editor.get("coreInstanceId") or ""),
+                "sessionToken": _resolve_scene_precision_session_token(project_root, component_editor),
                 "archiveAssetPaths": [] if untitled_scene else [scene_path],
                 "archiveScopeReason": "revalidated_native_component_scene_only"}
     if checkpoint_target == "vrcforge_toggle_scene_object":
@@ -23204,12 +23228,14 @@ def prepare_authoritative_unity_checkpoint_sync(
                 or execution_target_identity(targets[0]) != execution_target_identity(target)):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved visibility target changed before checkpointing."}
+        toggle_editor = ensure_dict(target.get("editor"))
         return {"ok": True, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
                 "checkpointStrategy": "scene_precision",
                 "scenePath": "" if untitled_scene else scene_path,
                 "sceneGuid": str(scene_mapping.get("guid") or ""),
-                "coreInstanceId": str(ensure_dict(target.get("editor")).get("coreInstanceId") or ""),
+                "coreInstanceId": str(toggle_editor.get("coreInstanceId") or ""),
+                "sessionToken": _resolve_scene_precision_session_token(project_root, toggle_editor),
                 "archiveAssetPaths": [] if untitled_scene else [scene_path],
                 "archiveScopeReason": "revalidated_visibility_scene_only"}
     if checkpoint_target == "vrcforge_manage_expression_menu":
@@ -23395,12 +23421,14 @@ def prepare_authoritative_unity_checkpoint_sync(
         )
         if prepared.get("ok") is not True:
             return prepared
+        descriptor_editor = ensure_dict(target.get("editor"))
         return {**prepared, "projectPath": str(project_root),
                 "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
                 "checkpointStrategy": "scene_precision",
                 "scenePath": "" if untitled_scene else scene_path,
                 "sceneGuid": str(scene.get("guid") or ""),
-                "coreInstanceId": str(ensure_dict(target.get("editor")).get("coreInstanceId") or ""),
+                "coreInstanceId": str(descriptor_editor.get("coreInstanceId") or ""),
+                "sessionToken": _resolve_scene_precision_session_token(project_root, descriptor_editor, prepared),
                 "archiveAssetPaths": [] if untitled_scene else [scene_path],
                 "archiveScopeReason": (
                     "revalidated_untitled_scene_in_memory"
@@ -23464,7 +23492,8 @@ def prepare_authoritative_unity_checkpoint_sync(
             **({"checkpointStrategy": "scene_precision",
                 "scenePath": scene_path if exact_saved_scene else "",
                 "sceneGuid": scene_guid,
-                "coreInstanceId": str(target_editor.get("coreInstanceId") or "")}
+                "coreInstanceId": str(target_editor.get("coreInstanceId") or ""),
+                "sessionToken": _resolve_scene_precision_session_token(project_root, target_editor)}
                if (exact_saved_scene or proven_untitled_scene) else {}),
             **({"archiveAssetPaths": [scene_path]} if exact_saved_scene else {"archiveAssetPaths": []} if proven_untitled_scene else {}),
             "archiveScopeReason": (
@@ -23598,6 +23627,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 "scenePath": "" if scene_path.startswith("untitled:") else scene_path,
                 "sceneGuid": scene_guid,
                 "coreInstanceId": str(editor_mapping.get("coreInstanceId") or ""),
+                "sessionToken": _resolve_scene_precision_session_token(project_root, editor_mapping),
             }
             if nested_tool in {CONSTRAINT_SOURCE_TOOL, DUPLICATE_SCENE_OBJECT_TOOL}
             else {}

@@ -292,28 +292,46 @@ def prepare_scene_workflow_checkpoint(
             or execution_target_identity(targets[0]) != execution_target_identity(target)):
         return reject("The approved scene workflow identity changed before checkpointing.")
 
+    from unity_mcp_core_client import get_cached_session_token
+
     if not archive_scene_path:
         prepared = prepare(project_root)
         if prepared.get("ok") is not True:
             return prepared
+        session_token = str(
+            prepared.get("sessionToken")
+            or get_cached_session_token(project_root)
+            or prepared.get("coreInstanceId")
+            or editor.get("coreInstanceId")
+            or ""
+        )
         return {
             **prepared,
             "checkpointStrategy": "scene_precision",
             "scenePath": "",
             "sceneGuid": str(scene.get("guid") or ""),
-            "coreInstanceId": str(editor.get("coreInstanceId") or ""),
+            "sessionToken": session_token,
+            "coreInstanceId": session_token,
             "archiveAssetPaths": [],
             "archiveScopeReason": "revalidated_untitled_scene_in_memory",
         }
     prepared = prepare(project_root, checkpoint_files=[archive_scene_path])
     if prepared.get("ok") is not True:
         return prepared
+    session_token = str(
+        prepared.get("sessionToken")
+        or get_cached_session_token(project_root)
+        or prepared.get("coreInstanceId")
+        or editor.get("coreInstanceId")
+        or ""
+    )
     return {
         **prepared,
         "checkpointStrategy": "scene_precision",
         "scenePath": archive_scene_path,
         "sceneGuid": str(scene.get("guid") or ""),
-        "coreInstanceId": str(editor.get("coreInstanceId") or ""),
+        "sessionToken": session_token,
+        "coreInstanceId": session_token,
         "archiveAssetPaths": [archive_scene_path],
         "archiveScopeReason": "revalidated_scene_only_workflow_owner",
     }

@@ -3103,13 +3103,20 @@ class AgentApprovalTransactionService:
     def _finish_scene_precision_checkpoint(self, checkpoint: Any, result: Any, *, pending: bool = False) -> Any:
         if not isinstance(checkpoint, dict) or checkpoint.get("strategy") != "scene_precision":
             return checkpoint
+        from unity_mcp_core_client import get_cached_session_token
+
         journal_ids: list[str] = []
-        core_instance_id = str(checkpoint.get("coreInstanceId") or "").strip()
+        session_token = str(
+            checkpoint.get("sessionToken")
+            or checkpoint.get("coreInstanceId")
+            or get_cached_session_token(str(checkpoint.get("projectRoot") or ""))
+            or ""
+        ).strip()
         scene_path = str(checkpoint.get("scenePath") or "").strip()
         visited: set[int] = set()
 
         def collect(node: Any, depth: int) -> None:
-            nonlocal core_instance_id, scene_path
+            nonlocal session_token, scene_path
             if depth > 5 or node is None:
                 return
             if isinstance(node, (dict, list)):
@@ -3130,9 +3137,9 @@ class AgentApprovalTransactionService:
                             jid = item.strip()
                             if jid not in journal_ids:
                                 journal_ids.append(jid)
-                raw_core = node.get("coreInstanceId")
-                if isinstance(raw_core, str) and raw_core.strip():
-                    core_instance_id = raw_core.strip()
+                raw_token = node.get("sessionToken") or node.get("coreInstanceId")
+                if isinstance(raw_token, str) and raw_token.strip():
+                    session_token = raw_token.strip()
                 raw_scene = node.get("scenePath")
                 if isinstance(raw_scene, str) and raw_scene.strip() and not scene_path:
                     scene_path = raw_scene.strip()
@@ -3155,7 +3162,6 @@ class AgentApprovalTransactionService:
                     collect(item, depth + 1)
 
         collect(result, 0)
-        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat().replace("+00:00", "Z")
         if journal_ids:
             updated = {
                 **checkpoint,
@@ -3163,11 +3169,12 @@ class AgentApprovalTransactionService:
                 "journalBound": True,
                 "sceneMutationJournalId": journal_ids[-1],
                 "sceneMutationJournalIds": journal_ids,
-                "coreInstanceId": core_instance_id,
+                "sessionToken": session_token,
+                "coreInstanceId": session_token,
                 "scenePath": "" if scene_path.startswith("untitled:") else scene_path,
-                "expiresAt": expires_at,
                 "boundAt": utc_now_iso(),
             }
+            updated.pop("expiresAt", None)
             self._ports.checkpoint.append_checkpoint(updated)
             return updated
         receipt = _domain_write_receipt(result)
@@ -3182,9 +3189,9 @@ class AgentApprovalTransactionService:
                 "status": "ready",
                 "noOp": True,
                 "journalBound": False,
-                "expiresAt": expires_at,
                 "boundAt": utc_now_iso(),
             }
+            updated.pop("expiresAt", None)
             self._ports.checkpoint.append_checkpoint(updated)
             return updated
         return checkpoint
@@ -3374,13 +3381,19 @@ class AgentApprovalTransactionService:
                 record["archiveScopeReason"] = prepare_result.get("archiveScopeReason")
                 return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
             if prepare_result.get("checkpointStrategy") == "scene_precision":
-                record["scenePath"] = str(prepare_result.get("scenePath") or "")
-                record["sceneGuid"] = str(prepare_result.get("sceneGuid") or "")
-                record["coreInstanceId"] = str(
-                    prepare_result.get("coreInstanceId")
+                from unity_mcp_core_client import get_cached_session_token
+
+                session_token = str(
+                    prepare_result.get("sessionToken")
+                    or get_cached_session_token(project_root)
+                    or prepare_result.get("coreInstanceId")
                     or ensure_dict(ensure_dict(arguments.get("executionTarget")).get("editor")).get("coreInstanceId")
                     or ""
-                )
+                ).strip()
+                record["scenePath"] = str(prepare_result.get("scenePath") or "")
+                record["sceneGuid"] = str(prepare_result.get("sceneGuid") or "")
+                record["sessionToken"] = session_token
+                record["coreInstanceId"] = session_token
                 if "archiveScopeReason" in prepare_result:
                     record["archiveScopeReason"] = prepare_result.get("archiveScopeReason")
                 return self._ports.checkpoint.create_scene_precision_checkpoint(project_root, record)

@@ -1301,8 +1301,8 @@ class AgentCheckpointRecoveryService:
                 "touchesDiskFiles": False,
                 "scenePath": str(checkpoint.get("scenePath") or ""),
                 "sceneGuid": str(checkpoint.get("sceneGuid") or ""),
+                "sessionToken": str(checkpoint.get("sessionToken") or checkpoint.get("coreInstanceId") or ""),
                 "journalEntryIds": journal_ids,
-                "expiresAt": str(checkpoint.get("expiresAt") or ""),
                 "changedFiles": [],
                 "workingTreeStatus": [],
                 "error": "",
@@ -2359,8 +2359,8 @@ class AgentCheckpointRecoveryService:
         record: dict[str, Any],
     ) -> dict[str, Any]:
         resolved_root = Path(project_root).resolve()
-        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat().replace("+00:00", "Z")
         scene_path = str(record.get("scenePath") or "")
+        session_token = str(record.get("sessionToken") or record.get("coreInstanceId") or "")
         record.update(
             {
                 "ok": True,
@@ -2371,15 +2371,16 @@ class AgentCheckpointRecoveryService:
                 "touchesDiskFiles": False,
                 "scenePath": "" if scene_path.startswith("untitled:") else scene_path,
                 "sceneGuid": str(record.get("sceneGuid") or ""),
-                "coreInstanceId": str(record.get("coreInstanceId") or ""),
+                "sessionToken": session_token,
+                "coreInstanceId": session_token,
                 "sceneMutationJournalId": str(record.get("sceneMutationJournalId") or ""),
                 "sceneMutationJournalIds": ensure_string_list(record.get("sceneMutationJournalIds")),
                 "journalBound": bool(record.get("journalBound", False)),
                 "consumedAt": "",
-                "expiresAt": expires_at,
                 "pathspecs": [],
             }
         )
+        record.pop("expiresAt", None)
         record["rollbackCoverageAudit"] = self._build_scene_precision_rollback_coverage_audit(
             record, phase="checkpoint"
         )
@@ -4344,30 +4345,6 @@ class AgentCheckpointRecoveryService:
                     "snapshotLost": False,
                     "partialRestore": False,
                 }
-            expires_raw = str(checkpoint.get("expiresAt") or "").strip()
-            if expires_raw:
-                try:
-                    normalized_iso = expires_raw[:-1] + "+00:00" if expires_raw.endswith("Z") else expires_raw
-                    expires_at = datetime.fromisoformat(normalized_iso)
-                    if expires_at.tzinfo is None:
-                        expires_at = expires_at.replace(tzinfo=timezone.utc)
-                    else:
-                        expires_at = expires_at.astimezone(timezone.utc)
-                    if expires_at < datetime.now(timezone.utc):
-                        return {
-                            **self._checkpoint_unavailable(
-                                checkpoint,
-                                error="rollback_failed / 快照已丢失：该场景回滚点已超过 15 分钟有效期。",
-                                reason_code="scene_snapshot_expired",
-                                next_action="Cannot roll back an expired scene snapshot.",
-                            ),
-                            "status": "rollback_failed",
-                            "errorCode": "scene_snapshot_expired",
-                            "snapshotLost": True,
-                            "partialRestore": False,
-                        }
-                except ValueError:
-                    pass
             journal_ids = ensure_string_list(checkpoint.get("sceneMutationJournalIds"))
             single_journal_id = str(checkpoint.get("sceneMutationJournalId") or "").strip()
             if checkpoint.get("noOp") is not True and not journal_ids and not single_journal_id:

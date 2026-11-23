@@ -61,16 +61,16 @@ namespace VRCForge.Tests.EditMode
 
         private JObject Rollback(params string[] journalIds)
         {
-            return RollbackWithInstance(SceneMutationJournal.EffectiveInstanceId, journalIds);
+            return RollbackWithSessionToken(SceneMutationJournal.EffectiveSessionToken, journalIds);
         }
 
-        private JObject RollbackWithInstance(string expectedCoreInstanceId, params string[] journalIds)
+        private JObject RollbackWithSessionToken(string expectedSessionToken, params string[] journalIds)
         {
             var args = new JObject
             {
                 ["projectPath"] = _projectRoot,
                 ["phase"] = "rollback_scene",
-                ["expectedCoreInstanceId"] = expectedCoreInstanceId ?? string.Empty,
+                ["expectedSessionToken"] = expectedSessionToken ?? string.Empty,
                 ["checkpointId"] = "ckpt_editmode_test"
             };
             if (journalIds.Length == 1)
@@ -541,7 +541,7 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
-        public void SnapshotLostOrCoreRestartOrExpiry_FailsClosedWithZeroPartialRestore()
+        public void SnapshotLostOrUnityRestartOrCapacityEviction_FailsClosedWithZeroPartialRestore()
         {
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var go = new GameObject("LightHost");
@@ -563,9 +563,10 @@ namespace VRCForge.Tests.EditMode
             });
             var idProp = rProp.Value<string>("sceneMutationJournalId");
             var idDel = rDel.Value<string>("sceneMutationJournalId");
+            Assert.AreEqual(SceneMutationJournal.EffectiveSessionToken, rProp.Value<string>("coreInstanceId"));
 
-            // A) Unity restarted / different coreInstanceId -> zero partial restore
-            var restartFail = RollbackWithInstance("core_previous_session", idProp, idDel);
+            // A) Unity restarted / different SessionState sessionToken -> zero partial restore
+            var restartFail = RollbackWithSessionToken("sess_previous_unity_process", idProp, idDel);
             Assert.IsFalse(restartFail.Value<bool>("_toolSuccess"));
             Assert.IsFalse(restartFail.Value<bool>("ok"));
             Assert.AreEqual("rollback_failed", restartFail.Value<string>("status"));
@@ -585,13 +586,23 @@ namespace VRCForge.Tests.EditMode
             StringAssert.Contains("快照已丢失", lostFail.Value<string>("message"));
             Assert.AreEqual(8f, light.intensity, 1e-4f, "Pre-flight snapshot loss must NOT partially restore idProp");
 
-            // C) Expired journal entry (>15 minutes)
-            SceneMutationJournal.ExpireEntryForTesting(idProp);
-            var expFail = Rollback(idProp);
-            Assert.IsFalse(expFail.Value<bool>("_toolSuccess"));
-            Assert.AreEqual("rollback_failed", expFail.Value<string>("status"));
-            Assert.AreEqual("scene_snapshot_expired", expFail.Value<string>("errorCode"));
-            StringAssert.Contains("快照已丢失", expFail.Value<string>("message"));
+            // C) Bounded capacity eviction (> MaxEntries = 32) without any 15-minute time expiry
+            for (var i = 0; i < SceneMutationJournal.MaxEntries; i++)
+            {
+                CallSuccess(SetPropertyTool.HandleCommand, new JObject
+                {
+                    ["gameObjectPath"] = "LightHost",
+                    ["componentType"] = "UnityEngine.Light",
+                    ["componentIndex"] = 0,
+                    ["propertyPath"] = "intensity",
+                    ["value"] = 20f + i
+                });
+            }
+            var evictedFail = Rollback(idProp);
+            Assert.IsFalse(evictedFail.Value<bool>("_toolSuccess"));
+            Assert.AreEqual("rollback_failed", evictedFail.Value<string>("status"));
+            Assert.AreEqual("scene_snapshot_lost", evictedFail.Value<string>("errorCode"));
+            StringAssert.Contains("快照已丢失", evictedFail.Value<string>("message"));
 
             // D) Consumed one-time rollback cannot replay
             light.intensity = 2f;
@@ -612,6 +623,223 @@ namespace VRCForge.Tests.EditMode
             Assert.IsFalse(secondAttempt.Value<bool>("_toolSuccess"));
             Assert.AreEqual("scene_rollback_already_consumed", secondAttempt.Value<string>("errorCode"));
             Assert.AreEqual(12f, light.intensity, 1e-4f);
+        }
+
+        [Test]
+        public void DomainReload_PreservesSessionTokenAndSnapshotsInSessionState_AndRollsBackCleanly()
+        {
+            CreateTempPrefab("ReloadPrefab", out var prefabPath, out _);
+            var scenePath = $"{_tempAssetDir}/DomainReloadScene.unity";
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+
+            var lightGo = new GameObject("ReloadLightHost");
+            var light = lightGo.AddComponent<Light>();
+            light.intensity = 1.5f;
+
+            var victim = new GameObject("ReloadVictim");
+            victim.transform.localPosition = new Vector3(1f, 2f, 3f);
+            victim.AddComponent<BoxCollider>().size = new Vector3(4f, 5f, 6f);
+
+            var prefabAsset = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
+            var prefabInst = (GameObject)PrefabUtility.InstantiatePrefab(prefabAsset);
+            prefabInst.name = "ReloadPrefabInst";
+
+            EditorSceneManager.SaveScene(scene, scenePath);
+
+            var rProp = CallSuccess(SetPropertyTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "ReloadLightHost",
+                ["componentType"] = "UnityEngine.Light",
+                ["componentIndex"] = 0,
+                ["propertyPath"] = "intensity",
+                ["value"] = 9f
+            });
+            var rCreate = CallSuccess(CreateGameObjectTool.HandleCommand, new JObject
+            {
+                ["name"] = "ReloadCreated",
+                ["parentPath"] = "ReloadLightHost"
+            });
+            var rDelete = CallSuccess(DeleteGameObjectTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "ReloadVictim"
+            });
+            var rUnpack = CallSuccess(UnpackPrefabTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "ReloadPrefabInst",
+                ["mode"] = "completely"
+            });
+
+            Assert.IsFalse(PrefabUtility.IsPartOfPrefabInstance(GameObject.Find("ReloadPrefabInst")));
+            Assert.IsNull(GameObject.Find("ReloadVictim"));
+            var tokenBefore = SceneMutationJournal.EffectiveSessionToken;
+            var snapsBefore = SceneMutationJournal.ActiveSnapshotCount;
+            Assert.IsFalse(string.IsNullOrEmpty(tokenBefore));
+            Assert.GreaterOrEqual(snapsBefore, 2, "Delete and unpack mutations must hold HideAndDontSave snapshots");
+
+            // Simulate C# compilation / Domain Reload: in-memory static caches cleared, SessionState retained.
+            VRCForgeMcpCoreServer.SimulateDomainReloadForTesting();
+            SceneMutationJournal.SimulateDomainReloadForTesting();
+
+            Assert.AreEqual(tokenBefore, SceneMutationJournal.EffectiveSessionToken, "Session token must survive domain reload via SessionState");
+            Assert.AreEqual(snapsBefore, SceneMutationJournal.ActiveSnapshotCount, "HideAndDontSave clone IDs must re-resolve from SessionState");
+
+            var rb = RollbackWithSessionToken(
+                tokenBefore,
+                rProp.Value<string>("sceneMutationJournalId"),
+                rCreate.Value<string>("sceneMutationJournalId"),
+                rDelete.Value<string>("sceneMutationJournalId"),
+                rUnpack.Value<string>("sceneMutationJournalId"));
+
+            Assert.IsTrue(rb.Value<bool>("ok"), $"Expected domain-reload rollback to succeed: {rb}");
+            Assert.AreEqual("rolled_back", rb.Value<string>("status"));
+            Assert.AreEqual(4, rb.Value<int>("revertedCount"));
+            Assert.AreEqual(1.5f, light.intensity, 1e-4f);
+            Assert.IsNull(GameObject.Find("ReloadLightHost/ReloadCreated"));
+            var restoredVictim = GameObject.Find("ReloadVictim");
+            Assert.NotNull(restoredVictim);
+            Assert.AreEqual(new Vector3(1f, 2f, 3f), restoredVictim.transform.localPosition);
+            Assert.AreEqual(new Vector3(4f, 5f, 6f), restoredVictim.GetComponent<BoxCollider>().size);
+            var restoredPrefab = GameObject.Find("ReloadPrefabInst");
+            Assert.NotNull(restoredPrefab);
+            Assert.IsTrue(PrefabUtility.IsPartOfPrefabInstance(restoredPrefab), "Unpacked prefab must restore back to prefab instance after domain reload");
+            Assert.AreEqual(0, SceneMutationJournal.ActiveSnapshotCount);
+        }
+
+        [Test]
+        public void HandshakePairingAndSessionToken_ResumesAfterDomainReload_AndRehandshakesOnRestart()
+        {
+            var projectId = VRCForgeMcpCoreServer.ComputeProjectIdForTesting();
+            VRCForgeMcpCoreServer.Stop();
+            VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+            try
+            {
+                VRCForgeMcpCoreServer.Start();
+                var initialInstanceId = VRCForgeMcpCoreServer.CurrentInstanceId;
+
+                JObject BuildDiscover(string instanceId, string sessionToken = null)
+                {
+                    var meta = new JObject
+                    {
+                        ["io.modelcontextprotocol/protocolVersion"] = "2026-07-28",
+                        ["io.vrcforge/protocolRange"] = new JObject
+                        {
+                            ["minimum"] = "2026-07-28",
+                            ["maximum"] = "2026-07-28"
+                        },
+                        ["io.modelcontextprotocol/clientCapabilities"] = new JObject(),
+                        ["io.modelcontextprotocol/clientInfo"] = new JObject
+                        {
+                            ["name"] = "VRCForge FastAPI",
+                            ["version"] = VRCForgeMcpToolContract.ProductVersion
+                        },
+                        ["io.vrcforge/projectBinding"] = new JObject
+                        {
+                            ["projectId"] = projectId,
+                            ["instanceId"] = instanceId
+                        }
+                    };
+                    if (!string.IsNullOrEmpty(sessionToken))
+                    {
+                        meta["io.vrcforge/sessionToken"] = sessionToken;
+                    }
+                    return new JObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = 1,
+                        ["method"] = "server/discover",
+                        ["params"] = new JObject { ["_meta"] = meta }
+                    };
+                }
+
+                // 1) Non-vrcforge_backend peer rejected at handshake
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ => null;
+                object badSession = null;
+                var rejected = VRCForgeMcpCoreServer.HandleMessageForTesting(BuildDiscover(initialInstanceId), ref badSession);
+                Assert.NotNull(rejected["error"]);
+                Assert.AreEqual(-33000, rejected["error"].Value<int>("code"));
+                Assert.AreEqual("managed_peer_ineligible", rejected["error"]["data"].Value<string>("reason"));
+
+                // 2) Eligible vrcforge_backend.exe in arbitrary custom path pairs and receives SessionState token
+                var screenerCalls = 0;
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
+                {
+                    screenerCalls++;
+                    return new VRCForgeMcpPeerProcessEvidence(
+                        4242, "vrcforge_backend", "D:\\custom-portable\\dir\\vrcforge_backend.exe", 987654321L);
+                };
+                object session1 = null;
+                var pairedResp = VRCForgeMcpCoreServer.HandleMessageForTesting(BuildDiscover(initialInstanceId), ref session1);
+                var pairedResult = (JObject)pairedResp["result"];
+                Assert.NotNull(pairedResult);
+                Assert.IsFalse(pairedResult.Value<bool>("sessionResumed"));
+                var pairedToken = pairedResult.Value<string>("sessionToken");
+                Assert.IsFalse(string.IsNullOrEmpty(pairedToken));
+                Assert.AreEqual(1, screenerCalls);
+                Assert.AreEqual(pairedToken, SceneMutationJournal.EffectiveSessionToken);
+
+                // 3) Simulate Unity Domain Reload with rotated instanceId -> resume succeeds WITHOUT calling peer screener
+                VRCForgeMcpCoreServer.Stop();
+                SessionState.SetString("VRCForge.McpCore.DescriptorInstanceId", "reloaded-instance-2");
+                VRCForgeMcpCoreServer.SimulateDomainReloadForTesting();
+                VRCForgeMcpCoreServer.Start();
+                Assert.AreEqual("reloaded-instance-2", VRCForgeMcpCoreServer.CurrentInstanceId);
+
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
+                {
+                    throw new AssertionException("Peer screener must not run when resuming with valid sessionToken");
+                };
+                object resumedSession = null;
+                var resumedResp = VRCForgeMcpCoreServer.HandleMessageForTesting(
+                    BuildDiscover(initialInstanceId, pairedToken), ref resumedSession);
+                var resumedResult = (JObject)resumedResp["result"];
+                Assert.NotNull(resumedResult, $"Expected resume result, got error: {resumedResp["error"]}");
+                Assert.IsTrue(resumedResult.Value<bool>("sessionResumed"));
+                Assert.AreEqual(pairedToken, resumedResult.Value<string>("sessionToken"));
+                Assert.AreEqual("reloaded-instance-2", resumedResult.Value<string>("instanceId"));
+
+                // 4) Backend restart (new connection with no sessionToken, current instanceId) re-runs handshake pairing and preserves Unity sessionToken
+                screenerCalls = 0;
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = _ =>
+                {
+                    screenerCalls++;
+                    return new VRCForgeMcpPeerProcessEvidence(
+                        5151, "vrcforge_backend", "E:\\symlinked\\vrcforge_backend.exe", 999888777L);
+                };
+                object backendRestartSession = null;
+                var rePairedResp = VRCForgeMcpCoreServer.HandleMessageForTesting(
+                    BuildDiscover("reloaded-instance-2"), ref backendRestartSession);
+                var rePairedResult = (JObject)rePairedResp["result"];
+                Assert.NotNull(rePairedResult);
+                Assert.IsFalse(rePairedResult.Value<bool>("sessionResumed"));
+                Assert.AreEqual(1, screenerCalls);
+                Assert.AreEqual(pairedToken, rePairedResult.Value<string>("sessionToken"));
+
+                // 5) Unity exit / restart clears SessionState token -> old sessionToken is rejected and fresh handshake issues new token
+                VRCForgeMcpCoreServer.Stop();
+                VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+                VRCForgeMcpCoreServer.Start();
+                var restartedInstanceId = VRCForgeMcpCoreServer.CurrentInstanceId;
+
+                object staleSession = null;
+                var staleResp = VRCForgeMcpCoreServer.HandleMessageForTesting(
+                    BuildDiscover("reloaded-instance-2", pairedToken), ref staleSession);
+                Assert.NotNull(staleResp["error"]);
+                Assert.AreEqual("core_project_binding_mismatch", staleResp["error"]["data"].Value<string>("reason"));
+
+                object freshSession = null;
+                var freshResp = VRCForgeMcpCoreServer.HandleMessageForTesting(
+                    BuildDiscover(restartedInstanceId), ref freshSession);
+                var freshResult = (JObject)freshResp["result"];
+                Assert.NotNull(freshResult);
+                Assert.IsFalse(freshResult.Value<bool>("sessionResumed"));
+                Assert.AreNotEqual(pairedToken, freshResult.Value<string>("sessionToken"));
+            }
+            finally
+            {
+                VRCForgeMcpCoreServer.PeerScreenerOverrideForTesting = null;
+                VRCForgeMcpCoreServer.Stop();
+                VRCForgeMcpCoreServer.ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+            }
         }
 
         [Test]

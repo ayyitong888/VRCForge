@@ -219,7 +219,8 @@ def test_approved_write_uses_process_bound_one_use_context_without_file_bootstra
     assert "one-time-hmac-bootstrap" not in SERVER
     assert "unity-mcp-authority" not in SERVER
     assert '"read-direct-app-process-approved-writes"' in SERVER
-    assert "TryScreenManagedBackendPeer" in SERVER
+    assert "TryPairBackendPeer" in SERVER
+    assert "TryPairBackendPeer" not in SERVER[SERVER.index("private static JObject InvokeTool") :]
     assert "ValidateApprovedExecutionContext" in SERVER
     assert "ConsumeApprovedExecutionId" in SERVER
     assert '"argumentsSha256"' in SERVER
@@ -259,7 +260,7 @@ def test_external_mcp_write_shares_only_exact_one_use_core_authority() -> None:
     assert "was rejected before the Unity tool started" in SERVER
     revalidation = SERVER[
         SERVER.index("private static bool IsInvocationStillAuthorized") :
-        SERVER.index("private static bool ReverifyManagedPeer")
+        SERVER.index("private static bool IsPendingSessionAuthorized")
     ]
     assert "pending.Lane == InvocationLane.ExternalMcpWrite" in revalidation
     assert "ConsumeApprovedExecutionId" in revalidation
@@ -394,7 +395,6 @@ def test_core_error_diagnostics_use_only_fixed_machine_codes() -> None:
     assert '["commitState"] = noWriteProven ? "not_started" : "unknown"' in SERVER
     for code in (
         "managed_peer_ineligible",
-        "app_process_binding_invalid",
         "approved_execution_invalid",
         "invocation_revalidation_failed",
         "tool_handler_exception",
@@ -423,7 +423,7 @@ def test_unitypackage_import_poll_is_a_narrow_managed_app_lane() -> None:
     assert "arguments.Properties().Count() != 1" in SERVER
     assert 'arguments["jobId"]' in SERVER
     assert "ValidateManagedAppInstanceContext(executionContext)" in SERVER
-    assert "ReverifyManagedPeer(pending)" in SERVER
+    assert "IsPendingSessionAuthorized(pending)" in SERVER
 
 
 def test_unitypackage_import_events_bind_to_the_actual_started_event_before_terminal() -> None:
@@ -880,7 +880,7 @@ def test_safety_lane_accepts_only_exact_app_shapes_and_rechecks_them() -> None:
     assert "string.IsNullOrWhiteSpace((string)arguments[name])" in SERVER
     assert "if (!IsStrictSafetyControlRequest(toolName, arguments))" in SERVER
     assert "return IsStrictSafetyControlRequest(pending.ToolName, pending.Arguments);" in SERVER
-    assert "ReverifyManagedPeer(pending)" in SERVER
+    assert "IsPendingSessionAuthorized(pending)" in SERVER
 
 
 def test_only_status_only_scene_view_read_is_allowed_and_screenshot_paths_stay_blocked() -> None:
@@ -908,7 +908,7 @@ def test_setup_outfit_poll_is_a_peer_and_instance_bound_exact_operation_not_a_re
     assert 'arguments["jobId"]' in SERVER
     assert 'Guid.TryParseExact((string)jobId, "N"' in SERVER
     assert "ValidateManagedAppInstanceContext" in SERVER
-    assert "ReverifyManagedPeer(pending)" in SERVER
+    assert "IsPendingSessionAuthorized(pending)" in SERVER
     assert '"vrc_setup_outfit"' not in repr(sorted(READ_ONLY_TOOL_NAMES))
 
 

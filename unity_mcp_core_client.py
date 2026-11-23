@@ -118,6 +118,42 @@ class UnityMcpCoreBusyError(UnityMcpCoreError):
 
 _PROJECT_CORE_CONDITION = threading.Condition()
 _PROJECT_CORE_ACTIVE: dict[str, int] = {}
+_PROJECT_SESSION_LOCK = threading.Lock()
+_PROJECT_SESSION_TOKENS: dict[str, str] = {}
+_SESSION_RESUME_RETRY_SECONDS = 0.1
+_SESSION_RESUME_MAX_WAIT_SECONDS = 10.0
+
+
+def _session_cache_key(project_root: str | Path) -> str:
+    try:
+        resolved = str(_resolve_project_root(project_root))
+    except UnityMcpCoreError:
+        resolved = os.path.abspath(os.fspath(project_root))
+    return resolved.casefold() if os.name == "nt" else resolved
+
+
+def get_cached_session_token(project_root: str | Path) -> str:
+    key = _session_cache_key(project_root)
+    with _PROJECT_SESSION_LOCK:
+        return _PROJECT_SESSION_TOKENS.get(key, "")
+
+
+def set_cached_session_token(project_root: str | Path, token: str | None) -> None:
+    key = _session_cache_key(project_root)
+    cleaned = str(token or "").strip()
+    with _PROJECT_SESSION_LOCK:
+        if cleaned:
+            _PROJECT_SESSION_TOKENS[key] = cleaned
+        else:
+            _PROJECT_SESSION_TOKENS.pop(key, None)
+
+
+def clear_cached_session_token(project_root: str | Path | None = None) -> None:
+    with _PROJECT_SESSION_LOCK:
+        if project_root is None:
+            _PROJECT_SESSION_TOKENS.clear()
+        else:
+            _PROJECT_SESSION_TOKENS.pop(_session_cache_key(project_root), None)
 
 
 @contextmanager
@@ -324,7 +360,8 @@ class UnityMcpCoreClient:
     ) -> None:
         if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool) or not 0 < timeout_seconds <= 600:
             raise ValueError("timeout_seconds must be between 0 and 600 seconds.")
-        self._connection = load_unity_mcp_core_connection(
+        self._timeout_seconds = float(timeout_seconds)
+        self._connection = self._load_connection_with_resume_wait(
             project_root,
             allow_previous_contract=allow_previous_contract,
         )
@@ -337,7 +374,35 @@ class UnityMcpCoreClient:
             # The authenticated descriptor supplies this revision's actual count.
             # Older compatible Cores cannot be expected to implement newer tools.
             self._expected_tool_names = None
-        self._timeout_seconds = float(timeout_seconds)
+
+    def _load_connection_with_resume_wait(
+        self,
+        project_root: str | Path,
+        *,
+        allow_previous_contract: bool = False,
+    ) -> UnityMcpCoreConnection:
+        try:
+            return load_unity_mcp_core_connection(
+                project_root,
+                allow_previous_contract=allow_previous_contract,
+            )
+        except UnityMcpCoreConnectionError:
+            if not get_cached_session_token(project_root):
+                raise
+            deadline = time.monotonic() + min(self._timeout_seconds, _SESSION_RESUME_MAX_WAIT_SECONDS)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(_SESSION_RESUME_RETRY_SECONDS, remaining))
+                try:
+                    return load_unity_mcp_core_connection(
+                        project_root,
+                        allow_previous_contract=allow_previous_contract,
+                    )
+                except UnityMcpCoreConnectionError:
+                    if time.monotonic() >= deadline:
+                        raise
 
     @property
     def protocol_version(self) -> str:
@@ -630,6 +695,55 @@ class UnityMcpCoreClient:
                 if time.monotonic() >= deadline:
                     raise self._unresolved_write_operation(execution_context, snapshot) from exc
 
+    def _validate_discovery_response(self, discovery: Any) -> None:
+        supported = discovery.get("supportedVersions") if isinstance(discovery, dict) else None
+        session_resumed = isinstance(discovery, dict) and discovery.get("sessionResumed") is True
+        if not isinstance(supported, list) or not all(isinstance(version, str) for version in supported) \
+                or self._connection.negotiated_protocol_version not in supported \
+                or discovery.get("coreIdentity") != self._connection.core_identity \
+                or discovery.get("handshakeProtocol") != self._connection.handshake_protocol \
+                or discovery.get("productVersion") != self._connection.product_version \
+                or discovery.get("toolContractVersion") != self._connection.tool_contract_version \
+                or (not session_resumed and discovery.get("instanceId") != self._connection.instance_id) \
+                or discovery.get("projectId") != self._connection.project_id \
+                or discovery.get("protocolRange") != {
+                    "minimum": self._connection.minimum_protocol_version,
+                    "maximum": self._connection.maximum_protocol_version,
+                }:
+            raise UnityMcpCoreError("Unity MCP Core modern discovery failed.")
+        discovered_token = discovery.get("sessionToken") if isinstance(discovery, dict) else None
+        if isinstance(discovered_token, str) and discovered_token.strip():
+            set_cached_session_token(self._connection.project_root, discovered_token.strip())
+
+    def _open_and_discover(self) -> socket.socket:
+        cached_token = get_cached_session_token(self._connection.project_root)
+        deadline = (
+            time.monotonic() + min(self._timeout_seconds, _SESSION_RESUME_MAX_WAIT_SECONDS)
+            if cached_token
+            else None
+        )
+        while True:
+            connection: socket.socket | None = None
+            try:
+                connection = self._open_connection()
+                self._send_modern(connection, 1, "server/discover", {})
+                discovery = self._receive_modern_response(connection, 1)
+                self._validate_discovery_response(discovery)
+                return connection
+            except (OSError, UnicodeError, json.JSONDecodeError, UnityMcpCoreConnectionError):
+                if connection is not None:
+                    try:
+                        connection.close()
+                    except OSError:
+                        pass
+                if deadline is None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(min(_SESSION_RESUME_RETRY_SECONDS, max(0.0, deadline - time.monotonic())))
+                try:
+                    self._connection = load_unity_mcp_core_connection(self._connection.project_root)
+                except UnityMcpCoreConnectionError:
+                    pass
+
     def _single_modern_request(
         self,
         method: str,
@@ -640,23 +754,7 @@ class UnityMcpCoreClient:
     ) -> Any:
         try:
             with _project_core_slot(self._connection.project_root):
-                with self._open_connection() as connection:
-                    self._send_modern(connection, 1, "server/discover", {})
-                    discovery = self._receive_modern_response(connection, 1)
-                    supported = discovery.get("supportedVersions") if isinstance(discovery, dict) else None
-                    if not isinstance(supported, list) or not all(isinstance(version, str) for version in supported) \
-                            or self._connection.negotiated_protocol_version not in supported \
-                            or discovery.get("coreIdentity") != self._connection.core_identity \
-                            or discovery.get("handshakeProtocol") != self._connection.handshake_protocol \
-                            or discovery.get("productVersion") != self._connection.product_version \
-                            or discovery.get("toolContractVersion") != self._connection.tool_contract_version \
-                            or discovery.get("instanceId") != self._connection.instance_id \
-                            or discovery.get("projectId") != self._connection.project_id \
-                            or discovery.get("protocolRange") != {
-                                "minimum": self._connection.minimum_protocol_version,
-                                "maximum": self._connection.maximum_protocol_version,
-                            }:
-                        raise UnityMcpCoreError("Unity MCP Core modern discovery failed.")
+                with self._open_and_discover() as connection:
                     call_id = request_id if request_id is not None else 2
                     self._send_modern(connection, call_id, method, params, execution_context=execution_context)
                     return self._receive_modern_response(connection, call_id)
@@ -676,6 +774,7 @@ class UnityMcpCoreClient:
     def _send_modern(self, connection: socket.socket, request_id: int, method: str, params: dict[str, Any],
                      *, execution_context: dict[str, Any] | None = None) -> None:
         request_params = dict(params)
+        session_token = get_cached_session_token(self._connection.project_root)
         metadata: dict[str, Any] = {
             "io.modelcontextprotocol/protocolVersion": self._connection.negotiated_protocol_version,
             "io.modelcontextprotocol/clientCapabilities": {},
@@ -689,11 +788,15 @@ class UnityMcpCoreClient:
                 "instanceId": self._connection.instance_id,
             },
         }
+        if session_token:
+            metadata["io.vrcforge/sessionToken"] = session_token
         if execution_context is not None:
             approved_execution = _json_object_copy(execution_context)
             approved_execution["clientProcessId"] = os.getpid()
             approved_execution["projectId"] = self._connection.project_id
             approved_execution["instanceId"] = self._connection.instance_id
+            if session_token:
+                approved_execution["sessionToken"] = session_token
             metadata["io.vrcforge/approvedExecution"] = approved_execution
             if execution_context.get("lane") in {"approved_write", "external_mcp_write"}:
                 metadata["io.vrcforge/asyncWrite"] = True

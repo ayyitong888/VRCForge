@@ -130,6 +130,8 @@ namespace VRCForge.Editor
         {
             internal bool HandshakeComplete;
             internal string ProtocolVersion;
+            internal string SessionToken;
+            internal bool PeerVerified;
         }
 
         private sealed class PendingInvocation
@@ -139,7 +141,7 @@ namespace VRCForge.Editor
             public JObject ExecutionContext;
             public InvocationLane Lane;
             public TcpClient Client;
-            public VRCForgeMcpPeerProcessEvidence PeerEvidence;
+            public string SessionToken;
             public bool Modern;
             public bool AsyncWrite;
             public string ExecutionId;
@@ -150,6 +152,11 @@ namespace VRCForge.Editor
             public int State;
         }
 
+        private const string SessionTokenStateKey = "VRCForge.McpCore.SessionToken";
+        private const string SessionPeerPidStateKey = "VRCForge.McpCore.SessionPeerPid";
+        private const string SessionPeerNameStateKey = "VRCForge.McpCore.SessionPeerName";
+        private const string DescriptorInstanceIdStateKey = "VRCForge.McpCore.DescriptorInstanceId";
+
         private static TcpListener listener;
         private static Thread acceptThread;
         private static volatile bool stopping;
@@ -157,6 +164,11 @@ namespace VRCForge.Editor
         private static string descriptorPath;
         private static string descriptorInstanceId;
         private static string descriptorProjectId;
+        private static string activeSessionToken;
+        private static int activeSessionPeerPid;
+        private static string activeSessionPeerName;
+        private static int mainThreadId;
+        internal static Func<TcpClient, VRCForgeMcpPeerProcessEvidence> PeerScreenerOverrideForTesting;
         private static VRCForgeToolDescriptor[] tools = new VRCForgeToolDescriptor[0];
         private static VRCForgeExcludedToolDescriptor[] excludedExternalTools = new VRCForgeExcludedToolDescriptor[0];
         private static SynchronizationContext editorSynchronizationContext;
@@ -167,10 +179,215 @@ namespace VRCForge.Editor
             get { return descriptorInstanceId ?? string.Empty; }
         }
 
+        public static string CurrentSessionToken
+        {
+            get
+            {
+                lock (Gate)
+                {
+                    if (string.IsNullOrEmpty(activeSessionToken) && IsOnMainThread())
+                    {
+                        activeSessionToken = SessionState.GetString(SessionTokenStateKey, string.Empty);
+                    }
+                    return activeSessionToken ?? string.Empty;
+                }
+            }
+        }
+
+        public static string EnsureSessionToken()
+        {
+            lock (Gate)
+            {
+                if (string.IsNullOrEmpty(activeSessionToken) && IsOnMainThread())
+                {
+                    activeSessionToken = SessionState.GetString(SessionTokenStateKey, string.Empty);
+                }
+                if (string.IsNullOrEmpty(activeSessionToken))
+                {
+                    activeSessionToken = "sess_" + CreateHexToken();
+                    PersistSessionState(activeSessionToken, activeSessionPeerPid, activeSessionPeerName);
+                }
+                return activeSessionToken;
+            }
+        }
+
+        private static bool IsOnMainThread()
+        {
+            return (SynchronizationContext.Current == editorSynchronizationContext && editorSynchronizationContext != null)
+                || (mainThreadId != 0 && Thread.CurrentThread.ManagedThreadId == mainThreadId);
+        }
+
+        private static string CreateHexToken()
+        {
+            var bytes = CreateToken();
+            var sb = new StringBuilder(bytes.Length * 2);
+            foreach (var b in bytes)
+            {
+                sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        private static void LoadSessionStateOnMainThread(bool allowCreateInstanceId)
+        {
+            var storedInstanceId = SessionState.GetString(DescriptorInstanceIdStateKey, string.Empty);
+            if (string.IsNullOrWhiteSpace(storedInstanceId) && allowCreateInstanceId)
+            {
+                storedInstanceId = Guid.NewGuid().ToString("N");
+                SessionState.SetString(DescriptorInstanceIdStateKey, storedInstanceId);
+            }
+            var storedToken = SessionState.GetString(SessionTokenStateKey, string.Empty);
+            var storedPid = SessionState.GetInt(SessionPeerPidStateKey, 0);
+            var storedName = SessionState.GetString(SessionPeerNameStateKey, string.Empty);
+            lock (Gate)
+            {
+                if (!string.IsNullOrWhiteSpace(storedInstanceId))
+                {
+                    descriptorInstanceId = storedInstanceId;
+                }
+                if (!string.IsNullOrWhiteSpace(storedToken))
+                {
+                    activeSessionToken = storedToken;
+                }
+                if (storedPid > 0)
+                {
+                    activeSessionPeerPid = storedPid;
+                }
+                if (!string.IsNullOrWhiteSpace(storedName))
+                {
+                    activeSessionPeerName = storedName;
+                }
+            }
+        }
+
+        private static void PersistSessionState(string sessionToken, int peerPid, string peerName)
+        {
+            if (IsOnMainThread())
+            {
+                SessionState.SetString(SessionTokenStateKey, sessionToken ?? string.Empty);
+                SessionState.SetInt(SessionPeerPidStateKey, peerPid);
+                SessionState.SetString(SessionPeerNameStateKey, peerName ?? string.Empty);
+                return;
+            }
+            TryPostToEditor(() =>
+            {
+                SessionState.SetString(SessionTokenStateKey, sessionToken ?? string.Empty);
+                SessionState.SetInt(SessionPeerPidStateKey, peerPid);
+                SessionState.SetString(SessionPeerNameStateKey, peerName ?? string.Empty);
+            });
+        }
+
+        private static bool IsSessionTokenAuthorized(string presentedToken)
+        {
+            string expected;
+            lock (Gate)
+            {
+                expected = activeSessionToken;
+            }
+            return !string.IsNullOrEmpty(expected) && ConstantTimeStringEquals(presentedToken, expected);
+        }
+
+        private static bool ConstantTimeStringEquals(string left, string right)
+        {
+            if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right))
+            {
+                return false;
+            }
+            var leftBytes = Encoding.UTF8.GetBytes(left);
+            var rightBytes = Encoding.UTF8.GetBytes(right);
+            var difference = leftBytes.Length ^ rightBytes.Length;
+            var length = Math.Max(leftBytes.Length, rightBytes.Length);
+            for (var i = 0; i < length; i++)
+            {
+                var l = i < leftBytes.Length ? leftBytes[i] : (byte)0;
+                var r = i < rightBytes.Length ? rightBytes[i] : (byte)0;
+                difference |= l ^ r;
+            }
+            return difference == 0;
+        }
+
+        private static bool TryPairBackendPeer(TcpClient client, out VRCForgeMcpPeerProcessEvidence evidence)
+        {
+            var overrideScreener = PeerScreenerOverrideForTesting;
+            if (overrideScreener != null)
+            {
+                evidence = overrideScreener(client);
+                return evidence != null;
+            }
+            return VRCForgeMcpPeerProcessVerifier.TryScreenManagedBackendPeer(client, out evidence);
+        }
+
+        private static void HandleEditorQuitting()
+        {
+            ResetSessionStateForTesting(clearDescriptorInstanceId: true);
+        }
+
+        internal static void SimulateDomainReloadForTesting()
+        {
+            lock (Gate)
+            {
+                activeSessionToken = null;
+                activeSessionPeerPid = 0;
+                activeSessionPeerName = null;
+                descriptorInstanceId = null;
+            }
+            if (IsOnMainThread())
+            {
+                LoadSessionStateOnMainThread(allowCreateInstanceId: true);
+            }
+        }
+
+        internal static JObject HandleMessageForTesting(
+            JObject message,
+            ref object connectionSession,
+            TcpClient client = null)
+        {
+            var typed = connectionSession as VRCForgeMcpConnectionSession;
+            if (typed == null)
+            {
+                typed = new VRCForgeMcpConnectionSession();
+                connectionSession = typed;
+            }
+            return HandleMessage(message, client, typed);
+        }
+
+        internal static string ComputeProjectIdForTesting()
+        {
+            return ComputeProjectId(GetProjectRoot());
+        }
+
+        internal static void ResetSessionStateForTesting(bool clearDescriptorInstanceId = false)
+        {
+            lock (Gate)
+            {
+                activeSessionToken = null;
+                activeSessionPeerPid = 0;
+                activeSessionPeerName = null;
+                if (clearDescriptorInstanceId)
+                {
+                    descriptorInstanceId = null;
+                }
+            }
+            if (IsOnMainThread())
+            {
+                SessionState.EraseString(SessionTokenStateKey);
+                SessionState.EraseInt(SessionPeerPidStateKey);
+                SessionState.EraseString(SessionPeerNameStateKey);
+                if (clearDescriptorInstanceId)
+                {
+                    SessionState.EraseString(DescriptorInstanceIdStateKey);
+                }
+            }
+        }
+
         [InitializeOnLoadMethod]
         private static void RegisterEditorDomainInvocationPump()
         {
+            mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            LoadSessionStateOnMainThread(allowCreateInstanceId: false);
             EnsureInvocationPumpRegistered();
+            EditorApplication.quitting -= HandleEditorQuitting;
+            EditorApplication.quitting += HandleEditorQuitting;
             EditorApplication.playModeStateChanged -= HandlePlayModeStateChanged;
             EditorApplication.playModeStateChanged += HandlePlayModeStateChanged;
         }
@@ -330,12 +547,20 @@ namespace VRCForge.Editor
 
                 try
                 {
+                    if (mainThreadId == 0)
+                    {
+                        mainThreadId = Thread.CurrentThread.ManagedThreadId;
+                    }
                     UnityAsyncJobRegistry.RestoreMcpWriteReceipts(GetProjectRoot());
                     tools = SnapshotTools();
                     ApprovedAppCoreTools = SnapshotApprovedWriteTools(tools);
                     token = CreateToken();
                     descriptorPath = GetDescriptorPath();
-                    descriptorInstanceId = Guid.NewGuid().ToString("N");
+                    LoadSessionStateOnMainThread(allowCreateInstanceId: true);
+                    if (string.IsNullOrWhiteSpace(descriptorInstanceId))
+                    {
+                        descriptorInstanceId = Guid.NewGuid().ToString("N");
+                    }
                     listener = new TcpListener(IPAddress.Loopback, 0);
                     listener.Start(MaxClients);
                     WriteDescriptor((IPEndPoint)listener.LocalEndpoint);
@@ -889,9 +1114,50 @@ namespace VRCForge.Editor
             }
             if (string.Equals(method, "server/discover", StringComparison.Ordinal))
             {
+                var metaObject = parameters?["_meta"] as JObject;
+                var presentedToken = (metaObject?["io.vrcforge/sessionToken"]?.Type == JTokenType.String
+                    ? (string)metaObject["io.vrcforge/sessionToken"]
+                    : null)
+                    ?? (parameters?["sessionToken"]?.Type == JTokenType.String ? (string)parameters["sessionToken"] : null)
+                    ?? string.Empty;
+                if (!string.IsNullOrEmpty(presentedToken) && IsSessionTokenAuthorized(presentedToken))
+                {
+                    session.HandshakeComplete = true;
+                    session.ProtocolVersion = (string)((parameters["_meta"] as JObject)["io.modelcontextprotocol/protocolVersion"]);
+                    session.SessionToken = CurrentSessionToken;
+                    session.PeerVerified = true;
+                    return hasId ? Result(id, DiscoverResult(session.SessionToken, sessionResumed: true), true) : null;
+                }
+
+                VRCForgeMcpPeerProcessEvidence peerEvidence;
+                if (!TryPairBackendPeer(client, out peerEvidence))
+                {
+                    return hasId
+                        ? Error(
+                            id,
+                            CoreBindingErrorCode,
+                            "Unity MCP Core handshake failed: peer process must be vrcforge_backend.exe.",
+                            new JObject
+                            {
+                                ["reason"] = "managed_peer_ineligible",
+                                ["coreInfo"] = CoreInfoResult(),
+                            })
+                        : null;
+                }
+
+                var pairedToken = EnsureSessionToken();
+                lock (Gate)
+                {
+                    activeSessionPeerPid = peerEvidence.ProcessId;
+                    activeSessionPeerName = peerEvidence.ProcessName ?? string.Empty;
+                }
+                PersistSessionState(pairedToken, peerEvidence.ProcessId, peerEvidence.ProcessName);
+                Debug.Log($"[VRCForge MCP] Paired with {peerEvidence.ProcessName} (PID={peerEvidence.ProcessId}).");
                 session.HandshakeComplete = true;
                 session.ProtocolVersion = (string)((parameters["_meta"] as JObject)["io.modelcontextprotocol/protocolVersion"]);
-                return hasId ? Result(id, DiscoverResult(), true) : null;
+                session.SessionToken = pairedToken;
+                session.PeerVerified = true;
+                return hasId ? Result(id, DiscoverResult(pairedToken, sessionResumed: false, peerEvidence: peerEvidence), true) : null;
             }
             if (!session.HandshakeComplete
                 || !IsProtocolVersion(session.ProtocolVersion))
@@ -929,7 +1195,7 @@ namespace VRCForge.Editor
             }
             if (string.Equals(method, "tools/call", StringComparison.Ordinal))
             {
-                return hasId ? Result(id, InvokeTool(parameters, client, true), true) : null;
+                return hasId ? Result(id, InvokeTool(parameters, client, session, true), true) : null;
             }
             if (string.Equals(method, "server/write-operation", StringComparison.Ordinal))
             {
@@ -1062,10 +1328,15 @@ namespace VRCForge.Editor
                 };
             }
             var projectBinding = metadata["io.vrcforge/projectBinding"] as JObject;
+            var presentedSessionToken = metadata["io.vrcforge/sessionToken"]?.Type == JTokenType.String
+                ? (string)metadata["io.vrcforge/sessionToken"]
+                : string.Empty;
+            var sessionTokenMatches = IsSessionTokenAuthorized(presentedSessionToken);
             if (projectBinding?["projectId"]?.Type != JTokenType.String
                 || projectBinding?["instanceId"]?.Type != JTokenType.String
                 || !string.Equals((string)projectBinding["projectId"], descriptorProjectId, StringComparison.Ordinal)
-                || !string.Equals((string)projectBinding["instanceId"], descriptorInstanceId, StringComparison.Ordinal))
+                || (!sessionTokenMatches
+                    && !string.Equals((string)projectBinding["instanceId"], descriptorInstanceId, StringComparison.Ordinal)))
             {
                 return new VRCForgeMcpMetadataError
                 {
@@ -1077,7 +1348,7 @@ namespace VRCForge.Editor
             return null;
         }
 
-        private static JObject InvokeTool(JObject parameters, TcpClient client, bool modern)
+        private static JObject InvokeTool(JObject parameters, TcpClient client, VRCForgeMcpConnectionSession session, bool modern)
         {
             if (parameters == null || parameters["name"] == null || parameters["name"].Type != JTokenType.String
                 || (parameters["arguments"] != null && !(parameters["arguments"] is JObject)))
@@ -1108,26 +1379,16 @@ namespace VRCForge.Editor
             {
                 return ToolError("managed_write_required", "This tool requires a one-use managed write authorization.", modern, true);
             }
-            VRCForgeMcpPeerProcessEvidence peerEvidence;
-            if (!VRCForgeMcpPeerProcessVerifier.TryScreenManagedBackendPeer(client, out peerEvidence))
+            var explicitMetaToken = metadata != null && metadata["io.vrcforge/sessionToken"]?.Type == JTokenType.String
+                ? (string)metadata["io.vrcforge/sessionToken"]
+                : null;
+            var explicitContextToken = executionContext["sessionToken"]?.Type == JTokenType.String
+                ? (string)executionContext["sessionToken"]
+                : null;
+            var requestSessionToken = explicitMetaToken ?? explicitContextToken ?? session?.SessionToken ?? string.Empty;
+            if (!IsSessionTokenAuthorized(requestSessionToken))
             {
-                return ToolError("managed_peer_ineligible", "The authenticated loopback backend peer was rejected by the running Core before the requested Unity tool was routed.", modern, true);
-            }
-            int claimedProcessId;
-            try
-            {
-                claimedProcessId = executionContext["clientProcessId"] != null
-                    && executionContext["clientProcessId"].Type == JTokenType.Integer
-                    ? executionContext["clientProcessId"].Value<int>()
-                    : 0;
-            }
-            catch (Exception)
-            {
-                claimedProcessId = 0;
-            }
-            if (claimedProcessId != peerEvidence.ProcessId)
-            {
-                return ToolError("app_process_binding_invalid", "The VRCForge App process binding is invalid.", modern, true);
+                return ToolError("managed_peer_ineligible", "The authenticated loopback backend peer does not have a valid paired Core session token.", modern, true);
             }
 
             var laneName = (string)executionContext["lane"];
@@ -1235,7 +1496,7 @@ namespace VRCForge.Editor
             {
                 return ToolError("write_receipt_unavailable", "The Unity write receipt journal could not be restored. Restore journal access and restart the Core before submitting a new write.", modern, true);
             }
-            return QueueInvocation(toolName, arguments, executionContext, lane, client, peerEvidence, modern, asyncWrite);
+            return QueueInvocation(toolName, arguments, executionContext, lane, client, requestSessionToken, modern, asyncWrite);
         }
 
         private static bool IsStrictNoWritePayloadRead(string toolName, JObject arguments)
@@ -1416,7 +1677,7 @@ namespace VRCForge.Editor
             JObject executionContext,
             InvocationLane lane,
             TcpClient client,
-            VRCForgeMcpPeerProcessEvidence peerEvidence,
+            string sessionToken,
             bool modern,
             bool asyncWrite = false)
         {
@@ -1434,7 +1695,7 @@ namespace VRCForge.Editor
                     ExecutionContext = (JObject)executionContext.DeepClone(),
                     Lane = lane,
                     Client = client,
-                    PeerEvidence = peerEvidence,
+                    SessionToken = sessionToken,
                     Modern = modern,
                     AsyncWrite = true,
                     ExecutionId = executionId,
@@ -1463,7 +1724,7 @@ namespace VRCForge.Editor
                 ExecutionContext = executionContext == null ? null : (JObject)executionContext.DeepClone(),
                 Lane = lane,
                 Client = client,
-                PeerEvidence = peerEvidence,
+                SessionToken = sessionToken,
                 Modern = modern,
             };
             PendingInvocations.Enqueue(pending);
@@ -1642,13 +1903,17 @@ namespace VRCForge.Editor
                 {
                     return false;
                 }
+                if (arguments.Property("expectedSessionToken") != null && !HasString(arguments, "expectedSessionToken"))
+                {
+                    return false;
+                }
                 if (arguments.Property("checkpointId") != null && !HasString(arguments, "checkpointId"))
                 {
                     return false;
                 }
                 var allowedRollbackKeys = new HashSet<string>(StringComparer.Ordinal)
                 {
-                    "projectPath", "phase", "journalEntryId", "journalEntryIds", "expectedCoreInstanceId", "checkpointId"
+                    "projectPath", "phase", "journalEntryId", "journalEntryIds", "expectedCoreInstanceId", "expectedSessionToken", "checkpointId"
                 };
                 return arguments.Properties().All(prop => allowedRollbackKeys.Contains(prop.Name));
             }
@@ -1913,7 +2178,7 @@ namespace VRCForge.Editor
                     || IsStrictNoWritePayloadRead(pending.ToolName, pending.Arguments);
             }
             if (descriptor.Permission == VRCForgeCommandAccess.ReadOnly
-                || !ReverifyManagedPeer(pending))
+                || !IsPendingSessionAuthorized(pending))
             {
                 return false;
             }
@@ -2069,56 +2334,26 @@ namespace VRCForge.Editor
 
         internal static string LastPeerReverifyFailure = "never-run";
 
-        private static bool ReverifyManagedPeer(PendingInvocation pending)
+        private static bool IsPendingSessionAuthorized(PendingInvocation pending)
         {
-            if (pending == null || pending.ExecutionContext == null || pending.PeerEvidence == null)
+            if (pending == null || pending.ExecutionContext == null)
             {
                 LastPeerReverifyFailure = "pending-null";
                 return false;
             }
-            // Primary: re-screen the live connection while the socket is open.
-            VRCForgeMcpPeerProcessEvidence evidence;
-            if (VRCForgeMcpPeerProcessVerifier.TryScreenManagedBackendPeer(pending.Client, out evidence)
-                && pending.PeerEvidence.Matches(evidence))
+            var sessionToken = pending.SessionToken;
+            if (string.IsNullOrEmpty(sessionToken)
+                && pending.ExecutionContext["sessionToken"]?.Type == JTokenType.String)
             {
-                LastPeerReverifyFailure = "live-ok";
-                return ClientProcessIdMatches(pending, evidence.ProcessId);
+                sessionToken = (string)pending.ExecutionContext["sessionToken"];
             }
-            LastPeerReverifyFailure = evidence != null
-                ? "live-screen-mismatch:" + (evidence.LastMismatch ?? "?")
-                : "live-screen-failed";
-            // The editor main thread drains the queue; while it is busy the
-            // caller's TCP socket can time out and close, which makes the
-            // connection-table screen impossible. Fall back to re-reading the
-            // snapshotted process identity: same backend executable, same
-            // parent shell, still running with the same start times. This is
-            // equally fail-closed - a recycled or replaced process cannot
-            // reproduce both start-time ticks.
-            long processStartTicks;
-            var processPath = VRCForgeMcpPeerProcessVerifier.ReadExpectedProcessPath(
-                pending.PeerEvidence.ProcessId, "vrcforge_backend", out processStartTicks);
-            if (string.IsNullOrEmpty(processPath)
-                || processStartTicks != pending.PeerEvidence.ProcessStartTimeUtcTicks
-                || !string.Equals(processPath, pending.PeerEvidence.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            if (!IsSessionTokenAuthorized(sessionToken))
             {
-                LastPeerReverifyFailure = "snapshot-process-gone-or-replaced"; return false;
-            }
-            return ClientProcessIdMatches(pending, pending.PeerEvidence.ProcessId);
-        }
-
-        private static bool ClientProcessIdMatches(PendingInvocation pending, int processId)
-        {
-            try
-            {
-                return pending.ExecutionContext != null
-                    && pending.ExecutionContext["clientProcessId"] != null
-                    && pending.ExecutionContext["clientProcessId"].Type == JTokenType.Integer
-                    && pending.ExecutionContext["clientProcessId"].Value<int>() == processId;
-            }
-            catch (Exception)
-            {
+                LastPeerReverifyFailure = "session-token-invalid";
                 return false;
             }
+            LastPeerReverifyFailure = "session-ok";
+            return true;
         }
 
         private static bool ValidateApprovedExecutionContext(
@@ -2783,9 +3018,12 @@ namespace VRCForge.Editor
             return result;
         }
 
-        private static JObject DiscoverResult()
+        private static JObject DiscoverResult(
+            string sessionToken = null,
+            bool sessionResumed = false,
+            VRCForgeMcpPeerProcessEvidence peerEvidence = null)
         {
-            return new JObject
+            var payload = new JObject
             {
                 ["supportedVersions"] = new JArray(ModernProtocolVersion),
                 ["protocolRange"] = ProtocolRangeResult(),
@@ -2795,6 +3033,8 @@ namespace VRCForge.Editor
                 ["toolContractVersion"] = VRCForgeMcpToolContract.ToolContractVersion,
                 ["instanceId"] = descriptorInstanceId,
                 ["projectId"] = ComputeProjectId(GetProjectRoot()),
+                ["sessionToken"] = !string.IsNullOrEmpty(sessionToken) ? sessionToken : CurrentSessionToken,
+                ["sessionResumed"] = sessionResumed,
                 ["capabilities"] = new JObject
                 {
                     ["tools"] = new JObject { ["listChanged"] = false },
@@ -2805,6 +3045,12 @@ namespace VRCForge.Editor
                 ["ttlMs"] = 3000,
                 ["cacheScope"] = "private",
             };
+            if (peerEvidence != null)
+            {
+                payload["pairedProcessName"] = peerEvidence.ProcessName ?? string.Empty;
+                payload["pairedProcessId"] = peerEvidence.ProcessId;
+            }
+            return payload;
         }
 
         private static JObject ProtocolRangeResult()
@@ -2828,6 +3074,7 @@ namespace VRCForge.Editor
                 ["toolContractVersion"] = VRCForgeMcpToolContract.ToolContractVersion,
                 ["toolCount"] = VRCForgeMcpToolContract.ToolCount,
                 ["supportsWriteOperationPolling"] = true,
+                ["sessionTokenActive"] = !string.IsNullOrEmpty(CurrentSessionToken),
                 ["excludedExternalTools"] = new JArray(excludedExternalTools
                     .OrderBy(item => item.Name, StringComparer.Ordinal)
                     .ThenBy(item => item.TypeName, StringComparer.Ordinal)

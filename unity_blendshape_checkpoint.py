@@ -162,6 +162,8 @@ def prepare_blendshape_checkpoint(
             return reject("Core did not prove the exact adjusted renderer's scene owner.")
 
     # The sealed call is unique and each renderer/owner was freshly revalidated.
+    from unity_mcp_core_client import get_cached_session_token
+
     editor = target.get("editor") if isinstance(target.get("editor"), dict) else {}
     core_instance_id = str(editor.get("coreInstanceId") or "")
     scene_guid = str(scene.get("guid") or "")
@@ -169,20 +171,24 @@ def prepare_blendshape_checkpoint(
         prepared = prepare(project_root)
         if prepared.get("ok") is not True:
             return prepared
+        session_token = str(prepared.get("sessionToken") or get_cached_session_token(project_root) or prepared.get("coreInstanceId") or core_instance_id)
         return {**prepared,
                 "checkpointStrategy": "scene_precision",
                 "scenePath": "",
                 "sceneGuid": scene_guid,
-                "coreInstanceId": core_instance_id,
+                "sessionToken": session_token,
+                "coreInstanceId": session_token,
                 "archiveAssetPaths": [],
                 "archiveScopeReason": "revalidated_untitled_scene_in_memory"}
     prepared = prepare(project_root, checkpoint_files=[scene_path])
     if prepared.get("ok") is not True:
         return prepared
+    session_token = str(prepared.get("sessionToken") or get_cached_session_token(project_root) or prepared.get("coreInstanceId") or core_instance_id)
     return {**prepared,
             "checkpointStrategy": "scene_precision",
             "scenePath": scene_path,
             "sceneGuid": scene_guid,
-            "coreInstanceId": core_instance_id,
+            "sessionToken": session_token,
+            "coreInstanceId": session_token,
             "archiveAssetPaths": [scene_path],
             "archiveScopeReason": "revalidated_blendshape_renderer_scene_owners"}

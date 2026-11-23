@@ -73,17 +73,21 @@ def prepare_component_property_checkpoint(
     archive_scope = scope.get('archiveScope', 'scene')
     if archive_scope not in ('scene', 'project'):
         return rejected('The Core property checkpoint archive scope is invalid.')
+    from unity_mcp_core_client import get_cached_session_token
+
     core_instance_id = str(((target.get('editor') or {}) if isinstance(target.get('editor'), dict) else {}).get('coreInstanceId') or '')
     scene_guid = str(scene.get('guid') or '')
     if is_untitled:
         prepared = prepare(project_root)
         if prepared.get('ok') is not True:
             return prepared
+        session_token = str(prepared.get('sessionToken') or get_cached_session_token(project_root) or prepared.get('coreInstanceId') or core_instance_id)
         return {**prepared,
                 'checkpointStrategy': 'scene_precision',
                 'scenePath': '',
                 'sceneGuid': scene_guid,
-                'coreInstanceId': core_instance_id,
+                'sessionToken': session_token,
+                'coreInstanceId': session_token,
                 'archiveAssetPaths': [],
                 'archiveScopeReason': 'revalidated_untitled_scene_in_memory'}
     if archive_scope == 'project':
@@ -95,10 +99,12 @@ def prepare_component_property_checkpoint(
     prepared = prepare(project_root, checkpoint_files=[scene_path])
     if prepared.get('ok') is not True:
         return prepared
+    session_token = str(prepared.get('sessionToken') or get_cached_session_token(project_root) or prepared.get('coreInstanceId') or core_instance_id)
     return {**prepared,
             'checkpointStrategy': 'scene_precision',
             'scenePath': scene_path,
             'sceneGuid': scene_guid,
-            'coreInstanceId': core_instance_id,
+            'sessionToken': session_token,
+            'coreInstanceId': session_token,
             'archiveAssetPaths': [scene_path],
             'archiveScopeReason': 'revalidated_component_property_scene_owner'}

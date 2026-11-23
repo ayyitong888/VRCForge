@@ -128,7 +128,8 @@ def test_pure_scene_writes_create_scene_precision_checkpoint_with_no_zip_saved_o
         assert ckpt["sceneMutationJournalId"] == "smj_rename_1"
         assert ckpt["sceneMutationJournalIds"] == ["smj_rename_1"]
         assert ckpt["coreInstanceId"] == "core-live-1"
-        assert ckpt["expiresAt"]
+        assert ckpt["sessionToken"]
+        assert "expiresAt" not in ckpt
         assert list((gw.checkpoint_recovery._ports.checkpoint_store_dir()).rglob("*.zip")) == []
 
 
@@ -191,7 +192,12 @@ def test_multi_step_add_outfit_binds_all_journal_ids_and_rollback_preserves_disk
     seen = []
 
     def precision_rollback(project_root: Path, loaded_ckpt: dict):
-        seen.append((project_root, loaded_ckpt["sceneMutationJournalIds"], loaded_ckpt["coreInstanceId"]))
+        seen.append((
+            project_root,
+            loaded_ckpt["sceneMutationJournalIds"],
+            loaded_ckpt["coreInstanceId"],
+            loaded_ckpt.get("sessionToken"),
+        ))
         return {
             "ok": True,
             "phase": "rollback_scene",
@@ -211,7 +217,7 @@ def test_multi_step_add_outfit_binds_all_journal_ids_and_rollback_preserves_disk
     rec.scene_precision_rollback_handler = precision_rollback
     restored = rec.restore_checkpoint({"checkpointId": ckpt["id"], "confirmRestore": True})
     assert restored["ok"] is True, restored
-    assert seen == [(root.resolve(), ["smj_step_inst", "smj_step_unpack", "smj_step_setup"], "core-live-1")]
+    assert seen == [(root.resolve(), ["smj_step_inst", "smj_step_unpack", "smj_step_setup"], "core-live-1", "core-live-1")]
     assert restored["status"] == "rolled_back_with_skips"
     assert restored["revertedCount"] == 1
     assert restored["skippedCount"] == 1
@@ -227,38 +233,58 @@ def test_multi_step_add_outfit_binds_all_journal_ids_and_rollback_preserves_disk
     assert replay["reasonCode"] == "scene_rollback_already_consumed"
 
 
-def test_expired_or_snapshot_lost_or_unity_restart_fails_closed_without_partial_restore(tmp_path):
+def test_no_time_expiry_and_unity_restart_or_snapshot_lost_fails_closed_without_partial_restore(tmp_path):
     root = _make_project(tmp_path)
     gw = _gateway(tmp_path / "app")
     rec = gw.checkpoint_recovery
 
-    expired_record = rec._create_scene_precision_checkpoint(
+    # Old scene_precision checkpoint has no 15-minute expiresAt timeout and remains valid across time.
+    aged_record = rec._create_scene_precision_checkpoint(
         root,
         {
             "schema": "vrcforge.checkpoint.v1",
-            "id": "ckpt_expired_1",
-            "createdAt": "2026-01-01T00:00:00Z",
+            "id": "ckpt_aged_1",
+            "createdAt": "2020-01-01T00:00:00Z",
             "targetTool": "vrcforge_set_property",
             "status": "ready",
             "scenePath": "Assets/Main.unity",
             "sceneGuid": "a" * 32,
             "coreInstanceId": "core-1",
-            "sceneMutationJournalId": "smj_exp_1",
-            "sceneMutationJournalIds": ["smj_exp_1"],
+            "sessionToken": "sess-aged-1",
+            "sceneMutationJournalId": "smj_aged_1",
+            "sceneMutationJournalIds": ["smj_aged_1"],
         },
     )
-    expired_record["expiresAt"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
-    rec._append_checkpoint(expired_record)
+    assert "expiresAt" not in aged_record
+    assert aged_record["sessionToken"] == "sess-aged-1"
+    rec._append_checkpoint({**aged_record, "status": "ready", "journalBound": True})
 
-    exp_res = rec.restore_checkpoint({"checkpointId": "ckpt_expired_1", "confirmRestore": True})
-    assert exp_res["ok"] is False
-    assert exp_res["status"] == "rollback_failed"
-    assert exp_res["errorCode"] == "scene_snapshot_expired"
-    assert exp_res["snapshotLost"] is True
-    assert exp_res["partialRestore"] is False
-    assert "快照已丢失" in exp_res["error"]
+    seen_tokens = []
 
-    # Bound valid checkpoint, but Unity restarted -> handler reports scene_snapshot_lost
+    def aged_rollback(_root: Path, loaded_ckpt: dict):
+        seen_tokens.append(loaded_ckpt.get("sessionToken"))
+        return {
+            "ok": True,
+            "phase": "rollback_scene",
+            "status": "rolled_back",
+            "revertedItems": [{"kind": "component_property", "target": "Avatar/Hat.intensity"}],
+            "revertedCount": 1,
+            "skippedUserEdits": [],
+            "skippedCount": 0,
+            "partialRestore": False,
+            "snapshotLost": False,
+            "sceneSaved": False,
+            "saved": False,
+            "persistenceState": "in_memory",
+            "sceneSaveNotice": "改动在内存里，场景还没保存",
+        }
+
+    rec.scene_precision_rollback_handler = aged_rollback
+    aged_res = rec.restore_checkpoint({"checkpointId": "ckpt_aged_1", "confirmRestore": True})
+    assert aged_res["ok"] is True, aged_res
+    assert seen_tokens == ["sess-aged-1"]
+
+    # Bound valid checkpoint, but Unity restarted (SessionState token changed) -> handler reports scene_snapshot_lost
     valid_record = rec._create_scene_precision_checkpoint(
         root,
         {
@@ -270,6 +296,7 @@ def test_expired_or_snapshot_lost_or_unity_restart_fails_closed_without_partial_
             "scenePath": "Assets/Main.unity",
             "sceneGuid": "a" * 32,
             "coreInstanceId": "core-old",
+            "sessionToken": "sess-old",
             "sceneMutationJournalId": "smj_del_1",
             "sceneMutationJournalIds": ["smj_del_1"],
         },

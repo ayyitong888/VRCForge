@@ -170,7 +170,8 @@ namespace VRCForge.Editor
                 var activeScenePath = loadedScenes.Any(scene => scene == activeScene) ? activeScene.path : string.Empty;
                 return VRCForgeToolResult.Completed("Inspected saved state without saving scenes or assets.", new
                 {
-                    ok = true, projectPath = ProjectRoot(), coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
+                    ok = true, projectPath = ProjectRoot(), sessionToken = SceneMutationJournal.EffectiveSessionToken,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     scenes, activeScenePath, unsavedScenes,
                     dirtyScenePaths, dirtyAssetPaths, blockingDirtyAssetPaths, benignDirtyAssetPaths, ignoredTransientScenes, assetBaseline,
                     saved = false, mutationStarted = false, snapshotIncludesUnsavedState = false
@@ -803,7 +804,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact asset state captured by checkpoint preparation.", IsRequired = false)] public JArray assetBaseline { get; set; }
             [VRCForgeInput("Single SceneMutationJournal entry id for phase=rollback_scene.", IsRequired = false)] public string journalEntryId { get; set; } = "";
             [VRCForgeInput("Ordered SceneMutationJournal entry ids for phase=rollback_scene.", IsRequired = false)] public List<string> journalEntryIds { get; set; }
-            [VRCForgeInput("Expected Unity MCP Core instance identity for phase=rollback_scene.", IsRequired = false)] public string expectedCoreInstanceId { get; set; } = "";
+            [VRCForgeInput("Expected SessionState session token for phase=rollback_scene.", IsRequired = false)] public string expectedSessionToken { get; set; } = "";
+            [VRCForgeInput("Legacy compatibility alias for expectedSessionToken.", IsRequired = false)] public string expectedCoreInstanceId { get; set; } = "";
             [VRCForgeInput("Checkpoint identifier associated with phase=rollback_scene.", IsRequired = false)] public string checkpointId { get; set; } = "";
         }
 
@@ -841,9 +843,13 @@ namespace VRCForge.Editor
                 {
                     ids.Add(singleId);
                 }
-                var expectedCoreInstanceId = (@params?["expectedCoreInstanceId"]?.ToString() ?? string.Empty).Trim();
+                var expectedSessionToken = (@params?["expectedSessionToken"]?.ToString() ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(expectedSessionToken))
+                {
+                    expectedSessionToken = (@params?["expectedCoreInstanceId"]?.ToString() ?? string.Empty).Trim();
+                }
                 var checkpointId = (@params?["checkpointId"]?.ToString() ?? string.Empty).Trim();
-                return SceneMutationJournal.Rollback(ids, expectedCoreInstanceId, checkpointId);
+                return SceneMutationJournal.Rollback(ids, expectedSessionToken, checkpointId);
             }
             catch (Exception ex)
             {
