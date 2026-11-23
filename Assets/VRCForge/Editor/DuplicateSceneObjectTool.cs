@@ -180,6 +180,11 @@ namespace VRCForge.Editor
                 SceneObjectCopyCore.VerifySourceUnchanged(snapshot.Source, false,
                     sameScene ? readback.Scene : null);
                 Undo.CollapseUndoOperations(undoGroup);
+                var journalEntryId = SceneMutationJournal.RecordCreatedGameObject(
+                    ToolName,
+                    "Duplicate Scene Object",
+                    readback.Scene.Scene,
+                    readback.GameObject);
 
                 return SceneObjectCopyCore.Success(new
                 {
@@ -197,6 +202,8 @@ namespace VRCForge.Editor
                     persistenceState = "in_memory",
                     sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
                     message = SceneObjectCopyCore.SceneNotSavedNotice,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     mutationCount = 1,
                     source = new
                     {

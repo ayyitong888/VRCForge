@@ -342,6 +342,8 @@ namespace VRCForge.Editor
     )]
     public static class WriteAvatarDescriptorTool
     {
+        public const string ToolName = "vrc_write_avatar_descriptor";
+
         public class Parameters
         {
             [VRCForgeInput("Optional avatar hierarchy path.", IsRequired = false)] public string avatarPath { get; set; } = "";
@@ -401,6 +403,7 @@ namespace VRCForge.Editor
                     return VRCForgeToolResult.Completed("Preview: would write avatar descriptor fields.", new { ok = true, preview = true, plan });
                 }
 
+                var beforeSerializedState = SceneMutationJournal.CaptureSerializedComponent(descriptor);
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName("VRCForge: Write Avatar Descriptor");
@@ -453,6 +456,8 @@ namespace VRCForge.Editor
                             handle = descriptorGlobalObjectId
                         },
                         scenePath = beforeScene.Path,
+                        sceneMutationJournalId = string.Empty,
+                        coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                         sceneSaved = false,
                         verified = true,
                         saved = false,
@@ -488,6 +493,12 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The avatar descriptor in-memory readback was not exact.");
                 }
                 Undo.CollapseUndoOperations(undoGroup);
+                var journalEntryId = SceneMutationJournal.RecordComponentSerializedDiff(
+                    ToolName,
+                    "Write Avatar Descriptor",
+                    afterScene.Scene,
+                    readbackDescriptor,
+                    beforeSerializedState);
                 return VRCForgeToolResult.Completed($"Avatar descriptor updated in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.", new
                 {
                     ok = true,
@@ -505,6 +516,8 @@ namespace VRCForge.Editor
                         handle = descriptorGlobalObjectId
                     },
                     scenePath = afterScene.Path,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     sceneSaved = false,
                     verified = true,
                     saved = false,

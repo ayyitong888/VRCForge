@@ -161,8 +161,10 @@ namespace VRCForge.Editor
         {
             var mutationStarted = false;
             var undoGroup = -1;
+            SceneMutationJournal.SerializedStateSnapshot beforeSerializedState = null;
             try
             {
+                beforeSerializedState = SceneMutationJournal.CaptureSerializedComponent(snapshot.Component);
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName("VRCForge: Set Constraint Sources");
@@ -192,7 +194,13 @@ namespace VRCForge.Editor
                     throw new ConstraintSourceToolException("Constraint source in-memory readback did not match the approved order.");
                 }
                 Undo.CollapseUndoOperations(undoGroup);
-                return Success(snapshot, readback, false, true, false);
+                var journalEntryId = SceneMutationJournal.RecordComponentSerializedDiff(
+                    ToolName,
+                    "Set Constraint Sources",
+                    snapshot.Scene.Scene,
+                    snapshot.Component,
+                    beforeSerializedState);
+                return Success(snapshot, readback, false, true, false, journalEntryId);
             }
             catch (Exception exception) when (mutationStarted)
             {
@@ -390,7 +398,8 @@ namespace VRCForge.Editor
             ConstraintSourceSnapshot after,
             bool preview,
             bool changed,
-            bool saved)
+            bool saved,
+            string journalEntryId = "")
         {
             var message = preview
                 ? "Constraint source preview completed."
@@ -413,6 +422,8 @@ namespace VRCForge.Editor
                     persistedReadback = false,
                     persistenceState = preview ? "preview" : (changed ? "in_memory" : "no_op"),
                     sceneSaveNotice = !preview && changed ? SceneObjectCopyCore.SceneNotSavedNotice : string.Empty,
+                    sceneMutationJournalId = journalEntryId ?? string.Empty,
+                    coreInstanceId = !preview && changed ? SceneMutationJournal.EffectiveInstanceId : string.Empty,
                     wouldChange = before.WouldChange,
                     projectPath = CurrentProjectPath(),
                     scenePath = before.Scene.Path,

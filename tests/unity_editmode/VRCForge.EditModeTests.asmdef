@@ -1,0 +1,25 @@
+{
+  "name": "VRCForge.EditModeTests",
+  "rootNamespace": "VRCForge.Tests.EditMode",
+  "references": [
+    "VRCForge.Editor",
+    "VRCForge.Runtime",
+    "VRC.SDKBase",
+    "VRC.SDK3A",
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

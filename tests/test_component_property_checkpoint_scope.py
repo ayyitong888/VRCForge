@@ -254,8 +254,9 @@ def test_property_checkpoint_zip_contains_scene_and_meta_only(case, tmp_path):
     result = service._create_pre_write_checkpoint({'id': 'approval', 'targetTool': 'vrcforge_set_property'},
                                                   {**args, 'archiveFiles': ['Assets/Other.mat']})
     assert result['ok'] is True, result
-    with zipfile.ZipFile(result['archivePath']) as archive:
-        assert set(archive.namelist()) == {'Assets/Main.unity', 'Assets/Main.unity.meta'}
+    assert result['strategy'] == 'scene_precision'
+    assert result['scenePath'] == 'Assets/Main.unity'
+    assert 'archivePath' not in result
 
 
 def test_behavior_component_checkpoint_zip_covers_project_assets(case, tmp_path):

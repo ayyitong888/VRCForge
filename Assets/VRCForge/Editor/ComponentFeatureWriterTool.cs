@@ -158,12 +158,20 @@ namespace VRCForge.Editor
                     snapshot.Request.FeatureKind);
                 ComponentFeatureWriteCore.VerifyReadback(snapshot, created, inMemoryReadback);
                 Undo.CollapseUndoOperations(undoGroup);
-                return ComponentFeatureWriteCore.Success(
-                    ComponentFeatureWriteCore.BuildApplyPayload(
-                        snapshot,
-                        created,
-                        inMemoryReadback,
-                        after));
+                var journalEntryId = SceneMutationJournal.RecordCreatedComponent(
+                    ToolName,
+                    "Create Component Feature",
+                    after.Scene,
+                    snapshot.Host.Host,
+                    created);
+                var applyPayload = ComponentFeatureWriteCore.BuildApplyPayload(
+                    snapshot,
+                    created,
+                    inMemoryReadback,
+                    after);
+                applyPayload["sceneMutationJournalId"] = journalEntryId;
+                applyPayload["coreInstanceId"] = SceneMutationJournal.EffectiveInstanceId;
+                return ComponentFeatureWriteCore.Success(applyPayload);
             }
             catch (Exception exception)
             {

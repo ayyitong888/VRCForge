@@ -1,0 +1,679 @@
+using System;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+using VRC.SDK3.Avatars.Components;
+using VRCForge.Core.MCP;
+using VRCForge.Editor;
+
+namespace VRCForge.Tests.EditMode
+{
+    public sealed class SceneMutationJournalEditModeTests
+    {
+        private string _tempAssetDir;
+        private string _projectRoot;
+
+        [SetUp]
+        public void SetUp()
+        {
+            SceneMutationJournal.ClearAllSnapshots();
+            _projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            _tempAssetDir = "Assets/__VRCForgeEditModeTest_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            Directory.CreateDirectory(Path.Combine(_projectRoot, _tempAssetDir));
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            SceneMutationJournal.ClearAllSnapshots();
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            if (!string.IsNullOrEmpty(_tempAssetDir) && AssetDatabase.IsValidFolder(_tempAssetDir))
+            {
+                AssetDatabase.DeleteAsset(_tempAssetDir);
+            }
+            var fullDir = string.IsNullOrEmpty(_tempAssetDir) ? "" : Path.Combine(_projectRoot, _tempAssetDir);
+            if (!string.IsNullOrEmpty(fullDir) && Directory.Exists(fullDir))
+            {
+                Directory.Delete(fullDir, true);
+            }
+            var meta = fullDir + ".meta";
+            if (!string.IsNullOrEmpty(fullDir) && File.Exists(meta))
+            {
+                File.Delete(meta);
+            }
+            AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+        }
+
+        private static JObject CallSuccess(Func<JObject, object> handler, JObject args)
+        {
+            var raw = handler(args);
+            var toolResult = raw as VRCForgeToolResult;
+            Assert.NotNull(toolResult, "Expected VRCForgeToolResult");
+            Assert.IsTrue(toolResult.IsSuccessful, $"Expected tool success, got error='{toolResult.ErrorCode}' msg='{toolResult.Message}' payload='{toolResult.Payload}'");
+            return JObject.FromObject(toolResult.Payload);
+        }
+
+        private JObject Rollback(params string[] journalIds)
+        {
+            return RollbackWithInstance(SceneMutationJournal.EffectiveInstanceId, journalIds);
+        }
+
+        private JObject RollbackWithInstance(string expectedCoreInstanceId, params string[] journalIds)
+        {
+            var args = new JObject
+            {
+                ["projectPath"] = _projectRoot,
+                ["phase"] = "rollback_scene",
+                ["expectedCoreInstanceId"] = expectedCoreInstanceId ?? string.Empty,
+                ["checkpointId"] = "ckpt_editmode_test"
+            };
+            if (journalIds.Length == 1)
+            {
+                args["journalEntryId"] = journalIds[0];
+            }
+            else
+            {
+                args["journalEntryIds"] = new JArray(journalIds);
+            }
+
+            var raw = CheckpointReloadTool.HandleCommand(args);
+            var toolResult = raw as VRCForgeToolResult;
+            Assert.NotNull(toolResult, "Expected VRCForgeToolResult from CheckpointReloadTool");
+            var payload = toolResult.Payload != null ? JObject.FromObject(toolResult.Payload) : new JObject();
+            payload["_toolSuccess"] = toolResult.IsSuccessful;
+            payload["_toolMessage"] = toolResult.Message;
+            payload["_toolErrorCode"] = toolResult.ErrorCode;
+            return payload;
+        }
+
+        private Material CreateTempMaterial(string name, Color color)
+        {
+            var shader = Shader.Find("Standard") ?? Shader.Find("Unlit/Color");
+            var mat = new Material(shader) { color = color };
+            var assetPath = $"{_tempAssetDir}/{name}.mat";
+            AssetDatabase.CreateAsset(mat, assetPath);
+            AssetDatabase.SaveAssets();
+            return AssetDatabase.LoadAssetAtPath<Material>(assetPath);
+        }
+
+        private GameObject CreateTempPrefab(string name, out string prefabPath, out string prefabGuid)
+        {
+            var tempGo = new GameObject(name);
+            var child = new GameObject("SubPart");
+            child.transform.SetParent(tempGo.transform, false);
+            var col = child.AddComponent<BoxCollider>();
+            col.size = new Vector3(2f, 3f, 4f);
+            prefabPath = $"{_tempAssetDir}/{name}.prefab";
+            var prefab = PrefabUtility.SaveAsPrefabAsset(tempGo, prefabPath);
+            UnityEngine.Object.DestroyImmediate(tempGo);
+            AssetDatabase.SaveAssets();
+            prefabGuid = AssetDatabase.AssetPathToGUID(prefabPath);
+            return prefab;
+        }
+
+        [Test]
+        public void DirtyAndUntitledSceneWrites_RollBackInMemory_AndPreserveDiskAndUnsavedUserWork()
+        {
+            // 1) Untitled scene with unsaved user object
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var userUnsaved = new GameObject("UserUnsavedProp");
+            userUnsaved.SetActive(true);
+            var agentRenamed = new GameObject("BeforeName");
+
+            var toggleRes = CallSuccess(SetGameObjectActiveTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "UserUnsavedProp",
+                ["active"] = false
+            });
+            var renameRes = CallSuccess(RenameGameObjectTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "BeforeName",
+                ["newName"] = "AfterName"
+            });
+
+            Assert.IsFalse(toggleRes.Value<bool>("sceneSaved"));
+            Assert.AreEqual("改动在内存里，场景还没保存", toggleRes.Value<string>("sceneSaveNotice"));
+            Assert.IsFalse(userUnsaved.activeSelf);
+            Assert.AreEqual("AfterName", agentRenamed.name);
+
+            var rbUntitled = Rollback(
+                toggleRes.Value<string>("sceneMutationJournalId"),
+                renameRes.Value<string>("sceneMutationJournalId"));
+            Assert.IsTrue(rbUntitled.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back", rbUntitled.Value<string>("status"));
+            Assert.IsFalse(rbUntitled.Value<bool>("sceneSaved"));
+            Assert.AreEqual("改动在内存里，场景还没保存", rbUntitled.Value<string>("sceneSaveNotice"));
+            Assert.IsTrue(userUnsaved.activeSelf);
+            Assert.AreEqual("BeforeName", agentRenamed.name);
+
+            // 2) Saved scene already dirty on disk: disk bytes must remain untouched before & after rollback
+            var scenePath = $"{_tempAssetDir}/DirtyScene.unity";
+            var savedScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var avatar = new GameObject("AvatarRoot");
+            EditorSceneManager.SaveScene(savedScene, scenePath);
+            var originalDiskBytes = File.ReadAllBytes(Path.Combine(_projectRoot, scenePath));
+
+            var userUnsavedMarker = new GameObject("UserUnsavedInDirtyScene");
+            userUnsavedMarker.transform.SetParent(avatar.transform, false);
+            EditorSceneManager.MarkSceneDirty(savedScene);
+
+            var propSet = CallSuccess(RenameGameObjectTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "AvatarRoot",
+                ["newName"] = "RenamedByAgent"
+            });
+            Assert.IsTrue(File.ReadAllBytes(Path.Combine(_projectRoot, scenePath)).SequenceEqual(originalDiskBytes));
+
+            var rbSaved = Rollback(propSet.Value<string>("sceneMutationJournalId"));
+            Assert.IsTrue(rbSaved.Value<bool>("ok"));
+            Assert.AreEqual("AvatarRoot", avatar.name);
+            Assert.IsNotNull(GameObject.Find("AvatarRoot/UserUnsavedInDirtyScene"));
+            Assert.IsTrue(savedScene.isDirty);
+            Assert.IsTrue(File.ReadAllBytes(Path.Combine(_projectRoot, scenePath)).SequenceEqual(originalDiskBytes));
+        }
+
+        [Test]
+        public void UserModifiedSameFieldAfterAgentWrite_SkippedAndListedInReceipt_UntouchedReverted()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var go = new GameObject("SceneLight");
+            var light = go.AddComponent<Light>();
+            light.intensity = 1.0f;
+            light.range = 10.0f;
+
+            var rIntensity = CallSuccess(SetPropertyTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "SceneLight",
+                ["componentType"] = "UnityEngine.Light",
+                ["componentIndex"] = 0,
+                ["propertyPath"] = "intensity",
+                ["value"] = 5.0f
+            });
+            var rRange = CallSuccess(SetPropertyTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "SceneLight",
+                ["componentType"] = "UnityEngine.Light",
+                ["componentIndex"] = 0,
+                ["propertyPath"] = "range",
+                ["value"] = 25.0f
+            });
+
+            // User later modifies intensity (agent wrote 5 -> user changes to 9), leaves range untouched (25).
+            light.intensity = 9.0f;
+
+            var rb = Rollback(
+                rIntensity.Value<string>("sceneMutationJournalId"),
+                rRange.Value<string>("sceneMutationJournalId"));
+
+            Assert.IsTrue(rb.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back_with_skips", rb.Value<string>("status"));
+            Assert.AreEqual(9.0f, light.intensity, 1e-4f, "User-modified intensity must NOT be overwritten");
+            Assert.AreEqual(10.0f, light.range, 1e-4f, "Untouched range must roll back to 10");
+
+            var reverted = (JArray)rb["revertedItems"];
+            var skipped = (JArray)rb["skippedUserEdits"];
+            Assert.AreEqual(1, reverted.Count);
+            Assert.IsTrue(reverted[0].Value<string>("target").EndsWith(".range", StringComparison.Ordinal));
+            Assert.AreEqual(1, skipped.Count);
+            Assert.AreEqual("field_modified_by_user", skipped[0].Value<string>("reason"));
+            Assert.AreEqual("intensity", skipped[0].Value<string>("propertyPath"));
+        }
+
+        [Test]
+        public void AgentCreatedGameObject_UntouchedDestroyed_UserAddedChildOrComponentPreserved()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var root = new GameObject("Avatar");
+
+            var rClean = CallSuccess(CreateGameObjectTool.HandleCommand, new JObject
+            {
+                ["name"] = "CleanEmpty",
+                ["parentPath"] = "Avatar"
+            });
+            var rWithChild = CallSuccess(CreateGameObjectTool.HandleCommand, new JObject
+            {
+                ["name"] = "HasUserChild",
+                ["parentPath"] = "Avatar"
+            });
+            var rWithComp = CallSuccess(CreateGameObjectTool.HandleCommand, new JObject
+            {
+                ["name"] = "HasUserComponent",
+                ["parentPath"] = "Avatar"
+            });
+
+            var objChild = GameObject.Find("Avatar/HasUserChild");
+            var userChild = new GameObject("UserRibbon");
+            userChild.transform.SetParent(objChild.transform, false);
+
+            var objComp = GameObject.Find("Avatar/HasUserComponent");
+            objComp.AddComponent<BoxCollider>();
+
+            var rb = Rollback(
+                rClean.Value<string>("sceneMutationJournalId"),
+                rWithChild.Value<string>("sceneMutationJournalId"),
+                rWithComp.Value<string>("sceneMutationJournalId"));
+
+            Assert.IsTrue(rb.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back_with_skips", rb.Value<string>("status"));
+            Assert.IsNull(GameObject.Find("Avatar/CleanEmpty"), "Untouched created GameObject must be destroyed");
+            Assert.IsNotNull(GameObject.Find("Avatar/HasUserChild/UserRibbon"), "Object with user-added child must be preserved");
+            Assert.IsNotNull(GameObject.Find("Avatar/HasUserComponent")?.GetComponent<BoxCollider>(), "Object with user-added component must be preserved");
+
+            var skipped = (JArray)rb["skippedUserEdits"];
+            Assert.AreEqual(2, skipped.Count);
+            Assert.IsTrue(skipped.All(item => item.Value<string>("reason") == "user_modified_created_object"));
+        }
+
+        [Test]
+        public void AgentAddedComponent_UntouchedRemoved_UserEditedComponentPreserved()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            new GameObject("TargetUntouched");
+            var targetEdited = new GameObject("TargetEdited");
+
+            var addUntouched = CallSuccess(AddComponentTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "TargetUntouched",
+                ["componentType"] = "UnityEngine.BoxCollider"
+            });
+            var addEdited = CallSuccess(AddComponentTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "TargetEdited",
+                ["componentType"] = "UnityEngine.BoxCollider"
+            });
+
+            var col = targetEdited.GetComponent<BoxCollider>();
+            col.size = new Vector3(4f, 5f, 6f);
+
+            var rb = Rollback(
+                addUntouched.Value<string>("sceneMutationJournalId"),
+                addEdited.Value<string>("sceneMutationJournalId"));
+
+            Assert.IsTrue(rb.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back_with_skips", rb.Value<string>("status"));
+            Assert.IsNull(GameObject.Find("TargetUntouched").GetComponent<BoxCollider>(), "Untouched added component must be removed");
+            var keptCol = targetEdited.GetComponent<BoxCollider>();
+            Assert.IsNotNull(keptCol, "User-edited added component must be kept");
+            Assert.AreEqual(new Vector3(4f, 5f, 6f), keptCol.size);
+        }
+
+        [Test]
+        public void StructuralDeleteAndRemoveComponent_HideAndDontSaveSnapshot_RestoresAndCleansUp()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var parent = new GameObject("Parent");
+            var victim = new GameObject("Victim");
+            victim.transform.SetParent(parent.transform, false);
+            victim.transform.localPosition = new Vector3(1.5f, 2.5f, 3.5f);
+            var child = new GameObject("NestedChild");
+            child.transform.SetParent(victim.transform, false);
+            var col = victim.AddComponent<BoxCollider>();
+            col.center = new Vector3(0.25f, 0.5f, 0.75f);
+
+            var standaloneCompHolder = new GameObject("StandaloneCompHolder");
+            var standaloneCol = standaloneCompHolder.AddComponent<BoxCollider>();
+            standaloneCol.size = new Vector3(7f, 8f, 9f);
+
+            var rRemove = CallSuccess(RemoveComponentTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "StandaloneCompHolder",
+                ["componentType"] = "UnityEngine.BoxCollider",
+                ["componentIndex"] = 0
+            });
+            var rDelete = CallSuccess(DeleteGameObjectTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "Parent/Victim"
+            });
+
+            Assert.IsNull(standaloneCompHolder.GetComponent<BoxCollider>());
+            Assert.IsNull(GameObject.Find("Parent/Victim"));
+            Assert.AreEqual(2, SceneMutationJournal.ActiveSnapshotCount, "Both structural ops must hold live HideAndDontSave snapshots");
+
+            var hiddenSnaps = Resources.FindObjectsOfTypeAll<GameObject>()
+                .Where(g => g != null && (g.hideFlags & HideFlags.HideAndDontSave) == HideFlags.HideAndDontSave && (g.name == "Victim" || g.name.StartsWith("__VRCForgeComponentSnapshot_", StringComparison.Ordinal)))
+                .ToArray();
+            Assert.AreEqual(2, hiddenSnaps.Length);
+
+            var rb = Rollback(
+                rRemove.Value<string>("sceneMutationJournalId"),
+                rDelete.Value<string>("sceneMutationJournalId"));
+
+            Assert.IsTrue(rb.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back", rb.Value<string>("status"));
+
+            var restoredVictim = GameObject.Find("Parent/Victim");
+            Assert.IsNotNull(restoredVictim, "Deleted GameObject must be restored under Parent");
+            Assert.AreEqual(HideFlags.None, restoredVictim.hideFlags);
+            Assert.AreEqual(new Vector3(1.5f, 2.5f, 3.5f), restoredVictim.transform.localPosition);
+            Assert.IsNotNull(GameObject.Find("Parent/Victim/NestedChild"));
+            Assert.AreEqual(new Vector3(0.25f, 0.5f, 0.75f), restoredVictim.GetComponent<BoxCollider>().center);
+
+            var restoredComp = standaloneCompHolder.GetComponent<BoxCollider>();
+            Assert.IsNotNull(restoredComp);
+            Assert.AreEqual(new Vector3(7f, 8f, 9f), restoredComp.size);
+
+            Assert.AreEqual(0, SceneMutationJournal.ActiveSnapshotCount, "All HideAndDontSave snapshots must be destroyed immediately on rollback consume");
+            var remainingSnaps = Resources.FindObjectsOfTypeAll<GameObject>()
+                .Count(g => g != null && (g.hideFlags & HideFlags.HideAndDontSave) == HideFlags.HideAndDontSave && g.name.StartsWith("__VRCForgeComponentSnapshot_", StringComparison.Ordinal));
+            Assert.AreEqual(0, remainingSnaps);
+        }
+
+        [Test]
+        public void PrefabInstantiateAndUnpack_RestoresPrefabLink_MultiStepAndUserEdits()
+        {
+            CreateTempPrefab("TestOutfitPrefab", out var prefabPath, out _);
+
+            // Case A: Standalone UnpackPrefabTool rollback -> restores PrefabUtility instance link & overrides
+            var sceneA = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var avatarA = new GameObject("AvatarA");
+            var instA = CallSuccess(InstantiatePrefabTool.HandleCommand, new JObject
+            {
+                ["assetPath"] = prefabPath,
+                ["parentPath"] = "AvatarA",
+                ["name"] = "OutfitInstance"
+            });
+            var instGoA = GameObject.Find("AvatarA/OutfitInstance");
+            instGoA.transform.localPosition = new Vector3(0f, 1.25f, 0f);
+            Assert.IsTrue(PrefabUtility.IsPartOfPrefabInstance(instGoA));
+
+            var unpackA = CallSuccess(UnpackPrefabTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "AvatarA/OutfitInstance",
+                ["mode"] = "completely"
+            });
+            Assert.IsFalse(PrefabUtility.IsPartOfPrefabInstance(GameObject.Find("AvatarA/OutfitInstance")));
+
+            var rbUnpack = Rollback(unpackA.Value<string>("sceneMutationJournalId"));
+            Assert.IsTrue(rbUnpack.Value<bool>("ok"));
+            var restoredPrefabGo = GameObject.Find("AvatarA/OutfitInstance");
+            Assert.IsNotNull(restoredPrefabGo);
+            Assert.IsTrue(PrefabUtility.IsPartOfPrefabInstance(restoredPrefabGo), "Prefab link must be restored after UnpackPrefab rollback");
+            Assert.AreEqual(prefabPath, PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(restoredPrefabGo));
+            Assert.AreEqual(new Vector3(0f, 1.25f, 0f), restoredPrefabGo.transform.localPosition);
+
+            // Clean up instA's journal entry as well (or test multi-step B cleanly)
+            SceneMutationJournal.ClearAllSnapshots();
+
+            // Case B: Multi-step Instantiate + Unpack rollback -> clean untouched tears down completely
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            new GameObject("AvatarB");
+            var instB = CallSuccess(InstantiatePrefabTool.HandleCommand, new JObject
+            {
+                ["assetPath"] = prefabPath,
+                ["parentPath"] = "AvatarB",
+                ["name"] = "ChainOutfit"
+            });
+            var unpackB = CallSuccess(UnpackPrefabTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "AvatarB/ChainOutfit",
+                ["mode"] = "outermost"
+            });
+            var rbChain = Rollback(
+                instB.Value<string>("sceneMutationJournalId"),
+                unpackB.Value<string>("sceneMutationJournalId"));
+            Assert.IsTrue(rbChain.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back", rbChain.Value<string>("status"));
+            Assert.IsNull(GameObject.Find("AvatarB/ChainOutfit"), "Chained Instantiate+Unpack rollback must cleanly remove the created outfit");
+            Assert.AreEqual(0, SceneMutationJournal.ActiveSnapshotCount);
+
+            // Case C: Multi-step Instantiate + Unpack followed by user adding a child -> BOTH steps skip & preserve user edit
+            var instC = CallSuccess(InstantiatePrefabTool.HandleCommand, new JObject
+            {
+                ["assetPath"] = prefabPath,
+                ["parentPath"] = "AvatarB",
+                ["name"] = "UserTouchedOutfit"
+            });
+            var unpackC = CallSuccess(UnpackPrefabTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "AvatarB/UserTouchedOutfit",
+                ["mode"] = "outermost"
+            });
+            var unpackedCGo = GameObject.Find("AvatarB/UserTouchedOutfit");
+            var userExtra = new GameObject("UserCustomPin");
+            userExtra.transform.SetParent(unpackedCGo.transform, false);
+
+            var rbUserTouched = Rollback(
+                instC.Value<string>("sceneMutationJournalId"),
+                unpackC.Value<string>("sceneMutationJournalId"));
+            Assert.IsTrue(rbUserTouched.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back_with_skips", rbUserTouched.Value<string>("status"));
+            Assert.IsNotNull(GameObject.Find("AvatarB/UserTouchedOutfit/UserCustomPin"));
+            Assert.IsFalse(PrefabUtility.IsPartOfPrefabInstance(GameObject.Find("AvatarB/UserTouchedOutfit")), "Preserved unpacked object must not overwrite user's added child");
+        }
+
+        [Test]
+        public void BlendshapeAndMaterialSlotAndAvatarDescriptor_SelectiveRollbackPreservesUserEdits()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+
+            // Renderer material slot
+            var matDefault = CreateTempMaterial("MatDefault", Color.white);
+            var matAgent = CreateTempMaterial("MatAgent", Color.red);
+            var matUser = CreateTempMaterial("MatUser", Color.blue);
+
+            var avatar = new GameObject("AvatarRoot");
+            var descriptor = avatar.AddComponent<VRCAvatarDescriptor>();
+            descriptor.ViewPosition = new Vector3(0f, 1.4f, 0.1f);
+            descriptor.lipSync = VRCAvatarDescriptor.LipSyncStyle.Default;
+
+            var meshGo = new GameObject("Body");
+            meshGo.transform.SetParent(avatar.transform, false);
+            var mesh = new Mesh { name = "BodyMesh" };
+            mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up };
+            mesh.triangles = new[] { 0, 1, 2 };
+            mesh.AddBlendShapeFrame("Smile", 100f, new[] { Vector3.zero, Vector3.zero, Vector3.zero }, null, null);
+            mesh.AddBlendShapeFrame("Blink", 100f, new[] { Vector3.zero, Vector3.zero, Vector3.zero }, null, null);
+            var smr = meshGo.AddComponent<SkinnedMeshRenderer>();
+            smr.sharedMesh = mesh;
+            smr.sharedMaterials = new[] { matDefault };
+            smr.SetBlendShapeWeight(0, 0f);
+            smr.SetBlendShapeWeight(1, 0f);
+
+            var rBlend = CallSuccess(BlendshapeApplier.HandleCommand, new JObject
+            {
+                ["avatarPath"] = "AvatarRoot",
+                ["adjustments"] = new JArray
+                {
+                    new JObject { ["rendererPath"] = "AvatarRoot/Body", ["blendshapeName"] = "Smile", ["targetWeight"] = 60f },
+                    new JObject { ["rendererPath"] = "AvatarRoot/Body", ["blendshapeName"] = "Blink", ["targetWeight"] = 80f }
+                },
+                ["saveAssets"] = false
+            });
+            var previewMat = CallSuccess(RendererMaterialSlotTool.HandleCommand, new JObject
+            {
+                ["rendererPath"] = "AvatarRoot/Body",
+                ["slotIndex"] = 0,
+                ["newMaterialAssetPath"] = AssetDatabase.GetAssetPath(matAgent),
+                ["expectedProjectPath"] = _projectRoot,
+                ["preview"] = true
+            });
+            var beforeMatEvidence = (JObject)previewMat["beforeMaterial"];
+            var newMatEvidence = (JObject)previewMat["newMaterial"];
+            var rMat = CallSuccess(RendererMaterialSlotTool.HandleCommand, new JObject
+            {
+                ["rendererPath"] = "AvatarRoot/Body",
+                ["rendererComponentId"] = previewMat.Value<string>("rendererComponentId"),
+                ["slotIndex"] = 0,
+                ["newMaterialAssetPath"] = AssetDatabase.GetAssetPath(matAgent),
+                ["expectedProjectPath"] = _projectRoot,
+                ["expectedScenePath"] = previewMat.Value<string>("scenePath") ?? string.Empty,
+                ["expectedSceneGuid"] = previewMat.Value<string>("sceneGuid"),
+                ["expectedSceneHandle"] = previewMat.Value<int>("sceneHandle"),
+                ["expectedRendererComponentType"] = previewMat.Value<string>("rendererComponentType"),
+                ["expectedRendererComponentIndex"] = previewMat.Value<int>("rendererComponentIndex"),
+                ["expectedBeforeMaterialAssetPath"] = beforeMatEvidence.Value<string>("assetPath"),
+                ["expectedBeforeMaterialGuid"] = beforeMatEvidence.Value<string>("assetGuid"),
+                ["expectedBeforeMaterialLocalId"] = beforeMatEvidence.Value<long>("assetLocalId"),
+                ["expectedNewMaterialGuid"] = newMatEvidence.Value<string>("assetGuid"),
+                ["expectedNewMaterialLocalId"] = newMatEvidence.Value<long>("assetLocalId"),
+                ["preview"] = false
+            });
+            var rDesc = CallSuccess(WriteAvatarDescriptorTool.HandleCommand, new JObject
+            {
+                ["avatarPath"] = "AvatarRoot",
+                ["viewPosition"] = new JObject { ["x"] = 0f, ["y"] = 1.6f, ["z"] = 0.2f },
+                ["lipSync"] = "JawFlapBone"
+            });
+
+            // User tweaks Smile -> 33 (while Blink stays 80), swaps material -> matUser, tweaks ViewPosition.y -> 1.75 (while lipSync stays JawFlapBone)
+            smr.SetBlendShapeWeight(0, 33f);
+            smr.sharedMaterials = new[] { matUser };
+            descriptor.ViewPosition = new Vector3(0f, 1.75f, 0.2f);
+
+            var rb = Rollback(
+                rBlend.Value<string>("sceneMutationJournalId"),
+                rMat.Value<string>("sceneMutationJournalId"),
+                rDesc.Value<string>("sceneMutationJournalId"));
+
+            Assert.IsTrue(rb.Value<bool>("ok"));
+            Assert.AreEqual("rolled_back_with_skips", rb.Value<string>("status"));
+            Assert.AreEqual(33f, smr.GetBlendShapeWeight(0), 1e-3f, "User-modified blendshape Smile must stay");
+            Assert.AreEqual(0f, smr.GetBlendShapeWeight(1), 1e-3f, "Untouched blendshape Blink must roll back");
+            Assert.AreEqual(matUser, smr.sharedMaterials[0], "User-changed material slot must stay");
+            Assert.AreEqual(1.75f, descriptor.ViewPosition.y, 1e-4f, "User-edited ViewPosition.y must stay");
+            Assert.AreEqual(VRCAvatarDescriptor.LipSyncStyle.Default, descriptor.lipSync, "Untouched lipSync field must roll back");
+        }
+
+        [Test]
+        public void SnapshotLostOrCoreRestartOrExpiry_FailsClosedWithZeroPartialRestore()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var go = new GameObject("LightHost");
+            var light = go.AddComponent<Light>();
+            light.intensity = 1f;
+            var victim = new GameObject("Victim");
+
+            var rProp = CallSuccess(SetPropertyTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "LightHost",
+                ["componentType"] = "UnityEngine.Light",
+                ["componentIndex"] = 0,
+                ["propertyPath"] = "intensity",
+                ["value"] = 8f
+            });
+            var rDel = CallSuccess(DeleteGameObjectTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "Victim"
+            });
+            var idProp = rProp.Value<string>("sceneMutationJournalId");
+            var idDel = rDel.Value<string>("sceneMutationJournalId");
+
+            // A) Unity restarted / different coreInstanceId -> zero partial restore
+            var restartFail = RollbackWithInstance("core_previous_session", idProp, idDel);
+            Assert.IsFalse(restartFail.Value<bool>("_toolSuccess"));
+            Assert.IsFalse(restartFail.Value<bool>("ok"));
+            Assert.AreEqual("rollback_failed", restartFail.Value<string>("status"));
+            Assert.AreEqual("scene_snapshot_lost", restartFail.Value<string>("errorCode"));
+            Assert.IsFalse(restartFail.Value<bool>("partialRestore"));
+            Assert.IsTrue(restartFail.Value<bool>("snapshotLost"));
+            StringAssert.Contains("快照已丢失", restartFail.Value<string>("message"));
+            Assert.AreEqual(8f, light.intensity, 1e-4f, "Pre-flight abort must NOT partially roll back idProp");
+
+            // B) Snapshot clone destroyed while entry still registered -> fails closed with zero partial restore
+            SceneMutationJournal.DestroySnapshotsForTesting(idDel);
+            var lostFail = Rollback(idProp, idDel);
+            Assert.IsFalse(lostFail.Value<bool>("_toolSuccess"));
+            Assert.AreEqual("rollback_failed", lostFail.Value<string>("status"));
+            Assert.AreEqual("scene_snapshot_lost", lostFail.Value<string>("errorCode"));
+            Assert.IsFalse(lostFail.Value<bool>("partialRestore"));
+            StringAssert.Contains("快照已丢失", lostFail.Value<string>("message"));
+            Assert.AreEqual(8f, light.intensity, 1e-4f, "Pre-flight snapshot loss must NOT partially restore idProp");
+
+            // C) Expired journal entry (>15 minutes)
+            SceneMutationJournal.ExpireEntryForTesting(idProp);
+            var expFail = Rollback(idProp);
+            Assert.IsFalse(expFail.Value<bool>("_toolSuccess"));
+            Assert.AreEqual("rollback_failed", expFail.Value<string>("status"));
+            Assert.AreEqual("scene_snapshot_expired", expFail.Value<string>("errorCode"));
+            StringAssert.Contains("快照已丢失", expFail.Value<string>("message"));
+
+            // D) Consumed one-time rollback cannot replay
+            light.intensity = 2f;
+            var rSingle = CallSuccess(SetPropertyTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "LightHost",
+                ["componentType"] = "UnityEngine.Light",
+                ["componentIndex"] = 0,
+                ["propertyPath"] = "intensity",
+                ["value"] = 6f
+            });
+            var singleId = rSingle.Value<string>("sceneMutationJournalId");
+            Assert.IsTrue(Rollback(singleId).Value<bool>("ok"));
+            Assert.AreEqual(2f, light.intensity, 1e-4f);
+
+            light.intensity = 12f;
+            var secondAttempt = Rollback(singleId);
+            Assert.IsFalse(secondAttempt.Value<bool>("_toolSuccess"));
+            Assert.AreEqual("scene_rollback_already_consumed", secondAttempt.Value<string>("errorCode"));
+            Assert.AreEqual(12f, light.intensity, 1e-4f);
+        }
+
+        [Test]
+        public void SceneClose_DisposesHideAndDontSaveSnapshots_AndFailsClosed()
+        {
+            var scenePath = $"{_tempAssetDir}/CloseTestScene.unity";
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            new GameObject("ClosingVictim");
+            EditorSceneManager.SaveScene(scene, scenePath);
+
+            var rDel = CallSuccess(DeleteGameObjectTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = "ClosingVictim"
+            });
+            Assert.AreEqual(1, SceneMutationJournal.ActiveSnapshotCount);
+
+            // Closing the scene (switching to a new scene) must release its HideAndDontSave snapshots
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            Assert.AreEqual(0, SceneMutationJournal.ActiveSnapshotCount, "Closing target scene must dispose HideAndDontSave clones");
+
+            var fail = Rollback(rDel.Value<string>("sceneMutationJournalId"));
+            Assert.IsFalse(fail.Value<bool>("_toolSuccess"));
+            Assert.AreEqual("rollback_failed", fail.Value<string>("status"));
+            Assert.AreEqual("scene_snapshot_lost", fail.Value<string>("errorCode"));
+            StringAssert.Contains("快照已丢失", fail.Value<string>("message"));
+        }
+
+        [Test]
+        public void SyncInCallFailure_UsesRevertAllDownToGroup_WithoutLeakingSnapshots()
+        {
+            CreateTempPrefab("SyncFailPrefab", out var prefabPath, out _);
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var host = new GameObject("Host");
+            host.AddComponent<BoxCollider>();
+
+            var failUnpack = UnpackPrefabTool.HandleCommand(new JObject
+            {
+                ["gameObjectPath"] = "Host",
+                ["mode"] = "outermost"
+            }) as VRCForgeToolResult;
+            Assert.NotNull(failUnpack);
+            Assert.IsFalse(failUnpack.IsSuccessful);
+            Assert.AreEqual(0, SceneMutationJournal.ActiveSnapshotCount);
+
+            // Uncommitted StructuralSnapshotHandle must dispose HideAndDontSave clone if exception aborts call
+            try
+            {
+                using (var snap = SceneMutationJournal.CaptureHierarchySnapshot(host))
+                {
+                    Assert.IsNotNull(snap);
+                    throw new InvalidOperationException("Simulated synchronous failure");
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // expected
+            }
+
+            var leaked = Resources.FindObjectsOfTypeAll<GameObject>()
+                .Count(g => g != null && (g.hideFlags & HideFlags.HideAndDontSave) == HideFlags.HideAndDontSave && g.name == "Host");
+            Assert.AreEqual(0, leaked, "Uncommitted StructuralSnapshotHandle must dispose HideAndDontSave clone on failure");
+            Assert.AreEqual(0, SceneMutationJournal.ActiveSnapshotCount);
+        }
+    }
+}

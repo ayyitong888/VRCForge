@@ -69,8 +69,9 @@ def test_descriptor_archive_scope_reaches_core_and_approval_transaction(tmp_path
 
     assert result["ok"] is True, result
     assert core_prepares == [(project.resolve(), None, [SCENE_PATH])]
-    assert result["archiveFiles"] == [SCENE_PATH, SCENE_PATH + ".meta"]
-    assert "Assets/Other.shader" not in result["archiveFiles"]
+    assert result["strategy"] == "scene_precision"
+    assert result["scenePath"] == SCENE_PATH
+    assert "archivePath" not in result
 
 
 def test_descriptor_checkpoint_rejects_stale_authoritative_scene_before_core_prepare(tmp_path, monkeypatch):
@@ -126,9 +127,13 @@ def test_descriptor_persistence_saves_only_the_owning_scene():
     source = source_path.read_text(encoding="utf-8")
     writer = _method_body(source, "WriteAvatarDescriptorTool", "public static object HandleCommand(JObject @params)")
     component_source = Path("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs").read_text(encoding="utf-8")
-    scene_save = _method_body(component_source, "ComponentCrudCore", "internal static SavedSceneSnapshot SaveAndResolveScene(")
+    scene_dirty = _method_body(component_source, "ComponentCrudCore", "internal static SavedSceneSnapshot MarkSceneDirtyAndResolve(")
 
     assert "AssetDatabase.SaveAssets(" not in writer
-    assert "ComponentCrudCore.SaveAndResolveScene(beforeScene)" in writer
-    assert "EditorSceneManager.SaveScene(beforeScene.Scene)" in scene_save
-    assert "AssetDatabase.SaveAssets(" not in scene_save
+    assert "EditorSceneManager.SaveScene(" not in writer
+    assert "ComponentCrudCore.ResolveSavedSceneFor(descriptor.gameObject)" in writer
+    assert "ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)" in writer
+    assert "SceneMutationJournal.RecordComponentSerializedDiff(" in writer
+    assert "EditorSceneManager.MarkSceneDirty(beforeScene.Scene)" in scene_dirty
+    assert "EditorSceneManager.SaveScene(" not in scene_dirty
+    assert "AssetDatabase.SaveAssets(" not in scene_dirty

@@ -282,7 +282,7 @@ namespace VRCForge.Editor
                 Undo.SetCurrentGroupName($"VRCForge: {(updateExisting ? "Update" : "Add")} Modular Avatar {componentType.Name}");
                 var appliedRefs = new List<object>();
                 var appliedFields = new List<object>();
-                var sceneSaved = false;
+                SceneMutationJournal.SerializedStateSnapshot beforeSerializedState = null;
                 try
                 {
                     var component = updateExisting
@@ -291,6 +291,10 @@ namespace VRCForge.Editor
                     if (component == null)
                     {
                         throw new InvalidOperationException($"Failed to resolve {componentType.Name} on '{target.name}'.");
+                    }
+                    if (updateExisting)
+                    {
+                        beforeSerializedState = SceneMutationJournal.CaptureSerializedComponent(component);
                     }
                     Undo.RegisterCompleteObjectUndo(component, $"{(updateExisting ? "Update" : "Configure")} {componentType.Name}");
 
@@ -338,8 +342,22 @@ namespace VRCForge.Editor
                 {
                     throw new InvalidOperationException($"Could not resolve the persisted {componentType.Name} component index {resolvedComponentIndex}.");
                 }
+                var persistedComponent = resolvedComponents[resolvedComponentIndex];
+                var journalEntryId = updateExisting
+                    ? SceneMutationJournal.RecordComponentSerializedDiff(
+                        ToolName,
+                        $"Update {componentType.Name}",
+                        targetScene,
+                        persistedComponent,
+                        beforeSerializedState)
+                    : SceneMutationJournal.RecordCreatedComponent(
+                        ToolName,
+                        $"Add {componentType.Name}",
+                        targetScene,
+                        target,
+                        persistedComponent);
                 var componentGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(
-                    resolvedComponents[resolvedComponentIndex]).ToString();
+                    persistedComponent).ToString();
 
                 return VRCForgeToolResult.Completed(
                     $"{(updateExisting ? "Updated" : "Added")} {componentType.Name} on '{target.name}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
@@ -357,6 +375,8 @@ namespace VRCForge.Editor
                         expectedComponentGlobalObjectId = updateExisting ? expectedComponentGlobalObjectId : null,
                         updatedComponent = updateExisting,
                         addedComponent = !updateExisting,
+                        sceneMutationJournalId = journalEntryId,
+                        coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                         saveScene = false,
                         saved = false,
                         sceneSaved = false,

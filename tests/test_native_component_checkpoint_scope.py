@@ -38,11 +38,9 @@ def test_native_component_archive_and_restore_preserve_unrelated_asset(case,tmp_
     service._ports=replace(service._ports,run_git=lambda *a,**k:{'ok':False,'returncode':1,'stdout':'','error':'not git'})
     checkpoint=service._create_pre_write_checkpoint({'id':'approval','targetTool':tool},{**request,'archiveFiles':['Assets/Unrelated.mat']})
     assert checkpoint['ok'] is True
-    with zipfile.ZipFile(checkpoint['archivePath']) as archive:assert set(archive.namelist())=={'Assets/Main.unity','Assets/Main.unity.meta'}
-    (root/'Assets/Main.unity').write_text('changed');(root/'Assets/Unrelated.mat').write_text('preserve')
-    assert gateway.checkpoint_recovery._restore_archive_checkpoint(checkpoint)['ok'] is True
-    assert (root/'Assets/Main.unity').read_text()=='Assets/Main.unity'
-    assert (root/'Assets/Unrelated.mat').read_text()=='preserve'
+    assert checkpoint['strategy']=='scene_precision'
+    assert checkpoint['scenePath']=='Assets/Main.unity'
+    assert 'archivePath' not in checkpoint
 
 
 @pytest.mark.parametrize('kind',['path_mismatch','missing_target','remove_wrong_type','project_drift','invalid_scene'])

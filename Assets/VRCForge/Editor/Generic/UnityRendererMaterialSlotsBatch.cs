@@ -151,13 +151,25 @@ namespace VRCForge.Editor
                 Verify(request["expectedBatchPlan"], plan.Evidence);
                 Undo.IncrementCurrentGroup(); undoGroup = Undo.GetCurrentGroup(); Undo.SetCurrentGroupName("VRCForge: Set Renderer Material Slots");
                 foreach (var target in plan.Targets) Undo.RegisterCompleteObjectUndo(target.Renderer, "VRCForge: Set Renderer Material Slots");
+                var journalChanges = new List<SceneMutationJournal.MaterialSlotChange>();
                 started = true;
                 foreach (var target in plan.Targets)
                 {
                     var slots = target.Renderer.sharedMaterials;
                     foreach (JObject row in plan.Evidence["assignments"])
                         if (row["rendererComponentId"].Value<string>() == target.Identity.componentId)
-                            slots[row["slotIndex"].Value<int>()] = plan.Materials[row["newMaterialAssetPath"].Value<string>()].Material;
+                        {
+                            var slotIndex = row["slotIndex"].Value<int>();
+                            var nextMaterial = plan.Materials[row["newMaterialAssetPath"].Value<string>()].Material;
+                            journalChanges.Add(new SceneMutationJournal.MaterialSlotChange
+                            {
+                                Renderer = target.Renderer,
+                                SlotIndex = slotIndex,
+                                BeforeMaterial = slots[slotIndex],
+                                AgentWrittenMaterial = nextMaterial
+                            });
+                            slots[slotIndex] = nextMaterial;
+                        }
                     target.Renderer.sharedMaterials = slots;
                 }
                 Undo.FlushUndoRecordObjects();
@@ -166,12 +178,19 @@ namespace VRCForge.Editor
                 var actual = new JArray(plan.Targets.Select(RendererEvidence));
                 Verify(plan.Evidence["afterRenderers"], actual);
                 Undo.CollapseUndoOperations(undoGroup);
+                var journalEntryId = SceneMutationJournal.RecordMaterialSlots(
+                    "vrc_set_renderer_material_slot",
+                    "Set Renderer Material Slots",
+                    plan.Scene.Scene,
+                    journalChanges);
                 return VRCForgeToolResult.Completed(
                     "Renderer assignments applied in memory and independently read back (" + SceneObjectCopyCore.SceneNotSavedNotice + ").",
                     new { schema = Schema, batch = true, preview = false, verified = true,
                         mutationStarted = true, applied = true, committed = true, commitState = "committed", commitStateKnown = true,
                         saved = false, sceneSaved = false, inMemoryReadback = true, readbackVerified = true, persistedReadback = false,
                         persistenceState = "in_memory", sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                        sceneMutationJournalId = journalEntryId,
+                        coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                         assignmentCount = rows.Count, rendererCount = plan.Targets.Count, plan = plan.Evidence,
                         readback = new { scene = sceneAfter, renderers = actual } });
             }

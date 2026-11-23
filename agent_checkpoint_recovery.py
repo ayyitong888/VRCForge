@@ -15,7 +15,7 @@ import zipfile
 import zlib
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 from checkpoint_asset_footprint import checkpoint_restore_file_scope
@@ -171,6 +171,7 @@ class AgentCheckpointRecoveryService:
         "_local_state_preview",
         "_ports",
         "_project_chat_checkpoint_lock",
+        "_scene_precision_rollback_handler",
     )
 
     def __init__(self, ports: CheckpointRecoveryPorts) -> None:
@@ -186,6 +187,7 @@ class AgentCheckpointRecoveryService:
         self._checkpoint_project_root_resolver: Callable[[], str] | None = None
         self._checkpoint_restore_prepare_handler: Callable[..., dict[str, Any]] | None = None
         self._checkpoint_restore_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
+        self._scene_precision_rollback_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
         self._local_state_preview: tuple[str, dict[str, _LocalStateFileEvidence]] | None = None
 
     @contextmanager
@@ -232,6 +234,16 @@ class AgentCheckpointRecoveryService:
         self, callback: Callable[[Path, dict[str, Any]], dict[str, Any]] | None
     ) -> None:
         self._checkpoint_restore_handler = callback
+
+    @property
+    def scene_precision_rollback_handler(self) -> Callable[[Path, dict[str, Any]], dict[str, Any]] | None:
+        return self._scene_precision_rollback_handler
+
+    @scene_precision_rollback_handler.setter
+    def scene_precision_rollback_handler(
+        self, callback: Callable[[Path, dict[str, Any]], dict[str, Any]] | None
+    ) -> None:
+        self._scene_precision_rollback_handler = callback
 
     def list_checkpoints(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._ports.state.checkpoint_storage_lock:
@@ -1276,6 +1288,29 @@ class AgentCheckpointRecoveryService:
             return self._preview_project_chat_checkpoint(checkpoint)
         if checkpoint.get("strategy") == "archive":
             return self._preview_archive_checkpoint(checkpoint)
+        if checkpoint.get("strategy") == "scene_precision":
+            journal_ids = ensure_string_list(checkpoint.get("sceneMutationJournalIds"))
+            single_id = str(checkpoint.get("sceneMutationJournalId") or "").strip()
+            if single_id and single_id not in journal_ids:
+                journal_ids.append(single_id)
+            return {
+                "ok": True,
+                "checkpoint": checkpoint,
+                "strategy": "scene_precision",
+                "rollbackScope": "scene_in_memory",
+                "touchesDiskFiles": False,
+                "scenePath": str(checkpoint.get("scenePath") or ""),
+                "sceneGuid": str(checkpoint.get("sceneGuid") or ""),
+                "journalEntryIds": journal_ids,
+                "expiresAt": str(checkpoint.get("expiresAt") or ""),
+                "changedFiles": [],
+                "workingTreeStatus": [],
+                "error": "",
+                "note": "将按写前快照精准回滚本次 agent 写入的场景内存改动；不触碰磁盘场景文件，用户后来的改动会被保留并跳过。",
+                "rollbackCoverageAudit": self._build_checkpoint_rollback_coverage_audit(
+                    checkpoint, phase="preview"
+                ),
+            }
         git_root = Path(str(checkpoint["gitRoot"]))
         ref = str(checkpoint["checkpointRef"])
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
@@ -1492,6 +1527,8 @@ class AgentCheckpointRecoveryService:
         if not available.get("ok"):
             return available
         local_state_restore = checkpoint.get("strategy") in {"local_state_archive", "project_chat_archive"}
+        scene_precision_restore = checkpoint.get("strategy") == "scene_precision"
+        skip_disk_unity_hooks = local_state_restore or scene_precision_restore
         request_id = f"restore_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
         recovery = self._select_apply_recovery(params, include_resolved=False)
         incident_restore_auto = bool(params.get("_vrcforge_incident_restore_auto"))
@@ -1558,10 +1595,14 @@ class AgentCheckpointRecoveryService:
         prepared_for_restore: dict[str, Any] = {}
         pre_restore_probe: dict[str, Any] = {}
         pre_restore_core: dict[str, Any] | None = None
-        before_disk = capture_project_disk_snapshot(Path(str(checkpoint.get("projectRoot") or "")))
+        before_disk = (
+            capture_project_disk_snapshot(Path(str(checkpoint.get("projectRoot") or "")))
+            if not scene_precision_restore
+            else {}
+        )
         if (
             recovery_safety_required
-            and not local_state_restore
+            and not skip_disk_unity_hooks
             and self._checkpoint_restore_prepare_handler is not None
             and self._checkpoint_restore_handler is None
         ):
@@ -1579,7 +1620,7 @@ class AgentCheckpointRecoveryService:
                 request_id=request_id,
                 phase="prepare_restore",
             )
-        if recovery_safety_required and not local_state_restore:
+        if recovery_safety_required and not skip_disk_unity_hooks:
             if self._checkpoint_restore_prepare_handler is None:
                 return self._record_restore_failure_policy(
                     checkpoint=checkpoint,
@@ -1650,7 +1691,7 @@ class AgentCheckpointRecoveryService:
                 )
                 return failed
             prepared_for_restore = prepared
-        if recovery_safety_required and recovery:
+        if recovery_safety_required and recovery and not scene_precision_restore:
             recovery_update = self._prepare_restore_attempt(checkpoint, recovery)
             if not recovery_update.get("ok"):
                 post_backup_probe = self._invoke_restore_prepare(
@@ -1659,7 +1700,7 @@ class AgentCheckpointRecoveryService:
                     capture_evidence_only=True,
                     request_id=request_id,
                     phase="safety_backup",
-                ) if self._checkpoint_restore_prepare_handler is not None and not local_state_restore else {}
+                ) if self._checkpoint_restore_prepare_handler is not None and not skip_disk_unity_hooks else {}
                 if post_backup_probe:
                     recovery = record_unity_recovery_evidence(self, checkpoint, post_backup_probe) or recovery
                 return self._record_restore_failure_policy(
@@ -1683,7 +1724,9 @@ class AgentCheckpointRecoveryService:
                     ),
                 )
             recovery = recovery_update.get("recovery") or recovery
-        if (not local_state_restore and self._checkpoint_restore_prepare_handler is not None
+        else:
+            recovery_update = {}
+        if (not skip_disk_unity_hooks and self._checkpoint_restore_prepare_handler is not None
                 and self._checkpoint_restore_handler is None):
             return self._record_restore_failure_policy(
                 checkpoint=checkpoint,
@@ -1716,6 +1759,26 @@ class AgentCheckpointRecoveryService:
                     result = {**result, "ok": False, "error": f"Restore safety witness capture failed: {exc}",
                               "status": "restore_safety_witness_failed", "safetyBackup": safety}
         if not result.get("ok"):
+            if scene_precision_restore:
+                if recovery:
+                    preserved_status = str(result.get("status") or "rollback_failed")
+                    preserved_code = str(result.get("errorCode") or "scene_snapshot_lost")
+                    preserved_snapshot_lost = bool(result.get("snapshotLost", True))
+                    preserved_partial = bool(result.get("partialRestore", False))
+                    result = self._record_restore_failure_policy(
+                        checkpoint=checkpoint,
+                        recovery=recovery,
+                        result=result,
+                        before_disk=before_disk,
+                        tentative_attempt=False,
+                        request_id=request_id,
+                        phase="rollback_scene",
+                    )
+                    result["status"] = preserved_status
+                    result["errorCode"] = preserved_code
+                    result["snapshotLost"] = preserved_snapshot_lost
+                    result["partialRestore"] = preserved_partial
+                return result
             failure_phase = "reload" if str(result.get("status") or "").endswith("reload_failed") else "archive"
             post_restore_probe = self._invoke_restore_prepare(
                 Path(str(checkpoint.get("projectRoot") or "")),
@@ -1723,7 +1786,7 @@ class AgentCheckpointRecoveryService:
                 capture_evidence_only=True,
                 request_id=request_id,
                 phase=failure_phase,
-            ) if self._checkpoint_restore_prepare_handler is not None and not local_state_restore else {}
+            ) if self._checkpoint_restore_prepare_handler is not None and not skip_disk_unity_hooks else {}
             if post_restore_probe:
                 recovery = record_unity_recovery_evidence(self, checkpoint, post_restore_probe) or recovery
             post_core = capture_core_observation(
@@ -1757,7 +1820,11 @@ class AgentCheckpointRecoveryService:
             )
         else:
             # Both disk-only and Editor-backed restores have passed their existing completion path.
-            result.update(committed=True, commitState="committed", persistenceState="persisted")
+            result.update(
+                committed=True,
+                commitState="committed",
+                persistenceState="in_memory" if scene_precision_restore else "persisted",
+            )
             self._record_restore_success(recovery, result)
         return result
 
@@ -1873,13 +1940,15 @@ class AgentCheckpointRecoveryService:
         from checkpoint_unity_evidence import checkpoint_core_error, record_unity_recovery_evidence
 
         local_state_restore = checkpoint.get("strategy") in {"local_state_archive", "project_chat_archive"}
+        scene_precision_restore = checkpoint.get("strategy") == "scene_precision"
+        skip_disk_unity_hooks = local_state_restore or scene_precision_restore
         project_root = Path(str(checkpoint.get("projectRoot") or ""))
         # This value is intentionally supplied only by _restore_checkpoint_locked
         # after invoking the real Unity prepare handler.  Never consume a
         # user-supplied JSON field as an internal proof of preparation.
         restore_prepare: dict[str, Any] = ensure_dict(internal_restore_prepare)
         if (
-            not local_state_restore
+            not skip_disk_unity_hooks
             and self._checkpoint_restore_prepare_handler is not None
             and not restore_prepare
         ):
@@ -1928,6 +1997,8 @@ class AgentCheckpointRecoveryService:
                     ),
                 )
             )
+        elif scene_precision_restore:
+            payload = self._restore_scene_precision_checkpoint(checkpoint)
         elif checkpoint.get("strategy") == "archive":
             reload_scenes = ensure_string_list(
                 {**restore_prepare, **original_scene_context}.get("scenes")
@@ -1963,13 +2034,13 @@ class AgentCheckpointRecoveryService:
         if payload.get("ok"):
             payload["checkpointId"] = str(checkpoint.get("id") or "")
             payload["restored"] = True
-        if payload.get("ok") and not local_state_restore:
+        if payload.get("ok") and not skip_disk_unity_hooks:
             cache_cleanup = self._cleanup_checkpoint_restore_unity_caches(checkpoint, payload)
             payload["unityCacheCleanup"] = cache_cleanup
             if cache_cleanup.get("errors"):
                 payload["unityCacheCleanupWarning"] = "; ".join(ensure_string_list(cache_cleanup.get("errors")))
         should_reload_unity = bool(
-            not local_state_restore
+            not skip_disk_unity_hooks
             and self._checkpoint_restore_handler is not None
             and (payload.get("ok") or restore_prepare.get("ok"))
         )
@@ -2281,6 +2352,205 @@ class AgentCheckpointRecoveryService:
         self._ports.append_audit({"event": "checkpoint_created", "checkpoint": record})
         self.prune_checkpoint_archives(protected_checkpoint_ids={checkpoint_id})
         return record
+
+    def _create_scene_precision_checkpoint(
+        self,
+        project_root: Path,
+        record: dict[str, Any],
+    ) -> dict[str, Any]:
+        resolved_root = Path(project_root).resolve()
+        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat().replace("+00:00", "Z")
+        scene_path = str(record.get("scenePath") or "")
+        record.update(
+            {
+                "ok": True,
+                "status": "pending_journal",
+                "strategy": "scene_precision",
+                "projectRoot": str(resolved_root),
+                "rollbackScope": "scene_in_memory",
+                "touchesDiskFiles": False,
+                "scenePath": "" if scene_path.startswith("untitled:") else scene_path,
+                "sceneGuid": str(record.get("sceneGuid") or ""),
+                "coreInstanceId": str(record.get("coreInstanceId") or ""),
+                "sceneMutationJournalId": str(record.get("sceneMutationJournalId") or ""),
+                "sceneMutationJournalIds": ensure_string_list(record.get("sceneMutationJournalIds")),
+                "journalBound": bool(record.get("journalBound", False)),
+                "consumedAt": "",
+                "expiresAt": expires_at,
+                "pathspecs": [],
+            }
+        )
+        record["rollbackCoverageAudit"] = self._build_scene_precision_rollback_coverage_audit(
+            record, phase="checkpoint"
+        )
+        self._append_checkpoint(record)
+        return record
+
+    def _restore_scene_precision_checkpoint(self, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        notice = "改动在内存里，场景还没保存"
+        if checkpoint.get("noOp") is True:
+            consumed_at = utc_now_iso()
+            consumed_record = {**checkpoint, "consumedAt": consumed_at, "status": "consumed"}
+            self._append_checkpoint(consumed_record)
+            return {
+                "ok": True,
+                "restored": True,
+                "checkpointId": str(checkpoint.get("id") or ""),
+                "checkpoint": consumed_record,
+                "strategy": "scene_precision",
+                "rollbackScope": "scene_in_memory",
+                "touchesDiskFiles": False,
+                "status": "rolled_back",
+                "revertedItems": [],
+                "revertedCount": 0,
+                "skippedUserEdits": [],
+                "skippedCount": 0,
+                "partialRestore": False,
+                "snapshotLost": False,
+                "sceneSaved": False,
+                "saved": False,
+                "persistenceState": "in_memory",
+                "sceneSaveNotice": notice,
+                "note": notice,
+            }
+        callback = self._scene_precision_rollback_handler
+        if callback is None:
+            error_msg = "rollback_failed / 快照已丢失：Unity 内存场景回滚处理器未连接，未执行部分恢复。"
+            return {
+                "ok": False,
+                "checkpoint": checkpoint,
+                "strategy": "scene_precision",
+                "status": "rollback_failed",
+                "errorCode": "scene_snapshot_lost",
+                "error": error_msg,
+                "message": error_msg,
+                "snapshotLost": True,
+                "partialRestore": False,
+                "mutationStarted": False,
+                "sceneSaved": False,
+                "saved": False,
+            }
+        project_root = Path(str(checkpoint.get("projectRoot") or ""))
+        try:
+            rollback_result = ensure_dict(callback(project_root, checkpoint))
+        except Exception as exc:  # noqa: BLE001
+            error_msg = f"rollback_failed / 快照已丢失：{exc}"
+            return {
+                "ok": False,
+                "checkpoint": checkpoint,
+                "strategy": "scene_precision",
+                "status": "rollback_failed",
+                "errorCode": "scene_snapshot_lost",
+                "error": error_msg,
+                "message": error_msg,
+                "snapshotLost": True,
+                "partialRestore": False,
+                "mutationStarted": False,
+                "sceneSaved": False,
+                "saved": False,
+            }
+        if rollback_result.get("ok") is True:
+            consumed_at = utc_now_iso()
+            consumed_record = {**checkpoint, "consumedAt": consumed_at, "status": "consumed"}
+            self._append_checkpoint(consumed_record)
+            reverted_items = ensure_list(rollback_result.get("revertedItems"))
+            skipped_edits = ensure_list(rollback_result.get("skippedUserEdits"))
+            status = str(
+                rollback_result.get("status")
+                or ("rolled_back_with_skips" if skipped_edits else "rolled_back")
+            )
+            save_notice = str(rollback_result.get("sceneSaveNotice") or notice)
+            return {
+                "ok": True,
+                "restored": True,
+                "checkpointId": str(checkpoint.get("id") or ""),
+                "checkpoint": consumed_record,
+                "strategy": "scene_precision",
+                "rollbackScope": "scene_in_memory",
+                "touchesDiskFiles": False,
+                "status": status,
+                "revertedItems": reverted_items,
+                "revertedCount": int(rollback_result.get("revertedCount") if isinstance(rollback_result.get("revertedCount"), int) else len(reverted_items)),
+                "skippedUserEdits": skipped_edits,
+                "skippedCount": int(rollback_result.get("skippedCount") if isinstance(rollback_result.get("skippedCount"), int) else len(skipped_edits)),
+                "partialRestore": False,
+                "snapshotLost": False,
+                "sceneSaved": False,
+                "saved": False,
+                "persistenceState": "in_memory",
+                "sceneSaveNotice": save_notice,
+                "note": save_notice,
+                "unitySceneRollback": rollback_result,
+            }
+        error_code = str(rollback_result.get("errorCode") or rollback_result.get("code") or "scene_snapshot_lost")
+        error_msg = str(
+            rollback_result.get("error")
+            or rollback_result.get("message")
+            or "rollback_failed / 快照已丢失：内存场景快照不可用，未执行部分恢复。"
+        )
+        return {
+            "ok": False,
+            "checkpoint": checkpoint,
+            "strategy": "scene_precision",
+            "status": "rollback_failed",
+            "errorCode": error_code,
+            "error": error_msg,
+            "message": error_msg,
+            "snapshotLost": bool(rollback_result.get("snapshotLost", True)),
+            "partialRestore": bool(rollback_result.get("partialRestore", False)),
+            "mutationStarted": bool(rollback_result.get("mutationStarted", False)),
+            "sceneSaved": False,
+            "saved": False,
+            "unitySceneRollback": rollback_result,
+        }
+
+    def _build_scene_precision_rollback_coverage_audit(
+        self,
+        checkpoint: dict[str, Any],
+        phase: str,
+        restore_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        restore_payload = restore_payload or {}
+        journal_ids = ensure_string_list(checkpoint.get("sceneMutationJournalIds"))
+        single_id = str(checkpoint.get("sceneMutationJournalId") or "").strip()
+        if single_id and single_id not in journal_ids:
+            journal_ids.append(single_id)
+        checks = [
+            {
+                "id": "scene_in_memory_precision",
+                "title": "Scene in-memory precision mutation journal",
+                "status": "covered" if (journal_ids or checkpoint.get("noOp") is True or phase == "checkpoint") else "missing",
+                "rollbackScope": "scene_in_memory",
+                "touchesDiskFiles": False,
+                "scenePath": str(checkpoint.get("scenePath") or ""),
+                "journalEntryIds": journal_ids,
+            }
+        ]
+        if phase == "restore":
+            checks.append(
+                {
+                    "id": "scene_precision_restore_applied",
+                    "title": "Precision in-memory scene rollback applied",
+                    "status": "passed" if restore_payload.get("ok") else "failed",
+                    "revertedCount": int(restore_payload.get("revertedCount") or 0),
+                    "skippedCount": int(restore_payload.get("skippedCount") or 0),
+                }
+            )
+        return {
+            "ok": True,
+            "schema": ROLLBACK_COVERAGE_AUDIT_SCHEMA,
+            "phase": phase,
+            "gateStatus": "ready",
+            "rollbackScope": "scene_in_memory",
+            "touchesDiskFiles": False,
+            "pathspecs": [],
+            "checks": checks,
+            "blockingGaps": [],
+            "todos": [],
+            "caveats": [
+                "Precision scene rollback operates purely in Unity memory without touching disk .unity files and skips fields or created objects modified later by the user."
+            ],
+        }
 
     def _create_local_state_checkpoint(self, record: dict[str, Any]) -> dict[str, Any]:
         with self._ports.state.skill_package_write_lock, self._ports.skills.write_lock:
@@ -3300,6 +3570,8 @@ class AgentCheckpointRecoveryService:
             return self._build_local_state_rollback_coverage_audit(checkpoint, phase, restore_payload)
         if checkpoint.get("strategy") == "project_chat_archive":
             return self._build_project_chat_rollback_coverage_audit(checkpoint, phase, restore_payload)
+        if checkpoint.get("strategy") == "scene_precision":
+            return self._build_scene_precision_rollback_coverage_audit(checkpoint, phase, restore_payload)
         touches_assets = self._checkpoint_touches_top_level(checkpoint, "Assets")
         touches_packages = self._checkpoint_touches_top_level(checkpoint, "Packages")
         touches_project_settings = self._checkpoint_touches_top_level(checkpoint, "ProjectSettings")
@@ -4058,6 +4330,60 @@ class AgentCheckpointRecoveryService:
                 reason_code="checkpoint_creation_failed",
                 next_action="Review the checkpoint failure and create a new checkpoint.",
             )
+        if checkpoint.get("strategy") == "scene_precision":
+            if str(checkpoint.get("consumedAt") or "").strip():
+                return {
+                    **self._checkpoint_unavailable(
+                        checkpoint,
+                        error="该一次性场景回滚点已被使用。",
+                        reason_code="scene_rollback_already_consumed",
+                        next_action="Create a new edit checkpoint before rolling back again.",
+                    ),
+                    "status": "rollback_failed",
+                    "errorCode": "scene_rollback_already_consumed",
+                    "snapshotLost": False,
+                    "partialRestore": False,
+                }
+            expires_raw = str(checkpoint.get("expiresAt") or "").strip()
+            if expires_raw:
+                try:
+                    normalized_iso = expires_raw[:-1] + "+00:00" if expires_raw.endswith("Z") else expires_raw
+                    expires_at = datetime.fromisoformat(normalized_iso)
+                    if expires_at.tzinfo is None:
+                        expires_at = expires_at.replace(tzinfo=timezone.utc)
+                    else:
+                        expires_at = expires_at.astimezone(timezone.utc)
+                    if expires_at < datetime.now(timezone.utc):
+                        return {
+                            **self._checkpoint_unavailable(
+                                checkpoint,
+                                error="rollback_failed / 快照已丢失：该场景回滚点已超过 15 分钟有效期。",
+                                reason_code="scene_snapshot_expired",
+                                next_action="Cannot roll back an expired scene snapshot.",
+                            ),
+                            "status": "rollback_failed",
+                            "errorCode": "scene_snapshot_expired",
+                            "snapshotLost": True,
+                            "partialRestore": False,
+                        }
+                except ValueError:
+                    pass
+            journal_ids = ensure_string_list(checkpoint.get("sceneMutationJournalIds"))
+            single_journal_id = str(checkpoint.get("sceneMutationJournalId") or "").strip()
+            if checkpoint.get("noOp") is not True and not journal_ids and not single_journal_id:
+                return {
+                    **self._checkpoint_unavailable(
+                        checkpoint,
+                        error="rollback_failed / 快照已丢失：该检查点未绑定有效的内存场景回滚快照。",
+                        reason_code="scene_snapshot_lost",
+                        next_action="Cannot roll back an unbound or lost scene snapshot.",
+                    ),
+                    "status": "rollback_failed",
+                    "errorCode": "scene_snapshot_lost",
+                    "snapshotLost": True,
+                    "partialRestore": False,
+                }
+            return {"ok": True}
         if checkpoint.get("strategy") == "local_state_archive":
             metadata = self._checkpoint_archive_metadata_available(checkpoint)
             if not metadata.get("ok"):

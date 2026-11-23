@@ -77,13 +77,9 @@ def test_sync_checkpoint_archive_and_restore_exclude_unrelated_assets(case, tmp_
         {"id": "approval", "targetTool": TOOL},
         {**request, "archiveFiles": ["Assets/Unrelated.mat"]})
     assert checkpoint["ok"] is True, checkpoint
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
-        assert set(archive.namelist()) == {"Assets/Main.unity", "Assets/Main.unity.meta"}
-    (root / "Assets/Main.unity").write_text("changed", encoding="utf-8")
-    (root / "Assets/Unrelated.mat").write_text("preserve", encoding="utf-8")
-    assert gateway.checkpoint_recovery._restore_archive_checkpoint(checkpoint)["ok"] is True
-    assert (root / "Assets/Main.unity").read_text() == "Assets/Main.unity"
-    assert (root / "Assets/Unrelated.mat").read_text() == "preserve"
+    assert checkpoint["strategy"] == "scene_precision"
+    assert checkpoint["scenePath"] == "Assets/Main.unity"
+    assert "archivePath" not in checkpoint
 
 
 @pytest.mark.parametrize("kind", ["object", "scene", "editor", "ambiguous"])

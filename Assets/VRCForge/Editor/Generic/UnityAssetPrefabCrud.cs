@@ -1035,6 +1035,11 @@ namespace VRCForge.Editor
                     }
                 }
                 Undo.CollapseUndoOperations(undoGroup);
+                var journalEntryId = SceneMutationJournal.RecordCreatedGameObject(
+                    ToolName,
+                    "Instantiate Prefab",
+                    afterScene.Scene,
+                    persistedInstance);
                 var payload = new
                 {
                     schema = "vrcforge.instantiate_prefab_receipt.v1",
@@ -1048,6 +1053,8 @@ namespace VRCForge.Editor
                     prefabGuid,
                     dependencyHash,
                     scenePath,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     parentGlobalObjectId,
                     globalObjectId = readbackGlobalObjectId,
                     continuationRegistered = continuationCount > 0,
@@ -1285,93 +1292,118 @@ namespace VRCForge.Editor
                     prefabGuid,
                     isPartOfAnyPrefab = PrefabUtility.IsPartOfAnyPrefab(go)
                 };
-                Undo.IncrementCurrentGroup();
-                undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName("VRCForge: Unpack Prefab");
-                mutationStarted = true;
-                PrefabUtility.UnpackPrefabInstance(go, unpackMode, InteractionMode.UserAction);
-                EditorUtility.SetDirty(go);
-                var readbackObject = ComponentCrudCore.ResolveGameObject(goPath);
-                var readbackGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(readbackObject).ToString();
-                var readbackPrefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(readbackObject);
-                var readbackIsPartOfAnyPrefab = PrefabUtility.IsPartOfAnyPrefab(readbackObject);
-                var readbackNestedPrefabInstanceCount = CountNonAssetPrefabInstances(readbackObject);
-                var unpacked = string.IsNullOrEmpty(readbackPrefabPath)
-                    && !readbackIsPartOfAnyPrefab
-                    && (!completely || readbackNestedPrefabInstanceCount == 0);
-                if (!unpacked)
+                var beforeParent = go.transform.parent;
+                var beforeSiblingIndex = go.transform.GetSiblingIndex();
+                var beforeName = go.name;
+                var beforeActiveSelf = go.activeSelf;
+                var beforeLocalPos = go.transform.localPosition;
+                var beforeLocalRot = go.transform.localRotation;
+                var beforeLocalScale = go.transform.localScale;
+                using (var journalSnapshot = SceneMutationJournal.CaptureHierarchySnapshot(go))
                 {
-                    return CommittedFailure(
-                        completely
-                            ? "Completely unpack readback still reports a nested prefab instance."
-                            : "Prefab unpack readback still reports a prefab instance.",
-                        mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, goPath);
-                }
-                var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
-                var persistedObject = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    afterScene.Scene, goPath, "unpacked prefab in-memory readback");
-                var persistedPath = ComponentCrudCore.GetHierarchyPath(persistedObject.transform);
-                var persistedGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(persistedObject).ToString();
-                var persistedPrefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(persistedObject);
-                var persistedIsPartOfAnyPrefab = PrefabUtility.IsPartOfAnyPrefab(persistedObject);
-                var persistedNestedPrefabInstanceCount = CountNonAssetPrefabInstances(persistedObject);
-                if (!IsPersistedUnpackMatch(goPath, readbackGlobalObjectId, persistedPath,
-                    persistedGlobalObjectId, persistedPrefabPath, persistedIsPartOfAnyPrefab,
-                    completely, persistedNestedPrefabInstanceCount))
-                    return CommittedFailure("Unpacked prefab in-memory readback differs from the committed target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, goPath);
-                if (continuationConsumed && !string.IsNullOrWhiteSpace(p.approvedObjectReceiptNonce))
-                {
-                    VRCForgeApprovedObjectReceipt.AdvanceAfterVerifiedUnpack(
-                        p.approvedObjectReceiptNonce.Trim(), go, globalObjectId, persistedGlobalObjectId,
-                        afterScene.Scene.path ?? "", persistedPath);
-                }
-                Undo.CollapseUndoOperations(undoGroup);
-                var after = new
-                {
-                    gameObjectPath = persistedPath,
-                    globalObjectId = persistedGlobalObjectId,
-                    prefabPath = persistedPrefabPath,
-                    isPartOfAnyPrefab = persistedIsPartOfAnyPrefab,
-                    nestedPrefabInstanceCount = persistedNestedPrefabInstanceCount,
-                    unpacked
-                };
+                    Undo.IncrementCurrentGroup();
+                    undoGroup = Undo.GetCurrentGroup();
+                    Undo.SetCurrentGroupName("VRCForge: Unpack Prefab");
+                    mutationStarted = true;
+                    PrefabUtility.UnpackPrefabInstance(go, unpackMode, InteractionMode.UserAction);
+                    EditorUtility.SetDirty(go);
+                    var readbackObject = ComponentCrudCore.ResolveGameObject(goPath);
+                    var readbackGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(readbackObject).ToString();
+                    var readbackPrefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(readbackObject);
+                    var readbackIsPartOfAnyPrefab = PrefabUtility.IsPartOfAnyPrefab(readbackObject);
+                    var readbackNestedPrefabInstanceCount = CountNonAssetPrefabInstances(readbackObject);
+                    var unpacked = string.IsNullOrEmpty(readbackPrefabPath)
+                        && !readbackIsPartOfAnyPrefab
+                        && (!completely || readbackNestedPrefabInstanceCount == 0);
+                    if (!unpacked)
+                    {
+                        return CommittedFailure(
+                            completely
+                                ? "Completely unpack readback still reports a nested prefab instance."
+                                : "Prefab unpack readback still reports a prefab instance.",
+                            mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, goPath);
+                    }
+                    var afterScene = ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene);
+                    var persistedObject = SceneObjectCopyCore.ResolveUniqueGameObject(
+                        afterScene.Scene, goPath, "unpacked prefab in-memory readback");
+                    var persistedPath = ComponentCrudCore.GetHierarchyPath(persistedObject.transform);
+                    var persistedGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(persistedObject).ToString();
+                    var persistedPrefabPath = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(persistedObject);
+                    var persistedIsPartOfAnyPrefab = PrefabUtility.IsPartOfAnyPrefab(persistedObject);
+                    var persistedNestedPrefabInstanceCount = CountNonAssetPrefabInstances(persistedObject);
+                    if (!IsPersistedUnpackMatch(goPath, readbackGlobalObjectId, persistedPath,
+                        persistedGlobalObjectId, persistedPrefabPath, persistedIsPartOfAnyPrefab,
+                        completely, persistedNestedPrefabInstanceCount))
+                        return CommittedFailure("Unpacked prefab in-memory readback differs from the committed target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, goPath);
+                    if (continuationConsumed && !string.IsNullOrWhiteSpace(p.approvedObjectReceiptNonce))
+                    {
+                        VRCForgeApprovedObjectReceipt.AdvanceAfterVerifiedUnpack(
+                            p.approvedObjectReceiptNonce.Trim(), go, globalObjectId, persistedGlobalObjectId,
+                            afterScene.Scene.path ?? "", persistedPath);
+                    }
+                    Undo.CollapseUndoOperations(undoGroup);
+                    var journalEntryId = SceneMutationJournal.RecordUnpackedPrefab(
+                        ToolName,
+                        "Unpack Prefab",
+                        afterScene.Scene,
+                        journalSnapshot,
+                        persistedObject,
+                        beforeParent,
+                        beforeSiblingIndex,
+                        beforeName,
+                        beforeActiveSelf,
+                        beforeLocalPos,
+                        beforeLocalRot,
+                        beforeLocalScale);
+                    var after = new
+                    {
+                        gameObjectPath = persistedPath,
+                        globalObjectId = persistedGlobalObjectId,
+                        prefabPath = persistedPrefabPath,
+                        isPartOfAnyPrefab = persistedIsPartOfAnyPrefab,
+                        nestedPrefabInstanceCount = persistedNestedPrefabInstanceCount,
+                        unpacked
+                    };
 
-                var payload = new
-                {
-                    action = "unpack_prefab",
-                    preview = false,
-                    gameObjectPath = goPath,
-                    unpackMode = modeLabel
-                    , previousGlobalObjectId = globalObjectId
-                    , globalObjectId = readbackGlobalObjectId
-                    , prefabGuid
-                    , dependencyHash
-                    , scenePath
-                    , unpacked
-                    , nestedPrefabInstanceCount = persistedNestedPrefabInstanceCount
-                    , continuationConsumed
-                    , before
-                    , after
-                    , readback = new { persisted = false, inMemory = true, data = after }
-                    , sceneSaved = false
-                    , saved = false
-                    , sceneDirty = afterScene.Scene.isDirty
-                    , inMemoryReadback = true
-                    , persistedReadback = false
-                    , readbackVerified = true
-                    , verified = true
-                    , changed = true
-                    , verification = new { state = "passed", checks = new[] { "in_memory_readback", "unpacked_identity" } }
-                    , mutationStarted = true
-                    , committed = true
-                    , commitState = "committed"
-                    , persistenceState = "in_memory"
-                    , readbackState = "verified"
-                    , pending = false
-                    , sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice
-                    , note = SceneObjectCopyCore.SceneNotSavedNotice
-                };
-                return VRCForgeToolResult.Completed($"Unpacked prefab instance '{goPath}' ({modeLabel})（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
+                    var payload = new
+                    {
+                        action = "unpack_prefab",
+                        preview = false,
+                        gameObjectPath = goPath,
+                        unpackMode = modeLabel
+                        , previousGlobalObjectId = globalObjectId
+                        , globalObjectId = readbackGlobalObjectId
+                        , prefabGuid
+                        , dependencyHash
+                        , scenePath
+                        , sceneMutationJournalId = journalEntryId
+                        , coreInstanceId = SceneMutationJournal.EffectiveInstanceId
+                        , unpacked
+                        , nestedPrefabInstanceCount = persistedNestedPrefabInstanceCount
+                        , continuationConsumed
+                        , before
+                        , after
+                        , readback = new { persisted = false, inMemory = true, data = after }
+                        , sceneSaved = false
+                        , saved = false
+                        , sceneDirty = afterScene.Scene.isDirty
+                        , inMemoryReadback = true
+                        , persistedReadback = false
+                        , readbackVerified = true
+                        , verified = true
+                        , changed = true
+                        , verification = new { state = "passed", checks = new[] { "in_memory_readback", "unpacked_identity" } }
+                        , mutationStarted = true
+                        , committed = true
+                        , commitState = "committed"
+                        , persistenceState = "in_memory"
+                        , readbackState = "verified"
+                        , pending = false
+                        , sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice
+                        , note = SceneObjectCopyCore.SceneNotSavedNotice
+                    };
+                    return VRCForgeToolResult.Completed($"Unpacked prefab instance '{goPath}' ({modeLabel})（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
+                }
             }
             catch (Exception ex)
             {

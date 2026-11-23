@@ -1163,6 +1163,7 @@ class AgentGateway:
                     create_archive_checkpoint=self._checkpoint_recovery_owner._create_archive_checkpoint,
                     create_local_state_checkpoint=self._checkpoint_recovery_owner._create_local_state_checkpoint,
                     create_project_chat_checkpoint=self._checkpoint_recovery_owner._create_project_chat_checkpoint,
+                    create_scene_precision_checkpoint=self._checkpoint_recovery_owner._create_scene_precision_checkpoint,
                     resolve_checkpoint_project_root=self._checkpoint_recovery_owner._resolve_checkpoint_project_root,
                     prune_checkpoint_archives=self._checkpoint_recovery_owner.prune_checkpoint_archives,
                     project_chat_checkpoint_lock=lambda: self._checkpoint_recovery_owner.project_chat_checkpoint_lock,

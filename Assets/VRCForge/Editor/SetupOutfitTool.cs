@@ -277,70 +277,97 @@ namespace VRCForge.Editor
             PersistJob(job);
             TransformPreservationSnapshot.Report transformPreservation = null;
             var setupEntryPoint = "";
-            Undo.IncrementCurrentGroup();
-            var undoGroup = Undo.GetCurrentGroup();
-            Undo.SetCurrentGroupName("VRCForge: Setup Outfit");
-            try
+            var targetScene = outfit.gameObject.scene;
+            var beforeParent = outfit.parent;
+            var beforeSiblingIndex = outfit.GetSiblingIndex();
+            var beforeName = outfit.name;
+            var beforeActiveSelf = outfit.gameObject.activeSelf;
+            var beforeLocalPos = outfit.localPosition;
+            var beforeLocalRot = outfit.localRotation;
+            var beforeLocalScale = outfit.localScale;
+            using (var journalSnapshot = SceneMutationJournal.CaptureHierarchySnapshot(outfit.gameObject))
             {
-                setupEntryPoint = ExecuteSetupOutfit(outfit.gameObject);
-            }
-            finally
-            {
-                transformPreservation = transformSnapshot.Restore(
-                    "Preserve avatar transforms during Modular Avatar Setup Outfit");
+                Undo.IncrementCurrentGroup();
+                var undoGroup = Undo.GetCurrentGroup();
+                Undo.SetCurrentGroupName("VRCForge: Setup Outfit");
+                try
+                {
+                    setupEntryPoint = ExecuteSetupOutfit(outfit.gameObject);
+                }
+                finally
+                {
+                    transformPreservation = transformSnapshot.Restore(
+                        "Preserve avatar transforms during Modular Avatar Setup Outfit");
+                    EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene);
+                    Undo.CollapseUndoOperations(undoGroup);
+                }
+
+                var mergeAfter = outfit.GetComponentsInChildren(mergeArmatureType, true).Length;
+                var componentTypes = outfit.GetComponentsInChildren<Component>(true)
+                    .Where(component => component != null)
+                    .Select(component => component.GetType().Name)
+                    .Where(name => name.StartsWith("ModularAvatar", StringComparison.Ordinal))
+                    .GroupBy(name => name)
+                    .ToDictionary(group => group.Key, group => group.Count());
+
                 EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene);
-                Undo.CollapseUndoOperations(undoGroup);
+                var postOutfitGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(outfit.gameObject).ToString();
+                if (!string.Equals(postOutfitGlobalObjectId, job.outfitGlobalObjectId, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("Setup Outfit target identity changed during execution.");
+                }
+                if (mergeAfter <= existingMerge && existingMerge == 0)
+                {
+                    throw new InvalidOperationException(
+                        "Modular Avatar Setup Outfit returned without adding a MergeArmature. " +
+                        "The outfit armature could not be matched to the avatar.");
+                }
+
+                var journalEntryId = SceneMutationJournal.RecordHierarchySubtreeSnapshot(
+                    ToolName,
+                    "Setup Outfit",
+                    targetScene,
+                    journalSnapshot,
+                    outfit.gameObject,
+                    beforeParent,
+                    beforeSiblingIndex,
+                    beforeName,
+                    beforeActiveSelf,
+                    beforeLocalPos,
+                    beforeLocalRot,
+                    beforeLocalScale);
+
+                payload["confirmed"] = true;
+                payload["setupEntryPoint"] = setupEntryPoint;
+                payload["transformPreservation"] = new JObject
+                {
+                    ["ownerPath"] = transformPreservation.ownerPath,
+                    ["excludedSubtreePath"] = GetTransformPath(outfit),
+                    ["snapshotCount"] = transformPreservation.snapshotCount,
+                    ["driftedCount"] = transformPreservation.driftedCount,
+                    ["restoredCount"] = transformPreservation.restoredCount,
+                    ["skippedCount"] = transformPreservation.skippedCount,
+                    ["preserved"] = transformPreservation.preserved,
+                };
+                payload["mergeArmaturesBefore"] = existingMerge;
+                payload["mergeArmaturesAfter"] = mergeAfter;
+                payload["modularAvatarComponents"] = JObject.FromObject(componentTypes);
+                payload["saved"] = false;
+                payload["sceneSaved"] = false;
+                payload["inMemoryReadback"] = true;
+                payload["readbackVerified"] = true;
+                payload["persistedReadback"] = false;
+                payload["persistenceState"] = "in_memory";
+                payload["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice;
+                payload["sceneMutationJournalId"] = journalEntryId;
+                payload["coreInstanceId"] = SceneMutationJournal.EffectiveInstanceId;
+                payload["outfitGlobalObjectId"] = postOutfitGlobalObjectId;
+                payload["committed"] = true;
+                payload["commitState"] = "complete";
+                payload["checkpointRecoveryRequired"] = false;
+
+                return payload;
             }
-
-            var mergeAfter = outfit.GetComponentsInChildren(mergeArmatureType, true).Length;
-            var componentTypes = outfit.GetComponentsInChildren<Component>(true)
-                .Where(component => component != null)
-                .Select(component => component.GetType().Name)
-                .Where(name => name.StartsWith("ModularAvatar", StringComparison.Ordinal))
-                .GroupBy(name => name)
-                .ToDictionary(group => group.Key, group => group.Count());
-
-            EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene);
-            var postOutfitGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(outfit.gameObject).ToString();
-            if (!string.Equals(postOutfitGlobalObjectId, job.outfitGlobalObjectId, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException("Setup Outfit target identity changed during execution.");
-            }
-
-            payload["confirmed"] = true;
-            payload["setupEntryPoint"] = setupEntryPoint;
-            payload["transformPreservation"] = new JObject
-            {
-                ["ownerPath"] = transformPreservation.ownerPath,
-                ["excludedSubtreePath"] = GetTransformPath(outfit),
-                ["snapshotCount"] = transformPreservation.snapshotCount,
-                ["driftedCount"] = transformPreservation.driftedCount,
-                ["restoredCount"] = transformPreservation.restoredCount,
-                ["skippedCount"] = transformPreservation.skippedCount,
-                ["preserved"] = transformPreservation.preserved,
-            };
-            payload["mergeArmaturesBefore"] = existingMerge;
-            payload["mergeArmaturesAfter"] = mergeAfter;
-            payload["modularAvatarComponents"] = JObject.FromObject(componentTypes);
-            payload["saved"] = false;
-            payload["sceneSaved"] = false;
-            payload["inMemoryReadback"] = true;
-            payload["readbackVerified"] = true;
-            payload["persistedReadback"] = false;
-            payload["persistenceState"] = "in_memory";
-            payload["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice;
-            payload["outfitGlobalObjectId"] = postOutfitGlobalObjectId;
-            payload["committed"] = true;
-            payload["commitState"] = "complete";
-            payload["checkpointRecoveryRequired"] = false;
-            if (mergeAfter <= existingMerge && existingMerge == 0)
-            {
-                throw new InvalidOperationException(
-                    "Modular Avatar Setup Outfit returned without adding a MergeArmature. " +
-                    "The outfit armature could not be matched to the avatar.");
-            }
-
-            return payload;
         }
 
         private static JObject BuildPreviewPayload(

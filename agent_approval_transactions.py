@@ -8,7 +8,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Mapping
@@ -805,6 +805,7 @@ class ApprovalCheckpointRecoveryPorts:
     create_archive_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
     create_local_state_checkpoint: Callable[[dict[str, Any]], dict[str, Any]]
     create_project_chat_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
+    create_scene_precision_checkpoint: Callable[[Path, dict[str, Any]], dict[str, Any]]
     resolve_checkpoint_project_root: Callable[[dict[str, Any]], Path | None]
     prune_checkpoint_archives: Callable[..., dict[str, Any]]
     project_chat_checkpoint_lock: Callable[[], AbstractContextManager[object]]
@@ -2490,6 +2491,7 @@ class AgentApprovalTransactionService:
             job_pending = pending_execution is not None and not dispatch_invoked
             failure_layer = "checkpoint_finalize"
             checkpoint = self._finish_created_asset_checkpoint(checkpoint, result, pending=observation_pending or job_pending)
+            checkpoint = self._finish_scene_precision_checkpoint(checkpoint, result, pending=observation_pending or job_pending)
             if checkpoint:
                 approval["checkpoint"] = checkpoint
             if recovery is not None:
@@ -3098,6 +3100,95 @@ class AgentApprovalTransactionService:
         self._ports.checkpoint.append_checkpoint(updated)
         return updated
 
+    def _finish_scene_precision_checkpoint(self, checkpoint: Any, result: Any, *, pending: bool = False) -> Any:
+        if not isinstance(checkpoint, dict) or checkpoint.get("strategy") != "scene_precision":
+            return checkpoint
+        journal_ids: list[str] = []
+        core_instance_id = str(checkpoint.get("coreInstanceId") or "").strip()
+        scene_path = str(checkpoint.get("scenePath") or "").strip()
+        visited: set[int] = set()
+
+        def collect(node: Any, depth: int) -> None:
+            nonlocal core_instance_id, scene_path
+            if depth > 5 or node is None:
+                return
+            if isinstance(node, (dict, list)):
+                node_id = id(node)
+                if node_id in visited:
+                    return
+                visited.add(node_id)
+            if isinstance(node, Mapping):
+                raw_single = node.get("sceneMutationJournalId")
+                if isinstance(raw_single, str) and raw_single.strip():
+                    jid = raw_single.strip()
+                    if jid not in journal_ids:
+                        journal_ids.append(jid)
+                raw_list = node.get("sceneMutationJournalIds")
+                if isinstance(raw_list, list):
+                    for item in raw_list:
+                        if isinstance(item, str) and item.strip():
+                            jid = item.strip()
+                            if jid not in journal_ids:
+                                journal_ids.append(jid)
+                raw_core = node.get("coreInstanceId")
+                if isinstance(raw_core, str) and raw_core.strip():
+                    core_instance_id = raw_core.strip()
+                raw_scene = node.get("scenePath")
+                if isinstance(raw_scene, str) and raw_scene.strip() and not scene_path:
+                    scene_path = raw_scene.strip()
+                for key in (
+                    "structuredContent",
+                    "result",
+                    "data",
+                    "instantiate",
+                    "unpack",
+                    "setup",
+                    "setupOutfit",
+                    "steps",
+                    "stepResults",
+                    "results",
+                ):
+                    if key in node:
+                        collect(node[key], depth + 1)
+            elif isinstance(node, list):
+                for item in node[:16]:
+                    collect(item, depth + 1)
+
+        collect(result, 0)
+        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat().replace("+00:00", "Z")
+        if journal_ids:
+            updated = {
+                **checkpoint,
+                "status": "ready",
+                "journalBound": True,
+                "sceneMutationJournalId": journal_ids[-1],
+                "sceneMutationJournalIds": journal_ids,
+                "coreInstanceId": core_instance_id,
+                "scenePath": "" if scene_path.startswith("untitled:") else scene_path,
+                "expiresAt": expires_at,
+                "boundAt": utc_now_iso(),
+            }
+            self._ports.checkpoint.append_checkpoint(updated)
+            return updated
+        receipt = _domain_write_receipt(result)
+        if (
+            not pending
+            and isinstance(receipt, Mapping)
+            and receipt.get("changed") is False
+            and receipt.get("mutationStarted") is False
+        ):
+            updated = {
+                **checkpoint,
+                "status": "ready",
+                "noOp": True,
+                "journalBound": False,
+                "expiresAt": expires_at,
+                "boundAt": utc_now_iso(),
+            }
+            self._ports.checkpoint.append_checkpoint(updated)
+            return updated
+        return checkpoint
+
     def _create_pre_write_checkpoint(self, approval: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any] | None:
         with self._ports.state.checkpoint_storage_lock:
             return self._create_pre_write_checkpoint_locked(approval, arguments)
@@ -3282,6 +3373,17 @@ class AgentApprovalTransactionService:
                 record["assetFootprint"] = footprint
                 record["archiveScopeReason"] = prepare_result.get("archiveScopeReason")
                 return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
+            if prepare_result.get("checkpointStrategy") == "scene_precision":
+                record["scenePath"] = str(prepare_result.get("scenePath") or "")
+                record["sceneGuid"] = str(prepare_result.get("sceneGuid") or "")
+                record["coreInstanceId"] = str(
+                    prepare_result.get("coreInstanceId")
+                    or ensure_dict(ensure_dict(arguments.get("executionTarget")).get("editor")).get("coreInstanceId")
+                    or ""
+                )
+                if "archiveScopeReason" in prepare_result:
+                    record["archiveScopeReason"] = prepare_result.get("archiveScopeReason")
+                return self._ports.checkpoint.create_scene_precision_checkpoint(project_root, record)
             if "archiveAssetPaths" in prepare_result:
                 # Never accept an archive scope directly from caller arguments.
                 archive_files = prepare_result.get("archiveAssetPaths")
@@ -5152,6 +5254,7 @@ class AgentApprovalTransactionService:
                 }
             )
             checkpoint = self._finish_created_asset_checkpoint(checkpoint, result, pending=operation_pending)
+            checkpoint = self._finish_scene_precision_checkpoint(checkpoint, result, pending=operation_pending)
             if recovery is not None:
                 recovery["checkpoint"] = checkpoint
                 if not gm_entry_pending:

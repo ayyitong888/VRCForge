@@ -69,13 +69,9 @@ def test_registered_component_feature_checkpoint_archives_and_restores_only_scen
         {"id": "approval", "targetTool": TOOL},
         {**request, "archiveFiles": ["Assets/Unrelated.mat"]})
     assert checkpoint["ok"] is True, checkpoint
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
-        assert set(archive.namelist()) == {"Assets/Main.unity", "Assets/Main.unity.meta"}
-    (root / "Assets/Main.unity").write_text("changed", encoding="utf-8")
-    (root / "Assets/Unrelated.mat").write_text("preserve", encoding="utf-8")
-    assert gateway.checkpoint_recovery._restore_archive_checkpoint(checkpoint)["ok"] is True
-    assert (root / "Assets/Main.unity").read_text(encoding="utf-8") == "Assets/Main.unity"
-    assert (root / "Assets/Unrelated.mat").read_text(encoding="utf-8") == "preserve"
+    assert checkpoint["strategy"] == "scene_precision"
+    assert checkpoint["scenePath"] == "Assets/Main.unity"
+    assert "archivePath" not in checkpoint
 
 
 @pytest.mark.parametrize("kind", ["project", "scene_path", "scene_guid", "host", "fresh_scene", "fresh_host"])

@@ -298,6 +298,10 @@ def prepare_scene_workflow_checkpoint(
             return prepared
         return {
             **prepared,
+            "checkpointStrategy": "scene_precision",
+            "scenePath": "",
+            "sceneGuid": str(scene.get("guid") or ""),
+            "coreInstanceId": str(editor.get("coreInstanceId") or ""),
             "archiveAssetPaths": [],
             "archiveScopeReason": "revalidated_untitled_scene_in_memory",
         }
@@ -306,6 +310,10 @@ def prepare_scene_workflow_checkpoint(
         return prepared
     return {
         **prepared,
+        "checkpointStrategy": "scene_precision",
+        "scenePath": archive_scene_path,
+        "sceneGuid": str(scene.get("guid") or ""),
+        "coreInstanceId": str(editor.get("coreInstanceId") or ""),
         "archiveAssetPaths": [archive_scene_path],
         "archiveScopeReason": "revalidated_scene_only_workflow_owner",
     }

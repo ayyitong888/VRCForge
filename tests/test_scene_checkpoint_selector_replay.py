@@ -129,5 +129,6 @@ def test_cross_scene_duplicate_zip_retains_only_actual_destination(scene_case, t
     result=service._create_pre_write_checkpoint({'id':'approval','targetTool':'vrcforge_duplicate_scene_object'},
         {**args,'archiveFiles':['Assets/Main.unity','Assets/Unrelated.mat']})
     assert result['ok'] is True,result
-    with zipfile.ZipFile(result['archivePath']) as archive:
-        assert set(archive.namelist()) == {destination,destination+'.meta'}
+    assert result['strategy'] == 'scene_precision'
+    assert result['scenePath'] == destination
+    assert 'archivePath' not in result

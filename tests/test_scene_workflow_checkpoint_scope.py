@@ -203,7 +203,7 @@ def test_unpack_installation_rejects_frozen_identity_or_nonce_drift(scene_case,m
     lambda calls,evidence:evidence.update(unpackPrefab=True),
     lambda calls,evidence:calls.append(("vrc_add_wardrobe_outfit",{})),
     lambda calls,evidence:calls[1][1].update(outfitPath="Other/Outfit"),
-    lambda calls,evidence:calls[1][1].update(saveScene=False),
+    lambda calls,evidence:calls[1][1].update(saveScene="no"),
     lambda calls,evidence:calls[1][1].update(approvedObjectReceiptNonce="e"*64),
     lambda calls,evidence:calls[0][1].update(expectedScenePath="Assets/Other.unity"),
     lambda calls,evidence:evidence["readFacts"]["avatar"].update(globalObjectId="other-avatar"),
@@ -246,8 +246,9 @@ def test_installation_checkpoint_archive_does_not_fall_back_to_whole_project(sce
     applied = service.apply_approved({"approval_id":approval_id})
     assert applied["ok"] is True,applied
     checkpoint = applied["checkpoint"]
-    with zipfile.ZipFile(checkpoint["archivePath"]) as archive:
-        assert sorted(archive.namelist()) == ["Assets/Main.unity","Assets/Main.unity.meta"]
+    assert checkpoint["strategy"] == "scene_precision"
+    assert "archivePath" not in checkpoint
+    assert checkpoint["scenePath"] == "Assets/Main.unity"
 
 
 @pytest.mark.parametrize(
@@ -326,7 +327,7 @@ def test_scene_only_workflow_prepares_exact_revalidated_scene(
     [
         ("vrcforge_setup_outfit", "avatar", {"avatarPath": "Other", "outfitPath": "Other/Outfit"}),
         ("vrcforge_setup_outfit", "avatar", {"avatarPath": "Avatar", "outfitPath": "Other/Outfit"}),
-        ("vrcforge_setup_outfit", "avatar", {"avatarPath": "Avatar", "outfitPath": "Avatar/Outfit", "saveScene": False}),
+        ("vrcforge_setup_outfit", "avatar", {"avatarPath": "Avatar", "outfitPath": "Avatar"}),
         ("vrcforge_create_gameobject", "avatar", {"name": "Child", "parentPath": "Other"}),
         ("vrcforge_create_gameobject", "object", {"name": "Child", "parentPath": ""}),
         ("vrcforge_instantiate_prefab", "avatar", {"assetPath": "Assets/Item.prefab", "parentPath": ""}),

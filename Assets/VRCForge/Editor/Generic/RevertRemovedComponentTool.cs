@@ -173,6 +173,12 @@ namespace VRCForge.Editor
                 var restored = restoredComponents[0];
                 var restoredComponentIndex = Array.IndexOf(afterComponents, restored);
                 Undo.CollapseUndoOperations(undoGroup);
+                var journalEntryId = SceneMutationJournal.RecordCreatedComponent(
+                    ToolName,
+                    "Revert Removed Component",
+                    afterScene.Scene,
+                    readbackTarget,
+                    restored);
                 var after = SnapshotPayload(
                     ObjectId(readbackTarget),
                     afterComponents.Length,
@@ -197,6 +203,8 @@ namespace VRCForge.Editor
                         sourceAssetGuid,
                         sourceLocalFileId,
                         scenePath = afterScene.Path,
+                        sceneMutationJournalId = journalEntryId,
+                        coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                         before,
                         after,
                         saved = false,

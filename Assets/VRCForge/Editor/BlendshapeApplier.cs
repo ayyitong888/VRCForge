@@ -87,6 +87,7 @@ namespace VRCForge.Editor
                 }
 
                 recovery.Begin();
+                var journalChanges = new List<SceneMutationJournal.BlendshapeWeightChange>();
                 foreach (var change in planned)
                 {
                     var renderer = change.Item1;
@@ -105,6 +106,14 @@ namespace VRCForge.Editor
                     EditorUtility.SetDirty(renderer);
                     EditorUtility.SetDirty(renderer.gameObject);
                     EditorSceneManager.MarkSceneDirty(renderer.gameObject.scene);
+                    journalChanges.Add(new SceneMutationJournal.BlendshapeWeightChange
+                    {
+                        Renderer = renderer,
+                        BlendshapeIndex = blendshapeIndex,
+                        BlendshapeName = blendshapeName,
+                        BeforeWeight = previousWeight,
+                        AgentWrittenWeight = currentWeight
+                    });
                     applied.Add(new BlendshapeChangeReceipt
                     {
                         rendererPath = rendererPath,
@@ -116,6 +125,12 @@ namespace VRCForge.Editor
                 }
 
                 recovery.Complete();
+                var primaryScene = touchedScenes.Count > 0 ? touchedScenes.First() : UnityEngine.SceneManagement.SceneManager.GetActiveScene();
+                var journalEntryId = SceneMutationJournal.RecordBlendshapeWeights(
+                    ToolName,
+                    "Apply Blendshapes",
+                    primaryScene,
+                    journalChanges);
                 return VRCForgeToolResult.Completed(
                     $"Applied {applied.Count} blendshape adjustment(s) in memory（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     new
@@ -123,6 +138,8 @@ namespace VRCForge.Editor
                         avatarPath,
                         appliedCount = applied.Count,
                         applied,
+                        sceneMutationJournalId = journalEntryId,
+                        coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                         saved = false,
                         sceneSaved = false,
                         inMemoryReadback = true,

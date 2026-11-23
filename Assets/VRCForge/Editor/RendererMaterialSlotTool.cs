@@ -92,14 +92,28 @@ namespace VRCForge.Editor
                     EditorSceneManager.MarkSceneDirty(scene.Scene);
                     VerifySlots(target.Renderer, beforeSlots, slot, materialEvidence);
                     Undo.CollapseUndoOperations(undoGroup);
-                    var receipt = Payload(target, slot, beforeEvidence, materialEvidence, true, true, true, false, true);
+                    var journalEntryId = SceneMutationJournal.RecordMaterialSlots(
+                        "vrc_set_renderer_material_slot",
+                        "Set Renderer Material Slot",
+                        scene.Scene,
+                        new[]
+                        {
+                            new SceneMutationJournal.MaterialSlotChange
+                            {
+                                Renderer = target.Renderer,
+                                SlotIndex = slot,
+                                BeforeMaterial = before,
+                                AgentWrittenMaterial = newMaterial
+                            }
+                        });
+                    var receipt = Payload(target, slot, beforeEvidence, materialEvidence, true, true, true, false, true, journalEntryId);
                     return VRCForgeToolResult.Completed(
                         "Renderer material slot updated in memory (" + SceneObjectCopyCore.SceneNotSavedNotice + ").",
                         receipt);
                 }
                 return VRCForgeToolResult.Completed(
                     "Renderer material slot preconditions verified; no mutation performed.",
-                    Payload(target, slot, beforeEvidence, materialEvidence, false, false, false, false, false));
+                    Payload(target, slot, beforeEvidence, materialEvidence, false, false, false, false, false, ""));
             }
             catch (Exception exception)
             {
@@ -125,7 +139,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static object Payload(Target target, int slot, MaterialEvidence before, MaterialEvidence next, bool started, bool applied, bool committed, bool saved, bool readback)
+        private static object Payload(Target target, int slot, MaterialEvidence before, MaterialEvidence next, bool started, bool applied, bool committed, bool saved, bool readback, string journalEntryId = "")
         {
             var scene = target.Scene;
             var identity = target.Identity;
@@ -137,6 +151,8 @@ namespace VRCForge.Editor
                 persistedReadback = false,
                 persistenceState = started ? "in_memory" : "preview",
                 sceneSaveNotice = started ? SceneObjectCopyCore.SceneNotSavedNotice : "",
+                sceneMutationJournalId = journalEntryId ?? string.Empty,
+                coreInstanceId = started ? SceneMutationJournal.EffectiveInstanceId : string.Empty,
                 projectPath = Directory.GetParent(Application.dataPath).FullName,
                 rendererPath = identity.rendererPath, rendererComponentId = identity.componentId,
                 rendererComponentType = identity.componentType, rendererComponentIndex = identity.componentIndex,

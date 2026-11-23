@@ -1,0 +1,413 @@
+"""Tests for Commit 3 of 四 · 3: precision in-memory scene rollback (strategy='scene_precision')."""
+from __future__ import annotations
+
+import copy
+import json
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+import agent_checkpoint_recovery
+import dashboard_server as server
+from agent_gateway import AgentGateway
+from test_agent_checkpoint_recovery_service import _gateway
+from test_material_checkpoint_safety_lane import _run_safety_probe, _safety_predicate_methods
+from unity_blendshape_checkpoint import prepare_blendshape_checkpoint
+from unity_component_checkpoint import prepare_component_property_checkpoint
+from unity_scene_workflow_checkpoint import prepare_scene_workflow_checkpoint
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_project(tmp_path: Path, *, with_scene: bool = True) -> Path:
+    root = tmp_path / "project"
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    if with_scene:
+        (root / "Assets" / "Main.unity").write_bytes(b"original-scene-on-disk")
+        (root / "Assets" / "Main.unity.meta").write_text("guid: " + "a" * 32 + "\n", encoding="utf-8")
+    return root
+
+
+def _scene_target(root: Path, *, scope: str = "object", untitled: bool = False) -> dict:
+    scene = (
+        {"guid": "untitled:7", "assetPath": "", "absolutePath": "", "revision": "1", "digest": "a" * 64}
+        if untitled
+        else {
+            "guid": "a" * 32,
+            "assetPath": "Assets/Main.unity",
+            "absolutePath": str((root / "Assets" / "Main.unity").resolve()),
+            "revision": "1",
+            "digest": "a" * 64,
+        }
+    )
+    target: dict = {
+        "schema": "vrcforge.execution_target.v1",
+        "scope": scope,
+        "ambiguous": False,
+        "resolutionCandidateCount": 1,
+        "project": {"root": str(root.resolve()), "projectId": "proj-1"},
+        "editor": {"unityPid": 42, "processStartTime": "1.25", "coreInstanceId": "core-live-1"},
+        "scene": scene,
+        "avatar": {"globalObjectId": "avatar-gid", "exactHierarchyPath": "Avatar"},
+    }
+    if scope in {"object", "component"}:
+        target["object"] = {"globalObjectId": "object-gid", "exactHierarchyPath": "Avatar/Hat"}
+    if scope == "component":
+        target["component"] = {"globalObjectId": "comp-gid", "type": "UnityEngine.Light"}
+    return target
+
+
+def test_pure_scene_writes_create_scene_precision_checkpoint_with_no_zip_saved_or_untitled(tmp_path):
+    root = _make_project(tmp_path)
+    app_dir = tmp_path / "app"
+
+    for untitled in (False, True):
+        target = _scene_target(root, scope="object", untitled=untitled)
+        gw = _gateway(app_dir / ("u" if untitled else "s"))
+        svc = gw.approval_transactions
+        svc._ports = replace(
+            svc._ports,
+            run_git=lambda *a, **k: {"ok": False, "returncode": 1, "stdout": "", "error": "not git"},
+        )
+
+        def prepare_scene(project_root, arguments):
+            return prepare_scene_workflow_checkpoint(
+                project_root,
+                arguments,
+                checkpoint_target="vrcforge_rename_gameobject",
+                build_plan=lambda _tool, values: [(
+                    "vrc_rename_gameobject",
+                    {"gameObjectPath": values["gameObjectPath"], "newName": values["newName"], "preview": False},
+                )],
+                discover=lambda _q: {"ok": True, "targets": [copy.deepcopy(target)]},
+                prepare=lambda _r, **_kw: {"ok": True},
+            )
+
+        svc.register_write_handler(
+            "vrcforge_rename_gameobject",
+            "Rename object",
+            "medium",
+            lambda _args: {
+                "ok": True,
+                "action": "rename_gameobject",
+                "sceneMutationJournalId": "smj_rename_1",
+                "coreInstanceId": "core-live-1",
+                "scenePath": "" if untitled else "Assets/Main.unity",
+                "sceneSaved": False,
+                "saved": False,
+                "persistenceState": "in_memory",
+                "sceneSaveNotice": "改动在内存里，场景还没保存",
+            },
+            checkpoint_prepare_handler=prepare_scene,
+        )
+        created = svc.create_apply_request({
+            "target_tool": "vrcforge_rename_gameobject",
+            "arguments": {
+                "projectPath": str(root),
+                "executionTarget": target,
+                "gameObjectPath": "Avatar/Hat",
+                "newName": "Avatar/HatRenamed",
+            },
+        })
+        approval_id = created["approval"]["id"]
+        svc.approve(approval_id)
+        applied = svc.apply_approved({"approval_id": approval_id})
+        assert applied["ok"] is True, applied
+
+        ckpt = applied["checkpoint"]
+        assert ckpt["strategy"] == "scene_precision"
+        assert ckpt["touchesDiskFiles"] is False
+        assert ckpt["rollbackScope"] == "scene_in_memory"
+        assert "archivePath" not in ckpt
+        assert ckpt["status"] == "ready"
+        assert ckpt["journalBound"] is True
+        assert ckpt["sceneMutationJournalId"] == "smj_rename_1"
+        assert ckpt["sceneMutationJournalIds"] == ["smj_rename_1"]
+        assert ckpt["coreInstanceId"] == "core-live-1"
+        assert ckpt["expiresAt"]
+        assert list((gw.checkpoint_recovery._ports.checkpoint_store_dir()).rglob("*.zip")) == []
+
+
+def test_multi_step_add_outfit_binds_all_journal_ids_and_rollback_preserves_disk_and_user_edits(tmp_path):
+    root = _make_project(tmp_path)
+    gw = _gateway(tmp_path / "app")
+    svc = gw.approval_transactions
+    rec = gw.checkpoint_recovery
+    target = _scene_target(root, scope="object")
+
+    svc.register_write_handler(
+        "vrcforge_add_outfit",
+        "Add outfit multi-step",
+        "high",
+        lambda _args: {
+            "ok": True,
+            "steps": [
+                {"tool": "vrc_instantiate_prefab", "sceneMutationJournalId": "smj_step_inst", "coreInstanceId": "core-live-1"},
+                {"tool": "vrc_unpack_prefab", "sceneMutationJournalId": "smj_step_unpack", "coreInstanceId": "core-live-1"},
+                {"tool": "vrc_setup_outfit", "sceneMutationJournalId": "smj_step_setup", "coreInstanceId": "core-live-1"},
+            ],
+            "sceneSaved": False,
+            "sceneSaveNotice": "改动在内存里，场景还没保存",
+        },
+        checkpoint_prepare_handler=lambda p_root, _args: {
+            "ok": True,
+            "checkpointStrategy": "scene_precision",
+            "scenePath": "Assets/Main.unity",
+            "sceneGuid": "a" * 32,
+            "coreInstanceId": "core-live-1",
+            "archiveAssetPaths": ["Assets/Main.unity"],
+        },
+    )
+
+    created = svc.create_apply_request({
+        "target_tool": "vrcforge_add_outfit",
+        "arguments": {"projectPath": str(root), "executionTarget": target},
+    })
+    aid = created["approval"]["id"]
+    svc.approve(aid)
+    applied = svc.apply_approved({"approval_id": aid})
+    ckpt = applied["checkpoint"]
+    assert ckpt["sceneMutationJournalIds"] == ["smj_step_inst", "smj_step_unpack", "smj_step_setup"]
+    assert ckpt["sceneMutationJournalId"] == "smj_step_setup"
+
+    # Preview must not touch git, zip, or Unity
+    rec.checkpoint_restore_prepare_handler = lambda *_a, **_kw: pytest.fail("prepare_restore must NOT run for scene_precision")
+    rec.checkpoint_restore_handler = lambda *_a, **_kw: pytest.fail("disk reload must NOT run for scene_precision")
+    preview = rec.preview_restore_checkpoint({"checkpointId": ckpt["id"]})
+    assert preview["ok"] is True
+    assert preview["touchesDiskFiles"] is False
+    assert preview["changedFiles"] == []
+    assert preview["journalEntryIds"] == ["smj_step_inst", "smj_step_unpack", "smj_step_setup"]
+
+    # Confirm required
+    unconfirmed = rec.restore_checkpoint({"checkpointId": ckpt["id"]})
+    assert unconfirmed["ok"] is False
+
+    # Restore dispatches to scene_precision_rollback_handler, skips disk handlers, propagates skippedUserEdits, marks consumed
+    seen = []
+
+    def precision_rollback(project_root: Path, loaded_ckpt: dict):
+        seen.append((project_root, loaded_ckpt["sceneMutationJournalIds"], loaded_ckpt["coreInstanceId"]))
+        return {
+            "ok": True,
+            "phase": "rollback_scene",
+            "status": "rolled_back_with_skips",
+            "revertedItems": [{"kind": "unpacked_prefab", "target": "Avatar/Dress"}],
+            "revertedCount": 1,
+            "skippedUserEdits": [{"kind": "component_property", "target": "Avatar/Dress.enabled", "reason": "field_modified_by_user"}],
+            "skippedCount": 1,
+            "partialRestore": False,
+            "snapshotLost": False,
+            "sceneSaved": False,
+            "saved": False,
+            "persistenceState": "in_memory",
+            "sceneSaveNotice": "改动在内存里，场景还没保存",
+        }
+
+    rec.scene_precision_rollback_handler = precision_rollback
+    restored = rec.restore_checkpoint({"checkpointId": ckpt["id"], "confirmRestore": True})
+    assert restored["ok"] is True, restored
+    assert seen == [(root.resolve(), ["smj_step_inst", "smj_step_unpack", "smj_step_setup"], "core-live-1")]
+    assert restored["status"] == "rolled_back_with_skips"
+    assert restored["revertedCount"] == 1
+    assert restored["skippedCount"] == 1
+    assert len(restored["skippedUserEdits"]) == 1
+    assert restored["sceneSaved"] is False
+    assert restored["persistenceState"] == "in_memory"
+    assert restored["sceneSaveNotice"] == "改动在内存里，场景还没保存"
+    assert (root / "Assets" / "Main.unity").read_bytes() == b"original-scene-on-disk"
+
+    # Second restore fails closed because one-time rollback point was consumed
+    replay = rec.restore_checkpoint({"checkpointId": ckpt["id"], "confirmRestore": True})
+    assert replay["ok"] is False
+    assert replay["reasonCode"] == "scene_rollback_already_consumed"
+
+
+def test_expired_or_snapshot_lost_or_unity_restart_fails_closed_without_partial_restore(tmp_path):
+    root = _make_project(tmp_path)
+    gw = _gateway(tmp_path / "app")
+    rec = gw.checkpoint_recovery
+
+    expired_record = rec._create_scene_precision_checkpoint(
+        root,
+        {
+            "schema": "vrcforge.checkpoint.v1",
+            "id": "ckpt_expired_1",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "targetTool": "vrcforge_set_property",
+            "status": "ready",
+            "scenePath": "Assets/Main.unity",
+            "sceneGuid": "a" * 32,
+            "coreInstanceId": "core-1",
+            "sceneMutationJournalId": "smj_exp_1",
+            "sceneMutationJournalIds": ["smj_exp_1"],
+        },
+    )
+    expired_record["expiresAt"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+    rec._append_checkpoint(expired_record)
+
+    exp_res = rec.restore_checkpoint({"checkpointId": "ckpt_expired_1", "confirmRestore": True})
+    assert exp_res["ok"] is False
+    assert exp_res["status"] == "rollback_failed"
+    assert exp_res["errorCode"] == "scene_snapshot_expired"
+    assert exp_res["snapshotLost"] is True
+    assert exp_res["partialRestore"] is False
+    assert "快照已丢失" in exp_res["error"]
+
+    # Bound valid checkpoint, but Unity restarted -> handler reports scene_snapshot_lost
+    valid_record = rec._create_scene_precision_checkpoint(
+        root,
+        {
+            "schema": "vrcforge.checkpoint.v1",
+            "id": "ckpt_lost_1",
+            "createdAt": "2026-11-23T00:00:00Z",
+            "targetTool": "vrcforge_delete_gameobject",
+            "status": "ready",
+            "scenePath": "Assets/Main.unity",
+            "sceneGuid": "a" * 32,
+            "coreInstanceId": "core-old",
+            "sceneMutationJournalId": "smj_del_1",
+            "sceneMutationJournalIds": ["smj_del_1"],
+        },
+    )
+    rec._append_checkpoint({**valid_record, "status": "ready", "journalBound": True})
+
+    rec.scene_precision_rollback_handler = lambda _root, _ckpt: {
+        "ok": False,
+        "phase": "rollback_scene",
+        "status": "rollback_failed",
+        "errorCode": "scene_snapshot_lost",
+        "error": "rollback_failed / 快照已丢失：Unity 已重启，内存快照已丢失，未执行部分恢复。",
+        "snapshotLost": True,
+        "partialRestore": False,
+        "mutationStarted": False,
+        "sceneSaved": False,
+    }
+    lost_res = rec.restore_checkpoint({"checkpointId": "ckpt_lost_1", "confirmRestore": True})
+    assert lost_res["ok"] is False
+    assert lost_res["status"] == "rollback_failed"
+    assert lost_res["errorCode"] == "scene_snapshot_lost"
+    assert lost_res["snapshotLost"] is True
+    assert lost_res["partialRestore"] is False
+    assert "快照已丢失" in lost_res["error"]
+
+
+def test_rollback_scene_safety_control_predicate_accepts_valid_and_rejects_invalid(tmp_path):
+    source = (ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8")
+    methods, checkpoint_class = _safety_predicate_methods(source)
+    program = (
+        "using System; using System.Linq; using System.Collections.Generic; using Newtonsoft.Json.Linq;\n"
+        + checkpoint_class
+        + "\nclass Probe {\n"
+        + methods
+        + """
+static void Check(bool value, string name){ if(!value) throw new Exception(name); }
+static int Main(){
+    var okSingle = new JObject {
+        ["projectPath"] = "P:/Proj",
+        ["phase"] = "rollback_scene",
+        ["journalEntryId"] = "smj_abc",
+        ["expectedCoreInstanceId"] = "core-1",
+        ["checkpointId"] = "ckpt_1"
+    };
+    Check(IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", okSingle), "valid single rejected");
+
+    var okList = new JObject {
+        ["projectPath"] = "P:/Proj",
+        ["phase"] = "rollback_scene",
+        ["journalEntryIds"] = new JArray("smj_1", "smj_2")
+    };
+    Check(IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", okList), "valid list rejected");
+
+    var missingIds = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene" };
+    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", missingIds), "missing journal ids allowed");
+
+    var emptyList = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene", ["journalEntryIds"] = new JArray() };
+    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", emptyList), "empty list allowed");
+
+    var tooMany = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene", ["journalEntryIds"] = new JArray(Enumerable.Range(0, 17).Select(i => "smj_" + i)) };
+    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", tooMany), ">16 list allowed");
+
+    var extraKey = new JObject { ["projectPath"] = "P:/Proj", ["phase"] = "rollback_scene", ["journalEntryId"] = "smj_1", ["force"] = true };
+    Check(!IsStrictSafetyControlRequest("vrc_reload_after_checkpoint_restore", extraKey), "unknown key allowed");
+
+    Console.WriteLine("PASS rollback_scene safety gate");
+    return 0;
+}}"""
+    )
+    assert "PASS rollback_scene safety gate" in _run_safety_probe(tmp_path, program)
+
+
+def test_mixed_and_project_scope_tools_still_use_archive_strategy(tmp_path):
+    root = _make_project(tmp_path)
+    (root / "Assets" / "Menu.asset").write_text("menu", encoding="utf-8")
+    (root / "Assets" / "Menu.asset.meta").write_text("guid: " + "b" * 32 + "\n", encoding="utf-8")
+    target = _scene_target(root, scope="component")
+    gw = _gateway(tmp_path / "app")
+    svc = gw.approval_transactions
+    svc._ports = replace(svc._ports, run_git=lambda *a, **k: {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
+
+    # Project-scoped property (MonoBehaviour/ModularAvatar setter callbacks) keeps archive ZIP, NOT scene_precision
+    comp_preflight = prepare_component_property_checkpoint(
+        root,
+        {
+            "executionTarget": target,
+            "gameObjectPath": "Avatar/Hat",
+            "componentType": "UnityEngine.Light",
+            "componentIndex": 0,
+            "propertyPath": "intensity",
+            "value": 2.0,
+        },
+        build_plan=lambda _t, _a: [("vrc_set_property", {"gameObjectPath": "Avatar/Hat", "componentType": "UnityEngine.Light", "componentIndex": 0, "propertyPath": "intensity", "value": 2.0})],
+        inspect_owner=lambda _req: {
+            "ok": True,
+            "checkpointScope": {
+                "schema": "vrcforge.component_property_checkpoint.v1",
+                "ownerKind": "scene",
+                "archiveScope": "project",
+                "scenePath": "Assets/Main.unity",
+                "sceneGuid": "a" * 32,
+                "objectGlobalObjectId": "object-gid",
+                "componentGlobalObjectId": "comp-gid",
+                "componentType": "UnityEngine.Light",
+                "componentIndex": 0,
+                "propertyPath": "intensity",
+                "archiveAssetPaths": ["Assets/Main.unity"],
+            },
+        },
+        prepare=lambda _r: {"ok": True},
+    )
+    assert "checkpointStrategy" not in comp_preflight
+
+    # Blendshape checkpoint signals scene_precision
+    renderer_target = copy.deepcopy(target)
+    renderer_target["component"]["type"] = "UnityEngine.SkinnedMeshRenderer"
+    blend_preflight = prepare_blendshape_checkpoint(
+        root,
+        {"projectPath": str(root), "executionTarget": renderer_target, "avatarPath": "Avatar", "adjustments": [{"rendererPath": "Avatar/Hat", "blendshapeName": "Smile", "targetWeight": 50}]},
+        build_plan=lambda _v: [("vrc_apply_blendshapes", {"avatarPath": "Avatar", "adjustments": [{"rendererPath": "Avatar/Hat", "blendshapeName": "Smile", "targetWeight": 50}], "saveAssets": False})],
+        resolve_reference=lambda ref, **_kw: ref,
+        discover=lambda _q: {"ok": True, "targets": [copy.deepcopy(renderer_target)], "totalCandidateCount": 1, "candidateSetHash": "h", "complete": True, "hasMore": False},
+        inspect_owner=lambda _req: {
+            "ok": True,
+            "checkpointScope": {
+                "schema": "vrcforge.component_property_checkpoint.v1",
+                "ownerKind": "scene",
+                "scenePath": "Assets/Main.unity",
+                "sceneGuid": "a" * 32,
+                "objectGlobalObjectId": "object-gid",
+                "componentGlobalObjectId": "comp-gid",
+                "componentType": "UnityEngine.SkinnedMeshRenderer",
+                "componentIndex": 0,
+                "propertyPath": "enabled",
+                "archiveAssetPaths": ["Assets/Main.unity"],
+            },
+        },
+        prepare=lambda _r, **_kw: {"ok": True},
+        required_scope="component",
+    )
+    assert blend_preflight["checkpointStrategy"] == "scene_precision"

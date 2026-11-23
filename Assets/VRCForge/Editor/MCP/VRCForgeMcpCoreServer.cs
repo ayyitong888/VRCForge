@@ -1614,6 +1614,44 @@ namespace VRCForge.Editor
             {
                 return HasExactKeys(arguments, "projectPath", "phase");
             }
+            if (string.Equals(phase, "rollback_scene", StringComparison.Ordinal))
+            {
+                var hasSingle = arguments.Property("journalEntryId") != null;
+                var hasList = arguments.Property("journalEntryIds") != null;
+                if (!hasSingle && !hasList)
+                {
+                    return false;
+                }
+                if (hasSingle && !HasNonEmptyString(arguments, "journalEntryId"))
+                {
+                    return false;
+                }
+                if (hasList)
+                {
+                    if (!HasStringArray(arguments, "journalEntryIds"))
+                    {
+                        return false;
+                    }
+                    var list = (JArray)arguments["journalEntryIds"];
+                    if (list.Count == 0 || list.Count > 16 || list.Any(item => string.IsNullOrWhiteSpace(item.Value<string>())))
+                    {
+                        return false;
+                    }
+                }
+                if (arguments.Property("expectedCoreInstanceId") != null && !HasString(arguments, "expectedCoreInstanceId"))
+                {
+                    return false;
+                }
+                if (arguments.Property("checkpointId") != null && !HasString(arguments, "checkpointId"))
+                {
+                    return false;
+                }
+                var allowedRollbackKeys = new HashSet<string>(StringComparer.Ordinal)
+                {
+                    "projectPath", "phase", "journalEntryId", "journalEntryIds", "expectedCoreInstanceId", "checkpointId"
+                };
+                return arguments.Properties().All(prop => allowedRollbackKeys.Contains(prop.Name));
+            }
             if (!string.Equals(phase, "reload", StringComparison.Ordinal)
                 || !HasStringArray(arguments, "scenePaths")
                 || !HasString(arguments, "activeScenePath")

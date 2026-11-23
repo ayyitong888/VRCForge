@@ -73,11 +73,18 @@ def prepare_component_property_checkpoint(
     archive_scope = scope.get('archiveScope', 'scene')
     if archive_scope not in ('scene', 'project'):
         return rejected('The Core property checkpoint archive scope is invalid.')
+    core_instance_id = str(((target.get('editor') or {}) if isinstance(target.get('editor'), dict) else {}).get('coreInstanceId') or '')
+    scene_guid = str(scene.get('guid') or '')
     if is_untitled:
         prepared = prepare(project_root)
         if prepared.get('ok') is not True:
             return prepared
-        return {**prepared, 'archiveAssetPaths': [],
+        return {**prepared,
+                'checkpointStrategy': 'scene_precision',
+                'scenePath': '',
+                'sceneGuid': scene_guid,
+                'coreInstanceId': core_instance_id,
+                'archiveAssetPaths': [],
                 'archiveScopeReason': 'revalidated_untitled_scene_in_memory'}
     if archive_scope == 'project':
         prepared = prepare(project_root)
@@ -88,5 +95,10 @@ def prepare_component_property_checkpoint(
     prepared = prepare(project_root, checkpoint_files=[scene_path])
     if prepared.get('ok') is not True:
         return prepared
-    return {**prepared, 'archiveAssetPaths': [scene_path],
+    return {**prepared,
+            'checkpointStrategy': 'scene_precision',
+            'scenePath': scene_path,
+            'sceneGuid': scene_guid,
+            'coreInstanceId': core_instance_id,
+            'archiveAssetPaths': [scene_path],
             'archiveScopeReason': 'revalidated_component_property_scene_owner'}

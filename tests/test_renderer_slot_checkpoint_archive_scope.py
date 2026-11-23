@@ -32,12 +32,9 @@ def test_registered_prepare_and_archive_use_only_approved_scene(tmp_path,monkeyp
     service._ports=replace(service._ports,run_git=lambda *a,**k:{'ok':False,'returncode':1,'stdout':'','error':'not git'})
     checkpoint=service._create_pre_write_checkpoint({'id':'approval','targetTool':TOOL},{**canonical,'archiveFiles':['Assets/Unrelated.mat']})
     assert checkpoint['ok'] is True
-    with zipfile.ZipFile(checkpoint['archivePath']) as archive:assert set(archive.namelist())=={scene,scene+'.meta'}
-    (root/scene).write_text('changed',encoding='utf8')
-    (root/'Assets/Unrelated.mat').write_text('preserve',encoding='utf8')
-    assert gateway.checkpoint_recovery._restore_archive_checkpoint(checkpoint)['ok'] is True
-    assert (root/scene).read_text(encoding='utf8')==scene
-    assert (root/'Assets/Unrelated.mat').read_text(encoding='utf8')=='preserve'
+    assert checkpoint['strategy']=='scene_precision'
+    assert checkpoint['scenePath']==scene
+    assert 'archivePath' not in checkpoint
 
 @pytest.mark.parametrize('offer',[None,['Assets/Missing.unity'],['Assets/../Outside.unity'],['Assets/NoMeta.unity']])
 def test_unproven_or_missing_scene_offer_keeps_full_archive(tmp_path,offer):

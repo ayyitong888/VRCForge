@@ -220,6 +220,12 @@ namespace VRCForge.Editor
                 var readback = ReadConfiguredState(snapshot, readbackHost);
                 VerifyReadback(snapshot, readback);
                 Undo.CollapseUndoOperations(undoGroup);
+                var journalEntryId = SceneMutationJournal.RecordCreatedComponent(
+                    ToolName,
+                    "Configure AAO Merge PhysBone",
+                    after.Scene,
+                    readbackHost,
+                    created);
                 return Success(new JObject
                 {
                     ["schema"] = ResultSchema,
@@ -234,6 +240,8 @@ namespace VRCForge.Editor
                     ["persistenceState"] = "in_memory",
                     ["sceneSaveNotice"] = SceneObjectCopyCore.SceneNotSavedNotice,
                     ["message"] = SceneObjectCopyCore.SceneNotSavedNotice,
+                    ["sceneMutationJournalId"] = journalEntryId,
+                    ["coreInstanceId"] = SceneMutationJournal.EffectiveInstanceId,
                     ["mutationCount"] = 1,
                     ["projectPath"] = snapshot.ProjectPath,
                     ["scene"] = ScenePayload(snapshot.Scene, after),

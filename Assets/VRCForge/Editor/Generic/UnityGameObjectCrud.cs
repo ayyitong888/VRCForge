@@ -222,6 +222,11 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The created GameObject in-memory readback was not exact.");
                 }
                 var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(readback);
+                var journalEntryId = SceneMutationJournal.RecordCreatedGameObject(
+                    ToolName,
+                    "Create GameObject",
+                    afterScene.Scene,
+                    readback);
                 var payload = new
                 {
                     action = "create_gameobject",
@@ -232,6 +237,8 @@ namespace VRCForge.Editor
                     instanceId = readback.GetInstanceID(),
                     globalObjectId = globalObjectId.ToString(),
                     scenePath = afterScene.Path,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     sceneSaved = false,
                     saved = false,
                     sceneDirty = afterScene.Scene.isDirty,
@@ -367,6 +374,13 @@ namespace VRCForge.Editor
                 {
                     throw new InvalidOperationException("The renamed GameObject in-memory readback was not exact.");
                 }
+                var journalEntryId = SceneMutationJournal.RecordGameObjectName(
+                    ToolName,
+                    "Rename GameObject",
+                    afterScene.Scene,
+                    readback,
+                    oldName,
+                    readback.name);
                 var payload = new
                 {
                     action = "rename_gameobject",
@@ -376,6 +390,8 @@ namespace VRCForge.Editor
                     oldPath,
                     gameObjectPath = newPath,
                     scenePath = afterScene.Path,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     sceneSaved = false,
                     saved = false,
                     sceneDirty = afterScene.Scene.isDirty,
@@ -474,6 +490,9 @@ namespace VRCForge.Editor
             var oldParentPath = (string)null;
             var oldSiblingIndex = 0;
             var oldPath = string.Empty;
+            var oldLocalPosition = Vector3.zero;
+            var oldLocalRotation = Quaternion.identity;
+            var oldLocalScale = Vector3.one;
             try
             {
                 target = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
@@ -481,6 +500,9 @@ namespace VRCForge.Editor
                 oldParentPath = oldParent != null ? ComponentCrudCore.GetHierarchyPath(oldParent) : null;
                 oldSiblingIndex = target.transform.GetSiblingIndex();
                 oldPath = ComponentCrudCore.GetHierarchyPath(target.transform);
+                oldLocalPosition = target.transform.localPosition;
+                oldLocalRotation = target.transform.localRotation;
+                oldLocalScale = target.transform.localScale;
 
                 var newParentPath = ComponentCrudCore.NormalizePath(p.newParentPath);
                 var toRoot = string.IsNullOrEmpty(newParentPath);
@@ -620,6 +642,17 @@ namespace VRCForge.Editor
                         + string.Join(", ", readbackMismatches)
                         + ".");
                 }
+                var journalEntryId = SceneMutationJournal.RecordGameObjectParent(
+                    ToolName,
+                    "Reparent GameObject",
+                    afterScene.Scene,
+                    readback,
+                    oldParent,
+                    oldParentPath,
+                    oldSiblingIndex,
+                    oldLocalPosition,
+                    oldLocalRotation,
+                    oldLocalScale);
                 var payload = new
                 {
                     action = "reparent_gameobject",
@@ -632,6 +665,8 @@ namespace VRCForge.Editor
                     requestedSiblingIndex,
                     siblingIndex = readback.transform.GetSiblingIndex(),
                     scenePath = afterScene.Path,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     sceneSaved = false,
                     saved = false,
                     sceneDirty = afterScene.Scene.isDirty,
@@ -732,6 +767,7 @@ namespace VRCForge.Editor
             GameObject target = null;
             var canonicalPath = string.Empty;
             var targetGlobalObjectId = string.Empty;
+            var targetInstanceId = 0;
             try
             {
                 var requestedGlobalObjectId = (p.globalObjectId ?? string.Empty).Trim();
@@ -774,53 +810,90 @@ namespace VRCForge.Editor
                 }
 
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(target.scene, "target scene");
-                Undo.IncrementCurrentGroup();
-                undoGroup = Undo.GetCurrentGroup();
-                Undo.SetCurrentGroupName("VRCForge: Delete GameObject");
-                Undo.DestroyObjectImmediate(target);
-                mutationStarted = true;
-                Undo.FlushUndoRecordObjects();
-                EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
-                Undo.CollapseUndoOperations(undoGroup);
+                targetInstanceId = target.GetInstanceID();
+                var originalParent = target.transform.parent;
+                var originalParentPath = originalParent != null ? ComponentCrudCore.GetHierarchyPath(originalParent) : string.Empty;
+                var originalSiblingIndex = target.transform.GetSiblingIndex();
+                var originalName = target.name;
+                var originalActiveSelf = target.activeSelf;
+                var originalLocalPos = target.transform.localPosition;
+                var originalLocalRot = target.transform.localRotation;
+                var originalLocalScale = target.transform.localScale;
+                using (var journalSnapshot = SceneMutationJournal.CaptureHierarchySnapshot(target))
+                {
+                    Undo.IncrementCurrentGroup();
+                    undoGroup = Undo.GetCurrentGroup();
+                    Undo.SetCurrentGroupName("VRCForge: Delete GameObject");
+                    Undo.DestroyObjectImmediate(target);
+                    mutationStarted = true;
+                    Undo.FlushUndoRecordObjects();
+                    EditorSceneManager.MarkSceneDirty(beforeScene.Scene);
+                    Undo.CollapseUndoOperations(undoGroup);
 
-                var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
-                if (!GlobalObjectId.TryParse(targetGlobalObjectId, out var persistedGlobalObjectId))
-                {
-                    throw new InvalidOperationException("The deleted GameObject GlobalObjectId could not be parsed for in-memory readback.");
-                }
-                var deletedStillExists = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(persistedGlobalObjectId) != null;
-                if (deletedStillExists
-                    || afterScene.Guid != beforeScene.Guid
-                    || afterScene.Handle != beforeScene.Handle)
-                {
-                    throw new InvalidOperationException("The deleted GameObject in-memory readback was not exact.");
-                }
+                    var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(beforeScene.Scene, "target scene");
+                    bool deletedStillExists;
+                    if (GlobalObjectId.TryParse(targetGlobalObjectId, out var persistedGlobalObjectId))
+                    {
+                        deletedStillExists = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(persistedGlobalObjectId) != null;
+                    }
+                    else
+                    {
+                        deletedStillExists = target != null
+                            || EditorUtility.InstanceIDToObject(targetInstanceId) != null
+                            || ComponentCrudCore.EnumerateSceneGameObjects().Any(go =>
+                                go.scene == afterScene.Scene
+                                && string.Equals(ComponentCrudCore.GetHierarchyPath(go.transform), goPath, StringComparison.Ordinal));
+                    }
+                    if (deletedStillExists
+                        || afterScene.Guid != beforeScene.Guid
+                        || afterScene.Handle != beforeScene.Handle)
+                    {
+                        throw new InvalidOperationException("The deleted GameObject in-memory readback was not exact.");
+                    }
 
-                var payload = new
-                {
-                    action = "delete_gameobject",
-                    preview = false,
-                    gameObjectPath = goPath,
-                    globalObjectId = targetGlobalObjectId,
-                    childCount,
-                    componentCount,
-                    scenePath = afterScene.Path,
-                    sceneSaved = false,
-                    saved = false,
-                    sceneDirty = afterScene.Scene.isDirty,
-                    inMemoryReadback = true,
-                    readbackVerified = true,
-                    persistedReadback = false,
-                    verified = true,
-                    committed = true,
-                    commitState = "committed",
-                    persistenceState = "in_memory",
-                    readbackState = "verified",
-                    sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
-                    note = SceneObjectCopyCore.SceneNotSavedNotice,
-                    readback = new { persisted = false, inMemory = true, gameObjectPath = goPath, deleted = true }
-                };
-                return VRCForgeToolResult.Completed($"Deleted '{goPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
+                    var journalEntryId = SceneMutationJournal.RecordDeletedGameObject(
+                        ToolName,
+                        "Delete GameObject",
+                        afterScene.Scene,
+                        journalSnapshot,
+                        originalParent,
+                        originalParentPath,
+                        originalSiblingIndex,
+                        goPath,
+                        originalName,
+                        originalActiveSelf,
+                        originalLocalPos,
+                        originalLocalRot,
+                        originalLocalScale);
+
+                    var payload = new
+                    {
+                        action = "delete_gameobject",
+                        preview = false,
+                        gameObjectPath = goPath,
+                        globalObjectId = targetGlobalObjectId,
+                        childCount,
+                        componentCount,
+                        scenePath = afterScene.Path,
+                        sceneMutationJournalId = journalEntryId,
+                        coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
+                        sceneSaved = false,
+                        saved = false,
+                        sceneDirty = afterScene.Scene.isDirty,
+                        inMemoryReadback = true,
+                        readbackVerified = true,
+                        persistedReadback = false,
+                        verified = true,
+                        committed = true,
+                        commitState = "committed",
+                        persistenceState = "in_memory",
+                        readbackState = "verified",
+                        sceneSaveNotice = SceneObjectCopyCore.SceneNotSavedNotice,
+                        note = SceneObjectCopyCore.SceneNotSavedNotice,
+                        readback = new { persisted = false, inMemory = true, gameObjectPath = goPath, deleted = true }
+                    };
+                    return VRCForgeToolResult.Completed($"Deleted '{goPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.", payload);
+                }
             }
             catch (Exception ex)
             {
@@ -836,6 +909,13 @@ namespace VRCForge.Editor
                         if (GlobalObjectId.TryParse(targetGlobalObjectId, out var restoredGlobalObjectId))
                         {
                             restoredObject = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(restoredGlobalObjectId) as GameObject;
+                        }
+                        else if (targetInstanceId != 0)
+                        {
+                            restoredObject = EditorUtility.InstanceIDToObject(targetInstanceId) as GameObject
+                                ?? ComponentCrudCore.EnumerateSceneGameObjects().FirstOrDefault(go =>
+                                    go.scene == cleanup.Scene
+                                    && string.Equals(ComponentCrudCore.GetHierarchyPath(go.transform), canonicalPath, StringComparison.Ordinal));
                         }
                         restored = restoredObject != null
                             && cleanup.Guid == beforeScene.Guid
@@ -946,6 +1026,14 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The active state in-memory readback was not exact.");
                 }
 
+                var journalEntryId = SceneMutationJournal.RecordGameObjectActive(
+                    ToolName,
+                    "Set GameObject Active",
+                    afterScene.Scene,
+                    readback,
+                    oldActive,
+                    readback.activeSelf);
+
                 var payload = new
                 {
                     action = "set_gameobject_active",
@@ -955,6 +1043,8 @@ namespace VRCForge.Editor
                     newActive = readback.activeSelf,
                     activeInHierarchy = readback.activeInHierarchy,
                     scenePath = afterScene.Path,
+                    sceneMutationJournalId = journalEntryId,
+                    coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     sceneSaved = false,
                     saved = false,
                     sceneDirty = afterScene.Scene.isDirty,

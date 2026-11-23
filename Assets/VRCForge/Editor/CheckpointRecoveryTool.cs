@@ -170,7 +170,8 @@ namespace VRCForge.Editor
                 var activeScenePath = loadedScenes.Any(scene => scene == activeScene) ? activeScene.path : string.Empty;
                 return VRCForgeToolResult.Completed("Inspected saved state without saving scenes or assets.", new
                 {
-                    ok = true, projectPath = ProjectRoot(), scenes, activeScenePath, unsavedScenes,
+                    ok = true, projectPath = ProjectRoot(), coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
+                    scenes, activeScenePath, unsavedScenes,
                     dirtyScenePaths, dirtyAssetPaths, blockingDirtyAssetPaths, benignDirtyAssetPaths, ignoredTransientScenes, assetBaseline,
                     saved = false, mutationStarted = false, snapshotIncludesUnsavedState = false
                 });
@@ -793,19 +794,74 @@ namespace VRCForge.Editor
         public class Parameters
         {
             [VRCForgeInput("Optional exact active Unity project root.", IsRequired = false)] public string projectPath { get; set; } = "";
-            [VRCForgeInput("Internal restore phase: prepare_restore or reload.", IsRequired = false)] public string phase { get; set; } = "reload";
+            [VRCForgeInput("Internal restore phase: prepare_restore, reload, or rollback_scene.", IsRequired = false)] public string phase { get; set; } = "reload";
             [VRCForgeInput("Exact project scene paths captured before restore.", IsRequired = false)] public List<string> scenePaths { get; set; } = new List<string>();
             [VRCForgeInput("Exact active project scene path captured before restore.", IsRequired = false)] public string activeScenePath { get; set; } = "";
             [VRCForgeInput("Refresh non-scene assets because checkpoint restore changed them.", IsRequired = false)] public bool refreshAssets { get; set; } = true;
             [VRCForgeInput("Exact approved checkpoint disk footprint.", IsRequired = false)] public string[] checkpointFiles { get; set; }
             [VRCForgeInput("Actual restored disk files for targeted asset import.", IsRequired = false)] public string[] restoredAssetPaths { get; set; }
             [VRCForgeInput("Exact asset state captured by checkpoint preparation.", IsRequired = false)] public JArray assetBaseline { get; set; }
+            [VRCForgeInput("Single SceneMutationJournal entry id for phase=rollback_scene.", IsRequired = false)] public string journalEntryId { get; set; } = "";
+            [VRCForgeInput("Ordered SceneMutationJournal entry ids for phase=rollback_scene.", IsRequired = false)] public List<string> journalEntryIds { get; set; }
+            [VRCForgeInput("Expected Unity MCP Core instance identity for phase=rollback_scene.", IsRequired = false)] public string expectedCoreInstanceId { get; set; } = "";
+            [VRCForgeInput("Checkpoint identifier associated with phase=rollback_scene.", IsRequired = false)] public string checkpointId { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
         {
+            var phase = (@params?["phase"]?.ToString() ?? "reload").Trim();
+            if (string.Equals(phase, "rollback_scene", StringComparison.Ordinal))
+            {
+                return HandleScenePrecisionRollback(@params);
+            }
             using (var evidence = new CheckpointEvidenceFiles(CheckpointPrepareTool.ProjectRoot(), CheckpointPrepareTool.DirtyAssetEvidence))
                 return evidence.Complete(HandleCommandWithEvidence(@params, evidence));
+        }
+
+        private static VRCForgeToolResult HandleScenePrecisionRollback(JObject @params)
+        {
+            try
+            {
+                CheckpointPrepareTool.ValidateProject(@params);
+                CheckpointPrepareTool.EnsureEditorReady();
+                var ids = new List<string>();
+                if (@params?["journalEntryIds"] is JArray idArray)
+                {
+                    foreach (var token in idArray)
+                    {
+                        var item = token?.ToString()?.Trim();
+                        if (!string.IsNullOrEmpty(item) && !ids.Contains(item))
+                        {
+                            ids.Add(item);
+                        }
+                    }
+                }
+                var singleId = (@params?["journalEntryId"]?.ToString() ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(singleId) && !ids.Contains(singleId))
+                {
+                    ids.Add(singleId);
+                }
+                var expectedCoreInstanceId = (@params?["expectedCoreInstanceId"]?.ToString() ?? string.Empty).Trim();
+                var checkpointId = (@params?["checkpointId"]?.ToString() ?? string.Empty).Trim();
+                return SceneMutationJournal.Rollback(ids, expectedCoreInstanceId, checkpointId);
+            }
+            catch (Exception ex)
+            {
+                return VRCForgeToolResult.FailedWithCode(
+                    "scene_snapshot_lost",
+                    $"rollback_failed / 快照已丢失：{ex.Message}",
+                    new
+                    {
+                        ok = false,
+                        phase = "rollback_scene",
+                        status = "rollback_failed",
+                        errorCode = "scene_snapshot_lost",
+                        snapshotLost = true,
+                        partialRestore = false,
+                        mutationStarted = false,
+                        sceneSaved = false
+                    });
+            }
         }
 
         private static VRCForgeToolResult HandleCommandWithEvidence(JObject @params, CheckpointEvidenceFiles evidence)

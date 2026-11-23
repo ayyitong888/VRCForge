@@ -162,14 +162,27 @@ def prepare_blendshape_checkpoint(
             return reject("Core did not prove the exact adjusted renderer's scene owner.")
 
     # The sealed call is unique and each renderer/owner was freshly revalidated.
+    editor = target.get("editor") if isinstance(target.get("editor"), dict) else {}
+    core_instance_id = str(editor.get("coreInstanceId") or "")
+    scene_guid = str(scene.get("guid") or "")
     if is_untitled:
         prepared = prepare(project_root)
         if prepared.get("ok") is not True:
             return prepared
-        return {**prepared, "archiveAssetPaths": [],
+        return {**prepared,
+                "checkpointStrategy": "scene_precision",
+                "scenePath": "",
+                "sceneGuid": scene_guid,
+                "coreInstanceId": core_instance_id,
+                "archiveAssetPaths": [],
                 "archiveScopeReason": "revalidated_untitled_scene_in_memory"}
     prepared = prepare(project_root, checkpoint_files=[scene_path])
     if prepared.get("ok") is not True:
         return prepared
-    return {**prepared, "archiveAssetPaths": [scene_path],
+    return {**prepared,
+            "checkpointStrategy": "scene_precision",
+            "scenePath": scene_path,
+            "sceneGuid": scene_guid,
+            "coreInstanceId": core_instance_id,
+            "archiveAssetPaths": [scene_path],
             "archiveScopeReason": "revalidated_blendshape_renderer_scene_owners"}
