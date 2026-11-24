@@ -177,9 +177,13 @@ def test_every_registered_write_tool_exit_path_maps_to_valid_status_without_warn
     exit_samples = (
         ("done", {"ok": True, "committed": True, "readbackVerified": True, "changed": True}),
         ("done", {"ok": True, "committed": False, "mutationStarted": False, "changed": False}),
+        ("done", {"ok": True, "persistent": False}),
         ("partial", {"ok": True, "partial": True, "committed": False, "error": "Partial batch write"}),
+        ("partial", {"ok": True, "readbackVerified": False}),
         ("pending", {"ok": True, "committed": True, "readbackState": "pending", "jobId": "job-1"}),
+        ("pending", {"ok": True, "assetPath": "Assets/Avatar.prefab"}),
         ("unknown", {"ok": True, "committed": None, "error": "Timeout after dispatch"}),
+        ("not_executed", {"ok": False, "error": "Missing target"}),
         ("not_executed", {"ok": False, "mutationStarted": False, "committed": False, "commitState": "not_started", "reason": "precheck_skipped", "error": "Precheck rejected"}),
         ("denied", {"ok": False, "mutationStarted": False, "committed": False, "errorCode": "permission_denied", "reason": "scope_denied", "error": "Permission denied"}),
         ("awaiting_approval", {"ok": True, "status": "pending", "approval": {"id": "app-1"}, "reason": "user_confirmation_required"}),

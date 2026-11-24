@@ -1125,8 +1125,14 @@ def _reconcile_failure_outcome(
     outcome_status = str(completion_outcome.get("status") or "").strip().casefold()
     if outcome_status == "rollback_failed" or wf_status == "rollback_failed":
         final_status = "rollback_failed"
-    elif wf_status in {"rolled_back", "denied", "not_executed", "awaiting_approval"}:
+    elif wf_status in {"rolled_back", "denied", "not_executed", "awaiting_approval", "partial"}:
         final_status = wf_status
+    elif wf_status == "unknown":
+        final_status = (
+            outcome_status
+            if outcome_status in {"partial", "rolled_back", "denied", "awaiting_approval"}
+            else "unknown"
+        )
     elif outcome_status in {"partial", "rolled_back", "denied", "not_executed", "awaiting_approval"}:
         final_status = outcome_status
     else:
@@ -4314,18 +4320,32 @@ class AgentApprovalTransactionService:
         confirmed_rollback = _confirmed_atomic_rollback_failure(failure_result, write_failure)
         cleanup_only = _temporary_cleanup_only_failure(write_failure)
         active_job_id = _failure_has_active_job(failure_result, write_failure)
-        if confirmed_no_write:
+        wf_status = str(write_failure.get("status") or "").strip().lower()
+        if not wf_status and isinstance(failure_result, Mapping):
+            wf_status = str(failure_result.get("status") or "").strip().lower()
+        needs_user_attention = False
+        if confirmed_no_write or wf_status == "not_executed":
             status = "not_executed"
             resolution = "no_write_snapshot_conflict" if no_write_conflict else "confirmed_no_write"
-        elif confirmed_rollback:
+        elif wf_status == "denied":
+            status = "denied"
+            resolution = "write_denied"
+        elif confirmed_rollback or wf_status == "rolled_back":
             status = "rolled_back"
             resolution = "confirmed_atomic_rollback"
+        elif wf_status == "rollback_failed":
+            status = "rollback_failed"
+            resolution = "rollback_failed"
+            needs_user_attention = True
         elif cleanup_only:
             status = "done"
             resolution = "write_completed_cleanup_pending"
-        elif active_job_id:
+        elif active_job_id or wf_status == "pending":
             status = "pending"
             resolution = "write_pending"
+        elif wf_status == "partial":
+            status = "partial"
+            resolution = "write_partial_failure"
         else:
             status = "unknown"
             resolution = "write_failed_after_checkpoint"
@@ -4337,7 +4357,7 @@ class AgentApprovalTransactionService:
             result_summary=summarize_params(redact_sensitive(dict(failure_result) if isinstance(failure_result, Mapping) else {"error": exc_text})),
             write_failure=dict(write_failure),
             job_id=active_job_id,
-            needs_user_attention=False,
+            needs_user_attention=needs_user_attention,
         )
 
     def _resolve_apply_recoveries_for_checkpoint(

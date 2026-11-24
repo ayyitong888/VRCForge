@@ -104,11 +104,46 @@ _KNOWN_INPUT_STATUS_TOKENS = (
             "finished",
             "restored",
             "written",
+            "reused",
             "initializing_sdk",
             "initializing",
             "starting",
         }
     )
+)
+_INTERRUPTION_SUBSTRINGS = (
+    "timeout",
+    "timed_out",
+    "interrupted",
+    "domain_reload",
+    "assembly_reload",
+    "disconnect",
+    "connection_error",
+    "connection_reset",
+    "connection_lost",
+    "bridge_error",
+    "bridge_connection",
+    "transport_error",
+    "package_resolution_unverified",
+    "running_write_without_job_handle",
+)
+_INTERRUPTION_LAYER_SUBSTRINGS = (
+    "transport",
+    "bridge",
+    "ipc",
+    "network",
+)
+_INTERRUPTION_EXCEPTION_TYPES = frozenset(
+    {
+        "timeouterror",
+        "connectionerror",
+        "connectionreseterror",
+        "connectionabortederror",
+        "brokenpipeerror",
+        "eoferror",
+        "readtimeout",
+        "connecttimeout",
+    }
 )
 INCOMPLETE_OPERATION_STATES = frozenset(
     {"partial", "interrupted", "cancelled", "canceled", "rolled_back", "rollback_failed", "unknown", "not_executed", "denied"}
@@ -402,18 +437,6 @@ def classify_receipt_status(
     ):
         return "denied", False
 
-    if (
-        explicit_raw in {"partial", "incomplete"}
-        or direct_status in {"partial", "incomplete"}
-        or any(item.get("partial") is True for item in candidates)
-        or commit_state == "partial"
-        or any(_norm_token(item.get("readbackState")) == "partial" for item in candidates)
-        or (explicit_raw in {"interrupted", "cancelled", "canceled"} and mutation_started is True)
-        or (mutation_applied is True and (has_failure or readback_failed))
-        or (mutation_started is True and has_failure and readback_failed)
-    ):
-        return "partial", False
-
     is_no_change_success = bool(
         not has_failure
         and ok_flag is not False
@@ -441,8 +464,62 @@ def classify_receipt_status(
     ):
         return "not_executed", False
 
-    if running_write_without_job or has_failure:
+    if direct_status == "unknown" or explicit_raw == "unknown":
         return "unknown", False
+
+    if (
+        explicit_raw in {"partial", "incomplete"}
+        or direct_status in {"partial", "incomplete"}
+        or any(item.get("partial") is True for item in candidates)
+        or commit_state == "partial"
+        or any(_norm_token(item.get("readbackState")) == "partial" for item in candidates)
+        or (explicit_raw in {"interrupted", "cancelled", "canceled"} and mutation_started is True)
+        or ((readback_failed or persistence_failed) and mutation_started is not False)
+        or (has_failure and (mutation_applied is True or mutation_started is True or committed is True))
+    ):
+        return "partial", False
+
+    is_interrupted = bool(
+        running_write_without_job
+        or explicit_raw in {"timed_out", "timeout", "transport_error", "bridge_connection_error", "interrupted", "cancelled", "canceled"}
+        or any(any(sub in code for sub in _INTERRUPTION_SUBSTRINGS) for code in error_codes)
+        or any(any(sub in _norm_token(item.get("failureLayer")) for sub in _INTERRUPTION_LAYER_SUBSTRINGS) for item in candidates)
+        or any(_norm_token(item.get("type")) in _INTERRUPTION_EXCEPTION_TYPES for item in candidates)
+        or any(
+            isinstance(item.get("exception"), Mapping)
+            and _norm_token(item["exception"].get("type")) in _INTERRUPTION_EXCEPTION_TYPES
+            for item in candidates
+        )
+        or any(item.get("executionInterrupted") is True for item in candidates)
+        or (
+            receipt.get("completionKnown") is False
+            and not gm_entry_pending
+            and pending_execution is None
+            and explicit_raw not in {"pending", "invoked", "scheduled", "queued", "started", "running", "in_progress", "initializing_sdk", "initializing", "starting"}
+        )
+        or (
+            has_failure
+            and commit_state == "unknown"
+            and mutation_started is None
+            and committed is None
+            and (
+                tool_routing_started is True
+                or request_sent is True
+                or any(item.get("commitStateKnown") is False for item in candidates)
+            )
+        )
+        or (
+            has_error_structure
+            and ok_flag is not False
+            and success_flag is not False
+            and any("committed" in item and item.get("committed") is None for item in candidates)
+        )
+    )
+    if is_interrupted:
+        return "unknown", False
+
+    if has_failure:
+        return "not_executed", False
 
     if (
         gm_entry_pending
@@ -458,13 +535,17 @@ def classify_receipt_status(
         return "done", False
 
     is_runtime_non_persistent = any(
-        item.get("persistent") is False or _norm_token(item.get("persistenceState")) == "not_applicable"
+        item.get("persistent") is False
+        or _norm_token(item.get("persistenceState")) == "not_applicable"
+        or _norm_token(item.get("effect")) == "session"
+        or item.get("nonWrite") is True
+        or item.get("toolActivated") is True
         for item in candidates
     )
     if is_runtime_non_persistent and (
         ok_flag is True
         or success_flag is True
-        or explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", "written", "restored", "finished"}
+        or explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", "written", "restored", "finished", "loaded", "unloaded", "reused"}
     ):
         return "done", False
 
@@ -488,11 +569,13 @@ def classify_receipt_status(
     if (
         receipt.get("completionKnown") is not False
         and (
-            committed is True
+            ok_flag is True
+            or success_flag is True
+            or committed is True
             or mutation_applied is True
             or changed is True
             or commit_state in {"complete", "committed", "applied"}
-            or explicit_raw in {"done", "applied", "executed", "completed", "written", "restored", "finished"}
+            or explicit_raw in {"done", "ok", "success", "complete", "applied", "executed", "completed", "written", "restored", "finished"}
             or execution_status in {"executed", "completed"}
         )
     ):
@@ -849,7 +932,7 @@ def canonical_result_facts(
         retryable = False
     if isinstance(retryable, bool):
         facts["retryable"] = facts["safeToRetry"] = retryable
-    if commit_state == "unknown" and status != "done":
+    if commit_state == "unknown" and status not in {"done", "not_executed", "denied", "rolled_back"}:
         # A completed job (for example a non-saving AssetDatabase refresh)
         # need not establish asset persistence. Do not invent recovery work
         # from that missing fact; explicit recovery instructions stay intact.
@@ -1357,6 +1440,22 @@ def build_external_tool_error(
         and raw_status_token == "failed"
         and str(raw.get("schema") or "") != EXTERNAL_TOOL_ERROR_SCHEMA
     )
+    phase_value = str(("" if source_phase is _UNSET else source_phase) or failure_phase)
+    execution_interrupted = bool(
+        is_write_op
+        and exception is not None
+        and resolved_mutation_bool is None
+        and resolved_committed_bool is None
+        and resolved_commit_state == "unknown"
+        and resolved_routing_bool is not False
+        and phase_value not in {
+            "before_write_handler",
+            "write_preparation",
+            "tool_catalogue_lookup",
+            "argument_validation",
+            "selection",
+        }
+    )
     error_status_probe: dict[str, Any] = {
         "schema": "" if is_legacy_write_failed else (raw.get("schema") or ""),
         "status": "" if is_legacy_write_failed else (raw.get("status") or ("failed" if not is_write_op else "")),
@@ -1364,12 +1463,13 @@ def build_external_tool_error(
         "error": dict(error_value) if isinstance(error_value, Mapping) else str(error_value),
         "errorCode": resolved_code,
         "failureLayer": str(source_layer_value or failure_layer or "unknown"),
-        "failurePhase": str(("" if source_phase is _UNSET else source_phase) or failure_phase),
+        "failurePhase": phase_value,
         "toolRoutingStarted": resolved_routing_bool,
         "mutationStarted": resolved_mutation_bool,
         "committed": resolved_committed_bool,
         "commitState": resolved_commit_state,
         "isError": True,
+        **({"executionInterrupted": True} if execution_interrupted else {}),
     }
     resolved_status, invalid_explicit = classify_receipt_status(
         error_status_probe,
@@ -1506,7 +1606,11 @@ def build_external_tool_error(
     # cannot prescribe recovery for an unknown commit after the fact.
     guidance_sources = [source for source in sources if not (
         source is exception_error
-        and (source.get("commitState") == "unknown" or source.get("status") == "unknown")
+        and (
+            source.get("commitState") == "unknown"
+            or source.get("status") == "unknown"
+            or source.get("mutationStarted") is None
+        )
         and resolved_commit_state == "not_started"
         and result["mutationStarted"] is False
     )]

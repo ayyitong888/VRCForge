@@ -260,10 +260,12 @@ class AgentRuntimeSkillExecutor:
             )
             if tool.name == "vrcforge_get_asset_info" and restored_absent_paths:
                 result = _interpret_restore_asset_readback(result, tool_params, restored_absent_paths)
+            is_write_tool = tool.write and getattr(tool, "effective_effect", ToolEffect.WRITE) is ToolEffect.WRITE
             outcome = normalize_agent_tool_result(
                 result,
                 fallback_summary=tool.description,
-                write=tool.write,
+                write=is_write_tool,
+                tool_name=tool.name,
             )
             outcome_status = str(outcome["status"])
             approval_id = _result_approval_id(result)
@@ -714,10 +716,12 @@ class AgentRuntimeSkillExecutor:
             result = self._ports.redact_runtime_result(
                 self._ports.invoke_tool(tool, tool_params, agent_name, owner_id)
             )
+            is_write_tool = tool.write and getattr(tool, "effective_effect", ToolEffect.WRITE) is ToolEffect.WRITE
             outcome = normalize_agent_tool_result(
                 result,
                 fallback_summary=tool.description,
-                write=tool.write,
+                write=is_write_tool,
+                tool_name=tool.name,
             )
             outcome_status = str(outcome["status"])
             approval_id = _result_approval_id(result)

@@ -462,3 +462,51 @@ def test_replay_rc5_face_tracking_import_deadlock_no_longer_deadlocks(
     assert len(reconciled) == 1
     assert reconciled[0]["status"] == "partial"
     assert gateway.checkpoint_recovery._active_apply_recoveries() == []
+
+
+def test_known_failures_and_unverified_pending_do_not_record_unknown_or_attention(tmp_path: Path) -> None:
+    project = _make_project(tmp_path)
+    gateway = _make_gateway(tmp_path)
+    service = gateway.approval_transactions
+
+    def partial_write(_args: dict) -> dict:
+        return {"ok": True, "readbackVerified": False, "assetPath": "Assets/Mat.mat"}
+
+    def unverified_write(_args: dict) -> dict:
+        return {"ok": True, "assetPath": "Assets/Mat.mat"}
+
+    def sync_reject(_args: dict) -> dict:
+        return {
+            "ok": False,
+            "error": "Target asset does not exist.",
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+        }
+
+    service.register_write_handler("vrcforge_partial_write", "Partial", "medium", partial_write)
+    service.register_write_handler("vrcforge_unverified_write", "Unverified", "medium", unverified_write)
+    service.register_write_handler("vrcforge_sync_reject", "Reject", "medium", sync_reject)
+
+    partial_res = _approve_and_apply(
+        gateway, "vrcforge_partial_write", {"projectRoot": str(project), "assetPath": "Assets/Mat.mat"},
+        session_id="sess-known-states",
+    )
+    assert partial_res["status"] == "partial"
+
+    unverified_res = _approve_and_apply(
+        gateway, "vrcforge_unverified_write", {"projectRoot": str(project), "assetPath": "Assets/Mat.mat"},
+        session_id="sess-known-states",
+    )
+    assert unverified_res["status"] == "pending"
+    assert unverified_res["outcome"].get("readbackTarget") == "Assets/Mat.mat"
+
+    reject_res = _approve_and_apply(
+        gateway, "vrcforge_sync_reject", {"projectRoot": str(project), "assetPath": "Assets/Mat.mat"},
+        session_id="sess-known-states",
+    )
+    assert reject_res["status"] == "not_executed"
+
+    listing = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
+    assert listing["activeCount"] == 0
+    assert all(row.get("needsUserAttention") is False and row.get("status") != "unknown" for row in listing["recoveries"])

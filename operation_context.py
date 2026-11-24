@@ -133,7 +133,7 @@ def public_tool_receipt(value: Any, *, write: bool, tool: str, surface: str = "h
     for key in (
         "what", "why", "next", "completionKnown", "jobId", "jobStatus",
         "nextAction", "persistenceState", "reason", "approvalId",
-        "affectedFiles", "changed", "consoleErrors",
+        "affectedFiles", "changed", "consoleErrors", "readbackTarget",
     ):
         if key in outcome:
             result[key] = outcome[key]

@@ -246,8 +246,8 @@ def test_nested_core_persisted_receipt_projects_same_success_facts_to_external_a
              "componentCountAfter": 1},
             "pending", "persisted",
         ),
-        ({"ok": True}, "unknown", "unknown"),
-        ({"ok": True, "persistenceState": "persisted"}, "unknown", "persisted"),
+        ({"ok": True}, "pending", "unknown"),
+        ({"ok": True, "persistenceState": "persisted"}, "pending", "persisted"),
         (
             {"ok": True, "mutationStarted": False, "committed": False,
              "commitState": "not_started"},

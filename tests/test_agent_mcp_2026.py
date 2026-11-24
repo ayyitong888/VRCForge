@@ -76,7 +76,7 @@ def test_external_confirmation_notifies_app_until_rejected_or_expired(tmp_path):
             assert gateway.list_external_mcp_pending_confirmations() == []
             assert executed == []
             result, repeated = await asyncio.gather(*[call({"value": 2, "confirmation": confirmation}) for _ in range(2)])
-            assert sorted([result["status"], repeated["status"]]) == ["denied", "unknown"]
+            assert sorted([result["status"], repeated["status"]]) == ["denied", "pending"]
 
             proposal = await call({"value": 3})
             gateway._external_mcp_write_confirmations[proposal["confirmation"]["operationId"]]["expiresEpoch"] = 0
@@ -989,9 +989,11 @@ def test_tool_result_cycle_is_shaped_and_stdio_survives():
     assert run_stdio_loop(invalid_router, input_stream=source, output_stream=sink) == 0
     output = [json.loads(line) for line in sink.getvalue().splitlines()]
     assert output[0]["error"]["code"] == -32603
-    assert output[1]["result"]["structuredContent"]["status"] == "unknown"
+    assert output[1]["result"]["isError"] is False
+    assert output[1]["result"]["structuredContent"]["status"] == "pending"
+    assert output[1]["result"]["structuredContent"]["readbackTarget"] == "good"
     assert "ok" not in output[1]["result"]["structuredContent"]
-    assert output[1]["result"]["structuredContent"]["outcome"]["status"] == "unknown"
+    assert output[1]["result"]["structuredContent"]["outcome"]["status"] == "pending"
 
 
 def test_async_callbacks_work(router):

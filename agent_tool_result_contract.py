@@ -618,12 +618,47 @@ def native_success_receipt(step: Mapping[str, Any]) -> dict[str, Any]:
     return fields
 
 
+def _readback_target(views: list[Mapping[str, Any]], *, fallback: str = "") -> str:
+    """Return the most specific readback target named by the receipt or its tool fallback."""
+    keys = (
+        "readbackTarget",
+        "targetPath",
+        "assetPath",
+        "scenePath",
+        "prefabPath",
+        "controllerPath",
+        "materialPath",
+        "objectPath",
+        "gameObjectPath",
+        "avatarPath",
+        "path",
+        "target",
+        "targetName",
+        "targetTool",
+        "tool",
+        "toolName",
+    )
+    for view in views:
+        for key in keys:
+            val = view.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:240]
+        for list_key in ("affectedTargets", "affectedFiles", "paths"):
+            items = view.get(list_key)
+            if isinstance(items, (list, tuple)):
+                for item in items:
+                    if isinstance(item, str) and item.strip():
+                        return item.strip()[:240]
+    return fallback.strip()[:240] if fallback else ""
+
+
 def normalize_agent_tool_result(
     value: Any,
     *,
     fallback_summary: str,
     write: bool,
     surface: str = "internal",
+    tool_name: str = "",
 ) -> dict[str, Any]:
     """Return one bounded semantic envelope without copying arbitrary dumps."""
 
@@ -694,6 +729,11 @@ def normalize_agent_tool_result(
         "rolled_back",
         "awaiting_approval",
     }
+    pending_readback_target = (
+        _readback_target(causal_views, fallback=str(tool_name or fallback_summary or "").strip())
+        if write and status == "pending" and not pending_execution
+        else ""
+    )
     error: dict[str, Any] | None = None
     if running_write_without_job:
         summary = "The write is still reported as running but has no job handle; completion is unknown."
@@ -786,7 +826,11 @@ def normalize_agent_tool_result(
                 **_structured_error_route_fields(projected_error),
             }
     elif status == "pending":
-        summary = _first_text(views, ("summary", "message")) or "Operation is pending; read back the target or poll job status."
+        summary = _first_text(views, ("summary", "message")) or (
+            f"Write executed for {pending_readback_target}; read back to verify the result."
+            if pending_readback_target
+            else "Operation is pending; read back the target or poll job status."
+        )
     elif status == "unknown":
         summary = _first_text(views, ("reason", "error", "summary", "message")) or (
             "Handler returned. The resulting change is unconfirmed."
@@ -882,6 +926,14 @@ def normalize_agent_tool_result(
         if checkpoint_id:
             result["checkpointId"] = checkpoint_id
 
+    if status == "pending" and pending_readback_target:
+        result["readbackTarget"] = pending_readback_target
+        if result.get("nextAction") == "Read back the exact target state before retrying the write.":
+            result["nextAction"] = (
+                f"Wait for or poll job '{job.get('jobId') or job.get('job_id')}' until it reaches a terminal state; do not repeat the write."
+                if job and (job.get("jobId") or job.get("job_id"))
+                else f"Read back '{pending_readback_target}' to verify the write took effect; do not repeat the write."
+            )
     console_errors = _console_errors_from_views(views)
     if console_errors:
         result["consoleErrors"] = console_errors
@@ -971,7 +1023,13 @@ def normalize_agent_tool_result(
         elif status in {"partial", "unknown", "rolled_back"} or (write and status not in {"not_executed", "denied", "pending"}):
             route = instruction("Read back the affected target before taking any further write action.")
         elif status == "pending":
-            route = instruction("Wait for or poll the job/target readback instead of repeating the write.")
+            pending_job_id = result.get("jobId")
+            if pending_job_id:
+                route = instruction(f"Wait for or poll job '{pending_job_id}' until it reaches a terminal state; do not repeat the write.")
+            elif pending_readback_target:
+                route = instruction(f"Read back '{pending_readback_target}' to verify the write took effect; do not repeat the write.")
+            else:
+                route = instruction("Read back the affected target to verify the write took effect; do not repeat the write.")
         elif status == "truncated":
             req = result.get("nextRequest")
             route = (

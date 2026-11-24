@@ -184,7 +184,7 @@ def test_explicit_verification_failures_use_shared_failed_status() -> None:
         {"ok": True, "persistenceState": "failed"},
     ):
         outcome = normalize_agent_tool_result(raw, fallback_summary="Write completed.", write=True)
-        assert outcome["status"] == "unknown"
+        assert outcome["status"] == "partial"
     # Console verification alone does not fail the tool result anymore.
     console = normalize_agent_tool_result(
         {"ok": True, "readbackVerified": True, "consoleVerification": {"status": "failed", "summary": "compile errors remain"}},
@@ -346,7 +346,7 @@ def test_unverified_write_requires_user_action_and_blocks_completion_claim() -> 
         write=True,
     )
 
-    assert outcome["status"] == "unknown"
+    assert outcome["status"] == "partial"
     assert outcome["verification"]["state"] == "needs_user_action"
     assert outcome["verification"]["checks"] == [
         {"kind": "readback", "state": "failed"},
@@ -759,7 +759,9 @@ def test_acknowledgement_and_failed_write_keep_the_extent_of_the_effect():
     from operation_context import public_tool_receipt
 
     ack = public_tool_receipt({"ok": True}, write=True, tool="change")
-    assert ack["status"] == "unknown" and "operationStatus" not in ack
+    assert ack["status"] == "pending" and "operationStatus" not in ack
+    assert ack["readbackTarget"] == "change"
+    assert "change" in ack["next"]["instruction"]
     assert "targetEffectVerified" not in ack["outcome"]
     assert public_tool_receipt({}, write=True, tool="change")["status"] == "unknown"
     failed = public_tool_receipt({"ok": False, "status": "failed", "commitState": "partial",

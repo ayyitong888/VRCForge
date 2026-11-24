@@ -111,7 +111,7 @@ def test_real_refresh_failure_record_survives_extraction_and_outcome_normalizati
     assert normalized["completionKnown"] is True
     assert normalized["commitState"] == "unknown"
     assert normalized["commitStateKnown"] is False
-    assert outcome["status"] == "unknown"
+    assert outcome["status"] == "partial"
     assert "success" not in outcome
     assert outcome["verification"]["state"] == "needs_user_action"
     assert outcome["error"]["code"] == "unity_compile_failed"
@@ -236,6 +236,6 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
         return
     # New Console warnings do not fail the refresh anymore.
     assert result["status"] == "done", result
-    assert result["recovery"]["status"] == "applied"
+    assert result["recovery"]["status"] == "done"
     assert result["consoleVerification"]["status"] == "passed"
     assert read_count == 1

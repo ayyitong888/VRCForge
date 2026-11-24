@@ -325,9 +325,19 @@ def test_direct_tool_result_contract_rejects_inner_failure_and_unverified_comple
     needs_action = needs_action_executor.execute(unverified.name, {}, "agent")
 
     assert "ok" not in needs_action
-    assert needs_action["status"] == "unknown"
+    assert needs_action["status"] == "partial"
     assert needs_action["outcome"]["verification"]["state"] == "needs_user_action"
-    assert needs_action_events[-1][1]["status"] == "unknown"
+    assert needs_action_events[-1][1]["status"] == "partial"
+
+    sync_write_fail = FakeTool(
+        name="sync-write-fail",
+        category="supervised-write",
+        write=True,
+        requires_user_activation=True,
+        handler=lambda _params: {"ok": False, "error": "Blendshape missing"},
+    )
+    sync_fail_executor, _ = make_executor(tools={sync_write_fail.name: sync_write_fail}, model_invocable=True)
+    assert sync_fail_executor.execute(sync_write_fail.name, {}, "agent")["status"] == "not_executed"
 
     pending = FakeTool(
         name="request-change",
@@ -407,7 +417,21 @@ def test_blocked_invisible_and_user_activated_tools_keep_existing_policy() -> No
         tools={activated.name: activated},
         model_invocable=True,
     )
-    assert activated_executor.execute("activated-tool", {}, "agent")["status"] == "unknown"
+    activated_result = activated_executor.execute("activated-tool", {}, "agent")
+    assert activated_result["status"] == "pending"
+    assert activated_result["outcome"]["readbackTarget"] == "activated-tool"
+
+    non_write_activation = FakeTool(
+        name="activate-block",
+        category="plan/preview",
+        write=True,
+        requires_user_activation=True,
+        handler=lambda _params: {"ok": True, "status": "loaded", "persistent": False},
+    )
+    session_executor, _ = make_executor(tools={non_write_activation.name: non_write_activation}, model_invocable=True)
+    session_result = session_executor.execute("activate-block", {}, "agent")
+    assert session_result["status"] == "executed"
+    assert session_result["outcome"]["status"] == "done"
 
     invisible_executor, _events = make_executor(
         tools={"read": FakeTool(name="read")},
