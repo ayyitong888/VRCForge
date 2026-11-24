@@ -8,6 +8,16 @@ from external_tool_result_contract import (
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
+def test_written_receipt_with_failed_readback_is_partial():
+    from external_tool_result_contract import receipt_operation_status
+
+    for key in ("readback", "readbackEvidence"):
+        raw = {"ok": True, "changed": True, "committed": True, key: {"error": "read failed"}}
+        assert receipt_operation_status(raw, write=True) == "partial"
+        raw[key] = {"value": 0}
+        assert receipt_operation_status(raw, write=True) == "done"
+
+
 def test_read_receipts_only_use_the_four_read_states():
     from external_tool_result_contract import receipt_operation_status
 

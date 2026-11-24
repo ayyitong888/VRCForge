@@ -17,6 +17,21 @@ from runtime_planner_service import (
 )
 
 
+def test_write_with_readback_error_keeps_written_fact_and_failed_observation():
+    for key in ("readback", "readbackEvidence"):
+        for body, status in [({"error": "read failed"}, "partial"), ({"value": 0}, "done")]:
+            raw = {"ok": True, "changed": True, "committed": True, "readbackVerified": True,
+                   key: body, "what": "Wrote the property", "why": "Inspect the readback",
+                   "next": {"action": "follow_instruction", "instruction": "Read the property again"}}
+            result = normalize_agent_tool_result(raw, fallback_summary="Write property", write=True)
+            assert result["status"] == status
+            if status == "partial":
+                assert result["committed"] is True
+                assert result["readbackError"] == "read failed"
+                assert {"kind": "readback", "state": "failed"} in result["verification"]["checks"]
+                assert "readbackEvidence" not in result
+
+
 def test_read_outputs_preserve_failure_guidance_in_each_surface():
     for surface in ("internal", "external"):
         for raw, status in [({"ok": True}, "ok"), ({"matches": []}, "empty"),

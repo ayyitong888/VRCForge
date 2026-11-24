@@ -175,6 +175,20 @@ def _norm_token(value: Any) -> str:
     return str(value or "").strip().casefold().replace("-", "_")
 
 
+def readback_error(view: Mapping[str, Any]) -> Any:
+    for key in ("readback", "readbackEvidence"):
+        value = view.get(key)
+        rows = value if isinstance(value, list) else (value,)
+        for row in rows:
+            if isinstance(row, Mapping):
+                if row.get("error"):
+                    return row["error"]
+                nested = row.get("readback")
+                if isinstance(nested, Mapping) and nested.get("error"):
+                    return nested["error"]
+    return None
+
+
 def classify_receipt_status(
     receipt: Mapping[str, Any],
     *,
@@ -246,7 +260,8 @@ def classify_receipt_status(
         return ("unknown" if write else "failed"), True
 
     readback_failed = any(
-        item.get("readbackVerified") is False
+        readback_error(item) is not None
+        or item.get("readbackVerified") is False
         or _norm_token(item.get("readbackState")) in _FAILED_INPUT_TOKENS
         for item in candidates
     )

@@ -24,6 +24,7 @@ from external_tool_result_contract import (
     classify_receipt_status,
     is_gesture_manager_entry_pending,
     prioritize_result_sources,
+    readback_error,
     receipt_operation_status,
     strip_deleted_status_fields,
 )
@@ -316,11 +317,11 @@ def _verification(
         for view in views
     )
     for view in views:
-        if view.get("readbackVerified") is True:
+        if view.get("readbackVerified") is True and readback_error(view) is None:
             check = {"kind": "readback", "state": "passed"}
             if check not in checks:
                 checks.append(check)
-        elif view.get("readbackVerified") is False:
+        elif view.get("readbackVerified") is False or readback_error(view) is not None:
             check = {"kind": "readback", "state": "failed"}
             if check not in checks:
                 checks.append(check)
@@ -877,6 +878,12 @@ def normalize_agent_tool_result(
         "evidence": _evidence_refs(views),
         "verification": verification,
     })
+    if status == "partial":
+        for view in causal_views:
+            failure = readback_error(view)
+            if failure is not None:
+                result["readbackError"] = _bounded_value(failure)
+                break
     execution_pending = bool(pending_execution and status == "pending")
     gateway_outcome = views[0].get("outcome") if views else None
     if (
