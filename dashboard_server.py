@@ -22903,6 +22903,8 @@ def build_export_vrm_execution_plan(
 def prepare_unity_mcp_write_request(
     params: dict[str, Any],
     caller_preview: Any,
+    *,
+    checkpoint_preview_fields: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], Any]:
     try:
         prepared, card = prepare_authoritative_unity_write(
@@ -22911,7 +22913,7 @@ def prepare_unity_mcp_write_request(
             lambda tool_name, preview_arguments: _invoke_authoritative_unity_preview(
                 params or {},
                 tool_name,
-                preview_arguments,
+                {**preview_arguments, **(checkpoint_preview_fields or {})},
             ),
         )
         if prepared.get("toolName") in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}:
@@ -23677,10 +23679,13 @@ def prepare_authoritative_unity_checkpoint_sync(
     approved_write_arguments = copy.deepcopy(arguments)
     approved_write_arguments.pop("_vrcforge_user_constraints", None)
     try:
-        refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(
-            approved_write_arguments,
-            None,
-        )
+        if nested_tool == ATOMIC_REFERENCE_RENAME_TOOL:
+            approved = approved_write_arguments["arguments"]
+            field = "previewTargetObjectId" if approved["operationKind"] == "game_object" else "previewDefinitionAssetGuid"
+            refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(
+                approved_write_arguments, None, checkpoint_preview_fields={field: approved.get(field)})
+        else:
+            refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(approved_write_arguments, None)
     except AgentGatewayError as exc:
         # Keep the authoritative preview's rejection visible to the Agent.
         # Replacing it with a generic checkpoint message hid the Core cause.
@@ -23704,7 +23709,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 result[key] = copy.deepcopy(value)
         raw_result = getattr(exc, "raw_result", None)
         if isinstance(raw_result, Mapping):
-            if nested_tool == SAVE_NEW_SCENE_TOOL and raw_result.get("reason") == "target_changed":
+            if nested_tool in {SAVE_NEW_SCENE_TOOL, ATOMIC_REFERENCE_RENAME_TOOL} and raw_result.get("reason") == "target_changed":
                 result.update(status="not_executed", reason="target_changed")
             structured = raw_result.get("structuredContent")
             structured = structured if isinstance(structured, Mapping) else raw_result

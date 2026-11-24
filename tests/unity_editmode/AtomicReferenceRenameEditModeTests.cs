@@ -8,6 +8,7 @@ using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using VRC.SDK3.Avatars.Components;
+using VRC.SDK3.Avatars.ScriptableObjects;
 using VRCForge.Core.MCP;
 using VRCForge.Editor;
 
@@ -100,6 +101,74 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void Rename_RefusesSamePathReplacementBeforeAnyReferenceWrite()
+        {
+            var path = CreateFixtureScene(out _, out var clip, out _, out var original);
+            var args = new JObject { ["operationKind"] = "game_object", ["scenePath"] = path,
+                ["avatarPath"] = "Avatar", ["targetObjectPath"] = "Avatar/Wardrobe/OldHat",
+                ["newName"] = "NewHat", ["preview"] = true, ["saveScene"] = false };
+            var preview = (VRCForgeToolResult)AtomicReferenceRenameTool.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            args["previewTargetObjectId"] = JObject.FromObject(preview.Payload)["target"]["objectId"];
+            original.name = "MovedByUser";
+            var replacement = new GameObject("OldHat");
+            replacement.transform.SetParent(original.transform.parent, false);
+            args["preview"] = false;
+            args["saveScene"] = true;
+            var result = (VRCForgeToolResult)AtomicReferenceRenameTool.HandleCommand(args);
+            Assert.AreEqual("target_changed", result.ErrorCode);
+            var facts = JObject.FromObject(result.Payload);
+            Assert.AreEqual("not_executed", (string)facts["status"]);
+            Assert.AreEqual(false, (bool?)facts["mutationStarted"]);
+            Assert.AreEqual("OldHat", replacement.name);
+            Assert.AreEqual("MovedByUser", original.name);
+            CollectionAssert.AreEqual(new[] { "Wardrobe/OldHat" }, AnimationUtility.GetCurveBindings(clip).Select(b => b.path));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void Rename_UsesPreviewParameterDefinitionGuid(bool replace)
+        {
+            var path = CreateFixtureScene(out var controller, out _, out _, out var hat);
+            controller.AddParameter("OldFlag", AnimatorControllerParameterType.Bool);
+            AssetDatabase.SaveAssetIfDirty(controller);
+            var descriptor = hat.GetComponentInParent<VRCAvatarDescriptor>();
+            var definitions = ScriptableObject.CreateInstance<VRCExpressionParameters>();
+            definitions.parameters = new[] { new VRCExpressionParameters.Parameter { name = "OldFlag" } };
+            AssetDatabase.CreateAsset(definitions, _tempAssetDir + "/Original.asset");
+            descriptor.expressionParameters = definitions;
+            var args = new JObject { ["operationKind"] = "parameter", ["scenePath"] = path,
+                ["avatarPath"] = "Avatar", ["oldParameterName"] = "OldFlag", ["newParameterName"] = "NewFlag",
+                ["preview"] = true, ["saveScene"] = false };
+            var preview = (VRCForgeToolResult)AtomicReferenceRenameTool.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            args["previewDefinitionAssetGuid"] = JObject.FromObject(preview.Payload)["target"]["definitionAssetGuid"];
+            if (replace)
+            {
+                var other = UnityEngine.Object.Instantiate(definitions);
+                AssetDatabase.CreateAsset(other, _tempAssetDir + "/Other.asset");
+                descriptor.expressionParameters = other;
+            }
+            args["preview"] = false;
+            args["saveScene"] = true;
+            var result = (VRCForgeToolResult)AtomicReferenceRenameTool.HandleCommand(args);
+            if (replace)
+            {
+                Assert.AreEqual("target_changed", result.ErrorCode);
+                Assert.AreEqual(false, (bool?)JObject.FromObject(result.Payload)["mutationStarted"]);
+                Assert.AreEqual("OldFlag", definitions.parameters.Single().name);
+                Assert.AreEqual("OldFlag", descriptor.expressionParameters.parameters.Single().name);
+                Assert.AreEqual("OldFlag", controller.parameters.Single().name);
+            }
+            else
+            {
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                Assert.AreEqual("NewFlag", definitions.parameters.Single().name);
+                Assert.AreEqual("NewFlag", controller.parameters.Single().name);
+            }
+        }
+
+        [Test]
         public void ObjectRename_LiveScansReferenceAddedAfterPreview_ReportsUnhandledFile_AndAllowsDirtyScene()
         {
             var scenePath = CreateFixtureScene(out var controller, out var clip, out var notesAssetPath, out var oldHat);
@@ -136,6 +205,7 @@ namespace VRCForge.Tests.EditMode
 
             var applyRaw = AtomicReferenceRenameTool.HandleCommand(new JObject
             {
+                ["previewTargetObjectId"] = previewPayload["target"]["objectId"],
                 ["operationKind"] = "game_object",
                 ["scenePath"] = scenePath,
                 ["avatarPath"] = "Avatar",
@@ -189,6 +259,7 @@ namespace VRCForge.Tests.EditMode
 
             var applyRaw = AtomicReferenceRenameTool.HandleCommand(new JObject
             {
+                ["previewTargetObjectId"] = previewPayload["target"]["objectId"],
                 ["operationKind"] = "game_object",
                 ["scenePath"] = scenePath,
                 ["avatarPath"] = "Avatar",

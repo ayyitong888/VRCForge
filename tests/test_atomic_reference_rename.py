@@ -423,6 +423,10 @@ def test_authoritative_preview_binds_target_without_digest_preconditions_and_kee
     canonical, approval = bind_authoritative_preview(wrapper(rename_case), payload)
 
     arguments = canonical["arguments"]
+    if rename_case["operationKind"] == "game_object":
+        assert arguments["previewTargetObjectId"] == payload["target"]["objectId"]
+    else:
+        assert arguments["previewDefinitionAssetGuid"] == payload["target"]["definitionAssetGuid"]
     assert arguments["preview"] is False
     assert arguments["saveScene"] is True
     assert arguments["expectedProjectPath"] == str(Path(PROJECT_PATH).resolve(strict=False))
@@ -435,6 +439,37 @@ def test_authoritative_preview_binds_target_without_digest_preconditions_and_kee
     assert approval["unhandledFileCount"] == 12
     assert approval["unhandledFiles"] == unhandled[:10]
     assert approval["rollbackRequired"] is True
+
+
+@pytest.mark.parametrize("request_data,field,key", [
+    (object_request(), "previewTargetObjectId", "objectId"),
+    (parameter_request(), "previewDefinitionAssetGuid", "definitionAssetGuid"),
+])
+def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_data, field, key):
+    import dashboard_server
+    from agent_approval_transactions import _checkpoint_failure_result
+    from external_tool_result_contract import build_external_tool_error
+
+    (tmp_path / "Assets").mkdir()
+    preview = preview_payload(request_data)
+    preview["projectPath"] = str(tmp_path)
+    calls = []
+    def core(_wrapper, _tool, args):
+        calls.append(dict(args))
+        if len(calls) == 1:
+            return preview
+        return {"isError": True, "structuredContent": {"code": "target_changed", "success": False,
+                "message": "Target changed", "data": {"status": "not_executed", "reason": "target_changed",
+                                                      "mutationStarted": False}}}
+    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
+    prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
+        {**request_data, "projectPath": str(tmp_path), field: "untrusted"}, None)
+    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    assert field not in calls[0]
+    assert calls[1][field] == preview["target"][key]
+    assert result["status"] == "not_executed" and result["reason"] == "target_changed"
+    receipt = build_external_tool_error(operation_kind="write", raw_result=_checkpoint_failure_result({"unityPrepare": result}))
+    assert receipt["status"] == "not_executed" and receipt["errorCode"] == "target_changed"
 
 
 @pytest.mark.parametrize("rename_case", [object_request(), parameter_request()])

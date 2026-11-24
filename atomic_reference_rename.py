@@ -14,7 +14,7 @@ TOOL_NAME = "vrc_atomic_reference_rename"
 _COMMON_KEYS = {"operationKind", "scenePath", "avatarPath"}
 _OBJECT_KEYS = {"targetObjectPath", "newName"}
 _PARAMETER_KEYS = {"oldParameterName", "newParameterName"}
-_CONTROL_KEYS = {"preview", "saveScene"}
+_CONTROL_KEYS = {"preview", "saveScene", "previewTargetObjectId", "previewDefinitionAssetGuid"}
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _PARAMETER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _OBJECT_NAME_PATTERN = re.compile(r"^[^/\\\x00-\x1f]{1,128}$")
@@ -183,6 +183,10 @@ def bind_authoritative_preview(
         raise AtomicReferenceRenameError("Atomic rename asset coverage drifted.")
 
     canonical_nested = deepcopy(requested)
+    if requested["operationKind"] == "game_object":
+        canonical_nested["previewTargetObjectId"] = target["objectId"]
+    else:
+        canonical_nested["previewDefinitionAssetGuid"] = target["definitionAssetGuid"]
     canonical_nested.update(
         {
             "preview": False,

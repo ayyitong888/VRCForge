@@ -34,6 +34,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Replacement object name; required only for game_object.", IsRequired = false)] public string newName { get; set; } = "";
             [VRCForgeInput("Existing parameter name; required only for parameter.", IsRequired = false)] public string oldParameterName { get; set; } = "";
             [VRCForgeInput("Replacement parameter name; required only for parameter.", IsRequired = false)] public string newParameterName { get; set; } = "";
+            [VRCForgeInput("Object identity from the approved preview.", IsRequired = false)] public string previewTargetObjectId { get; set; }
+            [VRCForgeInput("Parameter definition asset GUID from the approved preview.", IsRequired = false)] public string previewDefinitionAssetGuid { get; set; }
             [VRCForgeInput("Optional project path binding.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Optional scene GUID binding.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
             [VRCForgeInput("Optional avatar GlobalObjectId binding.", IsRequired = false)] public string expectedAvatarObjectId { get; set; } = "";
@@ -112,7 +114,8 @@ namespace VRCForge.Editor
                 }
 
                 var request = ParseRequest(parameters, preview);
-                var snapshot = BuildPreview(request, enforceApplyPreconditions: !preview);
+                var snapshot = BuildPreview(request, enforceApplyPreconditions: !preview
+                    || request.PreviewTargetObjectId != null || request.PreviewDefinitionAssetGuid != null);
                 if (preview)
                 {
                     return VRCForgeToolResult.Completed(
@@ -140,6 +143,7 @@ namespace VRCForge.Editor
             var operationKeys = operation == ObjectOperation ? ObjectKeys : ParameterKeys;
             var allowed = new HashSet<string>(CommonKeys, StringComparer.Ordinal);
             allowed.UnionWith(operationKeys);
+            allowed.Add(operation == ObjectOperation ? "previewTargetObjectId" : "previewDefinitionAssetGuid");
             if (!preview)
             {
                 allowed.UnionWith(ExpectedKeys);
@@ -159,6 +163,8 @@ namespace VRCForge.Editor
             var request = new RenameRequest
             {
                 OperationKind = operation,
+                PreviewTargetObjectId = parameters["previewTargetObjectId"]?.ToString(),
+                PreviewDefinitionAssetGuid = parameters["previewDefinitionAssetGuid"]?.ToString(),
                 ScenePath = NormalizeScenePath(ReadRequiredText(parameters, "scenePath", 512)),
                 AvatarPath = NormalizeHierarchyPath(
                     ReadRequiredText(parameters, "avatarPath", 512),
@@ -275,21 +281,16 @@ namespace VRCForge.Editor
             var scene = context.Snapshot.Scene;
             var avatar = context.Snapshot.Avatar;
             GameObject target;
-            try
+            if (enforceApplyPreconditions)
             {
-                target = SceneObjectCopyCore.ResolveUniqueGameObject(
-                    scene.Scene,
-                    request.TargetObjectPath,
-                    "atomic rename object target");
+                target = GlobalObjectId.TryParse(request.PreviewTargetObjectId ?? string.Empty, out var id)
+                    ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as GameObject : null;
+                if (target == null || target.scene != scene.Scene
+                    || SceneObjectCopyCore.GetHierarchyPath(target.transform) != request.TargetObjectPath)
+                    throw new AtomicReferenceRenameException("The previewed rename target was replaced, moved or renamed.", "target_changed");
             }
-            catch (SceneObjectCopyException exc)
-            {
-                throw enforceApplyPreconditions
-                    ? new AtomicReferenceRenameException(
-                        "Target object '" + request.TargetObjectPath + "' is no longer at its expected path: " + exc.Message,
-                        "target_changed")
-                    : new AtomicReferenceRenameException(exc.Message);
-            }
+            else
+                target = SceneObjectCopyCore.ResolveUniqueGameObject(scene.Scene, request.TargetObjectPath, "atomic rename object target");
             if (!target.transform.IsChildOf(avatar.transform) || ReferenceEquals(target, avatar))
             {
                 throw new AtomicReferenceRenameException(
@@ -473,10 +474,12 @@ namespace VRCForge.Editor
                 descriptorSerialized,
                 "expressionParameters",
                 ExpressionParametersType,
-                "expression parameter definitions");
-            RequireMutableAsset(definitions, "expression parameter definitions");
+                "expression parameter definitions", enforceApplyPreconditions);
             var definitionPath = AssetPath(definitions);
             var definitionGuid = AssetDatabase.AssetPathToGUID(definitionPath).ToLowerInvariant();
+            if (enforceApplyPreconditions && definitionGuid != request.PreviewDefinitionAssetGuid)
+                throw new AtomicReferenceRenameException("The previewed parameter definition asset changed.", "target_changed");
+            RequireMutableAsset(definitions, "expression parameter definitions");
             ScanStringArrayField(
                 context,
                 definitions,
@@ -1760,12 +1763,14 @@ namespace VRCForge.Editor
             SerializedObject serialized,
             string path,
             string typeName,
-            string label)
+            string label,
+            bool bound)
         {
             var value = OptionalObjectReference(serialized, path, typeName, label);
             if (value == null)
             {
-                throw new AtomicReferenceRenameException(label + " is missing.");
+                throw new AtomicReferenceRenameException(label + " is missing.",
+                    bound ? "target_changed" : "atomic_reference_rename_rejected");
             }
             return value;
         }
@@ -2057,6 +2062,8 @@ namespace VRCForge.Editor
             internal string ScenePath = string.Empty;
             internal string AvatarPath = string.Empty;
             internal string TargetObjectPath = string.Empty;
+            internal string PreviewTargetObjectId;
+            internal string PreviewDefinitionAssetGuid;
             internal string NewName = string.Empty;
             internal string OldName = string.Empty;
             internal string OldParameterName = string.Empty;
