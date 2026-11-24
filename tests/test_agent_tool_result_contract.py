@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
+
+import pytest
+from tool_failure_guidance import IncompleteToolReceiptWarning
+
 from agent_tool_result_contract import (
     completion_gate_plan,
     normalize_agent_tool_result,
@@ -10,6 +15,20 @@ from runtime_planner_service import (
     RUNTIME_PLANNER_CAUSAL_OBSERVATION_MAX_CHARS,
     RuntimePlannerService,
 )
+
+
+def test_read_outputs_preserve_failure_guidance_in_each_surface():
+    for surface in ("internal", "external"):
+        for raw, status in [({"ok": True}, "ok"), ({"matches": []}, "empty"),
+                            ({"truncated": True}, "truncated"), ({"ok": False}, "failed"),
+                            ({"status": "unrecognised_status"}, "failed"), ({"status": "awaiting_approval"}, "failed")]:
+            raw = {**raw, "what": "请求读取场景", "why": "需要选择目标", "next": {"action": "follow_instruction", "instruction": "选择要读的场景"}}
+            with pytest.warns(IncompleteToolReceiptWarning) if raw.get("status") == "unrecognised_status" else nullcontext():
+                result = normalize_agent_tool_result(raw, fallback_summary="读取场景", write=False, surface=surface)
+            assert result["status"] == status
+            if status == "failed":
+                assert result["why"] == raw["why"]
+                assert result["next"]["instruction"] == raw["next"]["instruction"]
 
 
 def test_internal_and_external_outcomes_project_the_same_cause_facts() -> None:

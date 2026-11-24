@@ -8,6 +8,17 @@ from external_tool_result_contract import (
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
+def test_read_receipts_only_use_the_four_read_states():
+    from external_tool_result_contract import receipt_operation_status
+
+    for raw, status in [
+        ({"ok": True}, "ok"), ({"matches": []}, "empty"), ({"hasMore": True}, "truncated"),
+        ({"ok": False}, "failed"), ({"status": "unrecognised_status"}, "failed"),
+        ({"status": "awaiting_approval", "question": {"blocking": True}}, "failed"),
+    ]:
+        assert receipt_operation_status(raw, write=False) == status
+
+
 class StructuredWrapperError(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Wrapper could not complete the call.")

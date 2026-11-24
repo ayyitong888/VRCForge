@@ -243,7 +243,7 @@ def classify_receipt_status(
         invalid_explicit_status = True
 
     if invalid_explicit_status:
-        return "unknown", True
+        return ("unknown" if write else "failed"), True
 
     readback_failed = any(
         item.get("readbackVerified") is False
@@ -281,7 +281,7 @@ def classify_receipt_status(
                 )
             )
         ):
-            return "awaiting_approval", False
+            return "failed", False
         is_empty_search = (
             not has_explicit_failure
             and any(
@@ -1478,7 +1478,6 @@ def build_external_tool_error(
     )
     if invalid_explicit:
         warn_incomplete_tool_receipt(f"Invalid explicit status on error receipt: {raw.get('status')!r}")
-        resolved_status = "unknown"
     result: dict[str, Any] = {
         **({"status": resolved_status} if resolved_status == "rollback_failed" else {}),
         **(

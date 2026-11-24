@@ -699,9 +699,8 @@ def normalize_agent_tool_result(
     )
     if invalid_explicit_status:
         warn_incomplete_tool_receipt(
-            f"Unrecognized tool receipt status {owner.get('status')!r}; falling back to 'unknown'."
+            f"Unrecognized tool receipt status {owner.get('status')!r}; falling back to {status!r}."
         )
-        status = "unknown"
 
     failed_view: Mapping[str, Any] | None = None
     for view in views:
