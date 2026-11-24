@@ -14,7 +14,6 @@ from scene_asset_save import (
     SceneAssetSaveError,
     bind_authoritative_preview,
     build_wrapper_arguments,
-    compute_preview_digest,
     validate_apply_result,
 )
 from authoritative_unity_writes import (
@@ -42,15 +41,10 @@ def preview_payload(project: Path) -> dict[str, object]:
         "sceneName": "Untitled",
         "sceneWasDirty": True,
         "rootObjectCount": 2,
-        "sceneHierarchyDigest": "a" * 64,
-        "dirtyAssetCount": 1,
-        "dirtyAssetPaths": ["Assets/Dirty.asset"],
-        "dirtyAssetDigest": "1" * 64,
         "saveScope": "scene_and_approved_assets",
         "targetExists": False,
         "targetMetaExists": False,
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -81,16 +75,9 @@ def apply_payload(prepared: dict) -> dict[str, object]:
         "scenePath": arguments["scenePath"],
         "sceneGuid": "b" * 32,
         "sceneHandle": 7,
-        "sceneHierarchyDigest": "a" * 64,
-        "dirtyAssetCount": 1,
-        "dirtyAssetPaths": ["Assets/Dirty.asset"],
-        "dirtyAssetDigest": "1" * 64,
         "saveScope": "scene_and_approved_assets",
-        "sceneFileDigest": "c" * 64,
         "sceneFileIdentity": "d" * 64,
-        "sceneMetaDigest": "e" * 64,
         "sceneMetaIdentity": "f" * 64,
-        "previewDigest": "2" * 64,
     }
 
 
@@ -106,6 +93,7 @@ def test_preview_binds_exact_unsaved_scene_and_create_new_destination(tmp_path: 
         "expectedProjectPath": str(tmp_path.resolve()),
     }
     assert approval["schema"] == APPROVAL_SCHEMA
+    assert "previewDigest" not in approval and "dirtyAssetPaths" not in approval
     assert approval["createNew"] is True
     assert approval["overwrite"] is False
 
@@ -183,7 +171,6 @@ def test_preview_accepts_unity_owned_signed_scene_handle(tmp_path: Path) -> None
     )
     payload = preview_payload(tmp_path)
     payload["sceneHandle"] = -1
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     _prepared, approval = bind_authoritative_preview(wrapper, payload)
 

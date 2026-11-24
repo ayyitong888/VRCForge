@@ -232,16 +232,9 @@ namespace VRCForge.Editor
                         sceneHandle = loaded.handle,
                         sceneName = loaded.name ?? string.Empty,
                         sceneWasDirty = snapshot.SceneWasDirty,
-                        dirtyAssetCount = snapshot.DirtyAssetPaths.Count,
-                        dirtyAssetPaths = snapshot.DirtyAssetPaths,
-                        dirtyAssetDigest = snapshot.DirtyAssetDigest,
                         rootObjectCount = loaded.rootCount,
-                        sceneHierarchyDigest = ComputeSceneHierarchyDigest(loaded),
-                        sceneFileDigest = evidence.File.Digest,
                         sceneFileIdentity = evidence.File.Identity,
-                        sceneMetaDigest = evidence.Meta.Digest,
-                        sceneMetaIdentity = evidence.Meta.Identity,
-                        previewDigest = snapshot.PreviewDigest
+                        sceneMetaIdentity = evidence.Meta.Identity
                     });
             }
             catch (SceneObjectCopyException exception)
@@ -307,12 +300,8 @@ namespace VRCForge.Editor
                 SceneName = active.name ?? string.Empty,
                 SceneWasDirty = active.isDirty,
                 RootObjectCount = active.rootCount,
-                SceneHierarchyDigest = ComputeSceneHierarchyDigest(active),
-                DirtyAssetPaths = CaptureDirtyAssetPaths(),
                 ProjectPath = ProjectRoot()
             };
-            snapshot.DirtyAssetDigest = ComputeDirtyAssetDigest(snapshot.DirtyAssetPaths);
-            snapshot.PreviewDigest = ComputePreviewDigest(snapshot);
             return snapshot;
         }
 
@@ -341,87 +330,6 @@ namespace VRCForge.Editor
                 : VRCForgeToolResult.FailedWithException(code, message + " " + exception.Message, exception, payload);
         }
 
-        private static string ComputeSceneHierarchyDigest(Scene scene)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.unsaved_scene_hierarchy.v1");
-            var roots = scene.GetRootGameObjects();
-            AppendDigestField(value, roots.Length.ToString(CultureInfo.InvariantCulture));
-            for (var index = 0; index < roots.Length; index++)
-            {
-                AppendDigestField(value, index.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(value, SceneObjectCopyCore.ComputeHierarchyDigest(roots[index]));
-            }
-            return Sha256(value.ToString());
-        }
-
-        private static string ComputePreviewDigest(SceneSaveSnapshot snapshot)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, ResultSchema);
-            AppendDigestField(value, Operation);
-            AppendDigestField(value, "true");
-            AppendDigestField(value, "true");
-            AppendDigestField(value, "true");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "0");
-            AppendDigestField(value, snapshot.ProjectPath);
-            AppendDigestField(value, snapshot.ScenePath);
-            AppendDigestField(value, snapshot.SceneHandle.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, snapshot.SceneName);
-            AppendDigestField(value, snapshot.SceneWasDirty ? "true" : "false");
-            AppendDigestField(value, snapshot.RootObjectCount.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, snapshot.SceneHierarchyDigest);
-            AppendDigestField(value, snapshot.DirtyAssetPaths.Count.ToString(CultureInfo.InvariantCulture));
-            foreach (var path in snapshot.DirtyAssetPaths) AppendDigestField(value, path);
-            AppendDigestField(value, snapshot.DirtyAssetDigest);
-            AppendDigestField(value, "false");
-            AppendDigestField(value, "false");
-            return Sha256(value.ToString());
-        }
-
-        private static List<string> CaptureDirtyAssetPaths()
-        {
-            return NewSceneSaveAssets.RemainingDirtyAssets()
-                .Select(row => (string)row["path"])
-                .Where(path => path.StartsWith("Assets/", StringComparison.Ordinal))
-                .ToList();
-        }
-
-        private static string ComputeDirtyAssetDigest(IEnumerable<string> paths)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.dirty_asset_set.v1");
-            foreach (var path in paths) AppendDigestField(value, path);
-            return Sha256(value.ToString());
-        }
-
-        private static void AppendDigestField(StringBuilder target, string value)
-        {
-            var bytes = Encoding.UTF8.GetBytes(value ?? string.Empty);
-            target.Append(bytes.Length.ToString(CultureInfo.InvariantCulture));
-            target.Append(':');
-            target.Append(value ?? string.Empty);
-        }
-
-        private static string Sha256(string value)
-        {
-            using (var sha = SHA256.Create())
-            {
-                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty))
-                    .Select(item => item.ToString("x2", CultureInfo.InvariantCulture)));
-            }
-        }
-
-        private static bool IsLowerHex(string value, int length)
-        {
-            return !string.IsNullOrEmpty(value)
-                && value.Length == length
-                && value.All(character => (character >= '0' && character <= '9')
-                    || (character >= 'a' && character <= 'f'));
-        }
-
         private static string ProjectRoot()
         {
             return Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
@@ -438,10 +346,6 @@ namespace VRCForge.Editor
             internal string SceneName = string.Empty;
             internal bool SceneWasDirty;
             internal int RootObjectCount;
-            internal string SceneHierarchyDigest = string.Empty;
-            internal List<string> DirtyAssetPaths = new List<string>();
-            internal string DirtyAssetDigest = string.Empty;
-            internal string PreviewDigest = string.Empty;
 
             internal object ToPayload(bool preview)
             {
@@ -464,15 +368,10 @@ namespace VRCForge.Editor
                     sceneName = SceneName,
                     sceneWasDirty = SceneWasDirty,
                     rootObjectCount = RootObjectCount,
-                    sceneHierarchyDigest = SceneHierarchyDigest,
-                    dirtyAssetCount = DirtyAssetPaths.Count,
-                    dirtyAssetPaths = DirtyAssetPaths,
-                    dirtyAssetDigest = DirtyAssetDigest,
                     saveScope = "scene_and_approved_assets",
                     dirtyAssets = NewSceneSaveAssets.RemainingDirtyAssets(),
                     targetExists = false,
-                    targetMetaExists = false,
-                    previewDigest = PreviewDigest
+                    targetMetaExists = false
                 };
             }
         }

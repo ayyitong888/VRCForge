@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from copy import deepcopy
@@ -76,14 +75,6 @@ def bind_authoritative_preview(
     if not isinstance(scene_was_dirty, bool):
         raise SceneAssetSaveError("New scene preview sceneWasDirty is invalid.")
     root_count = _integer(result.get("rootObjectCount"), "rootObjectCount", 0, 1_000_000)
-    hierarchy_digest = _hex(result.get("sceneHierarchyDigest"), "sceneHierarchyDigest", _DIGEST)
-    dirty_asset_paths = _string_list(result.get("dirtyAssetPaths"), "dirtyAssetPaths")
-    dirty_asset_count = _integer(result.get("dirtyAssetCount"), "dirtyAssetCount", 0, 1_000_000)
-    if dirty_asset_count != len(dirty_asset_paths):
-        raise SceneAssetSaveError("New scene preview dirtyAssetCount is invalid.")
-    dirty_asset_digest = _hex(result.get("dirtyAssetDigest"), "dirtyAssetDigest", _DIGEST)
-    preview_digest = str(result.get("previewDigest") or "")
-
     prepared = deepcopy(wrapper_arguments)
     prepared.pop("params", None)
     prepared["projectPath"] = str(project_path)
@@ -103,15 +94,10 @@ def bind_authoritative_preview(
         "sceneName": scene_name,
         "sceneWasDirty": scene_was_dirty,
         "rootObjectCount": root_count,
-        "sceneHierarchyDigest": hierarchy_digest,
-        "dirtyAssetCount": dirty_asset_count,
-        "dirtyAssetPaths": dirty_asset_paths,
-        "dirtyAssetDigest": dirty_asset_digest,
         "saveScope": result.get("saveScope"),
         "dirtyAssets": result.get("dirtyAssets", []),
         "createNew": True,
         "overwrite": False,
-        "previewDigest": preview_digest,
     }
     return prepared, approval
 
@@ -144,12 +130,9 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     )
     if result.get("saveScope") != "scene_and_approved_assets":
         raise SceneAssetSaveError("New scene apply saveScope is invalid.")
-    _string_list(result.get("dirtyAssetPaths"), "dirtyAssetPaths")
     _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
     for name in (
-        "sceneFileDigest",
         "sceneFileIdentity",
-        "sceneMetaDigest",
         "sceneMetaIdentity",
     ):
         val = result.get(name)
@@ -223,34 +206,6 @@ def attribute_remaining_assets(assets: list, project: Path, session_id: str, aud
     return rows
 
 
-def compute_preview_digest(payload: dict[str, Any]) -> str:
-    value = payload if isinstance(payload, dict) else {}
-    fields = (
-        value.get("schema"),
-        value.get("operation"),
-        value.get("ok"),
-        value.get("preview"),
-        value.get("verified"),
-        value.get("changed"),
-        value.get("saved"),
-        value.get("mutationCount"),
-        value.get("projectPath"),
-        value.get("scenePath"),
-        value.get("sceneHandle"),
-        value.get("sceneName"),
-        value.get("sceneWasDirty"),
-        value.get("rootObjectCount"),
-        value.get("sceneHierarchyDigest"),
-        value.get("dirtyAssetCount"),
-        *(value.get("dirtyAssetPaths") or []),
-        value.get("dirtyAssetDigest"),
-        value.get("targetExists"),
-        value.get("targetMetaExists"),
-    )
-    framed = "".join(_digest_field(field) for field in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
-
-
 def _require_common_preview(result: dict[str, Any]) -> None:
     for key, expected in (
         ("schema", RESULT_SCHEMA),
@@ -319,26 +274,8 @@ def _integer(value: Any, label: str, minimum: int, maximum: int) -> int:
     return value
 
 
-def _string_list(value: Any, label: str) -> list[str]:
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise SceneAssetSaveError(f"{label} is invalid.")
-    if value != sorted(set(value)):
-        raise SceneAssetSaveError(f"{label} is invalid.")
-    return list(value)
-
-
 def _hex(value: Any, label: str, pattern: re.Pattern[str]) -> str:
     text = str(value or "")
     if pattern.fullmatch(text) is None:
         raise SceneAssetSaveError(f"{label} is invalid.")
     return text
-
-
-def _digest_field(value: Any) -> str:
-    if isinstance(value, bool):
-        text = "true" if value else "false"
-    elif value is None:
-        text = ""
-    else:
-        text = str(value)
-    return f"{len(text.encode('utf-8'))}:{text}"

@@ -304,6 +304,11 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual("scene_and_approved_assets", JObject.FromObject(result.Payload).Value<string>("saveScope"));
             Assert.IsEmpty((JArray)JObject.FromObject(result.Payload)["savedAssets"]);
             var receipt = JObject.FromObject(result.Payload);
+            foreach (var field in new[] { "sceneHierarchyDigest", "previewDigest", "dirtyAssetDigest", "dirtyAssetPaths", "dirtyAssetCount" })
+            {
+                Assert.IsNull(JObject.FromObject(preview.Payload)[field], field);
+                Assert.IsNull(receipt[field], field);
+            }
             var unsaved = (JArray)receipt["remainingDirtyAssets"];
             Assert.NotNull(unsaved);
             var row = System.Linq.Enumerable.Single(unsaved, item => (string)item["path"] == materialPath);
