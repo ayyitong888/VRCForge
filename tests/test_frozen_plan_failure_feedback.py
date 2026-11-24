@@ -4,7 +4,7 @@ import json
 import pytest
 
 from agent_gateway import AgentGateway, AgentGatewayError
-from approved_unity_execution import freeze_approved_unity_execution_plan
+from approved_unity_execution import build_approved_unity_execution_plan
 from external_tool_result_contract import build_external_tool_error
 from runtime_planner_service import RuntimePlannerService
 from unity_editor_extension_tools import editor_menu_request
@@ -58,7 +58,7 @@ def test_valid_menu_arguments_still_freeze_exact_plan(tmp_path):
     result = gateway.approval_transactions.create_apply_request({
         "target_tool": "vrcforge_execute_unity_editor_menu",
         "arguments": {"projectPath": str(tmp_path), **request}})
-    assert result["approval"]["approvedUnityExecutionPlan"] == freeze_approved_unity_execution_plan(
+    assert result["approval"]["approvedUnityExecutionPlan"] == build_approved_unity_execution_plan(
         [("vrc_execute_unity_editor_menu", request)])
 
 
