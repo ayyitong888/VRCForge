@@ -14,6 +14,18 @@ def record(loop, tool, raw):
         outcome=normalize_agent_tool_result(raw,fallback_summary='observation',write=tool.endswith('start_runtime_observation')))
 
 
+def test_early_final_waits_for_the_original_job_until_verified_read():
+    loop = AgentTaskLoop("observe")
+    job = "a" * 32
+    start = record(loop, "vrcforge_start_runtime_observation", receipt())
+    waiting = loop.gate_terminal({"nextStep": "done", "reply": "Finished"})
+    assert waiting["nextStep"] != "done"
+    assert waiting["completionGate"]["pollTarget"] == job
+    record(loop, "vrcforge_get_runtime_observation", receipt("completed"))
+    assert start["actionId"] in loop.completed_action_ids()
+    assert loop.gate_terminal({"nextStep": "done"})["nextStep"] == "done"
+
+
 def test_pending_is_pollable_and_same_job_verified_poll_closes_start_obligation():
     loop=AgentTaskLoop('observe')
     start=record(loop,'vrcforge_start_runtime_observation',receipt())
@@ -96,7 +108,8 @@ def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, e
     }[ending]
     if ending in {"timeout", "unavailable"}:
         gate = result["plan"]["completionGate"]
-        assert gate["status"] == "pending" and gate["pollTarget"] == target
+        assert gate["status"] == "unknown" and gate["pollTarget"] == target
+        assert gate["why"] and gate["next"]["instruction"]
         assert gate["reason"] == ("tool_poll_timeout" if ending == "timeout" else "tool_observation_unavailable")
         assert len(model.requests) == 2
     else:

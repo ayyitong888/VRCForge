@@ -2125,7 +2125,7 @@ class AgentTaskLoop:
             record["_runtimeObservation"] = identity
             verified_completion = (outcome_status in {"ok", "done"} and observation.get("status") == "completed"
                 and observation.get("verified") is True and isinstance(observation.get("readback"), Mapping))
-            failed_completion = outcome_status in {"failed", "partial", "unknown", "not_executed", "rollback_failed"} and observation.get("status") in {"partial", "failed"}
+            failed_completion = outcome_status in {"failed", "partial", "unknown", "not_executed", "rollback_failed"} and observation.get("status") in {"partial", "failed", "unknown", "timeout"}
             if tool == "vrcforge_get_runtime_observation" and (verified_completion or failed_completion):
                 for prior in self._actions.values():
                     if (prior.get("tool") == "vrcforge_start_runtime_observation"
@@ -2725,7 +2725,24 @@ class AgentTaskLoop:
                     replacement["task"] = self.snapshot()
                     return replacement
 
-        if running and not all(action.get("runtimeStatus") == "polling" for action in running):
+        if running:
+            if all(action.get("runtimeStatus") == "polling" for action in running):
+                action = running[0]
+                outcome = action.get("outcome") or {}
+                job_id = outcome.get("jobId")
+                route = outcome.get("nextAction")
+                target = job_id or action.get("_conversationFollowup")
+                if isinstance(route, Mapping) and isinstance(route.get("arguments"), Mapping):
+                    routed_id = route["arguments"].get("jobId") or route["arguments"].get("job_id")
+                    if not job_id or routed_id == job_id:
+                        target = route
+                if target:
+                    return {
+                        **gated, "summary": "", "reply": "正在等待原作业的最终结果。",
+                        "continueLoop": False, "nextStep": "paused", "reason": "tool_poll_required",
+                        "completionGate": {"status": "pending", "reason": "tool_poll_required", "pollTarget": target},
+                        "task": self.snapshot("paused"),
+                    }
             child_pending = any(str(action.get("tool") or "") in SUB_AGENT_TASK_TOOLS for action in running)
             reason = "sub_agent_pending" if child_pending else "action_not_terminal"
             return {

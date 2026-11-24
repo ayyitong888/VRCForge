@@ -6533,7 +6533,8 @@ class AgentGateway:
             return {
                 **plan, "summary": "", "reply": "该操作仍待核验，已保留原操作的状态和查询入口。",
                 "nextStep": "waiting_for_tool", "continueLoop": False, "reason": reason,
-                "completionGate": {"status": "pending", "reason": reason,
+                "completionGate": {"status": "unknown", "reason": reason, "why": reason,
+                                   "next": {"action": "follow_instruction", "instruction": "先读取原作业确认状态，不要重复发起。"},
                                    **({"pollTarget": target} if target else {})},
             }
 
@@ -9389,7 +9390,8 @@ class AgentGateway:
                 step_payload.get("approval_id") or step_payload.get("approvalId") or ""
             ).strip()
             step_waits_for_approval = bool(
-                step_approval
+                task_action.get("runtimeStatus") != "polling"
+                and step_approval
                 and str(step_payload.get("status") or "").strip().casefold()
                 in {"approval_pending", "pending", "pending_approval", "awaiting_approval"}
             )
