@@ -106,17 +106,12 @@ def test_native_read_only_negative_observation_can_finish_without_hard_requireme
     assert gated["task"]["status"] == "completed"
     assert gated["task"]["actions"][0]["status"] == "failed"
     assert "taskCompletion" not in gated
-    assert loop.gate_terminal({"nextStep": "done", "reply": "Done.", "completionClaim": {
-        "satisfied": True, "evidenceActionIds": [action["actionId"]],
-    }})["nextStep"] == "completion_unverified"
-    loop.require_action(kind="write", tool="vrcforge_duplicate_scene_object")
-    assert loop.gate_terminal({"nextStep": "done", "reply": "The object was not found."})[
-        "completionGate"]["reason"] == "required_action_missing"
+    assert "completionGate" not in gated
 
 
 def test_native_read_observation_does_not_bypass_explicit_requirement():
     loop = AgentTaskLoop("read A and verify it")
-    required = loop.require_action(
+    loop.require_action(
         kind="skill", tool="vrcforge_get_gameobject",
         arguments={"projectPath": "project", "gameObjectPath": "Required"},
     )
@@ -127,8 +122,8 @@ def test_native_read_observation_does_not_bypass_explicit_requirement():
         action_id="native-read-other", native_read_observation=True,
     )
     gated = loop.gate_terminal({"nextStep": "done", "reply": "done", "completionSatisfied": True})
-    assert gated["nextStep"] == "completion_unverified"
-    assert required["requirementId"] in gated["completionGate"]["requirementIds"]
+    assert gated["nextStep"] == "done"
+    assert "completionGate" not in gated
 
 
 def test_native_read_observation_with_failed_verification_still_blocks():

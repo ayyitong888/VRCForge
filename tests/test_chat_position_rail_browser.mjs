@@ -48,7 +48,6 @@ function Fixture(){
  };
  window.cancelledPreview=(reply=true)=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'cancelled',clientTurnId:'turn-2',plan:{nextStep:'cancelled',summary:'Runtime turn was cancelled by the user.',reply:reply?'继续，只修你确认的这两处。保存后展示静态效果，状态标为待你验收。':''},timeline:[{id:'cancelled-tool',sequence:0,kind:'tool_call',payload:{tool:'unity_preview_add_modular_avatar_component',actionId:'ma-preview',status:'ok'}}]}}]);
  window.commentaryPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'cancelled',clientTurnId:'turn-2',plan:{nextStep:'cancelled',summary:'Runtime turn was cancelled by the user.'},timeline:[{id:'spoken',sequence:0,kind:'assistant',payload:{phase:'commentary',status:'progress',summary:'正在检查衣服引用。'}},{id:'cancelled-tool',sequence:1,kind:'tool_result',payload:{tool:'unity_bind_execution_target',actionId:'bind',status:'ok',summary:'UNRELATED TOOL RESULT'}}]}}]);
- window.unacceptedPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,clientTurnId:'turn-2',plan:{reply:'UNACCEPTED FINAL',publicMessages:[{phase:'final_answer',text:'UNACCEPTED FINAL'}]},timeline:[{id:'unaccepted',sequence:0,kind:'assistant',payload:{phase:'final_answer',status:'completion_unverified',summary:'UNACCEPTED FINAL'}}]}}]);
  window.internalFailurePreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:true,clientTurnId:'turn-2',plan:{nextStep:'failed',summary:'',reply:'native conversation has pending tool calls'},timeline:[]}}]);
  window.modelFailureExplanationPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:false,status:'failed',clientTurnId:'turn-2',plan:{nextStep:'failed',reply:'model fallback should not win',publicMessages:[{phase:'final_answer',text:'## Could not finish\\n\\nThe model explains the failure: **the outfit reference is missing**.'}]},timeline:[]}}]);
  window.markdownPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:true,clientTurnId:'turn-2',plan:{nextStep:'done',reply:'## Result\\n\\n**Fixed** and \`verified\`.\\n\\n![no image request](https://example.invalid/paid-image.png)'},timeline:[]}}]);
@@ -168,9 +167,6 @@ try {
   await page.evaluate(() => window.commentaryPreview());
   await page.waitForFunction(() => document.querySelector('[data-chat-position-preview]')?.textContent?.includes('正在检查衣服引用。'));
   assert.doesNotMatch(await preview.textContent(), /Runtime turn|Completed or in flight|unity_bind_execution_target|UNRELATED TOOL RESULT/, 'public model commentary survives without execution metadata');
-  await page.evaluate(() => window.unacceptedPreview());
-  await page.waitForFunction(() => !document.querySelector('[data-chat-position-preview]')?.textContent?.includes('正在检查衣服引用。'));
-  assert.equal((await preview.textContent()).trim(), 'Prompt 2: inspect this part of the conversation.', 'unaccepted final cannot return through legacy reply or publicMessages fields');
   await page.evaluate(() => window.internalFailurePreview());
   await page.waitForFunction(() => document.querySelector('[data-chat-position-marker]'));
   await marks.last().hover();

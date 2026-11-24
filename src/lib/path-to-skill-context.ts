@@ -20,7 +20,6 @@ type CapturedOperationStep = {
 };
 
 const CAPTURABLE_RUN_STATUSES = new Set(["completed", "applied"]);
-const COMPLETION_UNVERIFIED = "completion_unverified";
 const STRUCTURED_TOOL_NAME = /^vrcforge_[a-z0-9_]+$/;
 const STRUCTURED_STEP_STATUSES = new Set([
   "applied",
@@ -101,7 +100,7 @@ export function buildPathToSkillOperationSummary(
 ): PathToSkillOperationSummary | null {
   const runStatus = normalizeToken(run.status || run.lastEvent);
   const nextStep = normalizeToken(run.nextStep);
-  const capturesOnlyVerifiedActions = runStatus === "blocked" && nextStep === COMPLETION_UNVERIFIED;
+  const capturesOnlyVerifiedActions = false;
   if (
     !isCapturableRunOutcome(runStatus, nextStep)
     || Boolean(run.error)
@@ -269,9 +268,8 @@ function hasUncapturableRunStep(run: AgentRuntimeRun): boolean {
   });
 }
 
-function isCapturableRunOutcome(runStatus: string, nextStep: string): boolean {
-  return CAPTURABLE_RUN_STATUSES.has(runStatus)
-    || (runStatus === "blocked" && nextStep === COMPLETION_UNVERIFIED);
+function isCapturableRunOutcome(runStatus: string, _nextStep: string): boolean {
+  return CAPTURABLE_RUN_STATUSES.has(runStatus);
 }
 
 function isRuntimeExposureControlStep(step: NonNullable<AgentRuntimeRun["steps"]>[number]): boolean {

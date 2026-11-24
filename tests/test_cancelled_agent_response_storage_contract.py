@@ -7,7 +7,7 @@ from threading import Event, Thread
 
 import pytest
 
-from agent_gateway import tool_result_digest
+from agent_general_no_progress import ToolLoopProgress
 from session_store_integrity import _is_valid_agent_response, is_valid_chat_record
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
@@ -164,12 +164,15 @@ def test_stop_during_tool_keeps_result_and_skips_loop_analysis(tmp_path, monkeyp
                           "plan/preview", slow_read, write=False)
     monkeypatch.setattr(gateway, "_runtime_status_changed", record_tool_phase)
 
-    def record_digest(value, **kwargs):
+    original_record = ToolLoopProgress.record
+
+    def spy_record(self, **kwargs):
+        value = kwargs.get("result")
         if isinstance(value, dict) and value.get("text") == "completed read before stop settled":
             loop_analysis.append(value)
-        return tool_result_digest(value, **kwargs)
+        return original_record(self, **kwargs)
 
-    monkeypatch.setattr("agent_gateway.tool_result_digest", record_digest)
+    monkeypatch.setattr(ToolLoopProgress, "record", spy_record)
     worker = Thread(target=lambda: response.update(run(gateway, tmp_path)))
     worker.start()
     try:

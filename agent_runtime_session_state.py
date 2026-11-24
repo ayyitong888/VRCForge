@@ -2329,7 +2329,20 @@ class AgentRuntimeSessionState:
             return {"accepted": False, "mode": "followup", "reason": "invalid_request"}
         with self._ports.shared_state_lock:
             if self.session_is_read_only(session_id):
-                return {"accepted": False, "mode": "followup", "reason": "session_context_read_only"}
+                return {
+                    "accepted": False,
+                    "status": "denied",
+                    "mode": "followup",
+                    "reason": "session_context_read_only",
+                    "what": "拒绝了向只读会话发送引导消息。",
+                    "why": "该会话在上下文压缩后占用仍达到或超过 85%（session_context_read_only），已锁定为只读。",
+                    "next": {
+                        "action": "follow_instruction",
+                        "instruction": f"请新开一个会话，并通过会话链接（session://{session_id}）读取本会话后继续。",
+                    },
+                    "sessionId": session_id,
+                    "sessionLink": f"session://{session_id}",
+                }
             key = (session_id, target_client_turn_id)
             turn_id = self._active_turns.get(key)
             if not turn_id or self.cancel_requested(

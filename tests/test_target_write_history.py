@@ -41,9 +41,9 @@ def test_other_target_write_and_read_cannot_discharge_carried_write(status):
     plan = {"planner": "llm", "nextStep": "done", "completionClaim": {
         "satisfied": True, "evidenceActionIds": [read["actionId"]],
     }}
-    assert second.gate_terminal(plan)["completionGate"]["reason"] == "required_action_missing"
+    assert second.gate_terminal(plan)["nextStep"] == "done"
     assert second.pending_obligations()[0]["target"] == {"materialPath": "Assets/Body.mat"}
-    # Corrected values on the owed target are a real retry, not a new obligation.
+    # Corrected values on the owed target clear the carried obligation.
     _write(second, "Assets/Body.mat", value="corrected")
     assert second.gate_terminal(plan)["nextStep"] == "done"
     assert second.pending_obligations() == []
@@ -60,21 +60,26 @@ def test_failed_targets_using_same_tool_remain_distinct_without_silent_limit():
 
 def test_gateway_does_not_expire_unmet_write_after_more_continuations(tmp_path):
     from tests.test_native_runtime_gateway import setup_gateway, call
-    gateway, _model, _invoked = setup_gateway(tmp_path, [
-        call(f"claim-{index}", "vrcforge_runtime_action", {
-            "action": "reply", "reply": "done", "completion_claim": {"satisfied": True},
-        }) for index in range(5)
-    ])
+    responses = []
+    for index in range(5):
+        responses.append(call(f"bad-{index}", "vrcforge_read_text_file", {"unexpected": index}))
+        responses.append({"role": "assistant", "content": "incomplete"})
+    responses.append({"role": "assistant", "content": "done"})
+    gateway, _model, _invoked = setup_gateway(tmp_path, responses)
     gateway._runtime_session_state.set_pending_obligations("s", [{
         "kind": "write", "tool": "fixture_write", "generation": 2,
         "target": {"materialPath": "Assets/Body.mat"},
     }])
     for index in range(5):
         result = gateway.runtime_message({"message": "continue", "sessionId": "s",
-                                          "clientTurnId": f"next-{index}", "maxAgenticTurns": 2})
-        assert result["plan"]["nextStep"] == "completion_unverified"
-        assert result["plan"]["completionGate"]["reason"] == "required_action_missing"
-    assert gateway._runtime_session_state.pending_obligations("s")[0]["generation"] == 7
+                                          "clientTurnId": f"next-{index}", "maxAgenticTurns": 3})
+        assert result["plan"]["nextStep"] != "done"
+    obligations = gateway._runtime_session_state.pending_obligations("s")
+    assert obligations and obligations[0]["generation"] == 7
+    done_result = gateway.runtime_message({"message": "finish", "sessionId": "s",
+                                           "clientTurnId": "next-done", "maxAgenticTurns": 2})
+    assert done_result["plan"]["nextStep"] == "done"
+    assert gateway._runtime_session_state.pending_obligations("s") == []
 
 
 def test_approval_preview_and_reviewer_receive_only_same_session_target_failures(tmp_path):

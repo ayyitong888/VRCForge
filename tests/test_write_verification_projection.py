@@ -99,7 +99,7 @@ def test_native_approval_resume_exposes_bounded_verification_and_reader_pointer(
     assert len(calls) == 1
 
     resumed = gateway.resume_runtime_task_after_approval(approval, applied)
-    assert resumed["plan"]["nextStep"] in {"done", "completion_unverified"}
+    assert resumed["plan"]["nextStep"] == "done"
     assert len(calls) == 1
     resumed_request = model.requests[-1]
     tool_messages = [m for m in resumed_request["messages"] if m.get("role") == "tool"]

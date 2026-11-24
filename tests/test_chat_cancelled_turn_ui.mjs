@@ -60,11 +60,6 @@ const fixtures = [
       summary: "I checked the first renderer before stopping.", phase: "final_answer", status: "cancelled",
     })],
   }), final: "I checked the first renderer before stopping." },
-  { name: "unaccepted-final", item: variant("unaccepted-final", {
-    plan: { ...base.response.plan, reply: "UNACCEPTED_FINAL_MUST_NOT_APPEAR" },
-    timeline: [commentary, ...tool,
-      event("unaccepted", 3, "assistant", { summary: "UNACCEPTED_FINAL_MUST_NOT_APPEAR", phase: "final_answer", status: "completion_unverified" }), marker],
-  }), tools: true, spoken: commentary.payload.summary },
   { name: "pending-tool", item: variant("pending-tool", {
     timeline: [event("pending-call", 1, "tool_call", {
       actionId: "pending-action", tool: "vrcforge_inspect_avatar", status: "started",
@@ -137,7 +132,7 @@ try {
       if (["empty", "steps-only"].includes(fixture.name)) assert.equal(text.copy, "", `${fixture.name}: status-only turns have no fabricated reply to copy`);
       if (fixture.final) assert.equal(text.copy.split(fixture.final).length - 1, 1, `${fixture.name}: copy retains the model answer exactly once`);
       if (fixture.spoken || fixture.name === "accepted-final") assert.ok(text.copy.includes(commentary.payload.summary), `${fixture.name}: copy retains original commentary`);
-      if (["steps-only", "commentary", "unaccepted-final"].includes(fixture.name)) {
+      if (["steps-only", "commentary"].includes(fixture.name)) {
         assert.match(text.history, /Runtime turn was cancelled by the user\./, `${fixture.name}: model history still records the stop`);
         assert.match(text.history, /Completed or in flight before cancellation:/, `${fixture.name}: model history still records completed or in-flight work`);
         assert.match(text.history, /inspect_avatar/, `${fixture.name}: tool history is retained for the next turn`);

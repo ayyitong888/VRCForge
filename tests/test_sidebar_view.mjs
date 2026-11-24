@@ -40,7 +40,7 @@ const grouped = groupSidebarChats([testChat, chat(baseResponse)], (value) => val
 assert.deepEqual(grouped.testChats.map((item) => item.id), ["acceptance-chat"], "marked chats use the dedicated test group");
 assert.equal(grouped.projectChatsByPath.get("d:/fixture")?.some((item) => item.id === "acceptance-chat"), false, "marked chats are not duplicated in project groups");
 assert.equal(grouped.testChats[0].projectPath, "D:/Fixture", "project ownership remains on the test chat record");
-for (const nextStep of ["needs_user_action", "approval_pending", "cancelled", "failed", "completion_unverified"]) {
+for (const nextStep of ["needs_user_action", "approval_pending", "cancelled", "failed"]) {
   assert.equal(chatSidebarActivity(chat({ ...baseResponse, plan: { nextStep } })), undefined, `${nextStep} must not create a completed sidebar marker`);
 }
 assert.equal(chatSidebarActivity(chat({ ...baseResponse, ok: false })), undefined, "an explicitly failed response cannot be marked complete");

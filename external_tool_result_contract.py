@@ -108,8 +108,9 @@ INCOMPLETE_OPERATION_STATES = frozenset(
     {"partial", "interrupted", "cancelled", "canceled", "rolled_back", "rollback_failed", "unknown", "not_executed", "denied"}
 )
 PAGE_PROGRESS_FIELDS = (
-    "hasMore", "truncated", "nextCursor", "remainingCount", "nextRequest",
-    "offset", "nextOffset", "totalCount", "textOffset", "nextTextOffset", "totalChars", "snapshotDigest",
+    "hasMore", "truncated", "nextCursor", "remainingCount", "remainingPages", "nextRequest",
+    "offset", "nextOffset", "totalCount", "pageSize", "pageCount", "currentPage",
+    "textOffset", "nextTextOffset", "totalChars", "snapshotDigest",
 )
 OPERATION_PROGRESS_FIELDS = (
     "completionKnown",

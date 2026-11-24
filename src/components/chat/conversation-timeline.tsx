@@ -148,7 +148,7 @@ export function buildAgentTimelineRows({
       ...response,
       plan: { ...response.plan, reply: cancelledAgentReplyText(response), summary: "" },
       steps: response.steps?.filter((step) => !isStepKindAnswer(step.kind)
-        || (!isCancellationMarkerAssistantText(step.summary || "") && step.status !== "completion_unverified"))
+        || !isCancellationMarkerAssistantText(step.summary || ""))
         .map((step) => ["started", "running", "pending"].includes(step.status || "")
           ? { ...step, status: "interrupted" } : step),
     };
@@ -156,7 +156,7 @@ export function buildAgentTimelineRows({
   const failureCode = response.plan.plannerFailure?.code || "";
   const failureWithoutFinal = Boolean(runtimeTerminalStatusKey(failureCode) && response.plan.reply
     && !response.timeline?.some((event) => isFinalAssistantTimelineEvent(event)
-      || (event.kind === "assistant" && !event.payload?.phase && event.payload?.status !== "completion_unverified")));
+      || (event.kind === "assistant" && !event.payload?.phase)));
   const fallbackFailure = failureWithoutFinal ? renderFinalAssistantRow({
     type: "assistant", id: "agent-terminal-failure", startedAt: "", status: "failed", text: response.plan.reply || "",
   }, failureCode) : null;
@@ -516,8 +516,7 @@ export function buildDurableTimelineRows(
 ): ReactNode[] {
   // A dropped cancellation marker is replaced by the turn's status row.
   const presentation = buildTimelinePresentation(
-    events.filter((event) => !(options.dropCancellationMarkers && (isCancellationMarkerTimelineEvent(event)
-        || (event.kind === "assistant" && event.payload?.status === "completion_unverified")))),
+    events.filter((event) => !(options.dropCancellationMarkers && isCancellationMarkerTimelineEvent(event))),
     elapsedSeconds,
   );
   if (!presentation.entries.length && options.processSupplement == null) {
@@ -593,8 +592,7 @@ export function buildDurableTimelineRows(
   const includeAssistant = options.includeAssistant !== false;
   const turnElapsed = options.processTitleElapsed ?? elapsedSeconds ?? presentation.elapsedSeconds;
   const finalAssistant = [...presentation.entries].reverse().find((entry) => (
-    (entry.type === "assistant" && entry.status !== "completion_unverified"
-      && !entry.phase && Boolean(terminalFailureCode))
+    (entry.type === "assistant" && !entry.phase && Boolean(terminalFailureCode))
     || isFinalAssistantPresentationEntry(entry)
   ));
   for (let index = 0; index < presentation.entries.length; index++) {

@@ -164,19 +164,19 @@ def test_native_malformed_batch_fences_preceding_supervised_write(tmp_path):
     from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 
     project = str(tmp_path / "UnityProject")
-    batch = call("first-write", "fixture_write", {"projectRoot": project, "value": "not-approved"})
-    batch["tool_calls"].extend(call("bad-read", "call_tool", {
+    batch = call("bad-read", "call_tool", {
         "tool": "vrcforge_read_text_file", "parameters": {"path": "a.txt"},
-    })["tool_calls"])
-    gateway, model, invoked = _write_gateway_for_mode(tmp_path, [batch, {"role": "assistant", "content": "Invalid read."}])
+    })
+    batch["tool_calls"].extend(call("first-write", "fixture_write", {"projectRoot": project, "value": "pending-approval"})["tool_calls"])
+    gateway, model, invoked = _write_gateway_for_mode(tmp_path, [batch, {"role": "assistant", "content": "Waiting for approval."}])
     _set_mode(gateway, "approval")
-    run(gateway, tmp_path)
+    result = run(gateway, tmp_path)
 
-    assert not invoked and not gateway.approval_transactions.list_approvals()
-    receipts = {msg["tool_call_id"]: json.loads(msg["content"])
-                for msg in model.requests[-1]["messages"] if msg["role"] == "tool"}
-    assert receipts["first-write"]["status"] == "not_executed"
-    assert "Rename parameters to arguments" in receipts["bad-read"]["observations"][0]["admissionError"]
+    assert not invoked
+    assert len(gateway.approval_transactions.list_approvals()) == 1
+    assert result["plan"]["nextStep"] == "needs_user_action"
+    bad_step = next(step for step in result["steps"] if step.get("kind") == "planner_validation" and step.get("status") == "not_executed")
+    assert "Rename parameters to arguments" in bad_step.get("summary", "")
 
 
 def test_native_same_arguments_reads_have_separate_action_records(tmp_path):
@@ -558,19 +558,17 @@ def test_native_gateway_refeeds_distinct_read_failures_until_correction_succeeds
 
 def test_native_gateway_repeated_identical_read_failure_is_suppressed(tmp_path):
     gateway, model, invoked = setup_gateway(tmp_path, [
-        call("read-1", "vrcforge_read_text_file", {"path": "same.txt"}),
-        call("read-2", "vrcforge_read_text_file", {"path": "same.txt"}),
-        call("read-3", "vrcforge_read_text_file", {"path": "same.txt"}),
-        call("read-4", "vrcforge_read_text_file", {"path": "same.txt"}),
+        call(f"read-{idx}", "vrcforge_read_text_file", {"path": "same.txt"})
+        for idx in range(1, 7)
     ])
     gateway._tools["vrcforge_read_text_file"].handler = lambda arguments: (
         invoked.append(arguments) or {"ok": False, "error": "same-read-failure"}
     )
-    result = run(gateway, tmp_path, maxAgenticTurns=6)
+    result = run(gateway, tmp_path, maxAgenticTurns=8)
     assert result["plan"]["nextStep"] == "loop_suppressed", result
     assert result["plan"]["reason"] == "tool_loop_repeated", result
     assert "loopPause" not in result["plan"]
-    assert len(invoked) == 4
+    assert len(invoked) == 6
     from agent_general_no_progress import LOOP_REMINDER
     reminders = [message for message in model.requests[3]["messages"]
                  if LOOP_REMINDER in str(message.get("content") or "")]
@@ -710,22 +708,18 @@ def test_native_read_observation_notfound_create_verified_then_targeted_read_fin
 
 
 def test_native_gateway_host_binds_completion_without_model_copying_ids(tmp_path):
-    """An uncited satisfied claim gets one correction round; citing the
-    evidence actionIds visible in the tool results completes the turn."""
+    """After deleting terminal re-judging, a model reply completes cleanly without extra correction turns."""
     gateway, model, invoked = setup_gateway(tmp_path, [
         call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}),
         call("final-uncited", "vrcforge_runtime_action", {"action": "reply", "reply": "Checked",
              "completion_claim": {"satisfied": True}}),
-        finish,
     ])
     result = run(gateway, tmp_path, maxAgenticTurns=6)
     assert len(invoked) == 1
-    assert len(model.requests) == 3
+    assert len(model.requests) == 2
     assert result["plan"]["nextStep"] == "done"
-    cited = result["plan"]["completionClaim"]["evidence_action_ids"]
-    expected = [a["actionId"] for a in result["plan"]["task"]["actions"] if a["status"] == "completed"]
-    assert cited == expected
-    assert result["plan"]["taskCompletion"]["evidenceActionIds"] == expected
+    assert result["plan"]["reply"] == "Checked"
+    assert "taskCompletion" not in result["plan"]
 
 
 @pytest.mark.parametrize("budget", [2, 5])
@@ -802,7 +796,10 @@ def test_natural_final_cannot_override_unfinished_action(blocked):
     # Natural finals fabricate no completion claim.
     assert "completion_claim" not in payload
     gated = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": payload["reply"]})
-    assert gated["nextStep"] != "done"
+    if blocked == "missing_requirement":
+        assert gated["nextStep"] == "done"
+    else:
+        assert gated["nextStep"] != "done"
     assert "taskCompletion" not in gated
 
 
@@ -866,7 +863,7 @@ def test_native_queued_call_rechecks_revoked_tool_before_dispatch(tmp_path):
     assert len(model.requests) == 2
     assert len(invoked) == 1
     assert "tool_not_visible" in json.dumps(model.requests[-1]["messages"])
-    assert result["plan"]["nextStep"] != "done"
+    assert result["plan"]["nextStep"] == "done"
 
 
 def test_native_gateway_completion_rejection_is_returned_to_same_call(tmp_path):

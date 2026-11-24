@@ -214,7 +214,6 @@ function isPendingShellResult(event: NonNullable<AgentRuntimeResponse["timeline"
 
 export function isFinalAssistantTimelineEvent(event: { kind?: string; payload?: ChatTimelineEvent["payload"] }): boolean {
   if (event.kind !== "assistant") return false;
-  if (event.payload?.status === "completion_unverified") return false;
   const phase = assistantPhase(event.payload?.phase);
   if (phase) return phase === "final_answer";
   return FINAL_ASSISTANT_STATUSES.has(String(event.payload?.status || "").toLowerCase());
@@ -224,7 +223,6 @@ export function isFinalAssistantPresentationEntry(
   entry: TimelinePresentationEntry,
 ): entry is Extract<TimelinePresentationEntry, { type: "assistant" }> {
   if (entry.type !== "assistant") return false;
-  if (entry.status === "completion_unverified") return false;
   if (entry.phase) return entry.phase === "final_answer";
   return FINAL_ASSISTANT_STATUSES.has(entry.status.toLowerCase());
 }
@@ -413,7 +411,7 @@ export function projectRuntimeResponseForDisplay(
       const candidate = timeline[index] as ChatTimelineEvent | undefined;
       if (candidate && (isFinalAssistantTimelineEvent(candidate)
         || (candidate.kind === "assistant" && !assistantPhase(candidate.payload?.phase)
-          && candidate.payload?.status !== "completion_unverified" && Boolean(failureCode)))) {
+          && Boolean(failureCode)))) {
         finalAssistantIndex = index;
         break;
       }

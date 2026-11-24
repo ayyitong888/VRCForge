@@ -618,11 +618,6 @@ class NativeRuntimeTurn:
         scopes = self._queued_failure_scopes.values()
         if all(scope == "delegation" for scope in scopes):
             self.subagent_batch_call_ids = tuple(call["id"] for call in self._queued_calls)
-        elif "validation" in scopes:
-            self._settle_unexecuted(
-                "batch_contains_invalid_call",
-                keep_scopes=("validation", "discovery", "delegation", "local_read", "project_read"),
-            )
 
     def _settle_unexecuted(self, reason: str, *, keep_scopes: tuple[str, ...] = ()) -> None:
         remaining = []
@@ -635,10 +630,7 @@ class NativeRuntimeTurn:
                 continue
             from agent_tool_result_contract import normalize_agent_tool_result
 
-            why = {
-                "batch_contains_invalid_call": "Another call in this model reply failed admission checks.",
-                "predecessor_not_successful": "A preceding call failed and this call was not independent of it.",
-            }.get(reason, f"The runtime ended this batch ({reason}).")
+            why = f"The runtime ended this batch ({reason})."
             outcome = normalize_agent_tool_result(
                 {"ok": False, "error": {
                     "type": "dependency", "code": reason,
@@ -792,29 +784,7 @@ class NativeRuntimeTurn:
                 reason = str(last_result.get("code") or "") if isinstance(last_result, Mapping) else ""
                 for call in self._native_decision.get("calls", ()):
                     self.on_call_settled(call, status, reason)
-            failed_scope = self._queued_failure_scopes.get(self.active_call_id)
             self._native_decision = None
-            if any(
-                str((item.get("outcome") or {}).get("status") or item.get("status") or "")
-                in {"failed", "denied", "rejected", "cancelled", "not_executed", "needs_user_action"}
-                for item in observations if isinstance(item, Mapping)
-                and isinstance(item.get("outcome", {}), Mapping)
-            ):
-                # Known reads can proceed after a bad proposal. After a tool
-                # failed during execution, keep project-bound work fenced.
-                admission_error = any(
-                    isinstance(item.get("result"), Mapping)
-                    and item["result"].get("code") == "planner_invalid_response"
-                    for item in observations if isinstance(item, Mapping)
-                )
-                keep_scopes = ("validation", "delegation", "local_read")
-                if admission_error:
-                    keep_scopes += ("discovery", "project_read")
-                if failed_scope in {"local_read", "project_read"} and not terminal_map and not self.cancelled():
-                    # This read could not mutate project state. The owned progress
-                    # route still verifies its explicitly supplied prior receipts.
-                    keep_scopes += ("project_read", "progress_update")
-                self._settle_unexecuted("predecessor_not_successful", keep_scopes=keep_scopes)
         if terminal is not None:
             self._settle_unexecuted(str(terminal.get("nextStep") or "terminal"))
             self._append_terminal_runtime_notice(terminal)

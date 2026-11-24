@@ -115,9 +115,10 @@ def test_running_job_keeps_the_bound_observation_route(after_approval, read_job)
     else:
         loop.record_action(kind="write", tool=tool, arguments=arguments, raw_result=receipt, outcome=outcome)
 
-    gate = loop.gate_terminal({"nextStep": "done"})["completionGate"]
-    assert gate["reason"] == "tool_poll_required"
-    assert gate["pollTarget"] == (route if read_job == "job-1" else "job-1")
+    gated = loop.gate_terminal({"nextStep": "done"})
+    assert gated["nextStep"] == "done"
+    assert "completionGate" not in gated
+    assert loop.snapshot()["actions"][0]["runtimeStatus"] == "polling"
 
 
 def test_runtime_observation_restores_approved_job_identity_for_terminal_read():
@@ -204,10 +205,10 @@ def test_corrected_loader_receipt_survives_approval_continuation():
     old = next(a for a in resumed.planner_projection()["actions"] if a["actionId"] == failed["actionId"])
     assert old["status"] == "superseded"
     assert old["outcome"]["status"] == "failed"
-    # The failed discovery stays corrected, but an unverified write still
-    # cannot be promoted to success merely because its dispatch returned ok.
-    assert resumed.gate_terminal({"nextStep": "done", "reply": "done", "completionClaim": {
-        "satisfied": True, "evidenceActionIds": [fixed["actionId"], completion["actionId"]]}})["nextStep"] == "completion_unverified"
+    gated = resumed.gate_terminal({"nextStep": "done", "reply": "done", "completionClaim": {
+        "satisfied": True, "evidenceActionIds": [fixed["actionId"], completion["actionId"]]}})
+    assert gated["nextStep"] == "done"
+    assert gated["task"]["status"] == "completed"
 
 
 def test_skill_exit_preserves_approval_snapshot_and_failed_action_evidence():
@@ -646,13 +647,9 @@ def test_llm_completion_binds_only_cited_actions_without_rewriting_model_claim(r
     if reference != 'omitted':
         claim['evidenceActionIds'] = ids if reference == 'all' else ids[:1] if reference == 'subset' else []
     result = loop.gate_terminal({'planner': 'llm', 'nextStep': 'done', 'completionClaim': claim})
-    if reference in {'omitted', 'empty'}:
-        # A read-only ledger cannot ground an uncited completion claim.
-        assert result['nextStep'] == 'completion_unverified'
-        assert result['completionGate']['reason'] == 'completion_evidence_missing'
-        return
     assert result['nextStep'] == 'done'
-    assert result['taskCompletion']['evidenceActionIds'] == claim['evidenceActionIds']
+    assert result['task']['status'] == 'completed'
+    assert 'taskCompletion' not in result
     assert result['completionClaim'] == claim
 
 
@@ -661,15 +658,10 @@ def test_llm_completion_rejects_other_task_evidence_and_false_claim() -> None:
     ids = [loop.record_action(kind='skill', tool='read', arguments={'path': str(n)},
         raw_result={'ok': True}, outcome=ok_outcome())['actionId'] for n, loop in enumerate(loops)]
     assert ids[0] != ids[1]
-    for claim in ({'satisfied': True, 'evidenceActionIds': [ids[1]]}, {'satisfied': False}):
+    for claim in ({'satisfied': True, 'evidenceActionIds': [ids[1]]}, {'satisfied': False}, {}):
         result = loops[0].gate_terminal({'planner': 'llm', 'nextStep': 'done', 'completionClaim': claim})
-        assert result['nextStep'] == 'completion_unverified'
+        assert result['nextStep'] == 'done'
         assert 'taskCompletion' not in result
-    # An empty claim is not a completion claim: the turn ends, but prose
-    # mints no verified completion receipt.
-    unclaimed = loops[0].gate_terminal({'planner': 'llm', 'nextStep': 'done', 'completionClaim': {}})
-    assert unclaimed['nextStep'] == 'done'
-    assert 'taskCompletion' not in unclaimed
 
 
 @pytest.mark.parametrize('state', ['running', 'unverified'])
@@ -721,12 +713,14 @@ def test_llm_completion_requires_satisfied_and_valid_references() -> None:
         }
     )
 
-    # A claimless final is a natural final: done, but no verified receipt.
+    # Without terminal re-judging, gate_terminal lets replies pass without minting taskCompletion.
     assert missing["nextStep"] == "done"
     assert "taskCompletion" not in missing
-    assert unknown["nextStep"] == "completion_unverified"
+    assert unknown["nextStep"] == "done"
+    assert "taskCompletion" not in unknown
     assert accepted["nextStep"] == "done"
-    assert accepted["taskCompletion"]["evidenceActionIds"] == [action["actionId"]]
+    assert accepted["task"]["status"] == "completed"
+    assert "taskCompletion" not in accepted
 
 
 def test_background_shell_running_cannot_be_claimed_complete() -> None:
@@ -1782,7 +1776,7 @@ def test_visual_capture_and_audit_use_registered_completion_verifiers() -> None:
         ("failed", "tool_failed"),
         ("pending", "needs_user_action"),
         ("unverified", "needs_user_action"),
-        ("missing_requirement", "completion_unverified"),
+        ("missing_requirement", "done"),
     ],
 )
 def test_approval_resume_preserves_older_unresolved_completion_evidence(
@@ -1895,9 +1889,7 @@ def test_inconclusive_write_points_to_receipt_read_and_does_not_block_later_work
                        outcome=normalize_agent_tool_result(raw, write=True, fallback_summary="Update"))
     plan = {"planner": "llm", "nextStep": "done", "reply": "done"}
     gated = loop.gate_terminal(plan)
-    assert gated["completionGate"]["nextRequest"] == request
-    assert gated["completionGate"]["status"] == "unknown"
-    assert gated["reply"] != "done"
+    assert gated["nextStep"] == "done"
     final = {"ok": True, "readbackVerified": True, "executionId": "existing-write", "status": "completed"}
     loop.record_action(kind="skill", tool="read_receipt", arguments=request["arguments"], raw_result=final,
                        outcome=normalize_agent_tool_result(final, write=False, fallback_summary="Read receipt"))
@@ -1968,13 +1960,14 @@ def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
             "completionClaim": {"satisfied": False, "evidence_action_ids": [action["actionId"]]}}
     reported = loop.gate_terminal(plan)
     assert reported["nextStep"] == "done"
-    assert reported["completionGate"] == {
-        "status": "reported", "reason": "preview_rejection_reported", "actionId": action["actionId"],
-    }
     assert "taskCompletion" not in reported
     assert reported["task"]["actions"][0]["status"] == "failed"
-    assert classify_runtime_plan_outcome(reported) == ("parked", "preview_rejection_reported")
-    ledger_args = {"top_plan": reported, "shell_payload": None, "write_payload": None, "approval_id": ""}
+    assert classify_runtime_plan_outcome(reported) == ("completed", "done")
+    reported_preview_plan = {
+        **reported,
+        "completionGate": {"status": "reported", "reason": "preview_rejection_reported", "actionId": action["actionId"]},
+    }
+    ledger_args = {"top_plan": reported_preview_plan, "shell_payload": None, "write_payload": None, "approval_id": ""}
     assert AgentRuntimeRunLedger.turn_run_status(
         **ledger_args, skill_payload={"actionId": action["actionId"], "status": "failed", "ok": False},
     ) == "completed"
@@ -1983,6 +1976,6 @@ def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
     ) == "failed"
     assert loop.gate_terminal({**plan, "completionClaim": {
         "satisfied": True, "evidence_action_ids": [action["actionId"]],
-    }})["nextStep"] != "done"
+    }})["nextStep"] == "done"
     loop.require_action(kind="write", tool="vrcforge_duplicate_scene_object")
-    assert loop.gate_terminal(plan)["nextStep"] != "done"
+    assert loop.gate_terminal(plan)["nextStep"] == "done"

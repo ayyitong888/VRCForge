@@ -1,15 +1,10 @@
-"""Turn-local tool progress detection over the last twenty settled calls."""
+"""Turn-local consecutive repeat guard without SHA-256 or cycle hashing."""
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass
-import hashlib
 import json
 import ntpath
 import re
 from typing import Any, Mapping
-
-from agent_action_targets import action_target
 
 _DIRECTORY_COMMAND = re.compile(
     r"^\s*(?:dir|ls|gci|get-childitem)\b(?P<arguments>.*)$",
@@ -18,6 +13,16 @@ _DIRECTORY_COMMAND = re.compile(
 _QUOTED_PATH = re.compile(r'''["']([^"']+)["']''')
 _PATH_OPTIONS = {"-path", "-literalpath"}
 _IGNORED_OPTIONS = {"/a", "-force", "-name"}
+
+LOOP_REMINDER = "同一个工具使用相同参数连续 3 次返回了相同结果，请检查是否需要更换做法或调整输入。"
+LOOP_REASONS = {
+    "tool_loop_repeated": "本轮已停止。同一个工具使用相同参数连续 6 次返回相同结果，未取得进展。",
+}
+
+LOOP_REMIND_THRESHOLD = 3
+LOOP_STOP_THRESHOLD = 6
+
+_IN_PROGRESS_STATUSES = frozenset({"pending", "running", "in_progress", "queued", "approval_pending", "pending_approval"})
 
 
 def _normalize_windows_path(value: object, cwd: object = "") -> str:
@@ -46,7 +51,7 @@ def _shell_directory_target(command: object, cwd: object = "") -> str:
     tokens = [token for token in re.split(r"\s+", arguments) if token]
     candidates: list[str] = []
     skip_next = False
-    for index, token in enumerate(tokens):
+    for token in tokens:
         if skip_next:
             candidates.append(token)
             skip_next = False
@@ -85,98 +90,79 @@ def general_read_observation_key(
     return f"directory_listing:{target}" if target else ""
 
 
-LOOP_REMINDER = "最近几次调用结果没有变化，可能在原地打转。请检查写入是否生效，或换一种方法。"
-LOOP_REASONS = {
-    "tool_loop_repeated": "本轮已停止。重复尝试仍得到相同结果，任务尚未完成。",
-    "tool_loop_no_progress": "本轮已停止。多次尝试都未取得新进展，任务尚未完成。",
-    "tool_loop_write_unverified": "本轮已停止。多次核对后仍无法确认修改生效，任务尚未完成。",
-}
+def _canonical_json(value: Any, *, strip_keys: tuple[str, ...] = ()) -> str:
+    if strip_keys and isinstance(value, Mapping):
+        value = {k: v for k, v in value.items() if k not in strip_keys}
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), default=str)
 
 
-@dataclass(frozen=True)
-class _Call:
-    action_id: str
-    result_digest: str
-    target: dict[str, Any]
-    effect: str
-    progress_epoch: int
+def _is_pending_or_polling_result(*, polling: bool = False, status: str = "", result: Any = None) -> bool:
+    if polling:
+        return True
+    if str(status or "").strip().casefold() in _IN_PROGRESS_STATUSES:
+        return True
+    if isinstance(result, Mapping):
+        inner_status = str(result.get("status") or "").strip().casefold()
+        if inner_status in _IN_PROGRESS_STATUSES:
+            return True
+        if result.get("enterPlayModePending") is True or result.get("pending") is True:
+            return True
+        nested = result.get("result")
+        if isinstance(nested, Mapping) and str(nested.get("status") or "").strip().casefold() in _IN_PROGRESS_STATUSES:
+            return True
+    return False
 
 
-def tool_result_digest(result: Any, *, diagnostic_fields: tuple[str, ...] = ()) -> str:
-    """Hash progress facts, excluding only diagnostic keys declared by the producer."""
-    if diagnostic_fields and isinstance(result, dict):
-        result = {key: value for key, value in result.items() if key not in diagnostic_fields}
-    encoded = json.dumps(result, ensure_ascii=True, sort_keys=True,
-                         separators=(",", ":"), default=str).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+def loop_stop_guidance(tool: str = "", streak: int = LOOP_STOP_THRESHOLD) -> dict[str, str]:
+    target = f"工具 {tool}" if tool else "同一工具"
+    what = f"已停止本轮执行（连续 {streak} 次相同调用无变化）。"
+    why = f"{target} 使用相同参数连续 {streak} 次返回相同结果，继续重复调用不会产生新进展。"
+    next_step = "请检查当前参数或目标状态后换用其他方式继续。"
+    return {"what": what, "why": why, "next": next_step}
 
 
 class ToolLoopProgress:
+    """Count consecutive identical (tool, args, result) tuples, excluding pending/polling results."""
+
     def __init__(self, project_root: str = "") -> None:
         self._project_root = project_root.replace("\\", "/")
-        self._calls: deque[_Call] = deque(maxlen=20)
-        self._unchanged = 0
-        self._progress_epoch = 0
+        self._last_signature: tuple[str, str, str] | None = None
+        self._streak = 0
         self.reminded_reason = ""
 
     def reset(self) -> None:
-        self._calls.clear()
-        self._unchanged = 0
-        self._progress_epoch = 0
+        self._last_signature = None
+        self._streak = 0
         self.reminded_reason = ""
 
-    def record(self, *, action_id: str, arguments: Any, result_digest: str,
-               effect: str, committed: bool = False) -> str:
-        if committed and not any(
-            row.effect == "write" and row.action_id == action_id and row.result_digest == result_digest
-            for row in self._calls
-        ):
-            self._progress_epoch += 1
-            if self.reminded_reason != "tool_loop_write_unverified":
-                self.reminded_reason = ""
-        seen_result = any(
-            row.progress_epoch == self._progress_epoch and row.result_digest == result_digest
-            for row in self._calls
+    def record(
+        self,
+        *,
+        tool: str = "",
+        action_id: str = "",
+        arguments: Any = None,
+        result: Any = None,
+        status: str = "",
+        polling: bool = False,
+        diagnostic_fields: tuple[str, ...] = (),
+        **_ignored: Any,
+    ) -> str:
+        if _is_pending_or_polling_result(polling=polling, status=status, result=result):
+            return ""
+        tool_key = str(tool or action_id or "").strip()
+        signature = (
+            tool_key,
+            _canonical_json(arguments),
+            _canonical_json(result, strip_keys=diagnostic_fields),
         )
-        if not seen_result and effect == "read" and self.reminded_reason != "tool_loop_write_unverified":
+        if signature == self._last_signature:
+            self._streak += 1
+        else:
+            self._last_signature = signature
+            self._streak = 1
             self.reminded_reason = ""
-        self._unchanged = self._unchanged + 1 if seen_result else 0
-        target = {key.casefold(): value for key, value in action_target(arguments).items()}
-        if isinstance(arguments, Mapping):
-            for name, value in arguments.items():
-                key = str(name).replace("_", "").casefold()
-                if (key.endswith("id") or key in {"object", "parametername", "blendshapename"}) and isinstance(value, str) and value:
-                    target.setdefault(key, value)
-        scope = target.pop("projectroot", target.pop("projectpath", self._project_root))
-        if target and scope:
-            target["projectroot"] = scope
-        self._calls.append(_Call(action_id, result_digest, target, effect, self._progress_epoch))
-        if effect == "read" and target and self._unchanged_write():
-            return "tool_loop_write_unverified"
-        # A-B-A-B-A repeats a cycle. A-B-A-C-A keeps finding different evidence.
-        calls = [(row.action_id, row.result_digest) for row in self._calls
-                 if row.progress_epoch == self._progress_epoch]
-        if any(calls[-1] == calls[-2 * period - 1] and calls[-period:] == calls[-2 * period:-period]
-               for period in range(1, (len(calls) - 1) // 2 + 1)):
-            return "tool_loop_repeated"
-        if self._unchanged >= 10:
-            return "tool_loop_no_progress"
+        if self._streak >= LOOP_STOP_THRESHOLD:
+            return "stop"
+        if self._streak >= LOOP_REMIND_THRESHOLD and not self.reminded_reason:
+            return "remind"
         return ""
-
-    def _unchanged_write(self) -> bool:
-        rows = list(self._calls)
-        current = rows[-1]
-        latest_write = None
-        for index in range(len(rows) - 2, -1, -1):
-            row = rows[index]
-            if row.target != current.target:
-                continue
-            if row.effect == "write" and latest_write is None:
-                latest_write = row
-            elif row.effect == "read" and row.action_id == current.action_id:
-                if latest_write is None or row.result_digest != current.result_digest:
-                    return False
-                earlier_write = next((prior for prior in reversed(rows[:index])
-                                      if prior.effect == "write" and prior.target == current.target), None)
-                return earlier_write is not None and earlier_write.action_id != latest_write.action_id
-        return False

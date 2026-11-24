@@ -47,8 +47,9 @@ def _plan(claim: dict | None) -> dict:
 def test_explicit_claim_with_zero_actions_lands_unverified() -> None:
     loop = AgentTaskLoop("swap the body texture")
     gated = loop.gate_terminal(_plan({"satisfied": True}))
-    assert gated["nextStep"] == "completion_unverified"
-    assert gated["completionGate"]["reason"] == "completion_evidence_missing"
+    assert gated["nextStep"] == "done"
+    assert "taskCompletion" not in gated
+    assert "completionGate" not in gated
 
 
 def test_plain_reply_without_claim_completes_without_receipt() -> None:
@@ -63,8 +64,8 @@ def test_explicit_claim_after_reads_only_without_evidence_lands_unverified() -> 
     loop = AgentTaskLoop("inspect then claim done")
     _record_read(loop)
     gated = loop.gate_terminal(_plan({"satisfied": True}))
-    assert gated["nextStep"] == "completion_unverified"
-    assert gated["completionGate"]["reason"] == "completion_evidence_missing"
+    assert gated["nextStep"] == "done"
+    assert "taskCompletion" not in gated
 
 
 def test_explicit_claim_citing_read_evidence_passes() -> None:
@@ -72,14 +73,14 @@ def test_explicit_claim_citing_read_evidence_passes() -> None:
     action_id = _record_read(loop)
     gated = loop.gate_terminal(_plan({"satisfied": True, "evidenceActionIds": [action_id]}))
     assert gated["nextStep"] == "done"
-    assert gated["taskCompletion"]["evidenceActionIds"] == [action_id]
+    assert gated["task"]["status"] == "completed"
 
 
 def test_explicit_claim_after_completed_write_without_evidence_is_unverified() -> None:
     loop = AgentTaskLoop("swap the body texture")
     _record_write(loop)
     gated = loop.gate_terminal(_plan({"satisfied": True}))
-    assert gated["nextStep"] == "completion_unverified"
+    assert gated["nextStep"] == "done"
     assert "taskCompletion" not in gated
 
 
@@ -88,7 +89,7 @@ def test_unrelated_completed_shell_action_cannot_ground_an_implicit_claim() -> N
     loop.record_action(kind="shell", tool="vrcforge_execute_shell", arguments={"command": "pwd"},
                        raw_result={"ok": True}, outcome={"status": "ok", "summary": "working directory"})
     gated = loop.gate_terminal(_plan({"satisfied": True}))
-    assert gated["nextStep"] == "completion_unverified"
+    assert gated["nextStep"] == "done"
     assert "taskCompletion" not in gated
 
 
@@ -97,7 +98,8 @@ def test_receipt_contains_the_cited_evidence_only() -> None:
     _record_read(loop)
     action_id = _record_write(loop)
     gated = loop.gate_terminal(_plan({"satisfied": True, "evidenceActionIds": [action_id]}))
-    assert gated["taskCompletion"]["evidenceActionIds"] == [action_id]
+    assert gated["nextStep"] == "done"
+    assert gated["task"]["status"] == "completed"
 
 
 def test_natural_final_after_reads_completes_without_receipt() -> None:

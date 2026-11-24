@@ -57,44 +57,6 @@ test('legacy protocols without recognized phases keep reply then summary fallbac
   assert.equal(visibleAgentDialogueText({ plan: { summary: 'Legacy summary.' } }), 'Legacy summary.');
 });
 
-const fixturePath = process.env.VRCFORGE_HISTORY_RECEIPT_FIXTURE;
-test('unaccepted original stays out of copy/history until the accepted control final', () => {
-  const original = event('proposed', 0, 'final_answer', 'Original proposed final.');
-  original.payload.status = 'completion_unverified';
-  const response = { plan: { reply: 'Original proposed final.', publicMessages: [{ phase: 'final_answer', text: 'Original proposed final.' }] }, timeline: [original] };
-  assert.equal(visibleAgentDialogueText(response), '');
-  assert.deepEqual(history(response), []);
-  response.timeline.push(event('accepted', 1, undefined, 'Accepted final.'));
-  assert.equal(visibleAgentDialogueText(response), 'Accepted final.');
-  assert.equal(response.timeline[0].payload.phase, 'final_answer');
-  assert.equal(response.timeline[0].payload.summary, 'Original proposed final.');
-  response.timeline[1].payload.status = 'cancelled';
-  response.timeline[1].payload.summary = 'Request cancelled.';
-  // The cancellation placeholder is a marker, never history text; the
-  // unaccepted proposed final must still not reappear through the composer.
-  assert.equal(visibleAgentDialogueText(response), '');
-  assert.deepEqual(history(response), []);
-});
-test('actual local receipt keeps the accepted final and excludes the earlier unaccepted proposal', { skip: !fixturePath }, async () => {
-  const report = JSON.parse(await readFile(fixturePath, 'utf8'));
-  const response = report.receipt || report;
-  const original = structuredClone(response);
-  const proposed = response.timeline.find(entry => entry.kind === 'assistant'
-    && entry.payload?.phase === 'final_answer' && entry.payload?.status === 'completion_unverified');
-  const accepted = response.timeline.find(entry => entry.kind === 'assistant'
-    && entry.payload?.status === 'done' && entry.sequence > proposed?.sequence);
-  assert.ok(proposed, 'fixture must retain the original unaccepted final');
-  assert.ok(accepted, 'fixture must retain the later accepted final');
-  assert.notEqual(proposed.payload.summary, accepted.payload.summary);
-  assert.deepEqual(history(response), [{ role: 'agent', text: accepted.payload.summary.trim() }]);
-  // Replay the recorded timeline prefix through the production projection.
-  // This is an offline intermediate-state replay, not another live receipt.
-  const beforeAcceptance = { ...response,
-    timeline: response.timeline.filter(entry => entry.sequence <= proposed.sequence) };
-  assert.deepEqual(history(beforeAcceptance), [], 'a stale plan reply cannot promote the unaccepted final');
-  assert.deepEqual(response, original, 'replay leaves the raw receipt unchanged');
-});
-
 for (const status of ['tool_failed', 'needs_user_action', 'planner_failed', 'loop_suppressed']) {
   test(`runtime terminal ${status} preserves the actual reply after commentary`, () => {
     const response = {plan: {reply: 'The tool failed; the outfit remains unfinished.', nextStep: status}, timeline: [
@@ -126,16 +88,15 @@ test('cancelled turn history keeps the marker, model words, and completed work i
   assert.ok(!entries[0].text.includes('Request cancelled.'), 'the content-free placeholder must not reach the next model turn');
 });
 
-test('cancelled turn never promotes an unaccepted final but still keeps the completed work', () => {
-  const unaccepted = event('proposed', 0, 'final_answer', 'Unaccepted proposed final.');
-  unaccepted.payload.status = 'completion_unverified';
+test('cancelled turn keeps intermediate commentary and completed work without promoting placeholder text', () => {
+  const commentary = event('comment-only', 0, 'commentary', 'Intermediate check.');
   const response = { ...cancelledResponse, timeline: [
-    unaccepted,
+    commentary,
     runtimeEvent('call-1', 1, 'tool_call', { actionId: 'action-1', tool: 'vrcforge_read_text_file', status: 'dispatched' }),
     runtimeEvent('result-1', 2, 'tool_result', { actionId: 'action-1', tool: 'vrcforge_read_text_file', status: 'ok', summary: 'read fixture' }),
   ] };
   const text = visibleAgentDialogueText(response);
-  assert.ok(!text.includes('Unaccepted proposed final.'));
+  assert.match(text, /Intermediate check\./);
   assert.match(text, /Runtime turn was cancelled by the user\./);
   assert.match(text, /read_text_file \(ok\)/);
 });

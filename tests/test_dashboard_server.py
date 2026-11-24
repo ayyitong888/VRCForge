@@ -7494,9 +7494,9 @@ class DashboardServerTests(unittest.TestCase):
 
             payload = gateway.runtime_message({"message": "repeat the exact same read"})
 
-        self.assertEqual(calls, [tool] * 4)
-        self.assertEqual(planner_calls, 4)
-        self.assertEqual(len(payload["steps"]), 4)
+        self.assertEqual(calls, [tool] * 6)
+        self.assertEqual(planner_calls, 6)
+        self.assertEqual(len(payload["steps"]), 6)
         self.assertEqual(payload["plan"]["nextStep"], "loop_suppressed")
         self.assertEqual(payload["plan"]["reason"], "tool_loop_repeated")
         self.assertNotIn("loopPause", payload["plan"])
@@ -7602,7 +7602,7 @@ class DashboardServerTests(unittest.TestCase):
             bind_test_runtime_planner(gateway, lambda _prompt: repeated_plan)
             payload = gateway.runtime_message({"message": "exercise bounded failure"})
 
-        self.assertEqual(len(payload["steps"]), 4)
+        self.assertEqual(len(payload["steps"]), 6)
         self.assertEqual(payload["plan"]["nextStep"], "loop_suppressed")
         self.assertEqual(payload["plan"]["reason"], "tool_loop_repeated")
         self.assertTrue(all(step["status"] == "failed" for step in payload["steps"]))

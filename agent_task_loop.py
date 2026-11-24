@@ -52,13 +52,15 @@ _RUNNING_STATUSES = frozenset(
 )
 _TERMINAL_BYPASS_STEPS = frozenset(
     {
+        "await_user_instruction",
         "cancelled",
         "context_compaction_required",
         "loop_suppressed",
         "needs_user_action",
-        "paused",
-        "planner_failed",
         "output_length_limit",
+        "paused",
+        "plan_mode_blocked",
+        "planner_failed",
         "tool_failed",
         "waiting_for_tool",
     }
@@ -2578,53 +2580,117 @@ class AgentTaskLoop:
                 return True
         return False
 
-    def _unfinished_source_page(self, actions, claim):
-        def unfinished(action):
-            result = action["outcome"]
-            return (not action.get("continuedBy") and action["status"] in {"completed", "partial"}
-                    and result.get("hasMore") is True and (result.get("status") in {"truncated", "partial"} or result.get("readbackState") == "partial"))
-
-        pages = [action for action in actions if unfinished(action)]
-        if not pages:
+    @staticmethod
+    def _pagination_cursor_and_remaining(result: Mapping[str, Any], outcome: Mapping[str, Any]) -> tuple[Any, int] | None:
+        sources = [source for source in (result, outcome) if isinstance(source, Mapping)]
+        has_more = any(source.get("hasMore") is True for source in sources)
+        next_req = next((source.get("nextRequest") for source in sources if isinstance(source.get("nextRequest"), Mapping)), None)
+        cursor = None
+        for source in sources:
+            for key in ("nextCursor", "cursor", "nextOffset", "nextTextOffset", "nextPage", "nextPageTextOffset"):
+                val = source.get(key)
+                if val not in (None, ""):
+                    cursor = val
+                    break
+            if cursor is not None:
+                break
+        if cursor is None and isinstance(next_req, Mapping):
+            req_args = next_req.get("arguments") if isinstance(next_req.get("arguments"), Mapping) else next_req
+            if isinstance(req_args, Mapping):
+                for key in ("cursor", "nextCursor", "offset", "textOffset", "page"):
+                    val = req_args.get(key)
+                    if val not in (None, ""):
+                        cursor = val
+                        break
+        if not has_more and cursor is None and next_req is None:
             return None
-        evidence = (claim.get("evidenceActionIds") or claim.get("evidence_action_ids")) if isinstance(claim, Mapping) else None
-        cited = []
-        if isinstance(evidence, list):
-            for key in evidence:
-                action = self._actions.get(key) if isinstance(key, str) else None
-                if action and self._action_completion_confirmed(action) and action["outcome"].get("status") != "truncated":
-                    cited.append(action)
-        requirements = [r for r in self._requirements.values() if r["tool"] != "*"]
-        bound = bool(requirements) and all(self._requirement_matched(r, actions=cited) for r in requirements)
-        objective = self.objective.replace("\\", "/")
 
-        def subjects(action):
-            return [value for key, selector in (action.get("target") or {}).items()
-                    if key.casefold() not in {"projectpath", "projectroot"}
-                    for value in (selector if isinstance(selector, list) else [selector]) if isinstance(value, str) and value]
+        import math
+        remaining_pages: int | None = None
+        for source in sources:
+            rem = source.get("remainingPages")
+            if isinstance(rem, int) and not isinstance(rem, bool) and rem > 0:
+                remaining_pages = rem
+                break
+            total_count = source.get("totalCount")
+            next_offset = source.get("nextOffset")
+            offset = source.get("offset")
+            items = source.get("items") or source.get("results") or source.get("matches")
+            page_size = (
+                source.get("pageSize")
+                or (next_offset - offset if isinstance(offset, int) and isinstance(next_offset, int) and next_offset > offset else None)
+                or (len(items) if isinstance(items, list) and items else None)
+            )
+            if (isinstance(total_count, int) and isinstance(next_offset, int)
+                    and isinstance(page_size, int) and page_size > 0 and total_count > next_offset):
+                remaining_pages = max(1, math.ceil((total_count - next_offset) / page_size))
+                break
+            total_chars = source.get("totalChars")
+            next_text_offset = source.get("nextTextOffset")
+            text_offset = source.get("textOffset")
+            text = source.get("text")
+            page_chars = (
+                source.get("pageChars")
+                or (next_text_offset - text_offset if isinstance(text_offset, int) and isinstance(next_text_offset, int) and next_text_offset > text_offset else None)
+                or (len(text) if isinstance(text, str) and text else None)
+            )
+            if (isinstance(total_chars, int) and isinstance(next_text_offset, int)
+                    and isinstance(page_chars, int) and page_chars > 0 and total_chars > next_text_offset):
+                remaining_pages = max(1, math.ceil((total_chars - next_text_offset) / page_chars))
+                break
+            page_count = source.get("pageCount")
+            current_page = source.get("currentPage") or source.get("page")
+            if isinstance(page_count, int) and isinstance(current_page, int) and page_count > current_page:
+                remaining_pages = page_count - current_page
+                break
+        return cursor, (remaining_pages if remaining_pages and remaining_pages > 0 else 1)
 
-        def named(selectors):
-            # Match an exact host-recorded selector. Sharing a directory, basename
-            # fragment or the active project confers no evidence about another source.
-            for value in selectors:
-                flags = re.ASCII
-                if value[1:3] == ":/" or value.startswith("//"):
-                    flags |= re.IGNORECASE
-                if re.search(r"(?<![\w./-])" + re.escape(value) + r"(?![\w/-]|\.\w)", objective, flags):
-                    return True
-            return False
-
-        cited_subject = any(named(subjects(action)) for action in cited)
-        for page in reversed(pages):
-            selectors = subjects(page)
-            if named(selectors) or not (bound or (selectors and cited_subject)):
-                return page
+    def unfinished_pagination_info(self) -> dict[str, Any] | None:
+        """Return unread pagination info for the newest uncontinued read action, if any."""
+        closed_tools: set[str] = set()
+        for action in reversed(list(self._actions.values())):
+            tool_name = str(action.get("tool") or "")
+            if action.get("continuedBy"):
+                continue
+            status = _status(action.get("status"))
+            if status in {"superseded", "failed", "cancelled"}:
+                continue
+            outcome = action.get("outcome") if isinstance(action.get("outcome"), Mapping) else {}
+            raw_result = action.get("rawResult") if isinstance(action.get("rawResult"), Mapping) else {}
+            inner_result = raw_result.get("result") if isinstance(raw_result.get("result"), Mapping) else raw_result
+            if isinstance(outcome.get("readback"), Mapping) and not inner_result:
+                inner_result = outcome
+            # Ignore in-progress async job polls; this only checks paged reads.
+            if status == "running" or action.get("runtimeStatus") == "polling":
+                continue
+            info = self._pagination_cursor_and_remaining(inner_result, outcome)
+            if info is None:
+                if tool_name and any(
+                    src.get("hasMore") is False for src in (inner_result, outcome) if isinstance(src, Mapping)
+                ):
+                    closed_tools.add(tool_name)
+                continue
+            if tool_name in closed_tools:
+                continue
+            cursor, remaining_pages = info
+            next_req = next(
+                (src.get("nextRequest") for src in (inner_result, outcome) if isinstance(src.get("nextRequest"), Mapping)),
+                None,
+            )
+            return {
+                "actionId": str(action.get("actionId") or ""),
+                "tool": str(action.get("tool") or ""),
+                "cursor": cursor,
+                "nextRequest": dict(next_req) if isinstance(next_req, Mapping) else None,
+                "remainingPages": remaining_pages,
+            }
         return None
 
     def gate_terminal(
         self, plan: Mapping[str, Any], *, require_completion_claim: bool = False,
         read_continuation_allowed: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
+        del require_completion_claim, read_continuation_allowed
         gated = dict(plan)
         next_step = _status(gated.get("nextStep"))
         if next_step in _TERMINAL_BYPASS_STEPS:
@@ -2644,44 +2710,10 @@ class AgentTaskLoop:
                     **pending_question_plan(gated, outcome.get("summary") or "", outcome.get("questionId") or ""),
                     "task": self.snapshot(),
                 }
-        latest = self._actions.get(self._latest_action_id, {})
-        outcome = latest.get("outcome", {})
-        state = latest.get("status")
-        claim = gated.get("completionClaim")
-        followup_action_id = self._latest_action_id
-        page = None
-        if next_step == "done" and state != "unknown":
-            if page := self._unfinished_source_page(actions, claim):
-                outcome, state, followup_action_id = page["outcome"], "partial", page["actionId"]
-            elif state == "partial" and outcome.get("status") in {"truncated", "partial"} and outcome.get("hasMore") is True:
-                state = None
-        if next_step == "done" and state in {"partial", "unknown"}:
-            for route in (outcome.get("nextRequest"), outcome.get("nextAction")):
-                if (isinstance(route, Mapping) and isinstance(route.get("tool"), str) and route["tool"]
-                        and isinstance(route.get("arguments"), Mapping)
-                        and (read_continuation_allowed is None or read_continuation_allowed(route["tool"]))):
-                    explanation = "工具只返回了部分结果" if state == "partial" else "工具尚未确认执行结果"
-                    return {
-                        **gated, "summary": outcome.get("summary") or "", "continueLoop": False,
-                        "reply": f"{explanation}，下一步需用 {route['tool']} 接着核对。",
-                        "nextStep": "paused",
-                        "completionGate": {
-                            "status": state, "reason": "tool_continuation_required",
-                            "actionId": followup_action_id, "nextRequest": dict(route),
-                        },
-                        "task": self.snapshot("paused"),
-                    }
-            if page and isinstance(claim, Mapping) and claim.get("satisfied") is True:
-                return {**gated, "nextStep": "completion_unverified", "continueLoop": False, "summary": "",
-                        "reply": "源数据仍有未读部分，当前回执未提供可用的只读续查入口。",
-                        "completionGate": {"status": "partial", "reason": "source_read_incomplete", "actionId": followup_action_id},
-                        "task": self.snapshot("completion_unverified")}
         for action in actions:
             status = _status(action.get("status"))
             if status == "superseded":
                 continue
-            # Historical failure remains a completion obligation. It cannot
-            # terminate a turn whose corrective work is still running.
             if status == "failed" and running:
                 continue
             if status == "failed" and not self.action_blocks_completion(str(action.get("actionId") or "")):
@@ -2693,26 +2725,7 @@ class AgentTaskLoop:
                     replacement["task"] = self.snapshot()
                     return replacement
 
-        if running:
-            if all(action.get("runtimeStatus") == "polling" for action in running):
-                action = running[0]
-                next_action = action["outcome"].get("nextAction")
-                job_id = action["outcome"].get("jobId")
-                target = job_id or action.get("_conversationFollowup")
-                if isinstance(next_action, Mapping) and isinstance(arguments := next_action.get("arguments"), Mapping):
-                    read_job_ids = [arguments[key] for key in ("jobId", "job_id") if key in arguments]
-                    if not job_id or (read_job_ids and all(value == job_id for value in read_job_ids)):
-                        target = next_action
-                elif not target and isinstance(next_action, str):
-                    target = next_action
-                if target:
-                    # Leave the Harness the exact observation route or existing job handle.
-                    return {
-                        **gated, "summary": "", "reply": "尚未取得已启动任务的最终结果。",
-                        "continueLoop": False, "nextStep": "paused", "reason": "tool_poll_required",
-                        "completionGate": {"status": "pending", "reason": "tool_poll_required",
-                                           "pollTarget": target}, "task": self.snapshot("paused"),
-                    }
+        if running and not all(action.get("runtimeStatus") == "polling" for action in running):
             child_pending = any(str(action.get("tool") or "") in SUB_AGENT_TASK_TOOLS for action in running)
             reason = "sub_agent_pending" if child_pending else "action_not_terminal"
             return {
@@ -2726,202 +2739,6 @@ class AgentTaskLoop:
                 "task": self.snapshot(),
             }
 
-        claim = gated.get("completionClaim")
-        # The model's own text stays the reply for honest incompletes and for
-        # claimless natural finals; only a satisfied=true claim's prose is
-        # withheld (it asserted completion this gate could not confirm).
-        honest_incomplete_reply = (
-            str(gated.get("reply") or "").strip()
-            if not (isinstance(claim, Mapping) and claim.get("satisfied") is True) else ""
-        )
-        completed_ids = self.completed_action_ids()
-        missing_requirements: list[str] = [
-            str(requirement.get("requirementId") or "")
-            for requirement in self._requirements.values()
-            if not self._requirement_matched(requirement)
-        ]
-        if missing_requirements:
-            gated.update(
-                {
-                    "summary": "The required task action has not completed.",
-                    "reply": honest_incomplete_reply or (
-                        "A prerequisite or partial tool action returned, but the required task action "
-                        "has not completed, so I cannot mark the task done."
-                    ),
-                    "continueLoop": False,
-                    "nextStep": "completion_unverified",
-                    "completionGate": {
-                        "status": "failed",
-                        "reason": "required_action_missing",
-                        "requirementIds": missing_requirements,
-                    },
-                }
-            )
-            gated["task"] = self.snapshot("completion_unverified")
-            return gated
-
-        if next_step == "done" and honest_incomplete_reply and isinstance(claim, Mapping) and claim.get("satisfied") is False:
-            reported_ids = claim.get("evidenceActionIds") or claim.get("evidence_action_ids")
-            if isinstance(reported_ids, list) and len(reported_ids) == 1 and isinstance(reported_ids[0], str):
-                action_id = reported_ids[0]
-                action = self._actions.get(action_id, {})
-                outcome = action.get("outcome") or {}
-                if (
-                    action.get("_nativeReadObservation") is True
-                    and action.get("status") == "failed"
-                    and not self.action_blocks_completion(action_id)
-                    and outcome.get("failureLayer") == "unity_core_preview"
-                    and outcome.get("failurePhase") == "preview_rejected"
-                    and (outcome.get("status") in {"not_executed", "denied", "failed"} or outcome.get("commitState") == "not_started")
-                    and outcome.get("mutationStarted") is False
-                ):
-                    gated["completionGate"] = {
-                        "status": "reported", "reason": "preview_rejection_reported", "actionId": action_id,
-                    }
-                    gated["task"] = self.snapshot("completed")
-                    return gated
-
-        if (next_step == "done" and honest_incomplete_reply and not require_completion_claim
-                and not self._requirements):
-            reported_reads = [
-                action_id for action_id, action in self._actions.items()
-                if action.get("status") == "failed" and not self.action_blocks_completion(action_id)
-                and classify_runtime_step_failure(action) not in {"permission_denied", "timeout", "cancelled"}
-            ]
-            cited = (claim.get("evidenceActionIds") or claim.get("evidence_action_ids")) if isinstance(claim, Mapping) else None
-            if reported_reads and (not claim or (
-                isinstance(claim, Mapping) and claim.get("satisfied") is False
-                and isinstance(cited, list) and cited
-                and all(isinstance(action_id, str) and action_id in reported_reads for action_id in cited)
-            )):
-                gated["completionGate"] = {
-                    "status": "reported", "reason": "read_observation_reported",
-                    "actionIds": cited if claim else reported_reads,
-                }
-                gated["task"] = self.snapshot("completed")
-                return gated
-
-        if not completed_ids:
-            # An explicit model-authored claim that marks the task done with
-            # no completed action at all is a blind completion claim.
-            explicit_done_claim = (
-                next_step == "done"
-                and isinstance(claim, Mapping)
-                and claim.get("satisfied") is True
-            )
-            if (
-                next_step == "done"
-                and (
-                    explicit_done_claim
-                    or any(item.get("_nativeReadObservation") is True for item in self._actions.values())
-                )
-            ):
-                gated["nextStep"] = "completion_unverified"
-                gated["task"] = self.snapshot("completion_unverified")
-                gated["completionGate"] = {
-                    "status": "failed",
-                    "reason": "completion_evidence_missing",
-                }
-                return gated
-            gated["task"] = self.snapshot()
-            return gated
-
-        planner = _status(gated.get("planner"))
-        model_claim = (
-            planner == "llm"
-            and isinstance(claim, Mapping)
-            and claim.get("satisfied") in {True, False}
-        )
-        if planner == "llm" and not model_claim:
-            if next_step == "done" and require_completion_claim:
-                gated.update(
-                    nextStep="completion_unverified",
-                    reply="The resumed work has tool results, but its requested outcome is still unverified.",
-                    completionGate={"status": "failed", "reason": "completion_evidence_missing"},
-                    task=self.snapshot("completion_unverified"),
-                )
-                return gated
-            # Natural final / explicit reply without a completion claim: the
-            # ledger gates (requirements, failures, running actions) have run.
-            # Prose must not mint a verified completion receipt, so the turn
-            # ends without taskCompletion.
-            gated["nextStep"] = "done"
-            gated["task"] = self.snapshot("completed")
-            return gated
-        if planner == "llm":
-            evidence_ids = []
-            satisfied = claim.get("satisfied") is True
-            raw_ids = claim.get("evidenceActionIds") or claim.get("evidence_action_ids")
-            if isinstance(raw_ids, list):
-                evidence_ids = [str(item).strip() for item in raw_ids if str(item).strip()]
-            if satisfied and not evidence_ids:
-                gated.update(
-                    {
-                        "summary": "The completion claim was not grounded in executed action evidence.",
-                        "reply": honest_incomplete_reply or (
-                            "The tool actions returned, but I cannot honestly mark the task complete "
-                            "because the claim cited no executed action evidence."
-                        ),
-                        "continueLoop": False,
-                        "nextStep": "completion_unverified",
-                        "completionGate": {
-                            "status": "failed",
-                            "reason": "completion_evidence_missing",
-                        },
-                    }
-                )
-                gated["task"] = self.snapshot("completion_unverified")
-                return gated
-            if not satisfied or not set(evidence_ids).issubset(completed_ids):
-                gated.update(
-                    {
-                        "summary": "The final completion claim was not bound to the executed actions.",
-                        "reply": honest_incomplete_reply or (
-                            "The tool actions returned, but I cannot honestly mark the task complete "
-                            "because the final claim did not confirm success or cited uncompleted action evidence."
-                        ),
-                        "continueLoop": False,
-                        "nextStep": "completion_unverified",
-                        "completionGate": {
-                            "status": "failed",
-                            "reason": "completion_claim_unbound",
-                        },
-                    }
-                )
-                gated["task"] = self.snapshot("completion_unverified")
-                return gated
-        else:
-            raw_ids = gated.get("completionActionIds") or gated.get("completion_action_ids")
-            evidence_ids = (
-                [str(item).strip() for item in raw_ids if str(item).strip()]
-                if isinstance(raw_ids, list)
-                else []
-            )
-            if gated.get("completionSatisfied") is not True or set(evidence_ids) != set(completed_ids):
-                gated.update(
-                    {
-                        "summary": "The deterministic completion decision was not bound to the executed actions.",
-                        "reply": honest_incomplete_reply or (
-                            "The tool actions returned, but the runtime did not bind an exact completion "
-                            "decision to those actions, so this task is not marked done."
-                        ),
-                        "continueLoop": False,
-                        "nextStep": "completion_unverified",
-                        "completionGate": {
-                            "status": "failed",
-                            "reason": "runtime_completion_unbound",
-                        },
-                    }
-                )
-                gated["task"] = self.snapshot("completion_unverified")
-                return gated
-
         gated["nextStep"] = "done"
-        gated["taskCompletion"] = {
-            "schema": TASK_LOOP_SCHEMA,
-            "taskId": self.task_id,
-            "status": "completed",
-            "evidenceActionIds": list(dict.fromkeys(evidence_ids)),
-        }
-        gated["task"] = self.snapshot("completed")
+        gated["task"] = self.snapshot("completed" if self._actions else "")
         return gated

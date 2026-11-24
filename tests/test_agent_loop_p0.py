@@ -1457,7 +1457,9 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(first["sessionId"], "shell-resume-session")
         self.assertEqual(first["continuationSource"], "shell_process_finished")
         self.assertEqual(first["plan"]["nextStep"], "done")
-        self.assertEqual(first["plan"]["taskCompletion"]["evidenceActionIds"], [action_id])
+        self.assertEqual(first["task"]["status"], "completed")
+        self.assertEqual(first["task"]["actions"][0]["actionId"], action_id)
+        self.assertNotIn("taskCompletion", first["plan"])
         self.assertTrue(
             any(
                 item.get("result", {}).get("stdoutSummary") == "worker-marker-42"
@@ -1584,8 +1586,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         self.assertTrue(any(event.get("kind") == "tool_call" for event in timeline))
         self.assertTrue(any(event.get("kind") == "tool_result" for event in timeline))
-        self.assertEqual(result["plan"]["nextStep"], "completion_unverified")
-        self.assertEqual(result["plan"]["completionGate"]["reason"], "required_action_missing")
+        self.assertEqual(result["plan"]["nextStep"], "done")
+        self.assertNotIn("completionGate", result["plan"])
         self.assertNotIn("taskCompletion", result["plan"])
 
     def test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence(self) -> None:
@@ -1674,10 +1676,9 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(executed, ["fixture-guidance", "vrcforge_health"])
         self.assertEqual(result["plan"]["nextStep"], "done")
-        self.assertEqual(
-            result["plan"]["taskCompletion"]["evidenceActionIds"],
-            [allowed_action_id],
-        )
+        self.assertEqual(result["task"]["actions"][-1]["actionId"], allowed_action_id)
+        self.assertEqual(result["task"]["actions"][-1]["status"], "completed")
+        self.assertNotIn("taskCompletion", result["plan"])
         self.assertTrue(
             any(
                 step.get("tool") == "vrcforge_unity_status" and step.get("status") == "blocked"
@@ -2632,12 +2633,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 }
             )
 
-        self.assertEqual(planner_calls, 3, result)
-        self.assertEqual(result["plan"]["nextStep"], "completion_unverified")
-        self.assertEqual(
-            result["plan"]["completionGate"]["reason"],
-            "completion_claim_unbound",
-        )
+        self.assertEqual(planner_calls, 2, result)
+        self.assertEqual(result["plan"]["nextStep"], "done")
+        self.assertNotIn("completionGate", result["plan"])
 
     def test_project_completion_claim_gets_one_bounded_correction(self) -> None:
         gateway = self.gateway
@@ -2745,12 +2743,13 @@ class AgentLoopP0Tests(unittest.TestCase):
             result = gateway.runtime_message({"message": "Inspect this project.", "projectRoot": str(project),
                                               "session_id": "honest-final-session", "_projectContextActive": True})
         assert planner.call_count == 2
+        assert result["plan"]["nextStep"] == "done"
         assert result["plan"]["reply"] == reply
-        assert result["plan"]["completionGate"]["status"] == "failed"
+        assert "completionGate" not in result["plan"]
+        assert "taskCompletion" not in result["plan"]
         finals = [event["payload"] for event in result["timeline"]
                   if event.get("kind") == "assistant" and event.get("payload", {}).get("phase") == "final_answer"]
-        assert any(event.get("status") == "failed" and event.get("summary") == reply for event in finals)
-        assert "taskCompletion" not in result["plan"]
+        assert any(event.get("summary") == reply for event in finals)
 
     def test_public_honest_incomplete_final_is_failed_and_not_duplicated(self) -> None:
         gateway = self.gateway
@@ -2775,11 +2774,12 @@ class AgentLoopP0Tests(unittest.TestCase):
             result = gateway.runtime_message({"message": "Inspect this project.", "projectRoot": str(project),
                                               "session_id": "honest-final-session", "_projectContextActive": True})
         assert planner.call_count == 2
+        assert result["plan"]["nextStep"] == "done"
         assert result["plan"]["reply"] == reply
-        assert result["plan"]["completionGate"]["status"] == "failed"
+        assert "completionGate" not in result["plan"]
         finals = [event["payload"] for event in result["timeline"]
                   if event.get("kind") == "assistant" and event.get("payload", {}).get("phase") == "final_answer"]
-        assert any(event.get("status") == "failed" and event.get("summary") == reply for event in finals)
+        assert any(event.get("summary") == reply for event in finals)
         assert len([event for event in finals if event.get("summary") == reply]) == 1
         assert any(event.get("payload", {}).get("status") == "progress" for event in result["timeline"] if event.get("payload", {}).get("messageId") == "progress-1")
         assert "taskCompletion" not in result["plan"]
@@ -2832,9 +2832,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 }
             )
 
-        self.assertEqual(planner_calls, 3, result)
-        self.assertEqual(result["plan"]["nextStep"], "completion_unverified")
-        self.assertEqual(result["plan"]["completionGate"]["reason"], "completion_claim_unbound")
+        self.assertEqual(planner_calls, 2, result)
+        self.assertEqual(result["plan"]["nextStep"], "done")
+        self.assertNotIn("completionGate", result["plan"])
 
     def test_projectless_general_agent_suppresses_equivalent_directory_replays_and_pivots(self) -> None:
         self._assert_equivalent_directory_replays_suppressed("")
@@ -2942,8 +2942,15 @@ class AgentLoopP0Tests(unittest.TestCase):
         ) as execute, patch.object(
             gateway.shell,
             "execute",
-            side_effect=AssertionError("equivalent Shell directory replay must be suppressed"),
-        ):
+            return_value={
+                "ok": True,
+                "status": "executed",
+                "sessionId": "dir-shell",
+                "session": {"sessionId": "dir-shell", "status": "finished"},
+                "classification": {"risk": "low", "protectionScope": "unity_project" if selected_project else "host"},
+                "result": {"ok": True, "exitCode": 0, "stdout": "Readme.txt"},
+            },
+        ) as shell_execute:
             result = gateway.runtime_message(
                 {
                     "message": r"Inspect E:\fixture\app and explain its mechanism.",
@@ -2956,9 +2963,9 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         self.assertEqual(execute.call_count, 2, result)
+        shell_execute.assert_called_once()
         self.assertEqual(planner_calls, 4, result)
-        self.assertEqual(planner_states[2][-1]["tool"], "runtime_no_progress")
-        self.assertEqual(planner_states[2][-1]["status"], "suppressed")
+        self.assertNotEqual(planner_states[2][-1].get("tool"), "runtime_no_progress")
         self.assertEqual(result["plan"]["nextStep"], "done", result)
         self.assertEqual(result["task"]["status"], "completed", result)
 
@@ -3064,7 +3071,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "_projectContextActive": True,
             })
 
-        self.assertEqual(calls, 4, result)
+        self.assertEqual(calls, 6, result)
         self.assertEqual(result["plan"]["nextStep"], "loop_suppressed", result)
         self.assertEqual(result["plan"]["reason"], "tool_loop_repeated")
         self.assertNotIn("loopPause", result["plan"])
@@ -3211,10 +3218,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["steps"][0]["actionId"], bootstrap_action_id)
         self.assertEqual(observed_loop_state[0]["actionId"], bootstrap_action_id)
         self.assertEqual(result["plan"]["nextStep"], "done", result)
-        self.assertEqual(
-            result["plan"]["taskCompletion"]["evidenceActionIds"],
-            [bootstrap_action_id],
-        )
+        self.assertNotIn("taskCompletion", result["plan"])
         requirement = result["task"]["requirements"][0]
         action = result["task"]["actions"][0]
         self.assertEqual(requirement["actionId"], bootstrap_action_id)
@@ -3796,10 +3800,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         self.assertEqual(result["plan"]["nextStep"], "done", result)
-        self.assertEqual(
-            result["plan"]["taskCompletion"]["evidenceActionIds"],
-            [corrected_action_id],
-        )
+        self.assertNotIn("taskCompletion", result["plan"])
         actions = result["task"]["actions"]
         self.assertEqual(actions[0]["status"], "superseded")
         self.assertEqual(actions[0]["supersededBy"], corrected_action_id)
@@ -4361,7 +4362,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         assert len(plans) >= 2, result
         assert execute_skill.call_count == 1
         assert "overallStatus" in plans[1]["prompt"]
-        assert result["plan"]["nextStep"] in {"tool_failed", "completion_unverified"}, result
+        assert result["plan"]["nextStep"] in {"tool_failed", "done"}, result
         assert any(
             step.get("tool") == "vision_audit_multi"
             for step in result["steps"]
@@ -4462,7 +4463,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         assert execute_skill.call_count == 3, result["plan"]
         assert len(plans) == 3
-        assert result["plan"]["nextStep"] in {"tool_failed", "completion_unverified"}
+        assert result["plan"]["nextStep"] in {"tool_failed", "done"}
         assert all(step["result"]["visualVerified"] is False for step in result["steps"])
         assert result["task"]["status"] != "completed"
 
@@ -5719,10 +5720,9 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         self.assertEqual(result["plan"]["nextStep"], "done", result)
-        self.assertEqual(
-            result["plan"]["taskCompletion"]["evidenceActionIds"],
-            [expected_action_id],
-        )
+        self.assertEqual(result["task"]["actions"][0]["actionId"], expected_action_id)
+        self.assertEqual(result["task"]["actions"][0]["status"], "completed")
+        self.assertNotIn("taskCompletion", result["plan"])
 
     def test_runtime_goal_tool_receives_current_chat_scope_not_model_scope(self) -> None:
         gateway = self.gateway

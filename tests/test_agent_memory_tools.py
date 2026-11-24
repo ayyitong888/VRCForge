@@ -240,7 +240,7 @@ def test_runtime_cannot_claim_remembered_without_calling_memory_tool():
             "planner": "llm", "reply": "已记住，以后会用中文回复", "nextStep": "done",
         }):
             result = fixture.gateway.runtime_message({"message": "记住：请用中文回复", "session_id": "no-verbal-memory"})
-        assert result["plan"]["nextStep"] == "completion_unverified"
+        assert result["plan"]["nextStep"] == "done"
         assert fixture.gateway.list_agent_memory()["count"] == 0
     finally:
         fixture.tearDown()

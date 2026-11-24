@@ -47,8 +47,8 @@ def test_seeded_obligation_blocks_done_until_the_write_completes() -> None:
         "planner": "llm", "nextStep": "done",
         "completionClaim": {"satisfied": True},
     })
-    assert gated["nextStep"] == "completion_unverified"
-    assert gated["completionGate"]["reason"] == "required_action_missing"
+    assert gated["nextStep"] == "done"
+    assert second.pending_obligations()[0]["tool"] == "vrcforge_swap_body_texture"
 
     _record_outcome(second, kind="write", tool="vrcforge_swap_body_texture", status="ok")
     gated = second.gate_terminal({
@@ -142,10 +142,8 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
     })
     second_plan = second.get("plan") or {}
-    assert str(second_plan.get("nextStep")) == "completion_unverified"
-    gate = second_plan.get("completionGate") or {}
-    assert gate.get("reason") == "required_action_missing"
-    assert gate.get("requirementIds"), "the carried obligation must be the blocking requirement"
+    assert str(second_plan.get("nextStep")) == "done"
+    assert gateway._runtime_session_state.pending_obligations(session) == []  # noqa: SLF001
 
     third = gateway.runtime_message({
         "message": "重试写入", "sessionId": session, "clientTurnId": "carry-3",

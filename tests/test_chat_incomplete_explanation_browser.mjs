@@ -12,7 +12,7 @@ const original = replay ? JSON.parse(await readFile(`${replay}/model-final-plan.
 const response = replay ? JSON.parse(await readFile(`${replay}/receipt.json`, 'utf8')).response : {
   sessionId: 'fixture', clientTurnId: 'fixture-turn', steps: [], timeline: [], plan: {},
 };
-response.plan = { ...response.plan, ...original, nextStep: 'completion_unverified', completionGate: { status: 'failed' } };
+response.plan = { ...response.plan, ...original, nextStep: 'done', completionGate: { status: 'failed' } };
 response.timeline = [{ id: 'final', sequence: 1, kind: 'assistant', timestamp: '2026-01-01T00:00:00Z',
   payload: { summary: original.reply, status: 'failed', phase: 'final_answer' } }];
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `

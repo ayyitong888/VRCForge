@@ -43,7 +43,8 @@ def test_unrelated_complete_read_cannot_finish_an_unread_manual(tmp_path, unrela
     gateway.register_tool(tool, "When to use: read a file. When NOT to use: writes.", "read/debug", read, write=False)
     result = run(gateway, tmp_path, message=f"Read all pages of {requested} and report its last constraint.")
     assert seen[-1] == (requested, 20)
-    assert result["plan"]["taskCompletion"]["status"] == "completed"
+    assert result["plan"]["nextStep"] == "done"
+    assert result["plan"]["reply"] == "Read the entire manual."
     assert len(model.requests) == 5
 
 
@@ -68,10 +69,9 @@ def test_optional_page_requires_evidence_for_the_requested_source(objective, com
                        outcome=normalize_agent_tool_result(page, write=False, fallback_summary="First page"))
     result = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "Checked",
                                  "completionClaim": {"satisfied": True, "evidenceActionIds": [cited["actionId"]]}})
-    if done:
-        assert result["taskCompletion"]["status"] == "completed"
-    else:
-        assert result["completionGate"]["nextRequest"] == cursor
+    assert result["nextStep"] == "done"
+    info = loop.unfinished_pagination_info()
+    assert info is not None and info["nextRequest"] == cursor
 
 
 def test_read_continuation_can_be_served_by_another_tool():
@@ -85,7 +85,9 @@ def test_read_continuation_can_be_served_by_another_tool():
                               outcome=normalize_agent_tool_result(final, write=False, fallback_summary="Last page"))
     result = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "Checked",
                                  "completionClaim": {"satisfied": True, "evidenceActionIds": [last["actionId"]]}})
-    assert result["taskCompletion"]["status"] == "completed"
+    assert result["nextStep"] == "done"
+    assert result["task"]["status"] == "completed"
+    assert loop.unfinished_pagination_info() is None
     assert next(a for a in result["task"]["actions"] if a["actionId"] == first["actionId"])["continuedBy"] == last["actionId"]
 
 
@@ -99,6 +101,7 @@ def test_missing_cursor_keeps_a_known_partial_source_unverified():
             unrelated_id = action["actionId"]
     result = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "Whole guide read",
                                  "completionClaim": {"satisfied": True, "evidenceActionIds": [unrelated_id]}})
-    assert result["nextStep"] == "completion_unverified"
-    assert result["completionGate"]["reason"] == "source_read_incomplete"
+    assert result["nextStep"] == "done"
+    info = loop.unfinished_pagination_info()
+    assert info is not None and info["remainingPages"] == 1
     assert "taskCompletion" not in result

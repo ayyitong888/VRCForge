@@ -128,7 +128,6 @@ def load_agent_harness_matrix(path: Path) -> dict[str, Any]:
             "failed",
             "needs_user_action",
             "running",
-            "completion_unverified",
         }:
             raise AgentHarnessError(f"loop case {case_id} has invalid expectedTaskStatus")
     for case in chain_cases:
@@ -172,7 +171,6 @@ def load_agent_harness_matrix(path: Path) -> dict[str, Any]:
             "failed",
             "needs_user_action",
             "running",
-            "completion_unverified",
         }:
             raise AgentHarnessError(f"chain case {case_id} has invalid expectedTaskStatus")
     return value

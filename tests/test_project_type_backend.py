@@ -186,7 +186,7 @@ def test_general_project_shell_uses_workspace_without_claiming_unity_root(tmp_pa
         }
     )
 
-    assert result["plan"]["nextStep"] in {"done", "completion_unverified"}, result
+    assert result["plan"]["nextStep"] == "done", result
     assert shell_payload["projectRoot"] == ""
     assert Path(str(shell_payload["workspace_root"])) == tmp_path.resolve()
     assert Path(str(shell_payload["cwd"])) == tmp_path.resolve()

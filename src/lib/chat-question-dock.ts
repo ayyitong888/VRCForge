@@ -13,7 +13,7 @@ function assistantUtterances(conversation: ConversationItem[], sessionId: string
   const utterances = new Map<string, Utterance>();
   const collect = (event: AssistantEvent, owner: string): Utterance | undefined => {
     if (event.kind !== "assistant" || (sessionId && event.sessionId && event.sessionId !== sessionId)
-      || event.payload?.status === "completion_unverified" || isCancellationMarkerTimelineEvent(event)) return;
+      || isCancellationMarkerTimelineEvent(event)) return;
     const text = event.payload?.summary?.trim();
     if (!text) return;
     const turn = event.clientTurnId || owner || event.turnId || "";

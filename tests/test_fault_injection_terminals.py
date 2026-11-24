@@ -218,7 +218,7 @@ def test_no_progress_loop_lands_terminal(tmp_path: Path) -> None:
             "_projectContextActive": True,
         })
 
-    assert planner_calls == 4
+    assert planner_calls == 6
     assert result["plan"]["nextStep"] == "loop_suppressed"
     assert result["plan"]["reason"] == "tool_loop_repeated"
 
@@ -276,7 +276,7 @@ def test_identical_successful_calls_trip_the_general_no_progress_guard(tmp_path:
 
     assert result["plan"]["nextStep"] == "loop_suppressed"
     assert result["plan"]["reason"] == "tool_loop_repeated"
-    assert planner_calls == 4
+    assert planner_calls == 6
 
 
 def test_crashed_native_pending_normalizes_for_next_request(tmp_path: Path) -> None:

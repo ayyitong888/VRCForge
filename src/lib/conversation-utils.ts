@@ -320,16 +320,13 @@ export function agentReplyPreviewText(response: AgentRuntimeResponse): string {
   const assistantEntries = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
     .filter((entry) => entry.type === "assistant");
   const spoken = assistantEntries.filter((entry) => (
-    entry.status !== "completion_unverified"
-    && !["cancelled", "canceled"].includes(entry.status.toLowerCase())
+    !["cancelled", "canceled"].includes(entry.status.toLowerCase())
     && !isCancellationMarkerAssistantText(entry.text)
   ));
   const final = [...spoken].reverse().find(isFinalAssistantPresentationEntry);
   if (final) return final.text;
-  const hasUnacceptedFinal = assistantEntries.some((entry) => entry.status === "completion_unverified");
   const publicMessages = (response.plan?.publicMessages || [])
-    .filter((message) => !isCancellationMarkerAssistantText(message.text)
-      && (!hasUnacceptedFinal || message.phase !== "final_answer"));
+    .filter((message) => !isCancellationMarkerAssistantText(message.text));
   const finalMessage = [...publicMessages].reverse().find((message) => message.phase === "final_answer");
   if (finalMessage) return finalMessage.text;
   const terminalStatuses = [response.status, response.plan?.nextStep]
@@ -337,8 +334,7 @@ export function agentReplyPreviewText(response: AgentRuntimeResponse): string {
   const isFailedTerminal = terminalStatuses.some((status) => status === "failed" || status.endsWith("_failed"))
     || Boolean(response.plan?.plannerFailure);
   const reply = String(response.plan?.reply || "").trim();
-  if (reply && !isCancellationMarkerAssistantText(reply)
-    && !hasUnacceptedFinal && !isFailedTerminal) return reply;
+  if (reply && !isCancellationMarkerAssistantText(reply) && !isFailedTerminal) return reply;
   return spoken.at(-1)?.text || publicMessages.at(-1)?.text || "";
 }
 
@@ -360,9 +356,6 @@ export function visibleAgentDialogueText(response: AgentRuntimeResponse): string
   // Cancellation cannot roll back completed effects: keep the marker, the
   // model's own words, and the executed work instead of a bare placeholder.
   if (isCancelledRuntimeResponse(response) || placeholderFinal) return cancelledAgentDialogueText(response);
-  const hasUnacceptedFinal = assistantEntries.some((entry) => entry.status === "completion_unverified");
-  // A durable unaccepted final must not reappear through the model-only fallback.
-  if (hasUnacceptedFinal) return "";
 
   const publicMessages = response.plan?.publicMessages || [];
   const finalMessage = [...publicMessages].reverse().find((message) => message.phase === "final_answer");
@@ -385,9 +378,6 @@ export function cancelledAgentReplyText(response: AgentRuntimeResponse): string 
   if (!reply || isCancellationMarkerAssistantText(reply)) return "";
   const assistantEntries = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
     .filter((entry) => entry.type === "assistant");
-  // A partial reply can survive Stop, but a proposed unaccepted final cannot
-  // bypass the completion guard through this legacy field.
-  if (assistantEntries.some((entry) => entry.status === "completion_unverified")) return "";
   if (assistantEntries.some((entry) => !["cancelled", "canceled"].includes(entry.status.toLowerCase())
     && entry.text.trim() === reply)) return "";
   return reply;
@@ -405,22 +395,18 @@ export function cancelledAgentDialogueText(
 ): string {
   const presentation = buildTimelinePresentation(materializeRuntimeTimeline(response));
   const assistantEntries = presentation.entries.filter((entry) => entry.type === "assistant");
-  const hasUnacceptedFinal = assistantEntries.some((entry) => entry.status === "completion_unverified");
   const sections: string[] = [];
   const marker = String(response?.plan?.summary || "").trim();
   if (marker) sections.push(marker);
-  // An unaccepted proposed final must never reappear through the reply field.
   const reply = String(response?.plan?.reply || "").trim();
-  if (reply && !hasUnacceptedFinal && !isCancellationMarkerAssistantText(reply)) sections.push(reply);
+  if (reply && !isCancellationMarkerAssistantText(reply)) sections.push(reply);
   if (includeSpoken) {
     // The model's own words before cancellation. Native protocols tag them
     // phase="commentary"; the legacy JSON planner projects them as unphased
-    // progress events. Phased finals, unaccepted finals, and cancellation
-    // markers never reappear here.
+    // progress events. Phased finals and cancellation markers never reappear here.
     const spoken = assistantEntries
       .filter((entry) => (
         entry.phase !== "final_answer"
-        && entry.status !== "completion_unverified"
         && !["cancelled", "canceled"].includes(entry.status.toLowerCase())
         && !isCancellationMarkerAssistantText(entry.text)
       ))
@@ -508,7 +494,6 @@ export function copyableAgentDialogueText(response: AgentRuntimeResponse): strin
   if (isCancelledRuntimeResponse(response)) {
     const spoken = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
       .filter((entry) => entry.type === "assistant"
-        && entry.status !== "completion_unverified"
         && !["cancelled", "canceled"].includes(entry.status.toLowerCase())
         && !isCancellationMarkerAssistantText(entry.text))
       .map((entry) => entry.type === "assistant" ? entry.text.trim() : "");

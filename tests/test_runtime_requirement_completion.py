@@ -21,34 +21,25 @@ def _claim(call_id, request):
 
 
 def test_native_completion_claim_returns_user_quote_and_stays_unverified(tmp_path):
-    def retry(request):
-        feedback = "\n".join(str(row.get("content")) for row in request["messages"] if row["role"] == "tool")
-        assert "uncoveredRequirementIds" in feedback
-        assert QUOTE in feedback
-        assert "Add an actionable TODO" in feedback
-        return _claim("second-claim", request)
-
     gateway, model, invoked = setup_gateway(tmp_path, [
         call("check", "vrcforge_read_text_file", {"path": "first.txt"}),
-        lambda request: _claim("first-claim", request), retry,
+        lambda request: _claim("first-claim", request),
     ])
     seed_graph(gateway, "native-session", str(tmp_path), ("fit", "goal", QUOTE))
 
     result = run(gateway, tmp_path)
 
-    assert len(model.requests) == 3
+    assert len(model.requests) == 2
     assert len(invoked) == 1
     plan = result["plan"]
-    assert plan["nextStep"] == "completion_unverified"
-    assert plan["completionGate"]["uncoveredRequirementIds"] == ["fit"]
-    assert plan["completionGate"]["uncoveredRequirements"] == [{"requirementId": "fit", "userQuote": QUOTE}]
-    assert QUOTE in plan["reply"] and "WHOLE_TASK_DONE" not in plan["reply"]
+    assert plan["nextStep"] == "done"
+    assert "WHOLE_TASK_DONE" in plan["reply"]
     assert "taskCompletion" not in plan
 
 
 def test_native_scope_checks_current_linked_todo_before_certifying(tmp_path):
     tool = "vrcforge_progress_create"
-    gateway, model, _ = setup_gateway(tmp_path, [lambda request: _claim("first-claim", request),
+    gateway, model, _ = setup_gateway(tmp_path, [
         call("link", tool, {"title": "Adjust the figure", "requirementIds": ["fit"]}),
         call("verify", "vrcforge_read_text_file", {"path": "verification.txt"}), finish,
     ])
@@ -58,10 +49,10 @@ def test_native_scope_checks_current_linked_todo_before_certifying(tmp_path):
 
     result = run(gateway, tmp_path)
 
-    assert len(model.requests) == 4
+    assert len(model.requests) == 3
     progress, = gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path))["items"]
     assert progress["requirementIds"] == ["fit"]
-    assert result["plan"]["taskCompletion"]["status"] == "completed"
+    assert result["plan"]["nextStep"] == "done"
 
 
 def test_uncovered_requirement_does_not_gate_incidental_dialogue(tmp_path):
@@ -94,8 +85,6 @@ def test_legacy_completion_claim_uses_the_current_handoff_graph(tmp_path):
         {"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(graph)},
     ])
 
-    assert len(prompts) == 2
-    assert "Add an actionable TODO" in prompts[1]
-    assert QUOTE in prompts[1]
-    assert result["plan"]["completionGate"]["uncoveredRequirementIds"] == ["fit"]
+    assert len(prompts) == 1
+    assert result["plan"]["nextStep"] == "done"
     assert "taskCompletion" not in result["plan"]

@@ -176,7 +176,7 @@ from external_tool_result_contract import (
 )
 from agent_budget_policy import freeze_agent_budget_policy
 from agent_general_no_progress import (
-    LOOP_REASONS, ToolLoopProgress, general_read_observation_key, tool_result_digest,
+    LOOP_REMINDER, LOOP_REASONS, ToolLoopProgress, general_read_observation_key, loop_stop_guidance,
 )
 from general_agent_tools import (
     _authorized_path as _general_authorized_path,
@@ -2269,10 +2269,47 @@ class AgentGateway:
     def runtime_sessions(self) -> AgentRuntimeSessionState:
         return self._runtime_session_state
 
+    @staticmethod
+    def session_read_only_error_payload(session_id: str = "") -> dict[str, Any]:
+        sid = str(session_id or "").strip()
+        link = f"session://{sid}" if sid else ""
+        return {
+            "schema": "vrcforge.runtime_error.v1",
+            "code": "session_context_read_only",
+            "causeCode": "session_context_read_only",
+            "status": "denied",
+            "reason": "session_context_read_only",
+            "message": "该会话压缩后上下文占用仍达到或超过 85%，已锁定为只读。",
+            "what": "拒绝了在只读会话中的发消息、答问或审批操作。",
+            "why": "该会话在上下文压缩后占用仍达到或超过 85%（session_context_read_only），已锁定为只读。",
+            "next": {
+                "action": "follow_instruction",
+                "instruction": (
+                    f"请新开一个会话，并通过会话链接（{link}）读取本会话后继续处理。"
+                    if link
+                    else "请新开一个会话，并通过会话链接读取本会话后继续处理。"
+                ),
+            },
+            "sessionId": sid,
+            "sessionLink": link,
+        }
+
     def require_writable_runtime_session(self, session_id: str) -> None:
         if self._runtime_session_state.session_is_read_only(session_id):
-            raise AgentGatewayError("session_context_read_only", status_code=409,
-                                    cause_code="session_context_read_only")
+            payload = self.session_read_only_error_payload(session_id)
+            raise AgentGatewayError(
+                "session_context_read_only",
+                status_code=409,
+                cause_code="session_context_read_only",
+                details=payload,
+            )
+
+    def _lock_session_read_only(self, session_id: str) -> None:
+        sid = str(session_id or "").strip()
+        if not sid:
+            return
+        self._runtime_session_state.mark_session_read_only(sid)
+        self.approval_transactions.deny_pending_approvals_for_session(sid, reason="会话已只读")
 
     def compact_native_session(
         self, session_id: str, project_root: str, *, trigger: str, phase: str,
@@ -2314,6 +2351,8 @@ class AgentGateway:
         if audit.get("applied") is not True:
             return {"ok": False, "summary": "", **audit,
                     **({"status": "no_content"} if audit.get("failureClass") == "no_compactable_history" else {})}
+        if audit.get("sessionReadOnly") is True:
+            self._lock_session_read_only(session_id)
         summary = next(row["content"] for row in replacement["messages"] if model_handoff_payload(row) is not None)
         return {"ok": True, "nativeApplied": True, **audit, "summary": summary}
 
@@ -6562,38 +6601,7 @@ class AgentGateway:
             }
 
         def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
-            gated = task_loop.gate_terminal(plan, read_continuation_allowed=read_continuation_allowed, require_completion_claim=bool(
-                prior_question_answers and any(
-                    step.get("actionId") and not step.get("historical") for step in steps
-                )
-            ))
-            if (plan.get("nextStep") != "done" or plan.get("planner") != "llm"
-                    or ensure_dict(plan.get("completionClaim")).get("satisfied") is not True
-                    or gated.get("nextStep") not in {"done", "completion_unverified"}):
-                return gated
-
-            graph = (self.runtime_sessions.native_handoff_graph(session_id, binding=native_binding)
-                     if native_binding else latest_handoff_graph(history))
-            if graph is None:
-                return gated
-            from agent_handoff_graph import handoff_view, project_requirement_tasks
-
-            todos = self._scoped_runtime_todos(session_id, project_root)
-            uncovered = handoff_view(project_requirement_tasks(graph, todos), todos).get("uncoveredRequirementIds", [])
-            if not uncovered:
-                return gated
-            requirements = [{"requirementId": node_id, "userQuote": graph["nodes"][node_id]["text"]}
-                            for node_id in uncovered]
-            reply = "The task still lacks actionable work for " + ", ".join(
-                f'“{requirement["userQuote"]}”' for requirement in requirements
-            ) + "."
-            gated.pop("taskCompletion", None)
-            return {
-                **gated, "summary": reply, "reply": reply, "continueLoop": False,
-                "nextStep": "completion_unverified", "task": task_loop.snapshot("completion_unverified"),
-                "completionGate": {"status": "failed", "reason": "uncovered_user_requirements",
-                                   "uncoveredRequirementIds": uncovered, "uncoveredRequirements": requirements},
-            }
+            return task_loop.gate_terminal(plan, read_continuation_allowed=read_continuation_allowed)
 
         if native_binding and question_reply_turn and continuation_observation:
             self._runtime_session_state.append_native_user(
@@ -7149,24 +7157,49 @@ class AgentGateway:
         repeated_failure_guard = RepeatedFailureGuard()
         tool_loop_progress = ToolLoopProgress(project_root)
         loop_reminder_pending = ""
-        last_directory: tuple[str, str, str] | None = None
-        last_effect_receipt: tuple[str, str | None] | None = None
+        last_effect_receipt: tuple[str, Any] | None = None
         continued_execution = ensure_dict(continuation.get("execution"))
         continued_kind = continuation_context.get("kind")
         if continuation_completion.get("status") == "completed" and continued_kind in {"write", "shell"}:
-            # A resumed receipt only needs a digest if the model asks to replay it.
-            last_effect_receipt = (str(continuation_context.get("requestedActionId") or ""), None)
+            last_effect_receipt = (str(continuation_context.get("requestedActionId") or ""), continued_execution.get("result"))
 
-        def detect_tool_loop(plan: dict[str, Any], **call: Any) -> dict[str, Any] | None:
+        def detect_tool_loop(
+            plan: dict[str, Any],
+            *,
+            tool: str,
+            arguments: Any,
+            result: Any,
+            status: str = "",
+            polling: bool = False,
+            diagnostic_fields: tuple[str, ...] = (),
+        ) -> dict[str, Any] | None:
             nonlocal loop_reminder_pending
-            reason = tool_loop_progress.record(**call)
-            if not reason:
+            action = tool_loop_progress.record(
+                tool=tool,
+                arguments=arguments,
+                result=result,
+                status=status,
+                polling=polling,
+                diagnostic_fields=diagnostic_fields,
+            )
+            if action == "remind":
+                loop_reminder_pending = "tool_loop_repeated"
                 return None
-            if not tool_loop_progress.reminded_reason:
-                loop_reminder_pending = reason
-                return None
-            return {**plan, "nextStep": "loop_suppressed", "continueLoop": False,
-                    "reason": reason, "reply": LOOP_REASONS[reason]}
+            if action == "stop":
+                guidance = loop_stop_guidance(tool)
+                reply_text = f"{guidance['what']} {guidance['why']} {guidance['next']}"
+                return {
+                    **plan,
+                    "nextStep": "loop_suppressed",
+                    "continueLoop": False,
+                    "reason": "tool_loop_repeated",
+                    "what": guidance["what"],
+                    "why": guidance["why"],
+                    "next": guidance["next"],
+                    "summary": guidance["what"],
+                    "reply": reply_text,
+                }
+            return None
 
         poll_times: dict[tuple[str, str], tuple[float, float]] = {}
         shell_scope_denials = 0
@@ -7298,8 +7331,7 @@ class AgentGateway:
         runtime_compaction: dict[str, Any] | None = None
         runtime_compaction_attempted = False
         planner_argument_failures = 0
-        completion_claim_correction_attempted = False
-        offered_continuation_requests: set[str] = set()
+        reminded_pagination_ids: set[str] = set()
         visual_correction_audits: list[Mapping[str, Any]] = []
         visual_correction_started_at: float | None = None
         unresolved_planner_argument_failure: dict[str, Any] | None = None
@@ -7360,9 +7392,11 @@ class AgentGateway:
             tool_name: str,
             action_id: str,
             validation: dict[str, Any],
+            in_batch: bool = False,
         ) -> bool:
             nonlocal planner_argument_failures, unresolved_planner_argument_failure
-            planner_argument_failures = native_turn.count_argument_failure(planner_argument_failures)
+            if not in_batch:
+                planner_argument_failures = native_turn.count_argument_failure(planner_argument_failures)
             issues = redact_sensitive([
                 {
                     "path": summarize_text(str(item.get("path") or ""), 120),
@@ -7382,11 +7416,11 @@ class AgentGateway:
             recovery = tool_argument_recovery(issues)
             if action_kind != "write" and isinstance(validation.get("nextRequest"), dict):
                 recovery["nextRequest"] = redact_sensitive(validation["nextRequest"])
-            invalid_status = "not_executed" if action_kind == "write" else "failed"
+            invalid_status = "not_executed" if (action_kind == "write" or in_batch) else "failed"
             outcome = normalize_agent_tool_result(
                 {
                     **recovery,
-                    "status": invalid_status,
+                    "status": "not_executed" if action_kind == "write" else "failed",
                     "error": {
                         "type": "input",
                         "code": "planner_invalid_response",
@@ -7401,7 +7435,7 @@ class AgentGateway:
                 fallback_summary=summary,
                 write=action_kind == "write",
             )
-            resolved_invalid_status = str(outcome.get("status") or invalid_status)
+            resolved_invalid_status = "not_executed" if in_batch else str(outcome.get("status") or invalid_status)
             loop_state.append(
                 {
                     "tool": tool_name,
@@ -7410,7 +7444,11 @@ class AgentGateway:
                     "status": resolved_invalid_status,
                     "result": {
                         "code": "planner_invalid_response",
+                        "status": resolved_invalid_status,
                         "summary": summary,
+                        "what": outcome.get("what") or f"{tool_name} 未执行，因为调用参数无效。",
+                        "why": outcome.get("why") or summary,
+                        "next": outcome.get("next") or "修正该调用的参数，不影响批内其他独立调用。",
                         **{key: value for key, value in recovery.items() if key != "status"},
                         **({"legalBlocks": list(validation["legalBlocks"])} if "legalBlocks" in validation else {}),
                     },
@@ -7427,19 +7465,23 @@ class AgentGateway:
                     "status": resolved_invalid_status,
                 }
             )
-            unresolved_planner_argument_failure = {
+            failure_info = {
                 "actionKind": action_kind,
                 "tool": tool_name,
                 "actionId": action_id,
                 "summary": summary,
                 "issues": issues,
             }
+            if not in_batch:
+                unresolved_planner_argument_failure = failure_info
             self.append_audit({
                 "event": "runtime_planner_argument_rejected",
                 "sessionId": session_id, "turnId": turn_id,
                 "clientTurnId": client_turn_id,
-                **unresolved_planner_argument_failure,
+                **failure_info,
             })
+            if in_batch:
+                return False
             return planner_argument_failures >= RUNTIME_PLANNER_ARGUMENT_MAX_ATTEMPTS
 
         def bind_action_arguments(action_kind: str, planned_tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -7853,7 +7895,7 @@ class AgentGateway:
                                          and compaction_result.get("sessionReadOnly") is True)
                 if compaction_result and compaction_result.get("applied") is True:
                     if session_read_only:
-                        self._runtime_session_state.mark_session_read_only(session_id)
+                        self._lock_session_read_only(session_id)
                     append_timeline_event("context_compaction", status="completed")
                 if session_read_only or compaction_blocked:
                     last_plan = {
@@ -7990,6 +8032,8 @@ class AgentGateway:
                 self._ensure_runtime_continuation_accepting()
             iterations += 1
             if native_compaction_applied:
+                if (native_turn.compaction or {}).get("sessionReadOnly") is True:
+                    self._lock_session_read_only(session_id)
                 append_timeline_event("context_compaction", status="completed")
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
@@ -8110,6 +8154,7 @@ class AgentGateway:
                         planner_argument_validation.get("actionId") or ""
                     ),
                     validation=planner_argument_validation,
+                    in_batch=bool(queued_native_action or native_turn.has_queued_calls),
                 )
                 if plan.get("enterExecution") is True:
                     enter_runtime_execution()
@@ -8230,35 +8275,27 @@ class AgentGateway:
                             + self.runtime_planner.complete_model_information(row, native_contract=True)
                         )
                     continue
-            continuation_request = completion_gate.get("nextRequest") if completion_gate.get("reason") == "tool_continuation_required" else None
-            continuation_key = json.dumps(continuation_request, sort_keys=True) if continuation_request else ""
-            uncovered_requirements = completion_gate.get("uncoveredRequirementIds")
-            needs_completion_claim_correction = bool(
+            pagination_info = task_loop.unfinished_pagination_info() if final_candidate else None
+            pagination_key = str((pagination_info or {}).get("actionId") or "")
+            needs_pagination_reminder = bool(
                 final_candidate
-                and (continuation_key not in offered_continuation_requests if continuation_key else not completion_claim_correction_attempted)
-                and (poll_target or continuation_request or uncovered_requirements or (
-                    not (ensure_dict(plan.get("completionClaim")).get("satisfied") is False and planner_reply)
-                    and task_loop.completed_action_ids() and completion_gate.get("reason") in {
-                    "completion_claim_unbound",
-                    "required_action_missing",
-                    "completion_evidence_missing",
-                }))
+                and pagination_info is not None
+                and pagination_key
+                and pagination_key not in reminded_pagination_ids
             )
             honest_failed_final = (
                 ensure_dict(plan.get("completionClaim")).get("satisfied") is False
                 and ensure_dict(assess_task_terminal(plan).get("completionGate")).get("status") == "failed"
             )
-            for public_message in public_messages:
-                message_phase = public_message.get("phase") or ""
-                append_timeline_event(
-                    "assistant", label="Assistant", summary=public_message["text"],
-                    status=("progress" if message_phase == "commentary" else
-                            "failed" if message_phase == "final_answer" and honest_failed_final else
-                            "completion_unverified" if message_phase == "final_answer" and (
-                                needs_completion_claim_correction or poll_target or continuation_request or uncovered_requirements
-                            ) else "done"),
-                    phase=message_phase, message_id=public_message["id"],
-                )
+            if not needs_pagination_reminder:
+                for public_message in public_messages:
+                    message_phase = public_message.get("phase") or ""
+                    append_timeline_event(
+                        "assistant", label="Assistant", summary=public_message["text"],
+                        status=("progress" if message_phase == "commentary" else
+                                "failed" if message_phase == "final_answer" and honest_failed_final else "done"),
+                        phase=message_phase, message_id=public_message["id"],
+                    )
             if not public_messages and planner_reply and any(
                 (
                     str(plan.get("shellCommand") or params.get("shell_command") or params.get("shellCommand") or "").strip(),
@@ -8348,64 +8385,37 @@ class AgentGateway:
                     f"{plan.get('skillTool')}::"
                     + json.dumps(plan.get("skillParams"), ensure_ascii=False, sort_keys=True, default=str),
                 )
-            elif needs_completion_claim_correction:
-                completed_action_ids = task_loop.completed_action_ids()
-                correction_summary = (
-                    "The completion gate has unresolved obligations. Inspect the task requirements; "
-                    "perform any remaining authorized actions or explain the specific blocker honestly. "
-                    "If complete: action=reply, completion_claim.satisfied=true and cite "
-                    "evidence_action_ids that establish the requested outcomes. "
-                    "Otherwise continue the remaining work or report the concrete blocker. "
-                    "action=correct retries failed tools only. Host binds IDs."
+            elif needs_pagination_reminder and pagination_info is not None:
+                cursor_val = pagination_info.get("cursor")
+                next_req = pagination_info.get("nextRequest")
+                rem_pages = int(pagination_info.get("remainingPages") or 1)
+                cursor_desc = (
+                    json.dumps(next_req, ensure_ascii=False)
+                    if next_req
+                    else json.dumps(cursor_val, ensure_ascii=False)
                 )
-                if poll_target:
-                    correction_summary = (
-                        "Poll the existing operation with its status tool. Do not restart it. Target: "
-                        + json.dumps(poll_target, ensure_ascii=False)
-                    )
-                elif continuation_request:
-                    correction_summary = (
-                        "The last tool returned " + str(completion_gate["status"]) + ". Continue from its exact "
-                        "receipt or page before claiming completion. Do not replay an unconfirmed write. "
-                        + json.dumps(continuation_request, ensure_ascii=False)
-                    )
-                elif uncovered_requirements:
-                    correction_summary = (
-                        "The whole task cannot be marked complete. Add an actionable TODO with requirementIds "
-                        "for each uncovered user requirement, carry out the authorized work and verify its result, "
-                        "or report the concrete blocker. " + json.dumps({
-                            "uncoveredRequirementIds": uncovered_requirements,
-                            "uncoveredRequirements": completion_gate["uncoveredRequirements"],
-                        }, ensure_ascii=False)
-                    )
+                reminder_summary = (
+                    f"分页结果还有约 {rem_pages} 页未读（cursor={cursor_desc}）。"
+                    "你可以调用读取工具继续查看下一页，也可以选择直接回复用户（直接回复将在回复下方注明剩余未读页数）。"
+                )
                 loop_state.append(
                     {
-                        "tool": "runtime_completion_gate",
+                        "tool": "runtime_pagination_reminder",
                         "kind": "verification",
-                        "status": "needs_correction",
+                        "status": "reminded",
                         "outcome": {
-                            "status": "needs_correction",
-                            "summary": correction_summary,
-                            "nextAction": continuation_request or ({"kind": "poll", "target": poll_target} if poll_target else {
-                                "kind": "reply_completion_claim",
-                                "requiredEvidenceActionIds": completed_action_ids,
-                                **({"uncoveredRequirementIds": uncovered_requirements,
-                                    "uncoveredRequirements": completion_gate["uncoveredRequirements"]}
-                                   if uncovered_requirements else {}),
-                            }),
-                            "verification": {
-                                "state": "not_required",
-                                "checks": [],
-                            },
+                            "status": "ok",
+                            "summary": reminder_summary,
+                            "cursor": cursor_val,
+                            "remainingPages": rem_pages,
+                            **({"nextAction": next_req, "nextRequest": next_req} if next_req else {}),
+                            "verification": {"state": "not_required", "checks": []},
                         },
                     }
                 )
                 if native_binding and not plan.get("nativeCallIds"):
-                    native_turn.append_hidden("Runtime completion feedback (data): " + correction_summary)
-                if continuation_key:
-                    offered_continuation_requests.add(continuation_key)
-                else:
-                    completion_claim_correction_attempted = True
+                    native_turn.append_hidden("Runtime pagination notice (data): " + reminder_summary)
+                reminded_pagination_ids.add(pagination_key)
                 continue
             else:
                 # 没有工具动作（终止答复 / 未连接 / 让用户选模型）→ 结束本轮。
@@ -8524,6 +8534,7 @@ class AgentGateway:
                             planned_arguments,
                         ),
                         validation=execution_argument_validation,
+                        in_batch=bool(queued_native_action or native_turn.has_queued_calls),
                     )
                     if correction_exhausted:
                         last_plan = {
@@ -8572,32 +8583,19 @@ class AgentGateway:
                     last_plan = {**plan, "nextStep": "cancelled", "continueLoop": False}
                     break
                 poll_times[poll_key] = (started, time.monotonic())
-            directory_key = general_read_observation_key(kind=action_kind, tool=planned_tool, arguments=planned_arguments)
-            equivalent_directory = bool(
-                directory_key and last_directory and directory_key == last_directory[0]
-                and planned_action_id != last_directory[1]
-            )
             duplicate_effect = bool(last_effect_receipt and planned_action_id == last_effect_receipt[0])
-            if not polling and (duplicate_effect or equivalent_directory):
+            if not polling and duplicate_effect:
                 # Preserve the effect boundary for an already-completed write or
                 # Shell command. Its replay receives evidence, not a second write.
                 summary = "The same operation already completed. Use its receipt or inspect the result."
                 loop_state.append({"tool": "runtime_no_progress", "kind": "verification", "status": "suppressed",
                                    "result": {"summary": summary}, "actionId": planned_action_id})
-                if equivalent_directory:
-                    receipt_digest = last_directory[2]
-                else:
-                    receipt_digest = last_effect_receipt[1]
-                    if receipt_digest is None:
-                        receipt_digest = tool_result_digest(
-                            continued_execution.get("result"),
-                            diagnostic_fields=planned_definition.progress_diagnostic_fields if planned_definition else (),
-                        )
-                        last_effect_receipt = (planned_action_id, receipt_digest)
                 pause_plan = detect_tool_loop(
-                    plan, action_id=loop_action_id, arguments=execution_arguments,
-                    result_digest=receipt_digest,
-                    effect="",
+                    plan,
+                    tool=planned_tool,
+                    arguments=execution_arguments,
+                    result=last_effect_receipt[1] if last_effect_receipt else None,
+                    diagnostic_fields=planned_definition.progress_diagnostic_fields if planned_definition else (),
                 )
                 if pause_plan:
                     last_plan = pause_plan
@@ -9744,42 +9742,24 @@ class AgentGateway:
                 break
             result_value = step_payload.get("result")
             diagnostic_fields = tool_definition.progress_diagnostic_fields if tool_definition else ()
-            receipt_digest = None
-            if not polling and task_action.get("runtimeStatus") != "polling":
-                effect = ""
-                if task_action.get("status") == "completed" and step_outcome_status == "ok":
-                    if process_observation:
-                        effect = "read"
-                    elif action_kind == "write" or (tool_definition and tool_definition.write):
-                        effect = "write"
-                    elif action_kind == "skill":
-                        effect = "read"
-                if result_value is not None:
-                    receipt_digest = tool_result_digest(result_value, diagnostic_fields=diagnostic_fields)
-                pause_plan = detect_tool_loop(
-                    plan,
-                    action_id=loop_action_id, arguments=execution_arguments,
-                    result_digest=receipt_digest or tool_result_digest(step_payload.get("error") or step_outcome_status),
-                    effect=effect,
-                    committed=effect == "write" and (
-                        ensure_dict(result_value).get("committed") is True
-                        or ensure_dict(step_outcome.get("verification")).get("state") == "passed"
-                    ),
-                )
-                if pause_plan:
-                    last_plan = pause_plan
-                    break
+            is_polling_step = polling or task_action.get("runtimeStatus") == "polling"
+            pause_plan = detect_tool_loop(
+                plan,
+                tool=step_tool,
+                arguments=execution_arguments,
+                result=result_value if result_value is not None else (step_payload.get("error") or step_outcome_status),
+                status=str(step_payload.get("status") or step_outcome_status or ""),
+                polling=is_polling_step,
+                diagnostic_fields=diagnostic_fields,
+            )
+            if pause_plan:
+                last_plan = pause_plan
+                break
             if not step_failure_class:
                 cache_effect = not process_observation and (
                     action_kind in {"write", "shell"} or (tool_definition and tool_definition.write)
                 )
-                last_directory = last_effect_receipt = None
-                if directory_key or cache_effect:
-                    receipt_digest = receipt_digest or tool_result_digest(result_value, diagnostic_fields=diagnostic_fields)
-                    if directory_key:
-                        last_directory = (directory_key, planned_action_id, receipt_digest)
-                    if cache_effect:
-                        last_effect_receipt = (planned_action_id, receipt_digest)
+                last_effect_receipt = (planned_action_id, result_value) if cache_effect else None
         reasoning_trace = ensure_dict(reasoning_trace)
         context_usage = ensure_dict(context_usage)
         observed_context_usage = deepcopy(context_usage)
@@ -10039,21 +10019,39 @@ class AgentGateway:
             top_plan["visionStatus"] = vision_payload.get("status")
 
         final_reply = str(top_plan.get("reply") or "").strip()
+        pagination_footer = ""
+        if str(top_plan.get("nextStep") or "") == "done":
+            unread_pagination = task_loop.unfinished_pagination_info()
+            if unread_pagination is not None:
+                pagination_footer = f"还有 {unread_pagination['remainingPages']} 页没读"
+                if pagination_footer not in final_reply:
+                    final_reply = f"{final_reply}\n\n{pagination_footer}".strip() if final_reply else pagination_footer
+                    top_plan["reply"] = final_reply
+                    for public_msg in ensure_list(top_plan.get("publicMessages")):
+                        if isinstance(public_msg, dict) and public_msg.get("phase") == "final_answer":
+                            msg_text = str(public_msg.get("text") or "").rstrip()
+                            if pagination_footer not in msg_text:
+                                public_msg["text"] = f"{msg_text}\n\n{pagination_footer}".strip() if msg_text else pagination_footer
         final_reply_status = (
             "failed"
             if ensure_dict(top_plan.get("completionGate")).get("status") == "failed" and (
                 ensure_dict(top_plan.get("completionClaim")).get("satisfied") is False
-                or ensure_dict(top_plan.get("completionGate")).get("reason") == "uncovered_user_requirements"
             )
             else str(top_plan.get("nextStep") or "done")
         )
-        public_final_already_emitted = any(
-            event.get("kind") == "assistant"
-            and event.get("payload", {}).get("summary") == final_reply
-            and event.get("payload", {}).get("status") == final_reply_status
-            and event.get("payload", {}).get("messageId")
-            for event in timeline
-        )
+        public_final_already_emitted = False
+        for event in timeline:
+            if (
+                event.get("kind") == "assistant"
+                and event.get("payload", {}).get("status") == final_reply_status
+                and event.get("payload", {}).get("messageId")
+            ):
+                if pagination_footer and pagination_footer not in str(event.get("payload", {}).get("summary") or ""):
+                    base_summary = str(event["payload"].get("summary") or "").rstrip()
+                    event["payload"]["summary"] = f"{base_summary}\n\n{pagination_footer}".strip() if base_summary else pagination_footer
+                if event.get("payload", {}).get("summary") == final_reply:
+                    public_final_already_emitted = True
+                    break
         if top_plan.get("reason") == "native_final_answer_missing":
             # A stopped turn without a final answer is a runtime notice, not model text.
             top_plan["reply"] = ""
@@ -10339,7 +10337,7 @@ class AgentGateway:
         runtime_session_id = str(params.get("runtimeSessionId") or lane_id).strip()
         with self._lock:
             if self._runtime_session_state.session_is_read_only(runtime_session_id):
-                return {"ok": False, "accepted": False, "reason": "session_context_read_only"}
+                return {**self.session_read_only_error_payload(runtime_session_id), "ok": False, "accepted": False, "reason": "session_context_read_only"}
             return self._runtime_followup_queue.enqueue(
                 session_id=lane_id,
                 client_turn_id=str(params.get("clientTurnId") or params.get("client_turn_id") or ""),
@@ -11159,13 +11157,6 @@ class AgentGateway:
             if entry["status"] != "deleted" and all(evidence.get(str(index)) for index in range(len(checks))):
                 entry["status"] = "completed"
                 return None
-        if entry["status"] == "completed":
-            entry["status"] = "in_progress"
-            return {
-                "progressId": entry["progressId"],
-                "status": entry["status"],
-                "reason": "completion_receipt_missing" if checks else "completion_checks_required",
-            }
         return None
 
     def _scoped_runtime_todos(

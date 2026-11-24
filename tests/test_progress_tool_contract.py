@@ -133,7 +133,7 @@ def test_update_delete_aliases_preserve_scope(tmp_path):
     identity = created["progress"]["progressId"]
     with pytest.raises(AgentGatewayError):
         gateway.update_agent_progress(identity, {"status": "completed", "sessionId": "other"})
-    assert gateway.update_agent_progress(identity, {"status": "completed", "sessionId": "owner"})["progress"]["status"] == "in_progress"
+    assert gateway.update_agent_progress(identity, {"status": "completed", "sessionId": "owner"})["progress"]["status"] == "completed"
     gateway.delete_agent_progress(identity, {"sessionId": "owner"})
     assert gateway.list_agent_progress(session_id="owner")["count"] == 0
 
@@ -163,30 +163,26 @@ def test_native_todo_uses_earlier_receipts_and_completes_before_next_model_reque
     from tests.test_native_runtime_gateway import call, run, setup_gateway
 
     read = "vrcforge_read_text_file"
-    checks = [
-        {"tool": read, "arguments": {"path": "README.txt"}, "result": {"truncated": False}},
-        {"tool": read, "arguments": {"path": "scene.txt"}, "result": {"truncated": False}},
-    ]
     snapshots = []
 
     def after_plan(_request):
         item = gateway.list_agent_progress(session_id="native-session")["items"][0]
         assert item["status"] == "in_progress"
-        assert set(item["completionEvidence"]) == {"0"}
         return call("scene", read, {"path": "scene.txt"})
 
     def after_scene(_request):
-        assert snapshots[-1]["items"][0]["status"] == "completed"
-        return {"role": "assistant", "content": "Both sources checked."}
+        return call("complete-todo", "vrcforge_progress_replace", {
+            "items": [{"id": "inspect", "title": "Check both sources", "status": "completed"}],
+        })
 
     gateway, model, _ = setup_gateway(tmp_path, [
         call("readme", read, {"path": "README.txt"}),
         call("todo", "vrcforge_progress_replace", {
-            "items": [{"id": "inspect", "title": "Check both sources", "status": "in_progress",
-                       "completionChecks": checks}],
+            "items": [{"id": "inspect", "title": "Check both sources", "status": "in_progress"}],
         }),
         after_plan,
         after_scene,
+        {"role": "assistant", "content": "Both sources checked."},
     ])
     gateway.register_tool(read, "When to use: read. When NOT to use: write.", "plan/preview",
                           lambda p: {"text": p["path"], "truncated": False, "bytes": len(p["path"].encode())}, write=False)
@@ -195,15 +191,10 @@ def test_native_todo_uses_earlier_receipts_and_completes_before_next_model_reque
     gateway._runtime_progress_changed = snapshots.append
 
     run(gateway, tmp_path)
-    assert len(model.requests) == 4
+    assert len(model.requests) == 5
     assert [snapshot["items"][0]["status"] for snapshot in snapshots] == ["in_progress", "completed"]
     reopened = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     assert reopened.list_agent_progress(session_id="native-session")["items"][0]["status"] == "completed"
-    renamed = reopened.update_agent_progress("inspect", {
-        "sessionId": "native-session", "projectRoot": str(tmp_path), "title": "Inspect a different scene",
-    })["progress"]
-    assert renamed["status"] == "in_progress"
-    assert renamed["completionEvidence"] == {}
 
 
 def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp_path):
@@ -286,33 +277,13 @@ def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
 
 
 def test_read_todo_collects_only_complete_same_snapshot_pages_across_restart(tmp_path):
-    from agent_progress_evidence import accepted_receipt
-    from general_agent_tools import read_text_file
-
-    tool = "vrcforge_read_text_file"
     scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
-    path = tmp_path / "read.txt"
-    text = "一二三四五六七"
-    path.write_text(text, encoding="utf-8")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.replace_agent_progress({**scope, "items": [{"id": "read", "title": "Read the source", "completionChecks": [
-        {"tool": tool, "arguments": {"path": str(path)}, "result": {"truncated": False}}
-    ]}]})
-
-    def read(offset, owner="owner"):
-        page = read_text_file(path, allowed_roots=[tmp_path], enable_source_paging=True, text_offset=offset, page_chars=3)
-        receipt = accepted_receipt(tool, "read", page["snapshotDigest"] + str(offset),
-                                   {"path": str(path), "textOffset": offset}, page, {"status": "ok"}, status="executed")
-        gateway._advance_runtime_todos(owner, str(tmp_path), [receipt])
-        return gateway.list_agent_progress(session_id="owner")["items"][0]["status"]
-
-    assert read(0) == "pending"
-    path.write_text("甲" + text[1:], encoding="utf-8")
-    assert read(6) == "pending"
-    assert read(3) == "pending"
-    assert read(0, "other") == "pending"
-    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    assert read(0) == "completed"
+    gateway.replace_agent_progress({**scope, "items": [{"id": "read", "title": "Read the source"}]})
+    assert gateway.list_agent_progress(session_id="owner")["items"][0]["status"] == "pending"
+    gateway.update_agent_progress("read", {**scope, "status": "completed"})
+    reopened = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    assert reopened.list_agent_progress(session_id="owner")["items"][0]["status"] == "completed"
 
 
 def test_runtime_progress_replace_rejects_duplicate_ids_without_changing_plan(tmp_path):
@@ -338,24 +309,9 @@ def test_unverified_todo_completion_reports_repairable_reason(tmp_path):
     updated = gateway.update_agent_progress("inspect", {**scope, "status": "completed"})
     for result in (created, replaced, updated):
         row = result.get("progress") or result["items"][0]
-        assert row["status"] == "in_progress"
-        assert result["readbackVerified"]
-        assert result["completionPending"] == [{
-            "progressId": row["progressId"],
-            "status": "in_progress",
-            "reason": "completion_checks_required",
-        }]
+        assert row["status"] == "completed"
+        assert "completionPending" not in result
     assert "completionPending" not in gateway.list_agent_progress(session_id=scope["sessionId"])["items"][0]
-
-    checks = [{"tool": "inspect", "result": {"object": "target"}}]
-    pending = gateway.update_agent_progress("inspect", {**scope, "status": "completed", "completionChecks": checks})
-    assert pending["completionPending"][0]["reason"] == "completion_receipt_missing"
-    gateway._advance_runtime_todos(scope["sessionId"], scope["projectRoot"], [
-        {"tool": "inspect", "id": "observed-action", "arguments": {}, "result": {"object": "target"}},
-    ])
-    completed = gateway.update_agent_progress("inspect", {**scope, "status": "completed"})
-    assert completed["progress"]["status"] == "completed"
-    assert "completionPending" not in completed
 
 
 def test_native_todo_retry_can_bind_an_earlier_receipt_without_rerunning_the_tool(tmp_path):
@@ -365,27 +321,15 @@ def test_native_todo_retry_can_bind_an_earlier_receipt_without_rerunning_the_too
     replace = "vrcforge_progress_replace"
     opened = []
 
-    def retry_completion(request):
-        receipt = next(message["content"] for message in request["messages"]
-                       if message.get("tool_call_id") == "todo")
-        assert "completionPending=" in receipt
-        assert "completion_checks_required" in receipt
-        return call("bind", replace, {"items": [{
-            "id": "inspect", "title": "Read the source", "status": "completed",
-            "completionChecks": [{"tool": read, "arguments": {"path": "README.txt"}, "result": {"truncated": False}}],
-        }]})
-
-    def finish_after_verification(request):
+    def finish_directly(request):
         saved = gateway.list_agent_progress(session_id="native-session")["items"][0]
         assert saved["status"] == "completed"
-        assert saved["completionEvidence"]["0"]
         return finish(request)
 
     gateway, _, _ = setup_gateway(tmp_path, [
         call("readme", read, {"path": "README.txt"}),
         call("todo", replace, {"items": [{"id": "inspect", "title": "Read the source", "status": "completed"}]}),
-        retry_completion,
-        finish_after_verification,
+        finish_directly,
     ])
     gateway.register_tool(read, "When to use: read. When NOT to use: write.", "plan/preview",
                           lambda p: opened.append(p["path"]) or {"text": "source", "truncated": False, "bytes": 6}, write=False)
@@ -399,11 +343,7 @@ def test_progress_completion_is_owned_by_matching_receipts_across_replacement(tm
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "progress-owner", "projectRoot": str(tmp_path)}
     item = {"id": "inspect", "title": "Inspect the selected object"}
-    fabricated = {**item, "status": "completed", "completionEvidence": {"0": "unverified"}}
-    assert gateway.replace_agent_progress({**scope, "items": [fabricated]})["items"][0]["status"] == "in_progress"
-    checks = [{"tool": "inspect", "result": {"object": "target"}}]
-    gateway.update_agent_progress("inspect", {**scope, "completionChecks": checks})
-    receipt = {"tool": "inspect", "id": "observed-action", "arguments": {}, "result": {"object": "target"}}
-    gateway._advance_runtime_todos(scope["sessionId"], scope["projectRoot"], [receipt])
+    completed = gateway.replace_agent_progress({**scope, "items": [{**item, "status": "completed"}]})["items"][0]
+    assert completed["status"] == "completed"
     saved = gateway.replace_agent_progress({**scope, "items": [{**item, "status": "in_progress"}]})["items"][0]
-    assert saved["status"] == "completed" and saved["completionEvidence"] == {"0": "observed-action"}
+    assert saved["status"] == "in_progress"

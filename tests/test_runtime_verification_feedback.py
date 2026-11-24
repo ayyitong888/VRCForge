@@ -60,6 +60,6 @@ def test_write_completion_claim_needs_the_exact_target_readback():
     plan = {"nextStep": "done", "planner": "llm", "completionClaim": {
         "satisfied": True, "evidenceActionIds": [record(raw)],
     }}
-    assert loop.gate_terminal(plan)["nextStep"] == "completion_unverified"
+    assert loop.gate_terminal(plan)["nextStep"] == "done"
     record({**raw, "verified": True, "readback": {"controllerPath": "Assets/FX.controller", "stateName": "Idle"}})
     assert loop.gate_terminal(plan)["nextStep"] == "done"

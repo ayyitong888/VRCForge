@@ -121,11 +121,11 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
         later = client.post("/api/app/agent/compact", json=compact_body)
         assert later.status_code == 409 and later.json()["detail"]["code"] == "session_context_read_only"
         send = client.post("/api/app/agent/message", json={"session_id": "owner", "message": "Continue"})
-        assert send.status_code == 409 and send.json()["detail"] == "session_context_read_only"
+        assert send.status_code == 409 and send.json()["detail"]["code"] == "session_context_read_only"
         queue = client.post("/api/app/agent/runs/queue", json={
             "sessionId": "owner", "laneId": "owner-chat", "clientTurnId": "later", "message": "Continue",
         })
-        assert queue.status_code == 409 and queue.json()["detail"] == "session_context_read_only"
+        assert queue.status_code == 409 and queue.json()["detail"]["code"] == "session_context_read_only"
         read = client.get("/api/app/agent/session/owner")
         assert read.status_code == 200 and read.json()["session"]["sessionReadOnly"] is True
         assert len(prompts) == 1 and state.native_conversation("owner", binding=binding) == saved

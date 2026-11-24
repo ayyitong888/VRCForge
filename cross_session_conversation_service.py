@@ -710,7 +710,7 @@ class CrossSessionConversationService:
                 for row in public_messages
                 if isinstance(row, Mapping)
                 and str(row.get("phase") or "") in phases
-                and str(row.get("status") or "").casefold() not in {"cancelled", "canceled", "completion_unverified"}
+                and str(row.get("status") or "").casefold() not in {"cancelled", "canceled"}
                 and str(row.get("text") or "").strip()
             ]
             if chunks:
