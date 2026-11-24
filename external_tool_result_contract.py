@@ -175,6 +175,20 @@ def _norm_token(value: Any) -> str:
     return str(value or "").strip().casefold().replace("-", "_")
 
 
+def no_change_observation(view: Mapping[str, Any]) -> dict[str, Any]:
+    if view.get("changed") is not False and _norm_token(view.get("commitState")) != "no_change":
+        return {}
+    if view.get("preview") is True or view.get("readbackVerified") is False or readback_error(view) is not None:
+        return {}
+    for key in ("readback", "after", "observed", "currentValue", "before", "beforeSources", "readbackSettings"):
+        if key in view:
+            return {key: view[key]}
+    evidence = view.get("readbackEvidence")
+    if isinstance(evidence, Mapping) and set(evidence) - {"readbackVerified", "persistedReadback", "inMemoryReadback", "truncated"}:
+        return dict(evidence)
+    return {}
+
+
 def readback_error(view: Mapping[str, Any]) -> Any:
     for key in ("readback", "readbackEvidence"):
         value = view.get(key)
@@ -562,9 +576,6 @@ def classify_receipt_status(
     ):
         return "pending", False
 
-    if is_no_change_success:
-        return "done", False
-
     is_runtime_non_persistent = any(
         item.get("persistent") is False
         or _norm_token(item.get("persistenceState")) == "not_applicable"
@@ -579,6 +590,9 @@ def classify_receipt_status(
         or explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", "written", "restored", "finished", "loaded", "unloaded", "reused"}
     ):
         return "done", False
+
+    if is_no_change_success:
+        return ("done" if any(no_change_observation(view) for view in candidates) else "pending"), False
 
     if has_readback_evidence and (
         ok_flag is not False

@@ -17,6 +17,20 @@ from runtime_planner_service import (
 )
 
 
+def test_no_change_exposes_the_observed_value_including_falsy_values():
+    for value in (False, 0, []):
+        raw = {"ok": True, "changed": False, "after": value}
+        result = normalize_agent_tool_result(raw, write=True, fallback_summary="Write property")
+        assert result["status"] == "done"
+        assert result["readbackEvidence"]["after"] == value
+        assert type(result["readbackEvidence"]["after"]) is type(value)
+    for extra in ({}, {"arguments": {"after": False}}, {"targetValue": 1}):
+        result = normalize_agent_tool_result({"ok": True, "changed": False, **extra}, write=True,
+                                             fallback_summary="Write property")
+        assert result["status"] == "pending"
+        assert "readbackEvidence" not in result
+
+
 def test_interrupted_envelope_preserves_completed_write_or_partial_step_facts():
     for facts, status in [
         ({"committed": True, "readback": {"value": 17}}, "done"),
@@ -206,7 +220,8 @@ def test_shared_completion_facts_normalize_no_change_without_claiming_readback()
         write=True,
     )
 
-    assert outcome["status"] == "done"
+    assert outcome["status"] == "pending"
+    assert "readbackEvidence" not in outcome
     assert outcome["changed"] is False
     assert outcome["persistenceState"] == "persisted"
     assert "commitState" not in outcome and "readbackState" not in outcome

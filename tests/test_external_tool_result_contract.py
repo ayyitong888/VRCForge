@@ -8,6 +8,15 @@ from external_tool_result_contract import (
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
+def test_no_change_requires_an_observation_except_for_session_actions():
+    from external_tool_result_contract import receipt_operation_status
+
+    for extra, status in [({}, "pending"), ({"after": False}, "done"), ({"observed": []}, "done"),
+                          ({"readbackVerified": True}, "pending"), ({"toolActivated": True}, "done"),
+                          ({"persistent": False}, "done")]:
+        assert receipt_operation_status({"ok": True, "changed": False, **extra}, write=True) == status
+
+
 def test_known_write_facts_take_precedence_over_explicit_unknown():
     from external_tool_result_contract import receipt_operation_status
 

@@ -24,6 +24,7 @@ from external_tool_result_contract import (
     classify_receipt_status,
     is_gesture_manager_entry_pending,
     prioritize_result_sources,
+    no_change_observation,
     readback_error,
     receipt_operation_status,
     strip_deleted_status_fields,
@@ -572,6 +573,12 @@ def _success_receipt_fields(
     # An observed readback is owned by the receipt that reports verification.
     # Approval/request parameters and an unrelated nested payload cannot be it.
     for view in _views(value, nested_keys=(*_CARRIER_KEYS, "payload", "completionVerification")):
+        observation = no_change_observation(view)
+        if observation:
+            result["readbackEvidence"] = _bounded_value(observation)
+            if "readback" in observation:
+                result["readback"] = deepcopy(result["readbackEvidence"]["readback"])
+            break
         in_memory_attested = (
             view.get("persistedReadback") is False
             and view.get("inMemoryReadback") is True
@@ -911,7 +918,7 @@ def normalize_agent_tool_result(
     canonical_facts.pop("status", None)
     result.update(canonical_facts)
 
-    if write and status == "done":
+    if write and status in {"done", "pending"}:
         if any(view.get("changed") is False or _status(view.get("commitState")) == "no_change" for view in ordered_status_views):
             result["changed"] = False
 
