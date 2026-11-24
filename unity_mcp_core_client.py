@@ -991,16 +991,20 @@ class UnityMcpCoreClient:
                     raise self._unresolved_write_operation(execution_context, snapshot) from exc
 
     def _binding_key(self) -> tuple[str, str, int, str, str]:
+        project_root = getattr(self._connection, "project_root", None) or getattr(self, "_project_root", "") or ""
         return (
-            _session_cache_key(self._connection.project_root),
-            self._connection.host,
-            self._connection.port,
-            self._connection.instance_id,
-            self._connection.discovery_token,
+            _session_cache_key(project_root) if project_root else "",
+            str(getattr(self._connection, "host", "") or ""),
+            int(getattr(self._connection, "port", 0) or 0),
+            str(getattr(self._connection, "instance_id", "") or ""),
+            str(getattr(self._connection, "discovery_token", "") or ""),
         )
 
     def _evict_project_bindings(self, *, keep_binding: tuple[str, str, int, str, str] | None = None) -> None:
-        project_key = _session_cache_key(self._connection.project_root)
+        project_root = getattr(self._connection, "project_root", None) or getattr(self, "_project_root", "") or ""
+        if not project_root:
+            return
+        project_key = _session_cache_key(project_root)
         to_close: list[socket.socket] = []
         with _PROJECT_POOL_LOCK:
             for existing in list(_PROJECT_CONNECTION_POOLS):

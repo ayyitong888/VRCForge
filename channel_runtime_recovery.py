@@ -52,7 +52,7 @@ class ChannelRuntimeRecovery:
                 return RecoveryDecision(False, "terminal", "client_turn_already_recorded", dict(run))
             if status in {"completed", "success", "succeeded", "finished", "failed", "error", "cancelled", "canceled", "denied", "rejected"}:
                 return RecoveryDecision(False, "terminal", "client_turn_already_recorded", dict(run))
-            if status in {"queued", "running", "active", "started", "blocked", "pending", "waiting_for_approval", "pending_approval"}:
+            if status in {"queued", "running", "active", "started", "blocked", "pending", "waiting_for_approval", "pending_approval", "awaiting_approval"}:
                 return RecoveryDecision(False, "active", "existing_run_active", dict(run))
             return RecoveryDecision(False, "unknown", "existing_run_status_unknown", dict(run))
         if not runs:
@@ -65,7 +65,7 @@ class ChannelRuntimeRecovery:
             if self._is_project_selection_run(candidate):
                 continue
             status = str(candidate.get("status") or "").strip().lower().replace("-", "_")
-            if status in {"queued", "running", "active", "started", "blocked", "pending", "waiting_for_approval", "pending_approval"}:
+            if status in {"queued", "running", "active", "started", "blocked", "pending", "waiting_for_approval", "pending_approval", "awaiting_approval"}:
                 return RecoveryDecision(False, "active", "other_run_active", dict(candidate))
             if status not in {"completed", "success", "succeeded", "finished", "failed", "error", "cancelled", "canceled", "denied", "rejected"}:
                 return RecoveryDecision(False, "unknown", "other_run_status_unknown", dict(candidate))

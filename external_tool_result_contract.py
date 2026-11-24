@@ -101,6 +101,12 @@ _KNOWN_INPUT_STATUS_TOKENS = (
             "gateway_http_rejection",
             "prompt_skill_provenance_mismatch",
             "revision_requested",
+            "finished",
+            "restored",
+            "written",
+            "initializing_sdk",
+            "initializing",
+            "starting",
         }
     )
 )
@@ -224,12 +230,20 @@ def classify_receipt_status(
             and not verification_needs_action
             and not readback_failed
             and (
-                any(isinstance(item.get("question"), Mapping) for item in candidates)
+                any(
+                    isinstance(item.get("question"), Mapping)
+                    and item["question"].get("blocking") is not False
+                    and item.get("needsUserAction") is not False
+                    for item in candidates
+                )
                 or (
                     any(isinstance(item.get("approval"), Mapping) for item in candidates)
                     and direct_status in {"pending", "awaiting_approval", "needs_user_action", "approval_required"}
                 )
-                or direct_status in {"awaiting_approval", "needs_user_action"}
+                or (
+                    direct_status in {"awaiting_approval", "needs_user_action"}
+                    and not any(isinstance(item.get("question"), Mapping) and item["question"].get("blocking") is False for item in candidates)
+                )
             )
         ):
             return "awaiting_approval", False
@@ -262,8 +276,10 @@ def classify_receipt_status(
                         )
                         or any(
                             _norm_token(item.get("status")) in (_FAILED_INPUT_TOKENS | {"expired", "not_found", "cancelled", "canceled", "interrupted"})
-                            or isinstance(item.get("error"), Mapping)
-                            or (isinstance(item.get("error"), str) and bool(item["error"].strip()))
+                            or (
+                                (isinstance(item.get("error"), Mapping) or (isinstance(item.get("error"), str) and bool(item["error"].strip())))
+                                and not any(key in item for key in ("connected", "executionReady", "readiness", "instances", "tools"))
+                            )
                             for item in candidates
                         )
                     )
@@ -406,7 +422,7 @@ def classify_receipt_status(
             commit_state == "no_change"
             or (
                 changed is False
-                and explicit_raw in {"done", "ok", "success", "completed", "executed", "no_change", "applied", ""}
+                and explicit_raw in {"done", "ok", "success", "completed", "executed", "no_change", "applied", "written", "restored", "finished", ""}
             )
         )
     )
@@ -432,7 +448,7 @@ def classify_receipt_status(
         gm_entry_pending
         or pending_execution is not None
         or (
-            explicit_raw in {"pending", "invoked", "scheduled", "queued", "started", "running", "in_progress"}
+            explicit_raw in {"pending", "invoked", "scheduled", "queued", "started", "running", "in_progress", "initializing_sdk", "initializing", "starting"}
             and receipt.get("completionKnown") is not False
         )
     ):
@@ -448,7 +464,7 @@ def classify_receipt_status(
     if is_runtime_non_persistent and (
         ok_flag is True
         or success_flag is True
-        or explicit_raw in {"done", "ok", "success", "completed", "executed", "applied"}
+        or explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", "written", "restored", "finished"}
     ):
         return "done", False
 
@@ -465,7 +481,7 @@ def classify_receipt_status(
     if has_readback_evidence and (
         ok_flag is not False
         and success_flag is not False
-        and explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", ""}
+        and explicit_raw in {"done", "ok", "success", "completed", "executed", "applied", "written", "restored", "finished", ""}
     ):
         return "done", False
 
@@ -476,7 +492,7 @@ def classify_receipt_status(
             or mutation_applied is True
             or changed is True
             or commit_state in {"complete", "committed", "applied"}
-            or explicit_raw in {"done", "applied", "executed", "completed"}
+            or explicit_raw in {"done", "applied", "executed", "completed", "written", "restored", "finished"}
             or execution_status in {"executed", "completed"}
         )
     ):
@@ -1335,9 +1351,15 @@ def build_external_tool_error(
         if isinstance(tool_routing_started, bool)
         else _optional_bool(source_routing)
     )
+    raw_status_token = _norm_token(raw.get("status"))
+    is_legacy_write_failed = bool(
+        is_write_op
+        and raw_status_token == "failed"
+        and str(raw.get("schema") or "") != EXTERNAL_TOOL_ERROR_SCHEMA
+    )
     error_status_probe: dict[str, Any] = {
-        "schema": raw.get("schema") or "",
-        "status": raw.get("status") or ("failed" if not is_write_op else ""),
+        "schema": "" if is_legacy_write_failed else (raw.get("schema") or ""),
+        "status": "" if is_legacy_write_failed else (raw.get("status") or ("failed" if not is_write_op else "")),
         "ok": False,
         "error": dict(error_value) if isinstance(error_value, Mapping) else str(error_value),
         "errorCode": resolved_code,

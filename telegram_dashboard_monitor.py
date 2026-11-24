@@ -68,7 +68,7 @@ def _latest_run(raw: Any, session_id: str, project_root: str) -> Mapping[str, An
 def _canonical_snapshot(run: Mapping[str, Any] | None, unity: Any, chat: Mapping[str, Any] | None = None) -> dict[str, Any]:
     run = run or {}
     status = str(run.get("status") or "unknown").lower().replace("-", "_")
-    if status in {"blocked", "pending_approval", "approval_required", "waiting_for_approval"} and run.get("approvalId"):
+    if status in {"blocked", "pending_approval", "approval_required", "waiting_for_approval", "awaiting_approval"} and run.get("approvalId"):
         task_status = "waiting_approval"
     elif status in {"completed", "success", "succeeded", "finished"}:
         task_status = "completed"

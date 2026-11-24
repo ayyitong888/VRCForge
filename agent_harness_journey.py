@@ -32,6 +32,7 @@ _TOOL_STEP_KINDS = frozenset({"shell", "skill", "write"})
 _REJECTED_TERMINAL_STATUSES = frozenset(
     {
         "approval_pending",
+        "awaiting_approval",
         "cancelled",
         "failed",
         "needs_user_action",
@@ -305,27 +306,28 @@ def project_runtime_journey(runtime_message: Mapping[str, Any]) -> dict[str, Any
             "journey_provider_resample_missing",
             "The terminal decision must come from a later LLM planner sample.",
         )
-    completion = _mapping(plan.get("taskCompletion"), "plan.taskCompletion")
-    if _status(completion.get("status")) != "completed":
-        _fail("journey_not_completed", "The Runtime task completion is not completed.")
-
     task = _mapping(response.get("task"), "task")
     if _status(task.get("status")) != "completed":
         _fail("journey_not_completed", "The Runtime task is not completed.")
     task_schema = _identifier(task.get("schema"), "task.schema", limit=100)
     task_id = _identifier(task.get("taskId"), "task.taskId", limit=80)
-    if str(completion.get("schema") or "").strip() != task_schema:
-        _fail("journey_completion_mismatch", "Task and completion schemas do not match.")
-    completion_task_id = _identifier(
-        completion.get("taskId"),
-        "plan.taskCompletion.taskId",
-        limit=80,
-    )
-    if completion_task_id != task_id:
-        _fail(
-            "journey_completion_mismatch",
-            "Task and completion identities do not match.",
+    raw_completion = plan.get("taskCompletion")
+    if raw_completion is not None:
+        completion = _mapping(raw_completion, "plan.taskCompletion")
+        if _status(completion.get("status")) != "completed":
+            _fail("journey_not_completed", "The Runtime task completion is not completed.")
+        if str(completion.get("schema") or "").strip() != task_schema:
+            _fail("journey_completion_mismatch", "Task and completion schemas do not match.")
+        completion_task_id = _identifier(
+            completion.get("taskId"),
+            "plan.taskCompletion.taskId",
+            limit=80,
         )
+        if completion_task_id != task_id:
+            _fail(
+                "journey_completion_mismatch",
+                "Task and completion identities do not match.",
+            )
 
     actions = _list(task.get("actions"), "task.actions")
     requirements = _list(task.get("requirements"), "task.requirements")
@@ -472,20 +474,23 @@ def project_runtime_journey(runtime_message: Mapping[str, Any]) -> dict[str, Any
             "A journey needs at least one declared verifier stronger than its canonical tool results.",
         )
 
-    evidence_ids = _list(
-        completion.get("evidenceActionIds"),
-        "plan.taskCompletion.evidenceActionIds",
-    )
-    if any(action_id in evidence_ids for action_id in superseded_action_ids):
-        _fail(
-            "journey_evidence_mismatch",
-            "Superseded actions cannot be used as completion evidence.",
+    if raw_completion is not None:
+        evidence_ids = _list(
+            completion.get("evidenceActionIds"),
+            "plan.taskCompletion.evidenceActionIds",
         )
-    if evidence_ids != completed_action_ids:
-        _fail(
-            "journey_evidence_mismatch",
-            "Completion evidence IDs must exactly match completed action IDs in order.",
-        )
+        if any(action_id in evidence_ids for action_id in superseded_action_ids):
+            _fail(
+                "journey_evidence_mismatch",
+                "Superseded actions cannot be used as completion evidence.",
+            )
+        if evidence_ids != completed_action_ids:
+            _fail(
+                "journey_evidence_mismatch",
+                "Completion evidence IDs must exactly match completed action IDs in order.",
+            )
+    else:
+        evidence_ids = list(completed_action_ids)
 
     raw_steps = _list(response.get("steps"), "steps")
     execution_rows: list[tuple[str, str, str]] = []

@@ -2304,7 +2304,7 @@ class AgentRuntimeSessionState:
                     return True
                 for field in ("write", "shell", "skill"):
                     payload = response.get(field) or {}
-                    if payload.get("status") in {"approval_pending", "pending_approval", "pending", "running", "accepted", "queued"}:
+                    if payload.get("status") in {"approval_pending", "pending_approval", "awaiting_approval", "pending", "running", "accepted", "queued"}:
                         return True
             return False
 

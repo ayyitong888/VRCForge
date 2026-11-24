@@ -140,7 +140,7 @@ class AgentRuntimeSkillExecutor:
                 write=bool(payload.get("write")),
             )
             payload["outcome"] = outcome
-            if is_mcp_error_status(outcome["status"]) and payload.get("status") not in {"blocked", "loaded", "approval_pending"}:
+            if is_mcp_error_status(outcome["status"]) and payload.get("status") not in {"blocked", "loaded", "approval_pending", "awaiting_approval"}:
                 payload["status"] = outcome["status"]
                 payload.setdefault("error", outcome["summary"])
         outcome = payload["outcome"]

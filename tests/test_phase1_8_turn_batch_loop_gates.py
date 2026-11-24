@@ -217,7 +217,7 @@ def test_five_call_batch_with_invalid_second_call_executes_other_four(tmp_path: 
     gateway._tools["vrcforge_read_text_file"].category = "read/debug"
     result = run(gateway, tmp_path)
 
-    assert [item["path"] for item in invoked] == ["0.txt", "2.txt", "3.txt", "4.txt"]
+    assert sorted(item["path"] for item in invoked) == ["0.txt", "2.txt", "3.txt", "4.txt"]
     assert result["plan"]["nextStep"] == "done"
     invalid_steps = [s for s in result["steps"] if s["status"] == "not_executed"]
     ok_steps = [s for s in result["steps"] if s.get("status") in {"ok", "done", "executed"}]

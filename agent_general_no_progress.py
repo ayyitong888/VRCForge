@@ -22,7 +22,7 @@ LOOP_REASONS = {
 LOOP_REMIND_THRESHOLD = 3
 LOOP_STOP_THRESHOLD = 6
 
-_IN_PROGRESS_STATUSES = frozenset({"pending", "running", "in_progress", "queued", "approval_pending", "pending_approval"})
+_IN_PROGRESS_STATUSES = frozenset({"pending", "running", "in_progress", "queued", "approval_pending", "pending_approval", "awaiting_approval"})
 
 
 def _normalize_windows_path(value: object, cwd: object = "") -> str:

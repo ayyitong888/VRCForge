@@ -9399,7 +9399,7 @@ class AgentGateway:
                 action_id=task_action["actionId"] or planned_action_id,
                 capture_result=steps[-1].get("result"),
                 call_trace=dispatched_trace or {**call_trace, "endedAt": utc_now_iso(),
-                    "dispatchStarted": result_status not in {"approval_pending", "pending_approval"}},
+                    "dispatchStarted": result_status not in {"approval_pending", "pending_approval", "awaiting_approval"}},
                 timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3)},
             )
 
@@ -9454,7 +9454,7 @@ class AgentGateway:
             step_waits_for_approval = bool(
                 step_approval
                 and str(step_payload.get("status") or "").strip().casefold()
-                in {"approval_pending", "pending", "pending_approval"}
+                in {"approval_pending", "pending", "pending_approval", "awaiting_approval"}
             )
             if step_approval:
                 approval_id = step_approval if step_waits_for_approval else (approval_id or step_approval)
@@ -9468,7 +9468,7 @@ class AgentGateway:
                 and str(ensure_dict(step_payload.get("result")).get("status") or "")
                 .strip()
                 .casefold()
-                == "pending"
+                in {"pending", "awaiting_approval"}
                 and str(approval_result.get("status") or "").strip().casefold()
                 == "pending"
                 and str(approval_result.get("targetTool") or "").strip() == (

@@ -955,7 +955,7 @@ def _runtime_failure_outcome(
     status = str(value.get("status") or "").strip().lower().replace("-", "_")
     if status in {"denied", "rejected", "permission_denied"}:
         return "denied", f"runtime_{status}"
-    if status in {"blocked", "pending_approval"}:
+    if status in {"blocked", "pending_approval", "awaiting_approval"}:
         failure_class = classify_runtime_step_failure(value)
         if failure_class == "permission_denied":
             return "denied", "runtime_permission_denied"

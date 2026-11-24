@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import json
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import PurePosixPath
 import os

@@ -704,7 +704,13 @@ class NativeRuntimeTurn:
                     return True
                 if status in waiting_statuses or outcome_status in waiting_statuses:
                     return True
-                if status != "needs_user_action" and outcome_status != "needs_user_action":
+                if (status == "awaiting_approval" or outcome_status == "awaiting_approval") and (
+                    item.get("approvalId")
+                    or item.get("approval_id")
+                    or (isinstance(result, Mapping) and (result.get("approval") or result.get("approvalId")))
+                ):
+                    return True
+                if status not in {"needs_user_action", "awaiting_approval"} and outcome_status not in {"needs_user_action", "awaiting_approval"}:
                     return False
                 # Only the explicit question tool owns a user-answer wait.
                 # Other needs_user_action outcomes (for example a scope
@@ -713,9 +719,10 @@ class NativeRuntimeTurn:
                     return False
                 for candidate in (item.get("result"), item.get("resultRead"), outcome):
                     if isinstance(candidate, Mapping) and str(candidate.get("questionId") or "").strip():
-                        return True
+                        if candidate.get("blocking") is not False:
+                            return True
                     if isinstance(candidate, Mapping) and isinstance(candidate.get("question"), Mapping):
-                        if str(candidate["question"].get("questionId") or "").strip():
+                        if str(candidate["question"].get("questionId") or "").strip() and candidate["question"].get("blocking") is not False:
                             return True
                 return False
 

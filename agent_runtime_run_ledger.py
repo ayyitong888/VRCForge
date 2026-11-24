@@ -333,7 +333,7 @@ class AgentRuntimeRunLedger:
                 or outcome_status in {"needs_user_action", "awaiting_approval"}
             ):
                 return "question_pending"
-            if status == "approval_pending" or outcome_status == "approval_pending":
+            if status in {"approval_pending", "awaiting_approval"} or outcome_status in {"approval_pending", "awaiting_approval"}:
                 return "approval_pending"
             if status in {"failed", "completed", "cancelled", "denied"} or outcome_status in {
                 "failed", "ok", "done", "completed", "cancelled", "denied",
