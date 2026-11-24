@@ -413,6 +413,25 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
         assert "completionVerification" not in result
 
 
+@pytest.mark.parametrize("count,size", [(129, 1), (1, 4 * 1024 * 1024 + 1)])
+def test_pending_snapshot_roundtrips_every_pending_record(tmp_path, count, size):
+    gateway = _gateway(tmp_path)
+    service = gateway.approval_transactions
+    tool = "vrcforge_fixture_write"
+    service.register_write_handler(tool, "Fixture write", "medium", lambda _: {"ok": True})
+    def request(value):
+        return service.create_apply_request({"target_tool": tool, "arguments": {"value": value}})["approval"]["id"]
+    rejected = request("already handled")
+    service.reject(rejected)
+    ids = [request("v" * size + str(i)) for i in range(count)]
+    reopened = _gateway(tmp_path).approval_transactions
+    restored = reopened.list_approvals(include_expired=False)
+    assert {item["id"] for item in restored} == set(ids)
+    assert rejected not in {item["id"] for item in restored}
+    for index, key in enumerate(ids):
+        assert reopened._ports.state.approvals[key]["arguments"]["value"] == "v" * size + str(index)
+
+
 def test_pending_approval_survives_gateway_restart_until_user_decides() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)

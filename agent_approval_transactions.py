@@ -611,8 +611,6 @@ def _gesture_manager_entry_is_pending(tool_name: str, outcome: Mapping[str, Any]
 
 
 PENDING_APPROVAL_SNAPSHOT_SCHEMA = "vrcforge.pending-approvals.v1"
-PENDING_APPROVAL_SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024
-PENDING_APPROVAL_SNAPSHOT_MAX_ITEMS = 128
 
 
 def _checkpoint_failure_result(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
@@ -1309,8 +1307,6 @@ class AgentApprovalTransactionService:
         if not path.exists():
             return
         try:
-            if path.stat().st_size > PENDING_APPROVAL_SNAPSHOT_MAX_BYTES:
-                raise ValueError("pending approval snapshot exceeds the size limit")
             payload = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("pending approval snapshot must be an object")
@@ -1319,8 +1315,6 @@ class AgentApprovalTransactionService:
             stored = payload.get("approvals")
             if not isinstance(stored, list):
                 raise ValueError("pending approval snapshot approvals must be a list")
-            if len(stored) > PENDING_APPROVAL_SNAPSHOT_MAX_ITEMS:
-                raise ValueError("pending approval snapshot has too many items")
             restored: dict[str, dict[str, Any]] = {}
             for raw in stored:
                 if not isinstance(raw, dict):
@@ -1379,8 +1373,6 @@ class AgentApprovalTransactionService:
             if item.get("status") == "pending"
         ]
         pending.sort(key=lambda item: str(item.get("createdAt") or ""))
-        if len(pending) > PENDING_APPROVAL_SNAPSHOT_MAX_ITEMS:
-            raise ValueError("too many pending approvals to persist safely")
         snapshot = {
             "schema": PENDING_APPROVAL_SNAPSHOT_SCHEMA,
             "updatedAt": utc_now_iso(),
@@ -1407,8 +1399,6 @@ class AgentApprovalTransactionService:
             context.pop("history", None)
         snapshot["approvals"] = pending
         encoded = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
-        if len(encoded) > PENDING_APPROVAL_SNAPSHOT_MAX_BYTES:
-            raise ValueError("pending approval snapshot exceeds the size limit")
         atomic_write_json(self._pending_approval_snapshot_path(), snapshot)
 
     @property
