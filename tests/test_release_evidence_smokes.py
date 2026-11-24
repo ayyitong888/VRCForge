@@ -183,7 +183,7 @@ def test_packaged_readiness_evidence_accepts_controlled_no_project_contract() ->
     )
     know_ok, know_evidence = smoke.evaluate_packaged_know_yourself(
         {
-            "ok": True,
+            "status": "ok",
             "tool": "vrcforge_know_yourself",
             "result": {
                 "ok": True,
@@ -204,6 +204,7 @@ def test_packaged_readiness_evidence_accepts_controlled_no_project_contract() ->
     assert readiness_ok is True
     assert readiness_evidence["projectPath"] == ""
     assert know_ok is True
+    assert know_evidence["status"] == "ok"
     assert know_evidence["providerAutomaticTestCallMade"] is False
     assert know_evidence["readOnlyBoundaries"]["directUnityProjectWrites"] is False
     manifest_ok, manifest_evidence = smoke.evaluate_packaged_planning_manifest(
@@ -226,7 +227,7 @@ def test_packaged_readiness_evidence_fails_closed_for_invalid_result_or_token_le
     smoke = load_script("smoke_packaged_backend.py")
     invalid_ok, invalid_evidence = smoke.evaluate_packaged_know_yourself(
         {
-            "ok": True,
+            "status": "ok",
             "tool": "vrcforge_know_yourself",
             "result": {
                 "ok": True,

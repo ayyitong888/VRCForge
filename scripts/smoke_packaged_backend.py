@@ -381,7 +381,8 @@ def evaluate_packaged_know_yourself(payload: Any) -> tuple[bool, dict[str, Any]]
     boundaries = result.get("operatingBoundaries") if isinstance(result.get("operatingBoundaries"), dict) else {}
     ok = bool(
         isinstance(payload, dict)
-        and payload.get("ok") is True
+        and payload.get("status") == "ok"
+        and "ok" not in payload
         and payload.get("tool") == "vrcforge_know_yourself"
         and result.get("ok") is True
         and result.get("schema") == "vrcforge.know_yourself.v1"
@@ -394,7 +395,7 @@ def evaluate_packaged_know_yourself(payload: Any) -> tuple[bool, dict[str, Any]]
         and boundaries.get("directUnityProjectWrites") is False
     )
     return ok, {
-        "ok": payload.get("ok") if isinstance(payload, dict) else None,
+        "status": payload.get("status") if isinstance(payload, dict) else None,
         "tool": payload.get("tool") if isinstance(payload, dict) else None,
         "schema": result.get("schema"),
         "projectSelected": project_context.get("projectSelected"),
