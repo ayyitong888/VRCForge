@@ -1056,6 +1056,10 @@ def normalize_agent_tool_result(
             route = search_error(diagnosis, surface)
         tool = _first_text(causal_views, ("tool", "toolName"))
         guidance_sources = [*causal_views, result]
+        for view in causal_views:
+            rollback = view.get("unitySceneRollback")
+            if isinstance(rollback, Mapping):
+                guidance_sources.append(rollback)
         if error:
             guidance_sources.append(error)
         guidance_fields = failure_guidance(

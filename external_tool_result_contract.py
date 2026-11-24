@@ -428,7 +428,9 @@ def classify_receipt_status(
     if (
         explicit_raw == "rollback_failed"
         or direct_status == "rollback_failed"
-        or any(item.get("partialRestore") is True for item in candidates)
+        or any(item.get("partialRestore") is True
+               and not (item.get("status") == "partial" and item.get("ok") is True)
+               for item in candidates)
         or (rollback_context and has_failure and mutation_started is True)
     ):
         return "rollback_failed", False

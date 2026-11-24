@@ -17,6 +17,24 @@ from runtime_planner_service import (
 )
 
 
+def test_legacy_component_restore_carries_partial_and_order_guidance():
+    from external_tool_result_contract import receipt_operation_status
+
+    core = {"ok": True, "status": "partial", "phase": "rollback_scene",
+            "partialRestore": True, "mutationStarted": True, "revertedCount": 1,
+            "what": "组件及字段已恢复。", "why": "旧删除日志未记录原组件位置，顺序无法验证。",
+            "next": {"action": "follow_instruction", "instruction": "请读回当前组件顺序。"}}
+    wrapper = {"ok": True, "status": "partial", "strategy": "scene_precision",
+               "partialRestore": False, "unitySceneRollback": core}
+    for value in (core, wrapper):
+        normalized = normalize_agent_tool_result(value, write=True, fallback_summary="rollback")
+        assert receipt_operation_status(value, write=True) == normalized["status"] == "partial"
+        assert normalized["why"] == core["why"]
+        assert normalized["next"] == core["next"]
+    failed = {**core, "ok": False, "status": "rollback_failed"}
+    assert receipt_operation_status(failed, write=True) == "rollback_failed"
+
+
 def test_no_change_exposes_the_observed_value_including_falsy_values():
     for value in (False, 0, []):
         raw = {"ok": True, "changed": False, "after": value}
