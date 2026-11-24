@@ -305,6 +305,31 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual(new Vector3(4f, 5f, 6f), keptCol.size);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RemovedComponent_RollbackRestoresOrderAndValues(bool reloadJournal)
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var host = new GameObject("ColliderHost");
+            var leading = host.AddComponent<BoxCollider>();
+            leading.center = new Vector3(1f, 2f, 3f);
+            var middle = host.AddComponent<SphereCollider>();
+            var trailing = host.AddComponent<BoxCollider>();
+            trailing.center = new Vector3(4f, 5f, 6f);
+            var result = CallSuccess(RemoveComponentTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = host.name, ["componentType"] = "UnityEngine.BoxCollider", ["componentIndex"] = 0
+            });
+            CollectionAssert.AreEqual(new Component[] { host.transform, middle, trailing }, host.GetComponents<Component>());
+            if (reloadJournal) SceneMutationJournal.SimulateDomainReloadForTesting();
+            var receipt = Rollback(result.Value<string>("sceneMutationJournalId"));
+            Assert.AreEqual("rolled_back", (string)receipt["status"], receipt.ToString());
+            var restored = host.GetComponents<BoxCollider>()[0];
+            Assert.AreEqual(new Vector3(1f, 2f, 3f), restored.center);
+            Assert.AreEqual(new Vector3(4f, 5f, 6f), trailing.center);
+            CollectionAssert.AreEqual(new Component[] { host.transform, restored, middle, trailing }, host.GetComponents<Component>());
+        }
+
         [Test]
         public void StructuralDeleteAndRemoveComponent_HideAndDontSaveSnapshot_RestoresAndCleansUp()
         {

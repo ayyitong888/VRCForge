@@ -670,7 +670,7 @@ namespace VRCForge.Editor
             GameObject host,
             StructuralSnapshotHandle snapshot,
             Type componentType,
-            int expectedCountAfterRemove)
+            int expectedCountAfterRemove, JObject previewOrder = null)
         {
             if (snapshot == null || !snapshot.IsLive)
             {
@@ -681,7 +681,7 @@ namespace VRCForge.Editor
                 toolId,
                 operationName,
                 scene,
-                new RemovedComponentRecord(host, snapshot, componentType, expectedCountAfterRemove));
+                new RemovedComponentRecord(host, snapshot, componentType, expectedCountAfterRemove, previewOrder));
         }
 
         public static string RecordComponentProperty(
@@ -2985,17 +2985,19 @@ namespace VRCForge.Editor
             private readonly int _expectedCountAfterRemove;
             private readonly string _targetPath;
 
+            private readonly JObject _previewOrder;
+
             public RemovedComponentRecord(
                 GameObject host,
                 StructuralSnapshotHandle snapshot,
                 Type componentType,
-                int expectedCountAfterRemove)
+                int expectedCountAfterRemove, JObject previewOrder)
                 : this(
                     host.GetInstanceID(),
                     snapshot,
                     componentType,
                     componentType.AssemblyQualifiedName ?? componentType.FullName ?? string.Empty,
-                    expectedCountAfterRemove,
+                    expectedCountAfterRemove, previewOrder,
                     ComponentCrudCore.GetHierarchyPath(host.transform) + "#" + (componentType.FullName ?? componentType.Name))
             {
             }
@@ -3005,7 +3007,7 @@ namespace VRCForge.Editor
                 StructuralSnapshotHandle snapshot,
                 Type componentType,
                 string componentTypeAqn,
-                int expectedCountAfterRemove,
+                int expectedCountAfterRemove, JObject previewOrder,
                 string targetPath)
             {
                 _hostId = hostId;
@@ -3013,6 +3015,7 @@ namespace VRCForge.Editor
                 _componentType = componentType ?? Type.GetType(componentTypeAqn ?? string.Empty);
                 _componentTypeAssemblyQualifiedName = componentTypeAqn ?? string.Empty;
                 _expectedCountAfterRemove = expectedCountAfterRemove;
+                _previewOrder = previewOrder;
                 _targetPath = targetPath ?? string.Empty;
             }
 
@@ -3023,6 +3026,7 @@ namespace VRCForge.Editor
                 ["snapshot"] = _snapshot?.ToJson(),
                 ["typeAqn"] = _componentTypeAssemblyQualifiedName,
                 ["expectedCount"] = _expectedCountAfterRemove,
+                ["previewOrder"] = _previewOrder,
                 ["targetPath"] = _targetPath
             };
 
@@ -3035,6 +3039,7 @@ namespace VRCForge.Editor
                     Type.GetType(typeAqn),
                     typeAqn,
                     obj["expectedCount"]?.Value<int>() ?? 0,
+                    obj["previewOrder"] as JObject,
                     obj["targetPath"]?.Value<string>() ?? string.Empty);
             }
 
@@ -3069,6 +3074,16 @@ namespace VRCForge.Editor
                     context.AddSkipped("removed_component", _targetPath, "user_modified_components_of_type");
                     return;
                 }
+                var remaining = host.GetComponents<Component>().ToList();
+                if (_previewOrder == null && remaining.Count > 1)
+                    throw new InvalidOperationException("旧删除日志缺少原组件顺序，现场保留。请检查原 checkpoint 中的组件顺序。");
+                var slot = Math.Min((int?)_previewOrder?["previewIndex"] ?? 1, remaining.Count);
+                var next = (int?)_previewOrder?["previewNextId"];
+                var previous = (int?)_previewOrder?["previewPreviousId"];
+                var nextSlot = remaining.FindIndex(item => item != null && item.GetInstanceID() == next);
+                var previousSlot = remaining.FindIndex(item => item != null && item.GetInstanceID() == previous);
+                if (nextSlot >= 0) slot = nextSlot;
+                else if (previousSlot >= 0) slot = previousSlot + 1;
                 var restored = Undo.AddComponent(host, _componentType);
                 if (restored == null)
                 {
@@ -3080,6 +3095,12 @@ namespace VRCForge.Editor
                     EditorJsonUtility.FromJsonOverwrite(_snapshot.ComponentJson, restored);
                 }
                 _snapshot.ComponentSerializedState?.ApplyFullRestore(restored);
+                remaining.Insert(slot, restored);
+                var actualSlot = Array.IndexOf(host.GetComponents<Component>(), restored);
+                while (actualSlot > slot && UnityEditorInternal.ComponentUtility.MoveComponentUp(restored))
+                    actualSlot--;
+                if (!host.GetComponents<Component>().SequenceEqual(remaining))
+                    throw new InvalidOperationException("已重新添加组件，但实际组件顺序与恢复位置不符。");
                 ComponentCrudCore.RecordPropertyPrefabOverride(restored);
                 EditorUtility.SetDirty(restored);
                 EditorUtility.SetDirty(host);

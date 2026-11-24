@@ -2663,6 +2663,14 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
+                var siblings = go.GetComponents<Component>();
+                var slot = Array.IndexOf(siblings, component);
+                var previewOrder = new JObject
+                {
+                    ["previewIndex"] = slot,
+                    ["previewPreviousId"] = slot > 0 ? siblings[slot - 1]?.GetInstanceID() : null,
+                    ["previewNextId"] = slot + 1 < siblings.Length ? siblings[slot + 1]?.GetInstanceID() : null
+                };
                 using (var journalSnapshot = SceneMutationJournal.CaptureComponentSnapshot(component))
                 {
                     Undo.IncrementCurrentGroup();
@@ -2694,7 +2702,7 @@ namespace VRCForge.Editor
                         readback,
                         journalSnapshot,
                         type,
-                        remainingTypeComponents.Length);
+                        remainingTypeComponents.Length, previewOrder);
 
                     var payload = new
                     {
