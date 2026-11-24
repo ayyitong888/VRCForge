@@ -200,17 +200,14 @@ from avatar_composition_workflow_skills import (
     AVATAR_COMPOSITION_RUNTIME_CONTRACT_FIELDS,
     AVATAR_COMPOSITION_WORKFLOW_SKILLS,
 )
-from unity_mcp_core_client import bind_runtime_core_dispatch, capture_unity_mcp_core_call_audits
-from execution_target import (
-    ExecutionTargetBindingRegistry,
-    ExecutionTargetError,
-    execution_target_digest,
-    is_execution_target_reference,
-    validate_execution_target,
-    validate_runtime_execution_target,
+from unity_mcp_core_client import (
+    bind_runtime_core_dispatch,
+    capture_unity_mcp_core_call_audits,
+    list_connected_project_roots,
 )
+from execution_target import validate_execution_target
 from outfit_import_receipt import (
-    OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL, outfit_import_preflight_key, package_preview_receipt,
+    OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL, package_preview_receipt,
 )
 from mcp_tool_descriptor import (
     canonical_mcp_tool_name,
@@ -867,13 +864,13 @@ class AgentGateway:
         # optional projectPath can remain compatible for one project but fail
         # closed once the bridge has seen multiple project scopes.
         self._external_mcp_project_paths: set[str] = set()
+        self._connected_projects_provider: Callable[[], Sequence[str]] | None = None
         self._skill_package_write_lock_bound = skill_package_write_lock is not None
         self._skill_package_write_lock = skill_package_write_lock or nullcontext()
         self._lock = threading.RLock()
         # Private, authenticated session/project-owned snapshots. Finite DB
         # handles belong to this gateway; permanent chat deletion removes data.
         self._scan_results = ScanResultStore(self.audit_dir / "scan-results", self._lock)
-        self._execution_target_bindings = ExecutionTargetBindingRegistry(lock=self._lock)
         # One process-owned registry backs the internal Agent and both MCP
         # protocol projections. Files live under the existing local audit
         # authority; access remains gated by the Gateway bearer boundary.
@@ -934,10 +931,7 @@ class AgentGateway:
                 recover_native_results=lambda session_id, snapshot, pending: self.approval_transactions.recover_native_results(
                     session_id, snapshot, pending
                 ),
-                discard_result_snapshots=lambda session_id: (
-                    self._scan_results.delete(session_id),
-                    self._execution_target_bindings.discard_session(f"runtime:{session_id}"),
-                ))
+                discard_result_snapshots=lambda session_id: self._scan_results.delete(session_id))
         )
         self._runtime_followup_queue = AgentRuntimeFollowupQueue(
             FollowupQueuePorts(path=self.audit_dir / "runtime-followups.json", lock=self._lock)
@@ -1192,8 +1186,6 @@ class AgentGateway:
                 read_user_constraints=self.read_user_constraints,
                 roslyn_available=self.roslyn_available,
                 save_config=self.save_config,
-                resolve_execution_target_reference=self.resolve_execution_target_reference,
-                resolve_outfit_import_target=self._resolve_outfit_import_target,
                 resource_context_for_approval=self._approved_resource_context,
                 invalidate_scan_results=self._invalidate_scan_results,
                 complete_scan_mutation=self._scan_results.end_mutation,
@@ -1488,51 +1480,10 @@ class AgentGateway:
             }:
                 tool_params = dict(tool_params)
                 tool_params["_runtimeTaskLinkAuthority"] = _RUNTIME_TASK_LINK_AUTHORITY
-            params_for_handler = tool_params
-            public_reference = params_for_handler.get("executionTarget")
-            resolved_target: dict[str, Any] | None = None
-            if (
-                tool.name != "vrcforge_refresh_execution_target"
-                and is_execution_target_reference(public_reference)
-            ):
-                project_root = str(
-                    params_for_handler.get("projectPath")
-                    or params_for_handler.get("projectRoot")
-                    or ""
-                )
-                if not project_root:
-                    raise AgentGatewayError(
-                        "ExecutionTarget references require the exact projectPath.",
-                        status_code=409,
-                        cause_code="project_root_missing",
-                    )
-                # Restore the same identity as the full-envelope read path.
-                # The shared read guard retains explicit mandatory scopes;
-                # optional reads do not acquire a new name-derived scope.
-                try:
-                    resolved_target = self._validate_external_mcp_execution_target(
-                        tool.name, params_for_handler,
-                    )
-                except AgentGatewayError as exc:
-                    rejection = _execution_target_tool_rejection(exc, tool.name, tool_params)
-                    if rejection is None:
-                        raise
-                    return rejection
-                params_for_handler = dict(tool_params)
-                params_for_handler["executionTarget"] = resolved_target
             agent_token = self._tool_agent_context.set(tool_agent_name)
             owner_token = self._tool_owner_context.set(tool_owner_id)
             try:
-                result = tool.handler(params_for_handler)
-                if resolved_target is not None:
-                    if tool.name == OUTFIT_IMPORT_PLAN_TOOL:
-                        self._record_bound_outfit_preflight(public_reference, resolved_target, tool_params, result)
-                    return self._replace_execution_target_with_reference(
-                        result,
-                        execution_target_digest(resolved_target),
-                        public_reference,
-                    )
-                return result
+                return tool.handler(tool_params)
             except PermissionError as exc:
                 # Only native denials from the fixed file-read handlers define
                 # this boundary; tool prose or a generic nonretryable error does not.
@@ -3072,28 +3023,10 @@ class AgentGateway:
             data = resource["data"]
             if data.get("status") != "bound":
                 raise McpResourceError("Current Gateway identity is unbound; explicitly bind an ExecutionTarget")
-            public_reference = data.get("exactExecutionTarget")
-            if is_execution_target_reference(public_reference):
-                try:
-                    target = self._execution_target_bindings.resolve_in_current_session(
-                        public_reference,
-                        session_context=self.execution_target_session_context(),
-                    )
-                except ExecutionTargetError as exc:
-                    raise McpResourceError("Identity Resource ExecutionTarget reference is stale") from exc
-                target_digest = execution_target_digest(target)
-                expected_resource_identity = {
-                    "executionTarget": dict(public_reference),
-                    "executionTargetDigest": target_digest,
-                }
-            else:
-                target = validate_execution_target(public_reference)
-                expected_resource_identity = self._mcp_resource_identity(target)
-                target_digest = execution_target_digest(target)
+            target = validate_execution_target(data.get("exactExecutionTarget"))
+            expected_resource_identity = self._mcp_resource_identity(target)
             if resource["identity"] != expected_resource_identity:
                 raise McpResourceError("Identity Resource anchors do not match its ExecutionTarget")
-            if data.get("executionTargetDigest") != target_digest:
-                raise McpResourceError("Identity Resource ExecutionTarget digest is invalid")
         return resource
 
     def list_mcp_resources(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -3150,32 +3083,7 @@ class AgentGateway:
             result, fallback_summary="Tool Resource identity capture", write=tool_name in self._write_handlers,
         )["status"] == "failed" or ensure_dict(result.get("outcome")).get("status") == "failed":
             target = None
-        public_reference = target if is_execution_target_reference(target) else None
-        # Tool handlers report the digest inside their nested result; the outer
-        # envelope never carries it. Without the nested fallback every ref-form
-        # anchor publishes an empty digest and can never re-validate.
-        target_digest = str(
-            result.get("executionTargetDigest")
-            or nested.get("executionTargetDigest")
-            or ""
-        )
-        if public_reference is not None and not target_digest:
-            try:
-                target_digest = execution_target_digest(
-                    self._execution_target_bindings.resolve_in_current_session(
-                        public_reference,
-                        session_context=self.execution_target_session_context(),
-                    )
-                )
-            except (ExecutionTargetError, AgentGatewayError):
-                target_digest = ""
-        if public_reference is not None:
-            identity = {
-                "executionTarget": dict(public_reference),
-                "executionTargetDigest": target_digest,
-            }
-        else:
-            identity = self._mcp_resource_identity(target)
+        identity = self._mcp_resource_identity(target)
         operation_id = str(
             result.get("operationId")
             or result.get("requestId")
@@ -3192,7 +3100,6 @@ class AgentGateway:
             "data": {
                 "tool": tool_name,
                 "operationId": operation_id,
-                "executionTargetDigest": result.get("executionTargetDigest"),
                 "result": self._external_mcp_visible_value(result),
             },
             "identity": identity, "source_mode": source_mode,
@@ -3203,14 +3110,8 @@ class AgentGateway:
         lowered_name = tool_name.casefold()
         if target is not None:
             snapshot_scope = str(target.get("scope") or "project")
-            if public_reference is not None:
-                snapshot_scope = self._execution_target_bindings.bound_scope(
-                    public_reference,
-                    session_context=self.execution_target_session_context(),
-                    project_root=arguments.get("projectPath") or arguments.get("projectRoot") or None,
-                )
             snapshot_id = stable_hash(
-                f"{target.get('namespace') or target_digest or execution_target_digest(target)}:{tool_name}"
+                f"{target.get('namespace') or json.dumps(dict(target), sort_keys=True)}:{tool_name}"
             )
             entries.append({
                 "base_uri": f"vrcforge://snapshot/{snapshot_scope}/{snapshot_id}",
@@ -3223,9 +3124,9 @@ class AgentGateway:
                     "result": self._external_mcp_visible_value(result),
                 },
                 "identity": identity, "source_mode": source_mode,
-                "refresh_rule": "Invoke the corresponding read Tool with a fresh ExecutionTarget.",
-                "stale": target is None,
-                "stale_reason": "execution_target_missing" if target is None else "",
+                "refresh_rule": "Invoke the corresponding read Tool directly.",
+                "stale": False,
+                "stale_reason": "",
             })
         if "checkpoint" in lowered_name or "diff" in lowered_name or "restore" in lowered_name:
             entries.append({"base_uri": f"vrcforge://checkpoint/{operation_id}/diff",
@@ -3267,7 +3168,6 @@ class AgentGateway:
                 "data": {
                     "status": "bound",
                     "exactExecutionTarget": dict(target),
-                    "executionTargetDigest": target_digest if public_reference is not None else execution_target_digest(target),
                     "sourceOperationId": operation_id,
                 },
                 "identity": identity, "source_mode": source_mode,
@@ -3832,7 +3732,16 @@ class AgentGateway:
                     )
             verified_question_target = None
             if params.get("executionTarget") is not None:
-                verified_question_target = self._validate_external_mcp_execution_target(tool.name, params)
+                try:
+                    verified_question_target = validate_execution_target(
+                        params["executionTarget"],
+                        project_root=params.get("projectRoot") or params.get("projectPath"),
+                    )
+                except ValueError as exc:
+                    raise AgentGatewayError(
+                        f"Unity MCP project validation rejected this call: {exc}",
+                        status_code=409,
+                    ) from exc
             elif not question_project_bound:
                 raise AgentGatewayError(
                     "External call_user requires an authenticated project binding.",
@@ -3841,7 +3750,7 @@ class AgentGateway:
                 )
             tool_params["_externalQuestionAuthority"] = {
                 "sessionId": self.execution_target_session_context(),
-                "projectRoot": str((verified_question_target or {}).get("projectRoot") or params.get("projectRoot") or ""),
+                "projectRoot": str((verified_question_target or {}).get("projectRoot") or params.get("projectRoot") or params.get("projectPath") or ""),
             }
         if tool.name in _EXTERNAL_GENERAL_READ_TOOLS:
             # General file reads are exposed to external MCP only with an
@@ -3905,8 +3814,6 @@ class AgentGateway:
                     params,
                     raw_result,
                 )
-            if isinstance(params.get("executionTarget"), Mapping):
-                outcome["executionTargetDigest"] = execution_target_digest(params["executionTarget"])
             outcome_status = str(outcome.get("status") or ("unknown" if write else "failed"))
             explicit_failure = is_mcp_error_status(outcome_status)
             status = outcome_status
@@ -4046,85 +3953,6 @@ class AgentGateway:
             strip_deleted_status_fields(payload)
             return redact_sensitive(payload)
 
-    def _validate_external_mcp_execution_target(
-        self,
-        tool_name: str,
-        arguments: Mapping[str, Any],
-        *,
-        write_handler: AgentWriteHandler | None = None,
-    ) -> dict[str, Any] | None:
-        """Require and verify the Stage 1 namespace for Unity-bound calls."""
-
-        # Preview writes resolve too: the Core's external_mcp_write lane
-        # validates the full envelope for every routed write, so skipping the
-        # reference resolution for preview=True left the raw ref shape to be
-        # rejected by the Core as execution_target_invalid.
-        required = bool(
-            write_handler
-            and write_handler.requires_approved_execution_context
-        )
-        required = required or tool_name in {"vrcforge_get_property"}
-        target = arguments.get("executionTarget")
-        # Optional read targets need verification for Resource provenance.
-        # Writes keep their existing domain-owned approval/preparation path.
-        if not required and (target is None or write_handler is not None):
-            return None
-        project_root = arguments.get("projectPath") or arguments.get("projectRoot")
-        if not isinstance(target, Mapping):
-            raise AgentGatewayError(
-                "This Unity MCP call requires arguments.projectPath and the public executionTarget reference returned by vrcforge_bind_execution_target for this same project and session. Call vrcforge_list_execution_targets, then bind one exact candidate. Hierarchy paths alone are never identity.",
-                status_code=409,
-                cause_code="execution_target_missing",
-                failure_layer="execution_target",
-                failure_phase="before_unity_core_call",
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-            )
-        required_scope = None
-        if required:
-            required_scope = identity_scope(tool_name, write=bool(write_handler), arguments=arguments)
-        elif not is_execution_target_reference(target):
-            required_scope = str(target.get("scope") or "project")
-        try:
-            if is_execution_target_reference(target):
-                return self.resolve_execution_target_reference(
-                    target,
-                    project_root=str(project_root or ""),
-                    required_scope=required_scope,
-                )
-            return validate_runtime_execution_target(
-                target,
-                project_root=str(project_root or ""),
-                required_scope=required_scope,
-            )
-        except ExecutionTargetError as exc:
-            raise AgentGatewayError(
-                f"Unity MCP identity lock rejected this call: {exc}",
-                status_code=409,
-                cause_code=exc.code,
-                failure_layer="execution_target",
-                failure_phase="before_unity_core_call",
-                operation_kind="write" if write_handler else "read",
-                tool=tool_name,
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-            ) from exc
-        except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            raise AgentGatewayError(
-                "Unity MCP identity lock could not verify the active Core namespace.",
-                status_code=409,
-                cause_code="execution_target_authority_unavailable",
-                failure_layer="execution_target",
-                failure_phase="before_unity_core_call",
-                operation_kind="write" if write_handler else "read",
-                tool=tool_name,
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-            ) from exc
-
     def execution_target_session_context(self) -> str:
         """Return the Gateway-owned current session identity, never a Tool argument."""
 
@@ -4139,140 +3967,26 @@ class AgentGateway:
             )
         return context
 
-    @staticmethod
-    def _replace_execution_target_with_reference(
-        value: Any,
-        target_digest: str,
-        public_reference: Mapping[str, Any],
-    ) -> Any:
-        if isinstance(value, Mapping):
-            projected: dict[str, Any] = {}
-            for key, item in value.items():
-                if (
-                    str(key) == "executionTarget"
-                    and isinstance(item, Mapping)
-                    and execution_target_digest(item) == target_digest
-                ):
-                    projected[str(key)] = dict(public_reference)
-                else:
-                    projected[str(key)] = AgentGateway._replace_execution_target_with_reference(
-                        item,
-                        target_digest,
-                        public_reference,
-                    )
-            return projected
-        if isinstance(value, list):
-            return [
-                AgentGateway._replace_execution_target_with_reference(
-                    item,
-                    target_digest,
-                    public_reference,
-                )
-                for item in value
-            ]
-        return value
+    def set_connected_projects_provider(self, provider: Callable[[], Sequence[str]] | None) -> None:
+        self._connected_projects_provider = provider
 
-    def resolve_execution_target_reference(
-        self,
-        reference: Mapping[str, Any],
-        *,
-        project_root: str | None = None,
-        required_scope: str | None = None,
-    ) -> dict[str, Any]:
-        try:
-            session_context = self.execution_target_session_context()
-            if project_root is None and required_scope is None:
-                return self._execution_target_bindings.resolve_in_current_session(
-                    reference,
-                    session_context=session_context,
-                )
-            if not project_root or (required_scope is not None and not required_scope):
-                raise ExecutionTargetError(
-                    "execution_target_scope_invalid",
-                    "ExecutionTarget reference resolution requires the exact projectPath and a valid explicit Tool scope.",
-                )
-            return self._execution_target_bindings.resolve(
-                reference,
-                project_root=project_root,
-                session_context=session_context,
-                required_scope=required_scope,
-            )
-        except ExecutionTargetError as exc:
-            raise AgentGatewayError(
-                f"Unity MCP identity lock rejected this reference: {exc}",
-                status_code=409,
-                cause_code=exc.code,
-                failure_layer="execution_target",
-                failure_phase="before_unity_core_call",
-                operation_kind="read",
-                tool_routing_started=False,
-                mutation_started=False,
-                committed=False,
-            ) from exc
-
-    def bind_execution_target(self, target: Mapping[str, Any], *, project_root: str) -> dict[str, Any]:
-        """Return a path-free session reference after live Core identity verifies."""
-
-        return self._execution_target_bindings.bind(
-            target,
-            project_root=project_root,
-            session_context=self.execution_target_session_context(),
+    def connected_unity_projects(self) -> list[str]:
+        raw = (
+            self._connected_projects_provider()
+            if self._connected_projects_provider is not None
+            else list_connected_project_roots()
         )
-
-    def _record_bound_outfit_preflight(self, reference, target, arguments, result) -> None:
-        if (isinstance(result, dict) and result.get("ok") is True and result.get("preview") is True
-                and package_preview_receipt(result).get("nextTool") == OUTFIT_IMPORT_TOOL):
-            self._execution_target_bindings.record_outfit_import_preflight(
-                reference, target_digest=execution_target_digest(target),
-                session_context=self.execution_target_session_context(),
-                project_root=arguments.get("projectPath") or arguments["projectRoot"],
-                preflight_key=outfit_import_preflight_key(arguments),
-            )
-
-    def _resolve_outfit_import_target(self, arguments: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
-        project_root = str(arguments.get("projectPath") or arguments.get("projectRoot") or "").strip()
-        session = self._mcp_resource_context.get()
-        candidates = self._execution_target_bindings.outfit_import_candidates(
-            project_root=project_root, session_context=session,
-            required_scope=identity_scope(OUTFIT_IMPORT_TOOL, write=True, arguments=arguments),
-            preflight_key=outfit_import_preflight_key(arguments),
-        ) if session and project_root else []
-        if len(candidates) == 1:
-            return candidates[0]
-        required_argument = "executionTarget" if project_root else "projectPath"
-        options = [{"executionTarget": reference, "scope": target["scope"]} for reference, target in candidates]
-        if options:
-            message = "The import has multiple compatible bound targets. Supply executionTarget for the intended binding."
-            next_action = "Select the intended bound reference from options, then submit the same import with that executionTarget for approval."
-        elif project_root:
-            message = "The import requires executionTarget. This session has no compatible live binding for the exact project."
-            next_action = "Call vrcforge_bind_execution_target with this projectPath and scope=project, then submit the same import with the returned executionTarget for approval."
-        else:
-            message = "The import requires the exact projectPath and a bound executionTarget."
-            next_action = "Supply projectPath, then bind the intended project's target before submitting the import for approval."
-        raise AgentGatewayError(
-            message, status_code=409, cause_code="execution_target_ambiguous" if options else "execution_target_missing",
-            failure_layer="execution_target", failure_phase="before_unity_core_call", operation_kind="write",
-            tool=OUTFIT_IMPORT_TOOL, tool_routing_started=False, mutation_started=False, committed=False,
-            commit_state="not_started", retryable=True,
-            details={"requiredArgument": required_argument, "options": options, "nextAction": next_action},
-        )
-
-    def refresh_execution_target(
-        self,
-        reference: Mapping[str, Any],
-        observed_target: Mapping[str, Any],
-        *,
-        project_root: str,
-    ) -> dict[str, Any]:
-        """Refresh scene bytes while rejecting project/editor/object replacement."""
-
-        return self._execution_target_bindings.refresh(
-            reference,
-            observed_target,
-            project_root=project_root,
-            session_context=self.execution_target_session_context(),
-        )
+        deduped: dict[str, str] = {}
+        for item in raw or ():
+            path = str(item or "").strip()
+            if not path:
+                continue
+            try:
+                key = command_safety.normalize_filesystem_path(path)
+            except (OSError, ValueError):
+                key = path.casefold()
+            deduped.setdefault(key, path)
+        return sorted(deduped.values(), key=str.casefold)
 
     def _guard_external_mcp_project_scope(
         self,
@@ -4281,7 +3995,7 @@ class AgentGateway:
         *,
         schema: Mapping[str, Any] | None = None,
     ) -> None:
-        """Bind an explicitly supplied project before external tool dispatch."""
+        """Bind a supplied or single connected project before external tool dispatch."""
 
         if schema is None:
             schema = (
@@ -4314,6 +4028,34 @@ class AgentGateway:
             arguments["projectPath"] = supplied_paths[0]
             self._register_runtime_project_scope(supplied_paths[0])
             return
+        if not supplied_paths:
+            connected = self.connected_unity_projects()
+            if len(connected) == 1:
+                arguments["projectPath"] = connected[0]
+                self._register_runtime_project_scope(connected[0])
+                return
+            if len(connected) > 1:
+                raise AgentGatewayError(
+                    "Multiple Unity projects are connected. Specify arguments.projectPath.",
+                    status_code=409,
+                    cause_code="multiple_projects_connected",
+                    failure_layer="gateway_validation",
+                    failure_phase="external_mcp_project_scope_validation",
+                    operation_kind="write" if tool_name in self._write_handlers else "read",
+                    tool=tool_name,
+                    tool_routing_started=False,
+                    mutation_started=False,
+                    committed=False,
+                    commit_state="not_started",
+                    details={
+                        "connectedProjects": connected,
+                        "knownProjectPaths": connected,
+                        "nextAction": (
+                            "Choose one exact project root from connectedProjects "
+                            "and pass it in arguments.projectPath."
+                        ),
+                    },
+                )
         with self._lock:
             known_project_paths = sorted(self._external_mcp_project_paths, key=str.casefold)
         next_action = "Provide the exact intended project root in arguments.projectPath and retry; do not guess."
@@ -4333,7 +4075,7 @@ class AgentGateway:
             operation_kind="write" if tool_name in self._write_handlers else "read",
             tool=tool_name, tool_routing_started=False, mutation_started=False,
             committed=False, commit_state="not_started",
-            details={"knownProjectPaths": known_project_paths, "nextAction": next_action},
+            details={"connectedProjects": [], "knownProjectPaths": known_project_paths, "nextAction": next_action},
         )
 
     def _register_runtime_project_scope(self, project_root: str) -> None:
@@ -4402,38 +4144,11 @@ class AgentGateway:
             )
             if invalid:
                 return invalid
-            public_reference = arguments.get("executionTarget")
-            try:
-                verified_target = self._validate_external_mcp_execution_target(name, arguments)
-            except AgentGatewayError as exc:
-                rejection = _execution_target_tool_rejection(exc, name, arguments)
-                if rejection is None:
-                    raise
-                return rejection
-            call_arguments = dict(arguments)
-            if verified_target is not None and is_execution_target_reference(public_reference):
-                call_arguments["executionTarget"] = verified_target
             result = self._call_external_mcp_read_tool(
                 tool,
-                call_arguments,
+                dict(arguments),
                 agent_name=agent_name,
             )
-            if verified_target is not None:
-                verified_digest = execution_target_digest(verified_target)
-                if is_execution_target_reference(public_reference):
-                    if name == OUTFIT_IMPORT_PLAN_TOOL:
-                        self._record_bound_outfit_preflight(public_reference, verified_target, arguments, result.get("result"))
-                    result = self._replace_execution_target_with_reference(
-                        result,
-                        verified_digest,
-                        public_reference,
-                    )
-                result["executionTarget"] = (
-                    dict(public_reference)
-                    if is_execution_target_reference(public_reference)
-                    else verified_target
-                )
-                result["executionTargetDigest"] = verified_digest
             result["canonicalToolName"] = canonical_tool_name(name)
             result["legacyAliasUsed"] = requested_name != name
             if prompt_skill_provenance is not None:
@@ -4447,33 +4162,6 @@ class AgentGateway:
             if invalid:
                 return invalid
 
-        try:
-            public_reference = arguments.get("executionTarget")
-            if name == OUTFIT_IMPORT_TOOL and "executionTarget" not in arguments:
-                public_reference, execution_target = self._resolve_outfit_import_target(arguments)
-                arguments["executionTarget"] = public_reference
-            else:
-                execution_target = self._validate_external_mcp_execution_target(
-                    name, arguments, write_handler=write_handler,
-                )
-        except AgentGatewayError as exc:
-            return self._external_mcp_no_write_error(
-                name,
-                "external_mcp_project_binding"
-                if not str(arguments.get("projectPath") or arguments.get("projectRoot") or "").strip()
-                else "execution_target",
-                exc,
-                target_arguments=arguments,
-                error_code_override=(
-                    "external_mcp_project_binding_missing"
-                    if not str(arguments.get("projectPath") or arguments.get("projectRoot") or "").strip()
-                    else None
-                ),
-            )
-
-        execution_target_identity_digest = (
-            execution_target_digest(execution_target) if execution_target is not None else ""
-        )
         confirmation = arguments.pop("confirmation", None)
         request_arguments_digest = stable_hash(
             json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
@@ -4490,15 +4178,6 @@ class AgentGateway:
                 dict(confirmation),
                 agent_name=agent_name,
             )
-            if execution_target is not None and is_execution_target_reference(public_reference):
-                target_digest = execution_target_identity_digest
-                result = self._replace_execution_target_with_reference(
-                    result,
-                    target_digest,
-                    public_reference,
-                )
-                result["executionTarget"] = dict(public_reference)
-                result["executionTargetDigest"] = target_digest
             result["canonicalToolName"] = canonical_tool_name(name)
             result["legacyAliasUsed"] = requested_name != name
             if prompt_skill_provenance is not None:
@@ -4534,8 +4213,6 @@ class AgentGateway:
             }
         else:
             preparation_arguments.pop("checkpointChoice", None)
-        if execution_target is not None and is_execution_target_reference(public_reference):
-            preparation_arguments["executionTarget"] = execution_target
         try:
             prepared = self.approval_transactions.prepare_external_mcp_write(
                 name, preparation_arguments,
@@ -4560,42 +4237,12 @@ class AgentGateway:
             ).get("definitionDigest")
             or ""
         )
-        prepared_target = ensure_dict(prepared.get("arguments")).get("executionTarget")
-        if execution_target is not None and (
-            not isinstance(prepared_target, Mapping)
-            or execution_target_digest(prepared_target) != execution_target_identity_digest
-        ):
-            return self._external_mcp_no_write_error(
-                name,
-                "execution_target",
-                AgentGatewayError(
-                    "The prepared Unity write changed its bound ExecutionTarget.",
-                    status_code=409,
-                    cause_code="execution_target_drifted",
-                    failure_layer="execution_target",
-                    failure_phase="before_unity_core_call",
-                    operation_kind="write",
-                    tool=name,
-                    tool_routing_started=False,
-                    mutation_started=False,
-                    committed=False,
-                ),
-            )
         if prepared.get("requiresUserConfirmation") or name == PROJECT_CHAT_CHECKPOINT_TARGET:
             try:
                 proposal = self._propose_external_mcp_write(
                     prepared,
                     request_arguments_digest=request_arguments_digest,
                 )
-                if execution_target is not None and is_execution_target_reference(public_reference):
-                    target_digest = execution_target_identity_digest
-                    proposal = self._replace_execution_target_with_reference(
-                        proposal,
-                        target_digest,
-                        public_reference,
-                    )
-                    proposal["executionTarget"] = dict(public_reference)
-                    proposal["executionTargetDigest"] = target_digest
                 if prompt_skill_provenance is not None:
                     proposal["promptSkillProvenance"] = prompt_skill_provenance
                 return proposal
@@ -4615,22 +4262,6 @@ class AgentGateway:
         except AgentGatewayError as exc:
             return self._external_mcp_no_write_error(name, "transaction_start", exc)
         result = self._external_mcp_write_result(name, applied)
-        if execution_target is not None:
-            result["executionTargetDigest"] = execution_target_identity_digest
-            if is_execution_target_reference(public_reference):
-                result = self._replace_execution_target_with_reference(
-                    result,
-                    result["executionTargetDigest"],
-                    public_reference,
-                )
-            result["executionTarget"] = (
-                dict(public_reference)
-                if is_execution_target_reference(public_reference)
-                else execution_target
-            )
-            result.setdefault("operationId", str(applied.get("operationId") or ""))
-            if isinstance(result.get("outcome"), Mapping):
-                result["outcome"] = {**dict(result["outcome"]), "operationId": result.get("operationId"), "executionTargetDigest": result["executionTargetDigest"]}
         result["canonicalToolName"] = canonical_tool_name(name)
         result["legacyAliasUsed"] = requested_name != name
         if prompt_skill_provenance is not None:
@@ -4645,23 +4276,12 @@ class AgentGateway:
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         operation_id = f"mcpop_{now.strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(8)}"
-        prepared_arguments = ensure_dict(prepared.get("arguments"))
-        execution_target_value = prepared_arguments.get("executionTarget")
-        bound_execution_target_digest = str(
-            prepared.get("executionTargetDigest")
-            or (
-                execution_target_digest(execution_target_value)
-                if isinstance(execution_target_value, Mapping)
-                else ""
-            )
-        )
         tool_definition_digest = str(prepared.get("toolDefinitionDigest") or "")
         record = {
             "operationId": operation_id,
             "targetTool": str(prepared.get("targetTool") or ""),
             "argumentsDigest": request_arguments_digest,
             "preparedArgumentsDigest": str(prepared.get("argumentsDigest") or ""),
-            "executionTargetDigest": bound_execution_target_digest,
             "toolDefinitionDigest": tool_definition_digest,
             "createdAt": now.isoformat(),
             "createdEpoch": now.timestamp(),
@@ -4694,7 +4314,6 @@ class AgentGateway:
             "operationId": record["operationId"],
             "targetTool": record["targetTool"],
             "argumentsDigest": record["argumentsDigest"],
-            "executionTargetDigest": record["executionTargetDigest"],
             "toolDefinitionDigest": record["toolDefinitionDigest"],
             "decisionSurface": "vrcforge_app",
         }
@@ -4702,11 +4321,6 @@ class AgentGateway:
             "status": "awaiting_approval",
             "operationId": record["operationId"],
             "tool": record["targetTool"],
-            **(
-                {"executionTargetDigest": record["executionTargetDigest"]}
-                if isinstance(ensure_dict(prepared.get("arguments")).get("executionTarget"), Mapping)
-                else {}
-            ),
             "riskLevel": str(prepared.get("riskLevel") or ""),
             "reason": str(prepared.get("confirmationReason") or ""),
             "preview": redact_sensitive(prepared.get("preview")),
@@ -4754,9 +4368,6 @@ class AgentGateway:
                 )
             expected_target = str(record.get("targetTool") or "")
             expected_digest = str(record.get("argumentsDigest") or "")
-            expected_execution_target_digest = str(
-                record.get("executionTargetDigest") or ""
-            )
             expected_tool_definition_digest = str(
                 record.get("toolDefinitionDigest") or ""
             )
@@ -4773,9 +4384,6 @@ class AgentGateway:
                     )
             actual_target = str(target_tool or "")
             actual_digest = str(request_arguments_digest or "")
-            supplied_execution_target_digest = str(
-                confirmation.get("executionTargetDigest") or ""
-            )
             supplied_tool_definition_digest = str(
                 confirmation.get("toolDefinitionDigest") or ""
             )
@@ -4785,13 +4393,6 @@ class AgentGateway:
                 or not hmac.compare_digest(actual_digest, expected_digest)
                 or actual_target != expected_target
                 or str(confirmation.get("targetTool") or expected_target) != expected_target
-                or (
-                    expected_execution_target_digest
-                    and not hmac.compare_digest(
-                        supplied_execution_target_digest,
-                        expected_execution_target_digest,
-                    )
-                )
                 or (
                     expected_tool_definition_digest
                     and not hmac.compare_digest(
@@ -4882,16 +4483,6 @@ class AgentGateway:
             applied,
         )
         result["operationId"] = operation_id
-        confirmation_target = ensure_dict(stored_prepared.get("arguments")).get("executionTarget")
-        if isinstance(confirmation_target, Mapping):
-            result["executionTarget"] = dict(confirmation_target)
-            result["executionTargetDigest"] = execution_target_digest(confirmation_target)
-            if isinstance(result.get("outcome"), Mapping):
-                result["outcome"] = {
-                    **dict(result["outcome"]),
-                    "operationId": operation_id,
-                    "executionTargetDigest": result["executionTargetDigest"],
-                }
         return result
 
     @staticmethod
@@ -7077,30 +6668,6 @@ class AgentGateway:
                     seed["checkpointSkipAuthority"] = dict(checkpoint_skip_authority)
             return seed
 
-        def runtime_execution_target_identity(
-            arguments: Mapping[str, Any],
-            tool: str,
-            *,
-            bound_snapshot: bool = False,
-        ) -> dict[str, Any] | None:
-            reference = arguments.get("executionTarget")
-            if not is_execution_target_reference(reference):
-                return None
-            try:
-                if bound_snapshot:
-                    return self._execution_target_bindings.bound_target_snapshot(
-                        reference,
-                        project_root=project_root,
-                        session_context=self.execution_target_session_context(),
-                    )
-                return self.resolve_execution_target_reference(
-                    reference,
-                    project_root=project_root,
-                    required_scope=identity_scope(tool, write=True, arguments=arguments),
-                )
-            except (AgentGatewayError, ExecutionTargetError):
-                return None
-
         def bind_runtime_checkpoint_policy(
             policy_tool: str,
             policy_arguments: dict[str, Any],
@@ -7147,7 +6714,11 @@ class AgentGateway:
                     failed_action.get("_checkpointResolvedExecutionTarget")
                     if isinstance(failed_action, Mapping) else None
                 )
-                corrected_target = runtime_execution_target_identity(policy_arguments, policy_tool)
+                corrected_target = (
+                    dict(policy_arguments["executionTarget"])
+                    if isinstance(policy_arguments.get("executionTarget"), Mapping)
+                    else None
+                )
                 rebound_policy = bind_checkpoint_skip_for_correction(
                     failed_action,
                     correction_id,
@@ -9288,10 +8859,8 @@ class AgentGateway:
                             **({"writeFailure": dict(failure_facts)} if checkpoint_correction_retryable else {}),
                         }
                     else:
-                        if checkpoint_user_policy:
-                            checkpoint_resolved_execution_target = runtime_execution_target_identity(
-                                action_arguments, step_tool, bound_snapshot=True,
-                            )
+                        if checkpoint_user_policy and isinstance(action_arguments.get("executionTarget"), Mapping):
+                            checkpoint_resolved_execution_target = dict(action_arguments["executionTarget"])
                         step_payload = self.approval_transactions._execute_write_request(
                             step_tool,
                             action_arguments,

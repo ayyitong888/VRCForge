@@ -182,8 +182,12 @@ RESULT_CONTRACT
 static class CheckpointPrepareTool {public static string ProjectRoot()=>"D:/Fixture";}
 static class UnityComponentPropertyBatch {public static int calls;public static object Handle(JObject p){calls++;return VRCForgeToolResult.Completed("batch",new{batch=true});}}
 static class ComponentCrudCore {
+ public class GameObjectNotFoundException:Exception {public JArray Candidates=new JArray();public GameObjectNotFoundException(string m):base(m){}}
+ public class GameObjectAmbiguousException:Exception {public JArray Candidates=new JArray();public GameObjectAmbiguousException(string m):base(m){}}
+ public static VRCForgeToolResult TargetLookupFailureResult(Exception ex,bool w,string a,string g,string s,string i)=>VRCForgeToolResult.Completed("failed",new{});
  public static int reads,scopes;public static bool rejectScope;public static GameObject go=new GameObject();
- public static GameObject ResolveGameObject(string p){go.component=new Component{gameObject=go};return go;}
+ public static GameObject ResolveGameObject(string p)=>ResolveGameObject(p,"","");
+ public static GameObject ResolveGameObject(string p,string s,string g){go.component=new Component{gameObject=go};return go;}
  public static Type ResolveComponentType(string p)=>typeof(Component);
  public static Component ResolveComponent(GameObject g,Type t,int i)=>g.component;
  public static MemberInfo ResolveMember(Type t,string p)=>t.GetField(p);

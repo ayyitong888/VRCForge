@@ -28,13 +28,9 @@ _TOOLS_BY_PHASE = {
         'vrcforge_unload_internal_tool_block',
     ),
     '绑定': (
-        'unity_bind_execution_target',
         'unity_list_execution_targets',
-        'unity_refresh_execution_target',
         'unity_select_project',
-        'vrcforge_bind_execution_target',
         'vrcforge_list_execution_targets',
-        'vrcforge_refresh_execution_target',
         'vrcforge_select_project',
     ),
     '预览': (

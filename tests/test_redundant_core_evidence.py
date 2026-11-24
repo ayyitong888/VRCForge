@@ -29,12 +29,10 @@ def test_component_feature_preview_reuses_the_verified_snapshot():
     assert "snapshot.ToPayload(ComponentFeatureWriteCore.ResolveSavedScene" not in handle
 
 
-def test_execution_target_digest_is_not_a_format_only_gate():
+def test_execution_target_digest_and_context_lock_removed_from_core_server():
     source = _source("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs")
-    validate = method(source, "private static bool ValidateExecutionTargetContext(")
-    assert 'IsLowerHex(RequiredBoundedString(context, "executionTargetDigest", 64), 64)' not in validate
-    assert 'projectId = RequiredBoundedString(project, "projectId", 64)' in validate
-    assert 'string.Equals(projectId, descriptorProjectId, StringComparison.Ordinal)' in validate
+    assert "ValidateExecutionTargetContext" not in source
+    assert 'RequiredBoundedString(context, "executionTargetDigest"' not in source
 
 
 def test_descriptor_reuses_project_id_calculated_for_current_root():

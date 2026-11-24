@@ -34,26 +34,152 @@ namespace VRCForge.Editor
     {
         internal sealed class GameObjectNotFoundException : InvalidOperationException
         {
-            internal GameObjectNotFoundException(string message) : base(message) { }
+            internal JArray Candidates { get; }
+
+            internal GameObjectNotFoundException(string message, JArray candidates = null) : base(message)
+            {
+                Candidates = candidates ?? new JArray();
+            }
+        }
+
+        internal sealed class GameObjectAmbiguousException : InvalidOperationException
+        {
+            internal JArray Candidates { get; }
+
+            internal GameObjectAmbiguousException(string message, JArray candidates) : base(message)
+            {
+                Candidates = candidates ?? new JArray();
+            }
+        }
+
+        private static JArray BuildGameObjectCandidates(IEnumerable<GameObject> matches)
+        {
+            var list = new JArray();
+            foreach (var go in matches.Take(10))
+            {
+                if (go == null) continue;
+                list.Add(new JObject
+                {
+                    ["scenePath"] = go.scene.path ?? string.Empty,
+                    ["hierarchyPath"] = GetHierarchyPath(go.transform),
+                    ["globalObjectId"] = GlobalObjectId.GetGlobalObjectIdSlow(go).ToString(),
+                });
+            }
+            return list;
+        }
+
+        internal static VRCForgeToolResult TargetLookupFailureResult(
+            Exception ex,
+            bool write,
+            string action,
+            string gameObjectPath,
+            string scenePath,
+            string globalObjectId)
+        {
+            var ambiguous = ex as GameObjectAmbiguousException;
+            var notFound = ex as GameObjectNotFoundException;
+            var candidates = ambiguous != null ? ambiguous.Candidates : (notFound != null ? notFound.Candidates : new JArray());
+            var reasonCode = ambiguous != null ? "target_ambiguous" : "target_not_found";
+            var what = ambiguous != null
+                ? $"Multiple Unity objects matched '{gameObjectPath}'."
+                : "Target Unity GameObject was not found.";
+            var nextInstruction = candidates.Count > 0
+                ? "Select one exact candidate using its globalObjectId or scenePath + hierarchyPath, or call vrcforge_get_hierarchy / vrcforge_list_execution_targets."
+                : "Call vrcforge_get_hierarchy or vrcforge_list_execution_targets to inspect currently loaded scenes and objects.";
+            var payload = new JObject
+            {
+                ["status"] = "not_executed",
+                ["reason"] = reasonCode,
+                ["failureLayer"] = "unity_editor_tool",
+                ["failurePhase"] = "target_resolution",
+                ["toolRoutingStarted"] = true,
+                ["mutationStarted"] = false,
+                ["committed"] = false,
+                ["commitState"] = "not_started",
+                ["retryable"] = false,
+                ["checkpointRecoveryRequired"] = false,
+                ["temporaryCleanupRequired"] = false,
+                ["action"] = action ?? string.Empty,
+                ["gameObjectPath"] = gameObjectPath ?? string.Empty,
+                ["scenePath"] = scenePath ?? string.Empty,
+                ["globalObjectId"] = globalObjectId ?? string.Empty,
+                ["candidates"] = candidates,
+                ["what"] = what,
+                ["why"] = ex.Message,
+                ["next"] = ToolFailureGuidance.Instruction(nextInstruction),
+            };
+            return VRCForgeToolResult.FailedWithCode(reasonCode, ex.Message, payload);
         }
 
         internal static GameObject ResolveGameObject(string pathOrName)
         {
+            return ResolveGameObject(pathOrName, string.Empty, string.Empty);
+        }
+
+        internal static GameObject ResolveGameObject(string pathOrName, string scenePath, string globalObjectId)
+        {
+            var gid = string.IsNullOrWhiteSpace(globalObjectId) ? string.Empty : globalObjectId.Trim();
+            if (!string.IsNullOrEmpty(gid))
+            {
+                GlobalObjectId parsed;
+                if (!GlobalObjectId.TryParse(gid, out parsed))
+                {
+                    throw new GameObjectNotFoundException($"Invalid globalObjectId: '{gid}'.");
+                }
+                var resolved = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as GameObject;
+                if (resolved == null)
+                {
+                    var comp = GlobalObjectId.GlobalObjectIdentifierToObjectSlow(parsed) as Component;
+                    if (comp != null) resolved = comp.gameObject;
+                }
+                if (resolved == null)
+                {
+                    throw new GameObjectNotFoundException($"GameObject not found for globalObjectId: '{gid}'.");
+                }
+                return resolved;
+            }
+
             var normalized = NormalizePath(pathOrName);
             if (string.IsNullOrEmpty(normalized))
             {
-                throw new InvalidOperationException("gameObjectPath is required.");
+                throw new InvalidOperationException("gameObjectPath or globalObjectId is required.");
             }
 
             var sceneObjects = EnumerateSceneGameObjects().ToList();
+            var normalizedScene = string.IsNullOrWhiteSpace(scenePath)
+                ? string.Empty
+                : scenePath.Trim().Replace('\\', '/');
+            if (!string.IsNullOrEmpty(normalizedScene))
+            {
+                sceneObjects = sceneObjects.Where(go => string.Equals(
+                    (go.scene.path ?? string.Empty).Replace('\\', '/'),
+                    normalizedScene,
+                    StringComparison.OrdinalIgnoreCase)).ToList();
+                if (sceneObjects.Count == 0)
+                {
+                    var loaded = new JArray();
+                    for (var i = 0; i < SceneManager.sceneCount; i++)
+                    {
+                        var s = SceneManager.GetSceneAt(i);
+                        if (s.IsValid() && s.isLoaded)
+                        {
+                            loaded.Add(new JObject { ["scenePath"] = s.path ?? string.Empty, ["name"] = s.name });
+                        }
+                    }
+                    throw new GameObjectNotFoundException(
+                        $"Scene not loaded for scenePath: '{scenePath}'.",
+                        loaded);
+                }
+            }
 
             // 1) Exact full-hierarchy-path match (handles inactive objects too).
             var exactMatches = sceneObjects.Where(go => string.Equals(
                 GetHierarchyPath(go.transform), normalized, StringComparison.Ordinal)).ToList();
             if (exactMatches.Count > 1)
             {
-                throw new InvalidOperationException(
-                    $"GameObject path '{normalized}' is ambiguous ({exactMatches.Count} matches in loaded scenes).");
+                throw new GameObjectAmbiguousException(
+                    $"GameObject path '{normalized}' is ambiguous ({exactMatches.Count} matches in loaded scenes).",
+                    BuildGameObjectCandidates(exactMatches));
             }
             if (exactMatches.Count == 1)
             {
@@ -75,8 +201,9 @@ namespace VRCForge.Editor
             }
             if (nameMatches.Count > 1)
             {
-                throw new InvalidOperationException(
-                    $"GameObject name '{leaf}' is ambiguous ({nameMatches.Count} matches). Pass a full hierarchy path.");
+                throw new GameObjectAmbiguousException(
+                    $"GameObject name '{leaf}' is ambiguous ({nameMatches.Count} matches). Pass a full hierarchy path, scenePath, or globalObjectId.",
+                    BuildGameObjectCandidates(nameMatches));
             }
 
             throw new GameObjectNotFoundException($"GameObject not found in loaded scenes: '{pathOrName}'.");
@@ -1510,8 +1637,14 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional mutually exclusive batch: exact bound component identities and propertyNames; 1–128 rows, at most 512 simple properties. Scalar fields below are required only when queries is absent.", IsRequired = false)]
             public JArray queries { get; set; }
 
-            [VRCForgeInput("Full hierarchy path (e.g. 'Avatar/Body') or unique name of the GameObject.", IsRequired = true)]
+            [VRCForgeInput("Full hierarchy path (e.g. 'Avatar/Body') or unique name of the GameObject (optional if globalObjectId is provided).", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Optional loaded scene asset path (e.g. 'Assets/Scenes/Main.unity') to scope lookup.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
+
+            [VRCForgeInput("Optional Unity GlobalObjectId string to resolve the target directly without hierarchy path.", IsRequired = false)]
+            public string globalObjectId { get; set; } = "";
 
             [VRCForgeInput("Component type. Fully-qualified (e.g. 'UnityEngine.SkinnedMeshRenderer') or unique short name.", IsRequired = true)]
             public string componentType { get; set; } = "";
@@ -1548,7 +1681,7 @@ namespace VRCForge.Editor
             var p = (@params ?? new JObject()).ToObject<GetPropertyParameters>() ?? new GetPropertyParameters();
             try
             {
-                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
                 var type = ComponentCrudCore.ResolveComponentType(p.componentType);
                 var component = ComponentCrudCore.ResolveComponent(go, type, p.componentIndex ?? 0);
                 var propertyPath = ComponentCrudCore.ResolvePropertyPath(p.propertyPath, p.serializedPropertyPath);
@@ -1621,6 +1754,14 @@ namespace VRCForge.Editor
                 return VRCForgeToolResult.Completed(
                     $"{component.GetType().Name}.{propertyPath} = {payload.propertyValue ?? "null"}",
                     payload);
+            }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, false, "get_property", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, false, "get_property", p.gameObjectPath, p.scenePath, p.globalObjectId);
             }
             catch (Exception ex)
             {
@@ -2619,8 +2760,14 @@ namespace VRCForge.Editor
 
         public class SetPropertyParameters
         {
-            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject.", IsRequired = true)]
+            [VRCForgeInput("Full hierarchy path or unique name of the target GameObject (optional if globalObjectId is provided).", IsRequired = false)]
             public string gameObjectPath { get; set; } = "";
+
+            [VRCForgeInput("Optional loaded scene asset path (e.g. 'Assets/Scenes/Main.unity') to scope lookup.", IsRequired = false)]
+            public string scenePath { get; set; } = "";
+
+            [VRCForgeInput("Optional Unity GlobalObjectId string to resolve the target directly without hierarchy path.", IsRequired = false)]
+            public string globalObjectId { get; set; } = "";
 
             [VRCForgeInput("Component type. Fully-qualified or unique short name.", IsRequired = true)]
             public string componentType { get; set; } = "";
@@ -2674,7 +2821,7 @@ namespace VRCForge.Editor
                 }
                 var valueToken = rawParams["value"];
 
-                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath);
+                var go = ComponentCrudCore.ResolveGameObject(p.gameObjectPath, p.scenePath, p.globalObjectId);
                 type = ComponentCrudCore.ResolveComponentType(p.componentType);
                 var component = ComponentCrudCore.ResolveComponent(go, type, componentIndex);
                 propertyPath = ComponentCrudCore.ResolvePropertyPath(p.propertyPath, p.serializedPropertyPath);
@@ -2908,6 +3055,14 @@ namespace VRCForge.Editor
                 return VRCForgeToolResult.Completed(
                     $"Set {component.GetType().Name}.{propertyPath} on '{goPath}'（{SceneObjectCopyCore.SceneNotSavedNotice}）.",
                     payload);
+            }
+            catch (ComponentCrudCore.GameObjectAmbiguousException ex) when (!mutationStarted)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "set_property", p.gameObjectPath, p.scenePath, p.globalObjectId);
+            }
+            catch (ComponentCrudCore.GameObjectNotFoundException ex) when (!mutationStarted)
+            {
+                return ComponentCrudCore.TargetLookupFailureResult(ex, true, "set_property", p.gameObjectPath, p.scenePath, p.globalObjectId);
             }
             catch (Exception ex)
             {

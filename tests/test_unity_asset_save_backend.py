@@ -53,7 +53,7 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
         "vrcforge_preview_save_asset", write=False, exposure_layer="planning",
     )
     assert write_descriptor["inputSchema"]["required"] == [
-        "projectPath", "assetPath", "executionTarget",
+        "projectPath", "assetPath",
     ]
     assert "When NOT to use:" in dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"].description
     assert preview_descriptor["name"] == "vrcforge_preview_save_asset"

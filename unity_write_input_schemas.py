@@ -431,13 +431,18 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_set_property": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "gameObjectPath", "componentType", "value"],
-        "oneOf": [
-            {"required": ["propertyPath"], "not": {"required": ["serializedPropertyPath"]}},
-            {"required": ["serializedPropertyPath"], "not": {"required": ["propertyPath"]}},
+        "required": ["componentType", "value"],
+        "allOf": [
+            {"anyOf": [{"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]}]},
+            {"oneOf": [
+                {"required": ["propertyPath"], "not": {"required": ["serializedPropertyPath"]}},
+                {"required": ["serializedPropertyPath"], "not": {"required": ["propertyPath"]}},
+            ]},
         ],
         "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
+            "projectPath": {**_PROJECT_PATH_PROPERTY, "description": "Optional when exactly one Unity project is connected."},
+            "scenePath": {"type": "string", "description": "Optional Unity scene asset path (e.g. Assets/Scenes/Main.unity) used when multiple objects share a hierarchy path."},
+            "globalObjectId": {"type": "string", "description": "Optional Unity GlobalObjectId selector for unambiguous target resolution."},
             "gameObjectPath": {"type": "string"},
             "componentType": {"type": "string"},
             "propertyPath": {"type": "string", "description": "Direct public field/property name. Provide exactly one of this and serializedPropertyPath."},

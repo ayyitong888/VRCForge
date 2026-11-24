@@ -116,6 +116,7 @@ _PROJECT_TOOL_CATALOG_LOCK = threading.Lock()
 _PROJECT_TOOL_CATALOGS: dict[tuple[str, str, int, str, str], dict[str, Any]] = {}
 _PROJECT_SESSION_LOCK = threading.Lock()
 _PROJECT_SESSION_TOKENS: dict[str, str] = {}
+_PROJECT_DISPLAY_ROOTS: dict[str, str] = {}
 _SESSION_RESUME_RETRY_SECONDS = 0.1
 
 
@@ -276,22 +277,50 @@ def get_cached_session_token(project_root: str | Path) -> str:
         return _PROJECT_SESSION_TOKENS.get(key, "")
 
 
+def _display_project_root(project_root: str | Path) -> str:
+    try:
+        return str(_resolve_project_root(project_root))
+    except UnityMcpCoreError:
+        return os.path.abspath(os.fspath(project_root))
+
+
 def set_cached_session_token(project_root: str | Path, token: str | None) -> None:
     key = _session_cache_key(project_root)
     cleaned = str(token or "").strip()
+    display = _display_project_root(project_root)
     with _PROJECT_SESSION_LOCK:
         if cleaned:
             _PROJECT_SESSION_TOKENS[key] = cleaned
+            _PROJECT_DISPLAY_ROOTS[key] = display
         else:
             _PROJECT_SESSION_TOKENS.pop(key, None)
+            _PROJECT_DISPLAY_ROOTS.pop(key, None)
 
 
 def clear_cached_session_token(project_root: str | Path | None = None) -> None:
     with _PROJECT_SESSION_LOCK:
         if project_root is None:
             _PROJECT_SESSION_TOKENS.clear()
+            _PROJECT_DISPLAY_ROOTS.clear()
         else:
-            _PROJECT_SESSION_TOKENS.pop(_session_cache_key(project_root), None)
+            key = _session_cache_key(project_root)
+            _PROJECT_SESSION_TOKENS.pop(key, None)
+            _PROJECT_DISPLAY_ROOTS.pop(key, None)
+
+
+def list_connected_project_roots() -> list[str]:
+    """Return sorted unique project roots with active pooled Core sockets or session tokens."""
+
+    with _PROJECT_POOL_LOCK:
+        pool_keys = [binding[0] for binding, bucket in _PROJECT_CONNECTION_POOLS.items() if bucket]
+    with _PROJECT_SESSION_LOCK:
+        keys = set(pool_keys) | set(_PROJECT_SESSION_TOKENS)
+        roots = {
+            _PROJECT_DISPLAY_ROOTS.get(key, key)
+            for key in keys
+            if _PROJECT_DISPLAY_ROOTS.get(key, key)
+        }
+    return sorted(roots, key=str.casefold)
     close_cached_core_connections(project_root)
 
 
@@ -824,10 +853,6 @@ class UnityMcpCoreClient:
         if operation_context and isinstance(structured, dict):
             structured = dict(structured)
             structured.setdefault("operationId", operation_context.get("operationId"))
-            execution_target = operation_context.get("executionTarget")
-            if isinstance(execution_target, dict):
-                from execution_target import execution_target_digest
-                structured.setdefault("executionTargetDigest", execution_target_digest(execution_target))
             audited["structuredContent"] = structured
         status = "error" if audited.get("isError") is True else (
             "pending" if isinstance(structured, dict) and structured.get("_mcp_status") == "pending" else "complete"
@@ -1016,6 +1041,9 @@ class UnityMcpCoreClient:
             _safe_close_socket(sock)
             return
         binding = self._binding_key()
+        display = _display_project_root(self._connection.project_root)
+        with _PROJECT_SESSION_LOCK:
+            _PROJECT_DISPLAY_ROOTS.setdefault(binding[0], display)
         with _PROJECT_POOL_LOCK:
             bucket = _PROJECT_CONNECTION_POOLS.setdefault(binding, [])
             if len(bucket) >= _MAX_IDLE_CONNECTIONS_PER_PROJECT:
@@ -1231,14 +1259,6 @@ class UnityMcpCoreClient:
         operation_context = current_operation_context()
         if operation_context is not None:
             metadata["io.vrcforge/operationId"] = operation_context.get("operationId")
-            execution_target = operation_context.get("executionTarget")
-            if isinstance(execution_target, dict) and not (
-                execution_context is not None
-                and execution_context.get("lane") == "external_mcp_write"
-            ):
-                from execution_target import execution_target_digest
-                metadata["io.vrcforge/executionTargetDigest"] = execution_target_digest(execution_target)
-                metadata["io.vrcforge/executionTarget"] = execution_target
         request_params["_meta"] = metadata
         frame = authenticated_core_request(
             self._connection.discovery_token, request_id, method, request_params,

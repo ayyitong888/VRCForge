@@ -1,7 +1,7 @@
 """Preview-bound wardrobe creation calls and their exact asset rollback footprint."""
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
-from execution_target import execution_target_identity, same_lexical_path
+from execution_target import same_lexical_path, scene_identity_matches
 
 from checkpoint_asset_footprint import validate_asset_footprint
 from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls, prepared_evidence
@@ -61,25 +61,36 @@ def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, p
         return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                 "error": message, "mutationStarted": False, "saved": False}
     try:
-        target = arguments["executionTarget"]
-        avatar, project, scene, editor = (target[key] for key in ("avatar", "project", "scene", "editor"))
-        if (target.get("schema") != "vrcforge.execution_target.v1" or target.get("scope") != "avatar"
-                or target.get("ambiguous") is True or target.get("resolutionCandidateCount") != 1
-                or not Path(project["root"]).is_absolute() or not same_lexical_path(project["root"], project_root)
-                or not project.get("projectId") or not avatar.get("globalObjectId")
-                or not editor.get("unityPid") or not editor.get("processStartTime") or not editor.get("coreInstanceId")
-                or not scene.get("guid")):
-            raise ValueError("Wardrobe creation requires one complete bound Avatar session.")
-        query = {"projectPath": str(project_root), "scope": "avatar", "avatarGlobalObjectId": avatar["globalObjectId"]}
+        target = arguments.get("executionTarget")
+        has_target = target is not None
+        scene_path = ""
+        avatar_path = ""
         def fresh():
-            live = discover(query)
-            targets = live.get("targets")
-            if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                    or not isinstance(targets[0], dict)
-                    or targets[0].get("ambiguous") is True
-                    or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                    or execution_target_identity(targets[0]) != execution_target_identity(target)):
-                raise ValueError("The approved wardrobe Avatar identity changed before checkpointing.")
+            return None
+        if has_target:
+            if not isinstance(target, dict):
+                raise ValueError("Wardrobe creation requires a valid executionTarget or omitted target.")
+            avatar, project, scene, editor = (target[key] for key in ("avatar", "project", "scene", "editor"))
+            if (target.get("schema") != "vrcforge.execution_target.v1" or target.get("scope") != "avatar"
+                    or target.get("ambiguous") is True or target.get("resolutionCandidateCount") != 1
+                    or not Path(project["root"]).is_absolute() or not same_lexical_path(project["root"], project_root)
+                    or not project.get("projectId") or not avatar.get("globalObjectId")
+                    or not editor.get("unityPid") or not editor.get("processStartTime") or not editor.get("coreInstanceId")
+                    or not scene.get("guid")):
+                raise ValueError("Wardrobe creation requires one complete bound Avatar session.")
+            scene_path = str(scene.get("assetPath") or "")
+            avatar_path = str(avatar.get("exactHierarchyPath") or "")
+            query = {"projectPath": str(project_root), "scope": "avatar", "avatarGlobalObjectId": avatar["globalObjectId"]}
+            def fresh():
+                live = discover(query)
+                targets = live.get("targets")
+                if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
+                        or not isinstance(targets[0], dict)
+                        or targets[0].get("ambiguous") is True
+                        or targets[0].get("resolutionCandidateCount") not in (None, 1)
+                        or any((targets[0].get(g) or None) != (target.get(g) or None) for g in ("scope", "project", "editor", "avatar", "object", "component"))
+                        or not scene_identity_matches(targets[0].get("scene"), scene)):
+                    raise ValueError("The approved wardrobe Avatar identity changed before checkpointing.")
         fresh()
         evidence = prepared_evidence(arguments)
         calls = build_prepared_execution_plan(arguments)
@@ -92,7 +103,7 @@ def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, p
         if [(tool, {k: v for k, v in request.items() if k != "expectedCheckpointAssetPaths"})
                 for tool, request in calls] != base:
             raise ValueError("The approved wardrobe calls differ from the frozen user request.")
-        if any(request.get("avatarPath") != avatar.get("exactHierarchyPath") for _, request in calls):
+        if has_target and any(request.get("avatarPath") != avatar_path for _, request in calls):
             raise ValueError("A wardrobe call selects another Avatar.")
         plans = _plans(arguments, calls, preview)
         if plans != evidence.get("plans") or any(request.get("expectedCheckpointAssetPaths") != plan["checkpointAssetPaths"]
@@ -101,7 +112,7 @@ def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, p
         fresh()
         paths = sorted({path for plan in plans for path in plan["checkpointAssetPaths"]})
         if any(PurePosixPath(path).suffix not in {".asset", ".controller", ".anim", ".unity"}
-               or path.endswith(".unity") and path != scene["assetPath"] for path in paths):
+               or (path.endswith(".unity") and has_target and path != scene_path) for path in paths):
             raise ValueError("The Core wardrobe footprint includes an unsupported owner or scene.")
         marker = {"schema": "vrcforge.asset_checkpoint_footprint.v1"}
         # Reuse canonical-path, type, containment and reparse-point checks before filesystem inspection.

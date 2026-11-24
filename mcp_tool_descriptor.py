@@ -152,9 +152,8 @@ def execution_target_recovery(
                   "arguments": {"projectPath": project, "scope": scope}} if project else
                  {"action": "follow_instruction", "instruction": "Provide the intended projectPath and list the current execution targets."}),
         "safeToRetry": False,
-        "nextAction": next_action if project else "Provide arguments.projectPath for the intended Unity project, then list and bind the exact candidate.",
+        "nextAction": next_action if project else "Provide arguments.projectPath for the intended Unity project.",
         "recoveryTool": "vrcforge_list_execution_targets",
-        "recoveryBindingTool": "vrcforge_bind_execution_target",
         **(
             {"recoveryToolCall": {
                 "name": "vrcforge_list_execution_targets",
@@ -179,24 +178,21 @@ _APPLICATION_OWNED_WRITE_TOOLS = frozenset({
 _READ_IDENTITY_BOOTSTRAP_TOOLS = frozenset({
     "vrcforge_inspect_unity_editor_dialogs",
     "vrcforge_list_execution_targets",
-    "vrcforge_bind_execution_target",
-    "vrcforge_refresh_execution_target",
 })
 
 
 def read_runtime_identity_required(name: str) -> bool:
     """Return the descriptor-owned read projection identity decision."""
 
-    normalized = str(name or "").strip()
-    if normalized in _READ_IDENTITY_BOOTSTRAP_TOOLS:
-        return False
-    return identity_scope(normalized, write=False) in _READ_RUNTIME_IDENTITY_SCOPES
+    del name
+    return False
 
 
 def write_runtime_identity_required(name: str) -> bool:
-    """Application-owned preparations/receipts do not depend on a Core binding."""
+    """Direct path-based invocations do not depend on a Core executionTarget binding."""
 
-    return str(name or "").strip() not in _APPLICATION_OWNED_WRITE_TOOLS
+    del name
+    return False
 
 
 def _result_schema(write: bool) -> dict[str, Any]:
@@ -265,7 +261,7 @@ def tool_identity_metadata(name: str, *, write: bool, input_schema: Mapping[str,
     runtime_identity_required = write_runtime_identity_required(name) if write else read_runtime_identity_required(name)
     if write and not runtime_identity_required:
         identity = {
-            "scope": "project",
+            "scope": identity_scope(name, write=write),
             "required": list(dict(input_schema or {}).get("required") or []),
             "writeBinding": "handler_managed",
             "validation": "request_preparer_or_receipt",

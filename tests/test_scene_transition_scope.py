@@ -42,18 +42,17 @@ def test_other_scene_transition_actions_and_empty_action_remain_scene_scoped() -
         ) == "scene"
 
 
-def test_project_target_still_validates_editor_and_project_identity(tmp_path: Path) -> None:
+def test_project_target_still_validates_project_identity(tmp_path: Path) -> None:
     target = _target(tmp_path)
     validated = validate_execution_target(
         target, project_root=str(tmp_path), required_scope="project"
     )
     assert validated["scope"] == "project"
-    target["editor"]["coreInstanceId"] = "other-core"
+    target["project"]["projectId"] = "other-project"
     with pytest.raises(ExecutionTargetError, match="does not match"):
         validate_execution_target(
             target,
             project_root=str(tmp_path),
-            core_identity={"processId": 123, "processStartTime": "1.0", "instanceId": "core"},
             required_scope="project",
         )
 
@@ -64,29 +63,12 @@ def test_scene_target_is_still_required_for_other_actions(tmp_path: Path) -> Non
         validate_execution_target(target, project_root=str(tmp_path), required_scope="scene")
 
 
-def test_gateway_dispatch_uses_action_scope_and_descriptor_explains_it(monkeypatch) -> None:
-    import agent_gateway
-    import dashboard_server
-
-    observed = {}
-
-    def validate(_target, *, project_root, required_scope):
-        observed.update({"project_root": project_root, "required_scope": required_scope})
-        return {"scope": "project"}
-
-    monkeypatch.setattr(agent_gateway, "validate_runtime_execution_target", validate)
-    handler = SimpleNamespace(requires_approved_execution_context=True)
-    result = dashboard_server.AGENT_GATEWAY._validate_external_mcp_execution_target(
+def test_gateway_dispatch_uses_action_scope_and_descriptor_explains_it() -> None:
+    assert identity_scope(
         "vrcforge_scene_transition",
-        {
-            "projectPath": "D:/Unity/Project",
-            "action": "open_single",
-            "executionTarget": {"scope": "project"},
-        },
-        write_handler=handler,
-    )
-    assert result == {"scope": "project"}
-    assert observed == {"project_root": "D:/Unity/Project", "required_scope": "project"}
+        write=True,
+        arguments={"action": "open_single", "scenePath": "Assets/Existing.unity"},
+    ) == "project"
 
     descriptor = standardize_tool_descriptor(
         {"name": "vrcforge_scene_transition", "description": "Open scenes."},

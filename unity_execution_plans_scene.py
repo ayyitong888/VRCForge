@@ -261,6 +261,12 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
             return [("vrc_add_component", {"gameObjectPath": path, "componentType": component, "preview": False})]
         request = {"gameObjectPath": path, "componentType": component, "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0), "preview": False}
         if target_name == "vrcforge_set_property":
+            scene_path = _text(params.get("scene_path") or params.get("scenePath"))
+            global_id = _text(params.get("global_object_id") or params.get("globalObjectId"))
+            if scene_path:
+                request["scenePath"] = scene_path
+            if global_id:
+                request["globalObjectId"] = global_id
             direct = _text(params.get("property_path") or params.get("propertyPath"))
             serialized = _text(params.get("serialized_property_path") or params.get("serializedPropertyPath"))
             if bool(direct) == bool(serialized):

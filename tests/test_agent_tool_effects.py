@@ -59,7 +59,6 @@ def test_session_changes_have_a_separate_effect_from_reads_and_approved_writes()
         "vrcforge_load_internal_tool_block",
         "vrcforge_unload_internal_tool_block",
         "vrcforge_delegate_subagent",
-        "vrcforge_bind_execution_target",
     ):
         assert tools[name].effect is ToolEffect.SESSION
         assert tools[name].write is False

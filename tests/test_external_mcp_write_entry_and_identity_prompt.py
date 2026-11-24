@@ -11,11 +11,10 @@ import json
 
 from pathlib import Path
 
-import execution_target
 import pytest
 
 from agent_gateway import AgentGateway
-from execution_target import execution_target_digest, project_identity
+from execution_target import project_identity
 from mcp_prompt_registry import McpPromptError
 from mcp_resource_registry import McpResourceError
 from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
@@ -48,73 +47,44 @@ def _gateway(tmp_path: Path, monkeypatch) -> AgentGateway:
     return gateway
 
 
-def _inject_reference_binding(gateway: AgentGateway, target: dict, session: str) -> dict:
-    """Install the owner binding a real vrcforge_bind_execution_target creates."""
-    handle = "vrcforge-target-fixture"
-    gateway._execution_target_bindings._bindings[handle] = {
-        "target": dict(target),
-        "digest": execution_target_digest(target),
-        "projectRoot": target["project"]["root"],
-        "sessionContext": session,
-    }
-    return {"schema": "vrcforge.execution_target_ref.v1", "ref": handle}
-
-
-@pytest.fixture
-def live_core_checks_off(monkeypatch):
-    """Skip on-disk Core descriptor and psutil checks inside binding resolution."""
-    monkeypatch.setattr(
-        execution_target,
-        "validate_runtime_execution_target",
-        lambda target, *, project_root, required_scope: dict(target),
-    )
-
-
-def test_ref_form_identity_anchor_publishes_real_digest(tmp_path, monkeypatch, live_core_checks_off):
+def test_direct_target_identity_anchor_publishes_resource(tmp_path, monkeypatch):
     gateway = _gateway(tmp_path, monkeypatch)
     target = _target(tmp_path / "project")
-    reference = _inject_reference_binding(gateway, target, "fixture-session")
-    real_digest = execution_target_digest(target)
-    # The bind handler reports executionTarget/executionTargetDigest only in
-    # its nested result; the outer envelope carries neither.
     result = {
         "ok": True,
         "operationId": "bind-1",
         "result": {
             "ok": True,
-            "executionTarget": dict(reference),
-            "executionTargetDigest": real_digest,
+            "executionTarget": dict(target),
             "scope": "project",
         },
     }
     with gateway.resource_context("fixture-session"):
         gateway.publish_mcp_tool_result_resource(
-            "vrcforge_bind_execution_target", {"projectPath": target["project"]["root"]},
+            "vrcforge_scan_materials", {"projectPath": target["project"]["root"]},
             result, source_mode="test_fixture",
         )
         identity_lock_uri = result["resources"]["identityLockUri"]
         record = gateway.read_mcp_resource(identity_lock_uri)["structuredContent"]
-    assert record["identity"]["executionTargetDigest"] == real_digest
-    assert record["data"]["executionTargetDigest"] == real_digest
+    assert record["identity"]["projectId"] == target["project"]["projectId"]
+    assert record["data"]["exactExecutionTarget"] == target
 
 
-def test_bound_reference_identity_lock_resolves_prompts_get(tmp_path, monkeypatch, live_core_checks_off):
+def test_direct_identity_lock_resolves_prompts_get(tmp_path, monkeypatch):
     gateway = _gateway(tmp_path, monkeypatch)
     target = _target(tmp_path / "project")
-    reference = _inject_reference_binding(gateway, target, "fixture-session")
     result = {
         "ok": True,
         "operationId": "bind-2",
         "result": {
             "ok": True,
-            "executionTarget": dict(reference),
-            "executionTargetDigest": execution_target_digest(target),
+            "executionTarget": dict(target),
             "scope": "project",
         },
     }
     with gateway.resource_context("fixture-session"):
         gateway.publish_mcp_tool_result_resource(
-            "vrcforge_bind_execution_target", {"projectPath": target["project"]["root"]},
+            "vrcforge_scan_materials", {"projectPath": target["project"]["root"]},
             result, source_mode="test_fixture",
         )
         arguments = {
@@ -127,28 +97,24 @@ def test_bound_reference_identity_lock_resolves_prompts_get(tmp_path, monkeypatc
         assert context["status"] == "ready_for_planning"
 
 
-def test_stale_reference_binding_still_fails_closed_for_prompts_get(tmp_path, monkeypatch, live_core_checks_off):
+def test_mismatched_identity_lock_uri_still_fails_closed_for_prompts_get(tmp_path, monkeypatch):
     gateway = _gateway(tmp_path, monkeypatch)
     target = _target(tmp_path / "project")
-    reference = _inject_reference_binding(gateway, target, "fixture-session")
     result = {
         "ok": True,
         "operationId": "bind-3",
         "result": {
             "ok": True,
-            "executionTarget": dict(reference),
-            "executionTargetDigest": execution_target_digest(target),
+            "executionTarget": dict(target),
             "scope": "project",
         },
     }
     with gateway.resource_context("fixture-session"):
         gateway.publish_mcp_tool_result_resource(
-            "vrcforge_bind_execution_target", {"projectPath": target["project"]["root"]},
+            "vrcforge_scan_materials", {"projectPath": target["project"]["root"]},
             result, source_mode="test_fixture",
         )
-        # A gateway restart or binding eviction makes the ref unresolvable.
-        gateway._execution_target_bindings._bindings.clear()
-        arguments = {"identityLockUri": result["resources"]["identityLockUri"]}
+        arguments = {"identityLockUri": "vrcforge://session/other/identity#v999"}
         with pytest.raises((McpResourceError, McpPromptError)):
             gateway.get_mcp_prompt("fixture-workflow", arguments)
 

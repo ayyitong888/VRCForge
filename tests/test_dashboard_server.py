@@ -11696,27 +11696,24 @@ class DashboardServerTests(unittest.TestCase):
 
         skill = next(item for item in payload["skills"] if item["name"] == "face-tuning-workflow")
         tool_names = {item["name"] for item in payload["tools"]}
-        self.assertIn("vrcforge_refresh_execution_target", tool_names)
-        self.assertIn("vrcforge_refresh_execution_target", skill["allowedTools"])
-        self.assertIn("refresh", skill["description"].casefold())
-        self.assertTrue(any("same-target refresh after a successful save before any later Unity read" in item for item in skill["outputs"]))
+        self.assertNotIn("vrcforge_refresh_execution_target", tool_names)
+        self.assertNotIn("vrcforge_refresh_execution_target", skill["allowedTools"])
         runtime_skill = build_runtime_skill_payload(skill, {})
-        self.assertIn("vrcforge_refresh_execution_target", runtime_skill["allowedTools"])
-        self.assertTrue(any("stop if refresh fails" in item for item in runtime_skill["outputs"]))
+        self.assertNotIn("vrcforge_refresh_execution_target", runtime_skill["allowedTools"])
 
         observed_registry = summarize_skill_registry(
             dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()
         )
         observed_skill = next(item for item in observed_registry["skills"] if item["name"] == "face-tuning-workflow")
-        self.assertIn("vrcforge_refresh_execution_target", observed_skill["allowedTools"])
+        self.assertNotIn("vrcforge_refresh_execution_target", observed_skill["allowedTools"])
 
         planner_catalog = dashboard_server._RuntimePlannerCatalog().read(
             "execution", project_context_active=True
         )
         planner_tool_names = {item.name for item in planner_catalog.visible_tools}
-        self.assertIn("unity_refresh_execution_target", planner_tool_names)
+        self.assertNotIn("unity_refresh_execution_target", planner_tool_names)
         planner_skill = next(item for item in planner_catalog.skills if item.name == "face-tuning-workflow")
-        self.assertIn("same public executionTarget", planner_skill.description)
+        self.assertTrue(planner_skill.description)
 
     def test_avatar_primitive_tools_registered_with_safe_exposure(self) -> None:
         config = dashboard_server.AGENT_GATEWAY.ensure_config()
@@ -11767,8 +11764,7 @@ class DashboardServerTests(unittest.TestCase):
             {
                 "vrcforge_external_tool_blocks", "vrcforge_health", "vrcforge_know_yourself", "vrcforge_call_user",
                 "vrcforge_unity_status", "vrcforge_unity_tools", "vrcforge_get_compile_errors",
-                "vrcforge_list_execution_targets", "vrcforge_bind_execution_target",
-                "vrcforge_refresh_execution_target", "vrcforge_list_avatars",
+                "vrcforge_list_execution_targets", "vrcforge_list_avatars",
                 "vrcforge_get_gameobject", "vrcforge_get_property",
                 "vrcforge_inspect_skinned_mesh_deformation",
             },
@@ -14949,7 +14945,7 @@ class DashboardServerTests(unittest.TestCase):
 
     @patch("dashboard_server.invoke_unity_mcp")
     @patch("dashboard_server.load_dashboard_settings")
-    @patch("execution_target.validate_runtime_execution_target")
+    @patch("execution_target.validate_execution_target")
     def test_setup_outfit_status_uses_read_only_backend_poll_lane(
         self, mock_validate_target, mock_load_settings, mock_invoke
     ) -> None:
@@ -14977,10 +14973,10 @@ class DashboardServerTests(unittest.TestCase):
     @patch("dashboard_server.invoke_unity_mcp")
     def test_setup_outfit_status_rejects_missing_execution_target_before_core(self, mock_invoke) -> None:
         result = dashboard_server.get_setup_outfit_status_sync(
-            {"projectPath": r"C:\Project", "jobId": "a" * 32}
+            {"projectPath": r"C:\Project", "jobId": "a" * 32, "executionTarget": "invalid-not-a-dict"}
         )
         self.assertFalse(result["ok"])
-        self.assertEqual(result["errorCode"], "setup_outfit_execution_target_required")
+        self.assertEqual(result["errorCode"], "setup_outfit_execution_target_invalid")
         mock_invoke.assert_not_called()
 
     @patch("dashboard_server.invoke_unity_mcp")
@@ -14993,7 +14989,7 @@ class DashboardServerTests(unittest.TestCase):
         mock_invoke.assert_not_called()
 
     @patch("dashboard_server.invoke_unity_mcp")
-    @patch("execution_target.validate_runtime_execution_target", side_effect=RuntimeError("project_root_drifted"))
+    @patch("execution_target.validate_execution_target", side_effect=RuntimeError("project_root_drifted"))
     def test_setup_outfit_status_rejects_wrong_project_target_before_core(self, _mock_validate, mock_invoke) -> None:
         result = dashboard_server.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "a" * 32, "executionTarget": {"schema": "vrcforge.execution_target.v1"}}

@@ -178,7 +178,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
     "vrcforge_get_setup_outfit_status": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath", "jobId", "executionTarget"],
+        "required": ["projectPath", "jobId"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "jobId": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$", "description": "Exact existing Setup Outfit job id; read-only status polling only."},
@@ -396,46 +396,19 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "maxItems": {"type": "integer", "minimum": 1, "maximum": 128, "default": 50, "description": "Maximum exact component targets returned in one page."},
         },
     },
-    "vrcforge_bind_execution_target": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath", "scope"],
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            "scope": {"type": "string", "enum": ["project", "scene", "avatar", "object", "component"], "description": "Use avatar to bind the current Avatar directly; candidate discovery is performed by the bind tool and must be complete and unique."},
-            "avatarGlobalObjectId": {"type": "string"},
-            "objectGlobalObjectId": {"type": "string"},
-            "componentGlobalObjectId": {"type": "string"},
-            "componentType": {"type": "string"},
-        },
-    },
-    "vrcforge_refresh_execution_target": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["projectPath", "executionTarget"],
-        "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
-            "executionTarget": {
-                "type": "object",
-                "properties": {
-                    "schema": {"const": "vrcforge.execution_target_ref.v1"},
-                    "ref": {"type": "string", "minLength": 16},
-                },
-                "required": ["schema", "ref"],
-                "additionalProperties": False,
-                "description": "The public reference returned by bind_execution_target for this same project and session.",
-            },
-        },
-    },
     "vrcforge_get_property": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["projectPath"],
+        "required": [],
         "oneOf": [
-            {"required": ["gameObjectPath", "componentType", "propertyPath"], "not": {"anyOf": [
+            {"required": ["componentType", "propertyPath"], "anyOf": [
+                {"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]},
+            ], "not": {"anyOf": [
                 {"required": ["queries"]}, {"required": ["serializedPropertyPath"]},
             ]}},
-            {"required": ["gameObjectPath", "componentType", "serializedPropertyPath"], "not": {"anyOf": [
+            {"required": ["componentType", "serializedPropertyPath"], "anyOf": [
+                {"required": ["gameObjectPath"]}, {"required": ["globalObjectId"]},
+            ], "not": {"anyOf": [
                 {"required": ["queries"]}, {"required": ["propertyPath"]},
             ]}},
             {"required": ["queries", "executionTarget"], "not": {"anyOf": [
@@ -443,9 +416,11 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             ]}},
         ],
         "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY,
+            "projectPath": {**_PROJECT_PATH_PROPERTY, "description": "Optional when exactly one Unity project is connected."},
             "queries": COMPONENT_PROPERTY_QUERIES_SCHEMA,
-            "executionTarget": {**COMPONENT_PROPERTY_TARGET_SCHEMA, "description": "Exact component identity. For queries this is a same-namespace anchor only; every query still requires its own bound component identity."},
+            "executionTarget": {**COMPONENT_PROPERTY_TARGET_SCHEMA, "description": "Optional component identity. For queries this is a same-namespace anchor."},
+            "scenePath": {"type": "string", "description": "Optional Unity scene asset path (e.g. Assets/Scenes/Main.unity) used when multiple objects share a hierarchy path."},
+            "globalObjectId": {"type": "string", "description": "Optional Unity GlobalObjectId selector for unambiguous target resolution."},
             "gameObjectPath": {"type": "string"},
             "componentType": {"type": "string"},
             "propertyPath": {"type": "string", "description": "Direct public field/property name. Provide exactly one of this and serializedPropertyPath."},
@@ -733,7 +708,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
         "properties": {
             "projectPath": {"type": "string", "description": "Unity project root; omit for the active project."},
-            "executionTarget": {"type": "object", "additionalProperties": True, "description": "Optional exact envelope returned by vrcforge_bind_execution_target; when omitted, the scan remains historical and its Resource cannot prove current project identity."},
+            "executionTarget": {"type": "object", "additionalProperties": True, "description": "Optional target envelope when explicitly supplied."},
             "avatarPath": {"type": "string", "description": "Scene hierarchy path of the avatar root. Used for discovery only when clipPaths is empty."},
             "controllerPath": {"type": "string", "description": "Project-relative AnimatorController asset path. Used for discovery only when clipPaths is empty."},
             "clipPaths": {"type": "array", "items": {"type": "string"}, "maxItems": 2000, "description": "Exact project-relative AnimationClip asset paths. When non-empty, these are the only clips scanned; avatar/controller/project discovery is ignored."},

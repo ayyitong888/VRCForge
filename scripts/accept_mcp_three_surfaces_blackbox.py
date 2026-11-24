@@ -201,7 +201,7 @@ def standard_acceptance(executable: Path, unity_project: Path, timeout: float) -
         require(awaiting.get("structuredContent", {}).get("context", {}).get("status") == "awaiting_resources", "Prompt guessed missing Resources")
         binding = client.request(
             "tools/call",
-            {"name": "vrcforge_bind_execution_target", "arguments": {"projectPath": str(unity_project), "scope": "project"}},
+            {"name": "vrcforge_list_execution_targets", "arguments": {"projectPath": str(unity_project), "scope": "project"}},
         ).get("structuredContent", {})
         binding_resources = binding.get("resources", {})
         require(bool(binding_resources.get("identityLockUri")), "Live identity binding did not publish an identity Resource")

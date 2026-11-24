@@ -236,10 +236,9 @@ def test_recovered_stream_items_are_also_the_authoritative_ledger_output(tmp_pat
 def test_fixed_phases_cover_the_benchmark_tools():
     phases, primary = classify_request_phases([
         {"id": "discover", "name": "load_internal_tool_block", "effect": "read"},
-        {"id": "bind", "name": "unity_bind_execution_target", "effect": "read"},
         {"id": "preview", "name": "unity_scan_fx_animator", "effect": "read"},
         {"id": "restore", "name": "vrcforge_restore_checkpoint", "permission": "Write", "effect": "write"},
         {"id": "write", "name": "unity_manage_fx_animator", "permission": "Write", "effect": "write"},
     ])
-    assert phases == ["找工具", "绑定", "预览", "恢复", "审批"]
+    assert phases == ["找工具", "预览", "恢复", "审批"]
     assert primary == "找工具"

@@ -64,44 +64,11 @@ def _read_uses_runtime_identity(name: str) -> bool:
     return read_runtime_identity_required(name)
 
 
-def _with_execution_target_schema(schema: Mapping[str, Any], *, required: bool, name: str = "", write: bool = False) -> dict[str, Any]:
+def _with_execution_target_schema(schema: Mapping[str, Any], *, required: bool = False, name: str = "", write: bool = False) -> dict[str, Any]:
+    del required  # 一·6: external and internal callers address Unity targets directly via paths/ids without bind handles.
     projected = deepcopy(dict(schema))
-    properties = dict(projected.get("properties") or {})
-    if "projectPath" not in properties:
-        return with_execution_target_scope_guidance(projected, name=name, write=write)
-    original_description = str(dict(properties.get("executionTarget") or {}).get("description") or "")
-    properties["executionTarget"] = {
-        "oneOf": [
-            {
-                "type": "object",
-                "properties": {
-                    "schema": {"const": "vrcforge.execution_target_ref.v1"},
-                    "ref": {"type": "string", "minLength": 16},
-                },
-                "required": ["schema", "ref"],
-                "additionalProperties": False,
-            },
-            {
-                "type": "object",
-                "required": ["schema", "namespace", "scope", "project", "editor"],
-                "additionalProperties": True,
-            },
-        ],
-        "description": (
-            "Public vrcforge.execution_target_ref.v1 reference returned by "
-            "vrcforge_bind_execution_target for this same project and session. "
-            "Pass it unchanged as executionTarget. A legacy exact vrcforge.execution_target.v1 "
-            "envelope is accepted only after the same live identity validation. Hierarchy paths "
-            "are display-only and never substitute for GlobalObjectId identity."
-        ),
-    }
-    if original_description:
-        properties["executionTarget"]["description"] = original_description + " " + properties["executionTarget"]["description"]
-    projected["properties"] = properties
-    if required:
-        required_fields = list(projected.get("required") or [])
-        if "executionTarget" not in required_fields:
-            required_fields.append("executionTarget")
+    required_fields = [field for field in (projected.get("required") or []) if field != "executionTarget"]
+    if "required" in projected or required_fields:
         projected["required"] = required_fields
     return with_execution_target_scope_guidance(projected, name=name, write=write)
 

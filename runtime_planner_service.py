@@ -5615,12 +5615,10 @@ class RuntimePlannerService:
                 continue
             if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
                 continue
-            resident_binding = (project_context_active and tool.runtime_name == "vrcforge_bind_execution_target"
-                                and not tool.write and not tool.requires_user_activation)
-            if selected_blocks is not None and tool.block not in selected_blocks and not resident_binding:
+            if selected_blocks is not None and tool.block not in selected_blocks:
                 continue
             selection = selections.get(tool.block)
-            if tool.block != "core" and isinstance(selection, list) and tool.name not in selection and not resident_binding:
+            if tool.block != "core" and isinstance(selection, list) and tool.name not in selection:
                 continue
             if tool.requires_user_activation and not catalog.computer_use_model_invocable:
                 continue
@@ -5628,15 +5626,8 @@ class RuntimePlannerService:
         return selected_blocks, selected
 
     def _binding_tool_definition(self, project_context_active: bool) -> dict | None:
-        if not project_context_active:
-            return None
-        catalog = self._read_catalog(EXPOSURE_LAYER_PLANNING, project_context_active=True)
-        tool = resolve_catalog_tool(catalog.visible_tools, "vrcforge_bind_execution_target")
-        if tool is None or tool.write or tool.requires_user_activation:
-            return None
-        return {"name": tool.name,
-                "description": planner_tool_usage_description(tool.name, tool.description, write=False),
-                "parameters": deepcopy(dict(tool.input_schema))}
+        del project_context_active
+        return None
 
     def _build_native_plan_request(
         self, messages, *, observe, exposure_layer, project_context_active,

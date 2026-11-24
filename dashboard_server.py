@@ -21701,13 +21701,14 @@ def get_setup_outfit_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     if not project_path:
         return {"ok": False, "status": "invalid_request", "errorCode": "setup_outfit_project_path_required", "error": "projectPath is required for Setup Outfit job polling."}
     target = params.get("executionTarget")
-    if not isinstance(target, dict):
-        return {"ok": False, "status": "invalid_request", "errorCode": "setup_outfit_execution_target_required", "error": "executionTarget is required for Setup Outfit job polling."}
-    try:
-        from execution_target import validate_runtime_execution_target
-        validate_runtime_execution_target(target, project_root=project_path, required_scope="project")
-    except Exception as exc:  # noqa: BLE001 - preserve the read-tool error boundary.
-        return {"ok": False, "status": "invalid_request", "errorCode": str(getattr(exc, "code", "") or "setup_outfit_execution_target_invalid"), "error": str(exc)}
+    if target is not None:
+        if not isinstance(target, dict):
+            return {"ok": False, "status": "invalid_request", "errorCode": "setup_outfit_execution_target_invalid", "error": "executionTarget must be an object when supplied."}
+        try:
+            from execution_target import validate_execution_target
+            validate_execution_target(target, project_root=project_path, required_scope="project")
+        except Exception as exc:  # noqa: BLE001 - preserve the read-tool error boundary.
+            return {"ok": False, "status": "invalid_request", "errorCode": str(getattr(exc, "code", "") or "setup_outfit_execution_target_invalid"), "error": str(exc)}
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         extract_tool_result_payload(
@@ -22929,28 +22930,25 @@ def unity_mcp_manual_approval_reason(arguments: dict[str, Any], _preview: Any) -
     return ""
 
 
+def _checkpoint_targets_match_identity(left: dict[str, Any], right: dict[str, Any], scene_identity_matches: Any) -> bool:
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    if left.get("scope") != right.get("scope"):
+        return False
+    for group in ("project", "editor", "avatar", "object", "component"):
+        if (left.get(group) or None) != (right.get(group) or None):
+            return False
+    return scene_identity_matches(left.get("scene"), right.get("scene"))
+
+
 def prepare_authoritative_unity_checkpoint_sync(
     project_root: Path,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    from execution_target import execution_target_identity, is_untitled_scene_identity
+    from execution_target import is_untitled_scene_identity, scene_identity_matches
 
     arguments = dict(arguments)
     checkpoint_target = arguments.pop("_checkpointTargetTool", "")
-    execution_target = arguments.get("executionTarget")
-    if isinstance(execution_target, dict) and execution_target.get("schema") == "vrcforge.execution_target_ref.v1":
-        from mcp_tool_descriptor import identity_scope
-        try:
-            resolve_options = {
-                "project_root": str(project_root),
-                "required_scope": identity_scope(checkpoint_target, write=True),
-            }
-            arguments["executionTarget"] = AGENT_GATEWAY.resolve_execution_target_reference(
-                execution_target, **resolve_options,
-            )
-        except AgentGatewayError as exc:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": str(exc), "mutationStarted": False, "saved": False}
     if checkpoint_target == "vrcforge_save_asset":
         nested = arguments.get("arguments")
         if not isinstance(nested, dict):
@@ -22999,8 +22997,9 @@ def prepare_authoritative_unity_checkpoint_sync(
         calls = build_scene_execution_plan(checkpoint_target, arguments)
         request = calls[0][1] if len(calls) == 1 and calls[0][0] == "vrc_remap_skinned_mesh_bone" else {}
         component = ensure_dict(ensure_dict(arguments.get("executionTarget")).get("component"))
-        owner_arguments = {**arguments, "componentType": component.get("type"), "propertyPath": "bones"}
-        owner_request = {**request, "componentType": component.get("type"), "propertyPath": "bones"}
+        component_type = component.get("type") or "UnityEngine.SkinnedMeshRenderer"
+        owner_arguments = {**arguments, "componentType": component_type, "propertyPath": "bones"}
+        owner_request = {**request, "componentType": component_type, "propertyPath": "bones"}
         # Remapping only persists this native Renderer property. Reuse the
         # existing read-only property-owner proof, without invoking its setter.
         return prepare_component_property_checkpoint(
@@ -23165,9 +23164,7 @@ def prepare_authoritative_unity_checkpoint_sync(
 
         return prepare_blendshape_checkpoint(
             project_root, arguments, build_plan=lambda values: build_prepared_execution_plan(values),
-            resolve_reference=lambda reference, **kwargs: AGENT_GATEWAY.resolve_execution_target_reference(
-                reference, **kwargs
-            ),
+            resolve_reference=lambda reference, **_kwargs: dict(reference),
             discover=list_execution_targets_sync,
             inspect_owner=read_component_property_sync,
             prepare=prepare_unity_checkpoint_sync,
@@ -23178,6 +23175,11 @@ def prepare_authoritative_unity_checkpoint_sync(
         # Arbitrary component callbacks can write assets and retain full archives.
         calls = build_scene_execution_plan(checkpoint_target, arguments)
         request = calls[0][1] if len(calls) == 1 else {}
+        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
+            if not request.get("componentType") or not (request.get("gameObjectPath") or arguments.get("globalObjectId") or arguments.get("global_object_id")):
+                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
+                        "error": "The approved component write did not establish a component selector."}
+            return prepare_unity_checkpoint_sync(project_root)
         target = ensure_dict(arguments.get("executionTarget"))
         obj = ensure_dict(target.get("object"))
         component = ensure_dict(target.get("component"))
@@ -23221,7 +23223,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 or not isinstance(targets[0], dict)
                 or targets[0].get("ambiguous") is True
                 or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or execution_target_identity(targets[0]) != execution_target_identity(target)):
+                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
             return {"ok": False, "error": "The approved component scene identity changed before checkpointing."}
         if checkpoint_target in {"vrcforge_add_component", "vrcforge_remove_component"} and not canvas_group_only:
             # Non-native component callbacks are outside the scene file
@@ -23239,6 +23241,12 @@ def prepare_authoritative_unity_checkpoint_sync(
                 "archiveAssetPaths": [] if untitled_scene else [scene_path],
                 "archiveScopeReason": "revalidated_native_component_scene_only"}
     if checkpoint_target == "vrcforge_toggle_scene_object":
+        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
+            object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
+            if not object_path:
+                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
+                        "error": "The approved visibility write did not establish one exact scene target."}
+            return prepare_unity_checkpoint_sync(project_root)
         target = ensure_dict(arguments.get("executionTarget"))
         obj = ensure_dict(target.get("object"))
         scene_mapping = ensure_dict(target.get("scene"))
@@ -23269,7 +23277,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 or not isinstance(targets[0], dict)
                 or targets[0].get("ambiguous") is True
                 or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or execution_target_identity(targets[0]) != execution_target_identity(target)):
+                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved visibility target changed before checkpointing."}
         toggle_editor = ensure_dict(target.get("editor"))
@@ -23392,9 +23400,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             return prepare_blendshape_checkpoint(
                 project_root, arguments,
                 build_plan=lambda _values: prepared_calls,
-                resolve_reference=lambda reference, **kwargs: AGENT_GATEWAY.resolve_execution_target_reference(
-                    reference, **kwargs
-                ),
+                resolve_reference=lambda reference, **_kwargs: dict(reference),
                 discover=list_execution_targets_sync,
                 inspect_owner=read_component_property_sync,
                 prepare=prepare_unity_checkpoint_sync,
@@ -23419,6 +23425,8 @@ def prepare_authoritative_unity_checkpoint_sync(
                 "mode": "sealed_plan_checkpoint", "preparedPlanValidated": True,
             }
     if checkpoint_target == "vrcforge_write_avatar_descriptor":
+        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
+            return prepare_unity_checkpoint_sync(project_root)
         target = ensure_dict(arguments.get("executionTarget"))
         avatar = ensure_dict(target.get("avatar"))
         scene = ensure_dict(target.get("scene"))
@@ -23454,7 +23462,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 or not isinstance(targets[0], dict)
                 or targets[0].get("ambiguous") is True
                 or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or execution_target_identity(targets[0]) != execution_target_identity(target)):
+                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": "The approved descriptor scene identity changed before checkpointing.",
                     "mutationStarted": False, "saved": False}
@@ -26410,8 +26418,10 @@ def read_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
             "get component property batch",
         )
     go_path, comp_type = build_component_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
+    scene_path = str(params.get("scene_path") or params.get("scenePath") or "").strip()
+    global_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
+    if not go_path and not global_id:
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     if not comp_type:
         return {"ok": False, "error": "componentType is required."}
     direct = str(params.get("property_path") or params.get("propertyPath") or "").strip()
@@ -26430,6 +26440,10 @@ def read_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
         "componentIndex": int(params.get("component_index", params.get("componentIndex", 0)) or 0),
         "maxItems": max_items,
     }
+    if scene_path:
+        request["scenePath"] = scene_path
+    if global_id:
+        request["globalObjectId"] = global_id
     request["propertyPath" if direct else "serializedPropertyPath"] = direct or serialized
     if params.get("includeCheckpointScope") is True:
         request["includeCheckpointScope"] = True
@@ -26495,84 +26509,6 @@ def list_execution_targets_sync(params: dict[str, Any]) -> dict[str, Any]:
         "candidateCount": len(targets),
         "targets": targets,
         "projectPath": project_path,
-    }
-
-
-def bind_execution_target_sync(params: dict[str, Any]) -> dict[str, Any]:
-    payload = list_execution_targets_sync(params)
-    targets = payload["targets"]
-    if (
-        payload.get("ok") is False
-        or len(targets) != 1
-        or payload.get("totalCandidateCount", len(targets)) != 1
-        or payload.get("hasMore") is True
-        or payload.get("complete") is False
-    ):
-        raise RuntimeError(
-            "ExecutionTarget binding requires exactly one exact candidate across complete discovery; "
-            "select the object's and component's exact GlobalObjectIds before binding."
-        )
-    binding = AGENT_GATEWAY.bind_execution_target(
-        targets[0],
-        project_root=str(payload["projectPath"]),
-    )
-    return {
-        "ok": True,
-        "status": "bound",
-        "schema": "vrcforge.execution_target_binding.v1",
-        **binding,
-    }
-
-
-def refresh_execution_target_sync(params: dict[str, Any]) -> dict[str, Any]:
-    raw = dict(params or {})
-    previous = raw.get("executionTarget")
-    if not isinstance(previous, dict):
-        raise RuntimeError("A bound public executionTarget reference is required for refresh.")
-    project_root = str(raw.get("projectPath") or "").strip()
-    if not project_root:
-        raise RuntimeError("projectPath is required for ExecutionTarget refresh.")
-    previous_target = AGENT_GATEWAY.resolve_execution_target_reference(
-        previous, project_root=project_root,
-    )
-    request: dict[str, Any] = {
-        "projectPath": project_root,
-        "scope": str(previous_target.get("scope") or "").strip(),
-    }
-    for section, output_key in (
-        ("avatar", "avatarGlobalObjectId"),
-        ("object", "objectGlobalObjectId"),
-        ("component", "componentGlobalObjectId"),
-    ):
-        identity = previous_target.get(section)
-        if isinstance(identity, dict) and identity.get("globalObjectId"):
-            request[output_key] = identity["globalObjectId"]
-    component = previous_target.get("component")
-    if isinstance(component, dict) and component.get("type"):
-        request["componentType"] = component["type"]
-    payload = list_execution_targets_sync(request)
-    targets = payload["targets"]
-    if (
-        payload.get("ok") is False
-        or len(targets) != 1
-        or payload.get("totalCandidateCount", len(targets)) != 1
-        or payload.get("hasMore") is True
-        or payload.get("complete") is False
-    ):
-        raise RuntimeError(
-            "ExecutionTarget refresh requires exactly one candidate across complete discovery; "
-            f"Core returned {len(targets)} in this page."
-        )
-    refreshed = AGENT_GATEWAY.refresh_execution_target(
-        previous,
-        targets[0],
-        project_root=str(payload["projectPath"]),
-    )
-    return {
-        "ok": True,
-        "status": "refreshed",
-        "schema": "vrcforge.execution_target_binding.v1",
-        **refreshed,
     }
 
 
@@ -26834,7 +26770,6 @@ from editor_state_completion import (
     fresh_play_mode_readback_arguments,
     verified_editor_receipt,
 )
-from execution_target import ExecutionTargetError, is_execution_target_reference
 
 
 GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS = 45.0
@@ -26844,18 +26779,9 @@ GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS = 0.25
 def prepare_play_mode_transition_request(
     params: dict[str, Any], caller_preview: Any, *, required_scope: str,
 ) -> tuple[dict[str, Any], Any]:
-    """Retain the pre-transition identity while its session reference is valid."""
-    prepared = copy.deepcopy(params or {})
-    target = prepared.get("executionTarget")
-    if is_execution_target_reference(target):
-        project_root = str(
-            prepared.get("projectPath") or prepared.get("projectRoot")
-            or prepared.get("project_path") or prepared.get("project_root") or ""
-        ).strip()
-        prepared["executionTarget"] = AGENT_GATEWAY.resolve_execution_target_reference(
-            target, project_root=project_root, required_scope=required_scope,
-        )
-    return prepared, caller_preview
+    """Retain the pre-transition arguments."""
+    del required_scope
+    return copy.deepcopy(params or {}), caller_preview
 
 
 def gesture_manager_enter_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -26915,14 +26841,6 @@ def gesture_manager_enter_play_mode_finalize(
                 )
             last_status = dict(status) if isinstance(status, dict) else {}
             last_exception = None
-        except ExecutionTargetError as exc:
-            # A Core descriptor may be unavailable or carry the pre-reload
-            # instance briefly. Keep the bounded poll alive for those
-            # transition-only cases; permanent identity drift stays fail-closed.
-            if exc.code not in {"execution_target_authority_unavailable", "editor_identity_mismatch"}:
-                raise
-            last_exception = exc
-            last_status = {}
         except UnityMcpError as exc:
             last_exception = exc
             last_status = {}
@@ -27007,14 +26925,6 @@ def set_play_mode_finalize(arguments: dict[str, Any], _baseline: dict[str, Any],
             with bound_editor_readback(readback_arguments) as identity_verification:
                 settings = load_dashboard_settings(build_agent_connection_request(readback_arguments))
                 last_status = capture_scene_view_status_direct(settings, require_play_mode=False)
-        except ExecutionTargetError as exc:
-            # A Core descriptor can be unavailable or carry the pre-reload
-            # instance for a short interval. Keep the bounded poll alive for
-            # those two transition-only cases; real identity drift remains
-            # fail-closed and is re-raised.
-            if exc.code not in {"execution_target_authority_unavailable", "editor_identity_mismatch"}:
-                raise
-            last_status = {"ok": False, "errorCode": exc.code}
         except UnityMcpError:
             last_status = {}
         if last_status.get("ok") is not False and last_status.get("isPlayMode") is requested:
@@ -27338,8 +27248,10 @@ def remove_component_sync(params: dict[str, Any]) -> dict[str, Any]:
 def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     go_path, comp_type = build_component_target(params)
-    if not go_path:
-        return {"ok": False, "error": "gameObjectPath is required."}
+    scene_path = str(params.get("scene_path") or params.get("scenePath") or "").strip()
+    global_id = str(params.get("global_object_id") or params.get("globalObjectId") or "").strip()
+    if not go_path and not global_id:
+        return {"ok": False, "error": "gameObjectPath or globalObjectId is required."}
     if not comp_type:
         return {"ok": False, "error": "componentType is required."}
     direct = str(params.get("property_path") or params.get("propertyPath") or "").strip()
@@ -27357,6 +27269,10 @@ def set_component_property_sync(params: dict[str, Any]) -> dict[str, Any]:
         "preview": preview,
         "value": params.get("value"),
     }
+    if scene_path:
+        request["scenePath"] = scene_path
+    if global_id:
+        request["globalObjectId"] = global_id
     request[prop_key] = prop
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
@@ -27892,11 +27808,6 @@ def instantiate_prefab_sync(params: dict[str, Any]) -> dict[str, Any]:
 def prepare_unpack_prefab_request(params: dict[str, Any], _caller_preview: Any) -> tuple[dict[str, Any], Any]:
     from prefab_unpack_preview import PrefabUnpackPreviewError, prepare_unpack_prefab
     arguments = dict(params or {})
-    target = arguments.get("executionTarget")
-    if is_execution_target_reference(target):
-        arguments["executionTarget"] = AGENT_GATEWAY.resolve_execution_target_reference(
-            target, project_root=str(arguments.get("projectPath") or ""), required_scope="avatar",
-        )
     try:
         return prepare_unpack_prefab(arguments, lambda request: _invoke_authoritative_unity_preview(
             arguments, "vrc_unpack_prefab", request,
@@ -29418,20 +29329,6 @@ def register_agent_gateway_tools() -> None:
         "read/debug",
         lambda params: list_execution_targets_sync({**params, "includeSceneDigest": False}),
         write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_bind_execution_target",
-        "When to use: Bind the current Avatar directly with {projectPath, scope: \"avatar\"}; this tool discovers candidates internally, so you do not need to call vrcforge_list_execution_targets or bind the project first. It returns a path-free public reference only when discovery is complete and the Avatar identity is unique. Use vrcforge_list_execution_targets only when you need to inspect or select a specific target. When NOT to use: Do not guess a GlobalObjectId, bind an incomplete or ambiguous result, use a hierarchy path as identity, or reuse the reference after project, Editor, Scene, or Avatar drift. Negative example: If two Avatars match, stop and ask for a precise selection instead of choosing one.",
-        "read/debug",
-        bind_execution_target_sync,
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_refresh_execution_target",
-        "When to use: Explicitly refresh the saved-scene revision and digest using the public reference for the same bound project, Editor, Scene, Avatar, object, and component identities. When NOT to use: Do not refresh across replacement, recreation, another Unity process, session, or project. Negative example: Turn an identity mismatch into a new target silently.",
-        "read/debug",
-        refresh_execution_target_sync,
-        effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_unity_tools",

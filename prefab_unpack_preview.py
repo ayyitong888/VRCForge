@@ -26,30 +26,38 @@ def prepare_unpack_prefab(
     if not path or request["mode"] not in {"completely", "outermost"}:
         raise PrefabUnpackPreviewError("An exact gameObjectPath and completely/outermost mode are required.")
     target = arguments.get("executionTarget")
-    if not isinstance(target, dict) or target.get("schema") != "vrcforge.execution_target.v1":
-        raise PrefabUnpackPreviewError("A resolved live executionTarget is required for prefab preview.")
     project = str(arguments.get("projectPath") or "").strip()
-    bound_project = str((target.get("project") or {}).get("root") or "").strip()
-    if not project or Path(project).resolve() != Path(bound_project).resolve():
-        raise PrefabUnpackPreviewError("Prefab preview project differs from the bound project.")
-    avatar = target.get("avatar") or {}
-    avatar_path = str(avatar.get("exactHierarchyPath") or "").strip()
-    if not avatar_path or (path != avatar_path and not path.startswith(avatar_path + "/")):
-        raise PrefabUnpackPreviewError("Prefab target must be the exact bound Avatar or its descendant.")
-    scene = target.get("scene") or {}
-    absolute_scene = str(scene.get("absolutePath") or "").strip()
-    try:
-        scene_path = Path(absolute_scene).resolve().relative_to(Path(project).resolve()).as_posix()
-    except ValueError as exc:
-        raise PrefabUnpackPreviewError("The bound saved scene must belong to the selected project.") from exc
-    if not scene_path.startswith("Assets/") or not scene_path.endswith(".unity"):
-        raise PrefabUnpackPreviewError("A bound saved Assets scene is required for prefab preview.")
-    # Supply known object and scene identities even on the read-only call.
-    request["expectedScenePath"] = scene_path
-    obj = target.get("object") or {}
-    expected_object = obj if obj.get("exactHierarchyPath") == path else avatar if path == avatar_path else {}
-    if expected_object.get("globalObjectId"):
-        request["expectedGlobalObjectId"] = expected_object["globalObjectId"]
+    avatar_path = str(arguments.get("avatarPath") or arguments.get("avatar_path") or "").strip()
+    expected_object: dict[str, Any] = {}
+    if target is not None:
+        if not isinstance(target, dict) or target.get("schema") != "vrcforge.execution_target.v1":
+            raise PrefabUnpackPreviewError("A resolved live executionTarget is required for prefab preview.")
+        bound_project = str((target.get("project") or {}).get("root") or "").strip()
+        if not project or Path(project).resolve() != Path(bound_project).resolve():
+            raise PrefabUnpackPreviewError("Prefab preview project differs from the bound project.")
+        avatar = target.get("avatar") or {}
+        avatar_path = str(avatar.get("exactHierarchyPath") or "").strip()
+        if not avatar_path or (path != avatar_path and not path.startswith(avatar_path + "/")):
+            raise PrefabUnpackPreviewError("Prefab target must be the exact bound Avatar or its descendant.")
+        scene = target.get("scene") or {}
+        absolute_scene = str(scene.get("absolutePath") or "").strip()
+        try:
+            scene_path = Path(absolute_scene).resolve().relative_to(Path(project).resolve()).as_posix()
+        except ValueError as exc:
+            raise PrefabUnpackPreviewError("The bound saved scene must belong to the selected project.") from exc
+        if not scene_path.startswith("Assets/") or not scene_path.endswith(".unity"):
+            raise PrefabUnpackPreviewError("A bound saved Assets scene is required for prefab preview.")
+        request["expectedScenePath"] = scene_path
+        obj = target.get("object") or {}
+        expected_object = obj if obj.get("exactHierarchyPath") == path else avatar if path == avatar_path else {}
+        if expected_object.get("globalObjectId"):
+            request["expectedGlobalObjectId"] = expected_object["globalObjectId"]
+    else:
+        scene_path = str(arguments.get("scenePath") or arguments.get("scene_path") or "").strip()
+        if scene_path:
+            request["expectedScenePath"] = scene_path
+        if arguments.get("globalObjectId") or arguments.get("global_object_id"):
+            request["expectedGlobalObjectId"] = str(arguments.get("globalObjectId") or arguments.get("global_object_id")).strip()
     payload = invoke_preview(request)
     if not isinstance(payload, dict):
         raise PrefabUnpackPreviewError("Core prefab preview did not return an object.")
@@ -66,8 +74,9 @@ def prepare_unpack_prefab(
         raise PrefabUnpackPreviewError(message, payload)
     if (payload.get("action") != "unpack_prefab" or payload.get("preview") is not True
             or payload.get("gameObjectPath") != path or payload.get("unpackMode") != request["mode"]
-            or payload.get("scenePath") != scene_path):
+            or (scene_path and payload.get("scenePath") != scene_path)):
         raise PrefabUnpackPreviewError("Core prefab preview does not match the selected object, mode and scene.", payload)
+    resolved_scene_path = scene_path or str(payload.get("scenePath") or "").strip()
     global_id = payload.get("globalObjectId")
     guid = payload.get("prefabGuid")
     dependency = payload.get("dependencyHash")
@@ -78,7 +87,7 @@ def prepare_unpack_prefab(
     if expected_object.get("globalObjectId") and global_id != expected_object["globalObjectId"]:
         raise PrefabUnpackPreviewError("Core prefab object identity differs from the bound target.", payload)
     guards = {"expectedGlobalObjectId": global_id, "expectedPrefabGuid": guid,
-              "expectedAssetDependencyHash": dependency, "expectedScenePath": scene_path}
+              "expectedAssetDependencyHash": dependency, "expectedScenePath": resolved_scene_path}
     for key, value in guards.items():
         if key in arguments and arguments[key] != value:
             raise PrefabUnpackPreviewError(f"Prefab preview drifted from {key}.", payload)

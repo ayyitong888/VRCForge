@@ -956,13 +956,13 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
     {
         "name": "face-tuning-workflow",
         "title": "Face Tuning Workflow",
-        "description": "Adjust the selected avatar's face Blendshapes and inspect the visible result. Confirm the intended Avatar, renderer and Shape before editing. After a successful save, explicitly call vrcforge_refresh_execution_target with the same public executionTarget before any later Unity read; if refresh fails, stop instead of reusing a stale reference.",
+        "description": "Adjust the selected avatar's face Blendshapes and inspect the visible result. Confirm the intended Avatar, renderer and Shape before editing.",
         "category": "face",
         "permissionMode": "approval_required",
         "riskLevel": "high",
         "whenToUse": "face tuning, expression tuning, blendshape edit, face restore",
         "inputs": ["Avatar path, tuning request, blendshape targets, and approval id."],
-        "outputs": ["Selected face targets, approved adjustments, visual review, saved result, and same-target refresh after a successful save before any later Unity read (stop if refresh fails)."],
+        "outputs": ["Selected face targets, approved adjustments, visual review, and saved result."],
         "sideEffects": "can write Unity avatar Blendshape values after approval",
         "backupRestore": "approved writes retain their checkpoint and restore path; undo is only performed when requested",
         "allowedTools": [
@@ -975,7 +975,6 @@ BUILTIN_SKILL_GROUPS: list[dict[str, Any]] = [
             "vrcforge_run_face_tuning",
             "vrcforge_undo_blendshapes",
             "vrcforge_restore_last_backup",
-            "vrcforge_refresh_execution_target",
             "vrcforge_capture_screenshot",
             "vrcforge_call_user",
         ],

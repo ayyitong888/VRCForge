@@ -376,7 +376,7 @@ def test_status_queries_reject_foreign_or_missing_identity_before_adopting_termi
     import dashboard_server as ds
 
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: object())
-    monkeypatch.setattr("execution_target.validate_runtime_execution_target", lambda *args, **kwargs: None)
+    monkeypatch.setattr("execution_target.validate_execution_target", lambda *args, **kwargs: None)
     monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *args, **kwargs:
                         ds.McpResult(0, "", "", {"ok": True, "status": "completed", **reply}))
     with pytest.raises(ds.UnityMcpError) as exc:

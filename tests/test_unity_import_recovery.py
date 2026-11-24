@@ -112,26 +112,22 @@ def test_incomplete_or_conflicting_evidence_keeps_recovery_blocked(receipt, fail
     assert receipt.recovery["status"] == "needs_recovery"
 
 
-@pytest.mark.parametrize("gate", ["success", "project_locked", "in_flight", "identity_drift", "content_drift"])
-def test_production_recovery_finish_keeps_original_approval_failed_and_enforces_gates(receipt, monkeypatch, gate):
-    import agent_approval_transactions as transactions
+@pytest.mark.parametrize("gate", ["success", "project_locked", "in_flight", "project_mismatch", "content_drift"])
+def test_production_recovery_finish_keeps_original_approval_failed_and_enforces_gates(receipt, gate):
     from agent_gateway import AgentGateway
-    from execution_target import ExecutionTargetError
 
     verify(receipt)  # Populate only the minimal host audit and runtime receipt.
     gateway = AgentGateway(receipt.root / "config.json", receipt.root)
     service = gateway.approval_transactions
     service._ports.state.approvals["approval"] = copy.deepcopy(receipt.approval)
     gateway.checkpoint_recovery._append_apply_recovery_entry(receipt.recovery)
-    monkeypatch.setattr(transactions, "validate_runtime_execution_target", lambda *args, **kw: {})
     if gate == "project_locked":
         key, acquired = service._try_acquire_project_write(receipt.project)
         assert acquired
     elif gate == "in_flight":
         service._ports.state.in_flight_apply_writes["other"] = {"projectRoot": str(receipt.project)}
-    elif gate == "identity_drift":
-        def reject(*args, **kw): raise ExecutionTargetError("identity_drift", "different Core")
-        monkeypatch.setattr(transactions, "validate_runtime_execution_target", reject)
+    elif gate == "project_mismatch":
+        receipt.status["projectPath"] = str(receipt.root / "OtherProject")
     elif gate == "content_drift":
         (receipt.project / "Assets/Model.prefab").write_bytes(b"different")
     try:

@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 from typing import Any
 
-from execution_target import execution_target_identity, is_execution_target_reference
+from execution_target import validate_execution_target
 
 
 def action_target(arguments: Any) -> dict[str, Any]:
@@ -14,8 +14,7 @@ def action_target(arguments: Any) -> dict[str, Any]:
         name = str(key)
         lower = name.casefold()
         if name == "executionTarget" and isinstance(value, Mapping):
-            # Mutable revisions are preconditions, not the object's identity.
-            target[name] = dict(value) if is_execution_target_reference(value) else execution_target_identity(value)
+            target[name] = dict(value)
         elif (lower.endswith(("path", "paths")) or lower in {
             "target", "projectroot", "objectid", "globalobjectid", "componentid", "guid",
         }):

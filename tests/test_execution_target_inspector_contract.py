@@ -77,8 +77,6 @@ def test_inspector_is_discoverable_by_the_existing_editor_registry_contract() ->
     assert "SnapshotExact" in CORE_SERVER
 
 
-def test_core_validator_allows_exact_standalone_object_but_keeps_avatar_guard() -> None:
-    block = CORE_SERVER[CORE_SERVER.index("private static bool ValidateExecutionTargetContext"):CORE_SERVER.index("private static bool ValidateExecutionTargetScene")]
-    assert '(scope == "object" || scope == "component") && target["avatar"] != null' in block
-    assert 'targetObject.scene.path.Replace' in block
-    assert 'avatarObject != null && targetObject != avatarObject' in block
+def test_core_validator_and_context_lock_removed_from_core_server() -> None:
+    assert "ValidateExecutionTargetContext" not in CORE_SERVER
+    assert "ValidateExecutionTargetScene" not in CORE_SERVER

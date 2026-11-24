@@ -259,7 +259,7 @@ def test_material_scan_alias_uses_core_scope_and_unproven_snapshot_is_unreadable
         assert required_scope == "avatar"
         return value
 
-    monkeypatch.setattr(scope_module, "validate_runtime_execution_target", validate_target)
+    monkeypatch.setattr(scope_module, "validate_execution_target", validate_target)
 
     class FakeCore:
         def __init__(self, *_args, **_kwargs):
@@ -389,7 +389,7 @@ def test_material_scan_scope_requires_one_validated_host_target_before_capture(t
         return value
 
     monkeypatch.setattr(scope_module, "UnityMcpCoreClient", FakeCore)
-    monkeypatch.setattr(scope_module, "validate_runtime_execution_target", validate_target)
+    monkeypatch.setattr(scope_module, "validate_execution_target", validate_target)
     client = scope_module.AgentScanScopeClient(tmp_path)
     candidate = {
         "schema": "vrcforge.execution_target.v1", "scope": "avatar",

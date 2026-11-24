@@ -30,7 +30,7 @@ from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerServic
 from vrchat_blendshape_agent import UnityMcpError
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCK_BRANCHES
 from external_mcp_result_projection import project_result
-from execution_target import canonical_namespace, process_start_time, project_identity
+from execution_target import canonical_namespace, project_identity
 from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
 from tests.external_mcp_approval_support import review_external_proposal
 
@@ -1190,7 +1190,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
         "namespace": "vrcforge://projects/project-test/scenes/scene-test/avatars/avatar-test",
         "scope": "avatar",
         "project": {"root": str(tmp_path.resolve()), "projectId": project_identity(str(tmp_path.resolve()))},
-        "editor": {"unityPid": os.getpid(), "processStartTime": process_start_time(os.getpid()), "coreInstanceId": "core-test"},
+        "editor": {"unityPid": os.getpid(), "processStartTime": "2026-01-01T00:00:00Z", "coreInstanceId": "core-test"},
         "scene": {"assetPath": "Assets/Main.unity", "absolutePath": str(scene_path.resolve()), "guid": "0123456789abcdef0123456789abcdef", "revision": str(621355968000000000 + scene_path.stat().st_mtime_ns // 100), "digest": hashlib.sha256(scene_bytes).hexdigest()},
         "avatar": {"globalObjectId": "avatar-test", "exactHierarchyPath": "Avatar"},
     }
@@ -1201,7 +1201,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
             "projectPath": str(tmp_path.resolve()),
             "projectId": project_identity(str(tmp_path.resolve())),
             "processId": os.getpid(),
-            "processStartTime": process_start_time(os.getpid()),
+            "processStartTime": "2026-01-01T00:00:00Z",
             "instanceId": "core-test",
         }),
         encoding="utf-8",

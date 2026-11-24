@@ -171,7 +171,6 @@ def test_attachment_recovery_survives_new_gateway_without_live_approval_memory(r
     del first
     cold = AgentGateway(receipt.root / "config.json", receipt.root)
     assert not cold.approval_transactions._ports.state.approvals
-    monkeypatch.setattr(transactions, "validate_runtime_execution_target", lambda *a, **kw: {})
     result = cold.approval_transactions.reconcile_unitypackage_import_recovery(
         {"projectPath": str(receipt.project), "jobId": receipt.status["jobId"]}, receipt.status)
     assert len(result) == 1

@@ -14,7 +14,6 @@ from approved_unity_execution import (
     create_approved_unity_execution_plan,
     validate_approved_unity_execution_plan,
 )
-from execution_target import execution_target_digest
 from unity_mcp_core_client import UnityMcpCoreConnectionError, UnityMcpCoreError
 
 
@@ -36,7 +35,6 @@ def _external_context(project: Path) -> dict[str, object]:
         "targetTool": "gateway-write",
         "projectRoot": str(project),
         "executionTarget": target,
-        "executionTargetDigest": execution_target_digest(target),
     }
 
 

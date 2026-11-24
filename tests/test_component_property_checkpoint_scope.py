@@ -138,21 +138,14 @@ def test_serialized_checkpoint_rejects_missing_or_mixed_path(case, other_path):
     assert calls == []
 
 
-def test_internal_property_reference_is_resolved_without_changing_approved_arguments(case, monkeypatch):
+def test_internal_property_direct_target_runs_without_mutating_approved_arguments(case):
     root, target, args, _, calls = case
-    reference = {'schema': 'vrcforge.execution_target_ref.v1', 'ref': 'session-bound-reference'}
-    args['executionTarget'] = reference
-    def resolve(value, **kwargs):
-        assert value == reference
-        assert kwargs == {
-            'project_root': str(root), 'required_scope': 'component',
-        }
-        return deepcopy(target)
-    monkeypatch.setattr(server.AGENT_GATEWAY, 'resolve_execution_target_reference', resolve)
+    args['executionTarget'] = deepcopy(target)
+    before = deepcopy(args)
     result = server.prepare_authoritative_unity_checkpoint_sync(root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})
     assert result['ok'] is True, result
     assert calls == [(root, ['Assets/Main.unity'])]
-    assert args['executionTarget'] == reference
+    assert args == before
 
 
 @pytest.mark.parametrize('field,value', [
@@ -222,13 +215,8 @@ def test_component_checkpoint_rejects_a_different_project_root(case):
 
 def test_identity_drift_blocks_before_owner_preview(case, monkeypatch):
     root, _, args, _, calls = case
-    reference = {'schema': 'vrcforge.execution_target_ref.v1', 'ref': 'session-bound-reference'}
-    args['executionTarget'] = reference
-    def resolve(_reference, **kwargs):
-        assert kwargs['required_scope'] == 'component'
-        raise server.AgentGatewayError('Unity editor identity changed.')
-    monkeypatch.setattr(server.AGENT_GATEWAY, 'resolve_execution_target_reference', resolve)
-    monkeypatch.setattr(server, 'read_component_property_sync', lambda _: pytest.fail('stale target must not reach preview'))
+    args['executionTarget']['scope'] = 'avatar'
+    monkeypatch.setattr(server, 'read_component_property_sync', lambda _: pytest.fail('invalid target scope must not reach preview'))
     assert server.prepare_authoritative_unity_checkpoint_sync(root, {**args, '_checkpointTargetTool': 'vrcforge_set_property'})['ok'] is False
     assert calls == []
 

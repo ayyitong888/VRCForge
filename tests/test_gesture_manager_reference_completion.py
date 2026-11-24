@@ -23,14 +23,13 @@ def _registered_fixture(tmp_path, monkeypatch, tool=TOOL, scope="avatar"):
     monkeypatch.setattr(gateway, "execution_target_session_context", lambda: "fixture-session")
     monkeypatch.setattr(ds, "AGENT_GATEWAY", gateway)
     target = _live_target(tmp_path / "Project", scope=scope)
-    ref = gateway.bind_execution_target(target, project_root=target["project"]["root"])["executionTarget"]
-    return gateway, target, ref
+    return gateway, target
 
 
 @pytest.mark.parametrize("tool,scope", [(TOOL, "avatar"), ("vrcforge_set_play_mode", "project")])
 def test_registered_play_request_freezes_reference_before_domain_reload(tmp_path, monkeypatch, tool, scope):
-    gateway, target, ref = _registered_fixture(tmp_path, monkeypatch, tool, scope)
-    arguments = {"projectPath": target["project"]["root"], "executionTarget": ref}
+    gateway, target = _registered_fixture(tmp_path, monkeypatch, tool, scope)
+    arguments = {"projectPath": target["project"]["root"], "executionTarget": target}
     arguments.update({"avatarPath": "Root/Avatar"} if tool == TOOL else {"isPlaying": True})
     requested = gateway.approval_transactions.create_apply_request({"target_tool": tool, "arguments": arguments})
     prepared = gateway._approvals[requested["approval"]["id"]]["arguments"]
@@ -53,16 +52,20 @@ def test_registered_play_request_freezes_reference_before_domain_reload(tmp_path
     monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *_args, **_kwargs: {"isPlayMode": True})
     result = ds.AGENT_GATEWAY._write_handlers[tool].verification_finalize_handler(prepared, {}, {"ok": True})
     assert prepared["executionTarget"] == target
-    assert arguments["executionTarget"] == ref
     assert result["identityVerification"]["verified"] is True
     assert result["identityVerification"]["editor"]["coreInstanceId"] == "fixture-reloaded-core"
 
 
-def test_registered_gm_preparer_rejects_reference_for_another_project(tmp_path, monkeypatch):
-    gateway, target, ref = _registered_fixture(tmp_path, monkeypatch)
+def test_registered_gm_preparer_rejects_target_for_another_project(tmp_path, monkeypatch):
+    from execution_target import ExecutionTargetError
+
+    gateway, target = _registered_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda _args: pytest.fail("must not poll mismatched project"))
     other = tmp_path / "OtherProject"
     other.mkdir()
-    with pytest.raises(AgentGatewayError):
-        gateway.approval_transactions.create_apply_request({"target_tool": TOOL, "arguments": {
-            "projectPath": str(other), "avatarPath": "Root/Avatar", "executionTarget": ref,
-        }})
+    with pytest.raises(ExecutionTargetError, match="does not match"):
+        ds.AGENT_GATEWAY._write_handlers[TOOL].verification_finalize_handler(
+            {"projectPath": str(other), "avatarPath": "Root/Avatar", "executionTarget": target},
+            {},
+            {"ok": True},
+        )

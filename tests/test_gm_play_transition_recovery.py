@@ -16,7 +16,6 @@ from types import SimpleNamespace
 import pytest
 
 import agent_approval_transactions as transactions
-from execution_target import execution_target_digest
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "Assets/VRCForge/Editor/GestureManagerRuntimeTool.cs"
@@ -143,16 +142,13 @@ def run_core(compiled, tmp_path, source, current, manager):
     return json.loads(result.stdout)
 
 
-def reconcile(recovery, current, status, monkeypatch, method=None):
+def reconcile(recovery, current, status, monkeypatch=None, method=None):
     saved = []
     project_key = lambda value: os.path.normcase(str(Path(value).resolve()))
     service = SimpleNamespace(_project_lock_key=project_key,
         _entry_project_key=lambda value: project_key(value["projectRoot"]),
         _ports=SimpleNamespace(checkpoint=SimpleNamespace(active_apply_recoveries=lambda: [recovery])),
         _finish_apply_recovery=lambda value, **kw: saved.append(kw) or kw)
-    # Only the OS/process authority is replaced in this offline replay. The
-    # Core transition and product reconciliation methods execute unchanged.
-    monkeypatch.setattr(transactions, "validate_runtime_execution_target", lambda target, **kw: target)
     method = method or transactions.AgentApprovalTransactionService.reconcile_gesture_manager_pending_recovery
     result = method(service, {"projectPath": recovery["projectRoot"], "avatarPath": recovery["avatarPath"],
                               "executionTarget": current}, status)
@@ -161,7 +157,8 @@ def reconcile(recovery, current, status, monkeypatch, method=None):
 
 def test_real_coordinator_receipt_closes_reloaded_identity(compiled, tmp_path, monkeypatch):
     recovery, current, status = identities()
-    assert not reconcile(recovery, current, status, monkeypatch)  # Old evidence has no continuity proof.
+    status_before_transition = {**status, "isPlayMode": False}
+    assert not reconcile(recovery, current, status_before_transition, monkeypatch)  # Old evidence has no terminal completion proof.
     produced = run_core(compiled, tmp_path, recovery["executionTarget"], current, status["managers"][0]["managerPath"])
     assert produced["pending"] is False and not produced["error"]
     recovery["resultSummary"]["playModeTransitionId"] = produced["id"]
@@ -176,7 +173,7 @@ def test_real_coordinator_receipt_closes_reloaded_identity(compiled, tmp_path, m
         scope = dict(vars(transactions))
         exec(compile(ast.Module(body=[method], type_ignores=[]), before, "exec"), scope)
         assert not reconcile(recovery, current, status, monkeypatch, scope[method.name])
-    (tmp_path / "replay.json").write_text(json.dumps({"core": produced, "sourceDigest": execution_target_digest(recovery["executionTarget"]), "currentDigest": execution_target_digest(current)}, indent=2))
+    (tmp_path / "replay.json").write_text(json.dumps({"core": produced}, indent=2))
 
 
 @pytest.mark.parametrize("section,key", [("project", "projectId"), ("editor", "unityPid"), ("editor", "processStartTime"), ("scene", "guid"), ("avatar", "exactHierarchyPath")])
@@ -198,7 +195,7 @@ def test_backend_rejects_nonterminal_readback(compiled, tmp_path, monkeypatch, f
     assert not reconcile(recovery, current, status, monkeypatch)
 
 
-@pytest.mark.parametrize("change", ["transition", "source", "manager", "disconnected", "object", "authority"])
+@pytest.mark.parametrize("change", ["transition", "avatar_path", "manager", "disconnected", "project", "pid"])
 def test_backend_rejects_unrelated_completion(compiled, tmp_path, monkeypatch, change):
     recovery, current, status = identities()
     produced = run_core(compiled, tmp_path, recovery["executionTarget"], current, status["managers"][0]["managerPath"])
@@ -207,26 +204,14 @@ def test_backend_rejects_unrelated_completion(compiled, tmp_path, monkeypatch, c
     status["managers"][0]["avatarGlobalObjectId"] = current["avatar"]["globalObjectId"]
     if change == "transition":
         recovery["resultSummary"]["playModeTransitionId"] = "another-transition"
-    elif change == "source":
-        recovery["executionTarget"]["avatar"]["globalObjectId"] = "another-source"
+    elif change == "avatar_path":
+        status["playModeTransition"]["avatarPath"] = "OtherAvatar"
     elif change == "manager":
         status["managers"][0]["managerPath"] = "AnotherManager"
     elif change == "disconnected":
         status["managers"][0]["moduleConnected"] = False
-    elif change == "object":
-        status["managers"][0]["avatarGlobalObjectId"] = "another-runtime-object"
+    elif change == "project":
+        status["playModeTransition"]["sourceExecutionTarget"]["project"]["projectId"] = "other-project"
     else:
-        # A changed process descriptor cannot be hidden by a valid old receipt.
-        def denied(*args, **kwargs):
-            raise transactions.ExecutionTargetError("editor_identity_mismatch", "changed")
-        saved = []
-        monkeypatch.setattr(transactions, "validate_runtime_execution_target", denied)
-        key = lambda value: os.path.normcase(str(Path(value).resolve()))
-        service = SimpleNamespace(_project_lock_key=key, _entry_project_key=lambda row: key(row["projectRoot"]),
-            _ports=SimpleNamespace(checkpoint=SimpleNamespace(active_apply_recoveries=lambda: [recovery])),
-            _finish_apply_recovery=lambda *args, **kwargs: saved.append(kwargs))
-        assert transactions.AgentApprovalTransactionService.reconcile_gesture_manager_pending_recovery(service,
-            {"projectPath": recovery["projectRoot"], "avatarPath": recovery["avatarPath"]}, status) == []
-        assert not saved
-        return
+        status["playModeTransition"]["sourceExecutionTarget"]["editor"]["unityPid"] = 999999
     assert not reconcile(recovery, current, status, monkeypatch)

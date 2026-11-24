@@ -4,18 +4,13 @@ from pathlib import Path
 import pytest
 
 import dashboard_server
-from execution_target import EXECUTION_TARGET_REF_SCHEMA, EXECUTION_TARGET_SCHEMA
+from execution_target import EXECUTION_TARGET_SCHEMA
 from renderer_material_slot_assignment import TOOL_NAME
-
-
-def _reference():
-    return {"schema": EXECUTION_TARGET_REF_SCHEMA, "ref": "vrcforge-target-synthetic-avatar"}
 
 
 def _request(project_root):
     return {
         "projectPath": str(project_root),
-        "executionTarget": _reference(),
         "assignments": [
             {
                 "rendererPath": "Avatar/Body",
@@ -79,14 +74,12 @@ def test_expanded_target_keeps_existing_preparer_path(monkeypatch, tmp_path):
     request = _request(tmp_path)
     resolved = _resolved_avatar(tmp_path)
     request["executionTarget"] = resolved
-    monkeypatch.setattr(
-        dashboard_server.AGENT_GATEWAY,
-        "resolve_execution_target_reference",
-        lambda *_args, **_kwargs: pytest.fail("expanded targets must not be resolved as references"),
-    )
     monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", lambda *_args: _preview())
 
     canonical, approval = dashboard_server.prepare_renderer_material_slot_request(request, None)
+    canonical_direct, approval_direct = dashboard_server.prepare_renderer_material_slot_request(_request(tmp_path), None)
 
     assert canonical["executionTarget"] == resolved
     assert approval["batch"] is True
+    assert "executionTarget" not in canonical_direct
+    assert approval_direct["batch"] is True

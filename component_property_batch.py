@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 import re
 
-from execution_target import scene_identity_matches, validate_execution_target, validate_runtime_execution_target
+from execution_target import scene_identity_matches, validate_execution_target
 
 
 def _fields(*names):
@@ -11,7 +11,7 @@ def _fields(*names):
 
 COMPONENT_PROPERTY_TARGET_SCHEMA = {
     "type": "object", "additionalProperties": True,
-    "description": "Exact component executionTarget returned by bind_execution_target; never synthesize or replace identity with paths.",
+    "description": "Component executionTarget when supplied.",
     "required": ["schema", "namespace", "scope", "project", "editor", "scene", "object", "component"],
     "properties": {
         "schema": {"const": "vrcforge.execution_target.v1"}, "scope": {"const": "component"},
@@ -60,7 +60,7 @@ def prepare_component_property_batch(params):
     project_root = params.get("projectPath")
     if not isinstance(project_root, str) or not project_root.strip():
         raise ValueError("projectPath is required.")
-    anchor = validate_runtime_execution_target(params.get("executionTarget"), project_root=project_root, required_scope="component")
+    anchor = validate_execution_target(params.get("executionTarget"), project_root=project_root, required_scope="component")
     if anchor.get("scope") != "component":
         raise ValueError("The batch anchor must be an exact component executionTarget.")
     projected, seen, property_count = [], set(), 0

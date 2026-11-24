@@ -58,8 +58,6 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_unity_tools",
             "vrcforge_get_compile_errors",
             "vrcforge_list_execution_targets",
-            "vrcforge_bind_execution_target",
-            "vrcforge_refresh_execution_target",
             "vrcforge_list_avatars",
             "vrcforge_get_gameobject",
             "vrcforge_get_property",

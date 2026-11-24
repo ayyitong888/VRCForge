@@ -39,7 +39,7 @@ def test_projection_never_mutates_shared_nested_schemas() -> None:
         "additionalProperties": False,
     }
     assert "checkpointChoice" not in write["required"]
-    assert "executionTarget" in write["required"]
+    assert "executionTarget" not in write["required"]
     write["properties"]["action"]["enum"].clear()
     write["required"].clear()
     assert source == before
@@ -50,43 +50,31 @@ def test_planner_schema_fallback_remains_late_bound(monkeypatch) -> None:
     hint = {"type": "object", "properties": {"projectPath": {"type": "string"}}, "required": ["projectPath"]}
     monkeypatch.setattr(agent_gateway.planner_policy, "planner_tool_input_schema", lambda _name: hint)
     result = agent_gateway.canonical_unity_write_tool_input_schema("newly_registered_tool")
-    assert result["required"] == ["projectPath", "executionTarget"]
+    assert result["required"] == ["projectPath"]
     assert "executionTarget" not in hint["properties"]
 
 
-def test_runtime_identity_reads_get_optional_execution_target_projection() -> None:
+def test_runtime_identity_reads_do_not_require_execution_target_projection() -> None:
     for name in ("vrcforge_scan_materials", "vrcforge_scan_animation_bindings"):
         schema = projection.canonical_unity_read_tool_input_schema(name)
         assert schema["additionalProperties"] is False
-        assert "executionTarget" in schema["properties"]
         assert "executionTarget" not in schema.get("required", [])
 
 
 def test_execution_target_bootstrap_remains_unwrapped() -> None:
-    for name in (
-        "vrcforge_list_execution_targets",
-        "vrcforge_bind_execution_target",
-    ):
-        schema = projection.canonical_unity_read_tool_input_schema(name)
-        assert "executionTarget" not in schema.get("properties", {})
+    schema = projection.canonical_unity_read_tool_input_schema("vrcforge_list_execution_targets")
+    assert "executionTarget" not in schema.get("properties", {})
 
 
 def test_all_registered_read_identity_decisions_match_descriptor_policy() -> None:
-    bootstrap = {
-        "vrcforge_list_execution_targets",
-        "vrcforge_bind_execution_target",
-        "vrcforge_refresh_execution_target",
-    }
-    runtime_scopes = {"scene", "avatar", "object", "component"}
     names = set(projection.UNITY_READ_TOOL_INPUT_SCHEMAS)
     names.update(
         "vrcforge_preview_" + name.removeprefix("vrcforge_")
         for name in projection.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
     )
     for name in names:
-        legacy_decision = name not in bootstrap and identity_scope(name) in runtime_scopes
-        assert read_runtime_identity_required(name) == legacy_decision
-        assert projection._read_uses_runtime_identity(name) == legacy_decision
+        assert read_runtime_identity_required(name) is False
+        assert projection._read_uses_runtime_identity(name) is False
 
 
 def test_descriptor_runtime_requirement_uses_the_same_read_policy() -> None:
@@ -100,13 +88,13 @@ def test_descriptor_runtime_requirement_uses_the_same_read_policy() -> None:
             {"name": name, "inputSchema": {"type": "object"}},
             write=False,
         )
-        assert descriptor["_meta"]["inputEnvelopeExtension"]["requiredAtRuntime"] == read_runtime_identity_required(name)
+        assert descriptor["_meta"]["inputEnvelopeExtension"]["requiredAtRuntime"] is False
 
     write_descriptor = standardize_tool_descriptor(
         {"name": "vrcforge_set_property", "inputSchema": {"type": "object"}},
         write=True,
     )
-    assert write_descriptor["_meta"]["inputEnvelopeExtension"]["requiredAtRuntime"] is True
+    assert write_descriptor["_meta"]["inputEnvelopeExtension"]["requiredAtRuntime"] is False
 
 
 def test_refresh_asset_database_exposes_core_parameters() -> None:

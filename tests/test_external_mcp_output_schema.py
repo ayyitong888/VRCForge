@@ -139,7 +139,7 @@ def test_reported_write_workflows_accept_confirmation_in_external_manifest(catal
 
 
 @pytest.mark.parametrize("transport", ["standard", "2026"])
-@pytest.mark.parametrize("name", ["vrcforge_bind_execution_target", "vrcforge_list_execution_targets"])
+@pytest.mark.parametrize("name", ["vrcforge_list_execution_targets"])
 def test_strict_protocol_client_keeps_target_refs(catalogue, transport, name):
     descriptor = next(tool for tool in catalogue if tool["name"] == name)
     refs = {"executionTargetRef": "target-ref", "targets": [{"ref": "target-ref"}]}

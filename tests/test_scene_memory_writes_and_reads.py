@@ -42,7 +42,6 @@ from execution_target import (
     project_identity,
     scene_identity_matches,
     validate_execution_target,
-    validate_runtime_execution_target,
 )
 from external_tool_result_contract import canonical_result_facts
 from renderer_material_slot_assignment import (
@@ -162,13 +161,14 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(execution_target, "process_start_time", lambda _pid: "123.000000")
-    runtime_validated = validate_runtime_execution_target(
-        copy.deepcopy(_untitled_target(tmp_path, scope="object")),
+    untitled_target = copy.deepcopy(_untitled_target(tmp_path, scope="object"))
+    assert is_untitled_scene_identity(untitled_target["scene"]) is True
+    runtime_validated = validate_execution_target(
+        untitled_target,
         project_root=str(tmp_path),
         required_scope="object",
     )
-    assert runtime_validated["scene"]["untitled"] is True
+    assert runtime_validated["project"]["root"] == str(tmp_path.resolve())
 
     untitled_obj = _untitled_target(tmp_path, scope="object")
     monkeypatch.setattr(

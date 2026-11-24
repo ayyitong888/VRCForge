@@ -9,7 +9,7 @@ from typing import Any
 
 from unity_mcp_core_client import UnityMcpCoreClient
 from agent_scan_scope_budget import capture_admission_reason, scope_request
-from execution_target import validate_runtime_execution_target
+from execution_target import validate_execution_target
 
 
 SCAN_SCOPE_SCHEMA = "vrcforge.scan_scope.v1"
@@ -154,7 +154,7 @@ class AgentScanScopeClient:
             return None
         target = targets[0]
         try:
-            verified = validate_runtime_execution_target(
+            verified = validate_execution_target(
                 target, project_root=str(self._project_root), required_scope="avatar",
             )
         except Exception:

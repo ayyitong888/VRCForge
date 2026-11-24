@@ -21,8 +21,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from execution_target import execution_target_digest
-
 
 APPROVED_PLAN_SCHEMA = "vrcforge.approved-unity-execution-plan.v1"
 MAX_APPROVED_UNITY_EXECUTION_CALLS = 64
@@ -337,16 +335,11 @@ def _validate_context(value: Any) -> dict[str, Any]:
             "operationId",
             "targetTool",
             "projectRoot",
-            "executionTargetDigest",
         )
         if "approvalId" in context or "checkpointId" in context:
             raise ValueError("approved Unity execution context is invalid.")
-        target = context.get("executionTarget")
-        if not isinstance(target, Mapping) or not secrets.compare_digest(
-            str(context.get("executionTargetDigest") or ""),
-            execution_target_digest(target),
-        ):
-            raise ValueError("approved Unity execution context ExecutionTarget is invalid.")
+        context.pop("executionTarget", None)
+        context.pop("executionTargetDigest", None)
     else:
         raise ValueError("approved Unity execution context is invalid.")
     for key in required_strings:

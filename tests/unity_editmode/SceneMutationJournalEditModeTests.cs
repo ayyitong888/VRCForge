@@ -1121,5 +1121,88 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual(0, leaked, "Uncommitted StructuralSnapshotHandle must dispose HideAndDontSave clone on failure");
             Assert.AreEqual(0, SceneMutationJournal.ActiveSnapshotCount);
         }
+
+        [Test]
+        public void DirectPathAndGlobalObjectId_GetAndSetProperty_ResolvesDirectlyAndListsCandidatesOnAmbiguity()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var scenePath = Path.Combine(_tempAssetDir, "DirectTargetScene.unity").Replace('\\', '/');
+            Directory.CreateDirectory(Path.Combine(Directory.GetCurrentDirectory(), _tempAssetDir));
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+
+            var parent = new GameObject("Parent");
+            var unique = new GameObject("UniqueTarget");
+            unique.transform.SetParent(parent.transform);
+            var uniqueLight = unique.AddComponent<Light>();
+            uniqueLight.intensity = 1.0f;
+
+            var dupA = new GameObject("DuplicateItem");
+            dupA.AddComponent<Light>().intensity = 2.0f;
+            var dupB = new GameObject("DuplicateItem");
+            dupB.AddComponent<Light>().intensity = 3.0f;
+            EditorSceneManager.SaveScene(scene, scenePath);
+            var uniqueGid = GlobalObjectId.GetGlobalObjectIdSlow(unique).ToString();
+
+            var getByPath = GetPropertyTool.HandleCommand(new JObject
+            {
+                ["scenePath"] = scenePath,
+                ["gameObjectPath"] = "Parent/UniqueTarget",
+                ["componentType"] = "UnityEngine.Light",
+                ["propertyPath"] = "intensity",
+            }) as VRCForgeToolResult;
+            Assert.NotNull(getByPath);
+            Assert.IsTrue(getByPath.IsSuccessful);
+            Assert.AreEqual(1.0f, JObject.FromObject(getByPath.Payload)["propertyValue"].Value<float>(), 1e-4f);
+
+            var setByPath = SetPropertyTool.HandleCommand(new JObject
+            {
+                ["scenePath"] = scenePath,
+                ["gameObjectPath"] = "Parent/UniqueTarget",
+                ["componentType"] = "UnityEngine.Light",
+                ["propertyPath"] = "intensity",
+                ["value"] = 0.25,
+            }) as VRCForgeToolResult;
+            Assert.NotNull(setByPath);
+            Assert.IsTrue(setByPath.IsSuccessful, setByPath.Message);
+            Assert.AreEqual(0.25f, uniqueLight.intensity, 1e-4f);
+
+            var getByGid = GetPropertyTool.HandleCommand(new JObject
+            {
+                ["globalObjectId"] = uniqueGid,
+                ["componentType"] = "UnityEngine.Light",
+                ["propertyPath"] = "intensity",
+            }) as VRCForgeToolResult;
+            Assert.NotNull(getByGid);
+            Assert.IsTrue(getByGid.IsSuccessful, getByGid.Message);
+            Assert.AreEqual(0.25f, JObject.FromObject(getByGid.Payload)["propertyValue"].Value<float>(), 1e-4f);
+
+            var ambiguous = GetPropertyTool.HandleCommand(new JObject
+            {
+                ["scenePath"] = scenePath,
+                ["gameObjectPath"] = "DuplicateItem",
+                ["componentType"] = "UnityEngine.Light",
+                ["propertyPath"] = "intensity",
+            }) as VRCForgeToolResult;
+            Assert.NotNull(ambiguous);
+            Assert.IsFalse(ambiguous.IsSuccessful);
+            var ambPayload = JObject.FromObject(ambiguous.Payload);
+            Assert.AreEqual("not_executed", ambPayload.Value<string>("status"));
+            Assert.AreEqual("target_ambiguous", ambPayload.Value<string>("reason"));
+            Assert.AreEqual(2, ((JArray)ambPayload["candidates"]).Count);
+
+            var missing = SetPropertyTool.HandleCommand(new JObject
+            {
+                ["scenePath"] = scenePath,
+                ["gameObjectPath"] = "MissingObject",
+                ["componentType"] = "UnityEngine.Light",
+                ["propertyPath"] = "intensity",
+                ["value"] = 0.5,
+            }) as VRCForgeToolResult;
+            Assert.NotNull(missing);
+            Assert.IsFalse(missing.IsSuccessful);
+            var missPayload = JObject.FromObject(missing.Payload);
+            Assert.AreEqual("not_executed", missPayload.Value<string>("status"));
+            Assert.AreEqual("target_not_found", missPayload.Value<string>("reason"));
+        }
     }
 }

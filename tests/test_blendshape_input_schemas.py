@@ -16,7 +16,7 @@ PREVIEW = "vrcforge_preview_blendshape_apply"
 APPLY = "vrcforge_apply_blendshapes"
 IDENTITY = {"schema": "vrcforge.execution_target.v1", "namespace": {},
             "scope": "avatar", "project": {}, "editor": {}}
-BASE = {"projectPath": "D:/Unity", "executionTarget": IDENTITY}
+BASE = {"projectPath": "D:/FixtureProjects/AvatarProject", "executionTarget": IDENTITY}
 ITEM = {"renderer_path": "Avatar/bra", "blendshape_name": "Fit", "target_weight": 100}
 CAMEL = {"rendererPath": "Avatar/bra", "blendshapeName": "Fit", "targetWeight": 100}
 
@@ -28,7 +28,6 @@ def test_registered_catalogue_exposes_actual_parameters_and_execution_identity()
     for name in (PREVIEW, APPLY):
         schema = catalog[name]["inputSchema"]
         assert {"adjustments", "projectPath", "scope", "source_mode", "mock_execute"} <= schema["properties"].keys()
-        assert "executionTarget" in schema["required"]
         assert schema["additionalProperties"] is True
     planning = {tool["name"] for tool in
                 server.AGENT_GATEWAY.build_external_mcp_tools("planning", tool_blocks=["*"])}
@@ -121,13 +120,12 @@ def test_schema_rejects_weights_outside_actual_supported_range(name, project, we
 
 
 @pytest.mark.parametrize("name,project", [(PREVIEW, read_schema), (APPLY, write_schema)])
-def test_schema_rejects_missing_adjustment_targets_and_identity(name, project):
+def test_schema_rejects_missing_adjustment_targets(name, project):
     schema = project(name)
     for bad_item in [{}, {"target_weight": 10}, {"renderer_path": "Avatar/bra"}]:
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate({**BASE, "avatar": "Avatar", "adjustments": [bad_item]}, schema)
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate({"projectPath": "D:/Unity", "avatar": "Avatar", "adjustments": [ITEM]}, schema)
+    jsonschema.validate({"projectPath": "D:/FixtureProjects/AvatarProject", "avatar": "Avatar", "adjustments": [ITEM]}, schema)
 
 
 def test_live_write_parameters_preserve_scope_and_explicit_non_mock_request():
@@ -136,4 +134,4 @@ def test_live_write_parameters_preserve_scope_and_explicit_non_mock_request():
     jsonschema.validate(payload, write_schema(APPLY))
     request = ManualBlendshapeApplyRequest(**payload)
     assert (request.avatar, request.project_path, request.scope, request.source_mode, request.mock_execute) == (
-        "Avatar", "D:/Unity", "all", "unity_live_export", False)
+        "Avatar", "D:/FixtureProjects/AvatarProject", "all", "unity_live_export", False)

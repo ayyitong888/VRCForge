@@ -20,16 +20,23 @@ def prepare_blendshape_checkpoint(
                 "error": message, "mutationStarted": False, "saved": False}
 
     try:
-        reference = arguments.get("executionTarget")
-        if isinstance(reference, dict) and reference.get("schema") == "vrcforge.execution_target_ref.v1":
-            target = resolve_reference(reference, project_root=str(project_root), required_scope=required_scope)
-        elif isinstance(reference, dict) and reference.get("schema") == "vrcforge.execution_target.v1":
-            target = reference
-        else:
-            return reject("The approved write has no valid session-bound ExecutionTarget reference.")
+        target = arguments.get("executionTarget")
+        if target is not None and not (isinstance(target, dict) and target.get("schema") == "vrcforge.execution_target.v1"):
+            return reject("The approved write has an invalid ExecutionTarget payload.")
         calls = build_plan(arguments)
     except Exception as exc:  # References and seals are both fail-closed inputs.
         return reject(f"The approved blendshape identity or sealed plan is invalid: {exc}")
+
+    if target is None:
+        if (len(calls) != 1 or calls[0][0] != "vrc_apply_blendshapes"
+                or not isinstance(calls[0][1], dict)):
+            return reject("The sealed plan must contain exactly one blendshape apply call.")
+        request = calls[0][1]
+        adjustments = request.get("adjustments")
+        if not isinstance(adjustments, list) or not adjustments:
+            return reject("The sealed blendshape call has no adjustments to checkpoint.")
+        prepared = prepare(project_root)
+        return prepared
 
     if not isinstance(target, dict):
         return reject("The approved write has no complete ExecutionTarget identity.")

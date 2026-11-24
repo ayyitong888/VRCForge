@@ -154,7 +154,6 @@ def test_pending_session_authorization_accepts_paired_token_and_rejects_mismatch
         "private static bool ValidateApprovedExecutionContext(",
         "private static bool ValidateExternalMcpExecutionContext(\n            JObject context,\n            string toolName,\n            JObject arguments,\n            out string failureCode)",
         "private static bool ValidateManagedWriteExecutionContext(",
-        "private static bool ValidateExecutionTargetContext(",
         "private static string RequiredBoundedString(",
         "private static bool IsLowerHex(",
     ]

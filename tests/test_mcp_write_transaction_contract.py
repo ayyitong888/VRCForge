@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from agent_gateway import AgentGateway
-from execution_target import execution_target_digest
 from operation_context import current_operation_context
 from tests.external_mcp_approval_support import review_external_proposal
 
@@ -398,7 +397,7 @@ def test_legacy_saved_scene_receipt_reaches_both_agents_without_unknown_commit(t
     assert result["result"] == core
 
 
-def test_confirmation_binds_execution_target_digest(tmp_path: Path) -> None:
+def test_confirmation_binds_arguments_digest(tmp_path: Path) -> None:
     from tests.test_execution_target import _live_runtime_target
 
     gateway = _gateway(tmp_path)
@@ -419,8 +418,9 @@ def test_confirmation_binds_execution_target_digest(tmp_path: Path) -> None:
 
     proposal = gateway.call_external_mcp_tool(tool, arguments)
     confirmation = review_external_proposal(gateway, proposal)
-    assert confirmation["executionTargetDigest"] == execution_target_digest(target)
-    invalid_confirmation = {**confirmation, "executionTargetDigest": "0" * 64}
+    assert "executionTargetDigest" not in confirmation
+    assert confirmation["argumentsDigest"]
+    invalid_confirmation = {**confirmation, "argumentsDigest": "0" * 64}
     invalid = gateway.call_external_mcp_tool(tool, {**arguments, "confirmation": invalid_confirmation})
     assert invalid["status"] == "denied"
     assert invalid["reason"] == "invalid_confirmation"

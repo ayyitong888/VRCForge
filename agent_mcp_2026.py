@@ -150,7 +150,7 @@ def _error(
         temporary_cleanup_required=False,
         details=context,
     )
-    body["error"]["data"] = {**error_object, **context, **{k: error_object[k] for k in ("what", "why", "next")}}
+    body["error"]["data"] = {**error_object, **{k: error_object[k] for k in ("what", "why", "next") if k not in context}, **context}
     return body
 
 
@@ -193,16 +193,11 @@ def _pre_routing_gateway_rejection(
             "recoverable": True,
             "recoveryAction": "rediscover_target",
             "recoveryTool": "vrcforge_list_execution_targets",
-            "recoveryBindingTool": "vrcforge_bind_execution_target",
-            "recoveryBindingNote": (
-                "Bind only the exact candidate selected from the list result; do not reuse the stale "
-                "reference or infer identity from a hierarchy path."
-            ),
         }
         if project_path:
             recovery["nextAction"] = (
-                "This call did not start. In this MCP session, list exact targets in the same project, "
-                "then bind the exact candidate before retrying the original operation."
+                "This call did not start. List exact targets in the same project, "
+                "then retry with the exact object/component path or GlobalObjectId."
             )
             recovery["recoveryToolCall"] = {
                 "name": "vrcforge_list_execution_targets",
@@ -213,15 +208,15 @@ def _pre_routing_gateway_rejection(
         else:
             recovery["nextAction"] = (
                 "This call did not start. Provide arguments.projectPath for the intended Unity project, "
-                "then use vrcforge_list_execution_targets and bind the exact candidate in this MCP session."
+                "or list exact targets in that project and retry with the exact path."
             )
             recovery["requiredInput"] = "arguments.projectPath"
             recovery["next"] = {"action": "follow_instruction", "instruction": recovery["nextAction"]}
-        recovery.update(what="The execution target belongs to another session.", why=str(exception))
+        recovery.update(what="The execution target could not be resolved.", why=str(exception))
         return recovery
     if cause_code in {
         "external_mcp_project_scope_ambiguous", "external_mcp_project_path_required",
-        "external_mcp_project_path_conflict",
+        "external_mcp_project_path_conflict", "multiple_projects_connected",
     }:
         # The project guard runs before Tool dispatch. Require its explicit
         # evidence; a status code or exception message alone proves no such thing.
@@ -233,13 +228,21 @@ def _pre_routing_gateway_rejection(
             or (source.get("commitState") not in (None, "not_started") and source.get("status") not in {"not_executed", "denied", "failed"})
         ):
             return None
+        source_details = source.get("details") if isinstance(source.get("details"), Mapping) else {}
+        connected = source_details.get("connectedProjects") if isinstance(source_details.get("connectedProjects"), list) else []
+        instruction = (
+            f"Choose one connected project from connectedProjects ({', '.join(map(str, connected))}) and pass it in arguments.projectPath."
+            if cause_code == "multiple_projects_connected" and connected
+            else "Provide arguments.projectPath for the intended Unity project, then retry the call."
+        )
         return {
             **source,
             "tool": tool,
-            "nextAction": "Provide arguments.projectPath for the intended Unity project, then retry the call.",
-            "what": "The intended project could not be resolved.",
+            "reason": source.get("reason") or cause_code,
+            "nextAction": instruction,
+            "what": "Multiple Unity projects are connected; projectPath is required." if cause_code == "multiple_projects_connected" else "The intended project could not be resolved.",
             "why": str(exception),
-            "next": {"action": "follow_instruction", "instruction": "Provide arguments.projectPath for the intended Unity project, then retry the call."},
+            "next": {"action": "follow_instruction", "instruction": instruction},
         }
     if cause_code != "prompt_skill_provenance_mismatch":
         return None

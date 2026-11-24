@@ -33,7 +33,8 @@ def test_batch_schema_accepts_bound_components_and_preserves_scalar_requirements
     jsonschema.validate(request(), schema)
     scalar = {"projectPath": "Project", "gameObjectPath": "Avatar/Part0", "componentType": "Transform", "propertyPath": "position"}
     jsonschema.validate(scalar, schema)
-    for key in scalar:
+    jsonschema.validate({k: v for k, v in scalar.items() if k != "projectPath"}, schema)
+    for key in ("gameObjectPath", "componentType", "propertyPath"):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate({k: v for k, v in scalar.items() if k != key}, schema)
 
@@ -66,14 +67,13 @@ def test_schema_rejects_mixed_scalar_and_batch(field, value):
 def prepared(monkeypatch, value):
     import component_property_batch as batch
     checks = []
-    monkeypatch.setattr(batch, "validate_runtime_execution_target", lambda t, **kw: checks.append("runtime") or deepcopy(t))
-    monkeypatch.setattr(batch, "validate_execution_target", lambda t, **kw: checks.append("component") or deepcopy(t))
+    monkeypatch.setattr(batch, "validate_execution_target", lambda t, **kw: checks.append(kw.get("required_scope")) or deepcopy(t))
     return batch.prepare_component_property_batch(value), checks
 
 
 def test_batch_checks_all_identities_and_projects_compact_core_rows(monkeypatch):
     result, checks = prepared(monkeypatch, request())
-    assert checks == ["runtime", "component", "component"]
+    assert checks == ["component", "component", "component"]
     assert len(result["queries"]) == 2
     row = result["queries"][1]
     assert row["objectGlobalObjectId"] == "object-1"
@@ -103,7 +103,7 @@ def test_batch_reuses_bound_components_after_scene_save_without_comparing_conten
     args["queries"][1]["executionTarget"]["scene"].update(digest="new saved contents", revision="new save")
     result, checks = prepared(monkeypatch, args)
     assert len(result["queries"]) == 2
-    assert checks == ["runtime", "component", "component"]
+    assert checks == ["component", "component", "component"]
 
 
 def test_batch_rejects_actual_property_budget_and_duplicates(monkeypatch):
@@ -135,11 +135,10 @@ def test_handler_forwards_one_core_call_only_after_all_identity_checks(monkeypat
     import component_property_batch as batch
     import dashboard_server as dashboard
     checks, calls = [], []
-    monkeypatch.setattr(batch, "validate_runtime_execution_target", lambda t, **kw: checks.append("anchor") or deepcopy(t))
     monkeypatch.setattr(batch, "validate_execution_target", lambda t, **kw: checks.append("row") or deepcopy(t))
     monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: object())
     def invoke(settings, name, args):
-        assert checks == ["anchor", "row", "row"]
+        assert checks == ["row", "row", "row"]
         calls.append((name, args))
         return {"successCount": 3, "failureCount": 1, "allSucceeded": False}
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)

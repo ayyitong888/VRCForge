@@ -61,7 +61,7 @@ DEFAULT_TOOL_CALL_TIMEOUT_SECONDS = 360.0
 DEFAULT_DISCOVERY_TOOLS = frozenset({
     "vrcforge_bridge_preflight", "vrcforge_list_tool_blocks", "vrcforge_load_tool_block",
     "vrcforge_unload_tool_block", "vrcforge_invoke_loaded_read_tool", "vrcforge_invoke_loaded_write_tool",
-    "vrcforge_list_execution_targets", "vrcforge_bind_execution_target",
+    "vrcforge_list_execution_targets",
 })
 HIDDEN_EXTERNAL_TOOLS = {
     "vrcforge_agent_message",

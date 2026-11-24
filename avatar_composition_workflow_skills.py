@@ -62,7 +62,7 @@ AVATAR_COMPOSITION_WORKFLOW_SKILLS: tuple[dict[str, Any], ...] = (
         "steps": [
             {
                 "goal": "Locate and read the author's supplied documentation and exact Patch/Scene/Variant files; report missing or unreadable evidence without guessing.",
-                "tools": ["vrcforge_list_directory", "vrcforge_find_files", "vrcforge_read_text_file", "vrcforge_get_asset_info", "vrcforge_list_execution_targets", "vrcforge_bind_execution_target"],
+                "tools": ["vrcforge_list_directory", "vrcforge_find_files", "vrcforge_read_text_file", "vrcforge_get_asset_info", "vrcforge_list_execution_targets"],
             },
             {
                 "goal": "Read the target Descriptor and only the documented face-tracking assets/parameters/bindings needed to establish the installation target.",

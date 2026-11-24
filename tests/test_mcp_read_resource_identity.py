@@ -4,8 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 import agent_gateway
-from agent_gateway import AgentGateway, AgentGatewayError
-from execution_target import ExecutionTargetError, execution_target_digest
+from agent_gateway import AgentGateway
 from mcp_resource_registry import McpResourceError
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
@@ -29,19 +28,13 @@ def _target(tmp_path):
     }
 
 
-def test_optional_bound_read_publishes_verified_identity_and_digest(tmp_path, monkeypatch):
+def test_optional_bound_read_publishes_verified_identity(tmp_path, monkeypatch):
     target = _target(tmp_path)
-    observed = []
     handler_arguments = []
 
-    def verify(value, *, project_root, required_scope):
-        observed.append((value, project_root, required_scope))
-        return {**target, "verifiedByFixture": True}
-
-    monkeypatch.setattr(agent_gateway, "validate_runtime_execution_target", verify)
     gateway = _gateway(
         tmp_path, monkeypatch,
-        lambda arguments: handler_arguments.append(arguments) or {"ok": True, "clips": []},
+        lambda arguments: handler_arguments.append(arguments) or {"ok": True, "clips": [], "executionTarget": target},
         tool_name="vrcforge_scan_animation_bindings",
     )
     arguments = {"projectPath": str(tmp_path), "executionTarget": target}
@@ -49,36 +42,17 @@ def test_optional_bound_read_publishes_verified_identity_and_digest(tmp_path, mo
     gateway.publish_mcp_tool_result_resource("vrcforge_scan_animation_bindings", arguments, result, source_mode="test")
     receipt = gateway.read_mcp_resource(result["operationResource"])["structuredContent"]
 
-    assert observed == [(target, str(tmp_path), "avatar")]
     assert handler_arguments[0]["executionTarget"]["project"]["projectId"] == "project-a"
-    assert result["executionTarget"]["verifiedByFixture"] is True
     assert receipt["identity"]["projectId"] == "project-a"
     assert receipt["identity"]["coreInstanceId"] == "core-a"
     assert receipt["identity"]["avatarGlobalObjectId"] == "avatar-a"
     assert receipt["stale"] is False
-    assert receipt["data"]["executionTargetDigest"] == execution_target_digest(target)
-
-
-def test_stale_optional_target_is_rejected_before_the_read_handler(tmp_path, monkeypatch):
-    calls = []
-    gateway = _gateway(tmp_path, monkeypatch, lambda _: calls.append(True) or {"ok": True})
-
-    def reject(*args, **kwargs):
-        raise ExecutionTargetError("core_identity_mismatch", "Core changed")
-
-    monkeypatch.setattr(agent_gateway, "validate_runtime_execution_target", reject)
-    with pytest.raises(AgentGatewayError, match="identity lock rejected"):
-        gateway.call_external_mcp_tool("vrcforge_scan_materials", {
-            "projectPath": str(tmp_path), "executionTarget": _target(tmp_path),
-        })
-    assert calls == []
 
 
 def test_ordinary_unbound_read_keeps_its_existing_behavior(tmp_path, monkeypatch):
     gateway = _gateway(tmp_path, monkeypatch, lambda _: {"ok": True, "materials": []})
-    monkeypatch.setattr(agent_gateway, "validate_runtime_execution_target", lambda *a, **kw: pytest.fail("unexpected bind"))
     result = gateway.call_external_mcp_tool("vrcforge_scan_materials", {"projectPath": str(tmp_path)})
-    assert result["ok"] is True
+    assert result["status"] in {"ok", "empty"}
     assert "executionTarget" not in result
 
 
@@ -100,7 +74,7 @@ def test_animation_binding_schema_exposes_exact_optional_execution_target():
     schema = UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_scan_animation_bindings"]
     target = schema["properties"]["executionTarget"]
     assert target["type"] == "object"
-    assert "bind_execution_target" in target["description"]
+    assert "Optional target envelope" in target["description"]
 
 
 @pytest.mark.parametrize(
@@ -122,16 +96,3 @@ def test_unbound_derived_resources_share_unknown_identity_state(tmp_path, tool_n
         assert derived["_meta"]["stale"] is True
         with pytest.raises(McpResourceError, match="stale"):
             gateway._mcp_resources.validate_reference(derived["uri"], expected_type=resource_type)
-
-
-def test_optional_read_binding_does_not_replace_domain_owned_write_preparation(tmp_path, monkeypatch):
-    gateway = _gateway(tmp_path, monkeypatch, lambda _: {"ok": True})
-    monkeypatch.setattr(
-        agent_gateway, "validate_runtime_execution_target",
-        lambda *a, **kw: pytest.fail("read-only binding changed the installer preparation contract"),
-    )
-    assert gateway._validate_external_mcp_execution_target(
-        "vrcforge_install_unity_core",
-        {"projectPath": str(tmp_path), "executionTarget": _target(tmp_path)},
-        write_handler=SimpleNamespace(requires_approved_execution_context=False),
-    ) is None

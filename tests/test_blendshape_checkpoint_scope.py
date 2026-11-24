@@ -25,7 +25,7 @@ RENDERER = {
     "component": {"globalObjectId": "component-guid", "type": "UnityEngine.SkinnedMeshRenderer"},
 }
 ARGUMENTS = {
-    "projectPath": str(ROOT), "executionTarget": {"schema": "vrcforge.execution_target_ref.v1", "ref": "opaque"},
+    "projectPath": str(ROOT), "executionTarget": TARGET,
 }
 CALLS = [("vrc_apply_blendshapes", {
     "avatarPath": "Avatar", "saveAssets": True,
@@ -210,17 +210,14 @@ def test_blendshape_checkpoint_rejects_path_scope_or_seal_mismatch():
     )
     result, captured = run(arguments=bad_arguments)
     assert result["ok"] is False and captured["prepare"] == []
-    result, captured = run(resolve_reference=lambda *_args, **_kwargs: {**TARGET, "avatar": {}})
+    result, captured = run(arguments={**ARGUMENTS, "executionTarget": {**TARGET, "avatar": {}}})
     assert result["ok"] is False and captured["prepare"] == []
 
 
-def test_dashboard_checkpoint_materializes_public_ref_and_uses_private_component_owner(monkeypatch):
+def test_dashboard_checkpoint_uses_direct_target_and_private_component_owner(monkeypatch):
     import dashboard_server
 
     captured = {}
-    def resolve(reference, **kwargs):
-        captured["resolve"] = (reference, kwargs)
-        return TARGET
     def discover(query):
         captured["discover"] = query
         return {"ok": True, "complete": True, "hasMore": False,
@@ -232,16 +229,12 @@ def test_dashboard_checkpoint_materializes_public_ref_and_uses_private_component
         captured["prepare"] = (root, kwargs)
         return {"ok": True}
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "resolve_execution_target_reference", resolve)
     monkeypatch.setattr(dashboard_server, "list_execution_targets_sync", discover)
     monkeypatch.setattr(dashboard_server, "read_component_property_sync", inspect_owner)
     monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", prepare)
     request = {**ARGUMENTS, "_checkpointTargetTool": "vrcforge_apply_blendshapes"}
     result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(ROOT, request)
     assert result["ok"] is True
-    assert captured["resolve"][0] == ARGUMENTS["executionTarget"]
-    assert captured["resolve"][1]["project_root"] == str(ROOT)
-    assert captured["resolve"][1]["required_scope"] == "project"
     assert captured["owner"]["executionTarget"]["scope"] == "component"
     assert captured["owner"]["executionTarget"]["component"]["globalObjectId"] == "component-guid"
     assert captured["prepare"] == (ROOT, {"checkpoint_files": [SCENE["assetPath"]]})

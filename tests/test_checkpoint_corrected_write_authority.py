@@ -5,7 +5,7 @@ from checkpoint_user_policy import (
 )
 import pytest
 
-from execution_target import ExecutionTargetBindingRegistry, ExecutionTargetError
+from execution_target import ExecutionTargetError
 
 
 PROJECT = "E:/unity/VRCForge_SampleAvatar_Test"
@@ -69,18 +69,12 @@ def _context(tmp_path):
     }
 
 
-def test_replays_real_bra_and_dress_ref_corrections_with_stable_identity(tmp_path):
-    # These are the exact write arguments and references in the retained
-    # native trace: failed bra action_af675... and dress action_877151....
-    # The replacement object IDs come from the corresponding recorded host
-    # bind_execution_target calls; only the ref changed in each correction.
+def test_replays_real_bra_and_dress_target_corrections_with_stable_identity(tmp_path):
     cases = [
         {
             "id": "action_af6754115e7b9570851c2774",
             "path": "SampleAvatar_DefaultBody/SampleAvatar_top",
             "active": True,
-            "old_ref": "vrcforge-target-m61x_fMGqri0vKiy99AOcMKEMOTv2u0W",
-            "new_ref": "vrcforge-target-DePFzGIJJnrdhY1gdjZN9zoNMnXllo-m",
             "old_target": _target(scope="avatar", avatar_id=AVATAR_ID),
             "new_target": _target(scope="object", avatar_id=AVATAR_ID, object_id=BRA_ID, revision="r2"),
             "expect_rebind": True,
@@ -89,8 +83,6 @@ def test_replays_real_bra_and_dress_ref_corrections_with_stable_identity(tmp_pat
             "id": "action_877151af8854cdb908f49b76",
             "path": "SampleAvatar_DefaultBody/SampleAvatar_dress",
             "active": False,
-            "old_ref": "vrcforge-target-UobXeuFBMki3fFV4ByLqyNpW0-Yx0z2r",
-            "new_ref": "vrcforge-target-bar9wIK6skx9yLKdhK_qmESpKsKFUvRr",
             "old_target": _target(scope="object", object_id=DRESS_ID, revision="r1"),
             "new_target": _target(scope="object", object_id=DRESS_ID, revision="r2"),
             "expect_rebind": True,
@@ -102,11 +94,11 @@ def test_replays_real_bra_and_dress_ref_corrections_with_stable_identity(tmp_pat
             "projectPath": PROJECT,
             "gameObjectPath": case["path"],
             "active": case["active"],
-            "executionTarget": {"schema": "vrcforge.execution_target_ref.v1", "ref": case["old_ref"]},
+            "executionTarget": case["old_target"],
         }
         corrected = {
             **original,
-            "executionTarget": {"schema": "vrcforge.execution_target_ref.v1", "ref": case["new_ref"]},
+            "executionTarget": case["new_target"],
         }
         failed_action = _failed_action(
             tmp_path, action_id=case["id"], arguments=original,
@@ -139,9 +131,9 @@ def test_corrected_skip_rejects_other_target_project_and_write_parameters(tmp_pa
         "projectPath": PROJECT,
         "gameObjectPath": "SampleAvatar_DefaultBody/SampleAvatar_top",
         "active": True,
-        "executionTarget": {"schema": "vrcforge.execution_target_ref.v1", "ref": "old-ref"},
+        "executionTarget": original_target,
     }
-    corrected = {**original, "executionTarget": {"schema": "vrcforge.execution_target_ref.v1", "ref": "new-ref"}}
+    corrected = {**original, "executionTarget": corrected_target}
     failed = _failed_action(tmp_path, action_id="action-1", arguments=original,
                             target=original_target, quote=quote)
 
@@ -185,30 +177,3 @@ def test_avatar_target_narrowing_preserves_skip_only_inside_same_avatar(tmp_path
         _target(scope="avatar", avatar_id=""), current,
     )
     assert not same_resolved_execution_target(current, original_target)
-
-
-def test_bound_snapshot_reads_host_owned_identity_without_live_scene_resolution(monkeypatch):
-    import execution_target
-
-    target = _target(scope="object", object_id=DRESS_ID, revision="scene-before-write")
-    monkeypatch.setattr(execution_target, "validate_runtime_execution_target", lambda *_a, **_k: target)
-    registry = ExecutionTargetBindingRegistry()
-    bound = registry.bind(target, project_root=PROJECT, session_context="runtime:session-1")
-    reference = bound["executionTarget"]
-
-    def must_not_live_resolve(*_args, **_kwargs):
-        raise AssertionError("snapshot lookup must not revalidate the stale scene")
-
-    monkeypatch.setattr(execution_target, "validate_runtime_execution_target", must_not_live_resolve)
-    snapshot = registry.bound_target_snapshot(
-        reference, project_root=PROJECT, session_context="runtime:session-1",
-    )
-    assert snapshot == target
-    with pytest.raises(ExecutionTargetError):
-        registry.bound_target_snapshot(
-            reference, project_root=PROJECT, session_context="runtime:other-session",
-        )
-    with pytest.raises(ExecutionTargetError):
-        registry.bound_target_snapshot(
-            reference, project_root="E:/other-project", session_context="runtime:session-1",
-        )

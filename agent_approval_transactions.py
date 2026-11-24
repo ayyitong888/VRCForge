@@ -90,12 +90,6 @@ from agent_approval_policy import (
 from checkpoint_user_policy import bind_approved_write, bind_external_checkpoint_skip, checkpoint_skip_matches
 from operation_context import bind_operation_context
 from unity_mcp_core_client import bind_runtime_core_write_settlement
-from execution_target import (
-    ExecutionTargetError,
-    execution_target_digest,
-    is_execution_target_reference,
-    validate_runtime_execution_target,
-)
 from mcp_tool_descriptor import identity_scope
 
 
@@ -869,8 +863,6 @@ class ApprovalTransactionPorts:
     read_user_constraints: Callable[[], UserConstraintsSnapshot]
     roslyn_available: Callable[[AgentGatewayConfig | None], bool]
     save_config: Callable[[AgentGatewayConfig], None]
-    resolve_execution_target_reference: Callable[..., dict[str, Any]]
-    resolve_outfit_import_target: Callable[..., tuple[dict[str, str], dict[str, Any]]]
     invalidate_scan_results: Callable[[str, str], Any] = _noop_scan_invalidation
     complete_scan_mutation: Callable[[str, str, Any, Any], None] = _noop_scan_completion
     freeze_native_history: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None
@@ -1700,16 +1692,6 @@ class AgentApprovalTransactionService:
             )
         user_constraints = self._ports.read_user_constraints()
         arguments = self._inject_user_constraints_for_apply(arguments, user_constraints)
-        if internal_runtime and target_tool == "vrcforge_import_outfit_package" and "executionTarget" not in arguments:
-            _, arguments["executionTarget"] = self._ports.resolve_outfit_import_target(arguments)
-        execution_target = arguments.get("executionTarget")
-        if is_execution_target_reference(execution_target):
-            project_root = str(arguments.get("projectPath") or arguments.get("projectRoot") or "").strip()
-            arguments["executionTarget"] = self._ports.resolve_execution_target_reference(
-                execution_target,
-                project_root=project_root,
-                required_scope=identity_scope(target_tool, write=True, arguments=arguments),
-            )
         preview = params.get("preview")
         if write_handler.request_preparer is not None:
             explicit_preconditions = _explicit_write_preconditions(arguments)
@@ -4109,12 +4091,11 @@ class AgentApprovalTransactionService:
                         or self._entry_project_key(recovery) != key):
                     continue
                 try:
-                    validate_runtime_execution_target(recovery.get("executionTarget"), project_root=project_root, required_scope="project")
                     proof = verify_interrupted_package_import(
                         recovery, dict(status), audit_path=self._ports.audit_log_path(),
                         runtime_path=self._ports.audit_log_path().with_name("runtime-runs.jsonl"),
                     )
-                except (ExecutionTargetError, OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
                     self._ports.append_audit({"event": "unitypackage_import_recovery_not_reconciled",
                                               "recoveryId": recovery.get("id"), "reason": str(exc)[:400]})
                     continue
@@ -4181,8 +4162,6 @@ class AgentApprovalTransactionService:
             recovery_avatar = str(recovery.get("avatarPath") or "").strip("/")
             if not recovery_avatar or recovery_avatar != avatar_path:
                 continue
-            if not isinstance(recovery.get("executionTarget"), Mapping):
-                continue
             pending_summary = recovery.get("resultSummary")
             if not isinstance(pending_summary, Mapping) or not (
                 pending_summary.get("enterPlayModePending") is True
@@ -4197,36 +4176,24 @@ class AgentApprovalTransactionService:
                     transition.get("status") != "completed"
                     or not transition.get("id")
                     or transition.get("id") != pending_summary.get("playModeTransitionId")
-                    or not isinstance(source, Mapping)
-                    or not isinstance(completed_target, Mapping)
-                    or execution_target_digest(source) != execution_target_digest(recovery["executionTarget"])
-                    or source.get("project") != completed_target.get("project")
-                    or source.get("scene") != completed_target.get("scene")
+                    or transition.get("avatarPath") != avatar_path
+                ):
+                    continue
+                if isinstance(source, Mapping) and isinstance(completed_target, Mapping) and (
+                    source.get("project") != completed_target.get("project")
                     or any(ensure_dict(source.get("editor")).get(key) != ensure_dict(completed_target.get("editor")).get(key)
                            for key in ("unityPid", "processStartTime"))
                     or ensure_dict(source.get("avatar")).get("exactHierarchyPath") != avatar_path
                     or ensure_dict(completed_target.get("avatar")).get("exactHierarchyPath") != avatar_path
-                    or transition.get("avatarPath") != avatar_path
-                    or (isinstance(execution_target, Mapping)
-                        and execution_target_digest(execution_target) != execution_target_digest(completed_target))
                 ):
                     continue
                 managers = [item for item in status["managers"] if isinstance(item, Mapping)]
                 if len(managers) != 1 or not (
                     managers[0].get("moduleConnected") is True
                     and managers[0].get("managerPath") == transition.get("managerPath")
-                    and managers[0].get("avatarGlobalObjectId") == ensure_dict(completed_target.get("avatar")).get("globalObjectId")
                 ):
                     continue
-                # The Core-owned transition is not a replacement for current
-                # process/scene authority. An unbound read must pass that gate too.
-                try:
-                    validate_runtime_execution_target(completed_target, project_root=project_root, required_scope="avatar")
-                except (ExecutionTargetError, OSError, ValueError, TypeError):
-                    continue
-            elif not isinstance(execution_target, Mapping) or (
-                execution_target_digest(recovery["executionTarget"]) != execution_target_digest(execution_target)
-            ):
+            elif not status.get("isPlayMode"):
                 continue
             resolved.append(
                 self._finish_apply_recovery(
@@ -4959,11 +4926,6 @@ class AgentApprovalTransactionService:
             "requiresUserConfirmation": bool(confirmation_reason),
             "confirmationReason": confirmation_reason,
             "approvedUnityExecutionPlan": approved_execution_plan,
-            "executionTargetDigest": (
-                execution_target_digest(arguments["executionTarget"])
-                if isinstance(arguments.get("executionTarget"), Mapping)
-                else ""
-            ),
             "authoritativePreviewOnly": authoritative_preview_only,
             "userConstraints": user_constraints,
         }
@@ -5108,11 +5070,6 @@ class AgentApprovalTransactionService:
                 "targetTool": target_tool,
                 "projectRoot": str(project_root),
                 "executionTarget": execution_target if isinstance(execution_target, Mapping) else None,
-                "executionTargetDigest": (
-                    execution_target_digest(execution_target)
-                    if isinstance(execution_target, Mapping)
-                    else None
-                ),
             },
             persisted_calls,
         )
@@ -5199,33 +5156,11 @@ class AgentApprovalTransactionService:
                 "ok": True,
                 "status": "preview",
                 "operationId": operation_id,
-                **(
-                    {"executionTargetDigest": execution_target_digest(arguments["executionTarget"])}
-                    if isinstance(arguments.get("executionTarget"), Mapping)
-                    else {}
-                ),
                 "result": redact_sensitive(preview_result),
             }
 
         write_handler = self._ports.state.write_handlers[target_tool]
         frozen_execution_plan = ensure_dict(prepared.get("approvedUnityExecutionPlan"))
-        execution_target = arguments.get("executionTarget")
-        expected_execution_target_digest = str(
-            prepared.get("executionTargetDigest") or ""
-        ).strip()
-        if isinstance(execution_target, Mapping):
-            supplied_execution_target_digest = execution_target_digest(execution_target)
-            if (
-                not expected_execution_target_digest
-                or not hmac.compare_digest(
-                    expected_execution_target_digest,
-                    supplied_execution_target_digest,
-                )
-            ):
-                raise AgentGatewayError(
-                    "The prepared external MCP write ExecutionTarget no longer matches its approval binding.",
-                    status_code=409,
-                )
         checkpoint_policy = prepared.get("checkpointUserPolicy")
         if checkpoint_policy is not None:
             try:
@@ -5339,11 +5274,6 @@ class AgentApprovalTransactionService:
                 "operationId": operation_id,
                 "targetTool": target_tool,
                 "projectRoot": str(project_root or ""),
-                "executionTargetDigest": (
-                    execution_target_digest(arguments["executionTarget"])
-                    if isinstance(arguments.get("executionTarget"), Mapping)
-                    else ""
-                ),
                 "projectLockKey": project_lock_key,
                 "startedAt": utc_now_iso(),
                 "source": "external_mcp",
@@ -5360,17 +5290,6 @@ class AgentApprovalTransactionService:
         checkpoint: dict[str, Any] | None = None
         recovery: dict[str, Any] | None = None
         try:
-            if (
-                write_handler.requires_approved_execution_context
-                and expected_execution_target_digest
-                and arguments.get("preview") is not True
-            ):
-                failure_layer = "execution_target_before_checkpoint"
-                self._validate_external_write_execution_target(
-                    target_tool,
-                    arguments,
-                    expected_execution_target_digest,
-                )
             if not write_handler.effect_declared and (
                 project_root is None or not self._ports.is_unity_project_root(project_root)
             ):
@@ -5397,7 +5316,6 @@ class AgentApprovalTransactionService:
                             "arguments": arguments,
                             "operationId": operation_id,
                             "executionTarget": arguments.get("executionTarget"),
-                            "executionTargetDigest": expected_execution_target_digest,
                             "toolDefinitionDigest": str(
                                 prepared.get("toolDefinitionDigest") or ""
                             ),
@@ -5432,17 +5350,6 @@ class AgentApprovalTransactionService:
                     **checkpoint_policy,
                     **checkpoint_skip_receipt,
                 })
-            if (
-                write_handler.requires_approved_execution_context
-                and expected_execution_target_digest
-                and arguments.get("preview") is not True
-            ):
-                failure_layer = "execution_target_before_core_apply"
-                self._validate_external_write_execution_target(
-                    target_tool,
-                    arguments,
-                    expected_execution_target_digest,
-                )
             if write_handler.verification_prepare_handler is not None:
                 failure_layer = "completion_verification_baseline"
                 verification_arguments = dict(arguments)
@@ -5620,8 +5527,6 @@ class AgentApprovalTransactionService:
                     prepared.get("toolDefinitionDigest") or ""
                 ),
             }
-            if isinstance(arguments.get("executionTarget"), Mapping):
-                payload["executionTargetDigest"] = execution_target_digest(arguments["executionTarget"])
             if (
                 write_handler.verification_finalize_handler is not None
                 and receipt.get("schema") == "vrcforge.editor_state_completion.v1"
@@ -5852,8 +5757,6 @@ class AgentApprovalTransactionService:
             guidance = _unresolved_write_guidance(error_object, ensure_dict(recovery))
             payload.update(guidance)
             payload["errorDetails"].update(guidance)
-            if isinstance(arguments.get("executionTarget"), Mapping):
-                payload["executionTargetDigest"] = execution_target_digest(arguments["executionTarget"])
             if isinstance(failure_result.get("consoleVerification"), Mapping):
                 payload["consoleVerification"] = redact_sensitive(
                     dict(failure_result["consoleVerification"])
@@ -5890,41 +5793,7 @@ class AgentApprovalTransactionService:
             if project_lock_acquired:
                 self._release_project_write(project_lock_key)
 
-    @staticmethod
-    def _validate_external_write_execution_target(
-        target_tool: str,
-        arguments: Mapping[str, Any],
-        expected_digest: str,
-    ) -> dict[str, Any]:
-        """Re-attest the same namespace immediately around checkpoint creation."""
-
-        execution_target = arguments.get("executionTarget")
-        project_root = extract_project_root(arguments)
-        if not isinstance(execution_target, Mapping) or project_root is None:
-            raise AgentGatewayError(
-                "The approved Unity write lost its exact ExecutionTarget binding.",
-                status_code=409,
-            )
-        try:
-            verified = validate_runtime_execution_target(
-                execution_target,
-                project_root=str(project_root),
-                required_scope=identity_scope(target_tool, write=True, arguments=arguments),
-            )
-        except ExecutionTargetError as exc:
-            raise AgentGatewayError(
-                f"Unity MCP identity lock rejected the approved write: {exc}",
-                status_code=409,
-                cause_code=exc.code,
-            ) from exc
-        actual_digest = execution_target_digest(verified)
-        if not expected_digest or not hmac.compare_digest(expected_digest, actual_digest):
-            raise AgentGatewayError(
-                "The approved Unity write ExecutionTarget drifted before Core apply.",
-                status_code=409,
-                cause_code="execution_target_drifted",
-            )
-        return verified
+        return ""
 
     def _approval_project_root(self, approval: dict[str, Any]) -> str:
         arguments = ensure_dict(approval.get("arguments"))

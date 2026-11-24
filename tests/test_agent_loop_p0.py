@@ -40,7 +40,7 @@ from provider_configuration_service import ProviderApiConfig
 from runtime_planner_service import PlannerModelResult
 from vrchat_blendshape_agent import LlmPlanResponse
 from agent_runtime_skill_executor import AgentRuntimeSkillExecutor
-from execution_target import EXECUTION_TARGET_REF_SCHEMA, EXECUTION_TARGET_SCHEMA, canonical_namespace, process_start_time, project_identity
+from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace, project_identity
 from session_store_integrity import is_valid_chat_record
 
 
@@ -1134,7 +1134,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         project = self._unity_project()
         session_id = "public-ref-approval-resume-session"
         project_root = str(project.resolve())
-        start_time = process_start_time(os.getpid())
+        start_time = "2026-01-01T00:00:00Z"
         descriptor_dir = project / "Library" / "VRCForge"
         descriptor_dir.mkdir(parents=True)
         (descriptor_dir / "mcp-core.json").write_text(json.dumps({
@@ -1155,8 +1155,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             },
         }
         target["namespace"] = canonical_namespace(target)
-        with gateway.resource_context(f"runtime:{session_id}"):
-            public_reference = gateway.bind_execution_target(target, project_root=project_root)["executionTarget"]
+        public_reference = dict(target)
 
         write_tool = "vrcforge_test_identity_resume_write"
         probe_tool = "vrcforge_test_identity_resume_probe"

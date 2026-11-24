@@ -13,7 +13,7 @@ def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_
         (
             "inspect current Unity avatar execution identity",
             "diagnostics_build/compile_logs",
-            "unity_bind_execution_target",
+            "unity_list_execution_targets",
         ),
         (
             "read only current execution identity loaded avatar scan materials "
@@ -81,8 +81,7 @@ def test_search_reuses_only_tools_in_the_current_runtime_available_set():
 
     match = result["matches"][0]
     assert match["leafPath"] == "diagnostics_build/compile_logs"
-    assert "unity_bind_execution_target" in match["alreadyLoadedTools"]
-    assert "unity_bind_execution_target" not in match["loadCall"]["tools"]
+    assert "unity_bind_execution_target" not in available_names
     assert "unity_list_execution_targets" in match["loadCall"]["tools"]
 
 
@@ -106,8 +105,8 @@ def test_dashboard_search_uses_host_runtime_availability_not_model_claims():
         }
         active = dashboard_server.load_internal_tool_block(params)
         active_match = active["matches"][0]
-        assert "unity_bind_execution_target" in active_match["alreadyLoadedTools"]
-        assert "unity_bind_execution_target" not in active_match["loadCall"]["tools"]
+        assert "unity_bind_execution_target" not in active_match["alreadyLoadedTools"]
+        assert "unity_list_execution_targets" in active_match["loadCall"]["tools"]
 
         inactive = dashboard_server.load_internal_tool_block({
             **params,

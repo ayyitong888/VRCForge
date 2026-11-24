@@ -382,22 +382,23 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
     if any(result.get(key) is not False for key in ("mutationStarted", "applied", "committed", "sceneSaved", "persistedReadback")):
         raise RendererMaterialSlotError("Batch preview reported a mutation.")
     plan = _validate_batch_plan(rows, result.get("plan"))
-    target = _object(wrapper.get("executionTarget"), "batch ExecutionTarget")
-    if target.get("scope") not in ("scene", "avatar"):
-        raise RendererMaterialSlotError("Batch requires a scene or avatar ExecutionTarget envelope.")
-    scene = _object(target.get("scene"), "ExecutionTarget scene")
-    if _is_untitled_scene(plan["scene"]["scenePath"], plan["scene"]["sceneGuid"]):
-        if scene.get("guid") != plan["scene"]["sceneGuid"]:
-            raise RendererMaterialSlotError("Batch scene differs from its ExecutionTarget namespace.")
-    else:
-        expected_path = os.path.normcase(os.path.abspath(os.path.join(str(wrapper.get("projectPath") or ""), plan["scene"]["scenePath"])))
-        actual_path = os.path.normcase(os.path.abspath(str(scene.get("absolutePath") or scene.get("path") or "")))
-        if actual_path != expected_path or scene.get("guid") != plan["scene"]["sceneGuid"]:
-            raise RendererMaterialSlotError("Batch scene differs from its ExecutionTarget namespace.")
-    if target["scope"] == "avatar":
-        root = str(_object(target.get("avatar"), "ExecutionTarget avatar").get("exactHierarchyPath") or "")
-        if not root or any(row["rendererPath"] != root and not row["rendererPath"].startswith(root + "/") for row in rows):
-            raise RendererMaterialSlotError("Batch renderer lies outside the bound avatar namespace.")
+    target = wrapper.get("executionTarget")
+    if isinstance(target, Mapping):
+        if target.get("scope") not in ("scene", "avatar"):
+            raise RendererMaterialSlotError("Batch requires a scene or avatar ExecutionTarget envelope.")
+        scene = _object(target.get("scene"), "ExecutionTarget scene")
+        if _is_untitled_scene(plan["scene"]["scenePath"], plan["scene"]["sceneGuid"]):
+            if scene.get("guid") != plan["scene"]["sceneGuid"]:
+                raise RendererMaterialSlotError("Batch scene differs from its ExecutionTarget namespace.")
+        else:
+            expected_path = os.path.normcase(os.path.abspath(os.path.join(str(wrapper.get("projectPath") or ""), plan["scene"]["scenePath"])))
+            actual_path = os.path.normcase(os.path.abspath(str(scene.get("absolutePath") or scene.get("path") or "")))
+            if actual_path != expected_path or scene.get("guid") != plan["scene"]["sceneGuid"]:
+                raise RendererMaterialSlotError("Batch scene differs from its ExecutionTarget namespace.")
+        if target["scope"] == "avatar":
+            root = str(_object(target.get("avatar"), "ExecutionTarget avatar").get("exactHierarchyPath") or "")
+            if not root or any(row["rendererPath"] != root and not row["rendererPath"].startswith(root + "/") for row in rows):
+                raise RendererMaterialSlotError("Batch renderer lies outside the bound avatar namespace.")
     for envelope in (wrapper, nested):
         if "expectedBatchPlan" in envelope and envelope["expectedBatchPlan"] != plan:
             raise RendererMaterialSlotError("Explicit expectedBatchPlan differs from fresh preview.")

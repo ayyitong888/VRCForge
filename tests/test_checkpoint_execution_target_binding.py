@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_gateway import AgentGateway
-from execution_target import canonical_namespace, execution_target_digest, project_identity, validate_execution_target
+from execution_target import canonical_namespace, project_identity, validate_execution_target
 
 
 def _unity_project(root: Path) -> Path:
@@ -79,7 +79,5 @@ def test_approved_apply_binds_checkpoint_and_recovery_to_arguments_execution_tar
     assert checkpoint["executionTarget"] == execution_target
     assert recovery["executionTarget"] == execution_target
     assert recovery["checkpoint"]["executionTarget"] == execution_target
-    expected_digest = execution_target_digest(execution_target)
-    assert execution_target_digest(checkpoint["executionTarget"]) == expected_digest
-    assert execution_target_digest(recovery["executionTarget"]) == expected_digest
-    assert execution_target_digest(recovery["checkpoint"]["executionTarget"]) == expected_digest
+    assert checkpoint["executionTarget"]["namespace"] == execution_target["namespace"]
+    assert recovery["executionTarget"]["project"]["projectId"] == execution_target["project"]["projectId"]

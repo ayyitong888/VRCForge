@@ -3,8 +3,19 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
-from execution_target import execution_target_identity, is_lexical_path_within, is_untitled_scene_identity, lexical_abspath, same_lexical_path
+from execution_target import is_lexical_path_within, is_untitled_scene_identity, lexical_abspath, same_lexical_path, scene_identity_matches
 from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
+
+
+def _targets_match_identity(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    if left.get("scope") != right.get("scope"):
+        return False
+    for group in ("project", "editor", "avatar", "object", "component"):
+        if (left.get(group) or None) != (right.get(group) or None):
+            return False
+    return scene_identity_matches(left.get("scene"), right.get("scene"))
 
 
 _CORE_TOOLS = {
@@ -143,6 +154,23 @@ def prepare_scene_workflow_checkpoint(
         return reject("This write is not a proven scene-only workflow.")
 
     target = arguments.get("executionTarget")
+    if target is None:
+        try:
+            calls = build_plan(checkpoint_target, arguments)
+            if not calls or calls[0][0] != expected_core_tool:
+                return reject("The approved scene workflow did not match the expected Core operation.")
+        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+            return reject(str(exc))
+        scene_path = str(arguments.get("scenePath") or arguments.get("scene_path") or "").strip()
+        valid_scene = (
+            isinstance(scene_path, str) and scene_path.startswith("Assets/")
+            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
+            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
+        )
+        return (
+            prepare(project_root, checkpoint_files=[scene_path])
+            if valid_scene else prepare(project_root)
+        )
     if not isinstance(target, dict) or target.get("schema") != "vrcforge.execution_target.v1":
         return reject("The approved write has no complete materialized ExecutionTarget.")
     scope = target.get("scope")
@@ -288,7 +316,7 @@ def prepare_scene_workflow_checkpoint(
             or not isinstance(targets[0], dict)
             or targets[0].get("ambiguous") is True
             or targets[0].get("resolutionCandidateCount") not in (None, 1)
-            or execution_target_identity(targets[0]) != execution_target_identity(target)):
+            or not _targets_match_identity(targets[0], target)):
         return reject("The approved scene workflow identity changed before checkpointing.")
 
     from unity_mcp_core_client import get_cached_session_token

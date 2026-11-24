@@ -76,7 +76,8 @@ def test_stage1_descriptors_tell_an_agent_when_to_use_and_when_not_to_use() -> N
         assert descriptor["permission"] == "RequiresApproval"
         assert descriptor["freshReadback"]["required"] is True
         assert descriptor["inputSchema"]["additionalProperties"] is False
-        assert "executionTarget" in descriptor["inputSchema"]["properties"]
+        assert "projectPath" in descriptor["inputSchema"]["properties"]
+        assert "executionTarget" not in descriptor["inputSchema"].get("required", [])
 
     canonical = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
         "vrcforge_scene_save",
@@ -209,9 +210,7 @@ def test_stage1_core_sources_keep_preview_nonmutating_and_identity_fail_closed()
             "private static readonly HashSet<string> PreviewTools", 1
         )[1].split("};", 1)[0]
     assert "BindTransportExecutionTarget" not in core_server
-    assert 'var target = context["executionTarget"] as JObject;' in core_server
-    assert "ValidateExecutionTargetContext" in core_server
-    assert "GlobalObjectIdentifierToObjectSlow" in core_server
-    assert "ReadUnityMetaGuid" in core_server
+    assert "ValidateExecutionTargetContext" not in core_server
+    assert "ValidateManagedWriteExecutionContext" in core_server
+    assert "ReadUnityMetaGuid" not in core_server
     assert "AssetDatabase.AssetPathToGUID(assetPath)" not in core_server
-    assert 'failureCode = "execution_target_scene_drifted"' in core_server

@@ -52,20 +52,19 @@ def test_operation_resource_retains_same_finalizer_facts(tmp_path):
 
 def test_successful_bound_read_produces_identity_evidence(monkeypatch):
     import editor_state_completion as domain
-    target = {"scope": "project", "editor": {"unityPid": 12}}
+    target = {"scope": "project", "editor": {"unityPid": 12, "processStartTime": "start", "coreInstanceId": "core-12"}}
     calls = []
     def validate(*args, **kwargs):
         assert kwargs["required_scope"] == "project"
         calls.append(1)
         return dict(target)
-    monkeypatch.setattr(domain, "validate_runtime_execution_target", validate)
-    monkeypatch.setattr(domain, "execution_target_digest", lambda value: "same-identity-digest")
+    monkeypatch.setattr(domain, "validate_execution_target", validate)
     with domain.bound_editor_readback({"projectPath": "D:/Fixture", "executionTarget": target}) as evidence:
         pass
-    assert len(calls) == 2  # Current code DOES perform both validations.
-    assert evidence is not None, "Successful pre/post identity checks are not retained for the public receipt"
+    assert len(calls) == 1
+    assert evidence is not None
     assert evidence["verified"] is True
-    assert evidence["beforeExecutionTargetDigest"] == evidence["afterExecutionTargetDigest"] == "same-identity-digest"
+    assert evidence["editor"]["unityPid"] == 12
 
 
 def test_real_exit_finalizer_carries_observed_state_and_validated_identity(monkeypatch):
@@ -76,19 +75,17 @@ def test_real_exit_finalizer_carries_observed_state_and_validated_identity(monke
     def validate(*args, **kwargs):
         calls.append(1)
         return dict(target)
-    monkeypatch.setattr(domain, "validate_runtime_execution_target", validate)
-    monkeypatch.setattr(domain, "execution_target_digest", lambda value: "matching-identity")
+    monkeypatch.setattr(domain, "validate_execution_target", validate)
     monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
     monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
     receipt = ds.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": target, "isPlaying": False}, {},
         {"ok": True, "mutationStarted": True, "transitionScheduled": True, "verificationRequired": True, "committed": False},
     )
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert receipt["readback"] == {"isPlayMode": False, "requested": False}
     assert receipt["identityVerification"]["verified"] is True
     assert receipt["identityVerification"]["editor"]["unityPid"] == 12
-    assert receipt["identityVerification"]["beforeExecutionTargetDigest"] == receipt["identityVerification"]["afterExecutionTargetDigest"] == "matching-identity"
     assert receipt["transitionScheduled"] is False and receipt["verificationRequired"] is False
 
 

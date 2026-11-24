@@ -116,33 +116,30 @@ def test_bound_read_rejects_wrong_editor_before_poll(monkeypatch):
     import pytest
     def reject(*args, **kwargs):
         raise ValueError("wrong project/editor PID")
-    monkeypatch.setattr(domain, "validate_runtime_execution_target", reject)
+    monkeypatch.setattr(domain, "validate_execution_target", reject)
     monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda args: pytest.fail("must not poll another Editor"))
     with pytest.raises(ValueError, match="wrong project/editor PID"):
         ds.gesture_manager_enter_play_mode_finalize({"executionTarget": {}, "projectPath": "D:/Other", "avatarPath": "Avatar"}, {}, {"ok": True})
 
 
-def test_bound_read_rejects_post_poll_editor_drift(monkeypatch):
+def test_bound_read_validates_execution_target_once_before_poll(monkeypatch):
     import editor_state_completion as domain
-    import pytest
     calls = []
     def validate(*args, **kwargs):
         calls.append(1)
-        if len(calls) == 2:
-            raise ValueError("Editor changed")
         return {"editor": {"unityPid": 12}}
-    monkeypatch.setattr(domain, "validate_runtime_execution_target", validate)
+    monkeypatch.setattr(domain, "validate_execution_target", validate)
     monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda args: {"ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Avatar", "moduleConnected": True}]})
-    with pytest.raises(ValueError, match="Editor changed"):
-        ds.gesture_manager_enter_play_mode_finalize({"executionTarget": {}, "projectPath": "D:/Project", "avatarPath": "Avatar"}, {}, {"ok": True})
+    receipt = ds.gesture_manager_enter_play_mode_finalize({"executionTarget": {"avatar": {"exactHierarchyPath": "Avatar"}}, "projectPath": "D:/Project", "avatarPath": "Avatar"}, {}, {"ok": True})
+    assert calls == [1]
+    assert receipt["verified"] is True
 
 
 def test_bound_read_keeps_exact_transport_target(monkeypatch):
     import editor_state_completion as domain
     from operation_context import current_operation_context
     target = {"avatar": {"exactHierarchyPath": "Avatar"}}
-    monkeypatch.setattr(domain, "validate_runtime_execution_target", lambda *a, **k: target)
-    monkeypatch.setattr(domain, "execution_target_digest", lambda value: "digest")
+    monkeypatch.setattr(domain, "validate_execution_target", lambda *a, **k: target)
     with domain.bound_editor_readback({"projectPath": "D:/Project", "executionTarget": target, "avatarPath": "Avatar"}):
         assert current_operation_context()["executionTarget"] == target
     assert current_operation_context() is None

@@ -30,7 +30,7 @@ def values(tmp_path):
 def test_static_read_preview_and_write_preparer_are_exposed():
     schema = canonical_unity_read_tool_input_schema("vrcforge_preview_unpack_prefab")
     assert any("vrcforge_preview_unpack_prefab" in names for names in EXTERNAL_MCP_READ_TOOL_BLOCKS.values())
-    assert set(schema["required"]) == {"projectPath", "gameObjectPath", "executionTarget"}
+    assert set(schema["required"]) == {"projectPath", "gameObjectPath"}
     assert "preview" not in schema["properties"]
     assert identity_scope("vrcforge_preview_unpack_prefab") == "avatar"
     assert identity_scope("vrcforge_unpack_prefab", write=True) == "avatar"
@@ -62,12 +62,7 @@ def test_actual_core_preview_is_readonly_and_all_guards_are_sealed(tmp_path):
 def test_registered_read_and_approval_share_authoritative_preview(tmp_path, monkeypatch):
     import dashboard_server as host
     arguments, payload = values(tmp_path)
-    actual_target = deepcopy(arguments["executionTarget"])
-    reference = {"schema": "vrcforge.execution_target_ref.v1", "ref": "vrcforge-target-synthetic-preview"}
-    arguments["executionTarget"] = reference
-    resolutions, calls = [], []
-    monkeypatch.setattr(host.AGENT_GATEWAY, "resolve_execution_target_reference", lambda target, **kwargs:
-                        resolutions.append((target, kwargs)) or deepcopy(actual_target))
+    calls = []
     monkeypatch.setattr(host, "_invoke_authoritative_unity_preview", lambda params, tool, request:
                         calls.append((tool, deepcopy(request))) or deepcopy(payload))
     registered = host.AGENT_GATEWAY._tools["vrcforge_preview_unpack_prefab"]
@@ -79,7 +74,6 @@ def test_registered_read_and_approval_share_authoritative_preview(tmp_path, monk
     assert read == {"ok": True, "preview": preview}
     assert prepared["expectedPrefabGuid"] == payload["prefabGuid"]
     assert len(calls) == 2 and all(tool == "vrc_unpack_prefab" and request["preview"] is True for tool, request in calls)
-    assert all(kwargs["required_scope"] == "avatar" for _, kwargs in resolutions)
     catalog = host._RuntimePlannerCatalog().read("planning", project_context_active=True)
     names = {name for tool in (*catalog.visible_tools, *catalog.routable_tools) for name in (tool.name, tool.runtime_name)}
     assert "unity_preview_unpack_prefab" in names

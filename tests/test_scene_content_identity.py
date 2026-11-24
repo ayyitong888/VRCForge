@@ -5,7 +5,7 @@ import pytest
 
 from execution_target import (
     EXECUTION_TARGET_SCHEMA, ExecutionTargetError, canonical_namespace,
-    execution_target_digest, project_identity, validate_execution_target,
+    project_identity, scene_identity_matches, validate_execution_target,
 )
 
 
@@ -24,45 +24,46 @@ def identities(tmp_path):
 
 
 def test_scene_state_change_does_not_change_stable_target_identity(tmp_path):
-    target, core = identities(tmp_path)
+    target, _core = identities(tmp_path)
     frozen = copy.deepcopy(target)
-    digest = execution_target_digest(target)
-    core['sceneDigest'] = 'b' * 64
-    validated = validate_execution_target(target, project_root=str(tmp_path), core_identity=core, required_scope='scene')
+    updated_scene = {**target["scene"], "revision": "101", "digest": "b" * 64, "dirty": True}
+    assert scene_identity_matches(target["scene"], updated_scene) is True
+    validated = validate_execution_target(target, project_root=str(tmp_path), required_scope='scene')
     assert target == frozen
     assert validated['scene']['revision'] == '100'
-    assert execution_target_digest(validated) == digest
+    assert validated['namespace'] == frozen['namespace']
 
 
 @pytest.mark.parametrize('observed', ['b' * 64, '', 'short-digest', None])
 def test_scene_revision_and_content_are_not_identity_proof(tmp_path, observed):
-    target, core = identities(tmp_path)
-    core['sceneDigest'] = observed
-    validated = validate_execution_target(target, core_identity=core, required_scope='scene')
-    assert execution_target_digest(validated) == execution_target_digest(target)
+    target, _core = identities(tmp_path)
+    updated_scene = {**target["scene"], "digest": observed, "revision": "101"}
+    assert scene_identity_matches(target["scene"], updated_scene) is True
+    validated = validate_execution_target(target, project_root=str(tmp_path), required_scope='scene')
+    assert validated['namespace'] == target['namespace']
 
 
 def test_scene_content_placeholder_does_not_affect_stable_identity(tmp_path):
-    target, core = identities(tmp_path)
-    target['scene']['digest'] = core['sceneDigest'] = 'placeholder'
-    validated = validate_execution_target(target, core_identity=core, required_scope='scene')
-    assert execution_target_digest(validated) == execution_target_digest(target)
+    target, _core = identities(tmp_path)
+    target['scene']['digest'] = 'placeholder'
+    updated_scene = {**target["scene"], "digest": "other-placeholder"}
+    assert scene_identity_matches(target["scene"], updated_scene) is True
+    validated = validate_execution_target(target, project_root=str(tmp_path), required_scope='scene')
+    assert validated['namespace'] == target['namespace']
 
 
-@pytest.mark.parametrize('field,value', [('sceneGuid', 'scene-b'), ('instanceId', 'core-b'), ('processId', 5678)])
+@pytest.mark.parametrize('field,value', [('guid', 'scene-b'), ('absolutePath', 'C:/Other/Other.unity'), ('assetPath', 'Assets/Other.unity')])
 def test_equal_scene_bytes_do_not_allow_replaced_identity(tmp_path, field, value):
-    target, core = identities(tmp_path)
-    core[field] = value
-    with pytest.raises(ExecutionTargetError):
-        validate_execution_target(target, core_identity=core, required_scope='scene')
+    target, _core = identities(tmp_path)
+    replacement_scene = {**target["scene"], field: value}
+    assert scene_identity_matches(target["scene"], replacement_scene) is False
 
 
-def test_recreated_object_identity_is_still_rejected(tmp_path):
-    target, core = identities(tmp_path)
+def test_recreated_object_identity_changes_canonical_namespace(tmp_path):
+    target, _core = identities(tmp_path)
     target['scope'] = 'object'
     target['object'] = {'globalObjectId': 'object-current', 'exactHierarchyPath': 'Root/Object'}
-    target['namespace'] = canonical_namespace(target)
-    core['objectGlobalObjectId'] = 'object-recreated'
-    with pytest.raises(ExecutionTargetError) as failure:
-        validate_execution_target(target, core_identity=core, required_scope='object')
-    assert failure.value.code == 'object_identity_mismatch'
+    original_namespace = canonical_namespace(target)
+    recreated = copy.deepcopy(target)
+    recreated['object']['globalObjectId'] = 'object-recreated'
+    assert canonical_namespace(recreated) != original_namespace
