@@ -305,6 +305,36 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual(new Vector3(4f, 5f, 6f), keptCol.size);
         }
 
+        [Test]
+        public void RemovedComponent_LegacyRecordRestoresFieldsAndReportsUnverifiedOrder()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var host = new GameObject("LegacyHost");
+            var first = host.AddComponent<BoxCollider>();
+            first.center = Vector3.right * 3;
+            var other = host.AddComponent<BoxCollider>();
+            other.center = Vector3.up;
+            var removed = CallSuccess(RemoveComponentTool.HandleCommand, new JObject
+            {
+                ["gameObjectPath"] = host.name, ["componentType"] = "UnityEngine.BoxCollider", ["componentIndex"] = 0
+            });
+            const string key = "VRCForge.SceneMutationJournal.State.v1";
+            var legacy = JObject.Parse(SessionState.GetString(key, ""));
+            var record = legacy.SelectTokens("$.entries[*].records[*]").OfType<JObject>().Single();
+            record.Remove("previewOrder");
+            SessionState.SetString(key, legacy.ToString());
+            typeof(SceneMutationJournal).GetField("loadedFromSessionState",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).SetValue(null, false);
+            var receipt = Rollback(removed.Value<string>("sceneMutationJournalId"));
+            Assert.AreEqual("partial", (string)receipt["status"], receipt.ToString());
+            StringAssert.Contains("顺序无法验证", (string)receipt["why"]);
+            Assert.IsNotEmpty((string)receipt["next"]["instruction"]);
+            var boxes = host.GetComponents<BoxCollider>();
+            Assert.AreEqual(2, boxes.Length);
+            Assert.AreEqual(Vector3.right * 3, boxes.Single(box => box != other).center);
+            Assert.AreEqual(Vector3.up, other.center);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void RemovedComponent_RollbackRestoresOrderAndValues(bool reloadJournal)

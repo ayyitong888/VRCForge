@@ -1102,6 +1102,17 @@ namespace VRCForge.Editor
                 note = SceneObjectCopyCore.SceneNotSavedNotice,
                 undoGroupName
             };
+            if (context.UnverifiedComponentOrder)
+            {
+                var partial = JObject.FromObject(payload);
+                partial["status"] = "partial";
+                partial["partialRestore"] = true;
+                partial["what"] = "组件及字段已恢复。";
+                partial["why"] = "旧删除日志未记录原组件位置，顺序无法验证。";
+                partial["next"] = new JObject { ["action"] = "follow_instruction",
+                    ["instruction"] = "请读回当前组件顺序，参照原场景记录核对位置。" };
+                return VRCForgeToolResult.Completed("组件及字段已恢复，顺序无法验证。", partial);
+            }
             return VRCForgeToolResult.Completed(summary, payload);
         }
 
@@ -1487,6 +1498,7 @@ namespace VRCForge.Editor
 
         private sealed class RollbackExecutionContext
         {
+            public bool UnverifiedComponentOrder;
             public readonly Scene DefaultScene;
             public readonly List<JObject> RevertedItems = new List<JObject>();
             public readonly List<JObject> SkippedUserEdits = new List<JObject>();
@@ -3075,9 +3087,8 @@ namespace VRCForge.Editor
                     return;
                 }
                 var remaining = host.GetComponents<Component>().ToList();
-                if (_previewOrder == null && remaining.Count > 1)
-                    throw new InvalidOperationException("旧删除日志缺少原组件顺序，现场保留。请检查原 checkpoint 中的组件顺序。");
-                var slot = Math.Min((int?)_previewOrder?["previewIndex"] ?? 1, remaining.Count);
+                var oldOrderUnknown = _previewOrder == null && remaining.Count > 1;
+                var slot = Math.Min((int?)_previewOrder?["previewIndex"] ?? remaining.Count, remaining.Count);
                 var next = (int?)_previewOrder?["previewNextId"];
                 var previous = (int?)_previewOrder?["previewPreviousId"];
                 var nextSlot = remaining.FindIndex(item => item != null && item.GetInstanceID() == next);
@@ -3105,7 +3116,11 @@ namespace VRCForge.Editor
                 EditorUtility.SetDirty(restored);
                 EditorUtility.SetDirty(host);
                 context.TouchedScenes.Add(host.scene);
-                context.AddReverted("removed_component", _targetPath, $"Restored removed {_componentType.Name} component.");
+                if (oldOrderUnknown)
+                    context.UnverifiedComponentOrder = true;
+                context.AddReverted("removed_component", _targetPath, oldOrderUnknown
+                    ? "组件及字段已恢复，旧日志未记录原位置，顺序无法验证。"
+                    : $"Restored removed {_componentType.Name} component.");
             }
         }
 
