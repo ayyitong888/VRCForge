@@ -29,6 +29,15 @@ def _unity_project(tmp_path: Path) -> Path:
     return project
 
 
+def test_external_queue_accepts_and_keeps_129_undecided_calls(tmp_path):
+    gateway = _gateway(tmp_path)
+    tool = "vrcforge_contract_target_bound_write"
+    confirmations = [gateway._propose_external_mcp_write({"targetTool": tool})["confirmation"] for _ in range(129)]
+    for confirmation in (confirmations[0], confirmations[-1]):
+        assert gateway.decide_external_mcp_confirmation(confirmation["operationId"], "reject")["ok"]
+        assert gateway._confirm_external_mcp_write(tool, confirmation, agent_name="contract")["reason"] == "user_rejected"
+
+
 def test_unclaimed_desktop_decisions_leave_room_for_new_proposals(tmp_path):
     gateway = _gateway(tmp_path)
     tool = "vrcforge_contract_target_bound_write"

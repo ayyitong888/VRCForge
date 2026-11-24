@@ -557,7 +557,6 @@ EXTERNAL_MCP_INTERNAL_LOOP_TOOLS = EXTERNAL_AGENT_INTERNAL_TOOLS | {
     "vrcforge_tool_registry",
     "vrcforge_update_goal",
 }
-EXTERNAL_MCP_CONFIRMATION_MAX_PENDING = 128
 USER_CONSTRAINTS_INLINE_CHARACTER_LIMIT = 4000
 USER_CONSTRAINTS_PREVIEW_CHARACTER_LIMIT = 240
 WRAPPER_ONLY_WRITE_TARGETS = {
@@ -4314,12 +4313,6 @@ class AgentGateway:
             "prepared": dict(prepared),
         }
         with self._lock:
-            pending = sum(not item.get("desktopDecision") for item in self._external_mcp_write_confirmations.values())
-            if pending >= EXTERNAL_MCP_CONFIRMATION_MAX_PENDING:
-                raise AgentGatewayError(
-                    "Too many external MCP confirmations are pending. Finish or dismiss one first.",
-                    status_code=429,
-                )
             self._external_mcp_write_confirmations[operation_id] = record
         response = self._external_mcp_confirmation_response(record)
         self.append_audit({
