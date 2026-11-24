@@ -46,7 +46,7 @@ def preview_payload(project: Path) -> dict[str, object]:
         "dirtyAssetCount": 1,
         "dirtyAssetPaths": ["Assets/Dirty.asset"],
         "dirtyAssetDigest": "1" * 64,
-        "saveScope": "scene_only",
+        "saveScope": "scene_and_approved_assets",
         "targetExists": False,
         "targetMetaExists": False,
     }
@@ -85,7 +85,7 @@ def apply_payload(prepared: dict) -> dict[str, object]:
         "dirtyAssetCount": 1,
         "dirtyAssetPaths": ["Assets/Dirty.asset"],
         "dirtyAssetDigest": "1" * 64,
-        "saveScope": "scene_only",
+        "saveScope": "scene_and_approved_assets",
         "sceneFileDigest": "c" * 64,
         "sceneFileIdentity": "d" * 64,
         "sceneMetaDigest": "e" * 64,
@@ -143,6 +143,20 @@ def test_remaining_assets_identified_only_by_writes_in_current_project_and_sessi
         }})
     audit.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "audit_dir", tmp_path)
+    facts = preview_payload(tmp_path)
+    facts["dirtyAssets"] = payload["remainingDirtyAssets"]
+    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", lambda *args: facts)
+    wrapper = build_wrapper_arguments({"projectPath": str(tmp_path), "scenePath": facts["scenePath"]})
+    wrapper["arguments"]["targetAssetGuids"] = [guids["otherSession"]]
+    with dashboard_server.AGENT_GATEWAY.resource_context("runtime:this-session"):
+        bound, card = dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
+        assert bound["arguments"]["targetAssetGuids"] == [guids["agent"]]
+        assert card["assetsToSave"][0]["receiptIds"] == ["exec-agent"]
+        assert {row["guid"] for row in card["assetsLeftUnsaved"]} == set(guids.values()) - {guids["agent"]}
+        facts["dirtyAssets"] = []
+        check = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, bound)
+        assert check["ok"] is True
+        assert bound["arguments"]["targetAssetGuids"] == [guids["agent"]]
     replay = dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: replay)
     plan = create_approved_unity_execution_plan(
@@ -174,6 +188,49 @@ def test_preview_accepts_unity_owned_signed_scene_handle(tmp_path: Path) -> None
     _prepared, approval = bind_authoritative_preview(wrapper, payload)
 
     assert approval["sceneHandle"] == -1
+
+
+def test_gateway_retains_partial_scene_save_and_failed_asset(tmp_path, monkeypatch):
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from external_tool_result_contract import build_external_tool_error
+
+    (tmp_path / "Assets").mkdir()
+    prepared, _ = prepared_request(tmp_path)
+    data = apply_payload(prepared)
+    failed_asset = {"path": "Assets/Locked.mat", "guid": "c" * 32, "error": "file could not be written"}
+    data.update(status="partial", verified=False, assetSaveErrors=[failed_asset], savedAssets=[], remainingDirtyAssets=[])
+    response = dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
+        "structuredContent": {"success": False, "code": "asset_save_unverified", "data": data}})
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
+    result = dashboard_server.unity_mcp_write_sync(prepared)
+    assert result["assetSaveErrors"] == [failed_asset]
+    assert result["readback"]["sceneGuid"] == data["sceneGuid"]
+    assert result["writeOccurred"] is True and result["verified"] is False
+    assert normalize_agent_tool_result(result, write=True, fallback_summary="save")["status"] == "partial"
+    assert build_external_tool_error(raw_result=result, operation_kind="write")["status"] == "partial"
+
+
+def test_gateway_projects_scene_readback_failure_after_a_known_write(tmp_path, monkeypatch):
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from external_tool_result_contract import build_external_tool_error
+
+    (tmp_path / "Assets").mkdir()
+    prepared, _ = prepared_request(tmp_path)
+    raw = {"status": "partial", "changed": True, "mutationStarted": True, "committed": True,
+           "writeOccurred": True, "commitState": "committed", "verified": False,
+           "what": "保存场景后未能完成验证。", "why": "场景已写入，保存后的场景读回失败。",
+           "next": {"action": "follow_instruction", "instruction": "读取当前打开场景的路径和层级。"},
+           "scenePath": prepared["arguments"]["scenePath"], "remainingDirtyAssets": [], "savedAssets": []}
+    response = dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
+        "structuredContent": {"success": False, "code": "scene_readback_failed", "data": raw}})
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
+    result = dashboard_server.unity_mcp_write_sync(prepared)
+    assert result["writeOccurred"] is True and result["readbackVerified"] is False
+    for receipt in (result, normalize_agent_tool_result(result, write=True, fallback_summary="save"),
+                    build_external_tool_error(raw_result=result, operation_kind="write")):
+        assert receipt["status"] == "partial"
+        assert "读回失败" in receipt["why"]
+        assert receipt["next"]
 
 
 def test_authoritative_preview_failure_reports_exact_contract_reason(tmp_path: Path) -> None:
@@ -286,10 +343,11 @@ def test_unity_source_saves_existing_unsaved_scene_without_replacing_it() -> Non
         / "SaveNewSceneTool.cs"
     ).read_text(encoding="utf-8-sig")
     assert 'toolId: "vrc_save_new_scene"' in source
-    assert "EditorSceneManager.SaveScene(snapshot.Scene, snapshot.ScenePath, false)" in source
+    assert "NewSceneSaveAssets.SaveScene(snapshot.Scene, snapshot.ScenePath)" in source
+    assert "EditorSceneManager.SaveScene(scene, path, false)" in source
     first_tool = source[source.index("public static class SaveNewSceneTool"):source.index("public static class SaveCurrentSceneTool")]
     assert "AssetDatabase.SaveAssets();" not in first_tool
-    assert 'saveScope = "scene_only"' in first_tool
+    assert 'saveScope = "scene_and_approved_assets"' in first_tool
     assert "NewScene(" not in source
     assert "AssetDatabase.DeleteAsset" not in source
     assert "AssetOrMetaExists" in source
@@ -311,7 +369,7 @@ def test_scene_save_as_rejects_missing_parent_before_mutation_and_rechecks_apply
     ]
     preview_boundary = save_tool.index('if (preview)')
     apply_mutation = save_tool.index("mutationStarted = true;")
-    scene_save_call = save_tool.index("EditorSceneManager.SaveScene(scene,")
+    scene_save_call = save_tool.index("NewSceneSaveAssets.SaveScene(scene,")
     parent_checks = [
         index for index in range(len(save_tool))
         if save_tool.startswith("RequireDestinationParentExists(destination, action)", index)

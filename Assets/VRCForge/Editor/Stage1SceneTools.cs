@@ -173,7 +173,7 @@ namespace VRCForge.Editor
         }
     }
 
-    [VRCForgeCommand(toolId: "vrc_scene_save", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "when-to-use: explicitly save only the active scene, or save-as one new scene, with preview and approval binding. Set saveProjectAssets=true only when modified project assets are also explicitly requested. when-NOT-to-use: never save implicitly or overwrite a save-as destination. Negative example: checkpoint preparation is not a save request.")]
+    [VRCForgeCommand(toolId: "vrc_scene_save", Access = VRCForgeCommandAccess.RequiresApproval, Summary = "when-to-use: explicitly save the active scene or save-as a new scene, with the session's approved modified assets. when-NOT-to-use: never save implicitly or overwrite a save-as destination. Negative example: checkpoint preparation is not a save request.")]
     public static class SceneSaveTool
     {
         public class Parameters
@@ -181,7 +181,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("save or save_as.", IsRequired = true)] public string action { get; set; } = "save";
             [VRCForgeInput("Exact active saved scene path for save, or source scene path for save_as.", IsRequired = true)] public string scenePath { get; set; } = "";
             [VRCForgeInput("Absent destination scene path for save_as.", IsRequired = false)] public string destinationScenePath { get; set; } = "";
-            [VRCForgeInput("Also save all modified project assets. Default false saves only the active scene.", IsRequired = false)] public bool? saveProjectAssets { get; set; } = false;
+            [VRCForgeInput("Both values use the assets listed in the approved preview.", IsRequired = false)] public bool? saveProjectAssets { get; set; } = false;
+            [VRCForgeInput("Asset GUIDs bound to the approved preview.", IsRequired = false)] public string[] targetAssetGuids { get; set; }
             [VRCForgeInput("Return a non-mutating preview.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
@@ -209,7 +210,6 @@ namespace VRCForge.Editor
                     throw new SceneObjectCopyException("The save_as destination or its metadata exists; overwrite is unsupported.");
                 if (action == "save_as") Stage1SceneToolCore.RequireDestinationParentExists(destination, action);
                 var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "scene asset", includeContentDigests: false);
-                var dirtyAssets = saveProjectAssets ? DirtyAssets() : Array.Empty<UnityEngine.Object>();
                 var binding = new Dictionary<string, object>
                 {
                     ["expectedProjectPath"] = project,
@@ -220,28 +220,17 @@ namespace VRCForge.Editor
 
                 Stage1SceneToolCore.RequireProject(parameters);
                 Stage1SceneToolCore.RequireOptionalGuid(parameters, "expectedSceneGuid", evidence.Guid);
-                if (action == "save" && !scene.isDirty && dirtyAssets.Length == 0)
-                    return VRCForgeToolResult.Completed("No requested scene or project assets need saving.", SavePayload(action, project, scenePath, destination, string.Empty, binding, scene, evidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, false, true));
+                if (action == "save" && !scene.isDirty)
+                    return NewSceneSaveAssets.Finish(parameters, "Read back the clean scene and processed approved assets.", SavePayload(action, project, scenePath, destination, string.Empty, binding, scene, evidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, false, true));
                 if (action == "save_as" && SceneObjectCopyCore.AssetOrMetaExists(destination)) throw new SceneObjectCopyException("The save_as destination appeared after preview; overwrite is unsupported.");
                 if (action == "save_as") Stage1SceneToolCore.RequireDestinationParentExists(destination, action);
                 mutationStarted = true;
-                if ((action == "save_as" || scene.isDirty) && !EditorSceneManager.SaveScene(scene, action == "save_as" ? destination : scenePath, false))
+                if (!NewSceneSaveAssets.SaveScene(scene, action == "save_as" ? destination : scenePath))
                     throw new SceneObjectCopyException("Unity did not confirm the scene save.");
-                if (saveProjectAssets)
-                {
-                    AssetDatabase.SaveAssets();
-                    AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
-                }
-                else if (action == "save_as")
-                {
-                    AssetDatabase.ImportAsset(destination, ImportAssetOptions.ForceSynchronousImport);
-                }
                 var targetScenePath = action == "save_as" ? destination : scenePath;
-                var loaded = SceneManager.GetSceneByPath(targetScenePath);
-                var afterEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(targetScenePath, "saved scene asset", includeContentDigests: false);
-                if (!loaded.IsValid() || !loaded.isLoaded || loaded.isDirty || !SceneObjectCopyCore.AssetPathExists(targetScenePath))
-                    throw new SceneObjectCopyException("Scene save readback could not confirm a clean saved scene.");
-                return VRCForgeToolResult.Completed("Scene save committed and verified.", SavePayload(action, project, scenePath, destination, string.Empty, binding, loaded, afterEvidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, true, false));
+                var readFailure = NewSceneSaveAssets.ReadSavedScene(targetScenePath, null, out var loaded, out var afterEvidence);
+                if (readFailure != null) return readFailure;
+                return NewSceneSaveAssets.Finish(parameters, "Scene save committed and verified.", SavePayload(action, project, scenePath, destination, string.Empty, binding, loaded, afterEvidence, string.Empty, string.Empty, string.Empty, saveProjectAssets, true, false));
             }
             catch (Exception ex)
             {
@@ -256,24 +245,13 @@ namespace VRCForge.Editor
             }
         }
 
-        private static UnityEngine.Object[] DirtyAssets()
-        {
-            return Resources.FindObjectsOfTypeAll<UnityEngine.Object>()
-                .Where(asset => asset != null && EditorUtility.IsPersistent(asset) && EditorUtility.IsDirty(asset)
-                    && !string.IsNullOrEmpty(AssetDatabase.GetAssetPath(asset))
-                    && !AssetDatabase.GetAssetPath(asset).EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(AssetDatabase.GetAssetPath, StringComparer.Ordinal).ThenBy(asset => asset.GetInstanceID()).ToArray();
-        }
-
         private static object SavePayload(string action, string project, string scenePath, string destination, string digest, Dictionary<string, object> binding, Scene scene, StableAssetEvidence evidence, string hierarchy, string setup, string open, bool saveProjectAssets, bool changed = false, bool noChange = false)
         {
             var actual = action == "save_as" ? destination : scenePath;
             return new { schema = Stage1SceneToolCore.SaveSchema, operation = "scene_save_" + action, ok = true, preview = !changed && !noChange, verified = true, changed, mutationStarted = changed, commitState = changed ? "committed" : noChange ? "no_change" : "not_started", projectPath = project, previewDigest = digest, applyBinding = Stage1SceneToolCore.Binding(binding), readback = new { path = actual, guid = evidence.Guid, fileDigest = evidence.File.Digest, fileIdentity = evidence.File.Identity, metaDigest = evidence.Meta.Digest, metaIdentity = evidence.Meta.Identity, scene = Stage1SceneToolCore.Readback(scene), hierarchyDigest = hierarchy, sceneSetupDigest = setup, openSceneStateDigest = open }, scenePath, destinationScenePath = destination, cleanNoChange = noChange,
-                effect = new { savesActiveScene = true, savesProjectAssets = saveProjectAssets,
-                    dirtyAssetPaths = (saveProjectAssets ? DirtyAssets() : Array.Empty<UnityEngine.Object>()).Select(AssetDatabase.GetAssetPath).Distinct().ToArray(),
-                    saveCallbacksMayAffectOtherAssets = saveProjectAssets, snapshotIncludesUnsavedState = false },
-                assetsSaveInvoked = changed && saveProjectAssets,
-                remainingDirtyAssetPaths = changed ? DirtyAssets().Select(AssetDatabase.GetAssetPath).Distinct().ToArray() : null,
+                dirtyAssets = !changed && !noChange ? NewSceneSaveAssets.RemainingDirtyAssets() : null,
+                effect = new { savesActiveScene = true, saveScope = "scene_and_approved_assets",
+                    saveCallbacksMayAffectOtherAssets = false, snapshotIncludesUnsavedState = false },
                 message = noChange ? "no change" : "verified" };
         }
     }

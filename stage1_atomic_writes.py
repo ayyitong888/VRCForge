@@ -176,6 +176,8 @@ def bind_authoritative_preview(
         "effect": deepcopy(result.get("effect")),
         "requiresExplicitUserApproval": True,
     }
+    if tool_name == SCENE_SAVE_TOOL:
+        approval["dirtyAssets"] = result.get("dirtyAssets", [])
     return prepared, approval
 
 

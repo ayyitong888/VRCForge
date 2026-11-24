@@ -108,6 +108,7 @@ def bind_authoritative_preview(
         "dirtyAssetPaths": dirty_asset_paths,
         "dirtyAssetDigest": dirty_asset_digest,
         "saveScope": result.get("saveScope"),
+        "dirtyAssets": result.get("dirtyAssets", []),
         "createNew": True,
         "overwrite": False,
         "previewDigest": preview_digest,
@@ -141,7 +142,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         -2_147_483_648,
         2_147_483_647,
     )
-    if result.get("saveScope") != "scene_only":
+    if result.get("saveScope") != "scene_and_approved_assets":
         raise SceneAssetSaveError("New scene apply saveScope is invalid.")
     _string_list(result.get("dirtyAssetPaths"), "dirtyAssetPaths")
     _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
@@ -195,7 +196,8 @@ def _written_guids(outcome: dict):
 
 
 def attribute_remaining_assets(assets: list, project: Path, session_id: str, audit_path: Path) -> list:
-    rows = [{"path": item["path"], "guid": item["guid"], "attribution": "未确认"} for item in assets]
+    rows = [{"path": item["path"], "guid": item["guid"], "attribution": "未确认",
+             **({"reason": item["reason"]} if item.get("reason") else {})} for item in assets]
     matched = {row["guid"]: set() for row in rows if row["guid"]}
     if not matched or not session_id:
         return rows
@@ -266,7 +268,7 @@ def _require_common_preview(result: dict[str, Any]) -> None:
             raise SceneAssetSaveError(f"New scene preview {key} is invalid.")
     if _integer(result.get("mutationCount"), "mutationCount", 0, 0) != 0:
         raise SceneAssetSaveError("New scene preview mutationCount is invalid.")
-    if result.get("saveScope") != "scene_only":
+    if result.get("saveScope") != "scene_and_approved_assets":
         raise SceneAssetSaveError("New scene preview saveScope is invalid.")
 
 

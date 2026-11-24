@@ -297,7 +297,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "action": {"type": "string", "enum": ["save", "save_as"]},
-            "saveProjectAssets": {"type": "boolean", "default": False, "description": "False saves only the active scene. True explicitly also saves all modified project assets; preview lists those assets."},
+            "saveProjectAssets": {"type": "boolean", "default": False, "description": "Both values save only the scene and the session-modified assets listed for saving in the approval preview."},
             "scenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$", "description": "Exact active scene identity; never a hierarchy-path fallback."},
             "destinationScenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$", "description": "Required only for save_as and must not exist."},
         },

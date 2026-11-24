@@ -96,6 +96,7 @@ def bind_authoritative_preview(
         "sceneFileDigestBefore": before_file_digest,
         "sceneMetaDigestBefore": before_meta_digest,
         "persistsExistingMemoryState": True,
+        "dirtyAssets": result.get("dirtyAssets", []),
         "preSaveCheckpointAvailable": False,
         "requiresExplicitUserApproval": True,
         "previewDigest": preview_digest,

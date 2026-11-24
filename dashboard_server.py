@@ -22714,6 +22714,11 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
         arguments,
         preserve_tool_error=True,
     )
+    scene_save = tool_name in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}
+    if scene_save:
+        raw = extract_tool_result_payload(result)
+        if isinstance(raw, dict) and raw.get("status") == "partial" and raw.get("changed") is True:
+            return _scene_save_receipt(params, raw)
     if result.exit_code != 0:
         payload = extract_tool_result_payload(result)
         envelope = result.payload if isinstance(result.payload, dict) else {}
@@ -22810,29 +22815,8 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
             )
         except AuthoritativeUnityWriteError as exc:
             return {"ok": False, "toolName": tool_name, "error": str(exc)}
-        if tool_name == SAVE_NEW_SCENE_TOOL and isinstance(validated_payload, dict):
-            from scene_asset_save import attribute_remaining_assets
-
-            plan = current_approved_unity_execution()
-            context = plan.diagnostic_context() if plan else {}
-            assets = validated_payload.get("remainingDirtyAssets")
-            if isinstance(assets, list):
-                assets = attribute_remaining_assets(
-                    assets, Path(context.get("projectRoot") or "."), context.get("sessionId") or "",
-                    AGENT_GATEWAY.audit_log_path,
-                )
-                data = {**validated_payload, "remainingDirtyAssets": assets}
-                agent_count = sum(1 for item in assets if item.get("receiptIds"))
-                return {
-                    "summary": f"场景已保存。仍有 {len(assets)} 个已修改资产未落盘，其中 {agent_count} 个有本会话 agent 的写入回执。",
-                    "ok": True, "toolName": tool_name, "remainingDirtyAssets": assets,
-                    "mutationStarted": True, "mutationApplied": True, "committed": True,
-                    "commitState": "committed", "saved": True, "verified": True, "readbackVerified": True,
-                    "readback": {"scenePath": data["scenePath"], "sceneGuid": data["sceneGuid"],
-                                 "remainingDirtyAssetCount": len(assets), "agentModifiedRemainingCount": agent_count,
-                                 "remainingDirtyAssets": assets},
-                    "result": {"exitCode": 0, "stdout": "", "stderr": "", "payload": {"data": data}},
-                }
+        if scene_save and isinstance(validated_payload, dict) and isinstance(validated_payload.get("remainingDirtyAssets"), list):
+            return _scene_save_receipt(params, validated_payload)
         if (
             tool_name == ASSET_SAVE_CORE_TOOL and isinstance(validated_payload, dict)
             and validated_payload.get("schema") == "vrcforge.asset_save.v1"
@@ -22862,6 +22846,32 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
                 },
             }
     return {"ok": result.exit_code == 0, "toolName": tool_name, "result": serialize_result(result)}
+
+
+def _scene_save_receipt(params, payload):
+    from scene_asset_save import attribute_remaining_assets
+
+    plan = current_approved_unity_execution()
+    context = plan.diagnostic_context() if plan else {}
+    assets = attribute_remaining_assets(payload["remainingDirtyAssets"], Path(context.get("projectRoot") or "."),
+                                        context.get("sessionId") or "", AGENT_GATEWAY.audit_log_path)
+    proof = params.get("targetAssetReceipts", {})
+    saved = [{**row, "receiptIds": proof.get(row["guid"], [])} for row in payload.get("savedAssets", [])]
+    data = {**payload, "savedAssets": saved, "remainingDirtyAssets": assets}
+    count = sum(1 for item in assets if item.get("receiptIds"))
+    readback = dict(payload.get("readback") or {})
+    readback.update(scenePath=readback.get("path") or payload.get("scenePath"),
+                    sceneGuid=readback.get("guid") or payload.get("sceneGuid"), savedAssets=saved,
+                    remainingDirtyAssetCount=len(assets), agentModifiedRemainingCount=count, remainingDirtyAssets=assets)
+    partial = payload.get("status") == "partial"
+    changed = payload["changed"]
+    summary = f"已核实本次保存 {len(saved)} 个资产。仍有 {len(assets)} 个已修改资产未落盘，其中 {count} 个有本会话写入回执。"
+    if partial:
+        summary += payload.get("why") or "部分资产保存未能验证。"
+    return {**data, "ok": not partial, "toolName": params.get("toolName") or params.get("tool_name"),
+            "summary": summary, "mutationApplied": changed, "writeOccurred": changed, "committed": changed,
+            "verified": not partial, "readbackVerified": not partial, "readback": readback,
+            "result": {"exitCode": 1 if partial else 0, "stdout": "", "stderr": "", "payload": {"data": data}}}
 
 
 def export_vrm_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -22895,7 +22905,7 @@ def prepare_unity_mcp_write_request(
     caller_preview: Any,
 ) -> tuple[dict[str, Any], Any]:
     try:
-        return prepare_authoritative_unity_write(
+        prepared, card = prepare_authoritative_unity_write(
             params or {},
             caller_preview,
             lambda tool_name, preview_arguments: _invoke_authoritative_unity_preview(
@@ -22904,6 +22914,22 @@ def prepare_unity_mcp_write_request(
                 preview_arguments,
             ),
         )
+        if prepared.get("toolName") in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}:
+            from scene_asset_save import attribute_remaining_assets
+
+            try:
+                owner = AGENT_GATEWAY.execution_target_session_context()
+            except AgentGatewayError:
+                owner = ""
+            assets = attribute_remaining_assets(card.pop("dirtyAssets"), Path(prepared["projectPath"]),
+                                               owner.removeprefix("runtime:"), AGENT_GATEWAY.audit_log_path)
+            to_save = [row for row in assets if row.get("receiptIds") and not row.get("reason")]
+            card["assetsToSave"] = to_save
+            card["assetsLeftUnsaved"] = [row for row in assets if not row.get("receiptIds") or row.get("reason")]
+            card["saveScopeNote"] = "逐个保存清单中资产的当前完整内容，包括用户对同一资产所做的修改。"
+            prepared["arguments"]["targetAssetGuids"] = [row["guid"] for row in to_save]
+            prepared["targetAssetReceipts"] = {row["guid"]: row["receiptIds"] for row in to_save}
+        return prepared, card
     except AuthoritativeUnityWriteError as exc:
         error = AgentGatewayError(str(exc), status_code=exc.status_code)
         error.details = dict(getattr(exc, "details", {}) or {})
@@ -23699,6 +23725,15 @@ def prepare_authoritative_unity_checkpoint_sync(
             "Correct the reported preview rejection and retry; checkpoint preparation failed before the Unity write started.",
         )
         return result
+    if nested_tool in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}:
+        for fresh, approved, field in (
+            (refreshed_arguments["arguments"], approved_write_arguments["arguments"], "targetAssetGuids"),
+            (refreshed_arguments, approved_write_arguments, "targetAssetReceipts"),
+        ):
+            if field in approved:
+                fresh[field] = approved[field]
+            else:
+                fresh.pop(field, None)
     if refreshed_arguments != approved_write_arguments:
         return {
             "ok": False,
@@ -30686,7 +30721,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_scene_save",
-        "When to use: explicitly save only the exact active scene, or save_as to one new non-existing Assets scene, after a bound preview and approval. Both actions leave unrelated modified project assets unsaved by default. Set saveProjectAssets=true only when saving all modified project assets is explicitly requested; that preview lists dirty assets and project save callbacks may affect other assets. When NOT to use: do not implicitly save, open, unload, replace, or overwrite a different scene. Negative example: do not call save_as with an existing destination or use save merely because another tool reports unsaved changes.",
+        "When to use: explicitly save the active scene or save_as to a new Assets scene. Both actions save the current content of assets listed in the approval with this session's write receipts. Both values of saveProjectAssets use this scope. When NOT to use: never save implicitly or overwrite a different scene. Negative example: an unrelated dirty material stays in memory.",
         "high",
         unity_mcp_write_sync,
         request_preparer=lambda params, preview: prepare_stage1_atomic_request(params, preview, SCENE_SAVE_TOOL),
@@ -30722,7 +30757,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_save_new_scene",
-        "when-to-use: save the one active unsaved Unity scene unchanged to an exact new Assets .unity path so a fresh project can enter the normal checkpointed write flow. when-NOT-to-use: do not use it for an already saved scene, multiple open scenes, overwriting an existing scene or metadata file, or replacing scene contents. Negative example: do not call it merely to inspect the current scene.",
+        "when-to-use: save the active unsaved Unity scene to an exact new Assets .unity path and persist the session-modified assets listed in the approval. when-NOT-to-use: do not overwrite an existing scene or metadata file, replace scene contents, or save unconfirmed dirty assets. Negative example: do not call this to inspect a scene.",
         "medium",
         unity_mcp_write_sync,
         request_preparer=prepare_save_new_scene_request,

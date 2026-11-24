@@ -189,7 +189,7 @@ def test_stage1_core_sources_keep_preview_nonmutating_and_identity_fail_closed()
     texture = (ROOT / "Assets/VRCForge/Editor/TexturePatchTool.cs").read_text(encoding="utf-8-sig")
     handoff = (ROOT / "Assets/VRCForge/Editor/UserAdjustmentHandoffTool.cs").read_text(encoding="utf-8-sig")
 
-    assert scene.index('if (preview)') < scene.index('EditorSceneManager.SaveScene(scene')
+    assert scene.index('if (preview)') < scene.index('NewSceneSaveAssets.SaveScene(scene')
     assert "The transition would drop dirty scene changes" in scene
     assert "overwrite is unsupported" in scene
 

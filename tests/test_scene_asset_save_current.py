@@ -293,9 +293,11 @@ def test_external_facade_exposes_canonical_high_risk_scene_save() -> None:
         "projectPath",
         "action",
         "scenePath",
-        "executionTarget",
     ]
-    assert "executionTarget" in current_scene_save["inputSchema"]["properties"]
+    properties = current_scene_save["inputSchema"]["properties"]
+    assert "executionTarget" not in properties
+    assert properties["action"]["enum"] == ["save", "save_as"]
+    assert properties["scenePath"]["pattern"] == r"^Assets/.*\.unity$"
     assert current_scene_save["inputSchema"]["additionalProperties"] is False
 
 
@@ -309,7 +311,8 @@ def test_unity_source_has_distinct_current_scene_save_without_loosening_create_n
     ).read_text(encoding="utf-8-sig")
     assert 'toolId: "vrc_save_current_scene"' in source
     assert "public static class SaveCurrentSceneTool" in source
-    assert "EditorSceneManager.SaveScene(snapshot.Scene, snapshot.ScenePath, false)" in source
+    assert "NewSceneSaveAssets.SaveScene(snapshot.Scene, snapshot.ScenePath)" in source
+    assert "EditorSceneManager.SaveScene(scene, path, false)" in source
     create_new_start = source.index("public static class SaveNewSceneTool")
     current_start = source.index("public static class SaveCurrentSceneTool")
     create_new = source[create_new_start:current_start]

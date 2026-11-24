@@ -102,7 +102,8 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual(scene.handle, root.scene.handle);
             CollectionAssert.AreEqual(before, File.ReadAllBytes(diskPath));
             Assert.IsTrue(EditorUtility.IsDirty(material));
-            Assert.AreEqual("scene_only", JObject.FromObject(result.Payload).Value<string>("saveScope"));
+            Assert.AreEqual("scene_and_approved_assets", JObject.FromObject(result.Payload).Value<string>("saveScope"));
+            Assert.IsEmpty((JArray)JObject.FromObject(result.Payload)["savedAssets"]);
             var receipt = JObject.FromObject(result.Payload);
             var unsaved = (JArray)receipt["remainingDirtyAssets"];
             Assert.NotNull(unsaved);
@@ -114,6 +115,193 @@ namespace VRCForge.Tests.EditMode
             AssetDatabase.SaveAssets();
             CollectionAssert.AreNotEqual(before, File.ReadAllBytes(diskPath));
             Assert.IsFalse(EditorUtility.IsDirty(material));
+        }
+
+        [TestCase("first", true)]
+        [TestCase("current", false)]
+        [TestCase("save", false)]
+        [TestCase("clean", false)]
+        [TestCase("save_as", false)]
+        [TestCase("save", true)]
+        [TestCase("clean", true)]
+        [TestCase("save_as", true)]
+        public void ScopedSave_WritesApprovedMaterialAndLeavesUserMaterialDirty(string route, bool projectSwitch)
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var destination = _tempAssetDir + "/Target.unity";
+            if (route != "first")
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, destination));
+            var ownedPath = _tempAssetDir + "/Owned.mat";
+            var userPath = _tempAssetDir + "/User.mat";
+            var owned = new Material(Shader.Find("Standard"));
+            var user = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(owned, ownedPath);
+            AssetDatabase.CreateAsset(user, userPath);
+            AssetDatabase.SaveAssets();
+            var ownedBefore = File.ReadAllBytes(Path.Combine(_projectRoot, ownedPath));
+            var userBefore = File.ReadAllBytes(Path.Combine(_projectRoot, userPath));
+            owned.color = Color.green;
+            user.color = Color.magenta;
+            EditorUtility.SetDirty(owned);
+            EditorUtility.SetDirty(user);
+            if (route != "clean")
+            {
+                new GameObject("SavedRoot");
+                EditorSceneManager.MarkSceneDirty(scene);
+            }
+            var guid = AssetDatabase.AssetPathToGUID(ownedPath);
+            var request = new JObject { ["action"] = "save", ["scenePath"] = destination,
+                ["targetAssetGuids"] = new JArray(guid), ["previewSceneHandle"] = scene.handle };
+            if (route == "save_as")
+            {
+                destination = _tempAssetDir + "/Copy.unity";
+                request["action"] = "save_as";
+                request["destinationScenePath"] = destination;
+            }
+            request["saveProjectAssets"] = projectSwitch;
+            var source = (string)request["scenePath"];
+            var sourceBytes = route == "save_as" || route == "clean" ? File.ReadAllBytes(source) : null;
+            var sceneWrites = 0;
+            void CountSave(Scene written)
+            {
+                Assert.AreEqual(destination, written.path);
+                sceneWrites++;
+            }
+            EditorSceneManager.sceneSaved += CountSave;
+            VRCForgeToolResult result;
+            try
+            {
+                result = (VRCForgeToolResult)(route == "first" ? SaveNewSceneTool.HandleCommand(request)
+                    : route == "current" ? SaveCurrentSceneTool.HandleCommand(request) : SceneSaveTool.HandleCommand(request));
+            }
+            finally { EditorSceneManager.sceneSaved -= CountSave; }
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            Assert.AreEqual(route == "clean" ? 0 : 1, sceneWrites);
+            Assert.AreEqual(destination, SceneManager.GetActiveScene().path);
+            Assert.IsFalse(SceneManager.GetActiveScene().isDirty);
+            if (sourceBytes != null) CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(source));
+            CollectionAssert.AreNotEqual(ownedBefore, File.ReadAllBytes(Path.Combine(_projectRoot, ownedPath)), ownedPath);
+            CollectionAssert.AreEqual(userBefore, File.ReadAllBytes(Path.Combine(_projectRoot, userPath)), userPath);
+            Assert.IsFalse(EditorUtility.IsDirty(owned));
+            Assert.IsTrue(EditorUtility.IsDirty(user));
+            if (route != "clean")
+                StringAssert.Contains("SavedRoot", File.ReadAllText(Path.Combine(_projectRoot, destination)));
+            var receipt = JObject.FromObject(result.Payload);
+            Assert.AreEqual(AssetDatabase.AssetPathToGUID(destination),
+                (string)(receipt["sceneGuid"] ?? receipt["readback"]["guid"]));
+            Assert.IsTrue(System.Linq.Enumerable.Any((JArray)receipt["savedAssets"], row =>
+                (string)row["guid"] == guid && (string)row["path"] == ownedPath));
+            Assert.IsTrue(System.Linq.Enumerable.Any((JArray)receipt["remainingDirtyAssets"], row =>
+                (string)row["guid"] == AssetDatabase.AssetPathToGUID(userPath) && (string)row["path"] == userPath));
+        }
+
+        [TestCase("first", false)]
+        [TestCase("current", false)]
+        [TestCase("save", false)]
+        [TestCase("first", true)]
+        [TestCase("current", true)]
+        [TestCase("save", true)]
+        public void ScopedSave_ReportsSceneWrittenWhenLoadedReadbackFails(string route, bool lockFile)
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var destination = _tempAssetDir + "/Readback.unity";
+            if (route != "first") Assert.IsTrue(EditorSceneManager.SaveScene(scene, destination));
+            new GameObject("PersistedMarker");
+            EditorSceneManager.MarkSceneDirty(scene);
+            FileStream held = null;
+            void ChangeAfterSave(Scene written)
+            {
+                if (lockFile)
+                {
+                    held = File.Open(written.path, FileMode.Open, FileAccess.Read, FileShare.None);
+                    return;
+                }
+                new GameObject("OnlyInMemory");
+                EditorSceneManager.MarkSceneDirty(written);
+            }
+            var args = new JObject { ["scenePath"] = destination, ["action"] = "save", ["previewSceneHandle"] = scene.handle };
+            EditorSceneManager.sceneSaved += ChangeAfterSave;
+            VRCForgeToolResult result;
+            try
+            {
+                result = (VRCForgeToolResult)(route == "first" ? SaveNewSceneTool.HandleCommand(args)
+                    : route == "current" ? SaveCurrentSceneTool.HandleCommand(args) : SceneSaveTool.HandleCommand(args));
+            }
+            finally
+            {
+                EditorSceneManager.sceneSaved -= ChangeAfterSave;
+                held?.Dispose();
+            }
+            StringAssert.Contains("PersistedMarker", File.ReadAllText(destination));
+            StringAssert.DoesNotContain("OnlyInMemory", File.ReadAllText(destination));
+            Assert.AreEqual(!lockFile, scene.isDirty);
+            var receipt = JObject.FromObject(result.Payload);
+            Assert.AreEqual("partial", (string)receipt["status"]);
+            Assert.AreEqual(true, (bool?)receipt["writeOccurred"]);
+            Assert.AreEqual(false, (bool?)receipt["verified"]);
+            StringAssert.Contains("读回", (string)receipt["why"]);
+            Assert.AreEqual("follow_instruction", (string)receipt["next"]["action"]);
+            Assert.IsNotEmpty((string)receipt["next"]["instruction"]);
+        }
+
+        [Test]
+        public void ScopedSave_LeavesApprovedVpmMaterialDirtyWithReason()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var path = "Packages/com.vrchat.base/" + Guid.NewGuid().ToString("N") + ".mat";
+            var mat = new Material(Shader.Find("Standard"));
+            try
+            {
+                AssetDatabase.CreateAsset(mat, path);
+                var before = File.ReadAllBytes(path);
+                var guid = AssetDatabase.AssetPathToGUID(path);
+                mat.color = Color.magenta;
+                EditorUtility.SetDirty(mat);
+                var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(new JObject {
+                    ["scenePath"] = _tempAssetDir + "/PackageCase.unity",
+                    ["previewSceneHandle"] = scene.handle, ["targetAssetGuids"] = new JArray(guid) });
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+                Assert.IsTrue(EditorUtility.IsDirty(mat));
+                var receipt = JObject.FromObject(result.Payload);
+                Assert.IsEmpty((JArray)receipt["savedAssets"]);
+                var row = System.Linq.Enumerable.Single((JArray)receipt["remainingDirtyAssets"], r => (string)r["guid"] == guid);
+                Assert.AreEqual(path, (string)row["path"]);
+                StringAssert.Contains("VPM", (string)row["reason"]);
+            }
+            finally { AssetDatabase.DeleteAsset(path); }
+        }
+
+        [Test]
+        public void ScopedSave_ReportsPartialWhenAnAssetCannotBeReadBack()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var path = _tempAssetDir + "/Locked.mat";
+            var mat = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(mat, path);
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            mat.color = Color.green;
+            EditorUtility.SetDirty(mat);
+            new GameObject("CommittedBeforeAsset");
+            var destination = _tempAssetDir + "/Partial.unity";
+            var diskBefore = File.ReadAllBytes(path);
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var saveError = new System.Text.RegularExpressions.Regex(
+                    "^File " + System.Text.RegularExpressions.Regex.Escape(path) + " couldn't be written\\.");
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Error, saveError);
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Error, saveError);
+                var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(new JObject {
+                    ["scenePath"] = destination, ["previewSceneHandle"] = scene.handle,
+                    ["targetAssetGuids"] = new JArray(guid) });
+                var receipt = JObject.FromObject(result.Payload);
+                CollectionAssert.AreEqual(diskBefore, File.ReadAllBytes(path));
+                Assert.AreEqual("partial", (string)receipt["status"]);
+                Assert.IsTrue((bool)receipt["changed"]);
+                Assert.AreEqual(guid, (string)receipt["assetSaveErrors"][0]["guid"]);
+                Assert.IsEmpty((JArray)receipt["savedAssets"]);
+                StringAssert.Contains("CommittedBeforeAsset", File.ReadAllText(destination));
+            }
         }
 
         [Test]
