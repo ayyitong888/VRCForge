@@ -261,7 +261,7 @@ def test_question_answer_rebinds_checkpoint_authority_to_the_resumed_write(tmp_p
     assert len(captured_contexts) == 2
     resumed_policy = captured_contexts[1]["checkpointUserPolicy"]
     assert resumed_policy["tool"] == "vrcforge_fixture_checkpoint_write"
-    assert resumed_policy["argumentsDigest"] != captured_contexts[0]["checkpointUserPolicy"]["argumentsDigest"]
+    assert resumed_policy["operationId"] != captured_contexts[0]["checkpointUserPolicy"]["operationId"]
     assert resumed_policy["sessionId"] == "runtime-session"
     assert resumed_policy["sourceQuote"] == quote
 

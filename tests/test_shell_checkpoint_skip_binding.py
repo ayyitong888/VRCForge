@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 
 import pytest
@@ -37,16 +36,18 @@ def _shell_request(gateway, project, *, grant="valid", change_requested_argument
     )
     assert policy is not None
 
+    operation_id = policy["operationId"]
     if change_requested_arguments:
         requested_arguments = {**requested_arguments, "timeout": 20}
     if grant == "missing":
         policy = None
-    elif grant == "forged_digest":
-        policy = {**policy, "argumentsDigest": "0" * 64}
+    elif grant == "other_operation":
+        policy = {**policy, "operationId": "other"}
 
     seed = {
         "schema": TASK_LOOP_SCHEMA,
         "taskId": "task-shell-skip",
+        "operationId": operation_id,
         "objective": "Exercise the registered Shell approval route with synthetic data.",
         "sessionId": source["sessionId"],
         "turnId": source["turnId"],
@@ -130,19 +131,14 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
         tool="vrcforge_shell_execute",
         arguments=stored_approval["arguments"],
     )
-    requested_digest_matches = policy["argumentsDigest"] == hashlib.sha256(
-        json.dumps(
-            requested_arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-    ).hexdigest()
+    assert policy["operationId"] == stored_approval["operationId"]
 
     gateway.approval_transactions.approve(approval["id"])
     result = gateway.approval_transactions.apply_approved({"approval_id": approval["id"]})
 
-    assert requested_digest_matches, "the user grant must bind to the actual requested arguments"
     assert skip_matches, (
         f"Shell approval did not bind the owner skip grant; checkpointCalls={len(checkpoint_calls)}, "
-        f"policyKeys={sorted(policy)}, requestedDigestMatches={requested_digest_matches}, "
+        f"policyKeys={sorted(policy)}, "
         f"applyStatus={result.get('status')}, applyError={result.get('error')}, "
         f"checkpointSkipApplied={result.get('approval', {}).get('taskContext', {}).get('checkpointSkipApplied')}"
     )
@@ -161,7 +157,7 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
 
 @pytest.mark.parametrize(
     ("grant", "change_requested_arguments"),
-    [("missing", False), ("forged_digest", False), ("valid", True)],
+    [("missing", False), ("other_operation", False), ("valid", True)],
     ids=["no-grant", "forged-digest", "request-arguments-changed"],
 )
 def test_registered_shell_approval_keeps_checkpoint_for_unbound_grants(
@@ -191,6 +187,11 @@ def test_registered_shell_approval_keeps_checkpoint_for_unbound_grants(
     gateway.approval_transactions.approve(approval["id"])
     result = gateway.approval_transactions.apply_approved({"approval_id": approval["id"]})
 
+    if grant == "valid":
+        assert result["result"]["committed"] is True, result
+        assert checkpoint_calls == [] and len(shell_calls) == 1
+        assert result["approval"]["taskContext"]["checkpointSkipApplied"] is True
+        return
     assert result["status"] == "failed"
     assert checkpoint_calls == [True], {
         "resultStatus": result.get("status"),

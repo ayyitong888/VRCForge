@@ -28,7 +28,7 @@ def _bound_context(project, tool, arguments, *, message="Please skip checkpoint 
         "schema": TASK_LOOP_SCHEMA, "taskId": "task-1", "objective": "write one fixture",
         "sessionId": "session-1", "turnId": "turn-1", "clientTurnId": "client-turn-1",
         "projectRoot": str(project), "requestedTool": tool, "requestedKind": "write",
-        "requestedArguments": deepcopy(arguments), "checkpointUserPolicy": policy,
+        "operationId": policy["operationId"], "requestedArguments": deepcopy(arguments), "checkpointUserPolicy": policy,
     }
     return seed
 
@@ -111,7 +111,7 @@ def test_continued_skip_rebinds_to_new_write_and_rejects_other_scope(tmp_path):
     )
     assert next_policy is not None
     assert next_policy["tool"] == next_tool
-    assert next_policy["argumentsDigest"] != seed["checkpointUserPolicy"]["argumentsDigest"]
+    assert next_policy["operationId"] != seed["checkpointUserPolicy"]["operationId"]
     assert "targetTool" not in next_policy
     assert "approvedArgumentsDigest" not in next_policy
 
@@ -123,7 +123,7 @@ def test_continued_skip_rebinds_to_new_write_and_rejects_other_scope(tmp_path):
         "clientTurnId": "client-turn-1",
         "projectRoot": str(tmp_path),
         "tool": next_tool,
-        "actionId": "action-next",
+        "actionId": "action-next", "operationId": next_policy["operationId"],
         "requestedArguments": next_arguments,
     }
     from checkpoint_user_policy import bind_approved_write

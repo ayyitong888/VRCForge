@@ -117,7 +117,7 @@ def test_replays_real_bra_and_dress_target_corrections_with_stable_identity(tmp_
         if case["expect_rebind"]:
             assert rebound is not None
             assert rebound["status"] == "skipped_by_user"
-            assert rebound["argumentsDigest"] != failed_action["_checkpointUserPolicy"]["argumentsDigest"]
+            assert rebound["operationId"] != failed_action["_checkpointUserPolicy"]["operationId"]
         else:
             # A correction must not inherit a skip across unrelated targets.
             assert rebound is None

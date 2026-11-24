@@ -1236,6 +1236,7 @@ class AgentGateway:
             if task_context is not None and isinstance(
                 task_context.get("checkpointUserPolicy"), Mapping
             ):
+                task_context["operationId"] = request.task_context.get("operationId")
                 bound_policy = bind_approved_write(
                     task_context.get("checkpointUserPolicy"),
                     task_context,
@@ -4304,7 +4305,7 @@ class AgentGateway:
         prepared: Mapping[str, Any],
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
-        operation_id = f"mcpop_{now.strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(8)}"
+        operation_id = prepared.get("_externalOperationId") or f"mcpop_{now.strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(8)}"
         record = {
             "operationId": operation_id,
             "targetTool": str(prepared.get("targetTool") or ""),
@@ -6593,6 +6594,7 @@ class AgentGateway:
                 seed["_attachmentInspectionAllowed"] = True
             seed["followupLaneId"] = str(params.get("followupLaneId") or chat_id or continuation_context.get("followupLaneId") or session_id)
             if checkpoint_user_policy:
+                seed["operationId"] = checkpoint_user_policy["operationId"]
                 seed["checkpointUserPolicy"] = dict(checkpoint_user_policy)
                 if checkpoint_skip_authority is None:
                     checkpoint_skip_authority = checkpoint_skip_authority_from_policy(

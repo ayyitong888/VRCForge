@@ -1967,6 +1967,7 @@ class AgentApprovalTransactionService:
         if normalized_task_context is not None and isinstance(
             normalized_task_context.get("checkpointUserPolicy"), Mapping
         ):
+            normalized_task_context["operationId"] = task_context.get("operationId")
             bound_policy = bind_approved_write(
                 normalized_task_context.get("checkpointUserPolicy"),
                 normalized_task_context,
@@ -2662,7 +2663,7 @@ class AgentApprovalTransactionService:
             task_context = ensure_dict(approval.get("taskContext"))
             checkpoint_user_skip = checkpoint_skip_matches(
                 task_context.get("checkpointUserPolicy"),
-                task_context,
+                {**task_context, "operationId": approval.get("operationId")},
                 tool=target_tool,
                 arguments=ensure_dict(approval.get("arguments")),
             )
@@ -2686,8 +2687,7 @@ class AgentApprovalTransactionService:
                     "clientTurnId": str(task_context.get("clientTurnId") or ""),
                     "projectRoot": str(task_context.get("projectRoot") or ""),
                     "tool": target_tool,
-                    "argumentsDigest": str(ensure_dict(task_context.get("checkpointUserPolicy")).get("argumentsDigest") or ""),
-                    "approvedArgumentsDigest": str(ensure_dict(task_context.get("checkpointUserPolicy")).get("approvedArgumentsDigest") or ""),
+                    "operationId": approval["operationId"],
                     "rollbackAvailable": False,
                 })
             requires_checkpoint = _requires_pre_write_checkpoint(write_handler, arguments) and not checkpoint_user_skip and not (
@@ -5227,6 +5227,8 @@ class AgentApprovalTransactionService:
             approval["approvedUnityExecutionPlan"] = approved_execution_plan
         if isinstance(task_context, Mapping) and task_context:
             approval["taskContext"] = copy.deepcopy(dict(task_context))
+            if task_context.get("operationId"):
+                approval["operationId"] = task_context["operationId"]
         project_root = self._approval_project_root(approval)
         if project_root:
             approval["projectRoot"] = project_root
@@ -5428,7 +5430,9 @@ class AgentApprovalTransactionService:
                     status_code=409,
                 ) from exc
 
+        operation_id = f"mcpwrite_{secrets.token_hex(16)}"
         prepared = {
+            "_externalOperationId": operation_id,
             "targetTool": normalized_target,
             "arguments": arguments,
             "preview": preview if preview is not None else summarize_params(arguments),
@@ -5442,21 +5446,17 @@ class AgentApprovalTransactionService:
             **({"settledRecoveries": settled_recoveries} if settled_recoveries else {}),
         }
         if checkpoint_choice is not None:
-            arguments_digest = stable_hash(
-                json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-            )
             try:
                 checkpoint_policy = bind_external_checkpoint_skip(
                     checkpoint_choice, session_id=external_session_id,
                     project_root=str(extract_project_root(arguments) or ""),
-                    tool=normalized_target, arguments_digest=arguments_digest,
+                    tool=normalized_target, operation_id=operation_id,
                 )
             except ValueError as exc:
                 raise AgentGatewayError(str(exc), status_code=400) from exc
             if _requires_pre_write_checkpoint(write_handler, arguments) and not authoritative_preview_only:
                 prepared["checkpointUserPolicy"] = checkpoint_policy
         if execution_mode == "auto" and not confirmation_reason and not authoritative_preview_only:
-            operation_id = f"mcpwrite_{secrets.token_hex(16)}"
             review = self._review_write_approval({
                 "id": operation_id,
                 "source": "external_mcp",
@@ -5465,9 +5465,7 @@ class AgentApprovalTransactionService:
                 "preview": copy.deepcopy(prepared["preview"]),
                 "riskLevel": effective_risk_level,
             })
-            if review == "allow_auto":
-                prepared["_externalOperationId"] = operation_id
-            else:
+            if review != "allow_auto":
                 prepared["requiresUserConfirmation"] = True
                 prepared["confirmationReason"] = "The independent approval reviewer requires manual confirmation."
         return prepared
@@ -5666,27 +5664,24 @@ class AgentApprovalTransactionService:
 
         write_handler = self._ports.state.write_handlers[target_tool]
         frozen_execution_plan = ensure_dict(prepared.get("approvedUnityExecutionPlan"))
+        operation_id = str(prepared.get("_externalOperationId") or "").strip() or (
+            f"mcpwrite_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
+            f"{secrets.token_hex(4)}"
+        )
         checkpoint_policy = prepared.get("checkpointUserPolicy")
         if checkpoint_policy is not None:
-            actual_digest = stable_hash(
-                json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-            )
             try:
                 expected_policy = bind_external_checkpoint_skip(
                     {"mode": "skip", "quote": ensure_dict(checkpoint_policy).get("sourceQuote")},
                     session_id=external_session_id,
                     project_root=str(extract_project_root(arguments) or ""),
-                    tool=target_tool, arguments_digest=actual_digest,
+                    tool=target_tool, operation_id=operation_id,
                 )
             except ValueError as exc:
                 raise AgentGatewayError(str(exc), status_code=409) from exc
             if checkpoint_policy != expected_policy:
                 raise AgentGatewayError("Checkpoint choice does not match this MCP session and prepared write.", status_code=409)
         checkpoint_skip_receipt: dict[str, Any] = {}
-        operation_id = str(prepared.get("_externalOperationId") or "").strip() or (
-            f"mcpwrite_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_"
-            f"{secrets.token_hex(4)}"
-        )
         patch_set = arguments.get("patchSet")
         if patch_set is not None:
             patch_set = dict(validate_modular_patch_set(patch_set))

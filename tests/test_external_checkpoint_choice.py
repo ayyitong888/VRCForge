@@ -137,6 +137,7 @@ def test_external_confirmation_shows_quote_rejects_other_session_and_consumes_on
     assert proposal["status"] == "user_confirmation_required", proposal
     assert "No restore point" in proposal["message"] and QUOTE in proposal["message"]
     assert proposal["taskContext"]["checkpointUserPolicy"]["sourceQuote"] == QUOTE
+    assert proposal["taskContext"]["checkpointUserPolicy"]["operationId"] == proposal["operationId"]
     assert proposal["rollbackAvailable"] is False
     confirmation = review_external_proposal(gateway, proposal)
     confirmed_args = {**args, "confirmation": confirmation}
@@ -148,7 +149,7 @@ def test_external_confirmation_shows_quote_rejects_other_session_and_consumes_on
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("change", ["session", "project", "arguments"])
+@pytest.mark.parametrize("change", ["session", "project", "operation"])
 def test_external_prepared_skip_stays_bound_to_exact_write(tmp_path, change):
     gateway, project, _, calls = fixture_gateway(tmp_path)
     service = gateway.approval_transactions
@@ -159,11 +160,26 @@ def test_external_prepared_skip_stays_bound_to_exact_write(tmp_path, change):
     if change == "session":
         session = "external:other"
     else:
-        policy_key = {"project": "projectRoot", "arguments": "approvedArgumentsDigest"}[change]
+        policy_key = {"project": "projectRoot", "operation": "operationId"}[change]
         prepared["checkpointUserPolicy"][policy_key] = "different"
     with pytest.raises(AgentGatewayError, match="does not match"):
         service.execute_prepared_external_mcp_write(prepared, external_session_id=session)
     assert calls == []
+
+
+def test_external_skip_carries_one_operation_through_verified_file_write(tmp_path):
+    gateway, project, target, calls = fixture_gateway(tmp_path)
+    service = gateway.approval_transactions
+    prepared = service.prepare_external_mcp_write(
+        TOOL, arguments(project, checkpointChoice={"mode": "skip", "quote": QUOTE}),
+        external_session_id="external:first",
+    )
+    operation = prepared["_externalOperationId"]
+    assert prepared["checkpointUserPolicy"]["operationId"] == operation
+    result = service.execute_prepared_external_mcp_write(prepared, external_session_id="external:first")
+    assert result["operationId"] == operation
+    assert result["checkpointSkipped"] is True
+    assert target.read_text(encoding="utf-8") == "after" and len(calls) == 1
 
 
 def test_skipping_retained_checkpoint_preserves_handler_atomic_failure(tmp_path, monkeypatch):

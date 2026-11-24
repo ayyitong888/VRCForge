@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -64,13 +63,13 @@ def bind_session_checkpoint_skip(
         "clientTurnId": client_turn_id,
         "projectRoot": project_root,
         "tool": tool,
-        "argumentsDigest": _digest(arguments),
+        "operationId": secrets.token_hex(16),
     }
 
 
 def bind_external_checkpoint_skip(
     choice: object, *, session_id: str, project_root: str, tool: str,
-    arguments_digest: str,
+    operation_id: str,
 ) -> dict[str, Any]:
     """Bind the external host Agent's quoted user instruction to this write.
 
@@ -96,13 +95,8 @@ def bind_external_checkpoint_skip(
         "sessionId": session_id,
         "projectRoot": str(Path(project_root).expanduser().resolve()),
         "targetTool": tool,
-        "approvedArgumentsDigest": arguments_digest,
+        "operationId": operation_id,
     }
-
-
-def _digest(value: Mapping[str, Any]) -> str:
-    encoded = json.dumps(dict(value), ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def same_resolved_execution_target(
@@ -203,7 +197,7 @@ def bind_user_checkpoint_skip(
         "clientTurnId": client_turn_id,
         "projectRoot": project_root,
         "tool": tool,
-        "argumentsDigest": _digest(arguments),
+        "operationId": secrets.token_hex(16),
     }
 
 
@@ -227,12 +221,11 @@ def checkpoint_skip_authority_from_policy(
         return None
     source_quote = policy.get("sourceQuote")
     original_tool = policy.get("tool")
-    original_digest = policy.get("argumentsDigest")
+    operation_id = policy.get("operationId")
     if (
         not isinstance(source_quote, str) or not source_quote.strip()
         or not isinstance(original_tool, str) or not original_tool.strip()
-        or not isinstance(original_digest, str) or len(original_digest) != 64
-        or any(char not in "0123456789abcdef" for char in original_digest.lower())
+        or not isinstance(operation_id, str) or not operation_id
     ):
         return None
     task_id = str(task_context.get("taskId") or "")
@@ -354,7 +347,6 @@ def bind_corrected_checkpoint_skip(
         or policy.get("status") != "skipped_by_user"
         or policy.get("source") != "user_message"
         or str(policy.get("tool") or "") != str(tool)
-        or str(policy.get("argumentsDigest") or "") != _digest(original_arguments)
     ):
         return None
     original_scope = dict(original_arguments)
@@ -423,15 +415,11 @@ def checkpoint_skip_matches(policy: object, task_context: object, *, tool: str,
         return False
     if policy.get("schema") != "vrcforge.user_checkpoint_policy.v1" or policy.get("status") != "skipped_by_user":
         return False
-    request_arguments = task_context.get("requestedArguments")
-    if not isinstance(request_arguments, Mapping):
-        return False
     return (
         str(policy.get("tool") or "") == str(task_context.get("tool") or "")
         and str(policy.get("targetTool") or "") == tool
-        and str(policy.get("requestedArgumentsDigest") or "") == _digest(request_arguments)
-        and str(policy.get("argumentsDigest") or "") == _digest(request_arguments)
-        and str(policy.get("approvedArgumentsDigest") or "") == _digest(arguments)
+        and bool(policy.get("operationId"))
+        and policy["operationId"] == task_context.get("operationId")
         and str(policy.get("actionId") or "") == str(task_context.get("actionId") or "")
         and all(str(policy.get(key) or "") == str(task_context.get(key) or "")
                 for key in ("sessionId", "turnId", "clientTurnId", "projectRoot"))
@@ -457,8 +445,8 @@ def bind_approved_write(policy: object, task_context: object, *, target_tool: st
             return None
     if (
         str(policy.get("tool") or "") != str(task_context.get("tool") or "")
-        or str(policy.get("argumentsDigest") or "") != _digest(requested_arguments)
-        or _digest(requested_arguments) != _digest(task_context.get("requestedArguments") or {})
+        or not policy.get("operationId")
+        or policy["operationId"] != task_context.get("operationId")
         or any(str(policy.get(key) or "") != str(task_context.get(key) or "")
                for key in ("sessionId", "turnId", "clientTurnId", "projectRoot"))
     ):
@@ -466,7 +454,5 @@ def bind_approved_write(policy: object, task_context: object, *, target_tool: st
     return {
         **dict(policy),
         "targetTool": target_tool,
-        "requestedArgumentsDigest": _digest(requested_arguments),
-        "approvedArgumentsDigest": _digest(approved_arguments),
         "actionId": str(task_context.get("actionId") or ""),
     }
