@@ -4211,9 +4211,6 @@ class AgentGateway:
                 return invalid
 
         confirmation = arguments.pop("confirmation", None)
-        request_arguments_digest = stable_hash(
-            json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-        )
         if confirmation is not None:
             if not isinstance(confirmation, Mapping):
                 return self._invalid_external_mcp_confirmation(
@@ -4222,7 +4219,6 @@ class AgentGateway:
                 )
             result = self._confirm_external_mcp_write(
                 name,
-                request_arguments_digest,
                 dict(confirmation),
                 agent_name=agent_name,
             )
@@ -4276,21 +4272,9 @@ class AgentGateway:
                 exc,
             )
         prepared = dict(prepared)
-        prepared["toolDefinitionDigest"] = str(
-            self.shared_agent_tool_descriptor(
-                name,
-                write=True,
-                config=config,
-                exposure_layer=EXPOSURE_LAYER_EXECUTION,
-            ).get("definitionDigest")
-            or ""
-        )
         if prepared.get("requiresUserConfirmation") or name == PROJECT_CHAT_CHECKPOINT_TARGET:
             try:
-                proposal = self._propose_external_mcp_write(
-                    prepared,
-                    request_arguments_digest=request_arguments_digest,
-                )
+                proposal = self._propose_external_mcp_write(prepared)
                 if prompt_skill_provenance is not None:
                     proposal["promptSkillProvenance"] = prompt_skill_provenance
                 return proposal
@@ -4319,18 +4303,12 @@ class AgentGateway:
     def _propose_external_mcp_write(
         self,
         prepared: Mapping[str, Any],
-        *,
-        request_arguments_digest: str,
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         operation_id = f"mcpop_{now.strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(8)}"
-        tool_definition_digest = str(prepared.get("toolDefinitionDigest") or "")
         record = {
             "operationId": operation_id,
             "targetTool": str(prepared.get("targetTool") or ""),
-            "argumentsDigest": request_arguments_digest,
-            "preparedArgumentsDigest": str(prepared.get("argumentsDigest") or ""),
-            "toolDefinitionDigest": tool_definition_digest,
             "createdAt": now.isoformat(),
             "createdEpoch": now.timestamp(),
             "prepared": dict(prepared),
@@ -4361,8 +4339,6 @@ class AgentGateway:
             "schema": "vrcforge.external_write_confirmation.v1",
             "operationId": record["operationId"],
             "targetTool": record["targetTool"],
-            "argumentsDigest": record["argumentsDigest"],
-            "toolDefinitionDigest": record["toolDefinitionDigest"],
             "decisionSurface": "vrcforge_app",
         }
         return public_tool_receipt({
@@ -4381,18 +4357,17 @@ class AgentGateway:
             "confirmation": confirmation,
             "resubmit": {
                 "placement": "arguments.confirmation",
-                "preserveOtherArgumentsExactly": True,
             },
             "mutationStarted": False,
             "committed": False,
             "persistenceState": "not_started",
             "cleanupState": "not_applicable",
-            "nextAction": "Wait for the user's decision in the VRCForge App. Then resubmit the original arguments with arguments.confirmation.",
+            "nextAction": "Wait for the user's decision in the VRCForge App. Then resubmit with arguments.confirmation to execute the stored call.",
             "message": (
                 (checkpoint_warning + " " if checkpoint_warning else "")
                 + "No write has started. Ask the user to review this request under Needs Your Confirmation "
-                "in the VRCForge App. After they decide there, repeat this tool call with the original "
-                "arguments unchanged and the returned object at arguments.confirmation. "
+                "in the VRCForge App. After they decide there, repeat this tool call with "
+                "arguments.confirmation to execute the stored request. "
                 "A decision sent by the MCP client cannot authorize the write."
             ),
         }, write=True, tool=str(record["targetTool"]))
@@ -4400,13 +4375,11 @@ class AgentGateway:
     def _confirm_external_mcp_write(
         self,
         target_tool: str,
-        request_arguments_digest: str,
         confirmation: Mapping[str, Any],
         *,
         agent_name: str,
     ) -> dict[str, Any]:
         operation_id = str(confirmation.get("operationId") or "").strip()
-        supplied_digest = str(confirmation.get("argumentsDigest") or "").strip()
         with self._lock:
             record = self._external_mcp_write_confirmations.get(operation_id)
             if record is None:
@@ -4415,10 +4388,6 @@ class AgentGateway:
                     "The confirmation operation is missing or already consumed.",
                 )
             expected_target = str(record.get("targetTool") or "")
-            expected_digest = str(record.get("argumentsDigest") or "")
-            expected_tool_definition_digest = str(
-                record.get("toolDefinitionDigest") or ""
-            )
             checkpoint_policy = ensure_dict(ensure_dict(record.get("prepared")).get("checkpointUserPolicy"))
             if checkpoint_policy and checkpoint_policy.get("sessionId") != self.execution_target_session_context():
                 return self._invalid_external_mcp_confirmation(
@@ -4431,48 +4400,17 @@ class AgentGateway:
                         target_tool, "Checkpoints were re-enabled. Prepare this write again with the current session setting.",
                     )
             actual_target = str(target_tool or "")
-            actual_digest = str(request_arguments_digest or "")
-            supplied_tool_definition_digest = str(
-                confirmation.get("toolDefinitionDigest") or ""
-            )
             if (
-                not supplied_digest
-                or not hmac.compare_digest(supplied_digest, expected_digest)
-                or not hmac.compare_digest(actual_digest, expected_digest)
-                or actual_target != expected_target
+                actual_target != expected_target
                 or str(confirmation.get("targetTool") or expected_target) != expected_target
-                or (
-                    expected_tool_definition_digest
-                    and not hmac.compare_digest(
-                        supplied_tool_definition_digest,
-                        expected_tool_definition_digest,
-                    )
-                )
             ):
                 return self._invalid_external_mcp_confirmation(
                     actual_target,
-                    "The confirmation is not bound to these exact tool arguments.",
+                    "The confirmation does not match the prepared tool.",
                 )
             decision = str(record.get("desktopDecision") or "")
             if not decision:
                 return self._external_mcp_confirmation_response(record)
-            if expected_tool_definition_digest:
-                current_definition_digest = str(
-                    self.shared_agent_tool_descriptor(
-                        expected_target,
-                        write=True,
-                        exposure_layer=EXPOSURE_LAYER_EXECUTION,
-                    ).get("definitionDigest")
-                    or ""
-                )
-                if not hmac.compare_digest(
-                    current_definition_digest,
-                    expected_tool_definition_digest,
-                ):
-                    return self._invalid_external_mcp_confirmation(
-                        actual_target,
-                        "The canonical Tool definition changed after confirmation was proposed.",
-                    )
             self._external_mcp_write_confirmations.pop(operation_id, None)
 
         if decision == "reject":
@@ -4481,7 +4419,6 @@ class AgentGateway:
                     "event": "external_mcp_confirmation_rejected",
                     "operationId": operation_id,
                     "targetTool": expected_target,
-                    "argumentsDigest": supplied_digest,
                 }
             )
             return {
@@ -4508,7 +4445,6 @@ class AgentGateway:
                 "event": "external_mcp_confirmation_accepted",
                 "operationId": operation_id,
                 "targetTool": str(stored_prepared.get("targetTool") or ""),
-                "argumentsDigest": supplied_digest,
             }
         )
         try:

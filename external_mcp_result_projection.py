@@ -484,16 +484,13 @@ def project_tool(tool: Mapping[str, Any], *, mode: str) -> dict[str, Any]:
             properties["confirmation"] = {
                 "type": "object",
                 "description": (
-                    "The exact object returned by the first write call. After the user reviews "
-                    "the request in VRCForge, resend it unchanged with the original tool arguments."
+                    "The confirmation object returned by the first write call. After the user reviews "
+                    "the request in VRCForge, resend it to execute the stored prepared call."
                 ),
                 "properties": {
                     "schema": {"type": "string"},
                     "operationId": {"type": "string"},
                     "targetTool": {"type": "string"},
-                    "argumentsDigest": {"type": "string"},
-                    "executionTargetDigest": {"type": "string"},
-                    "toolDefinitionDigest": {"type": "string"},
                     "decisionSurface": {"type": "string"},
                 },
             }

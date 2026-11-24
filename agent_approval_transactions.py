@@ -5438,13 +5438,9 @@ class AgentApprovalTransactionService:
                     status_code=409,
                 ) from exc
 
-        arguments_digest = stable_hash(
-            json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-        )
         prepared = {
             "targetTool": normalized_target,
             "arguments": arguments,
-            "argumentsDigest": arguments_digest,
             "preview": preview if preview is not None else summarize_params(arguments),
             "riskLevel": effective_risk_level,
             "permissionMode": execution_mode,
@@ -5456,6 +5452,9 @@ class AgentApprovalTransactionService:
             **({"settledRecoveries": settled_recoveries} if settled_recoveries else {}),
         }
         if checkpoint_choice is not None:
+            arguments_digest = stable_hash(
+                json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+            )
             try:
                 checkpoint_policy = bind_external_checkpoint_skip(
                     checkpoint_choice, session_id=external_session_id,
@@ -5646,15 +5645,6 @@ class AgentApprovalTransactionService:
         arguments = ensure_dict(prepared.get("arguments"))
         if not target_tool or target_tool not in self._ports.state.write_handlers:
             raise AgentGatewayError("The prepared external MCP write target is unavailable.", status_code=404)
-        expected_digest = str(prepared.get("argumentsDigest") or "").strip()
-        actual_digest = stable_hash(
-            json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-        )
-        if not expected_digest or not hmac.compare_digest(expected_digest, actual_digest):
-            raise AgentGatewayError(
-                "The prepared external MCP write arguments no longer match their binding.",
-                status_code=409,
-            )
 
         if prepared.get("authoritativePreviewOnly") is True:
             operation_id = (
@@ -5675,7 +5665,6 @@ class AgentApprovalTransactionService:
                     "targetTool": target_tool,
                     "agent": str(agent_name or "mcp-agent")[:120],
                     "projectRoot": str(extract_project_root(arguments) or ""),
-                    "argumentsDigest": actual_digest,
                 }
             )
             return {
@@ -5689,6 +5678,9 @@ class AgentApprovalTransactionService:
         frozen_execution_plan = ensure_dict(prepared.get("approvedUnityExecutionPlan"))
         checkpoint_policy = prepared.get("checkpointUserPolicy")
         if checkpoint_policy is not None:
+            actual_digest = stable_hash(
+                json.dumps(arguments, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+            )
             try:
                 expected_policy = bind_external_checkpoint_skip(
                     {"mode": "skip", "quote": ensure_dict(checkpoint_policy).get("sourceQuote")},
@@ -5810,9 +5802,6 @@ class AgentApprovalTransactionService:
                             "arguments": arguments,
                             "operationId": operation_id,
                             "executionTarget": arguments.get("executionTarget"),
-                            "toolDefinitionDigest": str(
-                                prepared.get("toolDefinitionDigest") or ""
-                            ),
                         },
                         arguments,
                     )
@@ -6018,10 +6007,6 @@ class AgentApprovalTransactionService:
                 "cleanupState": completion_outcome.get("cleanupState") or "not_applicable",
                 "retryable": bool(completion_outcome.get("retryable", False)),
                 "nextAction": completion_outcome.get("nextAction"),
-                "argumentsDigest": actual_digest,
-                "toolDefinitionDigest": str(
-                    prepared.get("toolDefinitionDigest") or ""
-                ),
             }
             if (
                 write_handler.verification_finalize_handler is not None
@@ -6071,7 +6056,6 @@ class AgentApprovalTransactionService:
                     "targetTool": target_tool,
                     "agent": str(agent_name or "mcp-agent")[:120],
                     "projectRoot": str(project_root or ""),
-                    "argumentsDigest": actual_digest,
                     "resultSummary": summarize_params(
                         result if isinstance(result, dict) else {"result": result}
                     ),
@@ -6251,7 +6235,6 @@ class AgentApprovalTransactionService:
                     "targetTool": target_tool,
                     "agent": str(agent_name or "mcp-agent")[:120],
                     "projectRoot": str(project_root or ""),
-                    "argumentsDigest": actual_digest,
                     "writeFailure": write_failure,
                     **({"requestTrace": request_trace} if request_trace is not None else {}),
                 }

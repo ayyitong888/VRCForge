@@ -154,17 +154,19 @@ def test_external_proposal_confirmation_core_readback_and_receipt_share_operatio
     proposal = gateway.call_external_mcp_tool(
         "vrcforge_contract_external_write", {"value": "same"}
     )
-    assert len(proposal["confirmation"]["toolDefinitionDigest"]) == 64
-    tampered = {
+    assert "toolDefinitionDigest" not in proposal["confirmation"]
+    assert "argumentsDigest" not in proposal["confirmation"]
+    wrong_operation = {
         **proposal["confirmation"],
-        "toolDefinitionDigest": "0" * 64,
+        "operationId": "mcpop_wrong",
     }
     rejected = gateway.call_external_mcp_tool(
         "vrcforge_contract_external_write",
-        {"value": "same", "confirmation": tampered},
+        {"value": "same", "confirmation": wrong_operation},
     )
     assert rejected["status"] == "denied"
     assert rejected.get("reason") == "invalid_confirmation"
+    assert rejected["mutationStarted"] is False
     assert observed == {}
     confirmation = review_external_proposal(gateway, proposal)
     result = gateway.call_external_mcp_tool(
@@ -397,7 +399,7 @@ def test_legacy_saved_scene_receipt_reaches_both_agents_without_unknown_commit(t
     assert result["result"] == core
 
 
-def test_confirmation_binds_arguments_digest(tmp_path: Path) -> None:
+def test_confirmation_executes_stored_prepared_call_without_arguments_digest(tmp_path: Path) -> None:
     from tests.test_execution_target import _live_runtime_target
 
     gateway = _gateway(tmp_path)
@@ -414,20 +416,35 @@ def test_confirmation_binds_arguments_digest(tmp_path: Path) -> None:
         pre_write_checkpoint_required=False,
     )
     gateway.register_external_mcp_unity_tool(tool, "avatar")
-    arguments = {"projectPath": str(project), "executionTarget": target}
+    arguments = {"projectPath": str(project), "executionTarget": target, "value": "original"}
 
     proposal = gateway.call_external_mcp_tool(tool, arguments)
     confirmation = review_external_proposal(gateway, proposal)
     assert "executionTargetDigest" not in confirmation
-    assert confirmation["argumentsDigest"]
-    invalid_confirmation = {**confirmation, "argumentsDigest": "0" * 64}
-    invalid = gateway.call_external_mcp_tool(tool, {**arguments, "confirmation": invalid_confirmation})
-    assert invalid["status"] == "denied"
-    assert invalid["reason"] == "invalid_confirmation"
+    assert "argumentsDigest" not in confirmation
+    assert "toolDefinitionDigest" not in confirmation
+    assert set(confirmation) == {"schema", "operationId", "targetTool", "decisionSurface"}
+
+    invalid_target = {**confirmation, "targetTool": "vrcforge_other_tool"}
+    denied = gateway.call_external_mcp_tool(tool, {**arguments, "confirmation": invalid_target})
+    assert denied["status"] == "denied"
+    assert denied["reason"] == "invalid_confirmation"
+    assert denied["mutationStarted"] is False
     assert executed == []
 
-    applied = gateway.call_external_mcp_tool(tool, {**arguments, "confirmation": confirmation})
+    # Resubmitting with changed top-level arguments must execute the stored prepared call's original arguments.
+    applied = gateway.call_external_mcp_tool(
+        tool,
+        {"projectPath": str(project), "value": "mutated-ignored", "confirmation": confirmation},
+    )
     assert applied["status"] == "pending"
+    assert len(executed) == 1
+    assert executed[0]["value"] == "original"
+
+    # Reusing the same confirmation operationId is denied with no second write.
+    replayed = gateway.call_external_mcp_tool(tool, {**arguments, "confirmation": confirmation})
+    assert replayed["status"] == "denied"
+    assert replayed["reason"] == "invalid_confirmation"
     assert len(executed) == 1
 
 
