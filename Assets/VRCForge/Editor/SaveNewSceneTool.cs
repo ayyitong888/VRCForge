@@ -28,6 +28,7 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("Exact new scene asset path below Assets.", IsRequired = true)] public string scenePath { get; set; } = "";
             [VRCForgeInput("Return a non-mutating CreateNew preview.", IsRequired = false)] public bool? preview { get; set; } = false;
+            [VRCForgeInput("Unity handle of the scene in the approved preview.", IsRequired = false)] public int? previewSceneHandle { get; set; }
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
         }
 
@@ -38,8 +39,14 @@ namespace VRCForge.Editor
             {
                 CheckpointPrepareTool.EnsureEditorReady();
                 var parameters = @params ?? new JObject();
-                var snapshot = BuildSnapshot(parameters["scenePath"]?.ToString() ?? string.Empty);
                 var preview = parameters["preview"]?.Value<bool?>() ?? false;
+                var active = SceneManager.GetActiveScene();
+                if ((!preview || parameters["previewSceneHandle"] != null)
+                    && parameters.Value<int?>("previewSceneHandle") != active.handle)
+                {
+                    return VRCForgeToolResult.TargetChanged("The active scene differs from the scene in the approved preview.");
+                }
+                var snapshot = BuildSnapshot(parameters["scenePath"]?.ToString() ?? string.Empty, active);
                 if (preview)
                 {
                     return VRCForgeToolResult.Completed(
@@ -141,7 +148,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static SceneSaveSnapshot BuildSnapshot(string rawScenePath)
+        private static SceneSaveSnapshot BuildSnapshot(string rawScenePath, Scene active)
         {
             var scenePath = SceneObjectCopyCore.NormalizeSceneAssetPath(rawScenePath, "scenePath");
             var absolute = SceneObjectCopyCore.ToAbsoluteAssetPath(scenePath);
@@ -158,7 +165,6 @@ namespace VRCForge.Editor
             var loaded = CheckpointPrepareTool.LoadedScenes()
                 .Where(scene => !CheckpointPrepareTool.IsKnownTransientPreviewScene(scene))
                 .ToList();
-            var active = SceneManager.GetActiveScene();
             if (loaded.Count != 1 || !active.IsValid() || !active.isLoaded || active.handle != loaded[0].handle)
             {
                 throw new SceneObjectCopyException("Exactly one active project scene is required for the initial scene save.");

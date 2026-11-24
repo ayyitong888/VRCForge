@@ -40,6 +40,7 @@ def build_preview_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     return {
         "scenePath": deepcopy(request.get("scenePath")),
         "preview": True,
+        **({"previewSceneHandle": request["previewSceneHandle"]} if "previewSceneHandle" in request else {}),
     }
 
 
@@ -87,6 +88,7 @@ def bind_authoritative_preview(
     prepared["arguments"] = {
         "scenePath": requested_path,
         "preview": False,
+        "previewSceneHandle": scene_handle,
         "expectedProjectPath": str(project_path),
     }
     approval = {

@@ -101,6 +101,7 @@ def test_preview_binds_exact_unsaved_scene_and_create_new_destination(tmp_path: 
     assert prepared["arguments"] == {
         "scenePath": "Assets/AvatarAssembly.unity",
         "preview": False,
+        "previewSceneHandle": 7,
         "expectedProjectPath": str(tmp_path.resolve()),
     }
     assert approval["schema"] == APPROVAL_SCHEMA
@@ -135,6 +136,43 @@ def test_authoritative_preview_failure_reports_exact_contract_reason(tmp_path: P
         match="Reason: New scene preview did not prove CreateNew destination absence",
     ):
         prepare_authoritative_unity_write(wrapper, None, lambda _tool, _args: payload)
+
+
+def test_checkpoint_keeps_approved_scene_handle_and_reports_target_change(tmp_path: Path, monkeypatch) -> None:
+    from agent_approval_transactions import _checkpoint_failure_result
+    from external_tool_result_contract import build_external_tool_error
+
+    (tmp_path / "Assets").mkdir()
+    calls = []
+    replies = iter([
+        preview_payload(tmp_path),
+        {"isError": True, "structuredContent": {
+            "code": "target_changed", "success": False, "message": "The active scene changed.",
+            "data": {"status": "not_executed", "reason": "target_changed", "mutationStarted": False},
+        }},
+    ])
+
+    def replay_core(_params, tool, arguments):
+        calls.append((tool, dict(arguments)))
+        return next(replies)
+
+    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", replay_core)
+    prepared, _ = dashboard_server.prepare_save_new_scene_request(
+        {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"}, None
+    )
+    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    assert len(calls) == 2
+    assert calls[0][0] == calls[1][0] == TOOL_NAME
+    assert "previewSceneHandle" not in calls[0][1]
+    assert calls[1][1]["previewSceneHandle"] == 7
+    assert result["status"] == "not_executed"
+    assert result["reason"] == "target_changed"
+    assert result["mutationStarted"] is False
+    receipt = build_external_tool_error(
+        operation_kind="write", raw_result=_checkpoint_failure_result({"unityPrepare": result})
+    )
+    assert receipt["status"] == "not_executed"
+    assert receipt["errorCode"] == "target_changed"
 
 
 @pytest.mark.parametrize(

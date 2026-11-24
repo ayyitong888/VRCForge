@@ -48,6 +48,32 @@ namespace VRCForge.Tests.EditMode
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SaveNewScene_UsesPreviewSceneWhenActiveSceneChanges(bool replacementSaved)
+        {
+            var first = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var destination = _tempAssetDir + "/Approved.unity";
+            var request = new JObject { ["scenePath"] = destination, ["preview"] = true };
+            var preview = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            request["previewSceneHandle"] = JObject.FromObject(preview.Payload)["sceneHandle"];
+            Assert.AreEqual(first.handle, request.Value<int>("previewSceneHandle"));
+            request["preview"] = false;
+            var replacement = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            if (replacementSaved)
+                Assert.IsTrue(EditorSceneManager.SaveScene(replacement, _tempAssetDir + "/Other.unity"));
+            Assert.AreNotEqual(first.handle, replacement.handle);
+
+            var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
+            var receipt = JObject.FromObject(result.Payload);
+            Assert.AreEqual("not_executed", receipt.Value<string>("status"));
+            Assert.AreEqual("target_changed", receipt.Value<string>("reason"));
+            Assert.AreEqual(false, receipt.Value<bool?>("mutationStarted"));
+            Assert.IsFalse(File.Exists(Path.Combine(_projectRoot, destination)));
+            Assert.IsFalse(File.Exists(Path.Combine(_projectRoot, destination + ".meta")));
+        }
+
         [Test]
         public void MaterialShaderTool_ApplySucceedsAfterAssetRefreshAndUnrelatedObjectEdit()
         {

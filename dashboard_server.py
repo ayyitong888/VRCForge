@@ -23655,6 +23655,8 @@ def prepare_authoritative_unity_checkpoint_sync(
                 result[key] = copy.deepcopy(value)
         raw_result = getattr(exc, "raw_result", None)
         if isinstance(raw_result, Mapping):
+            if nested_tool == SAVE_NEW_SCENE_TOOL and raw_result.get("reason") == "target_changed":
+                result.update(status="not_executed", reason="target_changed")
             structured = raw_result.get("structuredContent")
             structured = structured if isinstance(structured, Mapping) else raw_result
             diagnostics = {
