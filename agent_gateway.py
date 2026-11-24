@@ -4314,7 +4314,8 @@ class AgentGateway:
             "prepared": dict(prepared),
         }
         with self._lock:
-            if len(self._external_mcp_write_confirmations) >= EXTERNAL_MCP_CONFIRMATION_MAX_PENDING:
+            pending = sum(not item.get("desktopDecision") for item in self._external_mcp_write_confirmations.values())
+            if pending >= EXTERNAL_MCP_CONFIRMATION_MAX_PENDING:
                 raise AgentGatewayError(
                     "Too many external MCP confirmations are pending. Finish or dismiss one first.",
                     status_code=429,

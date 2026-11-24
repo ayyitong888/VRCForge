@@ -29,6 +29,22 @@ def _unity_project(tmp_path: Path) -> Path:
     return project
 
 
+def test_unclaimed_desktop_decisions_leave_room_for_new_proposals(tmp_path):
+    gateway = _gateway(tmp_path)
+    tool = "vrcforge_contract_target_bound_write"
+    confirmations = []
+    for index in range(129):
+        proposal = gateway._propose_external_mcp_write({"targetTool": tool, "arguments": {}})
+        confirmation = proposal["confirmation"]
+        gateway.decide_external_mcp_confirmation(confirmation["operationId"], "reject")
+        confirmations.append(confirmation)
+    for confirmation in confirmations:
+        result = gateway._confirm_external_mcp_write(tool, confirmation, agent_name="contract")
+        assert result["reason"] == "user_rejected"
+        again = gateway._confirm_external_mcp_write(tool, confirmation, agent_name="contract")
+        assert again["reason"] == "invalid_confirmation"
+
+
 def test_supervised_write_source_has_one_operation_id_across_transaction_boundaries() -> None:
     transaction = (ROOT / "agent_approval_transactions.py").read_text(encoding="utf-8")
     gateway = (ROOT / "agent_gateway.py").read_text(encoding="utf-8")
