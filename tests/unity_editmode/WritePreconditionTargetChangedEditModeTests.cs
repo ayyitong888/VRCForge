@@ -75,6 +75,72 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void SaveNewScene_PersistsOnlyApprovedScene()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var materialPath = _tempAssetDir + "/Unrelated.mat";
+            var material = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(material, materialPath);
+            AssetDatabase.SaveAssetIfDirty(material);
+            var diskPath = Path.Combine(_projectRoot, materialPath);
+            var before = File.ReadAllBytes(diskPath);
+            var destination = _tempAssetDir + "/Approved.unity";
+            var request = new JObject { ["scenePath"] = destination, ["preview"] = true };
+            var preview = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            request["previewSceneHandle"] = JObject.FromObject(preview.Payload)["sceneHandle"];
+            request["preview"] = false;
+            material.color = Color.magenta;
+            EditorUtility.SetDirty(material);
+            var root = new GameObject("AfterPreview");
+            EditorSceneManager.MarkSceneDirty(scene);
+
+            var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            Assert.AreEqual(destination, scene.path);
+            Assert.IsTrue(File.Exists(Path.Combine(_projectRoot, destination)));
+            Assert.AreEqual(scene.handle, root.scene.handle);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(diskPath));
+            Assert.IsTrue(EditorUtility.IsDirty(material));
+            Assert.AreEqual("scene_only", JObject.FromObject(result.Payload).Value<string>("saveScope"));
+            var receipt = JObject.FromObject(result.Payload);
+            var unsaved = (JArray)receipt["remainingDirtyAssets"];
+            Assert.NotNull(unsaved);
+            var row = System.Linq.Enumerable.Single(unsaved, item => (string)item["path"] == materialPath);
+            Assert.AreEqual(AssetDatabase.AssetPathToGUID(materialPath), (string)row["guid"]);
+            Assert.AreEqual("未确认", (string)row["attribution"]);
+            Assert.IsTrue(File.ReadAllText(Path.Combine(_projectRoot, destination)).Contains("AfterPreview"));
+            Assert.IsTrue(File.Exists(Path.Combine(_projectRoot, destination + ".meta")));
+            AssetDatabase.SaveAssets();
+            CollectionAssert.AreNotEqual(before, File.ReadAllBytes(diskPath));
+            Assert.IsFalse(EditorUtility.IsDirty(material));
+        }
+
+        [Test]
+        public void SaveNewScene_ExceptionReleasesSaveScope()
+        {
+            var type = typeof(SaveNewSceneTool).Assembly.GetType("VRCForge.Editor.NewSceneSaveAssets");
+            Assert.NotNull(type);
+            var save = type.GetMethod("Save", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var matPath = _tempAssetDir + "/AfterFailure.mat";
+            var material = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(material, matPath);
+            AssetDatabase.SaveAssetIfDirty(material);
+            var before = File.ReadAllBytes(Path.Combine(_projectRoot, matPath));
+            material.color = Color.magenta;
+            EditorUtility.SetDirty(material);
+            Func<bool> interrupted = () => { AssetDatabase.SaveAssets(); throw new InvalidOperationException("interrupted"); };
+            var error = Assert.Throws<System.Reflection.TargetInvocationException>(() =>
+                save.Invoke(null, new object[] { _tempAssetDir + "/Only.unity", interrupted }));
+            Assert.IsInstanceOf<InvalidOperationException>(error.InnerException);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(Path.Combine(_projectRoot, matPath)));
+            Assert.IsTrue(EditorUtility.IsDirty(material));
+            AssetDatabase.SaveAssets();
+            CollectionAssert.AreNotEqual(before, File.ReadAllBytes(Path.Combine(_projectRoot, matPath)));
+            Assert.IsFalse(EditorUtility.IsDirty(material));
+        }
+
+        [Test]
         public void MaterialShaderTool_ApplySucceedsAfterAssetRefreshAndUnrelatedObjectEdit()
         {
             var initialShader = Shader.Find("Standard");

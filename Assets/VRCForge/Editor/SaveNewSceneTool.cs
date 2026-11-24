@@ -14,6 +14,24 @@ using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
 {
+    internal class NewSceneSaveAssets : AssetModificationProcessor
+    {
+        [ThreadStatic] private static string targetPath;
+
+        internal static bool Save(string path, Func<bool> save)
+        {
+            var previous = targetPath;
+            targetPath = path;
+            try { return save(); }
+            finally { targetPath = previous; }
+        }
+
+        private static string[] OnWillSaveAssets(string[] paths)
+        {
+            return targetPath == null ? paths : Array.FindAll(paths, path => path == targetPath);
+        }
+    }
+
     [VRCForgeCommand(
         toolId: "vrc_save_new_scene",
         Access = VRCForgeCommandAccess.RequiresApproval,
@@ -55,7 +73,8 @@ namespace VRCForge.Editor
                 }
 
                 VerifyExpected(parameters);
-                if (!EditorSceneManager.SaveScene(snapshot.Scene, snapshot.ScenePath, false))
+                if (!NewSceneSaveAssets.Save(snapshot.ScenePath,
+                    () => EditorSceneManager.SaveScene(snapshot.Scene, snapshot.ScenePath, false)))
                 {
                     mutationStarted = SceneObjectCopyCore.AssetOrMetaExists(snapshot.ScenePath)
                         || !string.IsNullOrWhiteSpace(snapshot.Scene.path);
@@ -65,10 +84,6 @@ namespace VRCForge.Editor
                         mutationStarted);
                 }
                 mutationStarted = true;
-                AssetDatabase.SaveAssets();
-                AssetDatabase.ImportAsset(
-                    snapshot.ScenePath,
-                    ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(
                     snapshot.ScenePath,
                     "new scene asset",
@@ -109,7 +124,8 @@ namespace VRCForge.Editor
                         dirtyAssetCount = snapshot.DirtyAssetPaths.Count,
                         dirtyAssetPaths = snapshot.DirtyAssetPaths,
                         dirtyAssetDigest = snapshot.DirtyAssetDigest,
-                        saveScope = "scene_and_project_wide_assets",
+                        saveScope = "scene_only",
+                        remainingDirtyAssets = RemainingDirtyAssets(),
                         rootObjectCount = loaded.rootCount,
                         sceneHierarchyDigest = ComputeSceneHierarchyDigest(loaded),
                         sceneFileDigest = evidence.File.Digest,
@@ -256,6 +272,19 @@ namespace VRCForge.Editor
             return Sha256(value.ToString());
         }
 
+        private static object[] RemainingDirtyAssets()
+        {
+            return Resources.FindObjectsOfTypeAll<UnityEngine.Object>()
+                .Where(asset => EditorUtility.IsPersistent(asset) && EditorUtility.IsDirty(asset))
+                .Select(AssetDatabase.GetAssetPath)
+                .Where(path => path.StartsWith("Assets/", StringComparison.Ordinal)
+                    || path.StartsWith("Packages/", StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .Select(path => new { path, guid = AssetDatabase.AssetPathToGUID(path), attribution = "未确认" })
+                .ToArray();
+        }
+
         private static List<string> CaptureDirtyAssetPaths()
         {
             return AssetDatabase.GetAllAssetPaths()
@@ -344,7 +373,7 @@ namespace VRCForge.Editor
                     dirtyAssetCount = DirtyAssetPaths.Count,
                     dirtyAssetPaths = DirtyAssetPaths,
                     dirtyAssetDigest = DirtyAssetDigest,
-                    saveScope = "scene_and_project_wide_assets",
+                    saveScope = "scene_only",
                     targetExists = false,
                     targetMetaExists = false,
                     previewDigest = PreviewDigest

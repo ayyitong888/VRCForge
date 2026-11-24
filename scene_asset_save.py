@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+from atomic_file_replace import iter_jsonl_generations
 
 
 TOOL_NAME = "vrc_save_new_scene"
@@ -138,7 +141,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         -2_147_483_648,
         2_147_483_647,
     )
-    if result.get("saveScope") != "scene_and_project_wide_assets":
+    if result.get("saveScope") != "scene_only":
         raise SceneAssetSaveError("New scene apply saveScope is invalid.")
     _string_list(result.get("dirtyAssetPaths"), "dirtyAssetPaths")
     _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
@@ -152,6 +155,70 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         if val:
             _hex(val, name, _DIGEST)
     return result
+
+
+def _applied_receipts(audit_path: Path):
+    for generation in iter_jsonl_generations(audit_path):
+        try:
+            with generation.open("rb") as stream:
+                for line in stream:
+                    if b'"approval_applied"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except (UnicodeError, ValueError):
+                        continue
+                    if isinstance(event, dict) and event.get("event") == "approval_applied":
+                        record = event.get("approval")
+                        if isinstance(record, dict) and record.get("status") == "applied":
+                            yield record
+        except OSError:
+            continue
+
+
+def _written_guids(outcome: dict):
+    if outcome.get("status") != "done" or outcome.get("changed") is False:
+        return
+    observed = outcome.get("readback")
+    if isinstance(observed, dict) and "data" in observed and "error" not in observed:
+        observed = observed["data"]
+    targets = observed if isinstance(observed, list) else [observed]
+    for target in targets:
+        if not isinstance(target, dict) or "error" in target or target.get("changed") is False:
+            continue
+        facts = target if isinstance(observed, list) else outcome
+        if (facts.get("mutationApplied") is True or facts.get("changed") is True
+                or facts.get("mutationStarted") is True and facts.get("committed") is True):
+            guid = target.get("assetGuid") or target.get("materialAssetGuid")
+            if isinstance(guid, str):
+                yield guid
+
+
+def attribute_remaining_assets(assets: list, project: Path, session_id: str, audit_path: Path) -> list:
+    rows = [{"path": item["path"], "guid": item["guid"], "attribution": "未确认"} for item in assets]
+    matched = {row["guid"]: set() for row in rows if row["guid"]}
+    if not matched or not session_id:
+        return rows
+    for record in _applied_receipts(audit_path):
+        context = record.get("taskContext")
+        if not isinstance(context, dict) or context.get("sessionId") != session_id:
+            continue
+        root = record.get("projectRoot")
+        if not isinstance(root, str) or not root or Path(root) != project:
+            continue
+        outcome = record.get("completionOutcome")
+        if not isinstance(outcome, dict):
+            continue
+        receipt_id = outcome.get("executionId") or record.get("executionId")
+        if isinstance(receipt_id, str) and receipt_id:
+            for guid in _written_guids(outcome):
+                if guid in matched:
+                    matched[guid].add(receipt_id)
+    for row in rows:
+        receipts = matched.get(row["guid"])
+        if receipts:
+            row.update(attribution="本会话 agent 改过", receiptIds=sorted(receipts))
+    return rows
 
 
 def compute_preview_digest(payload: dict[str, Any]) -> str:
@@ -199,7 +266,7 @@ def _require_common_preview(result: dict[str, Any]) -> None:
             raise SceneAssetSaveError(f"New scene preview {key} is invalid.")
     if _integer(result.get("mutationCount"), "mutationCount", 0, 0) != 0:
         raise SceneAssetSaveError("New scene preview mutationCount is invalid.")
-    if result.get("saveScope") != "scene_and_project_wide_assets":
+    if result.get("saveScope") != "scene_only":
         raise SceneAssetSaveError("New scene preview saveScope is invalid.")
 
 

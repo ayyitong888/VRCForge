@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,7 @@ def preview_payload(project: Path) -> dict[str, object]:
         "dirtyAssetCount": 1,
         "dirtyAssetPaths": ["Assets/Dirty.asset"],
         "dirtyAssetDigest": "1" * 64,
-        "saveScope": "scene_and_project_wide_assets",
+        "saveScope": "scene_only",
         "targetExists": False,
         "targetMetaExists": False,
     }
@@ -84,7 +85,7 @@ def apply_payload(prepared: dict) -> dict[str, object]:
         "dirtyAssetCount": 1,
         "dirtyAssetPaths": ["Assets/Dirty.asset"],
         "dirtyAssetDigest": "1" * 64,
-        "saveScope": "scene_and_project_wide_assets",
+        "saveScope": "scene_only",
         "sceneFileDigest": "c" * 64,
         "sceneFileIdentity": "d" * 64,
         "sceneMetaDigest": "e" * 64,
@@ -107,6 +108,58 @@ def test_preview_binds_exact_unsaved_scene_and_create_new_destination(tmp_path: 
     assert approval["schema"] == APPROVAL_SCHEMA
     assert approval["createNew"] is True
     assert approval["overwrite"] is False
+
+
+def test_remaining_assets_identified_only_by_writes_in_current_project_and_session(tmp_path, monkeypatch):
+    from agent_tool_result_contract import normalize_agent_tool_result
+    from approved_unity_execution import bind_approved_unity_execution, create_approved_unity_execution_plan
+
+    (tmp_path / "Assets").mkdir()
+    prepared, _ = prepared_request(tmp_path)
+    payload = apply_payload(prepared)
+    guids = {k: str(i) * 32 for i, k in enumerate(
+        ("agent", "otherSession", "otherProject", "replacement", "requested", "unchanged", "dependency"), 1
+    )}
+    payload["remainingDirtyAssets"] = [
+        {"path": f"Assets/{name}.asset", "guid": guid, "attribution": "未确认"} for name, guid in guids.items()
+    ]
+    audit = tmp_path / "approvals.jsonl"
+    rows = []
+    for name, guid in guids.items():
+        observed = {"assetGuid": "a" * 32 if name == "replacement" else guid,
+                    "controllerPath": f"Assets/{name}.asset"}
+        if name == "dependency":
+            observed = {"assetGuid": "a" * 32, "controllerPath": "Assets/Owner.asset", "reference": observed}
+        outcome = normalize_agent_tool_result(
+            {"ok": True, "changed": name != "unchanged", "verified": True, "committed": True,
+             "mutationApplied": name != "unchanged", "readbackVerified": True, "readback": observed},
+            write=True, fallback_summary="Controller edited",
+        )
+        rows.append({"event": "approval_created" if name == "requested" else "approval_applied", "approval": {
+            "projectRoot": str(tmp_path / "elsewhere" if name == "otherProject" else tmp_path),
+            "taskContext": {"sessionId": "elsewhere" if name == "otherSession" else "this-session"},
+            "status": "applied", "executionId": "exec-" + name,
+            "completionOutcome": outcome,
+        }})
+    audit.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "audit_dir", tmp_path)
+    replay = dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: replay)
+    plan = create_approved_unity_execution_plan(
+        {"lane": "approved_write", "projectRoot": str(tmp_path), "sessionId": "this-session",
+         "targetTool": "vrcforge_save_new_scene", "approvalId": "current", "checkpointId": "current"},
+        [(TOOL_NAME, prepared["arguments"])],
+    )
+    with bind_approved_unity_execution(plan):
+        result = dashboard_server.unity_mcp_write_sync(prepared)
+    assets = result["remainingDirtyAssets"]
+    assert assets == result["readback"]["remainingDirtyAssets"]
+    assert assets == result["result"]["payload"]["data"]["remainingDirtyAssets"]
+    assert assets[0] == {**payload["remainingDirtyAssets"][0], "attribution": "本会话 agent 改过", "receiptIds": ["exec-agent"]}
+    assert assets[1:] == payload["remainingDirtyAssets"][1:]
+    assert result["readback"]["agentModifiedRemainingCount"] == 1
+    assert result["readback"]["remainingDirtyAssetCount"] == len(guids)
+    assert "未落盘" in result["summary"]
 
 
 def test_preview_accepts_unity_owned_signed_scene_handle(tmp_path: Path) -> None:
@@ -234,8 +287,9 @@ def test_unity_source_saves_existing_unsaved_scene_without_replacing_it() -> Non
     ).read_text(encoding="utf-8-sig")
     assert 'toolId: "vrc_save_new_scene"' in source
     assert "EditorSceneManager.SaveScene(snapshot.Scene, snapshot.ScenePath, false)" in source
-    assert "AssetDatabase.SaveAssets();" in source[source.index("public static class SaveNewSceneTool"):source.index("public static class SaveCurrentSceneTool")]
-    assert 'saveScope = "scene_and_project_wide_assets"' in source
+    first_tool = source[source.index("public static class SaveNewSceneTool"):source.index("public static class SaveCurrentSceneTool")]
+    assert "AssetDatabase.SaveAssets();" not in first_tool
+    assert 'saveScope = "scene_only"' in first_tool
     assert "NewScene(" not in source
     assert "AssetDatabase.DeleteAsset" not in source
     assert "AssetOrMetaExists" in source

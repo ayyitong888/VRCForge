@@ -22810,6 +22810,29 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
             )
         except AuthoritativeUnityWriteError as exc:
             return {"ok": False, "toolName": tool_name, "error": str(exc)}
+        if tool_name == SAVE_NEW_SCENE_TOOL and isinstance(validated_payload, dict):
+            from scene_asset_save import attribute_remaining_assets
+
+            plan = current_approved_unity_execution()
+            context = plan.diagnostic_context() if plan else {}
+            assets = validated_payload.get("remainingDirtyAssets")
+            if isinstance(assets, list):
+                assets = attribute_remaining_assets(
+                    assets, Path(context.get("projectRoot") or "."), context.get("sessionId") or "",
+                    AGENT_GATEWAY.audit_log_path,
+                )
+                data = {**validated_payload, "remainingDirtyAssets": assets}
+                agent_count = sum(1 for item in assets if item.get("receiptIds"))
+                return {
+                    "summary": f"场景已保存。仍有 {len(assets)} 个已修改资产未落盘，其中 {agent_count} 个有本会话 agent 的写入回执。",
+                    "ok": True, "toolName": tool_name, "remainingDirtyAssets": assets,
+                    "mutationStarted": True, "mutationApplied": True, "committed": True,
+                    "commitState": "committed", "saved": True, "verified": True, "readbackVerified": True,
+                    "readback": {"scenePath": data["scenePath"], "sceneGuid": data["sceneGuid"],
+                                 "remainingDirtyAssetCount": len(assets), "agentModifiedRemainingCount": agent_count,
+                                 "remainingDirtyAssets": assets},
+                    "result": {"exitCode": 0, "stdout": "", "stderr": "", "payload": {"data": data}},
+                }
         if (
             tool_name == ASSET_SAVE_CORE_TOOL and isinstance(validated_payload, dict)
             and validated_payload.get("schema") == "vrcforge.asset_save.v1"
