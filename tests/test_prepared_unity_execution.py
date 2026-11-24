@@ -3,7 +3,6 @@ import math
 import pytest
 
 from prepared_unity_execution import (
-    MAX_PREPARED_CALLS,
     PREPARED_CALLS_KEY,
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
@@ -29,10 +28,15 @@ def test_caller_injected_internal_key_is_rejected():
         install_prepared_calls({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: {}}, [("vrc_x", {})], {})
 
 
-@pytest.mark.parametrize("calls", [[], [("", {})], [("vrc_x", [])], [("vrc_x", {"x": math.nan})], [("vrc_x", {})] * (MAX_PREPARED_CALLS + 1)])
+@pytest.mark.parametrize("calls", [[], [("", {})], [("vrc_x", [])], [("vrc_x", {"x": math.nan})]])
 def test_invalid_or_oversized_calls_are_rejected(calls):
     with pytest.raises(ValueError):
         install_prepared_calls({}, calls, {})
+
+
+def test_prepared_calls_roundtrip_more_than_64_steps():
+    calls = [("vrc_write", {"step": i}) for i in range(65)]
+    assert build_prepared_execution_plan(install_prepared_calls({}, calls, {})) == calls
 
 
 def test_non_json_arguments_or_evidence_are_rejected():

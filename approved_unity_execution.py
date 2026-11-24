@@ -23,7 +23,6 @@ from typing import Any
 
 
 APPROVED_PLAN_SCHEMA = "vrcforge.approved-unity-execution-plan.v1"
-MAX_APPROVED_UNITY_EXECUTION_CALLS = 64
 
 
 class ApprovedUnityExecutionError(RuntimeError):
@@ -74,7 +73,7 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
         start_index: int = 0,
     ) -> None:
         normalized_calls = tuple(_normalize_call(call) for call in calls)
-        if not normalized_calls or len(normalized_calls) > MAX_APPROVED_UNITY_EXECUTION_CALLS:
+        if not normalized_calls:
             raise ValueError("approved Unity execution plan call count is invalid.")
         if (
             not isinstance(start_index, int)
@@ -239,8 +238,6 @@ def _normalized_plan_calls(
     normalized_calls = tuple(_normalize_call(call) for call in calls)
     if not normalized_calls:
         raise ValueError("approved Unity execution plan must contain at least one call.")
-    if len(normalized_calls) > MAX_APPROVED_UNITY_EXECUTION_CALLS:
-        raise ValueError("approved Unity execution plan contains too many calls.")
     return normalized_calls
 
 
@@ -255,8 +252,6 @@ def validate_approved_unity_execution_plan(
     raw_calls = value.get("calls")
     if not isinstance(raw_calls, list) or not raw_calls:
         raise ValueError("approved Unity execution plan calls are invalid.")
-    if len(raw_calls) > MAX_APPROVED_UNITY_EXECUTION_CALLS:
-        raise ValueError("approved Unity execution plan contains too many calls.")
     return _normalized_plan_calls(raw_calls)
 
 

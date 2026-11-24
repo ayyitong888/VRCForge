@@ -166,11 +166,14 @@ def test_plan_allows_cross_thread_claim_and_resumes_from_start_index(tmp_path: P
     assert [tool for _idx, tool, _args in plan.remaining_calls] == ["vrc_third"]
 
 
-def test_approved_plan_has_a_fixed_call_bound() -> None:
-    with pytest.raises(ValueError, match="too many calls"):
-        build_approved_unity_execution_plan(
-            [("vrc_write", {"index": index}) for index in range(65)]
-        )
+def test_approved_plan_consumes_all_65_calls_in_order(tmp_path: Path) -> None:
+    calls = [("vrc_write", {"index": i}) for i in range(65)]
+    stored = build_approved_unity_execution_plan(calls)
+    plan = create_approved_unity_execution_plan(_context(tmp_path), stored)
+    for tool, args in calls:
+        plan.claim(tool, args, tmp_path).complete()
+    assert plan.next_index == 65
+    assert plan.remaining_calls == []
 
 
 def test_approved_write_uses_bound_claim_once_and_rejects_explicit_dict(

@@ -11,7 +11,6 @@ PREPARED_UNITY_EXECUTION_KEY = PREPARED_UNITY_EXECUTION_ARGUMENT_KEY
 PREPARED_UNITY_EXECUTION_SCHEMA = "vrcforge.prepared-unity-execution.v1"
 PREPARED_CALLS_KEY = "calls"
 PREPARED_EVIDENCE_KEY = "evidence"
-MAX_PREPARED_CALLS = 64
 
 
 def _json_copy(value: Any, *, label: str) -> Any:
@@ -23,8 +22,8 @@ def _json_copy(value: Any, *, label: str) -> Any:
 
 
 def _prepared_calls(calls: Any) -> list[dict[str, Any]]:
-    if not isinstance(calls, (list, tuple)) or not 1 <= len(calls) <= MAX_PREPARED_CALLS:
-        raise ValueError(f"Prepared Unity calls must contain 1 to {MAX_PREPARED_CALLS} items.")
+    if not isinstance(calls, (list, tuple)) or not calls:
+        raise ValueError("Prepared Unity calls must contain at least one item.")
     normalized: list[dict[str, Any]] = []
     for item in calls:
         if isinstance(item, tuple) and len(item) == 2:
