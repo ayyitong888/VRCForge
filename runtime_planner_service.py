@@ -5811,6 +5811,8 @@ class RuntimePlannerService:
                 turn_context["skippedQuestions"] = matching_skips
         if ensure_dict(observe.get("skillPolicy")):
             turn_context["skillPolicy"] = dict(ensure_dict(observe.get("skillPolicy")))
+        if ensure_list(observe.get("settledRecoveries")):
+            turn_context["settledRecoveries"] = list(ensure_list(observe.get("settledRecoveries")))
         if activated:
             turn_context["activatedToolDefinitions"] = activated
         marker = NATIVE_RUNTIME_CONTEXT_PREFIX

@@ -70,10 +70,39 @@ export function useCheckpointWorkspaceController({
   const checkpointLoadInflightRef = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => {
+    if (!runtimeConnected || !endpoint) {
+      return;
+    }
+    void loadInterruptedRecoveries(endpoint);
+  }, [runtimeConnected, endpoint, activeProjectPath]);
+
+  useEffect(() => {
     if (activeView === "checkpoints" && runtimeConnected) {
       void loadCheckpoints();
     }
   }, [activeView, runtimeConnected, endpoint, activeProjectPath]);
+
+  function applyInterruptedRecoveriesSnapshot(nextRecoveries: InterruptedApplyRecovery[]) {
+    setInterruptedRecoveries(Array.isArray(nextRecoveries) ? nextRecoveries : []);
+    const recoveryId = recoveryPreview?.recovery?.id;
+    if (recoveryId && !nextRecoveries.some((item) => item.id === recoveryId)) {
+      setRecoveryPreview(null);
+    }
+  }
+
+  async function loadInterruptedRecoveries(target = endpoint) {
+    if (!runtimeConnected || !target) {
+      return;
+    }
+    try {
+      const payload = await fetchInterruptedApplyRecoveries(target, {
+        projectRoot: activeProjectPath || undefined,
+      });
+      applyInterruptedRecoveriesSnapshot(payload.recoveries || []);
+    } catch {
+      // Transient recovery-list polling failures stay non-fatal.
+    }
+  }
 
   async function openCheckpoints() {
     setActiveView("checkpoints");
@@ -426,6 +455,8 @@ export function useCheckpointWorkspaceController({
     adjustmentMessage,
     openCheckpoints,
     loadCheckpoints,
+    loadInterruptedRecoveries,
+    applyInterruptedRecoveriesSnapshot,
     previewCheckpoint,
     restoreCheckpoint,
     previewRecovery,

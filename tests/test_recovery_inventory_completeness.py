@@ -22,7 +22,7 @@ def test_old_active_recovery_is_not_hidden_by_page_or_log_window(tmp_path, newer
     result = service.list_interrupted_apply_recoveries({'includeResolved': True, 'limit': 1})
     assert result['count'] == 1
     assert result['activeCount'] == 1
-    assert result['blockingWrites'] is True
+    assert result['blockingWrites'] is False
 
 
 def test_latest_resolution_still_overrides_old_active_record(tmp_path):

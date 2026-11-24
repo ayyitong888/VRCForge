@@ -19791,15 +19791,28 @@ def parse_log_timestamp(value: Any) -> datetime | None:
     return parse_diagnostic_log_timestamp(value)
 
 
+LAST_RECONCILED_UNITY_KEY: tuple[Any, Any, Any] | None = None
+
+
 async def status_monitor_loop() -> None:
     global CURRENT_UNITY_STATUS
     global LAST_STATUS_CONNECTED
     global LAST_STATUS_FINGERPRINT
+    global LAST_RECONCILED_UNITY_KEY
 
     while True:
         snapshot = await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot)
         fingerprint = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
         connected = bool(snapshot.get("connected"))
+        core_info = snapshot.get("coreInfo") if isinstance(snapshot.get("coreInfo"), Mapping) else {}
+        reconcile_key = (
+            snapshot.get("instance"),
+            core_info.get("instanceId"),
+            core_info.get("sessionToken"),
+        ) if connected else None
+        became_connected_or_reloaded = connected and (
+            LAST_STATUS_CONNECTED is not True or reconcile_key != LAST_RECONCILED_UNITY_KEY
+        )
 
         if fingerprint != LAST_STATUS_FINGERPRINT:
             CURRENT_UNITY_STATUS = snapshot
@@ -19818,6 +19831,20 @@ async def status_monitor_loop() -> None:
                     "instance": snapshot.get("instance"),
                 },
             )
+        if not connected:
+            LAST_RECONCILED_UNITY_KEY = None
+        elif became_connected_or_reloaded:
+            LAST_RECONCILED_UNITY_KEY = reconcile_key
+            if AGENT_GATEWAY.checkpoint_recovery._active_apply_recoveries():
+                reconciled = await asyncio.to_thread(
+                    AGENT_GATEWAY.approval_transactions.reconcile_unsettled_apply_recoveries,
+                    project_root=str(snapshot.get("projectPath") or ""),
+                )
+                if reconciled:
+                    await EVENT_BUS.broadcast(
+                        "agentRecoveries",
+                        AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
+                    )
 
         await asyncio.sleep(DASHBOARD_STATE.status_push_interval_seconds)
 
@@ -31491,6 +31518,217 @@ SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
     ),
 )
 
+def _broadcast_agent_recoveries() -> None:
+    EVENT_BUS.broadcast_from_sync(
+        "agentRecoveries",
+        AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
+    )
+
+
+def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict[str, Any] | None:
+    """Probe connected Unity / disk state to settle one interrupted apply recovery."""
+    project_root = str(recovery.get("projectRoot") or "").strip()
+    target_tool = str(recovery.get("targetTool") or "").strip()
+    hint = recovery.get("readbackHint") if isinstance(recovery.get("readbackHint"), Mapping) else {}
+    job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id") or "").strip().lower()
+
+    if project_root and Path(project_root).is_dir():
+        try:
+            unity_status = UNITY_STATUS.build_unity_status_snapshot(project_root=Path(project_root))
+        except Exception:  # noqa: BLE001
+            return None
+        if unity_status.get("connected") is not True:
+            return None
+
+    base_params: dict[str, Any] = {"projectPath": project_root} if project_root else {}
+
+    if (recovery.get("importOperation") or target_tool == "vrcforge_import_outfit_package") and job_id:
+        try:
+            settings = load_dashboard_settings(build_agent_connection_request(base_params))
+            status_payload = ensure_dict_payload(
+                extract_tool_result_payload(
+                    invoke_unity_mcp(
+                        settings,
+                        "vrc_import_unitypackage",
+                        {"jobId": job_id},
+                        execution_context={"lane": APP_UNITYPACKAGE_IMPORT_POLL_LANE},
+                    )
+                ),
+                "UnityPackage import status",
+            )
+            status_payload.setdefault("ok", True)
+        except Exception:  # noqa: BLE001
+            return None
+        raw_state = str(status_payload.get("status") or "").strip().casefold()
+        if status_payload.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
+            return {"status": "pending", "jobId": job_id, "readback": status_payload}
+        if status_payload.get("ok") is True and raw_state == "completed":
+            from unity_import_recovery import verify_interrupted_package_import, release_verified_import_sources
+            try:
+                proof = verify_interrupted_package_import(
+                    recovery,
+                    dict(status_payload),
+                    audit_path=AGENT_GATEWAY.approval_transactions._ports.audit_log_path(),
+                    runtime_path=AGENT_GATEWAY.approval_transactions._ports.audit_log_path().with_name("runtime-runs.jsonl"),
+                )
+                release_verified_import_sources(
+                    recovery,
+                    AGENT_GATEWAY.approval_transactions._ports.audit_log_path(),
+                )
+                return {
+                    "status": "partial",
+                    "resolution": "verified_partial_import",
+                    "readback": proof,
+                    "what": "Verified partial UnityPackage import after Unity reconnected.",
+                    "why": "The package commit is verified on disk/Unity, while post-import steps remain incomplete.",
+                    "next": "Run refresh or continue remaining workflow steps if needed.",
+                }
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "status": "unknown",
+                    "needsUserAttention": True,
+                    "reason": f"Package import readback could not verify integrity: {exc}",
+                    "readback": status_payload,
+                }
+        if raw_state in {"cancelled", "rejected", "not_started"} and status_payload.get("mutationStarted") is False:
+            return {"status": "not_executed", "readback": status_payload}
+        return {
+            "status": "unknown",
+            "needsUserAttention": True,
+            "reason": str(status_payload.get("error") or "Package import state after interruption could not be confirmed."),
+            "readback": status_payload,
+        }
+
+    if target_tool == "vrcforge_setup_outfit" and job_id and project_root:
+        try:
+            setup_status = get_setup_outfit_status_sync({"projectPath": project_root, "jobId": job_id})
+        except Exception:  # noqa: BLE001
+            return None
+        raw_state = str(setup_status.get("status") or "").strip().casefold()
+        if setup_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
+            return {"status": "pending", "jobId": job_id, "readback": setup_status}
+        if setup_status.get("ok") is True and raw_state == "completed":
+            return {"status": "done", "readback": setup_status}
+        if setup_status.get("mutationStarted") is False and raw_state in {"cancelled", "rejected", "not_started", "failed"}:
+            return {"status": "not_executed", "readback": setup_status}
+        return {
+            "status": "unknown",
+            "needsUserAttention": True,
+            "reason": str(setup_status.get("error") or "Setup Outfit job state could not be confirmed."),
+            "readback": setup_status,
+        }
+
+    if target_tool == "vrcforge_gesture_manager_enter_play_mode" and project_root:
+        avatar_path = str(recovery.get("avatarPath") or hint.get("avatarPath") or hint.get("avatar_path") or "").strip("/")
+        try:
+            gm_status = read_gesture_manager_status_sync({"projectPath": project_root, "avatarPath": avatar_path})
+        except Exception:  # noqa: BLE001
+            return None
+        if gm_status.get("enterPlayModePending") is True:
+            return {"status": "pending", "readback": gm_status}
+        if gm_status.get("ok") is True and gm_status.get("isPlayMode") is True:
+            managers = gm_status.get("managers") if isinstance(gm_status.get("managers"), list) else []
+            if any(isinstance(m, Mapping) and m.get("moduleConnected") is True for m in managers):
+                return {"status": "done", "readback": gm_status}
+        if gm_status.get("ok") is True and gm_status.get("isPlayMode") is False and gm_status.get("enterPlayModePending") is False:
+            return {"status": "not_executed", "readback": gm_status}
+        return {
+            "status": "unknown",
+            "needsUserAttention": True,
+            "reason": str(gm_status.get("error") or "Gesture Manager state after Play Mode transition is ambiguous."),
+            "readback": gm_status,
+        }
+
+    if job_id and project_root:
+        try:
+            settings = load_dashboard_settings(build_agent_connection_request(base_params))
+            job_status = ensure_dict_payload(
+                extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
+                "poll job",
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        raw_state = str(job_status.get("status") or "").strip().casefold()
+        if job_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress", "initializing_sdk"}:
+            return {"status": "pending", "jobId": job_id, "readback": job_status}
+        if job_status.get("ok") is True and raw_state in {"completed", "done"}:
+            return {"status": "done", "readback": job_status}
+        if job_status.get("mutationStarted") is False:
+            return {"status": "not_executed", "readback": job_status}
+        return {
+            "status": "unknown",
+            "needsUserAttention": True,
+            "reason": str(job_status.get("error") or "Async job did not complete cleanly."),
+            "readback": job_status,
+        }
+
+    go_path = str(hint.get("gameObjectPath") or hint.get("game_object_path") or hint.get("objectPath") or hint.get("object_path") or "").strip()
+    if project_root and go_path:
+        if target_tool == "vrcforge_set_gameobject_active" and isinstance(hint.get("active", hint.get("isActive")), bool):
+            expected_active = bool(hint.get("active", hint.get("isActive")))
+            try:
+                go = get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
+            except Exception:  # noqa: BLE001
+                return None
+            if not go.get("ok"):
+                return {
+                    "status": "unknown",
+                    "needsUserAttention": True,
+                    "reason": f"Target GameObject '{go_path}' was not found during auto-readback.",
+                    "readback": go,
+                }
+            if isinstance(go.get("activeSelf"), bool):
+                return {
+                    "status": "done" if go["activeSelf"] is expected_active else "not_executed",
+                    "readback": go,
+                }
+        if target_tool in {"vrcforge_delete_gameobject"}:
+            try:
+                go = get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
+            except Exception:  # noqa: BLE001
+                return None
+            return {
+                "status": "not_executed" if go.get("ok") else "done",
+                "readback": go,
+            }
+        comp_type = str(hint.get("componentType") or "").strip()
+        prop_path = str(hint.get("propertyPath") or hint.get("serializedPropertyPath") or "").strip()
+        if comp_type and prop_path and "value" in hint:
+            prop_params: dict[str, Any] = {
+                "projectPath": project_root,
+                "gameObjectPath": go_path,
+                "componentType": comp_type,
+                "componentIndex": int(hint.get("componentIndex") or 0),
+                ("propertyPath" if "propertyPath" in hint else "serializedPropertyPath"): prop_path,
+            }
+            try:
+                prop_read = read_component_property_sync(prop_params)
+            except Exception:  # noqa: BLE001
+                return None
+            if not prop_read.get("ok"):
+                return {
+                    "status": "unknown",
+                    "needsUserAttention": True,
+                    "reason": str(prop_read.get("error") or f"Could not read back {comp_type}.{prop_path} on '{go_path}'."),
+                    "readback": prop_read,
+                }
+            actual_val = prop_read.get("value")
+            if actual_val == hint["value"]:
+                return {"status": "done", "readback": prop_read}
+            return {
+                "status": "unknown",
+                "needsUserAttention": True,
+                "reason": f"Current property value on '{go_path}' ({actual_val!r}) does not match expected write.",
+                "readback": prop_read,
+            }
+
+    return {
+        "status": "unknown",
+        "needsUserAttention": True,
+        "reason": f"Auto-readback could not verify post-write state for {target_tool or 'interrupted write'}.",
+    }
+
+
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_project_root_resolver = lambda: DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
 AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_unity_checkpoint_sync
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = prepare_unity_checkpoint_restore_sync
@@ -31498,6 +31736,8 @@ AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = reload_unity_chec
 AGENT_GATEWAY.checkpoint_recovery.scene_precision_rollback_handler = rollback_unity_scene_precision_sync
 AGENT_GATEWAY.approval_transactions.auto_approval_reviewer = _review_auto_approval
 AGENT_GATEWAY.approval_transactions.scoped_approval_reviewer = _review_auto_approval
+AGENT_GATEWAY.approval_transactions.recovery_readback_probe = _probe_interrupted_apply_recovery_readback
+AGENT_GATEWAY.approval_transactions.on_recovery_changed = _broadcast_agent_recoveries
 AGENT_GATEWAY.shell.bind_auto_reviewer(lambda evidence: review_auto_shell(evidence, _request_approval_review))
 
 register_agent_gateway_tools()

@@ -305,14 +305,12 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertFalse(failed["ok"])
             self.assertEqual(failed["status"], "failed")
 
-            # finally 分支必须清空登记表；后续写只会被 recovery 记录挡下
-            # （blocked_recovery），而不是被幽灵在飞写挡下。
+            # finally 分支必须清空登记表；后续写不会被幽灵在飞写或恢复锁定挡下。
             self.assertEqual(gateway._in_flight_apply_writes, {})
 
             retry_id = approved_apply_request(gateway, "vrcforge_test_failing_write", project)
-            blocked = gateway.approval_transactions.apply_approved({"approval_id": retry_id})
-            self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["status"], "blocked_recovery")
+            retried = gateway.approval_transactions.apply_approved({"approval_id": retry_id})
+            self.assertIn(retried["status"], {"not_executed", "unknown"})
 
     def test_apply_transition_io_failure_restores_retryable_approval(self) -> None:
         for failing_method in ("append_audit", "runtime_runs.append"):

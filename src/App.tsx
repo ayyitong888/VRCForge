@@ -45,6 +45,7 @@ import { DesktopTitlebar } from "./components/workspace/desktop-titlebar";
 import { DoctorWorkspace } from "./components/doctor/doctor-workspace";
 import { ComputerUseActivitySurface } from "./components/runtime/computer-use-activity-surface";
 import { CheckpointWorkspace } from "./components/checkpoints/checkpoint-workspace";
+import { RecoveryAttentionBanner } from "./components/checkpoints/recovery-attention-banner";
 import { SettingsWorkspace } from "./components/settings/settings-workspace";
 import { SETTINGS_SEARCH_ENTRIES, type SettingsSearchSelection } from "./lib/settings-search";
 import { CheckpointQuotaNotice } from "./components/settings/checkpoint-quota-notice";
@@ -1472,6 +1473,8 @@ export default function App() {
     adjustmentMessage,
     openCheckpoints,
     loadCheckpoints,
+    loadInterruptedRecoveries,
+    applyInterruptedRecoveriesSnapshot,
     previewCheckpoint,
     restoreCheckpoint,
     previewRecovery,
@@ -2279,6 +2282,7 @@ export default function App() {
       "agentProgress",
       "agentQuestions",
       "agentPermission",
+      "agentRecoveries",
       "agentRuntimeCancel",
       "agentRuntimeQueue",
       "agentRuntimeRuns",
@@ -2354,6 +2358,17 @@ export default function App() {
         const questions = Array.isArray(payload?.questions) ? payload.questions : payload?.question ? [payload.question] : [];
         notifyPendingAgentQuestions(questions);
         questions.forEach((question) => upsertAgentQuestion(question, true));
+      }
+      if (eventType === "agentRecoveries") {
+        const payload = event.payload?.payload as { recoveries?: typeof interruptedRecoveries } | undefined;
+        if (Array.isArray(payload?.recoveries)) {
+          applyInterruptedRecoveriesSnapshot(payload.recoveries);
+        } else {
+          void loadInterruptedRecoveries();
+        }
+      }
+      if (eventType === "unity_status") {
+        void loadInterruptedRecoveries();
       }
       if (bootstrapEvents.has(eventType)) {
         scheduleBootstrapRefresh();
@@ -4380,6 +4395,14 @@ export default function App() {
               onDismiss={dismissTransientFailure}
             />
           ) : null}
+
+          <RecoveryAttentionBanner
+            recoveries={interruptedRecoveries}
+            busyId={recoveryBusyId}
+            onRestoreRecovery={(recoveryId) => void restoreRecovery(recoveryId)}
+            onResolveRecovery={(recoveryId) => void resolveRecovery(recoveryId)}
+            onOpenCheckpoints={() => void openCheckpoints()}
+          />
 
           {activeView === "doctor" ? (
             <DoctorWorkspace

@@ -105,7 +105,8 @@ export function CheckpointWorkspace({
                   recoveryBusyId === recovery.id ||
                   recoveryBusyId.endsWith(`:${recovery.id}`) ||
                   recoveryBusyId.startsWith(`${recovery.id}:`);
-                const status = recovery.status || "needs_recovery";
+                const status = recovery.status || "unknown";
+                const targets = Array.isArray(recovery.affectedTargets) ? recovery.affectedTargets.join(", ") : "";
                 return (
                   <div
                     key={recovery.id}
@@ -116,12 +117,25 @@ export function CheckpointWorkspace({
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="min-w-0 flex-1 truncate font-mono text-xs">{recovery.id}</span>
-                      <Badge tone={status === "applying" ? "warn" : status === "needs_recovery" ? "danger" : "muted"} className="h-6 shrink-0">
+                      <Badge
+                        tone={
+                          status === "applying" || status === "pending" || status === "unknown"
+                            ? "warn"
+                            : status === "rollback_failed" || status === "restore_failed" || status === "needs_recovery" || recovery.needsUserAttention
+                              ? "danger"
+                              : "muted"
+                        }
+                        className="h-6 shrink-0"
+                      >
                         {status}
                       </Badge>
                       {busy ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" /> : null}
                     </div>
                     <div className="truncate text-xs text-muted-foreground">{recovery.targetTool || "-"}</div>
+                    {targets ? <div className="truncate text-xs text-muted-foreground">{targets}</div> : null}
+                    {recovery.autoReconcileReason ? (
+                      <div className="truncate text-xs text-destructive">{recovery.autoReconcileReason}</div>
+                    ) : null}
                     <div className="truncate font-mono text-xs text-muted-foreground">{recovery.checkpointId || "-"}</div>
                     <div className="flex min-w-0 flex-wrap gap-1.5">
                       <Button

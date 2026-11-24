@@ -132,7 +132,7 @@ def release_verified_import_sources(recovery: dict, audit_path: Path) -> dict:
     never appear in ownedFiles and are never cleanup candidates.
     """
     from prepared_archive_imports import cleanup_owned_zip_materialization
-    _require(recovery.get("status") == "resolved" and recovery.get("resolution") == "verified_partial_import"
+    _require(recovery.get("status") in {"resolved", "partial"} and recovery.get("resolution") == "verified_partial_import"
              and (recovery.get("resultSummary") or {}).get("verified") is True, "Source owner has not finished verification.")
     journal = load_import_operation_journal(recovery, audit_path)
     if journal is None:
@@ -178,7 +178,7 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     # Old direct-import incidents keep their exact host receipt contract. New
     # facade callers enter by their host-sealed operation, never a tool allowlist.
     _require(journal is not None or recovery.get("targetTool") == "vrcforge_import_outfit_package", "Not a sealed package-import recovery.")
-    _require(recovery.get("status") == "needs_recovery" and recovery.get("resolution") == "write_failed_after_checkpoint"
+    _require(recovery.get("status") in {"unknown", "pending", "needs_recovery"} and recovery.get("resolution") in {"write_failed_after_checkpoint", "write_pending"}
              and not recovery.get("restoreAttemptCount") and not recovery.get("restoreSafetyCheckpointId")
              and not recovery.get("restoreSafetyCheckpointIds"), "Recovery already entered another recovery or restore flow.")
     approval_id = recovery.get("approvalId")

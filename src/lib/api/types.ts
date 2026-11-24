@@ -418,6 +418,14 @@ export type InterruptedApplyRecovery = {
   error?: string;
   resolvedAt?: string;
   note?: string;
+  affectedTargets?: string[];
+  needsUserAttention?: boolean;
+  autoReconcileStatus?: string;
+  autoReconcileReason?: string;
+  what?: string;
+  why?: string;
+  next?: unknown;
+  blockingWrites?: boolean;
 };
 
 export type InterruptedApplyRecoveryPreview = {

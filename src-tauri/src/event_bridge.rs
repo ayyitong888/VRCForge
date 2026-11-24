@@ -806,6 +806,7 @@ pub(crate) fn desktop_backend_event_allowed(event_type: &str) -> bool {
             | "agentProgress"
             | "agentQuestions"
             | "agentPermission"
+            | "agentRecoveries"
             | "agentRuntimeCancel"
             | "agentRuntimeDelta"
             | "agentRuntimeQueue"

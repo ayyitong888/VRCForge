@@ -138,7 +138,7 @@ def test_production_recovery_finish_keeps_original_approval_failed_and_enforces_
     assert service._ports.state.approvals["approval"]["status"] == "failed"
     assert receipt.package.exists()
     if gate == "success":
-        assert resolved[0]["status"] == "resolved"
+        assert resolved[0]["status"] == "partial"
         assert resolved[0]["resolution"] == "verified_partial_import"
         assert resolved[0]["resultSummary"]["workflowComplete"] is False
         assert gateway.checkpoint_recovery._active_apply_recoveries() == []

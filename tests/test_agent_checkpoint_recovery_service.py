@@ -137,7 +137,7 @@ def test_apply_recovery_replays_unicode_separators_and_partial_updates(tmp_path:
 
     service = gateway.checkpoint_recovery
     active = service.list_interrupted_apply_recoveries()
-    assert active["blockingWrites"] is True
+    assert active["blockingWrites"] is False
     assert active["activeCount"] == 1
     assert [item["id"] for item in active["recoveries"]] == ["active"]
     assert active["recoveries"][0]["reason"] == "Line one\u2028Line two"

@@ -268,7 +268,14 @@ LOCAL_STATE_CHECKPOINT_TARGETS = {
     "vrcforge_uninstall_skill_package",
     "vrcforge_write_path_to_skill",
 }
-APPLY_RECOVERY_ACTIVE_STATUSES = {"applying", "needs_recovery", "restore_failed"}
+APPLY_RECOVERY_ACTIVE_STATUSES = {
+    "applying",
+    "pending",
+    "unknown",
+    "needs_recovery",
+    "restore_failed",
+    "rollback_failed",
+}
 APPLY_RECOVERY_EXEMPT_WRITE_TARGETS = {
     "vrcforge_restore_checkpoint",
     "vrcforge_resolve_interrupted_apply_recovery",
@@ -1099,6 +1106,8 @@ class AgentGateway:
                 ),
                 approval=CheckpointApprovalRecoveryPorts(
                     apply_recovery_blocks_writes=lambda recovery: self.approval_transactions._apply_recovery_blocks_writes(recovery),
+                    apply_recovery_is_active=lambda recovery: self.approval_transactions._is_unsettled_apply_recovery(recovery),
+                    notify_recovery_changed=lambda: self.approval_transactions._notify_recovery_changed(),
                     create_pre_write_checkpoint=lambda approval, arguments: self.approval_transactions._create_pre_write_checkpoint(
                         approval, arguments
                     ),
@@ -4639,16 +4648,6 @@ class AgentGateway:
             "writeFailure": external_write_failure_view(error_object),
             **guidance,
         }
-        if error_object.get("errorCode") == "blocked_by_interrupted_apply_recovery":
-            # The rejected operation did not mutate; these belong to the earlier
-            # operation that blocks it, not a newly created recovery record.
-            guidance = ensure_dict(error_object.get("details"))
-            for key in ("blockingRecoveries", "recoveryDiscovery", "nextAction"):
-                if key in guidance:
-                    payload[key] = guidance[key]
-            if guidance.get("nextAction"):
-                error_object["nextAction"] = guidance["nextAction"]
-                payload["writeFailure"] = external_write_failure_view(error_object)
         payload["outcome"] = normalize_agent_tool_result(
             payload,
             fallback_summary="External write preparation failed.",
@@ -7931,6 +7930,12 @@ class AgentGateway:
                 planner_observe["activeTodo"] = self.list_agent_progress(
                     limit=AGENT_GOAL_MAX_ITEMS, session_id=session_id, project_root=project_root, exact_scope=True,
                 )["items"]
+                settled_recoveries = self.approval_transactions.consume_settled_recovery_notices(
+                    project_root=project_root,
+                    session_id=session_id,
+                )
+                if settled_recoveries:
+                    planner_observe["settledRecoveries"] = settled_recoveries
             if pending_legacy_steer_ids:
                 consumed_steer_input_ids.extend(pending_legacy_steer_ids)
                 self._settle_async_question_steers(
@@ -11367,17 +11372,6 @@ class AgentGateway:
         """Serialize direct local-state writes with checkpoint/recovery I/O."""
 
         with self._checkpoint_storage_lock:
-            active = [
-                recovery
-                for recovery in self.checkpoint_recovery._active_apply_recoveries()
-                if str(recovery.get("targetTool") or "")
-                in LOCAL_STATE_CHECKPOINT_TARGETS
-            ]
-            if active:
-                raise AgentGatewayError(
-                    "A skill-package recovery is active. Restore or resolve it before changing local skill state.",
-                    status_code=409,
-                )
             yield
 
     @staticmethod

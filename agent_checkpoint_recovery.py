@@ -28,6 +28,7 @@ from agent_command_safety import (
 from execution_target import is_lexical_path_within
 from agent_gateway import (
     ADJUSTMENT_CHECKPOINT_TARGETS,
+    APPLY_RECOVERY_ACTIVE_STATUSES,
     APPLY_RECOVERY_SCHEMA,
     AgentGatewayConfig,
     AgentGatewayError,
@@ -116,6 +117,8 @@ class CheckpointApprovalRecoveryPorts:
     create_pre_write_checkpoint: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any] | None]
     finish_apply_recovery: Callable[..., dict[str, Any]]
     resolve_apply_recoveries_for_checkpoint: Callable[..., list[dict[str, Any]]]
+    apply_recovery_is_active: Callable[[dict[str, Any]], bool] | None = None
+    notify_recovery_changed: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -925,7 +928,7 @@ class AgentCheckpointRecoveryService:
                 recovery for recovery in recoveries
                 if normalize_filesystem_path(str(recovery.get("projectRoot") or "")) == normalized
             ]
-        active = [recovery for recovery in recoveries if self._ports.approval.apply_recovery_blocks_writes(recovery)]
+        active = [recovery for recovery in recoveries if self._recovery_is_unsettled(recovery)]
         total_count = len(recoveries)
         recoveries = recoveries[:limit]
         return {
@@ -936,7 +939,7 @@ class AgentCheckpointRecoveryService:
             "totalCount": total_count,
             "hasMore": total_count > len(recoveries),
             "activeCount": len(active),
-            "blockingWrites": bool(active),
+            "blockingWrites": False,
             "restoreTool": "vrcforge_restore_checkpoint",
             "resolveTool": "vrcforge_resolve_interrupted_apply_recovery",
         }
@@ -965,7 +968,7 @@ class AgentCheckpointRecoveryService:
             "schema": APPLY_RECOVERY_SCHEMA,
             "recovery": recovery,
             "checkpointPreview": checkpoint_preview,
-            "blockingWrites": self._ports.approval.apply_recovery_blocks_writes(recovery),
+            "blockingWrites": False,
             "restoreRequest": {
                 "targetTool": "vrcforge_restore_checkpoint",
                 "arguments": {
@@ -1040,7 +1043,7 @@ class AgentCheckpointRecoveryService:
         recovery = self._select_apply_recovery(params, include_resolved=True)
         if not recovery:
             return {"ok": False, "schema": APPLY_RECOVERY_SCHEMA, "error": "interrupted apply recovery was not found."}
-        if not self._ports.approval.apply_recovery_blocks_writes(recovery):
+        if not self._recovery_is_unsettled(recovery):
             return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "already_resolved", "recovery": recovery}
         resolution_note = str(
             params.get("note")
@@ -1432,8 +1435,17 @@ class AgentCheckpointRecoveryService:
                 diagnostic,
             ][-20:]
             blocked = zero_count >= RESTORE_ATTEMPT_LIMIT
+            reason_text = str(result.get("error") or result.get("failureSummary") or "Rollback failed.").strip()
             saved = self._persist_restore_policy(
                 latest,
+                status="rollback_failed",
+                needsUserAttention=True,
+                autoReconcileStatus="rollback_failed",
+                autoReconcileReason=reason_text,
+                blockingWrites=False,
+                what="Checkpoint rollback failed.",
+                why=reason_text,
+                next="Inspect the affected target(s) in Unity and resolve or restore manually; other writes are not blocked.",
                 restoreAttemptCount=count,
                 zeroEffectConsecutiveFailures=zero_count,
                 zeroEffectAutoLaunchBlocked=blocked,
@@ -1444,6 +1456,12 @@ class AgentCheckpointRecoveryService:
                 },
                 restoreFailureDiagnostics=diagnostics,
             )
+            notifier = getattr(self._ports.approval, "notify_recovery_changed", None)
+            if callable(notifier):
+                try:
+                    notifier()
+                except Exception:  # noqa: BLE001 - UI notification cannot break restore receipt.
+                    pass
             result["recovery"] = saved
             result["restoreAttemptCount"] = count
             result["zeroEffectConsecutiveFailures"] = zero_count
@@ -1919,7 +1937,7 @@ class AgentCheckpointRecoveryService:
         }
         saved = self._ports.approval.finish_apply_recovery(
             updated,
-            status="needs_recovery",
+            status="unknown",
             resolution="restore_attempt_prepared",
             note="Current state was checkpointed before this restore attempt; the safety checkpoint is retained in the recovery ledger.",
             result_summary={
@@ -4630,6 +4648,12 @@ class AgentCheckpointRecoveryService:
             flush_and_fsync(handle)
         return payload
 
+    def _recovery_is_unsettled(self, recovery: dict[str, Any]) -> bool:
+        checker = getattr(self._ports.approval, "apply_recovery_is_active", None)
+        if callable(checker):
+            return bool(checker(recovery))
+        return str(recovery.get("status") or "") in APPLY_RECOVERY_ACTIVE_STATUSES
+
     def _coalesced_apply_recoveries(self, *, include_resolved: bool = False) -> list[dict[str, Any]]:
         states: dict[str, dict[str, Any]] = {}
         # Unresolved recoveries remain authoritative regardless of log age.
@@ -4639,11 +4663,11 @@ class AgentCheckpointRecoveryService:
                 continue
             previous = states.get(recovery_id, {})
             merged = {**previous, **entry}
-            merged["blockingWrites"] = self._ports.approval.apply_recovery_blocks_writes(merged)
+            merged["blockingWrites"] = False
             states[recovery_id] = merged
         recoveries = list(states.values())
         if not include_resolved:
-            recoveries = [recovery for recovery in recoveries if self._ports.approval.apply_recovery_blocks_writes(recovery)]
+            recoveries = [recovery for recovery in recoveries if self._recovery_is_unsettled(recovery)]
         return sorted(
             recoveries,
             key=lambda item: str(item.get("updatedAt") or item.get("createdAt") or ""),

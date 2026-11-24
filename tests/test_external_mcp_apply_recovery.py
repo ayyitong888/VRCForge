@@ -306,15 +306,11 @@ def test_external_active_recovery_project_gate_and_exempt_rule(monkeypatch, tmp_
     _register(service, name, checkpoint=False)
     prepared = _prepared(service, name, project_a)
     calls = {"handler": 0, "checkpoint": 0}
-    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args: calls.__setitem__("handler", 1) or _receipt())
+    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args, **_kwargs: calls.__setitem__("handler", 1) or {**_receipt(), "status": "done"})
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_args: calls.__setitem__("checkpoint", 1))
-    if scope in {"same", "global"}:
-        with pytest.raises(AgentGatewayError, match="previous write did not finish"):
-            service.execute_prepared_external_mcp_write(prepared)
-        assert calls == {"handler": 0, "checkpoint": 0}
-    else:
-        assert service.execute_prepared_external_mcp_write(prepared)["ok"] is True
-        assert calls["handler"] == 1
+    result = service.execute_prepared_external_mcp_write(prepared)
+    assert result["status"] == "done"
+    assert calls["handler"] == 1
 
 
 def test_external_recovery_tool_remains_exempt(monkeypatch, tmp_path: Path) -> None:

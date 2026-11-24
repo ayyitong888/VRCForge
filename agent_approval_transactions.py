@@ -729,6 +729,176 @@ def _confirmed_no_write_failure(facts: Mapping[str, Any]) -> bool:
     )
 
 
+_ASSET_PATH_KEYS = (
+    "assetPath", "asset_path",
+    "materialAssetPath", "material_asset_path",
+    "controllerPath", "controller_path",
+    "clipPath", "clip_path",
+    "textureAssetPath", "texture_asset_path",
+    "prefabPath", "prefab_path",
+    "scenePath", "scene_path",
+    "packagePath", "package_path",
+    "unityPackagePath", "unity_package_path",
+    "destinationPath", "destination_path",
+    "targetAssetPath", "target_asset_path",
+    "filePath", "file_path", "path",
+)
+_OBJECT_TARGET_KEYS = (
+    "gameObjectPath", "game_object_path",
+    "objectPath", "object_path",
+    "parentPath", "parent_path",
+    "avatarPath", "avatar_path",
+    "rendererPath", "renderer_path",
+    "globalObjectId", "global_object_id",
+)
+
+
+def _norm_target_token(value: Any) -> str:
+    text = str(value or "").strip().replace("\\", "/")
+    while "//" in text:
+        text = text.replace("//", "/")
+    return text.strip("/").casefold()
+
+
+def _extract_target_buckets_and_display(
+    arguments: Mapping[str, Any] | None,
+) -> tuple[dict[str, set[str]], list[str]]:
+    args = arguments if isinstance(arguments, Mapping) else {}
+    nested = args.get("arguments")
+    if not isinstance(nested, Mapping):
+        nested = args.get("params")
+    sources: list[Mapping[str, Any]] = [args]
+    if isinstance(nested, Mapping):
+        sources.append(nested)
+    buckets: dict[str, set[str]] = {"assets": set(), "objects": set(), "jobs": set()}
+    display: list[str] = []
+    seen_display: set[str] = set()
+
+    def _add(bucket: str, raw_val: Any) -> None:
+        if not isinstance(raw_val, str):
+            return
+        raw_text = raw_val.strip().replace("\\", "/")
+        if not raw_text:
+            return
+        norm = _norm_target_token(raw_text)
+        if not norm:
+            return
+        buckets[bucket].add(norm)
+        if raw_text not in seen_display and len(display) < 20:
+            seen_display.add(raw_text)
+            display.append(raw_text)
+
+    for src in sources:
+        for key in _ASSET_PATH_KEYS:
+            _add("assets", src.get(key))
+        for key in _OBJECT_TARGET_KEYS:
+            _add("objects", src.get(key))
+        for key in ("jobId", "job_id"):
+            _add("jobs", src.get(key))
+        expected_assets = src.get("expectedAssetPaths")
+        if isinstance(expected_assets, list):
+            for item in expected_assets[:50]:
+                _add("assets", item)
+        for seq_key, item_key in (
+            ("assignments", "materialAssetPath"),
+            ("clips", "clipPath"),
+            ("edits", "motionClipPath"),
+        ):
+            seq = src.get(seq_key)
+            if isinstance(seq, list):
+                for row in seq[:50]:
+                    if isinstance(row, Mapping):
+                        _add("assets", row.get(item_key))
+        exec_target = src.get("executionTarget")
+        if isinstance(exec_target, Mapping):
+            scene = exec_target.get("scene")
+            if isinstance(scene, Mapping):
+                _add("assets", scene.get("assetPath"))
+            avatar = exec_target.get("avatar")
+            if isinstance(avatar, Mapping):
+                _add("objects", avatar.get("exactHierarchyPath"))
+            obj = exec_target.get("object")
+            if isinstance(obj, Mapping):
+                _add("objects", obj.get("hierarchyPath"))
+                _add("objects", obj.get("globalObjectId"))
+    return buckets, display
+
+
+def _extract_recovery_affected_targets(target_tool: str, arguments: Mapping[str, Any] | None) -> list[str]:
+    _, display = _extract_target_buckets_and_display(arguments)
+    if display:
+        return display
+    tool = str(target_tool or "").strip()
+    return [tool] if tool else []
+
+
+def _build_recovery_readback_hint(target_tool: str, arguments: Mapping[str, Any] | None) -> dict[str, Any]:
+    args = arguments if isinstance(arguments, Mapping) else {}
+    nested = args.get("arguments")
+    merged: dict[str, Any] = dict(args)
+    if isinstance(nested, Mapping):
+        merged = {**nested, **args}
+    hint: dict[str, Any] = {}
+    if target_tool:
+        hint["targetTool"] = target_tool
+    scalar_keys = (
+        "projectPath", "projectRoot",
+        *_ASSET_PATH_KEYS,
+        *_OBJECT_TARGET_KEYS,
+        "componentType", "componentIndex", "propertyPath", "serializedPropertyPath",
+        "jobId", "job_id", "active", "isActive", "name", "newName",
+        "shaderName", "value", "enabled",
+    )
+    for key in scalar_keys:
+        if key not in merged:
+            continue
+        val = merged[key]
+        if isinstance(val, (str, bool, int, float)):
+            hint[key] = val[:400] if isinstance(val, str) else val
+    expected_assets = merged.get("expectedAssetPaths")
+    if isinstance(expected_assets, list):
+        hint["expectedAssetPaths"] = [str(item)[:300] for item in expected_assets[:50] if isinstance(item, str) and item.strip()]
+    exec_target = merged.get("executionTarget")
+    if isinstance(exec_target, Mapping):
+        hint["executionTarget"] = copy.deepcopy(dict(exec_target))
+    return redact_sensitive(hint)
+
+
+def _extract_live_job_id(*mappings: Any) -> str:
+    for item in mappings:
+        if not isinstance(item, Mapping):
+            continue
+        for src in (
+            item,
+            item.get("result") if isinstance(item.get("result"), Mapping) else None,
+            item.get("unityJobState") if isinstance(item.get("unityJobState"), Mapping) else None,
+            item.get("outcome") if isinstance(item.get("outcome"), Mapping) else None,
+            item.get("rawResult") if isinstance(item.get("rawResult"), Mapping) else None,
+        ):
+            if not isinstance(src, Mapping):
+                continue
+            raw_id = src.get("jobId") or src.get("job_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                return raw_id.strip()[:128]
+    return ""
+
+
+def _failure_has_active_job(failure_result: Any, write_failure: Mapping[str, Any]) -> str:
+    job_id = _extract_live_job_id(failure_result, write_failure)
+    if not job_id:
+        return ""
+    if write_failure.get("mutationStarted") is False:
+        return ""
+    if isinstance(failure_result, Mapping):
+        status = str(failure_result.get("status") or "").strip().casefold()
+        if status in {"cancelled", "rejected", "not_executed", "rolled_back"}:
+            return ""
+        job_state = failure_result.get("unityJobState")
+        if isinstance(job_state, Mapping) and job_state.get("startedForThisJob") is False:
+            return ""
+    return job_id
+
+
 def _confirmed_atomic_rollback_failure(result: Any, facts: Mapping[str, Any] | None = None) -> bool:
     """Accept only explicit, consistent domain restoration facts; never execute recovery."""
     if not isinstance(result, Mapping):
@@ -872,75 +1042,7 @@ class ApprovalTransactionPorts:
     require_writable_session: Callable[[str], None] | None = None
 
 
-def _blocked_recovery_failure_facts(applied: Mapping[str, Any]) -> dict[str, Any]:
-    error = str(applied.get("error") or "A previous write needs recovery.")
-    recovery = applied.get("recovery")
-    recovery = recovery if isinstance(recovery, Mapping) else {}
-    recovery_id = str(recovery.get("id") or "").strip()
-    next_action = (
-        f"Inspect recovery {recovery_id} with vrcforge_preview_interrupted_apply_recovery, "
-        "then choose an approved restore or explicit resolution. Do not retry this blocked write."
-        if recovery_id
-        else "Inspect the active recovery with vrcforge_list_interrupted_apply_recoveries and preview it before choosing restore or explicit resolution. Do not retry this blocked write."
-    )
-    next_actions = [
-        "Inspect the blocking recovery and its checkpoint preview before choosing a recovery action.",
-        "Do not retry this write until the blocking recovery has been resolved.",
-    ]
-    return {
-        "errorCode": "blocked_by_interrupted_apply_recovery",
-        "reason": next_action,
-        "what": "An interrupted write is blocking the requested operation.",
-        "why": error,
-        "next": {"action": "follow_instruction", "instruction": next_action},
-        "failureLayer": "transaction_start",
-        "failurePhase": "before_write_handler",
-        "toolRoutingStarted": False,
-        "mutationStarted": False,
-        "committed": False,
-        "nextAction": next_action,
-        "nextActions": next_actions,
-        "error": error,
-    }
-
-
-def _blocked_recovery_result(applied: Mapping[str, Any]) -> dict[str, Any]:
-    facts = _blocked_recovery_failure_facts(applied)
-    raw_recoveries = applied.get("recoveries")
-    if not isinstance(raw_recoveries, list):
-        one = applied.get("recovery")
-        raw_recoveries = [one] if isinstance(one, Mapping) else []
-    blocking_recoveries = [
-        {
-            key: recovery[key]
-            for key in ("id", "checkpointId", "targetTool", "status", "incidentKind", "blockingWrites")
-            if recovery.get(key) not in (None, "")
-        }
-        for recovery in raw_recoveries
-        if isinstance(recovery, Mapping)
-    ]
-    return {
-        "status": "awaiting_approval",
-        **facts,
-        "blockingRecoveries": blocking_recoveries,
-    }
-
-
-def _blocked_recovery_outcome(applied: Mapping[str, Any]) -> dict[str, Any]:
-    facts = _blocked_recovery_failure_facts(applied)
-    summary = f"{facts['error']} {facts['nextAction']}"
-    return {
-        "status": "awaiting_approval",
-        "summary": summary,
-        "error": {
-            "type": "recovery",
-            "code": facts["errorCode"],
-            "likelyCauses": [],
-            "nextActions": facts["nextActions"],
-            "retryable": False,
-        },
-        **{key: value for key, value in facts.items() if key != "error"},
-    }
+    # Read-only and recovery inspection hooks follow here; no global write block helper.
 
 
 def _unify_write_payload(
@@ -1066,6 +1168,10 @@ class AgentApprovalTransactionService:
         "_runtime_run_append",
         "_auto_approval_reviewer",
         "_scoped_approval_reviewer",
+        "_recovery_readback_probe",
+        "_on_recovery_changed",
+        "_settled_recovery_notices",
+        "_settled_recovery_notices_lock",
         "_project_write_locks",
         "_project_write_locks_guard",
         "_receipt_registry",
@@ -1085,6 +1191,10 @@ class AgentApprovalTransactionService:
         self._checkpoint_prepare_handler: Callable[[Path], dict[str, Any]] | None = None
         self._auto_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
         self._scoped_approval_reviewer: Callable[[dict[str, Any]], str] | None = None
+        self._recovery_readback_probe: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
+        self._on_recovery_changed: Callable[[], Any] | None = None
+        self._settled_recovery_notices: list[dict[str, Any]] = []
+        self._settled_recovery_notices_lock = threading.Lock()
         # Project-scoped, non-blocking gates.  The gate is process-local and
         # shared by internal approvals and external MCP writes through this
         # service; unknown project scope deliberately uses the global key.
@@ -1326,6 +1436,33 @@ class AgentApprovalTransactionService:
     @auto_approval_reviewer.setter
     def auto_approval_reviewer(self, callback: Callable[[dict[str, Any]], str] | None) -> None:
         self._auto_approval_reviewer = callback
+
+    @property
+    def recovery_readback_probe(self) -> Callable[[dict[str, Any]], dict[str, Any] | None] | None:
+        return self._recovery_readback_probe
+
+    @recovery_readback_probe.setter
+    def recovery_readback_probe(
+        self, callback: Callable[[dict[str, Any]], dict[str, Any] | None] | None,
+    ) -> None:
+        self._recovery_readback_probe = callback
+
+    @property
+    def on_recovery_changed(self) -> Callable[[], Any] | None:
+        return self._on_recovery_changed
+
+    @on_recovery_changed.setter
+    def on_recovery_changed(self, callback: Callable[[], Any] | None) -> None:
+        self._on_recovery_changed = callback
+
+    def _notify_recovery_changed(self) -> None:
+        callback = self._on_recovery_changed
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - UI push notifications never break transaction paths.
+            pass
 
     def _observe_apply_lifecycle(
         self,
@@ -1588,7 +1725,7 @@ class AgentApprovalTransactionService:
         if approval and approval_is_waiting:
             status = "awaiting_approval"
         elif str(outcome.get("status") or "").strip().casefold() in {
-            "awaiting_approval", "needs_user_action", "blocked_recovery",
+            "awaiting_approval", "needs_user_action",
         }:
             status = "awaiting_approval"
         elif _gesture_manager_entry_is_pending(tool_name, outcome):
@@ -1692,6 +1829,13 @@ class AgentApprovalTransactionService:
             )
         user_constraints = self._ports.read_user_constraints()
         arguments = self._inject_user_constraints_for_apply(arguments, user_constraints)
+        settled_recoveries: list[dict[str, Any]] = []
+        if target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
+            settled_recoveries = self.reconcile_apply_recoveries_for_target(
+                project_root=extract_project_root(arguments),
+                target_tool=target_tool,
+                arguments=arguments,
+            )
         preview = params.get("preview")
         if write_handler.request_preparer is not None:
             explicit_preconditions = _explicit_write_preconditions(arguments)
@@ -1900,6 +2044,8 @@ class AgentApprovalTransactionService:
             if execution_mode != "auto" or auto_review_decision == "allow_auto":
                 auto_payload = self._auto_execute_approval(approval, config)
                 if auto_payload is not None:
+                    if settled_recoveries:
+                        auto_payload["settledRecoveries"] = settled_recoveries
                     return auto_payload
                 if approval["status"] == "approved":
                     raise AgentGatewayError("Automatic approval could not proceed.", status_code=409)
@@ -1928,6 +2074,8 @@ class AgentApprovalTransactionService:
                 if decision == "allow_auto":
                     auto_payload = self._scoped_rule_execute_approval(stored_approval, scoped_rule)
                     if auto_payload is not None:
+                        if settled_recoveries:
+                            auto_payload["settledRecoveries"] = settled_recoveries
                         return auto_payload
                 self._ports.append_audit(
                     {
@@ -1939,7 +2087,7 @@ class AgentApprovalTransactionService:
                         "reviewerDecision": decision if decision == "allow_auto" else "manual",
                     }
                 )
-        return {
+        result_payload: dict[str, Any] = {
             "ok": True,
             "status": "pending",
             "approval": approval,
@@ -1949,6 +2097,9 @@ class AgentApprovalTransactionService:
                 else "Apply request is waiting for user approval."
             ),
         }
+        if settled_recoveries:
+            result_payload["settledRecoveries"] = settled_recoveries
+        return result_payload
 
     def _review_write_approval(self, approval: dict[str, Any]) -> str:
         reviewer = self._auto_approval_reviewer
@@ -2012,13 +2163,10 @@ class AgentApprovalTransactionService:
         )
         applied = self.apply_approved({"approval_id": approval_id})
         applied_status = str(applied.get("status") or "").strip()
-        blocked_recovery = applied_status == "blocked_recovery" or (
-            applied_status == "awaiting_approval" and bool(applied.get("recoveries") or applied.get("recovery"))
-        )
         outcome_map = ensure_dict(applied.get("outcome"))
         unified_status = (
             "awaiting_approval"
-            if applied_status in {"needs_user_action", "awaiting_approval"} or blocked_recovery
+            if applied_status in {"needs_user_action", "awaiting_approval"}
             else applied_status if applied_status in WRITE_STATUS_SET
             else str(outcome_map.get("status") or "unknown")
         )
@@ -2039,10 +2187,8 @@ class AgentApprovalTransactionService:
             payload["result"] = applied.get("result")
         if applied.get("outcome") is not None:
             payload["outcome"] = applied.get("outcome")
-        if blocked_recovery:
-            payload.update(_blocked_recovery_failure_facts(applied))
-            payload["result"] = _blocked_recovery_result(applied)
-            payload["outcome"] = _blocked_recovery_outcome(applied)
+        if applied.get("settledRecoveries"):
+            payload["settledRecoveries"] = applied["settledRecoveries"]
         if is_mcp_error_status(unified_status) or applied.get("error"):
             payload["error"] = str(applied.get("error") or "Auto-approved execution failed.")
         return _unify_write_payload(payload, ensure_dict(payload.get("outcome")))
@@ -2088,13 +2234,10 @@ class AgentApprovalTransactionService:
         )
         applied = self.apply_approved({"approval_id": approval_id})
         applied_status = str(applied.get("status") or "").strip()
-        blocked_recovery = applied_status == "blocked_recovery" or (
-            applied_status == "awaiting_approval" and bool(applied.get("recoveries") or applied.get("recovery"))
-        )
         outcome_map = ensure_dict(applied.get("outcome"))
         unified_status = (
             "awaiting_approval"
-            if applied_status in {"needs_user_action", "awaiting_approval"} or blocked_recovery
+            if applied_status in {"needs_user_action", "awaiting_approval"}
             else applied_status if applied_status in WRITE_STATUS_SET
             else str(outcome_map.get("status") or "unknown")
         )
@@ -2112,10 +2255,8 @@ class AgentApprovalTransactionService:
             payload["result"] = applied.get("result")
         if applied.get("outcome") is not None:
             payload["outcome"] = applied.get("outcome")
-        if blocked_recovery:
-            payload.update(_blocked_recovery_failure_facts(applied))
-            payload["result"] = _blocked_recovery_result(applied)
-            payload["outcome"] = _blocked_recovery_outcome(applied)
+        if applied.get("settledRecoveries"):
+            payload["settledRecoveries"] = applied["settledRecoveries"]
         if is_mcp_error_status(unified_status) or applied.get("error"):
             payload["error"] = str(applied.get("error") or "Scoped-rule execution failed.")
         return _unify_write_payload(payload, ensure_dict(payload.get("outcome")))
@@ -2251,6 +2392,29 @@ class AgentApprovalTransactionService:
         self._ports.signal_background_activity("approved_write")
         project_lock_key = ""
         project_lock_acquired = False
+
+        pre_target_tool = ""
+        pre_project_root = ""
+        pre_arguments: dict[str, Any] = {}
+        with self._ports.state.shared_state_lock:
+            peek = self._ports.state.approvals.get(approval_id)
+            if not peek:
+                peek = self._load_approval_from_audit(approval_id)
+            if isinstance(peek, Mapping):
+                peek_status = str(peek.get("status") or "").strip().casefold()
+                if peek_status in {"approved", "partial"}:
+                    pre_target_tool = str(peek.get("targetTool") or "")
+                    pre_project_root = self._approval_project_root(dict(peek))
+                    pre_arguments = ensure_dict(peek.get("arguments"))
+
+        settled_recoveries: list[dict[str, Any]] = []
+        if pre_target_tool and pre_target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
+            settled_recoveries = self.reconcile_apply_recoveries_for_target(
+                project_root=pre_project_root,
+                target_tool=pre_target_tool,
+                arguments=pre_arguments,
+                exclude_approval_id=approval_id,
+            )
 
         with self._ports.state.shared_state_lock:
             approval = self._ports.state.approvals.get(approval_id)
@@ -2399,40 +2563,6 @@ class AgentApprovalTransactionService:
                     "why": "Another write for this Unity project is still applying.",
                     "next": "Retry after the active write completes.",
                 }
-
-            active_recoveries = [
-                recovery
-                for recovery in self._ports.checkpoint.active_apply_recoveries()
-                if (
-                    self._entry_project_key(recovery) in {self._project_lock_key(project_root), "__global__"}
-                    or self._project_lock_key(project_root) == "__global__"
-                )
-                and not (resuming_partial and str(recovery.get("approvalId") or "") == approval_id)
-            ]
-            if dialog_source:
-                active_recoveries = [recovery for recovery in active_recoveries if str(recovery.get("checkpointId") or "") != dialog_source["checkpointId"]]
-            if active_recoveries and target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
-                self._ports.append_audit(
-                    {
-                        "event": "approval_blocked_by_interrupted_apply_recovery",
-                        "approvalId": approval_id,
-                        "targetTool": target_tool,
-                        "recoveries": active_recoveries,
-                    }
-                )
-                if project_lock_acquired:
-                    self._release_project_write(project_lock_key)
-                    project_lock_acquired = False
-                blocked = {
-                    "status": "awaiting_approval",
-                    "approval": approval,
-                    "recoveries": active_recoveries,
-                    "recovery": active_recoveries[0],
-                    "error": "A previous write did not finish cleanly. Restore or resolve the interrupted apply recovery before running another write.",
-                }
-                blocked.update(_blocked_recovery_failure_facts(blocked))
-                strip_deleted_status_fields(blocked)
-                return blocked
 
             execution_id = f"exec_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
             native_context = ensure_dict(approval.get("taskContext"))
@@ -2912,11 +3042,13 @@ class AgentApprovalTransactionService:
                     }
                 )
             if recovery:
-                self._finish_apply_recovery(
+                self._finish_recovery_after_success(
                     recovery,
-                    status="applied",
-                    resolution="dispatch_completed" if dispatch_invoked else "job_scheduled" if job_pending else "write_completed",
-                    result_summary=summarize_params(result if isinstance(result, dict) else {"result": result}),
+                    result=result,
+                    dispatch_invoked=dispatch_invoked,
+                    job_pending=job_pending,
+                    gm_entry_pending=is_gesture_manager_entry_pending(target_tool, result),
+                    completion_outcome=completion_outcome,
                 )
             payload: dict[str, Any] = {
                 "status": completion_status,
@@ -2925,6 +3057,8 @@ class AgentApprovalTransactionService:
                 "result": result,
                 "outcome": completion_outcome,
             }
+            if settled_recoveries:
+                payload["settledRecoveries"] = settled_recoveries
             if observation_pending:
                 payload.update({
                     "mutationStarted": True,
@@ -3053,34 +3187,12 @@ class AgentApprovalTransactionService:
                     }
                 )
             if recovery:
-                confirmed_no_write = _confirmed_no_write_failure(write_failure)
-                confirmed_rollback = _confirmed_atomic_rollback_failure(failure_result, write_failure)
-                cleanup_only = _temporary_cleanup_only_failure(write_failure)
-                self._finish_apply_recovery(
+                recovery = self._finish_recovery_after_failure(
                     recovery,
-                    status=(
-                        "not_applied"
-                        if confirmed_no_write
-                        else "restored"
-                        if confirmed_rollback
-                        else "applied"
-                        if cleanup_only
-                        else "needs_recovery"
-                    ),
-                    resolution=(
-                        "no_write_snapshot_conflict"
-                        if confirmed_no_write and no_write_conflict
-                        else "confirmed_no_write"
-                        if confirmed_no_write
-                        else "confirmed_atomic_rollback"
-                        if confirmed_rollback
-                        else "write_completed_cleanup_pending"
-                        if cleanup_only
-                        else "write_failed_after_checkpoint"
-                    ),
-                    error=str(exc),
-                    result_summary=summarize_params(redacted_failure_result),
+                    exc_text=str(exc),
+                    failure_result=failure_result,
                     write_failure=write_failure,
+                    no_write_conflict=no_write_conflict,
                 )
             payload = {
                 "status": completion_outcome["status"],
@@ -3091,6 +3203,8 @@ class AgentApprovalTransactionService:
                 "outcome": completion_outcome,
                 "writeFailure": write_failure,
             }
+            if settled_recoveries:
+                payload["settledRecoveries"] = settled_recoveries
             guidance = _unresolved_write_guidance(write_failure, ensure_dict(recovery))
             payload.update(guidance)
             completion_outcome.update(guidance)
@@ -3899,7 +4013,70 @@ class AgentApprovalTransactionService:
             return True
 
     def _apply_recovery_blocks_writes(self, recovery: dict[str, Any]) -> bool:
+        return False
+
+    def _is_unsettled_apply_recovery(self, recovery: Mapping[str, Any]) -> bool:
         return str(recovery.get("status") or "") in APPLY_RECOVERY_ACTIVE_STATUSES
+
+    def _enqueue_recovery_notice(self, recovery: Mapping[str, Any]) -> None:
+        summary: dict[str, Any] = {
+            "id": str(recovery.get("id") or ""),
+            "targetTool": str(recovery.get("targetTool") or ""),
+            "projectRoot": str(recovery.get("projectRoot") or ""),
+            "status": str(recovery.get("status") or ""),
+            "resolution": str(recovery.get("resolution") or ""),
+            "affectedTargets": list(ensure_string_list(recovery.get("affectedTargets"))),
+            "needsUserAttention": bool(recovery.get("needsUserAttention")),
+        }
+        for key in ("sessionId", "what", "why", "next", "autoReconcileStatus", "autoReconcileReason", "readback"):
+            if recovery.get(key) not in (None, "", []):
+                summary[key] = copy.deepcopy(recovery[key])
+        with self._settled_recovery_notices_lock:
+            self._settled_recovery_notices.append(summary)
+            if len(self._settled_recovery_notices) > 64:
+                self._settled_recovery_notices = self._settled_recovery_notices[-64:]
+
+    def peek_settled_recovery_notices(
+        self,
+        *,
+        project_root: str = "",
+        session_id: str = "",
+    ) -> list[dict[str, Any]]:
+        project_key = self._project_lock_key(project_root) if project_root else ""
+        with self._settled_recovery_notices_lock:
+            return [
+                copy.deepcopy(item)
+                for item in self._settled_recovery_notices
+                if (
+                    not project_key
+                    or self._entry_project_key(item) in {project_key, "__global__"}
+                )
+                and (
+                    not session_id
+                    or not item.get("sessionId")
+                    or item.get("sessionId") == session_id
+                )
+            ]
+
+    def consume_settled_recovery_notices(
+        self,
+        *,
+        project_root: str = "",
+        session_id: str = "",
+    ) -> list[dict[str, Any]]:
+        project_key = self._project_lock_key(project_root) if project_root else ""
+        matched: list[dict[str, Any]] = []
+        remaining: list[dict[str, Any]] = []
+        with self._settled_recovery_notices_lock:
+            for item in self._settled_recovery_notices:
+                matches_project = not project_key or self._entry_project_key(item) in {project_key, "__global__"}
+                matches_session = not session_id or not item.get("sessionId") or item.get("sessionId") == session_id
+                if matches_project and matches_session:
+                    matched.append(copy.deepcopy(item))
+                else:
+                    remaining.append(item)
+            self._settled_recovery_notices = remaining
+        return matched
 
     def _prepare_import_operation_journal(self, recovery, owner, arguments):
         """Persist one import's existing host-owned seal before either lane dispatches."""
@@ -3939,6 +4116,11 @@ class AgentApprovalTransactionService:
                 arguments.get("message"),
             )
         )
+        task_ctx = ensure_dict(approval.get("taskContext"))
+        session_id = str(task_ctx.get("sessionId") or approval.get("sessionId") or "").strip()
+        readback_hint = _build_recovery_readback_hint(target_tool, arguments)
+        affected_targets = _extract_recovery_affected_targets(target_tool, arguments)
+        job_id = _extract_live_job_id(arguments, readback_hint)
         record = {
             "id": recovery_id,
             "status": "applying",
@@ -3947,8 +4129,13 @@ class AgentApprovalTransactionService:
             "approvalId": str(approval.get("id") or ""),
             "operationId": str(approval.get("operationId") or approval.get("id") or ""),
             **({"executionId": approval["executionId"]} if approval.get("executionId") else {}),
+            **({"sessionId": session_id} if session_id else {}),
+            **({"jobId": job_id} if job_id else {}),
             "executionTarget": ensure_dict(arguments.get("executionTarget")),
             "targetTool": target_tool,
+            "target": action_target(arguments),
+            "affectedTargets": affected_targets,
+            "readbackHint": readback_hint,
             "riskLevel": str(approval.get("riskLevel") or ""),
             "projectRoot": str(checkpoint.get("projectRoot") or arguments.get("projectRoot") or arguments.get("project_root") or ""),
             "avatarPath": str(arguments.get("avatarPath") or arguments.get("avatar_path") or ""),
@@ -3958,7 +4145,8 @@ class AgentApprovalTransactionService:
             "incidentKind": self._ports.checkpoint.classify_apply_recovery_incident(error_text, target_tool),
             "restoreTool": "vrcforge_restore_checkpoint",
             "resolveTool": "vrcforge_resolve_interrupted_apply_recovery",
-            "blockingWrites": True,
+            "blockingWrites": False,
+            "needsUserAttention": False,
             "restoreAttemptCount": 0,
             "restoreAttemptLimit": 3,
             "restoreSafetyCheckpointId": "",
@@ -3966,6 +4154,7 @@ class AgentApprovalTransactionService:
         }
         saved = self._ports.checkpoint.append_apply_recovery_entry(record)
         self._ports.append_audit({"event": "apply_recovery_started", "recovery": saved})
+        self._notify_recovery_changed()
         return saved
 
     def _finish_apply_recovery(
@@ -3978,6 +4167,14 @@ class AgentApprovalTransactionService:
         note: str = "",
         result_summary: dict[str, Any] | None = None,
         write_failure: dict[str, Any] | None = None,
+        readback: dict[str, Any] | None = None,
+        what: str = "",
+        why: str = "",
+        next_step: Any = "",
+        needs_user_attention: bool | None = None,
+        auto_reconcile_status: str = "",
+        auto_reconcile_reason: str | None = None,
+        job_id: str = "",
     ) -> dict[str, Any]:
         text = " ".join([str(error or ""), str(note or ""), str(recovery.get("targetTool") or "")])
         # incidentKind is the immutable first-failure classification.  Completion
@@ -4006,9 +4203,14 @@ class AgentApprovalTransactionService:
             "incidentKind": incident_kind,
             "restoreTool": "vrcforge_restore_checkpoint",
             "resolveTool": "vrcforge_resolve_interrupted_apply_recovery",
-            "blockingWrites": status in APPLY_RECOVERY_ACTIVE_STATUSES,
+            "blockingWrites": False,
         }
         for key in (
+            "sessionId",
+            "jobId",
+            "target",
+            "affectedTargets",
+            "readbackHint",
             "restoreAttemptCount",
             "restoreAttemptLimit",
             "restoreSafetyCheckpointId",
@@ -4018,6 +4220,13 @@ class AgentApprovalTransactionService:
             "unityEvidenceReferences",
             "unityEvidenceWarnings",
             "importOperation",
+            "needsUserAttention",
+            "autoReconcileStatus",
+            "autoReconcileReason",
+            "readback",
+            "what",
+            "why",
+            "next",
         ):
             if key in recovery:
                 record[key] = recovery[key]
@@ -4026,6 +4235,24 @@ class AgentApprovalTransactionService:
         for key in ("unityEvidenceReferences", "unityEvidenceWarnings"):
             if key in latest_evidence:
                 record[key] = latest_evidence[key]
+        if job_id:
+            record["jobId"] = job_id
+        if needs_user_attention is not None:
+            record["needsUserAttention"] = bool(needs_user_attention)
+        elif status not in APPLY_RECOVERY_ACTIVE_STATUSES:
+            record["needsUserAttention"] = False
+        if auto_reconcile_status:
+            record["autoReconcileStatus"] = auto_reconcile_status
+        if auto_reconcile_reason is not None:
+            record["autoReconcileReason"] = auto_reconcile_reason
+        if readback is not None:
+            record["readback"] = readback
+        if what:
+            record["what"] = what
+        if why:
+            record["why"] = why
+        if next_step:
+            record["next"] = next_step
         if error:
             record["error"] = error
         if note:
@@ -4042,7 +4269,76 @@ class AgentApprovalTransactionService:
                 "unityEvidenceCleanup": cleanup_recovery_evidence(saved),
             })
         self._ports.append_audit({"event": "apply_recovery_updated", "recovery": saved})
+        self._notify_recovery_changed()
         return saved
+
+    def _finish_recovery_after_success(
+        self,
+        recovery: dict[str, Any],
+        *,
+        result: Any,
+        dispatch_invoked: bool = False,
+        job_pending: bool = False,
+        gm_entry_pending: bool = False,
+        completion_outcome: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if gm_entry_pending:
+            return self._finish_apply_recovery(
+                recovery,
+                status="pending",
+                resolution="write_pending",
+                result_summary=summarize_params(dict(completion_outcome)) if isinstance(completion_outcome, Mapping) else summarize_params(result if isinstance(result, dict) else {"result": result}),
+                needs_user_attention=False,
+            )
+        resolution = "dispatch_completed" if dispatch_invoked else "job_scheduled" if job_pending else "write_completed"
+        summary_source = dict(completion_outcome) if isinstance(completion_outcome, Mapping) else (result if isinstance(result, dict) else {"result": result})
+        return self._finish_apply_recovery(
+            recovery,
+            status="done",
+            resolution=resolution,
+            result_summary=summarize_params(summary_source),
+            readback=ensure_dict(completion_outcome.get("readback")) if isinstance(completion_outcome, Mapping) and isinstance(completion_outcome.get("readback"), Mapping) else None,
+            needs_user_attention=False,
+        )
+
+    def _finish_recovery_after_failure(
+        self,
+        recovery: dict[str, Any],
+        *,
+        exc_text: str,
+        failure_result: Any,
+        write_failure: Mapping[str, Any],
+        no_write_conflict: bool = False,
+    ) -> dict[str, Any]:
+        confirmed_no_write = _confirmed_no_write_failure(write_failure)
+        confirmed_rollback = _confirmed_atomic_rollback_failure(failure_result, write_failure)
+        cleanup_only = _temporary_cleanup_only_failure(write_failure)
+        active_job_id = _failure_has_active_job(failure_result, write_failure)
+        if confirmed_no_write:
+            status = "not_executed"
+            resolution = "no_write_snapshot_conflict" if no_write_conflict else "confirmed_no_write"
+        elif confirmed_rollback:
+            status = "rolled_back"
+            resolution = "confirmed_atomic_rollback"
+        elif cleanup_only:
+            status = "done"
+            resolution = "write_completed_cleanup_pending"
+        elif active_job_id:
+            status = "pending"
+            resolution = "write_pending"
+        else:
+            status = "unknown"
+            resolution = "write_failed_after_checkpoint"
+        return self._finish_apply_recovery(
+            recovery,
+            status=status,
+            resolution=resolution,
+            error=exc_text,
+            result_summary=summarize_params(redact_sensitive(dict(failure_result) if isinstance(failure_result, Mapping) else {"error": exc_text})),
+            write_failure=dict(write_failure),
+            job_id=active_job_id,
+            needs_user_attention=False,
+        )
 
     def _resolve_apply_recoveries_for_checkpoint(
         self,
@@ -4100,9 +4396,17 @@ class AgentApprovalTransactionService:
                                               "recoveryId": recovery.get("id"), "reason": str(exc)[:400]})
                     continue
                 saved = self._finish_apply_recovery(
-                    recovery, status="resolved", resolution="verified_partial_import", result_summary=proof,
-                    note="The single package commit was independently verified. The original execution remains failed; refresh requires normal approval.",
+                    recovery, status="partial", resolution="verified_partial_import", result_summary=proof,
+                    note="The single package commit was independently verified. The original execution remains incomplete; refresh requires normal approval.",
+                    readback=proof,
+                    what="Verified partial UnityPackage import after interruption.",
+                    why="Package assets were imported and verified on disk/Unity, while post-import workflow steps did not finish.",
+                    next_step="Continue with refresh or remaining workflow steps if needed.",
+                    needs_user_attention=False,
+                    auto_reconcile_status="partial",
+                    auto_reconcile_reason="",
                 )
+                self._enqueue_recovery_notice(saved)
                 try:
                     cleanup = release_verified_import_sources(saved, self._ports.audit_log_path())
                 except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
@@ -4155,7 +4459,7 @@ class AgentApprovalTransactionService:
         for recovery in self._ports.checkpoint.active_apply_recoveries():
             if str(recovery.get("targetTool") or "") != "vrcforge_gesture_manager_enter_play_mode":
                 continue
-            if str(recovery.get("status") or "") != "applying" or str(recovery.get("resolution") or "") != "write_pending":
+            if str(recovery.get("status") or "") not in {"applying", "pending", "unknown"} or str(recovery.get("resolution") or "") != "write_pending":
                 continue
             if self._entry_project_key(recovery) != project_key:
                 continue
@@ -4195,15 +4499,209 @@ class AgentApprovalTransactionService:
                     continue
             elif not status.get("isPlayMode"):
                 continue
-            resolved.append(
-                self._finish_apply_recovery(
-                    recovery,
-                    status="applied",
-                    resolution="write_completed_readback",
-                    result_summary=summarize_params(dict(status)),
-                )
+            settled_gm = self._finish_apply_recovery(
+                recovery,
+                status="done",
+                resolution="write_completed_readback",
+                result_summary=summarize_params(dict(status)),
+                readback=dict(status),
+                what="Gesture Manager Play Mode entry completed after domain reload.",
+                needs_user_attention=False,
+                auto_reconcile_status="done",
+                auto_reconcile_reason="",
             )
+            enqueue = getattr(self, "_enqueue_recovery_notice", None)
+            if callable(enqueue):
+                enqueue(settled_gm)
+            resolved.append(settled_gm)
         return resolved
+
+    def _recovery_in_flight(self, recovery: Mapping[str, Any]) -> bool:
+        approval_id = str(recovery.get("approvalId") or "").strip()
+        operation_id = str(recovery.get("operationId") or "").strip()
+        with self._ports.state.shared_state_lock:
+            keys = set(self._ports.state.in_flight_apply_writes.keys())
+        return bool((approval_id and approval_id in keys) or (operation_id and operation_id in keys))
+
+    def _recovery_target_buckets(self, recovery: Mapping[str, Any]) -> dict[str, set[str]]:
+        hint = recovery.get("readbackHint") if isinstance(recovery.get("readbackHint"), Mapping) else {}
+        target = recovery.get("target") if isinstance(recovery.get("target"), Mapping) else {}
+        merged: dict[str, Any] = {
+            **dict(target),
+            **dict(hint),
+        }
+        if recovery.get("executionTarget") and "executionTarget" not in merged:
+            merged["executionTarget"] = recovery["executionTarget"]
+        if recovery.get("avatarPath") and "avatarPath" not in merged:
+            merged["avatarPath"] = recovery["avatarPath"]
+        if recovery.get("jobId") and "jobId" not in merged:
+            merged["jobId"] = recovery["jobId"]
+        buckets, _ = _extract_target_buckets_and_display(merged)
+        checkpoint = recovery.get("checkpoint")
+        if isinstance(checkpoint, Mapping):
+            archive_files = checkpoint.get("archiveFiles")
+            if isinstance(archive_files, list) and len(archive_files) <= 20:
+                for item in archive_files:
+                    if isinstance(item, str) and not item.endswith(".meta"):
+                        tok = _norm_target_token(item)
+                        if tok:
+                            buckets["assets"].add(tok)
+        return buckets
+
+    def _recovery_matches_write_target(
+        self,
+        recovery: Mapping[str, Any],
+        project_lock_key: str,
+        target_tool: str,
+        arguments: Mapping[str, Any],
+    ) -> bool:
+        recovery_project = self._entry_project_key(recovery)
+        if recovery_project != project_lock_key and recovery_project != "__global__" and project_lock_key != "__global__":
+            return False
+        rec_buckets = self._recovery_target_buckets(recovery)
+        new_buckets, _ = _extract_target_buckets_and_display(arguments)
+        if any(rec_buckets[k] & new_buckets[k] for k in ("assets", "objects", "jobs")):
+            return True
+        rec_has_keys = any(rec_buckets.values())
+        new_has_keys = any(new_buckets.values())
+        if not rec_has_keys and not new_has_keys:
+            return str(recovery.get("targetTool") or "") == str(target_tool or "")
+        return False
+
+    def reconcile_apply_recovery(
+        self,
+        recovery: dict[str, Any],
+        *,
+        probe_result: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if not isinstance(recovery, Mapping) or not recovery.get("id"):
+            return None
+        recovery = dict(recovery)
+        if not self._is_unsettled_apply_recovery(recovery):
+            return None
+        if self._recovery_in_flight(recovery):
+            return None
+        status_now = str(recovery.get("status") or "").strip().casefold()
+        if status_now in {"rollback_failed", "restore_failed"}:
+            return None
+
+        probe: Mapping[str, Any] | None = probe_result
+        if probe is None and self._recovery_readback_probe is not None:
+            try:
+                probe = self._recovery_readback_probe(copy.deepcopy(recovery))
+            except Exception as exc:  # noqa: BLE001 - failed readback flags undetermined attention rather than locking writes.
+                probe = {"status": "unknown", "needsUserAttention": True, "reason": str(exc)}
+        if probe is None:
+            return None
+
+        probe_status = str(probe.get("status") or "unknown").strip().casefold()
+        readback_payload = (
+            dict(probe["readback"])
+            if isinstance(probe.get("readback"), Mapping)
+            else None
+        )
+        affected = list(
+            ensure_string_list(probe.get("affectedTargets"))
+            or ensure_string_list(recovery.get("affectedTargets"))
+        )
+        target_label = ", ".join(affected[:3]) if affected else str(recovery.get("targetTool") or "target")
+
+        if probe_status in {"done", "partial", "not_executed", "rolled_back"}:
+            saved = self._finish_apply_recovery(
+                {**recovery, **({"affectedTargets": affected} if affected else {})},
+                status=probe_status,
+                resolution=str(probe.get("resolution") or f"auto_readback_{probe_status}"),
+                error="",
+                note=str(probe.get("note") or ""),
+                result_summary=summarize_params(readback_payload or dict(probe)),
+                readback=readback_payload,
+                what=str(probe.get("what") or f"Auto-readback confirmed '{probe_status}' for {target_label}."),
+                why=str(probe.get("why") or "Unity reconnected and readback matched a terminal state."),
+                next_step=probe.get("next") or "No further recovery action is required.",
+                needs_user_attention=False,
+                auto_reconcile_status=probe_status,
+                auto_reconcile_reason="",
+            )
+            self._ports.append_audit({"event": "apply_recovery_auto_reconciled", "recovery": saved})
+            self._enqueue_recovery_notice(saved)
+            return saved
+
+        if probe_status == "pending":
+            new_job = str(probe.get("jobId") or recovery.get("jobId") or "").strip()
+            if status_now == "pending" and (not readback_payload or readback_payload == recovery.get("readback")):
+                return None
+            return self._finish_apply_recovery(
+                {**recovery, **({"affectedTargets": affected} if affected else {})},
+                status="pending",
+                resolution="write_pending",
+                error=str(recovery.get("error") or ""),
+                result_summary=summarize_params(readback_payload or dict(probe)),
+                readback=readback_payload,
+                job_id=new_job,
+                needs_user_attention=False,
+                auto_reconcile_status="pending",
+            )
+
+        reason = str(
+            probe.get("reason")
+            or probe.get("error")
+            or f"Auto-readback could not confirm the state of {target_label}."
+        ).strip()
+        if (
+            status_now == "unknown"
+            and recovery.get("needsUserAttention") is True
+            and str(recovery.get("autoReconcileReason") or "") == reason
+        ):
+            return None
+        saved = self._finish_apply_recovery(
+            {**recovery, **({"affectedTargets": affected} if affected else {})},
+            status="unknown",
+            resolution=str(probe.get("resolution") or "auto_readback_undetermined"),
+            error=str(recovery.get("error") or reason),
+            note=reason,
+            result_summary=summarize_params(readback_payload or dict(probe)),
+            readback=readback_payload,
+            what=str(probe.get("what") or f"Could not determine result of interrupted write on {target_label}."),
+            why=str(probe.get("why") or reason),
+            next_step=probe.get("next") or "Inspect the affected target(s) in Unity and restore checkpoint or mark resolved. Other writes can proceed normally.",
+            needs_user_attention=True,
+            auto_reconcile_status="undetermined",
+            auto_reconcile_reason=reason,
+        )
+        self._ports.append_audit({"event": "apply_recovery_auto_reconcile_undetermined", "recovery": saved})
+        self._enqueue_recovery_notice(saved)
+        return saved
+
+    def reconcile_unsettled_apply_recoveries(self, *, project_root: str = "") -> list[dict[str, Any]]:
+        project_key = self._project_lock_key(project_root) if project_root else ""
+        updated: list[dict[str, Any]] = []
+        for recovery in self._ports.checkpoint.active_apply_recoveries():
+            if project_key and self._entry_project_key(recovery) not in {project_key, "__global__"}:
+                continue
+            reconciled = self.reconcile_apply_recovery(recovery)
+            if reconciled is not None:
+                updated.append(reconciled)
+        return updated
+
+    def reconcile_apply_recoveries_for_target(
+        self,
+        *,
+        project_root: Any,
+        target_tool: str,
+        arguments: Mapping[str, Any],
+        exclude_approval_id: str = "",
+    ) -> list[dict[str, Any]]:
+        project_key = self._project_lock_key(project_root)
+        settled: list[dict[str, Any]] = []
+        for recovery in self._ports.checkpoint.active_apply_recoveries():
+            if exclude_approval_id and str(recovery.get("approvalId") or "") == exclude_approval_id:
+                continue
+            if not self._recovery_matches_write_target(recovery, project_key, target_tool, arguments):
+                continue
+            reconciled = self.reconcile_apply_recovery(recovery)
+            if reconciled is not None:
+                settled.append(reconciled)
+        return settled
 
     def visible_write_targets(
         self,
@@ -4815,6 +5313,13 @@ class AgentApprovalTransactionService:
         caller_requested_preview = arguments.get("preview") is True
         user_constraints = self._ports.read_user_constraints()
         arguments = self._inject_user_constraints_for_apply(arguments, user_constraints)
+        settled_recoveries: list[dict[str, Any]] = []
+        if normalized_target not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
+            settled_recoveries = self.reconcile_apply_recoveries_for_target(
+                project_root=extract_project_root(arguments),
+                target_tool=normalized_target,
+                arguments=arguments,
+            )
         preview: Any = None
         if write_handler.request_preparer is not None:
             explicit_preconditions = _explicit_write_preconditions(arguments)
@@ -4928,6 +5433,7 @@ class AgentApprovalTransactionService:
             "approvedUnityExecutionPlan": approved_execution_plan,
             "authoritativePreviewOnly": authoritative_preview_only,
             "userConstraints": user_constraints,
+            **({"settledRecoveries": settled_recoveries} if settled_recoveries else {}),
         }
         if checkpoint_choice is not None:
             try:
@@ -5195,6 +5701,14 @@ class AgentApprovalTransactionService:
         project_lock_key = ""
         project_lock_acquired = False
 
+        settled_recoveries: list[dict[str, Any]] = []
+        if target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
+            settled_recoveries = self.reconcile_apply_recoveries_for_target(
+                project_root=project_root,
+                target_tool=target_tool,
+                arguments=arguments,
+            )
+
         with self._ports.state.shared_state_lock:
             current_config = self._ports.ensure_config()
             current_mode = normalize_execution_mode(current_config.execution_mode)
@@ -5218,46 +5732,6 @@ class AgentApprovalTransactionService:
                 raise AgentGatewayError(
                     "A background project read is active. Retry this external write after it finishes.",
                     status_code=409,
-                )
-            active_recoveries = [
-                recovery
-                for recovery in self._ports.checkpoint.active_apply_recoveries()
-                if self._entry_project_key(recovery) in {self._project_lock_key(project_root), "__global__"}
-                or self._project_lock_key(project_root) == "__global__"
-            ]
-            if active_recoveries and target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
-                self._ports.append_audit(
-                    {
-                        "event": "external_mcp_write_blocked_by_interrupted_apply_recovery",
-                        "operationId": operation_id,
-                        "targetTool": target_tool,
-                        "projectRoot": str(project_root or ""),
-                        "recoveries": active_recoveries,
-                    }
-                )
-                raise AgentGatewayError(
-                    "A previous write did not finish cleanly. Restore or resolve the interrupted apply recovery before running another write.",
-                    status_code=409,
-                    cause_code="blocked_by_interrupted_apply_recovery",
-                    failure_layer="transaction_start",
-                    failure_phase="before_write_handler",
-                    operation_kind="write", tool=target_tool,
-                    tool_routing_started=False, mutation_started=False,
-                    committed=False, commit_state="not_started",
-                    details={
-                        "blockingRecoveries": [
-                            {"recoveryId": str(item.get("id") or ""),
-                             "checkpointId": str(item.get("checkpointId") or ""),
-                             "targetTool": str(item.get("targetTool") or ""),
-                             "status": str(item.get("status") or "")}
-                            for item in active_recoveries
-                        ],
-                        "recoveryDiscovery": {
-                            "tool": "vrcforge_list_interrupted_apply_recoveries",
-                            "arguments": {"projectRoot": str(project_root or ""), "includeResolved": False},
-                        },
-                        "nextAction": "Inspect blockingRecoveries with vrcforge_preview_interrupted_apply_recovery using recoveryId; use vrcforge_list_interrupted_apply_recoveries to refresh their status. Restore or resolve only after inspecting the prior operation; do not retry this write yet.",
-                    },
                 )
             if self._project_has_in_flight_write(project_root):
                 raise AgentGatewayError(
@@ -5444,11 +5918,11 @@ class AgentApprovalTransactionService:
                         if key in result:
                             completion_outcome[key] = result[key]
                 if recovery is not None:
-                    recovery = self._finish_apply_recovery(
+                    recovery = self._finish_recovery_after_success(
                         recovery,
-                        status="applying",
-                        resolution="write_pending",
-                        result_summary=summarize_params(completion_outcome),
+                        result=result,
+                        gm_entry_pending=True,
+                        completion_outcome=completion_outcome,
                     )
 
             receipt = dict(domain_receipt) if isinstance(domain_receipt, Mapping) else {}
@@ -5503,11 +5977,13 @@ class AgentApprovalTransactionService:
             if recovery is not None:
                 recovery["checkpoint"] = checkpoint
                 if not gm_entry_pending:
-                    recovery = self._finish_apply_recovery(
+                    recovery = self._finish_recovery_after_success(
                         recovery,
-                        status="applied",
-                        resolution="dispatch_completed" if dispatch_invoked else "job_scheduled" if job_pending else "write_completed",
-                        result_summary=summarize_params(completion_outcome),
+                        result=result,
+                        dispatch_invoked=dispatch_invoked,
+                        job_pending=job_pending,
+                        gm_entry_pending=False,
+                        completion_outcome=completion_outcome,
                     )
             payload: dict[str, Any] = {
                 "operationId": operation_id,
@@ -5549,6 +6025,8 @@ class AgentApprovalTransactionService:
                 payload["checkpoint"] = checkpoint
             if recovery is not None:
                 payload["recovery"] = recovery
+            if settled_recoveries:
+                payload["settledRecoveries"] = settled_recoveries
             payload = _unify_write_payload(
                 payload,
                 completion_outcome,
@@ -5696,42 +6174,12 @@ class AgentApprovalTransactionService:
             error_object["rawResult"] = source_failure_result
             write_failure = external_write_failure_view(error_object)
             if recovery is not None:
-                if _confirmed_no_write_failure(write_failure):
-                    recovery = self._finish_apply_recovery(
-                        recovery,
-                        status="not_applied",
-                        resolution="confirmed_no_write",
-                        error=exception_text,
-                        result_summary=summarize_params(failure_result),
-                        write_failure=write_failure,
-                    )
-                elif _confirmed_atomic_rollback_failure(failure_result, write_failure):
-                    recovery = self._finish_apply_recovery(
-                        recovery,
-                        status="restored",
-                        resolution="confirmed_atomic_rollback",
-                        error=exception_text,
-                        result_summary=summarize_params(failure_result),
-                        write_failure=write_failure,
-                    )
-                elif _temporary_cleanup_only_failure(write_failure):
-                    recovery = self._finish_apply_recovery(
-                        recovery,
-                        status="applied",
-                        resolution="write_completed_cleanup_pending",
-                        error=exception_text,
-                        result_summary=summarize_params(failure_result),
-                        write_failure=write_failure,
-                    )
-                else:
-                    recovery = self._finish_apply_recovery(
-                        recovery,
-                        status="needs_recovery",
-                        resolution="write_failed_after_checkpoint",
-                        error=exception_text,
-                        result_summary=summarize_params(failure_result),
-                        write_failure=write_failure,
-                    )
+                recovery = self._finish_recovery_after_failure(
+                    recovery,
+                    exc_text=exception_text,
+                    failure_result=failure_result,
+                    write_failure=write_failure,
+                )
             completion_outcome = _reconcile_failure_outcome(
                 failure_result,
                 write_failure,
@@ -5767,6 +6215,8 @@ class AgentApprovalTransactionService:
                 payload["checkpoint"] = checkpoint
             if recovery is not None:
                 payload["recovery"] = recovery
+            if settled_recoveries:
+                payload["settledRecoveries"] = settled_recoveries
             payload = _unify_write_payload(payload, completion_outcome)
             self._ports.append_audit(
                 {

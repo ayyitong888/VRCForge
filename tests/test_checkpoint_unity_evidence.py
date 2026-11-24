@@ -133,7 +133,7 @@ def test_reload_refs_registered_before_natural_close_or_retained_for_retry(tmp_p
         assert current['unityEvidenceCleanup']['deleted'] == [before_ref['reference'], after_ref['reference']]
         assert not before_path.exists() and not after_path.exists()
     else:
-        assert current['status'] == 'needs_recovery'
+        assert current['status'] == 'rollback_failed'
         assert before_path.exists() and after_path.exists()
 
 

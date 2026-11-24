@@ -89,7 +89,7 @@ def collect_evidence_references(project_root: Path, result: dict[str, Any]) -> t
 def cleanup_recovery_evidence(recovery: dict[str, Any]) -> dict[str, Any]:
     """Delete only registered exact-name, exact-digest files after incident close."""
     result: dict[str, Any] = {'deleted': [], 'preserved': [], 'errors': []}
-    if recovery.get('status') in {'applying', 'needs_recovery', 'restore_failed'}:
+    if recovery.get('status') in {'applying', 'pending', 'unknown', 'needs_recovery', 'restore_failed', 'rollback_failed'}:
         return result
     root = Path(str(recovery.get('projectRoot') or ''))
     for ref in recovery.get('unityEvidenceReferences', []):

@@ -58,10 +58,10 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             self.assertEqual(applied["status"], "failed")
             checkpoint_id = applied["checkpoint"]["id"]
             recoveries = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
-            self.assertTrue(recoveries["blockingWrites"])
+            self.assertFalse(recoveries["blockingWrites"])
             self.assertEqual(recoveries["activeCount"], 1)
             recovery = recoveries["recoveries"][0]
-            self.assertEqual(recovery["status"], "needs_recovery")
+            self.assertEqual(recovery["status"], "unknown")
             self.assertEqual(recovery["checkpointId"], checkpoint_id)
             self.assertTrue(applied["executionId"].startswith("exec_"))
             self.assertEqual(applied["outcome"]["executionId"], applied["executionId"])
@@ -77,27 +77,22 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             self.assertTrue(bundle["ok"])
             self.assertTrue(Path(bundle["path"]).is_file())
 
-            blocked_request = gateway.approval_transactions.create_apply_request(
-                {
-                    "target_tool": "vrcforge_test_successful_write",
-                    "arguments": {"projectRoot": str(project)},
-                }
-            )
-            blocked_id = blocked_request["approval"]["id"]
-            gateway.approval_transactions.approve(blocked_id)
-            blocked = gateway.approval_transactions.apply_approved({"approval_id": blocked_id})
-            self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["status"], "blocked_recovery")
-            self.assertEqual(successful_calls, [])
-
             restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint_id, "confirmRestore": True})
             self.assertTrue(restored["ok"])
             self.assertIn("resolvedApplyRecoveries", restored)
             self.assertFalse((project / "Assets" / "generated-before-fail.txt").exists())
             self.assertFalse(gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["blockingWrites"])
 
-            unblocked = gateway.approval_transactions.apply_approved({"approval_id": blocked_id})
-            self.assertTrue(unblocked["ok"])
+            unblocked_request = gateway.approval_transactions.create_apply_request(
+                {
+                    "target_tool": "vrcforge_test_successful_write",
+                    "arguments": {"projectRoot": str(project)},
+                }
+            )
+            unblocked_id = unblocked_request["approval"]["id"]
+            gateway.approval_transactions.approve(unblocked_id)
+            unblocked = gateway.approval_transactions.apply_approved({"approval_id": unblocked_id})
+            self.assertEqual(unblocked["status"], "done")
             self.assertEqual(len(successful_calls), 1)
 
     def test_applying_recovery_survives_restart_and_can_be_manually_resolved(self) -> None:
@@ -129,7 +124,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             )
 
             recoveries = restarted_gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
-            self.assertTrue(recoveries["blockingWrites"])
+            self.assertFalse(recoveries["blockingWrites"])
             self.assertEqual(recoveries["recoveries"][0]["id"], recovery["id"])
             self.assertEqual(recoveries["recoveries"][0]["status"], "applying")
 
@@ -141,10 +136,9 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             )
             approval_id = request["approval"]["id"]
             restarted_gateway.approval_transactions.approve(approval_id)
-            blocked = restarted_gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["status"], "blocked_recovery")
-            self.assertEqual(calls, [])
+            unblocked = restarted_gateway.approval_transactions.apply_approved({"approval_id": approval_id})
+            self.assertEqual(unblocked["status"], "done")
+            self.assertEqual(len(calls), 1)
 
             resolve_request = restarted_gateway.approval_transactions.create_apply_request(
                 {
@@ -155,11 +149,8 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             resolve_id = resolve_request["approval"]["id"]
             restarted_gateway.approval_transactions.approve(resolve_id)
             resolved = restarted_gateway.approval_transactions.apply_approved({"approval_id": resolve_id})
-            self.assertTrue(resolved["ok"])
-            self.assertFalse(restarted_gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["blockingWrites"])
-            unblocked = restarted_gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            self.assertTrue(unblocked["ok"])
-            self.assertEqual(len(calls), 1)
+            self.assertEqual(resolved["status"], "done")
+            self.assertEqual(restarted_gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["activeCount"], 0)
 
     def test_unity_prepare_failure_falls_back_to_file_checkpoint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
