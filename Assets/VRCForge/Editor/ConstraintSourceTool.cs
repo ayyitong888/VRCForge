@@ -37,6 +37,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Constraint kind from the fixed compatibility schema.", IsRequired = true)] public string constraintKind { get; set; } = "";
             [VRCForgeInput("Zero-based matching constraint component index.", IsRequired = false)] public int? componentIndex { get; set; } = 0;
             [VRCForgeInput("Ordered typed constraint-source entries.", IsRequired = true)] public object[] sources { get; set; } = new object[0];
+            [VRCForgeInput("Loaded scene and object instances from preview.", IsRequired = false)] public object previewInstances { get; set; }
+            [VRCForgeInput("Ordered source identities and weights observed in the preview.", IsRequired = false)] public object[] previewSources { get; set; }
+            [VRCForgeInput("Requested source identities resolved during preview.", IsRequired = false)] public string[] targetSourceObjectIds { get; set; }
             [VRCForgeInput("Return a verified non-mutating preview.", IsRequired = false)] public bool? preview { get; set; } = false;
             [VRCForgeInput("Save the scene during apply; required for apply.", IsRequired = false)] public bool? saveScene { get; set; } = false;
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
@@ -71,6 +74,9 @@ namespace VRCForge.Editor
                 "constraintKind",
                 "componentIndex",
                 "sources",
+                "previewSources",
+                "previewInstances",
+                "targetSourceObjectIds",
                 "preview",
                 "saveScene",
                 "expectedProjectPath",
@@ -117,8 +123,7 @@ namespace VRCForge.Editor
                     constraintKind,
                     componentIndex,
                     sources,
-                    captureVersion: true,
-                    approval: preview ? null : parameters
+                    approval: !preview || parameters["previewSources"] != null ? parameters : null
                 );
                 if (preview)
                 {
@@ -130,7 +135,7 @@ namespace VRCForge.Editor
                 {
                     return Success(snapshot, snapshot, false, false, false);
                 }
-                return Apply(snapshot, sources);
+                return Apply(snapshot);
             }
             catch (VRCForgeTargetChangedException exception)
             {
@@ -149,7 +154,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static object Apply(ConstraintSourceSnapshot snapshot, JArray requestedSources)
+        private static object Apply(ConstraintSourceSnapshot snapshot)
         {
             var mutationStarted = false;
             var undoGroup = -1;
@@ -172,7 +177,7 @@ namespace VRCForge.Editor
                     snapshot.GameObjectPath,
                     snapshot.ConstraintKind,
                     snapshot.ComponentIndex,
-                    requestedSources,
+                    ToRequestArray(snapshot.TargetSources),
                     priorScene: snapshot.Scene
                 );
                 if (readback.Scene.Guid != snapshot.Scene.Guid
@@ -269,39 +274,63 @@ namespace VRCForge.Editor
             }
         }
 
+        private static VRCForgeTargetChangedException DeletedPreviewObject(
+            SavedSceneSnapshot scene, string path, Type type, int index, bool resolved)
+        {
+            // A path lookup only explains the refusal. Its result is never used for a write.
+            if (!resolved && !string.IsNullOrEmpty(path))
+            {
+                var parts = path.Split(new[] { '/' }, 2);
+                resolved = scene.Scene.GetRootGameObjects().Where(root => root.name == parts[0])
+                    .Select(root => parts.Length == 1 ? root.transform : root.transform.Find(parts[1]))
+                    .Any(item => item != null && item.GetComponents(type).Length > index);
+            }
+            return new VRCForgeTargetChangedException(resolved
+                ? "预览时的物体已删除，现在这个是新建的" : "预览时的物体已删除");
+        }
+
         private static ConstraintSourceSnapshot CaptureSnapshot(
             string scenePath,
             string gameObjectPath,
             string constraintKind,
             int componentIndex,
             JArray requestedSources,
-            bool captureVersion = false,
             JObject approval = null,
             SavedSceneSnapshot priorScene = null)
         {
-            var scene = captureVersion
-                ? SceneObjectCopyCore.ResolveSceneForWrite(scenePath, "constraint scene", approval)
-                : priorScene == null
-                    ? SceneObjectCopyCore.ResolveSavedScene(scenePath, "constraint scene")
-                    : SceneObjectCopyCore.ReadSavedScene(priorScene, "constraint scene");
+            var scene = priorScene == null
+                ? SceneObjectCopyCore.ResolveLoadedSceneSnapshot(
+                    SceneObjectCopyCore.ResolveLoadedScene(scenePath, "constraint scene", true), "constraint scene")
+                : SceneObjectCopyCore.ReadSavedScene(priorScene, "constraint scene");
             var normalizedHostPath = NormalizeHierarchyPath(gameObjectPath, "gameObjectPath");
-            var host = SceneObjectCopyCore.ResolveUniqueGameObject(
-                scene.Scene,
-                normalizedHostPath,
-                "constraint host"
-            );
             string componentTypeName;
             if (!ComponentTypes.TryGetValue(constraintKind, out componentTypeName))
             {
                 throw new ConstraintSourceToolException("constraintKind is unsupported.");
             }
             var componentType = ResolveExactType(componentTypeName);
-            var components = host.GetComponents(componentType);
-            if (componentIndex < 0 || componentIndex >= components.Length || components[componentIndex] == null)
+            var instances = approval?["previewInstances"] as JObject;
+            var sameLoad = (int?)instances?["previewSceneHandle"] == scene.Handle
+                && (string)instances["previewEditorSession"] == EditorAnalyticsSessionInfo.id.ToString();
+            Component component;
+            var componentBinding = (string)approval?["expectedComponentGlobalId"];
+            if (!string.IsNullOrEmpty(componentBinding))
             {
-                throw new ConstraintSourceToolException("The exact constraint component selector did not resolve.");
+                component = GlobalObjectId.TryParse(componentBinding, out var id)
+                    ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as Component : null;
+                if (sameLoad && component?.GetInstanceID() != (int?)instances["previewComponentId"])
+                    throw DeletedPreviewObject(scene, normalizedHostPath, componentType, componentIndex, component != null);
+                if (component == null || component.GetType() != componentType || component.gameObject.scene != scene.Scene)
+                    throw new VRCForgeTargetChangedException("The previewed constraint component was replaced or removed.");
             }
-            var component = components[componentIndex];
+            else
+            {
+                var host = SceneObjectCopyCore.ResolveUniqueGameObject(scene.Scene, normalizedHostPath, "constraint host");
+                var components = host.GetComponents(componentType);
+                if (componentIndex < 0 || componentIndex >= components.Length || components[componentIndex] == null)
+                    throw new ConstraintSourceToolException("The exact constraint component selector did not resolve.");
+                component = components[componentIndex];
+            }
             var componentGlobalId = StableGlobalId(component, "constraint component");
             var componentId = ComputeComponentId(
                 scene.Guid,
@@ -310,6 +339,22 @@ namespace VRCForge.Editor
                 componentTypeName,
                 componentIndex
             );
+            var targetIds = approval?["targetSourceObjectIds"] as JArray;
+            if (approval != null && targetIds?.Count != requestedSources.Count)
+                throw new VRCForgeTargetChangedException("The requested constraint sources have no matching preview identities.");
+            var observed = approval?["previewSources"] as JArray;
+            if (observed != null)
+            {
+                for (var i = 0; i < observed.Count; i++)
+                {
+                    var idText = (string)observed[i]["sourceObjectId"];
+                    var source = GlobalObjectId.TryParse(idText, out var originalId)
+                        ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(originalId) as Transform : null;
+                    if (source == null || (sameLoad && source.GetInstanceID() != (int?)instances["previewBeforeIds"][i]))
+                        throw DeletedPreviewObject(scene, (string)observed[i]["previewSourcePath"], typeof(Transform), 0, source != null);
+                }
+            }
+            var targetIndex = 0;
             var plan = TypedStructuredListCore.BuildPlan(
                 component,
                 StructuredSchemaId,
@@ -317,6 +362,17 @@ namespace VRCForge.Editor
                 (rawPath, requiredType) =>
                 {
                     var sourcePath = NormalizeHierarchyPath(rawPath, "sourcePath");
+                    if (targetIds != null)
+                    {
+                        var transform = GlobalObjectId.TryParse((string)targetIds[targetIndex], out var id)
+                            ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as Transform : null;
+                        if (sameLoad && transform?.GetInstanceID() != (int?)instances["previewTargetIds"][targetIndex])
+                            throw DeletedPreviewObject(scene, sourcePath, typeof(Transform), 0, transform != null);
+                        targetIndex++;
+                        if (transform == null || transform.gameObject.scene != scene.Scene)
+                            throw new VRCForgeTargetChangedException("A requested constraint source was replaced or removed.");
+                        return transform;
+                    }
                     var sourceObject = SceneObjectCopyCore.ResolveUniqueGameObject(
                         scene.Scene,
                         sourcePath,
@@ -330,6 +386,13 @@ namespace VRCForge.Editor
                 }
             );
             var beforeSources = BuildEvidenceSources(scene, plan.Before);
+            if (approval != null)
+            {
+                if (observed?.Count != beforeSources.Count || beforeSources.Where((source, i) =>
+                    source.SourceObjectId != (string)observed[i]["sourceObjectId"]
+                    || source.Weight != (float?)observed[i]["weight"]).Any())
+                    throw new VRCForgeTargetChangedException("The constraint source identities, order or weights changed after preview.");
+            }
             var targetSources = BuildEvidenceSources(scene, plan.Target);
             var beforeDigest = ComputeSourcesDigest(beforeSources);
             var targetDigest = ComputeSourcesDigest(targetSources);
@@ -368,7 +431,7 @@ namespace VRCForge.Editor
             var expectedSceneGuid = (parameters["expectedSceneGuid"]?.ToString() ?? string.Empty).Trim();
             if (!string.IsNullOrEmpty(expectedSceneGuid) && !string.Equals(expectedSceneGuid, snapshot.Scene.Guid, StringComparison.OrdinalIgnoreCase))
                 throw new VRCForgeTargetChangedException("Constraint target scene GUID changed before execution.");
-            if (parameters["expectedSceneHandle"] != null
+            if (snapshot.Scene.IsUntitled && parameters["expectedSceneHandle"] != null
                 && parameters["expectedSceneHandle"].Type != JTokenType.Null
                 && ReadNonZeroInt(parameters, "expectedSceneHandle") != snapshot.Scene.Handle)
                 throw new VRCForgeTargetChangedException("Constraint target scene handle changed before execution.");
@@ -429,6 +492,14 @@ namespace VRCForge.Editor
                     scenePath = before.Scene.Path,
                     sceneGuid = before.Scene.Guid,
                     sceneHandle = before.Scene.Handle,
+                    previewInstances = new
+                    {
+                        previewEditorSession = EditorAnalyticsSessionInfo.id.ToString(),
+                        previewSceneHandle = before.Scene.Handle,
+                        previewComponentId = before.Component.GetInstanceID(),
+                        previewBeforeIds = before.BeforeSources.Select(item => item.InstanceId).ToArray(),
+                        previewTargetIds = before.TargetSources.Select(item => item.InstanceId).ToArray()
+                    },
                     sceneFileVersion = before.Scene.FileVersion,
                     sceneFileDigestBefore = before.Scene.FileDigest,
                     sceneFileDigestAfter = after.Scene.FileDigest,
@@ -504,6 +575,7 @@ namespace VRCForge.Editor
                 {
                     SourcePath = path,
                     SourceObjectId = objectId,
+                    InstanceId = transform.GetInstanceID(),
                     Weight = weight,
                     WeightBits = FloatBits(weight)
                 });
@@ -879,6 +951,7 @@ namespace VRCForge.Editor
         private sealed class ConstraintSourceEvidence
         {
             internal string SourcePath = string.Empty;
+            internal int InstanceId;
             internal string SourceObjectId = string.Empty;
             internal float Weight;
             internal string WeightBits = string.Empty;

@@ -23685,6 +23685,11 @@ def prepare_authoritative_unity_checkpoint_sync(
             refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(
                 approved_write_arguments, None, checkpoint_preview_fields={
                     key: approved[key] for key in (field, "previewInstances") if key in approved})
+        elif nested_tool == CONSTRAINT_SOURCE_TOOL:
+            approved = approved_write_arguments["arguments"]
+            fields = {key: approved.get(key) for key in ("previewInstances", "previewSources", "targetSourceObjectIds", "expectedComponentGlobalId")}
+            refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(
+                approved_write_arguments, None, checkpoint_preview_fields=fields)
         else:
             refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(approved_write_arguments, None)
     except AgentGatewayError as exc:
@@ -23710,7 +23715,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 result[key] = copy.deepcopy(value)
         raw_result = getattr(exc, "raw_result", None)
         if isinstance(raw_result, Mapping):
-            if nested_tool in {SAVE_NEW_SCENE_TOOL, ATOMIC_REFERENCE_RENAME_TOOL} and raw_result.get("reason") == "target_changed":
+            if nested_tool in {SAVE_NEW_SCENE_TOOL, ATOMIC_REFERENCE_RENAME_TOOL, CONSTRAINT_SOURCE_TOOL} and raw_result.get("reason") == "target_changed":
                 result.update(status="not_executed", reason="target_changed")
             structured = raw_result.get("structuredContent")
             structured = structured if isinstance(structured, Mapping) else raw_result
@@ -23740,7 +23745,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 fresh[field] = approved[field]
             else:
                 fresh.pop(field, None)
-    if nested_tool == ATOMIC_REFERENCE_RENAME_TOOL:
+    if nested_tool in {ATOMIC_REFERENCE_RENAME_TOOL, CONSTRAINT_SOURCE_TOOL}:
         # Core checked the original binding. A reopened scene legitimately has new instance IDs.
         original = approved_write_arguments["arguments"]
         if "previewInstances" in original:

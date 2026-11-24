@@ -90,6 +90,8 @@ def preview_payload(*, would_change: bool = True) -> dict:
         "scenePath": SCENE_PATH,
         "sceneGuid": SCENE_GUID,
         "sceneHandle": -17,
+        "previewInstances": {"previewSceneHandle": -17, "previewEditorSession": "92", "previewComponentId": -8,
+                             "previewBeforeIds": [-11] * len(before), "previewTargetIds": [-12] * len(target)},
         "sceneFileDigestBefore": SCENE_DIGEST,
         "sceneFileDigestAfter": SCENE_DIGEST,
         "sceneFileIdentity": SCENE_IDENTITY,
@@ -223,13 +225,46 @@ def test_authoritative_preview_rejects_tamper_or_ambiguous_identity(mutator) -> 
         bind_authoritative_preview(wrapper_arguments(), payload)
 
 
+def test_checkpoint_revalidates_original_constraint_instances_after_scene_reopen(tmp_path, monkeypatch):
+    import dashboard_server
+
+    (tmp_path / "Assets").mkdir()
+    payload = preview_payload()
+    payload["projectPath"] = str(tmp_path)
+    original = deepcopy(payload["previewInstances"])
+    def core(_wrapper, _tool, args):
+        if "previewSources" in args:
+            assert args["previewInstances"] == original
+            assert args["targetSourceObjectIds"] == [item["sourceObjectId"] for item in payload["targetSources"]]
+            payload["sceneHandle"] += 1
+            payload["previewInstances"] = {**original, "previewSceneHandle": payload["sceneHandle"],
+                                           "previewComponentId": -99, "previewTargetIds": [-101, -102]}
+        else:
+            assert "previewInstances" not in args
+        return payload
+    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
+    requested = {**request_arguments(), "previewInstances": {"previewSceneHandle": 999}}
+    prepared, _ = dashboard_server.prepare_constraint_sources_request(
+        {"arguments": requested, "projectPath": str(tmp_path)}, None)
+    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    assert result["ok"] is True, result
+    assert prepared["arguments"]["previewInstances"] == original
+
+
 def test_noop_preview_is_valid_but_still_uses_the_supervised_apply_contract() -> None:
+    preview = preview_payload(would_change=False)
     canonical, approval = bind_authoritative_preview(
         wrapper_arguments(),
-        preview_payload(would_change=False),
+        preview,
     )
 
     assert canonical["arguments"]["preview"] is False
+    assert canonical["arguments"]["previewSources"] == [
+        {"sourceObjectId": row["sourceObjectId"], "previewSourcePath": row["sourcePath"],
+         "weight": row["weight"]} for row in approval["change"]["before"]]
+    assert canonical["arguments"]["previewInstances"] == preview["previewInstances"]
+    assert canonical["arguments"]["targetSourceObjectIds"] == [
+        row["sourceObjectId"] for row in approval["change"]["after"]]
     assert canonical["arguments"]["saveScene"] is False
     assert approval["change"]["wouldChange"] is False
 
@@ -251,11 +286,11 @@ def test_csharp_core_exposes_only_registered_typed_schemas() -> None:
     assert "checkpointRestoreRequired" in tool
     assert "TryRestoreBeforeSources" in tool
     capture = method(tool, "private static ConstraintSourceSnapshot CaptureSnapshot(")
-    assert capture.count("ResolveSavedScene(") == 1
+    assert capture.count("ResolveLoadedSceneSnapshot(") == 1
     assert "ReadStableAssetEvidence(" not in capture
     handle = method(tool, "public static object HandleCommand(")
     assert "VerifyPreviewStayedReadOnly(" not in handle
-    no_op = handle[handle.index("if (!snapshot.WouldChange)"):handle.index("return Apply(snapshot, sources);")]
+    no_op = handle[handle.index("if (!snapshot.WouldChange)"):handle.index("return Apply(snapshot);")]
     assert "CaptureSnapshot(" not in no_op
     apply = method(tool, "private static object Apply(")
     before_mutation = apply[:apply.index("Undo.RecordObject(")]

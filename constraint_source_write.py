@@ -60,6 +60,9 @@ def build_wrapper_arguments(params: dict[str, Any]) -> dict[str, Any]:
 
 def build_preview_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     preview = deepcopy(arguments or {})
+    preview.pop("previewInstances", None)
+    preview.pop("previewSources", None)
+    preview.pop("targetSourceObjectIds", None)
     for key in tuple(preview):
         if key.startswith("expected"):
             preview.pop(key, None)
@@ -71,7 +74,7 @@ def build_preview_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
 def normalize_request(arguments: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(arguments, dict):
         raise ConstraintSourceWriteError("Constraint source arguments are required.")
-    allowed = set(REQUEST_ARGUMENT_KEYS) | {"preview", "saveScene"}
+    allowed = set(REQUEST_ARGUMENT_KEYS) | {"preview", "saveScene", "previewInstances", "previewSources", "targetSourceObjectIds"}
     unexpected = [key for key in arguments if key not in allowed and not key.startswith("expected")]
     if unexpected:
         raise ConstraintSourceWriteError("Constraint source arguments contain unsupported fields.")
@@ -279,10 +282,14 @@ def bind_authoritative_preview(
             ],
             "preview": False,
             "saveScene": False,
+            **({"previewInstances": deepcopy(result["previewInstances"])} if "previewInstances" in result else {}),
+            "previewSources": [{"sourceObjectId": row["sourceObjectId"], "previewSourcePath": row["sourcePath"],
+                                "weight": row["weight"]} for row in before_sources],
+            "targetSourceObjectIds": [row["sourceObjectId"] for row in target_sources],
             "expectedProjectPath": project_path,
             "expectedScenePath": scene_path,
             "expectedSceneGuid": scene_guid,
-            "expectedSceneHandle": scene_handle,
+            **({"expectedSceneHandle": scene_handle} if is_untitled else {}),
             "expectedGameObjectPath": game_object_path,
             "expectedConstraintKind": constraint_kind,
             "expectedComponentType": component_type,
@@ -291,10 +298,6 @@ def bind_authoritative_preview(
             "expectedComponentGlobalId": component_global_id,
         }
     )
-    if result.get("sceneFileVersion"):
-        canonical_nested["expectedSceneFileVersion"] = _bounded_text(
-            result["sceneFileVersion"], label="sceneFileVersion", max_length=100
-        )
     canonical_wrapper = deepcopy(wrapper_arguments)
     canonical_wrapper.pop("params", None)
     canonical_wrapper.pop("tool_name", None)

@@ -26,6 +26,113 @@ namespace VRCForge.Tests.EditMode
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
         }
 
+        [TestCase("source")]
+        [TestCase("weight")]
+        [TestCase("unrelated")]
+        [TestCase("replacement")]
+        [TestCase("reopen")]
+        [TestCase("componentReplacement")]
+        [TestCase("deleted")]
+        [TestCase("beforeReplacement")]
+        public void ConstraintWrite_UsesLiveSourcesAndWeights(string edit)
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var host = new GameObject("Host");
+            var first = new GameObject("First").transform;
+            var second = new GameObject("Second").transform;
+            var desired = new GameObject("Desired").transform;
+            var type = Type.GetType("VRC.SDK3.Dynamics.Constraint.Components.VRCPositionConstraint, VRC.SDK3.Dynamics.Constraint", true);
+            var component = host.AddComponent(type);
+            using (var data = new SerializedObject(component))
+            {
+                data.FindProperty("Sources.totalLength").intValue = 1;
+                data.FindProperty("Sources.source0.SourceTransform").objectReferenceValue = first;
+                data.FindProperty("Sources.source0.Weight").floatValue = 0.25f;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+            var path = _tempAssetDir + "/Constraint.unity";
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+            var bytes = File.ReadAllBytes(path);
+            var args = new JObject { ["scenePath"] = path, ["gameObjectPath"] = host.name,
+                ["constraintKind"] = "position", ["componentIndex"] = 0, ["preview"] = true,
+                ["sources"] = new JArray(new JObject { ["sourcePath"] = "Desired", ["weight"] = 1f }) };
+            var preview = (VRCForgeToolResult)ConstraintSourceTool.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            var facts = JObject.FromObject(preview.Payload);
+            args["previewSources"] = new JArray(new JObject {
+                ["sourceObjectId"] = facts["beforeSources"][0]["sourceObjectId"],
+                ["previewSourcePath"] = facts["beforeSources"][0]["sourcePath"], ["weight"] = 0.25f });
+            args["targetSourceObjectIds"] = new JArray(facts["targetSources"][0]["sourceObjectId"]);
+            args["previewInstances"] = facts["previewInstances"];
+            args["expectedComponentGlobalId"] = facts["componentGlobalId"];
+            args["preview"] = false;
+            using (var data = new SerializedObject(component))
+            {
+                if (edit == "source") data.FindProperty("Sources.source0.SourceTransform").objectReferenceValue = second;
+                if (edit == "weight") data.FindProperty("Sources.source0.Weight").floatValue = 0.5f;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+            if (edit == "componentReplacement")
+            {
+                UnityEngine.Object.DestroyImmediate(component);
+                component = host.AddComponent(type);
+                using (var data = new SerializedObject(component))
+                {
+                    data.FindProperty("Sources.totalLength").intValue = 1;
+                    data.FindProperty("Sources.source0.SourceTransform").objectReferenceValue = first;
+                    data.FindProperty("Sources.source0.Weight").floatValue = 0.25f;
+                    data.ApplyModifiedPropertiesWithoutUndo();
+                }
+            }
+            if (edit == "beforeReplacement")
+            {
+                UnityEngine.Object.DestroyImmediate(first.gameObject);
+                first = new GameObject("First").transform;
+                using (var data = new SerializedObject(component))
+                {
+                    data.FindProperty("Sources.source0.SourceTransform").objectReferenceValue = first;
+                    data.ApplyModifiedPropertiesWithoutUndo();
+                }
+            }
+            if (edit == "deleted") UnityEngine.Object.DestroyImmediate(desired.gameObject);
+            if (edit == "replacement")
+            {
+                UnityEngine.Object.DestroyImmediate(desired.gameObject);
+                var replacement = new GameObject("Desired");
+                TestContext.WriteLine("Preview GlobalObjectId {0}; replacement GlobalObjectId {1}",
+                    args["targetSourceObjectIds"][0], GlobalObjectId.GetGlobalObjectIdSlow(replacement.transform));
+            }
+            if (edit == "reopen")
+            {
+                var oldId = desired.GetInstanceID();
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                EditorSceneManager.OpenScene(path);
+                component = GameObject.Find("Host").GetComponent(type);
+                desired = GameObject.Find("Desired").transform;
+                Assert.AreNotEqual(oldId, desired.GetInstanceID());
+            }
+            if (edit == "unrelated") second.name = "Unrelated manual edit";
+            var result = (VRCForgeToolResult)ConstraintSourceTool.HandleCommand(args);
+            if (edit == "unrelated" || edit == "reopen") Assert.IsTrue(result.IsSuccessful, result.Message);
+            else
+            {
+                Assert.AreEqual("target_changed", result.ErrorCode, result.Message + " " + JObject.FromObject(result.Payload));
+                if (edit == "deleted") Assert.AreEqual("预览时的物体已删除", result.Message);
+                if (edit == "replacement" || edit == "componentReplacement" || edit == "beforeReplacement")
+                    StringAssert.Contains("预览时的物体已删除，现在这个是新建的", result.Message);
+                Assert.AreEqual("not_executed", (string)JObject.FromObject(result.Payload)["status"]);
+                Assert.AreEqual(false, (bool?)JObject.FromObject(result.Payload)["mutationStarted"]);
+            }
+            using (var data = new SerializedObject(component))
+            {
+                Assert.AreEqual(edit == "unrelated" || edit == "reopen" ? desired : edit == "source" ? second : first,
+                    data.FindProperty("Sources.source0.SourceTransform").objectReferenceValue);
+                Assert.AreEqual(edit == "unrelated" || edit == "reopen" ? 1f : edit == "weight" ? 0.5f : 0.25f,
+                    data.FindProperty("Sources.source0.Weight").floatValue);
+            }
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+        }
+
         [TearDown]
         public void TearDown()
         {
