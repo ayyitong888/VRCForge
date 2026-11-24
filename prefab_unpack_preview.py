@@ -79,15 +79,13 @@ def prepare_unpack_prefab(
     resolved_scene_path = scene_path or str(payload.get("scenePath") or "").strip()
     global_id = payload.get("globalObjectId")
     guid = payload.get("prefabGuid")
-    dependency = payload.get("dependencyHash")
     if (not isinstance(global_id, str) or not global_id.strip()
-            or not isinstance(guid, str) or not re.fullmatch(r"[a-fA-F0-9]{32}", guid)
-            or not isinstance(dependency, str) or not re.fullmatch(r"[a-fA-F0-9]{32}", dependency)):
+            or not isinstance(guid, str) or not re.fullmatch(r"[a-fA-F0-9]{32}", guid)):
         raise PrefabUnpackPreviewError("Core prefab preview is missing a stable prefab identity.", payload)
     if expected_object.get("globalObjectId") and global_id != expected_object["globalObjectId"]:
         raise PrefabUnpackPreviewError("Core prefab object identity differs from the bound target.", payload)
     guards = {"expectedGlobalObjectId": global_id, "expectedPrefabGuid": guid,
-              "expectedAssetDependencyHash": dependency, "expectedScenePath": resolved_scene_path}
+              "expectedScenePath": resolved_scene_path}
     for key, value in guards.items():
         if key in arguments and arguments[key] != value:
             raise PrefabUnpackPreviewError(f"Prefab preview drifted from {key}.", payload)

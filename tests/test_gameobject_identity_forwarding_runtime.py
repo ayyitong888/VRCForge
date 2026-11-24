@@ -31,7 +31,7 @@ def test_unpack_public_callback_preserves_identity_guards(preview):
         "emit_log": lambda *args: None}
     exec(compile(ast.Module(body=[callback], type_ignores=[]), "dashboard_server.py", "exec"), env)
     identities = {"expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "prefab-before",
-        "expectedAssetDependencyHash": "dependency-before", "expectedScenePath": "Assets/Before.unity",
+        "expectedScenePath": "Assets/Before.unity",
         "approvedObjectReceiptNonce": "a" * 64}
     params = {"projectPath": "D:/Example", "gameObjectPath": "Avatar/Clothing", "preview": preview, **identities}
     result = env["unpack_prefab_sync"](params)

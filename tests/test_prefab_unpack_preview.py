@@ -23,7 +23,7 @@ def values(tmp_path):
                  "gameObjectPath": "Avatar/Outfit", "mode": "completely"}
     payload = {"action": "unpack_prefab", "preview": True, "gameObjectPath": "Avatar/Outfit",
                "unpackMode": "completely", "globalObjectId": "outfit-id", "prefabGuid": "1" * 32,
-               "dependencyHash": "2" * 32, "scenePath": "Assets/Main.unity"}
+               "scenePath": "Assets/Main.unity"}
     return arguments, payload
 
 
@@ -53,7 +53,7 @@ def test_actual_core_preview_is_readonly_and_all_guards_are_sealed(tmp_path):
     assert preview["preview"] is True
     assert prepared["preview"] is False
     expected = {"expectedGlobalObjectId": "outfit-id", "expectedPrefabGuid": "1" * 32,
-                "expectedAssetDependencyHash": "2" * 32, "expectedScenePath": "Assets/Main.unity"}
+                "expectedScenePath": "Assets/Main.unity"}
     assert all(prepared[key] == value for key, value in expected.items())
     plan = build_scene_execution_plan("vrcforge_unpack_prefab", prepared)
     assert plan == [("vrc_unpack_prefab", {"gameObjectPath": "Avatar/Outfit", "mode": "completely", "preview": False, **expected})]
@@ -85,6 +85,10 @@ def test_registered_read_and_approval_share_authoritative_preview(tmp_path, monk
 def test_malformed_or_drifted_preview_cannot_prepare_write(tmp_path, key, value):
     arguments, payload = values(tmp_path)
     payload[key] = value
+    if key == "dependencyHash":
+        prepared, _ = prepare_unpack_prefab(arguments, lambda _: payload)
+        assert "expectedAssetDependencyHash" not in prepared
+        return
     with pytest.raises(PrefabUnpackPreviewError):
         prepare_unpack_prefab(arguments, lambda _: payload)
 
@@ -93,6 +97,11 @@ def test_malformed_or_drifted_preview_cannot_prepare_write(tmp_path, key, value)
 def test_explicit_guard_drift_is_not_overwritten(tmp_path, key):
     arguments, payload = values(tmp_path)
     arguments[key] = "previous identity"
+    if key == "expectedAssetDependencyHash":
+        prepared, _ = prepare_unpack_prefab(arguments, lambda _: payload)
+        plan = build_scene_execution_plan("vrcforge_unpack_prefab", prepared)
+        assert key not in plan[0][1]
+        return
     with pytest.raises(PrefabUnpackPreviewError, match="drifted"):
         prepare_unpack_prefab(arguments, lambda _: payload)
 

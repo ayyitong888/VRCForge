@@ -50,7 +50,8 @@ def test_registered_unpack_freezes_every_guard_forwarded_by_its_callback(tmp_pat
     guards = UNPACK_GUARDS if guard == "all" else {guard: UNPACK_GUARDS[guard]}
     request = {"gameObjectPath": "Avatar/Clothing", **guards}
     sent = bound_call(tmp_path, monkeypatch, "vrcforge_unpack_prefab", request)
-    assert all(sent[key] == value for key, value in guards.items())
+    assert "expectedAssetDependencyHash" not in sent
+    assert all(sent[key] == value for key, value in guards.items() if key != "expectedAssetDependencyHash")
 
 
 @pytest.mark.parametrize("guard", [*INSTANTIATE_GUARDS, "all"])
@@ -58,7 +59,8 @@ def test_registered_instantiation_freezes_every_guard_forwarded_by_its_callback(
     guards = INSTANTIATE_GUARDS if guard == "all" else {guard: INSTANTIATE_GUARDS[guard]}
     request = {"assetPath": "Assets/Clothing.prefab", "parentPath": "Avatar", **guards}
     sent = bound_call(tmp_path, monkeypatch, "vrcforge_instantiate_prefab", request)
-    assert all(sent[key] == value for key, value in guards.items())
+    assert "expectedAssetDependencyHash" not in sent
+    assert all(sent[key] == value for key, value in guards.items() if key != "expectedAssetDependencyHash")
 
 
 @pytest.mark.parametrize("target,parameters", [

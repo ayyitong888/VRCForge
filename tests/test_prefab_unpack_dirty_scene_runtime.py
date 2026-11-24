@@ -135,7 +135,8 @@ def test_unpack_handler_checks_identity_before_resolver_then_consumes_receipt_an
     block = source[source.index("public static class UnpackPrefabTool"):]
     handler = _method(block, r"public static object HandleCommand\(JObject @params\)")
     resolver = handler.index("ComponentCrudCore.ResolveSavedSceneFor(go)")
-    for guard in ("expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHash", "expectedScenePath", "IsOutermostPrefabInstanceRoot(go)"):
+    assert "expectedAssetDependencyHash" not in Path("Assets/VRCForge/Editor/Generic/UnityAssetPrefabCrud.cs").read_text(encoding="utf-8")
+    for guard in ("expectedGlobalObjectId", "expectedPrefabGuid", "expectedScenePath", "IsOutermostPrefabInstanceRoot(go)"):
         assert handler.index(guard) < resolver, f"{guard} must precede scene resolver"
     assert resolver < handler.index("VRCForgeApprovedObjectReceipt.Consume(")
     assert handler.index("VRCForgeApprovedObjectReceipt.Consume(") < handler.index("PrefabUtility.UnpackPrefabInstance(")

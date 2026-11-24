@@ -112,7 +112,6 @@ def _read_mock(project: Path, state: dict[str, bool], write_calls: list[tuple[st
                 "assetPath": arguments["assetPath"],
                 "gameObjectPath": arguments["expectedResultPath"],
                 "prefabGuid": arguments["expectedPrefabGuid"],
-                "dependencyHash": arguments["expectedAssetDependencyHash"],
                 "scenePath": arguments["expectedScenePath"],
                 "parentGlobalObjectId": arguments["expectedParentGlobalObjectId"],
                 "globalObjectId": "gid-outfit",
@@ -811,7 +810,7 @@ def test_add_outfit_first_write_failures_require_recovery_with_no_completed_step
             return _mcp({"ok": False, "error": "first write rejected"})
         result = base(settings, tool, arguments, **kwargs)
         payload = copy.deepcopy(result.payload["data"])
-        payload["dependencyHash"] = "e" * 32
+        payload["prefabGuid"] = "e" * 32
         return _mcp(payload)
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", fail_first)

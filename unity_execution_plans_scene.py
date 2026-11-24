@@ -110,7 +110,7 @@ def build_unpack_prefab_request(params: dict[str, Any], *, preview: bool | None 
         "mode": _text(params.get("mode") or "completely"),
         "preview": bool(params.get("preview", False)) if preview is None else preview,
     }
-    for key in ("expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHash",
+    for key in ("expectedGlobalObjectId", "expectedPrefabGuid",
                 "expectedScenePath", "approvedObjectReceiptNonce"):
         if key in params:
             request[key] = params[key]
@@ -127,7 +127,7 @@ def build_instantiate_prefab_request(params: dict[str, Any], *, preview: bool | 
         "worldPositionStays": bool(params.get("world_position_stays", params.get("worldPositionStays", True))),
         "preview": bool(params.get("preview", False)) if preview is None else preview,
     }
-    for key in ("expectedPrefabGuid", "expectedAssetDependencyHash", "expectedScenePath",
+    for key in ("expectedPrefabGuid", "expectedScenePath",
                 "expectedParentGlobalObjectId", "expectedResultPath", "approvedObjectReceiptNonce",
                 "approvedContinuationTools"):
         if key in params:

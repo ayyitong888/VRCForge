@@ -74,10 +74,10 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
                 or not asset["assetPath"].startswith("Assets/")
                 or ".." in Path(asset["assetPath"]).parts
                 or not asset["assetPath"].endswith(".prefab")
-                or any(len(asset[key]) != 32 or any(c not in "0123456789abcdef" for c in asset[key])
-                       for key in ("guid", "dependencyHash"))):
+                or len(asset["guid"]) != 32 or any(c not in "0123456789abcdef" for c in asset["guid"])):
             raise ValueError("The sealed installation identity differs from its bound scene owner.")
-        instantiate = calls[0][1]
+        instantiate = dict(calls[0][1])
+        instantiate.pop("expectedAssetDependencyHash", None)
         nonce = instantiate.get("approvedObjectReceiptNonce")
         if continuation_tools and (not isinstance(nonce, str) or len(nonce) != 64
                                    or any(c not in "0123456789abcdef" for c in nonce)):
@@ -87,7 +87,7 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
             "projectPath": project, "assetPath": asset["assetPath"], "guid": asset["guid"],
             "parentPath": parent["gameObjectPath"], "name": name,
             "worldPositionStays": instantiate["worldPositionStays"],
-            "expectedPrefabGuid": asset["guid"], "expectedAssetDependencyHash": asset["dependencyHash"],
+            "expectedPrefabGuid": asset["guid"],
             "expectedScenePath": scene["assetPath"], "expectedParentGlobalObjectId": parent["globalObjectId"],
             "expectedResultPath": facts["outfitPath"], "preview": False,
         }
@@ -108,10 +108,11 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
             raise ValueError("The sealed installation calls do not match their exact scene-only effects.")
         if unpack:
             unpack_tool, unpack_request = calls[1]
+            unpack_request = dict(unpack_request)
+            unpack_request.pop("expectedAssetDependencyHash", None)
             if unpack_tool != "vrc_unpack_prefab" or unpack_request != {
                 "projectPath": project, "gameObjectPath": facts["outfitPath"],
                 "expectedPrefabGuid": asset["guid"],
-                "expectedAssetDependencyHash": asset["dependencyHash"],
                 "expectedScenePath": scene["assetPath"],
                 "mode": unpack_request.get("mode"), "preview": False,
                 "approvedObjectReceiptNonce": nonce,

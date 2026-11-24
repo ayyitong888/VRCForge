@@ -15192,6 +15192,7 @@ class DashboardServerTests(unittest.TestCase):
             "preview": True,
         })
         params = mock_invoke.call_args.args[2]
+        assert "expectedAssetDependencyHash" not in params
         assert params["expectedPrefabGuid"] == "a" * 32
         assert params["expectedScenePath"] == "Assets/2.unity"
         assert params["expectedResultPath"] == "GestureManager"

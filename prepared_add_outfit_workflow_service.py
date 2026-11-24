@@ -69,7 +69,6 @@ def _coerce_path_list(params: dict[str, Any], *keys: str) -> list[str]:
 def canonical_add_outfit_asset(payload: dict[str, Any]) -> dict[str, Any]:
     asset_path = str(payload.get("assetPath") or "").replace("\\", "/").strip()
     guid = str(payload.get("guid") or "").strip().lower()
-    dependency_hash = str(payload.get("dependencyHash") or "").strip().lower()
     if (
         payload.get("ok") is not True
         or payload.get("isPrefab") is not True
@@ -77,17 +76,11 @@ def canonical_add_outfit_asset(payload: dict[str, Any]) -> dict[str, Any]:
         or ".." in PurePosixPath(asset_path).parts
         or len(guid) != 32
         or any(character not in "0123456789abcdef" for character in guid)
-        or len(dependency_hash) != 32
-        or any(
-            character not in "0123456789abcdef"
-            for character in dependency_hash
-        )
     ):
         raise RuntimeError("Add Outfit prefab asset identity is incomplete or invalid.")
     return {
         "assetPath": asset_path,
         "guid": guid,
-        "dependencyHash": dependency_hash,
         "name": str(payload.get("name") or payload.get("prefabRootName") or "").strip(),
         "assetType": str(payload.get("assetType") or "").strip(),
         "prefabAssetType": str(payload.get("prefabAssetType") or "").strip(),
@@ -385,7 +378,6 @@ class PreparedAddOutfitStateBuilder:
                 True,
             ),
             "expectedPrefabGuid": asset["guid"],
-            "expectedAssetDependencyHash": asset["dependencyHash"],
             "expectedScenePath": parent["scenePath"],
             "expectedParentGlobalObjectId": parent["globalObjectId"],
             "expectedResultPath": outfit_path,
@@ -415,7 +407,6 @@ class PreparedAddOutfitStateBuilder:
                 **project_params,
                 "gameObjectPath": outfit_path,
                 "expectedPrefabGuid": asset["guid"],
-                "expectedAssetDependencyHash": asset["dependencyHash"],
                 "expectedScenePath": parent["scenePath"],
                 "mode": mode,
                 "preview": False,
@@ -684,9 +675,6 @@ class PreparedAddOutfitApprovedWriteService:
                             "assetPath": expected_arguments["assetPath"],
                             "gameObjectPath": expected_arguments["expectedResultPath"],
                             "prefabGuid": expected_arguments["expectedPrefabGuid"],
-                            "dependencyHash": expected_arguments[
-                                "expectedAssetDependencyHash"
-                            ],
                             "scenePath": expected_arguments["expectedScenePath"],
                             "parentGlobalObjectId": expected_arguments[
                                 "expectedParentGlobalObjectId"

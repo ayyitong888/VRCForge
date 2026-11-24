@@ -133,6 +133,44 @@ namespace VRCForge.Tests.EditMode
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PrefabWrite_AfterMaterialEdit(bool unpack)
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var material = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(material, _tempAssetDir + "/Appearance.mat");
+            var source = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            source.GetComponent<Renderer>().sharedMaterial = material;
+            var path = _tempAssetDir + "/Cube.prefab";
+            var prefab = PrefabUtility.SaveAsPrefabAsset(source, path);
+            UnityEngine.Object.DestroyImmediate(source);
+            if (unpack) ((GameObject)PrefabUtility.InstantiatePrefab(prefab)).name = "Target";
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, _tempAssetDir + "/Scene.unity"));
+            var args = new JObject { ["assetPath"] = path, ["name"] = "Target", ["gameObjectPath"] = "Target", ["preview"] = true };
+            VRCForgeToolResult Run() => (VRCForgeToolResult)(unpack ? UnpackPrefabTool.HandleCommand(args) : InstantiatePrefabTool.HandleCommand(args));
+            var preview = Run();
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            var facts = JObject.FromObject(preview.Payload);
+            args["expectedPrefabGuid"] = facts["prefabGuid"];
+            if (unpack) args["expectedGlobalObjectId"] = facts["globalObjectId"];
+            if (facts["dependencyHash"] != null) args["expectedAssetDependencyHash"] = facts["dependencyHash"];
+            material.color = Color.red;
+            EditorUtility.SetDirty(material);
+            AssetDatabase.SaveAssetIfDirty(material);
+            AssetDatabase.ImportAsset(_tempAssetDir + "/Appearance.mat", ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            args["preview"] = false;
+            var result = Run();
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            var actual = GameObject.Find("Target");
+            Assert.IsNotNull(actual);
+            Assert.AreEqual(!unpack, PrefabUtility.IsPartOfPrefabInstance(actual));
+            Assert.IsNull(facts["dependencyHash"]);
+            Assert.AreEqual(material, actual.GetComponent<Renderer>().sharedMaterial);
+            Assert.AreEqual(Color.red, actual.GetComponent<Renderer>().sharedMaterial.color);
+        }
+
         [Test]
         public void DeleteRecovery_ReadDistinguishesPresentFromMissing()
         {

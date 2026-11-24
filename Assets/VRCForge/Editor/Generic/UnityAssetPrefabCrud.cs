@@ -800,9 +800,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact prefab GUID expected by the approved plan; mismatch fails closed.", IsRequired = false)]
             public string expectedPrefabGuid { get; set; } = "";
 
-            [VRCForgeInput("Optional exact AssetDatabase dependency hash expected by the approved plan; mismatch fails closed.", IsRequired = false)]
-            public string expectedAssetDependencyHash { get; set; } = "";
-
             [VRCForgeInput("Optional exact active/parent scene path expected for the new instance.", IsRequired = false)]
             public string expectedScenePath { get; set; } = "";
 
@@ -854,13 +851,6 @@ namespace VRCForge.Editor
                 {
                     return PreflightFailure("Prefab GUID drifted from the approved expectation.");
                 }
-                var dependencyHash = AssetDatabase.GetAssetDependencyHash(path).ToString();
-                if (!string.IsNullOrWhiteSpace(p.expectedAssetDependencyHash)
-                    && !string.Equals(dependencyHash, p.expectedAssetDependencyHash.Trim(), StringComparison.Ordinal))
-                {
-                    return PreflightFailure("Prefab dependency hash drifted from the approved expectation.");
-                }
-
                 GameObject parent = null;
                 var parentPath = ComponentCrudCore.NormalizePath(p.parentPath);
                 if (!string.IsNullOrEmpty(parentPath))
@@ -914,7 +904,6 @@ namespace VRCForge.Editor
                         preview = true,
                         assetPath = path,
                         prefabGuid,
-                        dependencyHash,
                         scenePath,
                         name = instanceName,
                         parentPath = resolvedParentPath,
@@ -1051,7 +1040,6 @@ namespace VRCForge.Editor
                     parentPath = resolvedParentPath,
                     instanceId = readbackInstance.GetInstanceID(),
                     prefabGuid,
-                    dependencyHash,
                     scenePath,
                     sceneMutationJournalId = journalEntryId,
                     coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
@@ -1196,9 +1184,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact prefab asset GUID expected before unpacking.", IsRequired = false)]
             public string expectedPrefabGuid { get; set; } = "";
 
-            [VRCForgeInput("Optional exact prefab dependency hash expected before unpacking.", IsRequired = false)]
-            public string expectedAssetDependencyHash { get; set; } = "";
-
             [VRCForgeInput("Optional exact scene path expected before unpacking.", IsRequired = false)]
             public string expectedScenePath { get; set; } = "";
 
@@ -1233,10 +1218,6 @@ namespace VRCForge.Editor
                 var prefabGuid = string.IsNullOrEmpty(prefabPath) ? "" : AssetDatabase.AssetPathToGUID(prefabPath);
                 if (!string.IsNullOrWhiteSpace(p.expectedPrefabGuid) && !string.Equals(prefabGuid, p.expectedPrefabGuid.Trim(), StringComparison.OrdinalIgnoreCase))
                     return VRCForgeToolResult.Failed("Prefab asset GUID drifted from the approved expectation.");
-                var dependencyHash = string.IsNullOrEmpty(prefabPath) ? "" : AssetDatabase.GetAssetDependencyHash(prefabPath).ToString();
-                if (!string.IsNullOrWhiteSpace(p.expectedAssetDependencyHash)
-                    && !string.Equals(dependencyHash, p.expectedAssetDependencyHash.Trim(), StringComparison.Ordinal))
-                    return VRCForgeToolResult.Failed("Prefab dependency hash drifted from the approved expectation.");
                 var scenePath = go.scene.path;
                 if (!string.IsNullOrWhiteSpace(p.expectedScenePath)
                     && !string.Equals(scenePath, p.expectedScenePath.Trim(), StringComparison.Ordinal))
@@ -1265,7 +1246,6 @@ namespace VRCForge.Editor
                         unpackMode = modeLabel
                         , globalObjectId
                         , prefabGuid
-                        , dependencyHash
                         , scenePath
                     };
                     return VRCForgeToolResult.Completed(
@@ -1374,7 +1354,6 @@ namespace VRCForge.Editor
                         , previousGlobalObjectId = globalObjectId
                         , globalObjectId = readbackGlobalObjectId
                         , prefabGuid
-                        , dependencyHash
                         , scenePath
                         , sceneMutationJournalId = journalEntryId
                         , coreInstanceId = SceneMutationJournal.EffectiveInstanceId
