@@ -31768,15 +31768,19 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
                     "status": "done" if go["activeSelf"] is expected_active else "not_executed",
                     "readback": go,
                 }
-        if target_tool in {"vrcforge_delete_gameobject"}:
+        if target_tool == "vrcforge_delete_gameobject":
             try:
                 go = get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
-            except Exception:  # noqa: BLE001
-                return None
-            return {
-                "status": "not_executed" if go.get("ok") else "done",
-                "readback": go,
-            }
+            except Exception as exc:
+                go = {"ok": False, "error": str(exc)}
+            if go.get("ok") is True:
+                return {"status": "not_executed", "readback": go}
+            if go.get("code") == "gameobject_not_found":
+                return {"status": "done", "readback": {"gameObjectPath": go_path, "exists": False, "code": go["code"]}}
+            why = str(go.get("error") or "The object read could not confirm whether deletion completed.")
+            return {"status": "unknown", "needsUserAttention": True, "reason": why, "why": why,
+                    "what": "Could not verify the interrupted deletion.", "readback": go,
+                    "next": {"action": "follow_instruction", "instruction": f"Read {go_path} before retrying any write."}}
         comp_type = str(hint.get("componentType") or "").strip()
         prop_path = str(hint.get("propertyPath") or hint.get("serializedPropertyPath") or "").strip()
         if comp_type and prop_path and "value" in hint:

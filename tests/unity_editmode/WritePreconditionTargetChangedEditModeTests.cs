@@ -133,6 +133,21 @@ namespace VRCForge.Tests.EditMode
             CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
         }
 
+        [Test]
+        public void DeleteRecovery_ReadDistinguishesPresentFromMissing()
+        {
+            EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var target = new GameObject("DeleteRecoveryProbe");
+            var args = new JObject { ["gameObjectPath"] = target.name };
+            var present = (VRCForgeToolResult)GetGameObjectTool.HandleCommand(args);
+            Assert.IsTrue(present.IsSuccessful, present.Message);
+            Assert.AreEqual(target.name, (string)JObject.FromObject(present.Payload)["gameObjectPath"]);
+            UnityEngine.Object.DestroyImmediate(target);
+            var missing = (VRCForgeToolResult)GetGameObjectTool.HandleCommand(args);
+            Assert.IsFalse(missing.IsSuccessful);
+            Assert.AreEqual("gameobject_not_found", missing.ErrorCode);
+        }
+
         [TearDown]
         public void TearDown()
         {

@@ -53,6 +53,32 @@ def _approve_and_apply(gateway: AgentGateway, tool: str, args: dict, *, session_
     return created
 
 
+def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path):
+    import dashboard_server as ds
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(ds, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
+    recovery = {"projectRoot": str(tmp_path), "targetTool": "vrcforge_delete_gameobject",
+                "readbackHint": {"gameObjectPath": "Root/Target"}}
+    for code, status in [("unity_core_tool_rejected", "unknown"), ("gameobject_not_found", "done")]:
+        def transport(*args, **kwargs):
+            return SimpleNamespace(exit_code=0, payload={"isError": True, "structuredContent": {
+                "success": False, "code": code, "message": "Core read failed"}})
+        monkeypatch.setattr(ds, "invoke_unity_mcp", transport)
+        result = ds._probe_interrupted_apply_recovery_readback(recovery)
+        assert result["status"] == status
+        if status == "done":
+            assert result["readback"]["exists"] is False
+        else:
+            assert "Core read failed" in result["why"]
+            assert result["next"]
+    def interrupted(*args, **kwargs):
+        raise ConnectionError("Unity disconnected")
+    monkeypatch.setattr(ds, "invoke_unity_mcp", interrupted)
+    result = ds._probe_interrupted_apply_recovery_readback(recovery)
+    assert result["status"] == "unknown" and "Unity disconnected" in result["why"]
+
+
 def test_domain_reload_records_unknown_and_settles_on_reconnect_without_blocking(tmp_path: Path) -> None:
     project = _make_project(tmp_path)
     gateway = _make_gateway(tmp_path)
