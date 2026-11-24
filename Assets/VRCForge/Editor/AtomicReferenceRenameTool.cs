@@ -34,6 +34,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Replacement object name; required only for game_object.", IsRequired = false)] public string newName { get; set; } = "";
             [VRCForgeInput("Existing parameter name; required only for parameter.", IsRequired = false)] public string oldParameterName { get; set; } = "";
             [VRCForgeInput("Replacement parameter name; required only for parameter.", IsRequired = false)] public string newParameterName { get; set; } = "";
+            [VRCForgeInput("Loaded scene and target instance from preview.", IsRequired = false)] public object previewInstances { get; set; }
             [VRCForgeInput("Object identity from the approved preview.", IsRequired = false)] public string previewTargetObjectId { get; set; }
             [VRCForgeInput("Parameter definition asset GUID from the approved preview.", IsRequired = false)] public string previewDefinitionAssetGuid { get; set; }
             [VRCForgeInput("Optional project path binding.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
@@ -143,6 +144,7 @@ namespace VRCForge.Editor
             var operationKeys = operation == ObjectOperation ? ObjectKeys : ParameterKeys;
             var allowed = new HashSet<string>(CommonKeys, StringComparer.Ordinal);
             allowed.UnionWith(operationKeys);
+            if (operation == ObjectOperation) allowed.Add("previewInstances");
             allowed.Add(operation == ObjectOperation ? "previewTargetObjectId" : "previewDefinitionAssetGuid");
             if (!preview)
             {
@@ -163,6 +165,7 @@ namespace VRCForge.Editor
             var request = new RenameRequest
             {
                 OperationKind = operation,
+                PreviewInstances = parameters["previewInstances"] as JObject,
                 PreviewTargetObjectId = parameters["previewTargetObjectId"]?.ToString(),
                 PreviewDefinitionAssetGuid = parameters["previewDefinitionAssetGuid"]?.ToString(),
                 ScenePath = NormalizeScenePath(ReadRequiredText(parameters, "scenePath", 512)),
@@ -285,6 +288,16 @@ namespace VRCForge.Editor
             {
                 target = GlobalObjectId.TryParse(request.PreviewTargetObjectId ?? string.Empty, out var id)
                     ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as GameObject : null;
+                var instances = request.PreviewInstances;
+                if ((int?)instances?["previewSceneHandle"] == scene.Handle
+                    && (string)instances["previewEditorSession"] == EditorAnalyticsSessionInfo.id.ToString()
+                    && target?.GetInstanceID() != (int?)instances["previewTargetId"])
+                {
+                    var relativePath = request.TargetObjectPath.Substring(request.AvatarPath.Length + 1);
+                    var hasReplacement = target != null || avatar.transform.Find(relativePath) != null;
+                    throw new AtomicReferenceRenameException(hasReplacement
+                        ? "预览时的物体已删除，现在这个是新建的" : "预览时的物体已删除", "target_changed");
+                }
                 if (target == null || target.scene != scene.Scene
                     || SceneObjectCopyCore.GetHierarchyPath(target.transform) != request.TargetObjectPath)
                     throw new AtomicReferenceRenameException("The previewed rename target was replaced, moved or renamed.", "target_changed");
@@ -316,6 +329,12 @@ namespace VRCForge.Editor
                 ["kind"] = ObjectOperation,
                 ["objectPath"] = request.TargetObjectPath,
                 ["objectId"] = targetId,
+                ["previewInstances"] = new JObject
+                {
+                    ["previewEditorSession"] = EditorAnalyticsSessionInfo.id.ToString(),
+                    ["previewSceneHandle"] = scene.Handle,
+                    ["previewTargetId"] = target.GetInstanceID()
+                },
                 ["parentObjectId"] = parentId,
                 ["newObjectPath"] = request.TargetAfter
             };
@@ -2062,6 +2081,7 @@ namespace VRCForge.Editor
             internal string ScenePath = string.Empty;
             internal string AvatarPath = string.Empty;
             internal string TargetObjectPath = string.Empty;
+            internal JObject PreviewInstances;
             internal string PreviewTargetObjectId;
             internal string PreviewDefinitionAssetGuid;
             internal string NewName = string.Empty;

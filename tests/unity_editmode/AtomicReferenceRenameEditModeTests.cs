@@ -127,6 +127,50 @@ namespace VRCForge.Tests.EditMode
 
         [TestCase(true)]
         [TestCase(false)]
+        public void Rename_ChecksPreviewInstanceUntilSceneReopens(bool reopen)
+        {
+            var path = CreateFixtureScene(out _, out var clip, out _, out var original);
+            var args = new JObject { ["operationKind"] = "game_object", ["scenePath"] = path,
+                ["avatarPath"] = "Avatar", ["targetObjectPath"] = "Avatar/Wardrobe/OldHat",
+                ["newName"] = "NewHat", ["preview"] = true, ["saveScene"] = false };
+            var result = (VRCForgeToolResult)AtomicReferenceRenameTool.HandleCommand(args);
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            var target = JObject.FromObject(result.Payload)["target"];
+            args["previewTargetObjectId"] = target["objectId"];
+            args["previewInstances"] = target["previewInstances"];
+            var oldId = original.GetInstanceID();
+            GameObject current;
+            if (reopen)
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                EditorSceneManager.OpenScene(path);
+                current = GameObject.Find("Avatar/Wardrobe/OldHat");
+            }
+            else
+            {
+                var parent = original.transform.parent;
+                UnityEngine.Object.DestroyImmediate(original);
+                current = new GameObject("OldHat");
+                current.transform.SetParent(parent, false);
+            }
+            Assert.AreNotEqual(oldId, current.GetInstanceID());
+            args["preview"] = false;
+            args["saveScene"] = true;
+            result = (VRCForgeToolResult)AtomicReferenceRenameTool.HandleCommand(args);
+            if (reopen) Assert.IsTrue(result.IsSuccessful, result.Message);
+            else
+            {
+                Assert.AreEqual("target_changed", result.ErrorCode, result.Message);
+                StringAssert.Contains("预览时的物体已删除，现在这个是新建的", result.Message);
+                Assert.AreEqual(false, (bool?)JObject.FromObject(result.Payload)["mutationStarted"]);
+            }
+            Assert.AreEqual(reopen ? "NewHat" : "OldHat", current.name);
+            CollectionAssert.AreEqual(new[] { reopen ? "Wardrobe/NewHat" : "Wardrobe/OldHat" },
+                AnimationUtility.GetCurveBindings(clip).Select(b => b.path));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
         public void Rename_UsesPreviewParameterDefinitionGuid(bool replace)
         {
             var path = CreateFixtureScene(out var controller, out _, out _, out var hat);

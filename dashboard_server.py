@@ -23683,7 +23683,8 @@ def prepare_authoritative_unity_checkpoint_sync(
             approved = approved_write_arguments["arguments"]
             field = "previewTargetObjectId" if approved["operationKind"] == "game_object" else "previewDefinitionAssetGuid"
             refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(
-                approved_write_arguments, None, checkpoint_preview_fields={field: approved.get(field)})
+                approved_write_arguments, None, checkpoint_preview_fields={
+                    key: approved[key] for key in (field, "previewInstances") if key in approved})
         else:
             refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(approved_write_arguments, None)
     except AgentGatewayError as exc:
@@ -23739,6 +23740,13 @@ def prepare_authoritative_unity_checkpoint_sync(
                 fresh[field] = approved[field]
             else:
                 fresh.pop(field, None)
+    if nested_tool == ATOMIC_REFERENCE_RENAME_TOOL:
+        # Core checked the original binding. A reopened scene legitimately has new instance IDs.
+        original = approved_write_arguments["arguments"]
+        if "previewInstances" in original:
+            refreshed_arguments["arguments"]["previewInstances"] = original["previewInstances"]
+        else:
+            refreshed_arguments["arguments"].pop("previewInstances", None)
     if refreshed_arguments != approved_write_arguments:
         return {
             "ok": False,

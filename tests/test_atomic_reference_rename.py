@@ -123,6 +123,7 @@ def _base_fixtures(request: dict, *, include_extra_ref: bool = False) -> tuple[d
             "objectPath": "Avatar/Wardrobe/OldHat",
             "objectId": "GlobalObjectId_V1-2-100-0-0",
             "parentObjectId": "GlobalObjectId_V1-2-101-0-0",
+            "previewInstances": {"previewSceneHandle": 11, "previewEditorSession": "92", "previewTargetId": -56},
             "newObjectPath": "Avatar/Wardrobe/NewHat",
         }
         references = [
@@ -424,6 +425,7 @@ def test_authoritative_preview_binds_target_without_digest_preconditions_and_kee
 
     arguments = canonical["arguments"]
     if rename_case["operationKind"] == "game_object":
+        assert arguments["previewInstances"] == payload["target"]["previewInstances"]
         assert arguments["previewTargetObjectId"] == payload["target"]["objectId"]
     else:
         assert arguments["previewDefinitionAssetGuid"] == payload["target"]["definitionAssetGuid"]
@@ -466,10 +468,34 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
         {**request_data, "projectPath": str(tmp_path), field: "untrusted"}, None)
     result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert field not in calls[0]
+    if request_data["operationKind"] == "game_object":
+        assert calls[1]["previewInstances"] == preview["target"]["previewInstances"]
     assert calls[1][field] == preview["target"][key]
     assert result["status"] == "not_executed" and result["reason"] == "target_changed"
     receipt = build_external_tool_error(operation_kind="write", raw_result=_checkpoint_failure_result({"unityPrepare": result}))
     assert receipt["status"] == "not_executed" and receipt["errorCode"] == "target_changed"
+
+
+def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp_path, monkeypatch):
+    import dashboard_server
+
+    (tmp_path / "Assets").mkdir()
+    payload = preview_payload(object_request())
+    payload["projectPath"] = str(tmp_path)
+    original = deepcopy(payload["target"]["previewInstances"])
+    def core(_wrapper, _tool, args):
+        if "previewTargetObjectId" in args:
+            assert args["previewInstances"] == original
+            payload["scene"]["handle"] += 1
+            payload["target"]["previewInstances"] = {**original, "previewSceneHandle": payload["scene"]["handle"],
+                                                      "previewTargetId": -999}
+        return payload
+    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
+    prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
+        {**object_request(), "projectPath": str(tmp_path)}, None)
+    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    assert result["ok"] is True
+    assert prepared["arguments"]["previewInstances"] == original
 
 
 @pytest.mark.parametrize("rename_case", [object_request(), parameter_request()])

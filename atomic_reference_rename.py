@@ -14,7 +14,7 @@ TOOL_NAME = "vrc_atomic_reference_rename"
 _COMMON_KEYS = {"operationKind", "scenePath", "avatarPath"}
 _OBJECT_KEYS = {"targetObjectPath", "newName"}
 _PARAMETER_KEYS = {"oldParameterName", "newParameterName"}
-_CONTROL_KEYS = {"preview", "saveScene", "previewTargetObjectId", "previewDefinitionAssetGuid"}
+_CONTROL_KEYS = {"previewInstances", "preview", "saveScene", "previewTargetObjectId", "previewDefinitionAssetGuid"}
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _PARAMETER_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _OBJECT_NAME_PATTERN = re.compile(r"^[^/\\\x00-\x1f]{1,128}$")
@@ -185,6 +185,8 @@ def bind_authoritative_preview(
     canonical_nested = deepcopy(requested)
     if requested["operationKind"] == "game_object":
         canonical_nested["previewTargetObjectId"] = target["objectId"]
+        if "previewInstances" in target:
+            canonical_nested["previewInstances"] = target["previewInstances"]
     else:
         canonical_nested["previewDefinitionAssetGuid"] = target["definitionAssetGuid"]
     canonical_nested.update(
@@ -530,7 +532,7 @@ def _canonical_target(value: Any, requested: dict[str, Any]) -> dict[str, str]:
         expected_keys = {"kind", "objectPath", "objectId", "parentObjectId", "newObjectPath"}
     else:
         expected_keys = {"kind", "oldParameterName", "newParameterName", "definitionAssetGuid"}
-    if set(target) != expected_keys or target.get("kind") != kind:
+    if set(target) - ({"previewInstances"} if kind == "game_object" else set()) != expected_keys or target.get("kind") != kind:
         raise AtomicReferenceRenameError("Atomic rename target receipt shape is invalid.")
     if kind == "game_object":
         object_path = _safe_hierarchy_path(target.get("objectPath"), label="target object path")
@@ -540,6 +542,7 @@ def _canonical_target(value: Any, requested: dict[str, Any]) -> dict[str, str]:
         return {
             "kind": kind,
             "objectPath": object_path,
+            **({"previewInstances": deepcopy(target["previewInstances"])} if "previewInstances" in target else {}),
             "objectId": _global_object_id(target.get("objectId"), label="target object id"),
             "parentObjectId": _global_object_id(target.get("parentObjectId"), label="parent object id"),
             "newObjectPath": new_path,
