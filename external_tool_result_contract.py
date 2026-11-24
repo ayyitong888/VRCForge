@@ -479,9 +479,6 @@ def classify_receipt_status(
     ):
         return "not_executed", False
 
-    if direct_status == "unknown" or explicit_raw == "unknown":
-        return "unknown", False
-
     if (
         explicit_raw in {"partial", "incomplete"}
         or direct_status in {"partial", "incomplete"}
@@ -489,9 +486,28 @@ def classify_receipt_status(
         or commit_state == "partial"
         or any(_norm_token(item.get("readbackState")) == "partial" for item in candidates)
         or (explicit_raw in {"interrupted", "cancelled", "canceled"} and mutation_started is True)
-        or ((readback_failed or persistence_failed) and mutation_started is not False)
-        or (has_failure and (mutation_applied is True or mutation_started is True or committed is True))
     ):
+        return "partial", False
+
+    has_readback_evidence = any(
+        item.get("readbackVerified") is True
+        or item.get("persistedReadback") is True
+        or (item.get("inMemoryReadback") is True and item.get("readbackVerified") is True)
+        or _norm_token(item.get("readbackState")) in {"verified", "complete"}
+        or (item.get("verified") is True and isinstance(item.get("readback"), (Mapping, list)) and bool(item.get("readback")))
+        or (isinstance(item.get("readback"), Mapping) and bool(item.get("readback")))
+        or (isinstance(item.get("readbackEvidence"), Mapping) and bool(item.get("readbackEvidence")))
+        for item in candidates
+    )
+    if direct_status == "unknown" or explicit_raw == "unknown":
+        if committed is True or mutation_applied is True or changed is True or commit_state in {"complete", "applied"}:
+            if readback_failed or persistence_failed:
+                return "partial", False
+            return ("done" if has_readback_evidence else "pending"), False
+        return "unknown", False
+
+    if ((readback_failed or persistence_failed) and mutation_started is not False
+        or has_failure and (mutation_applied is True or mutation_started is True or committed is True)):
         return "partial", False
 
     is_interrupted = bool(
@@ -564,16 +580,6 @@ def classify_receipt_status(
     ):
         return "done", False
 
-    has_readback_evidence = any(
-        item.get("readbackVerified") is True
-        or item.get("persistedReadback") is True
-        or (item.get("inMemoryReadback") is True and item.get("readbackVerified") is True)
-        or _norm_token(item.get("readbackState")) in {"verified", "complete"}
-        or (item.get("verified") is True and isinstance(item.get("readback"), (Mapping, list)) and bool(item.get("readback")))
-        or (isinstance(item.get("readback"), Mapping) and bool(item.get("readback")))
-        or (isinstance(item.get("readbackEvidence"), Mapping) and bool(item.get("readbackEvidence")))
-        for item in candidates
-    )
     if has_readback_evidence and (
         ok_flag is not False
         and success_flag is not False

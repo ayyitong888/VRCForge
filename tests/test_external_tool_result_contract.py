@@ -8,6 +8,20 @@ from external_tool_result_contract import (
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
+def test_known_write_facts_take_precedence_over_explicit_unknown():
+    from external_tool_result_contract import receipt_operation_status
+
+    for facts, status in [
+        ({"committed": True, "readback": {"value": 0}}, "done"),
+        ({"committed": True, "readback": {"error": "read failed"}}, "partial"),
+        ({"commitState": "partial", "readback": {"value": 0}}, "partial"),
+        ({"committed": True}, "pending"),
+        ({"requestSent": True, "executionInterrupted": True}, "unknown"),
+        ({"requestSent": False}, "not_executed"),
+    ]:
+        assert receipt_operation_status({"status": "unknown", **facts}, write=True) == status
+
+
 def test_written_receipt_with_failed_readback_is_partial():
     from external_tool_result_contract import receipt_operation_status
 

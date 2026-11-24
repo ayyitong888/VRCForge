@@ -17,6 +17,23 @@ from runtime_planner_service import (
 )
 
 
+def test_interrupted_envelope_preserves_completed_write_or_partial_step_facts():
+    for facts, status in [
+        ({"committed": True, "readback": {"value": 17}}, "done"),
+        ({"committed": True}, "pending"),
+        ({"commitState": "partial", "readback": {"value": 17}}, "partial"),
+        ({"executionInterrupted": True, "requestSent": True}, "unknown"),
+        ({"requestSent": False}, "not_executed"),
+    ]:
+        result = normalize_agent_tool_result({
+            "status": "unknown", **facts, "what": "Write", "why": "Connection ended",
+            "next": {"action": "follow_instruction", "instruction": "Read target first"},
+        }, fallback_summary="Write", write=True)
+        assert result["status"] == status
+        if status == "done":
+            assert result["readback"] == {"value": 17}
+
+
 def test_write_with_readback_error_keeps_written_fact_and_failed_observation():
     for key in ("readback", "readbackEvidence"):
         for body, status in [({"error": "read failed"}, "partial"), ({"value": 0}, "done")]:
