@@ -2040,6 +2040,10 @@ class AgentTaskLoop:
         if native_read_identity:
             record["_readSemanticId"], record["_readReceiptId"] = native_read_identity
         target = action_target(arguments)
+        if isinstance(arguments, Mapping) and type(effective.get("hasMore")) is bool:
+            for key in ("source", "uri", "sourceId", "resourceUri", "query", "textSearch"):
+                if key in arguments:
+                    target[key] = copy.deepcopy(arguments[key])
         if target:
             record["target"] = target
         transaction = _write_transaction_from_execution(
@@ -2583,6 +2587,8 @@ class AgentTaskLoop:
     @staticmethod
     def _pagination_cursor_and_remaining(result: Mapping[str, Any], outcome: Mapping[str, Any]) -> tuple[Any, int] | None:
         sources = [source for source in (result, outcome) if isinstance(source, Mapping)]
+        if any(source.get("hasMore") is False for source in sources):
+            return None
         has_more = any(source.get("hasMore") is True for source in sources)
         next_req = next((source.get("nextRequest") for source in sources if isinstance(source.get("nextRequest"), Mapping)), None)
         cursor = None
@@ -2647,7 +2653,7 @@ class AgentTaskLoop:
 
     def unfinished_pagination_info(self) -> dict[str, Any] | None:
         """Return unread pagination info for the newest uncontinued read action, if any."""
-        closed_tools: set[str] = set()
+        closed_sources = []
         for action in reversed(list(self._actions.values())):
             tool_name = str(action.get("tool") or "")
             if action.get("continuedBy"):
@@ -2663,14 +2669,16 @@ class AgentTaskLoop:
             # Ignore in-progress async job polls; this only checks paged reads.
             if status == "running" or action.get("runtimeStatus") == "polling":
                 continue
+            target = action.get("target")
+            source = (tool_name, target)
             info = self._pagination_cursor_and_remaining(inner_result, outcome)
             if info is None:
-                if tool_name and any(
+                if tool_name and target and any(
                     src.get("hasMore") is False for src in (inner_result, outcome) if isinstance(src, Mapping)
                 ):
-                    closed_tools.add(tool_name)
+                    closed_sources.append(source)
                 continue
-            if tool_name in closed_tools:
+            if source in closed_sources:
                 continue
             cursor, remaining_pages = info
             next_req = next(

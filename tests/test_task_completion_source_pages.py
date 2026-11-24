@@ -7,6 +7,19 @@ from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
+def test_final_page_with_a_cursor_only_closes_the_same_source():
+    loop = AgentTaskLoop("Read A and B")
+    def page(path, offset, more):
+        raw = {"ok": True, "hasMore": more, "nextOffset": offset + 4}
+        return loop.record_action(kind="skill", tool="read_text", arguments={"path": path, "offset": offset},
+                                  raw_result=raw, outcome={**raw, "status": "truncated" if more else "ok"})
+    first = page("A.txt", 0, True)
+    page("B.txt", 0, False)
+    assert loop.unfinished_pagination_info()["actionId"] == first["actionId"]
+    page("A.txt", 4, False)
+    assert loop.unfinished_pagination_info() is None
+
+
 @pytest.mark.parametrize("unrelated_first", [True, False])
 def test_unrelated_complete_read_cannot_finish_an_unread_manual(tmp_path, unrelated_first):
     tool = "vrcforge_read_text_file"
