@@ -2,6 +2,10 @@
   "schema": "vrcforge.unitypackage-guid-manifest.v1",
   "entries": [
     {
+      "path": "Assets/VRCForge/Editor/SceneMutationJournal.cs",
+      "guid": "2ce13fb9f67a4289b6f745b7f7a2d56c"
+    },
+    {
       "path": "Assets/VRCForge/Editor/PreviewAssetFileVersion.cs",
       "guid": "41d44f188d172d2c99466ffb63e9c760"
     },
