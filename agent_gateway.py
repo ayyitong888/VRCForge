@@ -8148,6 +8148,13 @@ class AgentGateway:
                 def read_owned_poll():
                     trace = tool_call_trace(poll_tool)
                     payload = self._runtime_skill_executor.execute(poll_tool, poll_arguments, agent_name, owner_id=owner)
+                    if shell_poll and isinstance(payload.get("result"), Mapping):
+                        outcome = normalize_agent_tool_result(payload["result"], fallback_summary=poll_tool, write=False)
+                        payload = {**payload, "outcome": outcome, "status": outcome["status"]}
+                        for key in ("what", "why", "next"):
+                            payload.pop(key, None)
+                            if key in outcome:
+                                payload[key] = outcome[key]
                     self.append_audit({"event": "runtime_host_tool", "tool": poll_tool,
                         "sessionId": session_id, "turnId": turn_id, **trace,
                         "endedAt": utc_now_iso(), "status": payload.get("status")})
@@ -8208,6 +8215,16 @@ class AgentGateway:
                             + self.runtime_planner.complete_model_information(row, native_contract=True)
                         )
                     continue
+            if isinstance(poll_target, str) and poll_target:
+                if not loop_state or loop_state[-1].get("pendingJobToRead") != poll_target:
+                    notice = f"作业 {poll_target} 仍在运行。请用已注册的只读状态工具查询原作业。"
+                    loop_state.append({"kind": "verification", "pendingJobToRead": poll_target,
+                                       "outcome": {"status": "pending", "summary": notice}})
+                    if native_binding:
+                        native_turn.append_hidden(notice)
+                    continue
+                last_plan = assess_task_terminal(plan)
+                break
             pagination_info = task_loop.unfinished_pagination_info() if final_candidate else None
             pagination_key = str((pagination_info or {}).get("actionId") or "")
             needs_pagination_reminder = bool(
@@ -8704,7 +8721,7 @@ class AgentGateway:
                     )
                     if shell_outcome.get("status") == "ok" and shell_outcome.get("summary") == shell_failure_fallback:
                         shell_outcome["summary"] = (
-                            "The shell process was still running when this result was recorded."
+                            "The shell process is running and no final result has been observed. Poll this session for its exit code."
                             if step_payload.get("status") == "running"
                             else "Shell command completed successfully."
                         )
