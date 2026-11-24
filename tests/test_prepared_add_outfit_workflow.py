@@ -13,6 +13,7 @@ from prepared_add_outfit_workflow_service import ADD_OUTFIT_CONTINUATION_NONCE_K
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
+    prepared_evidence,
 )
 from unity_execution_plans_workflows import build_workflow_execution_plan
 from vrchat_blendshape_agent import UnityMcpError
@@ -243,6 +244,7 @@ def test_add_outfit_does_not_claim_persistence_when_setup_did_not_save_scene(
         None,
     )
 
+    assert "readFactsSha256" not in prepared_evidence(prepared)
     result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is True

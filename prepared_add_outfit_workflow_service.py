@@ -509,7 +509,6 @@ class PreparedAddOutfitStateBuilder:
             "schema": "vrcforge.prepared-add-outfit.v1",
             "projectIdentity": project_identity,
             "readFacts": read_facts,
-            "readFactsSha256": self._ports.digest(read_facts),
             "manageWardrobe": manage_wardrobe,
             "setupOutfit": setup_outfit,
             "unpackPrefab": unpack_prefab,
@@ -623,10 +622,7 @@ class PreparedAddOutfitApprovedWriteService:
         ):
             raise RuntimeError("Prepared Add Outfit evidence is invalid.")
         read_facts = evidence.get("readFacts")
-        if (
-            not isinstance(read_facts, dict)
-            or self._ports.digest(read_facts) != evidence.get("readFactsSha256")
-        ):
+        if not isinstance(read_facts, dict):
             raise RuntimeError("Prepared Add Outfit read facts are invalid.")
         project_identity = evidence.get("projectIdentity")
         if not isinstance(project_identity, dict):
