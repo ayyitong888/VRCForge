@@ -27658,6 +27658,11 @@ def _inspect_open_unity_asset_in_memory(project_path: str, asset_path: str) -> d
     return None
 
 
+_LIVE_INSPECTION_NOTE = "内存摘要只覆盖根对象名称、对象与组件数量及已检查的问题，不含全部子层级和属性。"
+_LIVE_INSPECTION_NEXT = "用 vrcforge_get_gameobject 从根对象逐层读取子对象和组件，再用 vrcforge_get_property 读取对应组件属性。"
+_SAVED_ASSET_TEXT_NOTE = "磁盘文件是上次保存时的版本，不含内存里尚未保存的改动。"
+
+
 def _build_live_memory_text_payload(
     params: dict[str, Any],
     payload: Mapping[str, Any],
@@ -27679,15 +27684,18 @@ def _build_live_memory_text_payload(
         "encoding": "utf-8",
         "totalBytes": len(encoded),
         "totalLines": len(lines),
-        "truncated": False,
-        "complete": True,
-        "sourceComplete": True,
+        "status": "truncated",
+        "truncated": True,
+        "complete": False,
+        "sourceComplete": False,
+        "next": {"action": "follow_instruction", "instruction": _LIVE_INSPECTION_NEXT},
         "text": snapshot_text,
         "liveInspection": dict(live_inspection),
-        "note": "场景/预制体当前已在 Unity Editor 中打开，已直接返回 Unity 实时内存状态（未读可能过期的磁盘文件）。",
+        "note": _LIVE_INSPECTION_NOTE,
     }
     if "textSearch" in params:
         result["textSearch"] = _literal_text_search(snapshot_text, encoded, params, source_sha)
+        result["textSearch"].update(searchComplete=False, scope="live_inspection_summary")
     return result
 
 
@@ -27732,12 +27740,16 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
                 payload["liveInspection"] = refreshed["liveInspection"]
                 payload["isOpenDirtyInEditor"] = bool(refreshed.get("isOpenDirtyInEditor", payload.get("isOpenDirtyInEditor", False)))
         payload.setdefault("source", "unity_live_memory")
+        payload.update(status="truncated", truncated=True, note=_LIVE_INSPECTION_NOTE,
+                       next={"action": "follow_instruction", "instruction": _LIVE_INSPECTION_NEXT})
     if params.get("includeText") is True or params.get("textSearch") is not None:
         if payload.get("isOpenInEditor") is True and isinstance(payload.get("liveInspection"), Mapping):
             payload["text"] = _build_live_memory_text_payload(params, payload, payload["liveInspection"])
         else:
             from asset_text_resources import publish_asset_text
             payload["text"] = publish_asset_text(AGENT_GATEWAY._mcp_resources, params, payload)
+            if resolved_asset_path.casefold().endswith((".unity", ".prefab")):
+                payload["text"]["note"] = _SAVED_ASSET_TEXT_NOTE
     elif params.get("includeMetaText") is True:
         from asset_text_resources import publish_asset_meta
         payload["metaText"] = publish_asset_meta(AGENT_GATEWAY._mcp_resources, params, payload)
@@ -28869,10 +28881,11 @@ def register_agent_gateway_tools() -> None:
                             "isOpenDirtyInEditor": bool(live.get("isOpenDirtyInEditor", live["liveInspection"].get("sceneDirty", False))),
                             "text": live_text,
                             "summary": live_text,
-                            "truncated": False,
+                            "status": "truncated", "truncated": True, "sourceComplete": False,
+                            "next": {"action": "follow_instruction", "instruction": _LIVE_INSPECTION_NEXT},
                             "redacted": False,
                             "liveInspection": dict(live["liveInspection"]),
-                            "note": "场景/预制体当前已在 Unity Editor 中打开，已返回 Unity 实时内存状态（未读可能过期的磁盘文本）。",
+                            "note": _LIVE_INSPECTION_NOTE,
                         }
         result = general_read_text_file(
             raw.get("path", ""),
@@ -28900,6 +28913,8 @@ def register_agent_gateway_tools() -> None:
             }}
             arguments.update(textOffset=result["nextTextOffset"], snapshotDigest=result["snapshotDigest"])
             result["nextRequest"] = {"tool": "vrcforge_read_text_file", "arguments": arguments}
+        if raw_path_text.casefold().endswith((".unity", ".prefab")):
+            result["note"] = _SAVED_ASSET_TEXT_NOTE
         result["summary"] = str(result.get("text") or "")
         return result
 

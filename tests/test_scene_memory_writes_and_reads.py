@@ -760,6 +760,10 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
     )
     assert seen_requests and seen_requests[0][1].get("includeLiveInspection") is True
     assert info_live["source"] == "unity_live_memory"
+    assert info_live["status"] == info_live["text"]["status"] == "truncated"
+    assert info_live["text"]["sourceComplete"] is False
+    assert info_live["text"]["textSearch"]["searchComplete"] is False
+    assert "vrcforge_get_property" in info_live["next"]["instruction"]
     assert info_live["text"]["source"] == "unity_live_memory"
     assert "LiveAvatarRoot" in info_live["text"]["text"]
     assert info_live["text"]["textSearch"]["matches"]
@@ -785,6 +789,10 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
             "_generalAllowedRoots": [str(project)],
         }
     )
+    assert read_live["status"] == "truncated"
+    assert read_live["truncated"] is True
+    assert "vrcforge_get_gameobject" in read_live["next"]["instruction"]
+    assert "上次保存" in info_disk["text"]["note"]
     assert read_live["source"] == "unity_live_memory"
     assert read_live["isOpenInEditor"] is True
     assert read_live["isOpenDirtyInEditor"] is True
@@ -798,5 +806,6 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
             "_generalAllowedRoots": [str(project)],
         }
     )
+    assert "上次保存" in read_disk["note"]
     assert read_disk.get("source") != "unity_live_memory"
     assert "stale_broken_disk_yaml" in read_disk["text"]

@@ -148,6 +148,45 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual("gameobject_not_found", missing.ErrorCode);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void OpenAssetSummary_ReachChildPropertyInMemory(bool prefab)
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var root = new GameObject("InspectionRoot");
+            var child = new GameObject("InvisibleToSummary");
+            child.transform.SetParent(root.transform, false);
+            child.AddComponent<SphereCollider>();
+            var path = _tempAssetDir + (prefab ? "/InspectionRoot.prefab" : "/Inspection.unity");
+            if (prefab)
+            {
+                PrefabUtility.SaveAsPrefabAsset(root, path);
+                UnityEngine.Object.DestroyImmediate(root);
+                root = PrefabStageUtility.OpenPrefab(path).prefabContentsRoot;
+            }
+            else Assert.IsTrue(EditorSceneManager.SaveScene(scene, path));
+            try
+            {
+                var collider = root.GetComponentInChildren<SphereCollider>();
+                collider.radius = 3.75f;
+                var asset = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(new JObject
+                    { ["assetPath"] = path, ["includeLiveInspection"] = true });
+                Assert.IsTrue(asset.IsSuccessful, asset.Message);
+                var summary = JObject.FromObject(asset.Payload)["liveInspection"];
+                Assert.IsNotNull(summary);
+                StringAssert.DoesNotContain("3.75", summary.ToString());
+                var node = (VRCForgeToolResult)GetGameObjectTool.HandleCommand(new JObject { ["gameObjectPath"] = root.name });
+                Assert.IsTrue(node.IsSuccessful, node.Message);
+                StringAssert.Contains("InvisibleToSummary", JObject.FromObject(node.Payload)["children"].ToString());
+                var read = (VRCForgeToolResult)GetPropertyTool.HandleCommand(new JObject
+                    { ["gameObjectPath"] = root.name + "/InvisibleToSummary", ["componentType"] = "UnityEngine.SphereCollider",
+                      ["propertyPath"] = "radius" });
+                Assert.IsTrue(read.IsSuccessful, read.Message);
+                Assert.AreEqual(3.75f, (float)JObject.FromObject(read.Payload)["propertyValue"]);
+            }
+            finally { if (prefab) StageUtility.GoToMainStage(); }
+        }
+
         [TearDown]
         public void TearDown()
         {
