@@ -9029,6 +9029,22 @@ class AgentGateway:
                     candidate = material_capture_state.get("payload")
                     if isinstance(candidate, dict):
                         private_material_scan_result = candidate
+                tool_result = ensure_dict(step_payload.get("result"))
+                question = ensure_dict(tool_result.get("question"))
+                posted_question = (
+                    step_tool in {"vrcforge_ask_user", "vrcforge_call_user", "vrcforge_browser"}
+                    and question.get("questionId") and question.get("status") == "pending"
+                    and question.get("blocking", True) is not False
+                )
+                requested_selection = step_tool == PROJECT_SELECTION_TOOL and tool_result.get("projectSelectionRequested") is True
+                if tool_result.get("ok") is True and (posted_question or requested_selection):
+                    session_outcome = normalize_agent_tool_result(
+                        {**tool_result, "status": "awaiting_approval"},
+                        fallback_summary=str(question.get("question") or tool_result.get("summary") or ""),
+                        write=True, tool_name=step_tool,
+                    )
+                    step_payload.update(status=session_outcome["status"], outcome=session_outcome)
+                    step_payload.pop("error", None)
                 skill_payload = step_payload
                 loop_step = {
                     "tool": step_tool,
