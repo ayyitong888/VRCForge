@@ -13,14 +13,13 @@ namespace VRCForge.Editor.Generic
         Access = VRCForgeCommandAccess.RequiresApproval)]
     public static class UnityEditorMenuExecuteTool
     {
-        private const int MaximumSelectionCount = 32;
 
         public sealed class Parameters
         {
             [VRCForgeInput("Exact menuItemPath previously returned by Unity Editor capability discovery.")]
             public string menuItemPath { get; set; }
 
-            [VRCForgeInput("Zero to 32 exact Unity GlobalObjectIds to make the explicit Editor selection for this menu invocation; an empty array explicitly clears selection.")]
+            [VRCForgeInput("Exact Unity GlobalObjectIds to make the explicit Editor selection for this menu invocation; an empty array explicitly clears selection.")]
             public string[] selectionGlobalObjectIds { get; set; }
         }
 
@@ -34,10 +33,10 @@ namespace VRCForge.Editor.Generic
                     "unity_core", "input_validation");
 
             var ids = args?.selectionGlobalObjectIds;
-            if (ids == null || ids.Length > MaximumSelectionCount)
+            if (ids == null)
                 return VRCForgeToolResult.RejectedBeforeMutation(
                     "unity_editor_menu_selection_invalid",
-                    "selectionGlobalObjectIds must be an explicit array containing zero to 32 exact GlobalObjectIds.",
+                    "selectionGlobalObjectIds must be an explicit array containing exact GlobalObjectIds.",
                     "unity_core", "input_validation");
 
             var handlers = TypeCache.GetMethodsWithAttribute<MenuItem>()

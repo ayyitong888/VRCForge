@@ -30,7 +30,7 @@ def test_actual_batch_preflight_methods(tmp_path):
     static JObject Args(int count) { var curves = new JArray(); for(int i=0;i<count;i++) curves.Add(new JObject { ["propertyName"]="p"+i, ["constantFloat"]=0 }); return new JObject { ["clipPath"]="Assets/Test.anim", ["curves"]=curves }; }
     public static int Main() {
         Check(ValidateEnvelope(Args(256)).Count==256,"256 curves accepted");
-        Check(Reject(()=>ValidateEnvelope(Args(257))),"257 curves reject");
+        Check(ValidateEnvelope(Args(257)).Count==257,"257 curves accepted");
         Check(Reject(()=>ValidateEnvelope(Args(0))),"empty batch rejects");
         var a=Args(1); a["propertyName"]="single";
         Check(Reject(()=>ValidateEnvelope(a)),"mixed single and batch rejects");

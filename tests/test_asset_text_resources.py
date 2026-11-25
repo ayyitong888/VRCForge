@@ -87,6 +87,16 @@ def test_text_capture_is_bounded_and_line_selective_with_complete_resource(tmp_p
     assert stored["data"]["totalLines"] == 3
 
 
+def test_large_asset_text_has_readable_continuation(tmp_path):
+    text = "x" * (4 * 1024 * 1024) + "tail"
+    root, info = _project(tmp_path, text)
+    registry = McpResourceRegistry(tmp_path / "resources")
+    result = publish_asset_text(registry, {"projectPath": str(root), "includeText": True}, info)
+    assert result["truncated"] and result["hasMore"]
+    assert result["continuation"]["resumeTextByteOffset"] == len(result["text"])
+    assert "".join(row["text"] for row in registry.read(result["resourceUri"])["structuredContent"]["data"]["chunks"]) == text
+
+
 def test_text_capture_rejects_binary_and_missing_explicit_project(tmp_path):
     root, info = _project(tmp_path, "ok")
     (root / "Assets" / "binary.bin").write_bytes(b"a\x00b")

@@ -143,7 +143,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "description": "Bounded Package Manager resolve timeout in seconds.",
             },
             "reimportAssets": {
-                "type": "array", "minItems": 1, "maxItems": 16, "additionalItems": False,
+                "type": "array", "minItems": 1, "additionalItems": False,
                 "description": "Optional exact Assets files or embedded Packages/<packageId>/**/*.cs scripts to force-reimport after all identities and source hashes preflight successfully. PackageCache, .meta, Library, traversal, and non-embedded package paths are rejected.",
                 "items": {
                     "type": "object", "additionalProperties": False,
@@ -534,10 +534,9 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "scenePath": {"type": "string", "description": "Exact Assets/... .unity scene containing the constraint."},
             "gameObjectPath": {"type": "string", "description": "Exact hierarchy path of the GameObject carrying the constraint."},
             "constraintKind": {"type": "string", "enum": ["position", "rotation", "scale", "parent", "aim", "look_at"]},
-            "componentIndex": {"type": "integer", "minimum": 0, "maximum": 31},
+            "componentIndex": {"type": "integer", "minimum": 0},
             "sources": {
                 "type": "array",
-                "maxItems": 64,
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
@@ -1110,7 +1109,7 @@ _COMPONENT_FEATURE_PROPERTIES = {
     "slider": {"type": "boolean"}, "defaultOn": {"type": "boolean"}, "saved": {"type": "boolean"},
     "globalParameter": {"type": "string", "description": "Toggle parameter override; key required, empty string allowed."},
     "linkFromPath": {"type": "string", "description": "Exact scene-root-inclusive hierarchy path of the source object for featureKind=armature_link."},
-    "linkTargets": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+    "linkTargets": {"type": "array", "minItems": 1, "items": {
         "type": "object", "required": ["targetKind", "target", "offset"], "additionalProperties": True,
         "properties": {
             "targetKind": {"type": "string", "enum": ["humanoid_bone", "game_object", "relative_path"]},

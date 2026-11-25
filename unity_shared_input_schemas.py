@@ -294,7 +294,7 @@ ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
         "keys": {"type": "array", "items": {"type": "object"}, "description": "Key objects with explicit time in seconds and value, e.g. [{time:0,value:0},{time:1,value:1}]. Times must be unique. Optional inTangent/outTangent, inWeight/outWeight and weightedMode (None/In/Out/Both) control interpolation. curveValue is a compatibility alias that takes precedence over value. Provide keys or constantFloat, not both."},
         "constantFloat": {"type": "number", "description": "Create a constant curve for one binding; provide this or keys, not both."},
         "curves": {
-            "type": "array", "minItems": 1, "maxItems": 256,
+            "type": "array", "minItems": 1,
             "description": "Set multiple bindings on this one clip atomically; at most 4096 total keys and 512 KiB. Mutually exclusive with top-level single-curve fields.",
             "items": {
                 "type": "object", "additionalProperties": False, "required": ["propertyName"],
@@ -345,14 +345,14 @@ ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["curves"]["items"] = {
         {
             "type": "object", "additionalProperties": False,
             "required": ["bindingPaths", "componentType", "properties"],
-            "description": "When to use: apply the same property curves to exact bindingPaths in listed path-then-property order. Expanded limits remain 256 curves per clip, 4096 keys and 512 KiB. When NOT to use: wildcard discovery, nested groups or per-path overrides.",
+            "description": "When to use: apply the same property curves to exact bindingPaths in listed path-then-property order. The batch supports 4096 keys and 512 KiB. When NOT to use: wildcard discovery, nested groups or per-path overrides.",
             "properties": {
-                "bindingPaths": {"type": "array", "minItems": 1, "maxItems": 256,
+                "bindingPaths": {"type": "array", "minItems": 1,
                                  "uniqueItems": True, "items": {"type": "string"}},
                 "componentType": {"type": "string", "minLength": 1},
                 "overwriteExisting": {"type": "boolean", "default": False},
                 "properties": {
-                    "type": "array", "minItems": 1, "maxItems": 256,
+                    "type": "array", "minItems": 1,
                     "items": {
                         "type": "object", "additionalProperties": False, "required": ["propertyName"],
                         "properties": {
@@ -382,7 +382,7 @@ MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA["properties"]["assignments"]["it
 # Existing-clips and request-local sets reuse the same curve entry contract.
 ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["clips"] = {
     "type": "array", "minItems": 1, "maxItems": 32,
-    "description": "Atomically edit existing clips; <=256 curves each, <=4096 total keys, <=512 KiB. No new clips; one checkpoint.",
+    "description": "Atomically edit existing clips; <=4096 total keys, <=512 KiB. No new clips; one checkpoint.",
     "items": {"type": "object", "additionalProperties": False, "required": ["clipPath"],
               "properties": {"clipPath": {"type": "string", "pattern": "^Assets/.*\\.anim$"},
                              "curves": ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["curves"],

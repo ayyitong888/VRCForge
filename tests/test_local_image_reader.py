@@ -70,6 +70,15 @@ def test_local_author_image_becomes_native_provider_image_content(tmp_path):
     assert any(part.get("type") == "image_url" for part in provider_content)
 
 
+def test_large_pixel_count_uses_existing_thumbnail(tmp_path):
+    source = tmp_path / "large.png"
+    with Image.new("RGB", (5000, 4000), "green") as image:
+        image.save(source)
+    result = read_local_image({"path": str(source), "previewMaxSize": 200}, allowed_roots=[str(tmp_path)])
+    with Image.open(io.BytesIO(base64.b64decode(result["content"][0]["data"]))) as preview:
+        assert preview.size == (200, 160)
+
+
 def test_zip_image_member_is_read_in_memory_and_reaches_existing_collector(tmp_path):
     package = tmp_path / "author-package.zip"
     expected = _png((210, 80, 30, 255))

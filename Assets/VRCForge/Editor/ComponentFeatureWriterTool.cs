@@ -33,7 +33,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Persist the toggle parameter; required only for toggle.", IsRequired = false)] public bool? saved { get; set; }
             [VRCForgeInput("Optional global parameter; valid only for toggle.", IsRequired = false)] public string globalParameter { get; set; } = "";
             [VRCForgeInput("Source armature path; required only for armature_link.", IsRequired = false)] public string linkFromPath { get; set; } = "";
-            [VRCForgeInput("One to eight target objects with targetKind, target, and optional offset; required only for armature_link.", IsRequired = false)] public JArray linkTargets { get; set; } = new JArray();
+            [VRCForgeInput("Target objects with targetKind, target, and optional offset; required only for armature_link.", IsRequired = false)] public JArray linkTargets { get; set; } = new JArray();
             [VRCForgeInput("Link recursively; required only for armature_link.", IsRequired = false)] public bool? recursive { get; set; }
             [VRCForgeInput("Align linked transforms; required only for armature_link.", IsRequired = false)] public bool? align { get; set; }
             [VRCForgeInput("Verified project path from preview; optional target check for apply.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
@@ -287,9 +287,9 @@ namespace VRCForge.Editor
             request.Align = ReadStrictBoolean(parameters, "align");
             var links = parameters["linkTargets"] as JArray
                 ?? throw new ComponentFeatureWriteException("linkTargets must be an array.");
-            if (links.Count < 1 || links.Count > 8)
+            if (links.Count < 1)
             {
-                throw new ComponentFeatureWriteException("linkTargets exceeds its fixed bound.");
+                throw new ComponentFeatureWriteException("linkTargets must contain a target.");
             }
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var token in links)

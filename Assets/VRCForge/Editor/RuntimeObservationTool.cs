@@ -78,7 +78,6 @@ namespace VRCForge.Editor
             {
                 var value = queue.Dequeue();
                 if (!value.IsValid() || !visited.Add(value)) continue;
-                if (visited.Count > 512) throw new InvalidOperationException("Animator controller discovery exceeds bounded external graph nodes: actualCount=" + visited.Count + ", limit=512.");
                 if (value.GetPlayableType() == typeof(AnimatorControllerPlayable))
                 {
                     var controller = (AnimatorControllerPlayable)value;

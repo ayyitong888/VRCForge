@@ -17,7 +17,6 @@ _LEGACY_GENERATED_ROOT = "Assets/VRCForge/Generated"
 
 _HEX_32 = re.compile(r"^[0-9a-f]{32}$")
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
-_ALLOWED_EXTENSIONS = {".controller", ".asset", ".anim", ".overridecontroller", ".mat"}
 _GENERATED_SOURCE_TYPES = {
     ".mat": "UnityEngine.Material",
     ".anim": "UnityEngine.AnimationClip",
@@ -313,7 +312,6 @@ def _destination_path(value: Any) -> str:
     leaf = path[len(prefix) :] if path.startswith(prefix) else ""
     if not leaf or any(part.startswith(".") for part in leaf.split("/")):
         raise ProjectAssetCopyError("Destination must be below Assets/VRCForgeGenerated without reserved names.")
-    _extension(path)
     return path
 
 
@@ -334,10 +332,7 @@ def _asset_path(value: Any, label: str) -> str:
 
 
 def _extension(path: str) -> str:
-    extension = PurePosixPath(path).suffix.lower()
-    if extension not in _ALLOWED_EXTENSIONS:
-        raise ProjectAssetCopyError("Unsupported Unity authoring asset extension.")
-    return extension
+    return PurePosixPath(path).suffix.lower()
 
 
 def _project_path(value: Any) -> str:

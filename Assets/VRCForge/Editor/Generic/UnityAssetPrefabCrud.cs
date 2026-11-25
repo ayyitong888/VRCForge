@@ -204,7 +204,10 @@ namespace VRCForge.Editor
             [VRCForgeInput("Include a bounded page of loaded asset objects and their exact copy-layout digest inputs (read-only).", IsRequired = false)]
             public bool includeObjects { get; set; } = false;
 
-            [VRCForgeInput("Zero-based object page offset, 0..4096.", IsRequired = false)]
+            [VRCForgeInput("Character offset for a large inspection response. Follow nextRequest to read the remaining JSON.", IsRequired = false)]
+            public int responseOffset { get; set; }
+
+            [VRCForgeInput("Zero-based object page offset.", IsRequired = false)]
             public int objectOffset { get; set; } = 0;
 
             [VRCForgeInput("Object page size, 1..128; default 64.", IsRequired = false)]
@@ -213,10 +216,10 @@ namespace VRCForge.Editor
             [VRCForgeInput("When-to-use: inspect prefab asset descendant renderer shared-material slots without instantiation. When-NOT-to-use: scene objects or non-prefab assets.", IsRequired = false)]
             public bool includeRendererMaterials { get; set; } = false;
 
-            [VRCForgeInput("Zero-based renderer page offset, 0..4096.", IsRequired = false)]
+            [VRCForgeInput("Zero-based renderer page offset.", IsRequired = false)]
             public int rendererOffset { get; set; } = 0;
 
-            [VRCForgeInput("Renderer page size, 1..128; default 64. Slots are returned completely or the response fails its size bound.", IsRequired = false)]
+            [VRCForgeInput("Renderer page size, 1..128; default 64.", IsRequired = false)]
             public int rendererLimit { get; set; } = 64;
 
             [VRCForgeInput("If true and the target .unity scene or .prefab is currently open in the Unity Editor, return live in-memory hierarchy/component inspection.", IsRequired = false)]
@@ -268,10 +271,10 @@ namespace VRCForge.Editor
                         throw new InvalidOperationException("importedTextSearch.contextCharacters must be an integer.");
                 }
                 var p = request.ToObject<GetAssetInfoParameters>() ?? new GetAssetInfoParameters();
-                if (p.objectOffset < 0 || p.objectOffset > 4096 || p.objectLimit < 1 || p.objectLimit > 128)
-                    throw new InvalidOperationException("Object page requires offset 0..4096 and limit 1..128.");
-                if (p.rendererOffset < 0 || p.rendererOffset > 4096 || p.rendererLimit < 1 || p.rendererLimit > 128)
-                    throw new InvalidOperationException("Renderer page requires offset 0..4096 and limit 1..128.");
+                if (p.objectOffset < 0 || p.objectLimit < 1 || p.objectLimit > 128)
+                    throw new InvalidOperationException("Object page requires a nonnegative offset and limit 1..128.");
+                if (p.rendererOffset < 0 || p.rendererLimit < 1 || p.rendererLimit > 128)
+                    throw new InvalidOperationException("Renderer page requires a nonnegative offset and limit 1..128.");
                 var path = AssetPrefabCore.ResolveAssetPath(p.assetPath, p.guid);
                 var asset = AssetDatabase.LoadMainAssetAtPath(path);
                 if (asset == null)
@@ -357,8 +360,21 @@ namespace VRCForge.Editor
                     }
                     if (p.importedTextSearch != null)
                         expanded["importedTextSearch"] = ReadImportedTextSearch(path, resolvedGuid, p.localFileId, p.importedTextSearch);
-                    if (System.Text.Encoding.UTF8.GetByteCount(expanded.ToString(Newtonsoft.Json.Formatting.None)) > 256 * 1024)
-                        throw new InvalidOperationException("Asset inspection response exceeds 256 KiB; request a smaller objectLimit or rendererLimit.");
+                    var json = expanded.ToString(Newtonsoft.Json.Formatting.None);
+                    if (p.responseOffset > 0 || System.Text.Encoding.UTF8.GetByteCount(json) > 256 * 1024)
+                    {
+                        var start = Math.Min(Math.Max(0, p.responseOffset), json.Length);
+                        var length = Math.Min(32768, json.Length - start);
+                        if (length > 0 && char.IsHighSurrogate(json[start + length - 1])) length--;
+                        var end = start + length;
+                        var more = end < json.Length;
+                        var next = (JObject)request.DeepClone();
+                        next["responseOffset"] = end;
+                        expanded = new JObject { ["assetPath"] = path, ["guid"] = resolvedGuid,
+                            ["responseOffset"] = start, ["text"] = json.Substring(start, length),
+                            ["format"] = "json", ["hasMore"] = more, ["truncated"] = more };
+                        if (more) expanded["nextRequest"] = new JObject { ["tool"] = "vrcforge_get_asset_info", ["arguments"] = next };
+                    }
                     return VRCForgeToolResult.Completed(
                         isOpenInEditor && liveInspection != null
                             ? "Read live in-memory state from the open Unity Editor without parsing stale disk files."
@@ -624,8 +640,6 @@ namespace VRCForge.Editor
                     ["contextCharacters"] = search.contextCharacters,
                     ["matches"] = rows,
                 };
-                if (System.Text.Encoding.UTF8.GetByteCount(result.ToString(Newtonsoft.Json.Formatting.None)) > 256 * 1024)
-                    throw new InvalidOperationException("Imported TextAsset search response exceeds 256 KiB.");
                 return result;
             }
         }
@@ -634,8 +648,6 @@ namespace VRCForge.Editor
         {
             // Read the persistent prefab itself: no instantiated materials or scene objects.
             var renderers = root.GetComponentsInChildren<Renderer>(true);
-            if (renderers.Length > 4096)
-                throw new InvalidOperationException("Prefab renderer enumeration exceeds 4096 renderers.");
             var rows = new JArray();
             foreach (var renderer in renderers.Skip(offset).Take(limit))
             {
@@ -660,7 +672,7 @@ namespace VRCForge.Editor
                     });
                 }
                 var mesh = renderer is SkinnedMeshRenderer skinned ? skinned.sharedMesh
-                    : renderer is MeshRenderer ? renderer.GetComponent<MeshFilter>()?.sharedMesh : null;
+                    : renderer is MeshRenderer && renderer.TryGetComponent<MeshFilter>(out var filter) ? filter.sharedMesh : null;
                 rows.Add(new JObject
                 {
                     ["relativePath"] = string.Join("/", names),
@@ -704,8 +716,8 @@ namespace VRCForge.Editor
         internal static JObject ReadObjectListing(string path, int offset, int limit)
         {
             var loaded = AssetDatabase.LoadAllAssetsAtPath(path);
-            if (loaded == null || loaded.Length > 4096)
-                throw new InvalidOperationException("Asset object enumeration unavailable or exceeds 4096 objects.");
+            if (loaded == null)
+                throw new InvalidOperationException("Asset object enumeration unavailable.");
             // Match ComputeObjectLayoutDigest byte-for-byte, from this one enumeration.
             // Do not filter transient objects or deduplicate: those are the evidence being inspected.
             var entries = loaded.Where(item => item != null).Select(item => new

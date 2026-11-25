@@ -21,7 +21,6 @@ from chat_attachment_vault import (
 from texture_preview_resources import (
     MAX_PREVIEW_BYTES,
     MAX_SOURCE_BYTES,
-    MAX_SOURCE_PIXELS,
     SourceByteLimitExceeded,
     _read_bounded,
 )
@@ -235,9 +234,9 @@ def make_image_content(data: bytes, preview_max_size: int) -> tuple[dict[str, An
     try:
         with Image.open(io.BytesIO(data), formats=[expected_format]) as original:
             width, height = original.size
-            if width < 1 or height < 1 or width * height > MAX_SOURCE_PIXELS or getattr(original, "n_frames", 1) != 1:
-                raise LocalImageReadError("Image source exceeds the pixel limit or is animated.", reason="image_dimensions_invalid")
-            original.load()
+            if width < 1 or height < 1 or getattr(original, "n_frames", 1) != 1:
+                raise LocalImageReadError("Image dimensions must be positive and the source must be a still image.", reason="image_dimensions_invalid")
+            original.thumbnail((preview_max_size, preview_max_size), Image.Resampling.LANCZOS)
             rgba = original.convert("RGBA")
         with rgba:
             edge = preview_max_size

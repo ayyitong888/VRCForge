@@ -50,6 +50,22 @@ def mixed_pdf():
     return result.getvalue()
 
 
+def test_six_scanned_pages_can_be_read_in_order(tmp_path, mixed_pdf):
+    path = tmp_path / "six.pdf"
+    with pypdfium2.PdfDocument(mixed_pdf) as source, pypdfium2.PdfDocument.new() as result:
+        for _ in range(6):
+            result.import_pages(source, [1])
+        result.save(str(path))
+    handler = dashboard.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler
+    first = handler({"path": str(path), "_generalAllowedRoots": [str(tmp_path)],
+                     "maxPages": 6, "renderScannedPages": True})
+    assert first["truncated"] and first["hasMore"]
+    tail = handler({**first["nextRequest"]["arguments"], "_generalAllowedRoots": [str(tmp_path)]})
+    assert not tail["hasMore"]
+    assert [page["page"] for page in first["pages"] + tail["pages"]] == list(range(1, 7))
+    assert len(first["content"]) + len(tail["content"]) == 6
+
+
 @contextmanager
 def serve_pdf(data, content_type="application/pdf"):
     class Handler(BaseHTTPRequestHandler):

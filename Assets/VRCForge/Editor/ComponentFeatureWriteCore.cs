@@ -1291,7 +1291,6 @@ namespace VRCForge.Editor
                                 CanonicalKey = "links",
                                 RelativePath = "linkTo",
                                 Kind = StructuredManagedCollectionKind.TypedList,
-                                MaximumItems = 8,
                                 DeclaredElementTypeName = "VF.Model.Feature.ArmatureLink+LinkTo",
                                 TypedElementRuntimeTypeName = "VF.Model.Feature.ArmatureLink+LinkTo",
                                 TypedElementAssemblyName = RuntimeAssemblyName,

@@ -334,9 +334,10 @@ static int Main(){
  if(!rejected)throw new Exception("unbounded layers accepted");Console.WriteLine("PASS layer bound enforced");
  right.Layers=3;mixer.Inputs.Clear();
  for(int i=0;i<512;i++)mixer.Inputs.Add(new Playable{N=new Node()});
- rejected=false;try{Controllers(intended);}catch(InvalidOperationException ex){rejected=ex.Message.Contains("actualCount=513")&&ex.Message.Contains("limit=512");}
- if(!rejected)throw new Exception("external traversal bound or precise count diagnostic missing");
- Console.WriteLine("PASS external node bound preserves actualCount and limit");return 0;
+ mixer.Inputs.Add(new Playable{N=right});
+ actual=Controllers(intended);
+ if(actual.Count!=1||actual[0].N!=right)throw new Exception("controller beyond 512 nodes was lost");
+ Console.WriteLine("PASS controller beyond 512 nodes");return 0;
 }
 '''
     cs = tmp_path / "GraphProbe.cs"

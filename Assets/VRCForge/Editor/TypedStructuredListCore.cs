@@ -43,7 +43,7 @@ namespace VRCForge.Editor
         internal string AssemblyName = string.Empty;
         internal string AssemblyVersion = string.Empty;
         internal string AssemblyPublicKeyToken = string.Empty;
-        internal int MaximumItems;
+        internal int? MaximumItems;
         internal bool RequireUniqueObjectReferences;
         internal List<StructuredFieldSchema> Fields = new List<StructuredFieldSchema>();
         internal Func<Type, object> ManagedElementFactory;
@@ -119,7 +119,7 @@ namespace VRCForge.Editor
         internal string CanonicalKey = string.Empty;
         internal string RelativePath = string.Empty;
         internal StructuredManagedCollectionKind Kind;
-        internal int MaximumItems;
+        internal int? MaximumItems;
         internal string DeclaredElementTypeName = string.Empty;
         internal string TypedElementRuntimeTypeName = string.Empty;
         internal string TypedElementAssemblyName = string.Empty;
@@ -1379,7 +1379,7 @@ namespace VRCForge.Editor
                 AppendCanonicalField(value, collection.Kind.ToString());
                 AppendCanonicalField(
                     value,
-                    collection.MaximumItems.ToString(CultureInfo.InvariantCulture)
+                    collection.MaximumItems?.ToString(CultureInfo.InvariantCulture) ?? ""
                 );
                 AppendCanonicalField(value, collection.DeclaredElementTypeName);
                 AppendCanonicalField(value, collection.TypedElementRuntimeTypeName);

@@ -28,7 +28,6 @@ namespace VRCForge.Editor
         private const string SourcesDigestSchema = "vrcforge.constraint_sources_digest.v1";
         private const string ComponentDigestSchema = "vrcforge.constraint_component.v1";
         private const string StructuredSchemaId = "vrcforge.constraint_sources.fixed.v1";
-        private const int MaximumSources = 64;
 
         public class Parameters
         {
@@ -108,7 +107,7 @@ namespace VRCForge.Editor
                 var scenePath = (parameters["scenePath"]?.ToString() ?? string.Empty).Trim();
                 var gameObjectPath = ReadRequiredString(parameters, "gameObjectPath");
                 var constraintKind = ReadConstraintKind(parameters);
-                var componentIndex = ReadBoundedInt(parameters, "componentIndex", 0, 31);
+                var componentIndex = ReadBoundedInt(parameters, "componentIndex", 0, int.MaxValue);
                 var sources = ReadRequiredArray(parameters, "sources");
                 var preview = ReadOptionalBool(parameters, "preview", false);
                 var saveScene = ReadOptionalBool(parameters, "saveScene", false);
@@ -446,7 +445,7 @@ namespace VRCForge.Editor
                 throw new VRCForgeTargetChangedException("Constraint component type changed before execution.");
             if (parameters["expectedComponentIndex"] != null
                 && parameters["expectedComponentIndex"].Type != JTokenType.Null
-                && ReadBoundedInt(parameters, "expectedComponentIndex", 0, 31) != snapshot.ComponentIndex)
+                && ReadBoundedInt(parameters, "expectedComponentIndex", 0, int.MaxValue) != snapshot.ComponentIndex)
                 throw new VRCForgeTargetChangedException("Constraint component index changed before execution.");
             var expectedComponentId = (parameters["expectedComponentId"]?.ToString() ?? string.Empty).Trim();
             if (!string.IsNullOrEmpty(expectedComponentId) && expectedComponentId != snapshot.ComponentId)
@@ -629,7 +628,6 @@ namespace VRCForge.Editor
                 AssemblyName = "VRC.Dynamics",
                 AssemblyVersion = "1.0.0.0",
                 AssemblyPublicKeyToken = string.Empty,
-                MaximumItems = MaximumSources,
                 RequireUniqueObjectReferences = true,
                 Fields = new List<StructuredFieldSchema>
                 {
@@ -736,7 +734,7 @@ namespace VRCForge.Editor
         {
             var token = parameters[key];
             var value = token as JArray;
-            if (value == null || value.Count > MaximumSources)
+            if (value == null)
             {
                 throw new ConstraintSourceToolException(key + " must be a bounded array.");
             }

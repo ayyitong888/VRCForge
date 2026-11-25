@@ -25,7 +25,7 @@ namespace VRCForge.Editor
             fields["componentIndex"] = new JObject { ["type"] = "integer", ["minimum"] = 0 };
             fields["propertyNames"] = new JObject
             {
-                ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 16, ["uniqueItems"] = true,
+                ["type"] = "array", ["minItems"] = 1, ["uniqueItems"] = true,
                 ["items"] = new JObject { ["type"] = "string", ["pattern"] = "^[A-Za-z_][A-Za-z0-9_]*$" }
             };
             schema["properties"]["queries"] = new JObject
@@ -177,7 +177,7 @@ namespace VRCForge.Editor
                     || query.Properties().Any(property => !required.Concat(new[] { "componentIndex", "propertyNames", "avatarGlobalObjectId", "avatarPath" }).Contains(property.Name)))
                     throw new ArgumentException("Invalid component property query identity or fields.");
                 var names = query["propertyNames"] as JArray;
-                if (names == null || names.Count < 1 || names.Count > 16
+                if (names == null || names.Count < 1
                     || names.Any(name => name.Type != JTokenType.String || !Regex.IsMatch((string)name, "^[A-Za-z_][A-Za-z0-9_]*$"))
                     || names.Select(name => (string)name).Distinct(StringComparer.Ordinal).Count() != names.Count)
                     throw new ArgumentException("propertyNames must contain 1–16 distinct simple names.");

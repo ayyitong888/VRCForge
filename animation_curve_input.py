@@ -48,8 +48,6 @@ def expand_animation_curve_sets(params: dict[str, Any]) -> dict[str, Any]:
             paths = row.get("bindingPaths")
             properties = row["properties"] if paths is not None else [row]
             count = len(paths) if paths is not None else 1
-            if len(expanded) + count * len(properties) > 256:
-                raise ValueError("Expanded curves exceed 256 entries per clip.")
             key_count += count * sum(len(prop["keys"]) if "keys" in prop else 1 for prop in properties)
             if key_count > 4096:
                 raise ValueError("Expanded curves exceed 4096 total keys.")

@@ -27611,7 +27611,7 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
     if not asset_path and not guid:
         return {"ok": False, "error": "assetPath or guid is required."}
     request: dict[str, Any] = {"assetPath": asset_path, "guid": guid}
-    for key in ("includeObjects", "objectOffset", "objectLimit", "includeRendererMaterials", "rendererOffset", "rendererLimit", "localFileId", "importedTextSearch", "includeLiveInspection"):
+    for key in ("includeObjects", "objectOffset", "objectLimit", "responseOffset", "includeRendererMaterials", "rendererOffset", "rendererLimit", "localFileId", "importedTextSearch", "includeLiveInspection"):
         if key in params:
             request[key] = params[key]
     if asset_path.casefold().endswith((".unity", ".prefab")):
@@ -30415,7 +30415,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_write_animation_curve",
-        "Create, replace, delete, or retarget one AnimationClip binding, or atomically set up to 256 curves on one clip or 32 existing clips (4096 keys/512 KiB total). For shader Color/Vector animation, supply explicit curves for every component to preserve; alpha-only animation can leave RGB zero rather than inherit the material. See the input schema example; substitute inspected original values. Verified asset readback confirms stored curves, not runtime MaterialPropertyBlock values or transitions. Static material values are not runtime override values. When to use: exact single or batch curve authoring. When NOT to use: unbounded/new multi-clip creation, general workflow planning, or silent overwrite.",
+        "Create, replace, delete, or retarget one AnimationClip binding, or atomically set curves on one clip or 32 existing clips (4096 keys/512 KiB total). For shader Color/Vector animation, supply explicit curves for every component to preserve; alpha-only animation can leave RGB zero rather than inherit the material. See the input schema example; substitute inspected original values. Verified asset readback confirms stored curves, not runtime MaterialPropertyBlock values or transitions. Static material values are not runtime override values. When to use: exact single or batch curve authoring. When NOT to use: unbounded/new multi-clip creation, general workflow planning, or silent overwrite.",
         "medium",
         lambda params: write_animation_curve_sync(params, preview=False),
         request_preparer=prepare_animation_curve_request,

@@ -11,7 +11,6 @@ from typing import Any
 from prepared_file_imports import _stat_identity, capture_directory, verify_directory
 
 RESOURCE_TYPE = "unity_asset_text"
-MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_TEXT_BYTES = 64 * 1024
 RESOURCE_CHUNK_BYTES = 8192
 _GUID_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
@@ -200,8 +199,6 @@ def _confined_asset(root: Path, asset_path: str, asset_info: dict[str, Any] | No
 def _read_source(path: Path) -> tuple[bytes, str]:
     identity = _stat_identity(path, kind="Text asset file")
     size = identity["size"]
-    if size > MAX_SOURCE_BYTES:
-        raise ValueError("Text asset exceeds its 4 MiB source limit.")
     with path.open("rb") as handle:
         before = os.fstat(handle.fileno())
         opened_identity = {
@@ -211,7 +208,7 @@ def _read_source(path: Path) -> tuple[bytes, str]:
         }
         if opened_identity != identity:
             raise ValueError("Text asset changed before its read handle was opened.")
-        raw = handle.read(MAX_SOURCE_BYTES + 1)
+        raw = handle.read()
         after = os.fstat(handle.fileno())
     if (len(raw) != size or before.st_ino != after.st_ino or before.st_size != after.st_size
             or path.stat().st_mtime_ns != before.st_mtime_ns or _stat_identity(path, kind="Text asset file") != identity):
@@ -366,7 +363,7 @@ def publish_asset_text(registry, params: dict[str, Any], asset_info: dict[str, A
         "selectedEndLine": selected_line_end,
         "endLine": start + len(preview.splitlines()) - 1 if preview else None,
         "returnedBytes": returned_bytes,
-        "truncated": truncated, "rangeComplete": range_complete, "sourceComplete": source_complete,
+        "truncated": truncated, "hasMore": next_byte_offset is not None, "rangeComplete": range_complete, "sourceComplete": source_complete,
         "complete": source_complete, "nextLine": next_line, "nextByteOffset": next_byte_offset,
         "byteOffsetEncoding": "UTF-8 decoded text, excluding source BOM",
         "bomPresent": raw.startswith(b"\xef\xbb\xbf"), "bomBytes": 3 if raw.startswith(b"\xef\xbb\xbf") else 0,
@@ -375,45 +372,42 @@ def publish_asset_text(registry, params: dict[str, Any], asset_info: dict[str, A
     }
     if "textSearch" in params:
         payload["textSearch"] = _literal_text_search(text, full_encoded, params, source_text_sha)
-    # The full source is bounded by _read_source, so the Resource always keeps
-    # the complete immutable text even when the Tool response is a short page.
-    if len(raw) <= MAX_SOURCE_BYTES:
-        chunks = []
-        offset = 0
-        while offset < len(full_encoded):
-            chunk_text = full_encoded[offset:offset + RESOURCE_CHUNK_BYTES].decode("utf-8", errors="ignore")
-            end_byte = offset + len(chunk_text.encode("utf-8"))
-            chunks.append({"startByte": offset, "endByte": end_byte, "text": chunk_text})
-            offset = end_byte
-        stable = hashlib.sha256((str(root) + "\0" + guid).encode()).hexdigest()
-        record = registry.publish(
-            base_uri=f"vrcforge://unity-asset-text/{stable}",
-            name=f"Unity asset text: {asset_path}", resource_type=RESOURCE_TYPE,
-            data={
-                "schema": "vrcforge.unity_asset_text.v1", "assetPath": asset_path, "assetGuid": guid,
-                "assetType": asset_info.get("assetType"), "sha256": digest, "sourceSha256": digest,
-                "textSha256": source_text_sha, "encoding": "utf-8", "rawBytes": len(raw),
-                "totalBytes": len(raw), "totalLines": total_lines, "chunks": chunks,
-                "textBytes": len(full_encoded), "chunkMaxBytes": RESOURCE_CHUNK_BYTES,
-                "byteOffsetEncoding": payload["byteOffsetEncoding"],
-                "interpretation": payload["interpretation"], "sourceComplete": True,
-            }, identity=identity,
-            source_mode="captured_unity_asset_text",
-            refresh_rule="Immutable text capture; call get_asset_info includeText for new evidence.",
-            description=payload["interpretation"],
-        )
-        payload.update({"resourceUri": record["uri"], "revision": record["revision"], "contentHash": record["contentHash"]})
-        payload["resourceSourceComplete"] = True
-        if next_byte_offset is not None:
-            index = next(i for i, chunk in enumerate(chunks) if chunk["endByte"] > next_byte_offset)
-            payload["continuation"] = {
-                "method": "resources/read",
-                "params": {"uri": record["uri"], "_meta": {"io.vrcforge/resourceSelection": {
-                    "pointer": "/data/chunks", "offset": index, "limit": 1,
-                }}},
-                "resumeTextByteOffset": next_byte_offset,
-                "note": "Chunks may overlap the preview; start at resumeTextByteOffset and page by chunk index.",
-            }
+    chunks = []
+    offset = 0
+    while offset < len(full_encoded):
+        chunk_text = full_encoded[offset:offset + RESOURCE_CHUNK_BYTES].decode("utf-8", errors="ignore")
+        end_byte = offset + len(chunk_text.encode("utf-8"))
+        chunks.append({"startByte": offset, "endByte": end_byte, "text": chunk_text})
+        offset = end_byte
+    stable = hashlib.sha256((str(root) + "\0" + guid).encode()).hexdigest()
+    record = registry.publish(
+        base_uri=f"vrcforge://unity-asset-text/{stable}",
+        name=f"Unity asset text: {asset_path}", resource_type=RESOURCE_TYPE,
+        data={
+            "schema": "vrcforge.unity_asset_text.v1", "assetPath": asset_path, "assetGuid": guid,
+            "assetType": asset_info.get("assetType"), "sha256": digest, "sourceSha256": digest,
+            "textSha256": source_text_sha, "encoding": "utf-8", "rawBytes": len(raw),
+            "totalBytes": len(raw), "totalLines": total_lines, "chunks": chunks,
+            "textBytes": len(full_encoded), "chunkMaxBytes": RESOURCE_CHUNK_BYTES,
+            "byteOffsetEncoding": payload["byteOffsetEncoding"],
+            "interpretation": payload["interpretation"], "sourceComplete": True,
+        }, identity=identity,
+        source_mode="captured_unity_asset_text",
+        refresh_rule="Immutable text capture; call get_asset_info includeText for new evidence.",
+        description=payload["interpretation"],
+    )
+    payload.update({"resourceUri": record["uri"], "revision": record["revision"], "contentHash": record["contentHash"]})
+    payload["resourceSourceComplete"] = True
+    if next_byte_offset is not None:
+        index = next(i for i, chunk in enumerate(chunks) if chunk["endByte"] > next_byte_offset)
+        payload["continuation"] = {
+            "method": "resources/read",
+            "params": {"uri": record["uri"], "_meta": {"io.vrcforge/resourceSelection": {
+                "pointer": "/data/chunks", "offset": index, "limit": 1,
+            }}},
+            "resumeTextByteOffset": next_byte_offset,
+            "note": "Chunks may overlap the preview; start at resumeTextByteOffset and page by chunk index.",
+        }
     if params.get("includeMetaText") is True:
         payload["meta"] = _publish_meta_text(registry, root, target, asset_path, guid,
             {**asset_info, "sourceAssetSha256": digest, "sourceTextSha256": source_text_sha}, params)

@@ -826,7 +826,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact active Unity project root.", IsRequired = false)] public string projectPath { get; set; } = "";
             [VRCForgeInput("Request Package Manager resolution and verify the resolved dependency graph against packages registered in the Editor.", IsRequired = false)] public bool? resolvePackages { get; set; } = false;
             [VRCForgeInput("Bounded Package Manager resolve timeout in seconds.", IsRequired = false)] public int? packageResolveTimeoutSeconds { get; set; } = 120;
-            [VRCForgeInput("Optional 1..16 exact existing Assets files or embedded package C# scripts to force reimport. Requires source hash, GUID, and matching importer, except explicitly verified null-reference restoration. Cannot combine with resolvePackages.", IsRequired = false)]
+            [VRCForgeInput("Optional exact existing Assets files or embedded package C# scripts to force reimport. Requires source hash, GUID, and matching importer, except explicitly verified null-reference restoration. Cannot combine with resolvePackages.", IsRequired = false)]
             public ReimportAsset[] reimportAssets { get; set; }
         }
 
@@ -849,8 +849,8 @@ namespace VRCForge.Editor
         private static JArray PrepareReimportAssets(JToken token, bool persisted = false)
         {
             if (token == null) return null;
-            if (token.Type != JTokenType.Array || token.Count() < 1 || token.Count() > 16)
-                throw new InvalidOperationException("reimportAssets must contain 1..16 items.");
+            if (token.Type != JTokenType.Array || token.Count() < 1)
+                throw new InvalidOperationException("reimportAssets must contain at least one item.");
             var root = CheckpointPrepareTool.ProjectRoot();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var result = new JArray();

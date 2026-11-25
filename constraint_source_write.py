@@ -15,7 +15,6 @@ APPROVAL_PREVIEW_SCHEMA = "vrcforge.constraint_source_write_approval.v1"
 SOURCES_DIGEST_SCHEMA = "vrcforge.constraint_sources_digest.v1"
 COMPONENT_DIGEST_SCHEMA = "vrcforge.constraint_component.v1"
 TOOL_NAME = "vrc_set_constraint_sources"
-MAX_SOURCES = 64
 
 REQUEST_ARGUMENT_KEYS = (
     "scenePath",
@@ -86,10 +85,9 @@ def normalize_request(arguments: dict[str, Any]) -> dict[str, Any]:
         arguments.get("componentIndex"),
         label="componentIndex",
         minimum=0,
-        maximum=31,
     )
     raw_sources = arguments.get("sources")
-    if not isinstance(raw_sources, list) or len(raw_sources) > MAX_SOURCES:
+    if not isinstance(raw_sources, list):
         raise ConstraintSourceWriteError("sources must be a bounded array.")
 
     sources: list[dict[str, Any]] = []
@@ -210,7 +208,6 @@ def bind_authoritative_preview(
         result.get("componentIndex"),
         label="componentIndex",
         minimum=0,
-        maximum=31,
     )
     component_id = _lower_hex(result.get("componentId"), label="componentId", pattern=_DIGEST_PATTERN)
     component_global_id = _bounded_text(
@@ -359,14 +356,14 @@ def compute_component_id(
         _bounded_text(component_global_id, label="componentGlobalId", max_length=512),
         _safe_hierarchy_path(game_object_path, label="gameObjectPath"),
         _bounded_text(component_type, label="componentType", max_length=512),
-        str(_bounded_int(component_index, label="componentIndex", minimum=0, maximum=31)),
+        str(_bounded_int(component_index, label="componentIndex", minimum=0)),
     ]
     framed = "".join(f"{_utf16_length(value)}:{value}" for value in fields)
     return hashlib.sha256(framed.encode("utf-8")).hexdigest()
 
 
 def _canonical_evidence_sources(value: Any, *, label: str) -> list[dict[str, Any]]:
-    if not isinstance(value, list) or len(value) > MAX_SOURCES:
+    if not isinstance(value, list):
         raise ConstraintSourceWriteError(f"{label} must be a bounded array.")
     canonical: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
@@ -501,9 +498,9 @@ def _strict_int(value: Any, *, label: str) -> int:
     return value
 
 
-def _bounded_int(value: Any, *, label: str, minimum: int, maximum: int) -> int:
+def _bounded_int(value: Any, *, label: str, minimum: int) -> int:
     parsed = _strict_int(value, label=label)
-    if not minimum <= parsed <= maximum:
+    if parsed < minimum:
         raise ConstraintSourceWriteError(f"{label} is out of range.")
     return parsed
 

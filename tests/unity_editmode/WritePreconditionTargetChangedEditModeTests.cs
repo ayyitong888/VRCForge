@@ -71,6 +71,49 @@ namespace VRCForge.Tests.EditMode
             finally { UnityEngine.Object.DestroyImmediate(avatar); }
         }
 
+        [Test]
+        public void LargePage_PrefabOffsetBeyond4096ReturnsCurrentRows()
+        {
+            var path = _tempAssetDir + "/paged.prefab";
+            var obj = new GameObject("Page", typeof(MeshRenderer));
+            try { PrefabUtility.SaveAsPrefabAsset(obj, path); }
+            finally { UnityEngine.Object.DestroyImmediate(obj); }
+            var result = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(new JObject {
+                ["assetPath"] = path, ["includeObjects"] = true, ["includeRendererMaterials"] = true,
+                ["objectOffset"] = 4097, ["rendererOffset"] = 4097 });
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            var data = JObject.FromObject(result.Payload);
+            Assert.IsEmpty((JArray)data["rendererMaterialListing"]["renderers"]);
+            Assert.IsEmpty((JArray)data["objectListing"]["objects"]);
+        }
+
+        [Test]
+        public void LargePage_ReadsAllSlotsFromLargePrefab()
+        {
+            var path = _tempAssetDir + "/slots.prefab";
+            var obj = new GameObject("Slots", typeof(MeshRenderer));
+            try
+            {
+                obj.GetComponent<MeshRenderer>().sharedMaterials = new Material[12000];
+                PrefabUtility.SaveAsPrefabAsset(obj, path);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(obj); }
+            var args = new JObject { ["assetPath"] = path, ["includeRendererMaterials"] = true };
+            var text = new System.Text.StringBuilder();
+            do
+            {
+                var result = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(args);
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                var page = JObject.FromObject(result.Payload);
+                Assert.AreEqual(text.Length, page.Value<int>("responseOffset"));
+                text.Append((string)page["text"]);
+                args = page["nextRequest"]?["arguments"] as JObject;
+                Assert.AreEqual(args != null, page.Value<bool>("hasMore"));
+            } while (args != null);
+            var row = JObject.Parse(text.ToString())["rendererMaterialListing"]["renderers"][0];
+            Assert.AreEqual(12000, ((JArray)row["materials"]).Count);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void CurveWrite_PreservesUnrelatedDirtyCurve(bool targetEdited)

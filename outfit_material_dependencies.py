@@ -12,8 +12,6 @@ from outfit_package_inspector import ASSET_META_GUID, _BoundedArchiveReader, uni
 
 _MATERIAL_REFERENCE = re.compile(rb"\{fileID: 2100000,\s*guid: ([0-9a-f]{32}),\s*type: [23]\}", re.IGNORECASE)
 _BUILTIN_GUID = re.compile(r"0{16}[0def]0{15}")
-_PREFAB_BYTE_LIMIT = 8 * 1024 * 1024
-_PREFAB_TOTAL_BYTE_LIMIT = 32 * 1024 * 1024
 
 
 def prefab_material_references(item: dict, source: Path, groups: set[str]) -> tuple[set[str], int]:
@@ -22,7 +20,6 @@ def prefab_material_references(item: dict, source: Path, groups: set[str]) -> tu
         return set(), 0
     references: set[str] = set()
     scanned = 0
-    remaining_bytes = _PREFAB_TOTAL_BYTE_LIMIT
     pending = groups.copy()
     try:
         with ExitStack() as stack:
@@ -44,14 +41,15 @@ def prefab_material_references(item: dict, source: Path, groups: set[str]) -> tu
                 if not member.isfile() or not parts or parts[1] != "asset" or parts[0] not in pending:
                     continue
                 pending.remove(parts[0])
-                if member.size > min(_PREFAB_BYTE_LIMIT, remaining_bytes):
-                    continue
-                payload = archive.extractfile(member).read()
-                remaining_bytes -= len(payload)
-                if not payload.startswith(b"%YAML "):
-                    continue
-                scanned += 1
-                references.update(guid.decode().casefold() for guid in _MATERIAL_REFERENCE.findall(payload))
+                with archive.extractfile(member) as stream:
+                    if stream.read(6) != b"%YAML ":
+                        continue
+                    scanned += 1
+                    tail = b""
+                    while block := stream.read(65536):
+                        data = re.sub(rb"\s+", b" ", tail + block)
+                        references.update(guid.decode().casefold() for guid in _MATERIAL_REFERENCE.findall(data))
+                        tail = data[-80:]
     except (OSError, EOFError, tarfile.TarError, zipfile.BadZipFile):
         pass
     return {guid for guid in references if not _BUILTIN_GUID.fullmatch(guid)}, scanned

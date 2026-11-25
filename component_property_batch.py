@@ -39,7 +39,7 @@ COMPONENT_PROPERTY_QUERIES_SCHEMA = {
             "gameObjectPath": {"type": "string", "minLength": 1},
             "componentType": {"type": "string", "minLength": 1, "description": "Exact fully qualified type in the component identity."},
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
-            "propertyNames": {"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": True,
+            "propertyNames": {"type": "array", "minItems": 1, "uniqueItems": True,
                               "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}},
             "executionTarget": COMPONENT_PROPERTY_TARGET_SCHEMA,
         },
@@ -73,10 +73,10 @@ def prepare_component_property_batch(params):
         if unknown_fields:
             raise ValueError(f"{location} contains unsupported fields {unknown_fields}. Use only {list(allowed_fields)}; propertyNames is an array of simple field names.")
         names = query.get("propertyNames")
-        if (not isinstance(names, list) or not 1 <= len(names) <= 16
+        if (not isinstance(names, list) or not names
                 or any(not isinstance(name, str) or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None for name in names)
                 or len(set(names)) != len(names)):
-            raise ValueError(f"{location}.propertyNames must contain 1–16 distinct simple property names. Use one scalar get_property read for a nested path or collection.")
+            raise ValueError(f"{location}.propertyNames must contain distinct simple property names. Use one scalar get_property read for a nested path or collection.")
         property_count += len(names)
         if property_count > 512:
             raise ValueError(f"{location}.propertyNames raises the batch total to {property_count}; split the request into batches of at most 512 properties.")

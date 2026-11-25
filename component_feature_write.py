@@ -213,8 +213,8 @@ def normalize_request(arguments: dict[str, Any]) -> dict[str, Any]:
         return normalized
 
     links = arguments.get("linkTargets")
-    if not isinstance(links, list) or not 1 <= len(links) <= 8:
-        raise ComponentFeatureWriteError("linkTargets must be a bounded non-empty array.")
+    if not isinstance(links, list) or not links:
+        raise ComponentFeatureWriteError("linkTargets must be a non-empty array.")
     normalized_links: list[dict[str, str]] = []
     seen_links: set[tuple[str, str, str]] = set()
     for raw in links:
@@ -691,7 +691,7 @@ def _canonical_armature_target(value: Any) -> dict[str, Any]:
         "objectId": _global_object_id(link_from.get("objectId"), label="objectId"),
     }
     links = raw.get("links")
-    if not isinstance(links, list) or not 1 <= len(links) <= 8:
+    if not isinstance(links, list) or not links:
         raise ComponentFeatureWriteError("Armature-link target evidence is invalid.")
     canonical_links = []
     for item in links:

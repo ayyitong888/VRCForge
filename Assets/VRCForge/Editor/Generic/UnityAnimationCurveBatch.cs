@@ -240,8 +240,8 @@ namespace VRCForge.Editor
             if ((arguments["action"]?.ToString() ?? "set_curve") != "set_curve")
                 throw new InvalidOperationException("Curve batches only support set_curve.");
             var curves = arguments["curves"] as JArray;
-            if (curves == null || curves.Count < 1 || curves.Count > 256)
-                throw new InvalidOperationException("curves requires 1 to 256 entries.");
+            if (curves == null || curves.Count < 1)
+                throw new InvalidOperationException("curves requires at least one entry.");
             var keyCount = 0;
             foreach (var token in curves)
             {

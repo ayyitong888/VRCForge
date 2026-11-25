@@ -29,14 +29,7 @@ namespace VRCForge.Editor
         private const int StableReadAttempts = 3;
         private const int StableReadRetryDelayMilliseconds = 75;
 
-        private static readonly string[] AllowedExtensions =
-        {
-            ".controller",
-            ".asset",
-            ".anim",
-            ".overridecontroller",
-            ".mat",
-        };
+
 
         public class Parameters
         {
@@ -456,7 +449,6 @@ namespace VRCForge.Editor
             {
                 throw new ProjectAssetCopyException("The source must be an existing Assets authoring asset.");
             }
-            ValidateExtension(path);
             var legacyPrefix = LegacyGeneratedRoot + "/";
             var legacyGenerated = path.StartsWith(legacyPrefix, StringComparison.Ordinal);
             if (legacyGenerated)
@@ -499,7 +491,6 @@ namespace VRCForge.Editor
             {
                 throw new ProjectAssetCopyException("The destination must be below Assets/VRCForgeGenerated.");
             }
-            ValidateExtension(path);
             var fileName = Path.GetFileName(path);
             if (string.IsNullOrWhiteSpace(fileName) || fileName.StartsWith(".", StringComparison.Ordinal))
             {
@@ -524,15 +515,6 @@ namespace VRCForge.Editor
                 throw new ProjectAssetCopyException(label + " is not a canonical Unity asset path.");
             }
             return path;
-        }
-
-        private static void ValidateExtension(string path)
-        {
-            var extension = Path.GetExtension(path) ?? string.Empty;
-            if (!AllowedExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
-            {
-                throw new ProjectAssetCopyException("Only controller, asset, animation, override-controller, and material authoring assets can be copied.");
-            }
         }
 
         private static string Required(JObject parameters, string name)
