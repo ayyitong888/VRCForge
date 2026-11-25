@@ -9,7 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_shared_failure_factories_keep_original_exception_and_rollback_facts(tmp_path):
     contract = (ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs").read_text(encoding="utf-8")
     contract = contract.replace("using System;", "").replace("using Newtonsoft.Json.Linq;", "")
-    scene = method((ROOT / "Assets/VRCForge/Editor/SceneObjectCopyCore.cs").read_text(encoding="utf-8"), "internal static object Failure(Exception exception)")
+    scene_source = (ROOT / "Assets/VRCForge/Editor/SceneObjectCopyCore.cs").read_text(encoding="utf-8")
+    changed_message = next(line for line in scene_source.splitlines() if "const string SceneChangedAfterPreview =" in line)
+    scene = method(scene_source, "internal static object Failure(Exception exception)")
     feature = method((ROOT / "Assets/VRCForge/Editor/ComponentFeatureWriteCore.cs").read_text(encoding="utf-8"), "internal static object Failure(Exception exception)")
     curve = method((ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs").read_text(encoding="utf-8"), "internal static VRCForgeToolResult EditFailure(")
     program = r'''
@@ -17,6 +19,7 @@ using System;using System.Reflection;using Newtonsoft.Json.Linq;using VRCForge.C
 CONTRACT
 class SceneObjectCopyException:Exception{public SceneObjectCopyException(string s):base(s){}}
 class ComponentFeatureWriteException:Exception{public ComponentFeatureWriteException(string s):base(s){}}
+class SceneObjectCopyCore {CHANGED_MESSAGE}
 class SceneProbe {SCENE}
 class FeatureProbe {FEATURE}
 class CurveProbe {public class AssetEditRecovery{public bool restored;public bool Restore()=>restored;} CURVE}
@@ -51,7 +54,7 @@ class Probe {
   Console.WriteLine("original exceptions and existing mutation/rollback facts preserved");
  }
 }
-'''.replace("CONTRACT",contract).replace("SCENE",scene).replace("FEATURE",feature).replace("CURVE",curve)
+'''.replace("CONTRACT",contract).replace("SCENE",scene).replace("FEATURE",feature).replace("CURVE",curve).replace("CHANGED_MESSAGE",changed_message)
     assert "original exceptions and existing mutation/rollback facts preserved" in run(tmp_path, program)
 
 
