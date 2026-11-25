@@ -490,7 +490,8 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
     for name, tool in external_reads.items():
         projection = projections[name]
         internal = dashboard_server._runtime_planner_tool(tool, projection)
-        assert projection.handler is tool.handler
+        assert getattr(projection.handler, "__func__", projection.handler) is getattr(tool.handler, "__func__", tool.handler)
+        assert getattr(projection.handler, "__self__", None) is getattr(tool.handler, "__self__", None)
         assert internal.name.startswith("unity_")
         assert internal.runtime_name == name
         assert internal.block == dashboard_server.canonical_tool_owner(

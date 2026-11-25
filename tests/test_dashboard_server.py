@@ -4521,7 +4521,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("approvals", payload)
 
     def test_external_confirmation_is_reviewed_only_through_app_session(self) -> None:
-        gateway = dashboard_server.AGENT_GATEWAY
+        root = Path(self.tuning_store_dir.name)
+        gateway = AgentGateway(root / "gateway.json", root / "gateway-audit")
         config = gateway.ensure_config()
         config.enabled = True
         config.execution_mode = "approval"
@@ -4533,7 +4534,7 @@ class DashboardServerTests(unittest.TestCase):
         self.addCleanup(gateway._write_handlers.pop, name, None)
         self.addCleanup(gateway._external_mcp_tool_block_overrides.pop, (name, True), None)
         executed = []
-        target = Path(self.tuning_store_dir.name) / "mcp-confirmed.txt"
+        target = root / "mcp-confirmed.txt"
 
         def write_confirmed(args):
             executed.append(args)
@@ -4552,6 +4553,7 @@ class DashboardServerTests(unittest.TestCase):
         mcp_headers = {"Authorization": f"Bearer {config.token}"}
         app_headers = {"Authorization": "Bearer disposable-app-session"}
         with (
+            patch.object(dashboard_server, "AGENT_GATEWAY", gateway),
             patch.object(dashboard_server, "APP_AUTH_REQUIRED", True),
             patch.object(dashboard_server, "APP_SESSION_TOKEN", "disposable-app-session"),
             patch.object(dashboard_server, "build_bootstrap_app_health", return_value={}),
