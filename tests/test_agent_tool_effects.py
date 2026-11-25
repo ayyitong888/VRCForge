@@ -94,7 +94,7 @@ def test_missing_effect_uses_the_existing_write_approval(mode: str, tmp_path: Pa
     assert gateway.runtime_skills.execute(name, {}, "fixture")["status"] == "blocked"
 
     result = run(gateway, project, message="Use the fixture write", maxAgenticTurns=1)
-    assert result["write"]["status"] == "approval_pending"
+    assert result["write"]["status"] == "awaiting_approval"
     assert not handled
     approval_id = result["approval_id"]
     approval = gateway._approvals[approval_id]
@@ -103,7 +103,7 @@ def test_missing_effect_uses_the_existing_write_approval(mode: str, tmp_path: Pa
 
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert applied["status"] == "applied"
+    assert applied["status"] == "done"
     assert applied["checkpoint"]["ok"] is True
     assert len(handled) == 1 and handled[0]["value"] == "exact"
 
@@ -140,16 +140,16 @@ def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Pat
     assert direct["approval"]["requiresExplicitApproval"] is True
     assert not handled
     proposal = gateway.call_external_mcp_tool(name, args)
-    assert proposal["status"] == "user_confirmation_required"
+    assert proposal["status"] == "awaiting_approval"
     assert not handled
     rejected = gateway.call_external_mcp_tool(
         name, {**args, "confirmation": {**proposal["confirmation"], "decision": "approve"}},
     )
-    assert rejected["status"] == "user_confirmation_required" and not handled
+    assert rejected["status"] == "awaiting_approval" and not handled
 
     confirmation = review_external_proposal(gateway, proposal)
     applied = gateway.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
-    assert applied["status"] == "executed"
+    assert applied["status"] == "done"
     assert applied["checkpointId"] == applied["checkpoint"]["id"]
     assert applied["checkpoint"]["status"] in {"created", "ready"}
     assert len(handled) == 1 and handled[0]["value"] == "exact"
@@ -213,8 +213,8 @@ def test_external_app_artifact_tools_keep_their_existing_direct_lane(name: str, 
 
     arguments = {"projectPath": str(tmp_path)} if block == "project" else {"recoveryId": "fixture"}
     result = gateway.call_external_mcp_tool(name, arguments)
-    assert result["ok"] is True
-    assert result["status"] == "ok" and result["commitState"] == "complete"
+    assert result["status"] == "done"
+    assert result["result"]["persistedReadback"] is True
     assert calls == [arguments]
     assert not gateway.approval_transactions.list_approvals()
     assert not gateway.list_external_mcp_pending_confirmations()

@@ -12,7 +12,7 @@ from test_curve_fx_authoring_runtime_contract import method
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('scenario', ['saved', 'save_failed', 'readback_failed', 'parent_drift'])
+@pytest.mark.parametrize('scenario', ['restored', 'undo_failed', 'readback_failed', 'parent_drift'])
 def test_prepare_failure_keeps_recovery_until_saved_rollback(tmp_path, scenario):
     source = (ROOT / 'Assets/VRCForge/Editor/UserAdjustmentHandoffTool.cs').read_text(encoding='utf-8')
     prepare = method(source, 'private static object Prepare(Snapshot s)')
@@ -22,22 +22,47 @@ def test_prepare_failure_keeps_recovery_until_saved_rollback(tmp_path, scenario)
 class Transform {public Transform parent;public int localPosition,localRotation,localScale;public void SetParent(Transform p,bool keep){parent=p;}}
 class GameObject {public Transform transform=new Transform();public object scene=new object();}
 class Snapshot {public GameObject Target;public string TargetId="target";}
-namespace UnityEngine {class Object {public static void DestroyImmediate(GameObject g){Probe.ProxyInMemory=false;}}}
-class EditorSceneManager {public static void MarkSceneDirty(object s){} public static bool SaveScene(object s){Probe.SaveCalls++;if(Probe.Scenario=="save_failed")return false;Probe.DiskContainsProxy=Probe.ProxyInMemory;return true;}}
-class Probe {public static bool ProxyInMemory=true,DiskContainsProxy=true;public static int SaveCalls;public static string Scenario;static string Root;static GameObject Target;
+class Undo {
+ public static int flushCalls, revertCalls;
+ public static Action Restore;
+ public static void FlushUndoRecordObjects(){flushCalls++;}
+ public static void RevertAllDownToGroup(int group){
+  if(group!=4)throw new Exception("wrong undo group");
+  revertCalls++; Restore();
+ }
+}
+class Probe {public static bool ProxyInMemory=true;public static string Scenario;static string Root;static GameObject Target;
 static string StatePath(string id)=>Path.Combine(Root,id+".json");
 static int ReadVector(int value,string key)=>value;static int ReadQuaternion(int value,string key)=>value;
 static GameObject Resolve(string id,string label){if(Scenario=="readback_failed")throw new Exception("readback failed");return Target;}
 static void Main(string[] args){Root=args[0];Scenario=args[1];var id="owned";var proxy=new GameObject();var originalParent=new Transform();var target=new Transform{parent=proxy.transform};Target=new GameObject{transform=target};var s=new Snapshot{Target=Target};var state=new Dictionary<string,int>{{"localPosition",1},{"localRotation",2},{"localScale",3}};
-if(Scenario=="parent_drift")target.parent=new Transform();
+var undoGroup=4;
+var driftParent=new Transform();
+if(Scenario=="parent_drift")target.parent=driftParent;
+Undo.Restore=()=>{
+ if(Scenario=="undo_failed")throw new IOException("Undo failed");
+ ProxyInMemory=false;target.parent=originalParent;
+ target.localPosition=1;target.localRotation=2;target.localScale=3;
+};
+var sceneFile=Path.Combine(Root,"scene.unity");
+File.WriteAllText(sceneFile,"original bytes");
 File.WriteAllText(StatePath(id),"owned recovery record");
-try{try{throw new Exception("late failure after successful prepare save");}
+string error="";
+try{try{throw new Exception("late in-memory failure");}
 ''' + catch + r'''
-}catch(Exception){}
-if(Scenario=="saved"){
-if(DiskContainsProxy || ProxyInMemory || File.Exists(StatePath(id)) || SaveCalls!=1 || target.parent!=originalParent || target.localPosition!=1 || target.localRotation!=2 || target.localScale!=3)throw new Exception("rollback was not saved and verified before state deletion");
+}catch(Exception ex){error=ex.Message;}
+if(File.ReadAllText(sceneFile)!="original bytes")throw new Exception("rollback changed disk");
+if(Scenario=="restored"){
+ if(ProxyInMemory || File.Exists(StatePath(id)) || target.parent!=originalParent ||
+    target.localPosition!=1 || target.localRotation!=2 || target.localScale!=3 ||
+    error!="late in-memory failure")throw new Exception("rollback was not verified before state deletion");
 }else if(!File.Exists(StatePath(id)))throw new Exception("failed rollback deleted recovery state");
-if(Scenario=="parent_drift" && (!ProxyInMemory || SaveCalls!=0))throw new Exception("drifted hierarchy was mutated");
+if(Scenario=="parent_drift"){
+ if(!ProxyInMemory || target.parent!=driftParent || Undo.flushCalls!=0 || Undo.revertCalls!=0)
+  throw new Exception("drifted hierarchy was mutated");
+}else if(Undo.flushCalls!=1 || Undo.revertCalls!=1)throw new Exception("rollback used the wrong Undo ordering");
+if(Scenario=="undo_failed" && (!ProxyInMemory || error!="Undo failed"))throw new Exception("failed Undo concealed");
+if(Scenario=="readback_failed" && (ProxyInMemory || error!="readback failed"))throw new Exception("failed readback concealed");
 }}
 '''
     base = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'dotnet'

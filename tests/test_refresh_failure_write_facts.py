@@ -41,12 +41,12 @@ def _failure_projections(raw):
 def test_core_refresh_shape_with_520_compile_has_consistent_unknown_write_facts():
     refreshed, *failed = _failure_projections(deepcopy(REFRESH_520_RESULT))
     assert refreshed["status"] == "done"
+    assert refreshed["commitState"] == "unknown" and refreshed["commitStateKnown"] is False
     for projection in [refreshed, *failed]:
         assert projection["mutationStarted"] is None
         assert projection["committed"] is None
-        assert projection["commitState"] == "unknown"
-        assert projection["commitStateKnown"] is False
     for projection in failed:
+        assert projection["status"] == "unknown" and projection["persistenceState"] == "unknown"
         assert projection["recovery"]["required"] is True
         assert projection["errorCode"] == "unity_console_regression"
 
@@ -58,9 +58,12 @@ def test_core_refresh_shape_with_520_compile_has_consistent_unknown_write_facts(
 ])
 def test_refresh_does_not_replace_explicit_unknown_or_mutated_facts(facts):
     raw = {**deepcopy(REFRESH_520_RESULT), **facts}
-    for projection in _failure_projections(raw):
-        for key, value in facts.items():
-            assert projection[key] == value
+    refreshed, *failed = _failure_projections(raw)
+    assert {key: refreshed[key] for key in facts} == facts
+    for projection in failed:
+        assert projection["mutationStarted"] is facts["mutationStarted"]
+        assert projection["committed"] is facts["committed"]
+        assert projection["status"] == ("partial" if facts["mutationStarted"] else "unknown")
 
 
 @pytest.mark.parametrize("required_field", ["recoveryRequired", "checkpointRecoveryRequired", "temporaryCleanupRequired"])
@@ -88,8 +91,9 @@ def test_refresh_preserves_explicit_no_write_receipt():
     for projection in (refreshed, *failed):
         assert projection["mutationStarted"] is False
         assert projection["committed"] is False
-        assert projection["commitState"] == "not_started"
+    assert refreshed["commitState"] == "not_started"
     for projection in failed:
+        assert projection["status"] == "not_executed"
         assert projection["recovery"]["required"] is False
 
 
@@ -134,13 +138,13 @@ def test_completed_refresh_does_not_invent_recovery_from_unknown_persistence():
     receipt = {"ok": True, "status": "executed", "result": raw,
                "consoleVerification": {"status": "passed", "newErrorCount": 0, "newWarningCount": 0}}
     outcome = normalize_agent_tool_result(receipt, fallback_summary="Refresh", write=True)
-    assert outcome["success"] is True
-    assert outcome["commitState"] == "unknown"
-    assert outcome["commitStateKnown"] is False
+    assert outcome["status"] == "done"
+    assert raw["commitState"] == "unknown" and raw["commitStateKnown"] is False
+    assert "commitState" not in outcome and "commitStateKnown" not in outcome
     assert outcome["mutationStarted"] is None
     assert outcome["committed"] is None
     assert outcome["persistenceState"] == "unknown"
-    assert outcome["safeToRetry"] is False
+    assert "safeToRetry" not in outcome
     assert "recovery" not in outcome
     assert "nextAction" not in outcome
 

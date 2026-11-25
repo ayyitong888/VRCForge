@@ -133,7 +133,7 @@ def test_native_general_runtime_requests_selection_and_releases_turn_for_continu
     assert first["plan"]["nextStep"] == "needs_user_action"
     assert first["plan"]["continueLoop"] is False
     step = next(step for step in first["steps"] if step.get("tool") == TOOL_NAME)
-    assert step["outcome"]["status"] == "needs_user_action"
+    assert step["outcome"]["status"] == "awaiting_approval"
     assert gateway.questions.list(session_id="runtime-session")["questions"] == []
     runs = gateway.runtime_runs.list_runs(limit=10)["runs"]
     assert next(run for run in runs if run["clientTurnId"] == "turn-before-selection")["status"] == "blocked"

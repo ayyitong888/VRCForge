@@ -394,8 +394,11 @@ def test_smoke_flavor_is_compile_time_scoped_and_cannot_enter_release_build() ->
         assert 'DeleteRegKey HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${UNINSTALL_KEY}"' in source
         assert 'DeleteRegKey /ifempty HKCU "${INSTALLER_LANGUAGE_KEY}"' in source
         assert '!define APP_USER_MODEL_ID "app.vrcforge.agentic"' in source
-        assert 'WriteRegStr HKCU "Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}" "DisplayName" "VRCForge"' in source
-        assert 'WriteRegStr HKCU "Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}" "IconUri" "$INSTDIR\\VRCForge.png"' in source
+        assert '!include "VRCForge_InstallFinalization.nsh"' in source
+        assert "!insertmacro VrcForgeFinishInstallation" in source
+        finalization = (REPO_ROOT / "installer/VRCForge_InstallFinalization.nsh").read_text(encoding="utf-8")
+        assert 'WriteRegStr HKCU "Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}" "DisplayName" "VRCForge"' in finalization
+        assert 'WriteRegStr HKCU "Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}" "IconUri" "$INSTDIR\\VRCForge.png"' in finalization
         assert 'DeleteRegKey HKCU "Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}"' in source
 
     validator = (REPO_ROOT / "installer" / "ValidateNsisSmokeIdentity.ps1").read_text(encoding="utf-8")
@@ -428,6 +431,9 @@ def test_installers_bind_shortcuts_to_the_installed_icon_and_working_directory()
     )
     for name in ("VRCForge_Offline_Installer_x64.nsi", "VRCForge_Web_Installer_x64.nsi"):
         source = (REPO_ROOT / "installer" / name).read_text(encoding="utf-8")
+        assert '!include "VRCForge_InstallFinalization.nsh"' in source
+        assert "!insertmacro VrcForgeFinishInstallation" in source
+        source = (REPO_ROOT / "installer/VRCForge_InstallFinalization.nsh").read_text(encoding="utf-8")
         shortcuts_start = source.index('CreateDirectory "$SMPROGRAMS\\${START_MENU_GROUP}"')
         shortcuts_end = source.index("!ifndef VRCFORGE_SMOKE_BUILD", shortcuts_start)
         shortcut_block = source[shortcuts_start:shortcuts_end]
@@ -509,7 +515,7 @@ def test_installer_busy_preflight_and_activation_retry_stay_in_same_installation
         assert section.index("install_retry:") < section.index("-Action CheckNotRunning")
         assert section.index("-Action CheckNotRunning") < section.index("-Action Extract")
         assert '"$(CloseRunningAppText)" /SD IDCANCEL IDRETRY install_retry' in section
-        assert '"$(ActivationFailedText)" /SD IDCANCEL IDRETRY install_retry' in section
+        assert r'"$(ActivationFailedText)$\r$\n$InstallErrorDetail" /SD IDCANCEL IDRETRY install_retry' in section
         assert section.count("IDRETRY install_retry") == 2
         if "Web_Installer" in name:
             # Extract consumes the verified download stage even after failure.
@@ -579,9 +585,7 @@ def test_payload_helper_accepts_only_the_exact_compiled_scope_identity() -> None
 def test_release_python_resolver_supports_the_windows_launcher() -> None:
     source = _build_script()
     resolver = source[
-        source.index("function Resolve-PythonExe") : source.index(
-            "function Resolve-MakeNsisExe"
-        )
+        source.index("function Resolve-PythonExe") : source.index("\n}", source.index("function Resolve-PythonExe"))
     ]
 
     assert "Get-Command python.exe" in resolver

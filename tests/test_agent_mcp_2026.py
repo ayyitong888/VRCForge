@@ -26,7 +26,7 @@ def _request(method, params=None, request_id=1):
     return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {"_meta": _meta(), **(params or {})}}
 
 
-def test_external_confirmation_notifies_app_until_rejected_or_expired(tmp_path):
+def test_external_confirmation_notifies_app_until_user_decision(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     config = gateway.ensure_config()
     config.enabled = True
@@ -79,11 +79,15 @@ def test_external_confirmation_notifies_app_until_rejected_or_expired(tmp_path):
             assert sorted([result["status"], repeated["status"]]) == ["denied", "pending"]
 
             proposal = await call({"value": 3})
-            gateway._external_mcp_write_confirmations[proposal["confirmation"]["operationId"]]["expiresEpoch"] = 0
+            waiting = proposal["confirmation"]
+            assert [row["id"] for row in gateway.list_external_mcp_pending_confirmations()] == [waiting["operationId"]]
+            assert (await call({"value": 3, "confirmation": waiting}))["status"] == "awaiting_approval"
+            gateway.decide_external_mcp_confirmation(waiting["operationId"], "reject")
+            assert (await call({"value": 3, "confirmation": waiting}))["status"] == "denied"
             assert gateway.list_external_mcp_pending_confirmations() == []
 
     asyncio.run(exercise())
-    assert notices == [1, 0, 1, 0, 1]
+    assert notices == [1, 0, 1, 0, 1, 0]
     assert executed == [{"value": 2}]
 
 

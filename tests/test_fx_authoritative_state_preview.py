@@ -87,9 +87,10 @@ def test_state_precondition_reaches_preview_and_frozen_write(monkeypatch):
     from unity_shared_input_schemas import MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA
     args = {"projectPath": "/fixture", "controllerPath": "Assets/Test.controller", "action": "update_state",
             "layerName": "Left Hand", "stateName": "Fist", "speed": .75,
-            "expectedSpeed": 1, "expectedStateDigest": "a" * 64}
+            "expectedSpeed": 1}
     schema = MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA["properties"]
-    assert {"expectedSpeed", "expectedStateDigest"} <= schema.keys()
+    assert "expectedSpeed" in schema
+    assert "expectedStateDigest" not in schema
     frozen = d.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].approved_execution_plan_builder(args)
     calls = []
     monkeypatch.setattr(d, "load_dashboard_settings", lambda _: object())
@@ -97,7 +98,8 @@ def test_state_precondition_reaches_preview_and_frozen_write(monkeypatch):
     d.manage_fx_animator_sync(args, preview=True)
     assert calls[0][1] == {**frozen[0][1], "preview": True}
     assert calls[0][1]["expectedSpeed"] == 1
-    assert calls[0][1]["expectedStateDigest"] == "a" * 64
+    assert calls[0][0] == "vrc_manage_fx_animator"
+    assert "expectedStateDigest" not in calls[0][1]
 
 
 def test_native_preview_exposes_before_after_without_a_result_read(tmp_path, monkeypatch):

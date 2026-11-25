@@ -56,7 +56,11 @@ def test_schema_matches_model_and_public_internal_projection():
     from dashboard_api_models import ShaderMaterialScanRequest
     schema=d.AGENT_GATEWAY.shared_agent_tool_descriptor('vrcforge_scan_materials',write=False)['inputSchema']
     tools={x['name']:x for x in d.AGENT_GATEWAY.build_external_mcp_tools('execution',tool_blocks=['*'])}
-    assert schema==tools['vrcforge_scan_materials']['inputSchema']
+    from agent_gateway import _external_project_input_schema
+    public = tools['vrcforge_scan_materials']['inputSchema']
+    assert public == _external_project_input_schema('vrcforge_scan_materials', schema)
+    assert public['required'] == ['projectPath']
+    assert public['properties']['projectPath']['minLength'] == 1
     assert {'offset','limit','indexOnly'}<=schema['properties'].keys()
     request=ShaderMaterialScanRequest(offset=2,limit=5,indexOnly=True)
     assert request.offset==2 and request.limit==5 and request.index_only is True

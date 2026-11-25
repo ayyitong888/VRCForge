@@ -982,7 +982,7 @@ def test_skill_init_write_exports_installs_projects_and_loads_as_request_only(
         "cli-request-only-integration",
     )
 
-    assert loaded["ok"] is True
+    assert loaded["status"] == "loaded"
     assert loaded["status"] == "loaded"
     assert loaded["write"] is True
     assert not loaded.get("entrypointTool")

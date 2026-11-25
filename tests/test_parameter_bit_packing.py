@@ -1321,17 +1321,14 @@ def test_fastapi_preview_request_and_approved_execution_chain(
             )
             assert apply_response.status_code == 200
             execution = apply_response.json()["execution"]
-            assert execution["ok"] is True
-            assert execution["status"] == "applied"
+            assert execution["status"] == "pending"
+            assert execution["outcome"]["status"] == "pending"
             assert execution["result"]["ok"] is True
         finally:
             client.close()
 
-    assert [call.args[1] for call in invoke.call_args_list] == [
-        TOOL_NAME,
-        TOOL_NAME,
-        TOOL_NAME,
-        TOOL_NAME,
+    assert [(call.args[1], call.args[2]["preview"]) for call in invoke.call_args_list] == [
+        (TOOL_NAME, True), (TOOL_NAME, True), (TOOL_NAME, False),
     ]
     assert invoke.call_args_list[-1].args[2]["preview"] is False
     assert invoke.call_args_list[-1].args[2]["runBuildCallbacks"] is True

@@ -70,4 +70,5 @@ Console.WriteLine("PASS "+Checks);return 0;}}
     assert "PASS 12" in result.stdout
     # The public handler routes this mode before any ordinary saving preparation.
     handler = source[source.index("public static object HandleCommand"):source.index("internal static JArray CaptureReadOnlyMaterialBaseline")]
-    assert handler.index('if (@params?["materialBaselineOnly"]') < handler.index("AssetDatabase.SaveAssets()")
+    assert handler.index('if (@params?["materialBaselineOnly"]') < handler.index("var allLoadedScenes = LoadedScenes();")
+    assert "AssetDatabase.SaveAssets()" not in handler

@@ -88,7 +88,7 @@ def test_bridge_discovers_once_and_roundtrips_session_header(monkeypatch, tmp_pa
 def test_session_idle_expiry_capacity_and_invalid_discovery(monkeypatch):
     import agent_mcp_2026 as transport
     clock = [10.0]
-    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
     monkeypatch.setattr(transport, "HTTP_MAX_SESSIONS", 1)
     app = create_asgi_app(Mcp2026Router(lambda *_: [], lambda *_: {}), bearer_validator=lambda t: t == "good")
     async def exercise():

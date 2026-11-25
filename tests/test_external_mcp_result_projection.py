@@ -52,8 +52,9 @@ def test_large_public_result_is_compact_and_resource_expansion_never_replays_wri
     compact = request()["result"]["structuredContent"]
     assert compact["resultPresentation"]["mode"] == "compact"
     assert compact["resultPresentation"]["fullResultUri"] == URI
-    for field in ("mutationStarted", "committed", "commitState", "executionTarget", "operationResource"):
+    for field in ("mutationStarted", "committed", "executionTarget", "operationResource"):
         assert compact[field] == raw[field]
+    assert compact["status"] == "pending" and "commitState" not in compact
     full = request("resources/read", uri=URI)["result"]["structuredContent"]
     assert full == raw
     assert calls == [("fixture", {"value": 3})]
@@ -110,7 +111,7 @@ def test_real_failure_or_preview_keeps_actionable_facts(transport, archive):
     request, _ = protocol(transport, raw)
     full = request(mode="full")["result"]["structuredContent"]
     compact = request()["result"]["structuredContent"]
-    for field in ("ok", "status", "operationStatus", "mutationStarted", "committed", "commitState", "executionTarget", "nextAction", "operationResource"):
+    for field in ("ok", "status", "operationStatus", "mutationStarted", "committed", "executionTarget", "nextAction", "operationResource"):
         assert compact.get(field) == full.get(field)
     for field in ("errorCode", "failureLayer", "failurePhase", "mutationStarted", "committed", "commitState", "safeToRetry", "nextAction", "recovery"):
         if field in full.get("errorDetails", {}):

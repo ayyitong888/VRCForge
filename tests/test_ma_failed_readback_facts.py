@@ -35,7 +35,7 @@ def test_saved_write_keeps_mutation_facts_when_readback_fails(mode):
     assert result.get("verified") is not True and result["readbackState"] == "failed"
     assert "Do not repeat" in result["nextAction"]
     outcome = normalize_agent_tool_result(result, fallback_summary="MA write", write=True)
-    assert outcome["mutationStarted"] is True and outcome["status"] == "failed"
+    assert outcome["mutationStarted"] is True and outcome["status"] == "partial"
     if mode == "mismatch":
         assert result["delta"]["path"] == "/Bindings/0/RemapCurve/preWrapMode"
         assert result["expected"] == 0 and result["observed"] == 2
@@ -86,7 +86,7 @@ def test_saved_ma_readback_failure_reaches_internal_and_external_agent(tmp_path,
         request = gateway.approval_transactions.create_apply_request({"target_tool": tool, "arguments": args})
         gateway.approval_transactions.approve(request["approval"]["id"])
         result = gateway.approval_transactions.apply_approved({"approval_id": request["approval"]["id"]})
-    assert result["ok"] is False
+    assert result["status"] == "partial"
     assert result["outcome"]["mutationStarted"] is True
     assert result["outcome"]["delta"]["path"] == "/Bindings/0/RemapCurve/preWrapMode"
     assert result["writeFailure"]["mutationStarted"] is True

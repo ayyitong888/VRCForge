@@ -61,8 +61,8 @@ def test_blocked_readiness_gives_agents_exact_causes_and_recovery() -> None:
         write=False,
     )
 
-    assert outcome["success"] is True
     assert outcome["status"] == "ok"
+    assert "success" not in outcome
     assert outcome["ready"] is False
     assert outcome["blockingReasons"] == blockers
     assert outcome["failureLayer"] == "vrchat_sdk_upload_readiness"
@@ -93,8 +93,8 @@ def test_ready_result_keeps_success_facts_without_inventing_failure() -> None:
         write=False,
     )
 
-    assert outcome["success"] is True
     assert outcome["status"] == "ok"
+    assert "success" not in outcome
     assert outcome["ready"] is True
     assert "blockingReasons" not in outcome
     assert "failureCause" not in outcome
@@ -135,8 +135,8 @@ def test_builder_can_be_unavailable_without_contradicting_ready_result() -> None
         write=False,
     )
 
-    assert outcome["success"] is True
     assert outcome["status"] == "ok"
+    assert "success" not in outcome
     assert outcome["ready"] is True
     assert outcome["observed"]["builderAvailable"] is False
     assert outcome["observed"]["builderBuildState"] == ""

@@ -242,7 +242,7 @@ def test_installation_checkpoint_archive_does_not_fall_back_to_whole_project(sce
     approval_id = created["approval"]["id"]
     service.approve(approval_id)
     applied = service.apply_approved({"approval_id":approval_id})
-    assert applied["ok"] is True,applied
+    assert applied["status"] == "pending"
     checkpoint = applied["checkpoint"]
     assert checkpoint["strategy"] == "scene_precision"
     assert "archivePath" not in checkpoint

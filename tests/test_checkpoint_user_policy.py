@@ -232,13 +232,16 @@ def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_rea
     task_context = _bound_context(project, tool, args)
     calls = {"writer": 0, "prepare": 0, "finalize": 0}
 
-    def writer(_args):
+    path = project / "fixture.txt"
+    def writer(args):
         calls["writer"] += 1
-        return {"ok": True, "status": "written", "committed": True}
+        path.write_text(args["value"], encoding="utf-8")
+        return {"ok": True, "committed": True, "mutationApplied": True}
 
     def finalize(_args, _baseline, result):
         calls["finalize"] += 1
-        return {**result, "ok": True, "status": "completed", "persistedValue": "persist-this",
+        value = path.read_text(encoding="utf-8")
+        return {**result, "ok": True, "persistedValue": value, "readback": {"value": value},
                 "verification": {"state": "passed", "checks": [{"name": "persisted-readback", "passed": True}]}}
 
     gateway.approval_transactions.register_write_handler(
@@ -256,7 +259,7 @@ def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_rea
     gateway.approval_transactions.approve(approval_id)
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
     assert calls == {"writer": 1, "prepare": 1, "finalize": 1}, (result["approval"].get("error"), result["approval"].get("taskContext"))
-    assert result["status"] == "applied"
+    assert result["outcome"]["status"] == "done"
     assert result["result"]["persistedValue"] == "persist-this"
     approval = result["approval"]
     assert approval["taskContext"]["checkpointUserPolicy"]["status"] == "skipped_by_user"
@@ -290,7 +293,7 @@ def test_default_checkpoint_failure_still_blocks_writer(tmp_path, monkeypatch):
     gateway.approval_transactions.approve(approval_id)
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
     assert calls == []
-    assert result["outcome"]["status"] == "failed"
+    assert result["outcome"]["status"] == "not_executed"
     assert "fixture checkpoint failure" in result["approval"]["error"]
 
 
@@ -323,7 +326,7 @@ def test_roslyn_full_auto_skip_writes_without_reviewer_or_checkpoint(tmp_path, m
         tool, args, "fixture-agent", task_context=_bound_context(project, tool, args),
     )
     assert calls == ["write"]
-    assert result["status"] == "executed"
+    assert result["status"] == "pending"
     assert result["result"]["persistedValue"] == "persist-this"
 
 
@@ -438,7 +441,6 @@ def test_internal_write_argument_choice_uses_current_owner_message(monkeypatch):
             "writeTool": "vrcforge_set_gameobject_active", "continueLoop": False, "nextStep": "call_tool",
             "writeParams": {
                 "projectPath": str(project), "gameObjectPath": "SampleAvatar_Default", "active": True,
-                "executionTarget": fixture._fixture_execution_target(project),
                 "checkpointChoice": {"mode": "skip", "quote": quote},
             },
         }

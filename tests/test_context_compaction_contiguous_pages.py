@@ -74,9 +74,10 @@ def test_long_validated_summary_uses_navigation_not_a_cut_candidate():
     candidate = "FULL_CANDIDATE_PREFIX " + "summary " * 1500 + " COMPLETE_TAIL"
     result = compact_context([{"role": "user", "text": "small"}], summarizer=lambda _: candidate)
     assert result["recovery"]["summary"] == candidate
-    assert "FULL_CANDIDATE_PREFIX" not in result["summary"]
-    assert "summary bounded" not in result["summary"]
-    assert result["recovery"]["summaryDigest"] in result["summary"]
+    preview, separator, notice = result["summary"].partition("\n[Summary continues: ")
+    assert separator and candidate.startswith(preview)
+    assert preview.startswith("FULL_CANDIDATE_PREFIX") and "COMPLETE_TAIL" not in preview
+    assert notice == f"{len(candidate)} characters total; full text is in recovery.summary.]"
 
 
 def test_retry_does_not_consume_later_pages_budget():

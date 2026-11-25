@@ -319,7 +319,7 @@ def _component_feature_payload(project: Path) -> dict:
             },
             _prefab_payload,
             lambda values: dashboard_server.preview_scene_object_copy_sync(values, PREFAB_TOOL_NAME),
-            "expectedStagingRootIdentity",
+            "expectedStagingRootGuid",
         ),
     ],
 )
@@ -440,11 +440,12 @@ def test_constraint_plan_and_approval_use_one_authoritative_mapping(tmp_path: Pa
     assert plan == {"ok": True, "preview": approval}
     assert prepared["toolName"] == CONSTRAINT_TOOL_NAME
     assert prepared["projectPath"] == str(project.resolve())
-    assert prepared["arguments"]["expectedSceneFileIdentity"] == "c" * 64
-    assert prepared["arguments"]["expectedSceneMetaIdentity"] == "e" * 64
-    assert prepared["arguments"]["expectedTargetSourcesDigest"] == approval["change"]["afterSourcesDigest"]
+    assert prepared["arguments"]["expectedComponentGlobalId"] == approval["target"]["componentGlobalId"]
+    assert prepared["arguments"]["previewSources"] == approval["change"]["before"] == []
+    assert prepared["arguments"]["targetSourceObjectIds"] == [row["sourceObjectId"] for row in approval["change"]["after"]]
+    assert prepared["arguments"]["sources"] == params["sources"]
     assert prepared["arguments"]["preview"] is False
-    assert prepared["arguments"]["saveScene"] is True
+    assert prepared["arguments"]["saveScene"] is False
     assert "spoofed" not in approval
     assert [call.args[1] for call in invoke.call_args_list] == [CONSTRAINT_TOOL_NAME, CONSTRAINT_TOOL_NAME]
     for call in invoke.call_args_list:
@@ -491,11 +492,11 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
     assert prepared["toolName"] == COMPONENT_FEATURE_TOOL_NAME
     assert prepared["projectPath"] == str(project.resolve()).replace("\\", "/")
     assert prepared["arguments"]["expectedSceneHandle"] == -1322
-    assert prepared["arguments"]["expectedSceneFileIdentity"] == "c" * 64
-    assert prepared["arguments"]["expectedCompatibilityDigest"]
-    assert prepared["arguments"]["expectedPreviewDigest"] == approval["previewDigest"]
+    assert prepared["arguments"]["expectedHostObjectId"] == approval["target"]["host"]["objectId"]
+    assert prepared["arguments"]["expectedComponentType"] == approval["target"]["host"]["componentType"]
+    assert prepared["arguments"]["expectedComponentIndex"] == approval["target"]["host"]["componentIndex"]
     assert prepared["arguments"]["preview"] is False
-    assert prepared["arguments"]["saveScene"] is True
+    assert prepared["arguments"]["saveScene"] is False
     assert "spoofed" not in approval
     assert [call.args[1] for call in invoke.call_args_list] == [
         COMPONENT_FEATURE_TOOL_NAME,
@@ -695,7 +696,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
             [
                 (
                     "vrc_toggle_scene_object",
-                    {"objectPath": "Avatar/Hat", "active": True, "saveAssets": True},
+                    {"objectPath": "Avatar/Hat", "active": True, "saveAssets": False},
                 )
             ],
         ),
@@ -806,8 +807,8 @@ def test_strict_apply_exposes_only_the_canonical_validated_receipt() -> None:
 def test_strict_apply_transport_failure_does_not_expose_raw_output() -> None:
     transport = dashboard_server.McpResult(
         exit_code=7,
-        stdout="secret stdout must not cross",
-        stderr="secret stderr must not cross",
+        stdout="stdout diagnostic token=fixture-secret-stdout",
+        stderr="stderr diagnostic password=fixture-secret-stderr",
         payload={"secret": "secret payload must not cross"},
     )
     with (
@@ -829,7 +830,12 @@ def test_strict_apply_transport_failure_does_not_expose_raw_output() -> None:
     assert result["error"] == "The authoritative Unity write transport failed."
     assert result["failureCause"]["kind"] == "transport_failure"
     assert result["commitState"] == "unknown"
-    assert "secret" not in repr(result)
+    for detail in (result["failureCause"], result["result"]):
+        assert detail["stdout"].startswith("stdout diagnostic ")
+        assert detail["stderr"].startswith("stderr diagnostic ")
+        assert detail["payload"] == {"[REDACTED_FIELD]": "[REDACTED]"}
+    assert "fixture-secret" not in repr(result)
+    assert "secret payload must not cross" not in repr(result)
     validate.assert_not_called()
 
 
@@ -952,13 +958,11 @@ def test_unproven_unity_write_scope_blocks_before_checkpoint_prepare(tmp_path: P
 
 
 @pytest.mark.parametrize(
-    ("execution_mode", "expected_status"),
-    [("auto", "pending"), ("roslyn_full_auto", "executed")],
+    "execution_mode", ["auto", "roslyn_full_auto"],
 )
 def test_generic_parameter_request_respects_selected_permission_mode(
     tmp_path: Path,
     execution_mode: str,
-    expected_status: str,
 ) -> None:
     gateway = AgentGateway(
         tmp_path / "gateway" / "config.json",
@@ -996,12 +1000,15 @@ def test_generic_parameter_request_respects_selected_permission_mode(
         }
     )
 
-    assert result["status"] == expected_status
+    assert result["status"] == "pending"
     if execution_mode == "auto":
         assert result["approval"]["requiresExplicitApproval"] is True
         assert result["approval"]["autoApprovalBlocked"] is True
         assert executed == []
+        gateway.approval_transactions.approve(result["approval"]["id"])
+        gateway.approval_transactions.apply_approved({"approval_id": result["approval"]["id"]})
     else:
         assert result["autoApproved"] is True
-        assert result["approval"].get("requiresExplicitApproval") is not True
-        assert len(executed) == 1
+        assert result["approval"]["status"] == "applied"
+        assert "read back" in result["nextAction"].lower()
+    assert [call["toolName"] for call in executed] == [PARAMETER_BIT_PACKING_TOOL_NAME]

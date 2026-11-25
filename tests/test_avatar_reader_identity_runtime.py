@@ -16,7 +16,8 @@ def source(path):
 
 def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp_path):
     shared = source("Assets/VRCForge/Editor/Generic/UnityAvatarAuthoringCrud.cs")
-    classes = []
+    component = source("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs")
+    classes = ["static class ComponentCrudCore {" + _extract(component, "internal static string NormalizePath") + "}"]
     for label, path, marker in [
         ("Descriptor", "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs", "internal static VRCAvatarDescriptor ResolveAvatarDescriptor"),
         ("Controls", "Assets/VRCForge/Editor/AvatarControlScanner.cs", "private static Component ResolveAvatarDescriptor"),
@@ -36,7 +37,7 @@ def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp
     item_methods = "\n".join(_public(items, s) for s in ["private static void AddRootIfMatches", "private static string GetTransformPath", "private static string NormalizePath"])
     classes.append("static class ItemRoots {" + item_methods + "}")
     exporter_methods = []
-    for signature in ["private static ExportPayload BuildPayload", "private static bool IsSceneObject", "private static Transform FindAvatarRoot", "private static bool HasVrChatAvatarDescriptor", "private static Type FindType", "private static string GetTransformPath", "private static string GetRelativePath", "private static AvatarExport AddAvatarRoot"]:
+    for signature in ["private static ExportPayload BuildPayload", "private static bool IsAuthoredSceneObject", "private static bool HasDontSaveInEditor", "private static bool IsSceneObject", "private static Transform FindAvatarRoot", "private static bool HasVrChatAvatarDescriptor", "private static Type FindType", "private static string GetTransformPath", "private static string GetRelativePath", "private static AvatarExport AddAvatarRoot"]:
         if signature in exporter:
             exporter_methods.append(_extract(exporter, signature).replace("private static ExportPayload", "public static ExportPayload", 1))
     for signature in ["private class ExportPayload", "private class ExportSummary", "private class AvatarExport", "private class RendererExport", "private class BlendshapeExport"]:
@@ -45,7 +46,8 @@ def test_avatar_readers_reject_ambiguous_identity_and_list_shapeless_avatars(tmp
 using System; using System.IO; using System.Linq; using System.Collections.Generic;
 using UnityEngine; using UnityEditor; using VRC.SDK3.Avatars.Components;
 namespace UnityEngine {
- public class Object {}
+ public enum HideFlags { None=0, DontSaveInEditor=4 }
+ public class Object { public HideFlags hideFlags; }
  public class Scene { public bool isLoaded=true; public string name="Scene",path="Assets/Scene.unity"; public bool IsValid()=>true; }
  public class GameObject : Object { public Scene scene=new Scene(); public string name; public Transform transform; }
  public class Component : Object { public GameObject gameObject; public Transform transform; public string name=>gameObject.name; }
@@ -59,7 +61,7 @@ namespace UnityEngine {
  public static class Application { public static string dataPath="C:/Project/Assets"; }
  public static class Mathf { public static float Clamp01(float v)=>Math.Max(0,Math.Min(1,v)); }
 }
-namespace UnityEditor { public static class EditorUtility { public static bool IsPersistent(object o)=>false; } }
+namespace UnityEditor { public static class EditorSceneManager { public static bool IsPreviewScene(Scene scene)=>false; } public static class EditorUtility { public static bool IsPersistent(object o)=>false; } }
 namespace VRC.SDK3.Avatars.Components { public class VRCAvatarDescriptor : Component {} }
 ''' + "\n".join(classes) + "\nstatic class AvatarAuthoringCrudCore {" + shared_methods + "}\nstatic class Exporter {" + "\n".join(exporter_methods) + r'''}
 static class Probe {

@@ -188,7 +188,7 @@ def test_external_blendshape_argument_error_precedes_unity_dispatch(tmp_path, mo
     gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {}, write=False)
     valid = {"projectPath": str(tmp_path), "scope": "all", "blendshapeNames": ["Ears_on"]}
     result = gateway.call_external_mcp_tool(name, {**valid, **invalid})
-    assert result["ok"] is False
+    assert result["status"] == "failed"
     assert result["recoveryAction"] == "fix_and_retry"
     assert result["mutationStarted"] is False
     assert result["toolRoutingStarted"] is False

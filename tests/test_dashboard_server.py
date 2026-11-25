@@ -521,6 +521,16 @@ class DashboardServerTests(unittest.TestCase):
         # unittest method models a fresh live App process, so reopen that owner
         # explicitly instead of weakening production shutdown fail-closed.
         dashboard_server._RUNTIME_PLANNER_MODEL.start()
+        gateway = dashboard_server.AGENT_GATEWAY
+        continuations_running = gateway._runtime_continuation_accepting
+        def restore_continuations():
+            if continuations_running and not gateway._runtime_continuation_accepting:
+                gateway.start_runtime_continuations()
+            elif not continuations_running and gateway._runtime_continuation_accepting:
+                gateway.shutdown_runtime_continuations()
+        self.addCleanup(restore_continuations)
+        if not continuations_running:
+            gateway.start_runtime_continuations()
         dashboard_server.DASHBOARD_RUNTIME.manual_undo_stack.clear()
         dashboard_server.DASHBOARD_RUNTIME.current_avatar_path = ""
         dashboard_server.DASHBOARD_RUNTIME.current_avatar_name = ""
@@ -546,7 +556,7 @@ class DashboardServerTests(unittest.TestCase):
         dashboard_server.SHADER_TUNING_PRESETS_PATH = tuning_root / "shader_tuning_presets.json"
         dashboard_server.SHADER_TUNING_LOCKS_PATH = tuning_root / "shader_tuning_locks.json"
         dashboard_server.AGENT_GATEWAY.configure_paths(
-            tuning_root / "agent_gateway.json",
+            tuning_root / "config" / "agent_gateway.json",
             tuning_root / "agent_gateway",
         )
         config = dashboard_server.AGENT_GATEWAY.ensure_config()
@@ -3331,15 +3341,19 @@ class DashboardServerTests(unittest.TestCase):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 gateway = AgentGateway(root / "config.json", root / "audit")
+                def write_result(_arguments):
+                    if outcome == "failed":
+                        return {"ok": False, "error": "bounded failure", "mutationStarted": False,
+                                "committed": False, "commitState": "not_started"}
+                    target = root / "linked.txt"
+                    target.write_text("approved")
+                    return {"committed": True, "persistedReadback": True, "readback": {"value": target.read_text()}}
+
                 gateway.approval_transactions.register_write_handler(
                     "vrcforge_test_linked_write",
                     "Test linked write.",
                     "high",
-                    lambda _arguments, result=outcome: (
-                        {"ok": False, "error": "bounded failure"}
-                        if result == "failed"
-                        else {"ok": True, "status": "applied"}
-                    ),
+                    write_result,
                 )
                 past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
                 goal = gateway.goal.create_agent_goal(
@@ -4253,9 +4267,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(deleted.status_code, 200)
         self.assertEqual(deleted.json()["result"]["progress"]["status"], "deleted")
         self.assertEqual(question.status_code, 200)
-        self.assertEqual(desktop_action.status_code, 200)
-        self.assertFalse(desktop_action.json()["ok"])
-        self.assertIn("user-started", desktop_action.json()["error"])
+        self.assertEqual(desktop_action.status_code, 404)
+        self.assertIn("vrcforge_agent_desktop_action", desktop_action.text)
         self.assertEqual(snapshot.json()["progress"]["items"][0]["progressId"], "tool-step")
         self.assertEqual(snapshot.json()["questions"]["questions"][0]["question"], "Pick a proof path")
 
@@ -5716,7 +5729,7 @@ class DashboardServerTests(unittest.TestCase):
                     gateway.approval_transactions.approve(approval_id)
                     executions.append(gateway.approval_transactions.apply_approved({"approvalId": approval_id}))
 
-            self.assertEqual([item["status"] for item in executions], ["applied", "failed"], executions)
+            self.assertEqual([item["status"] for item in executions], ["done", "not_executed"], executions)
             self.assertEqual(executions[0]["result"]["status"], "quarantined")
             self.assertIn("changed after the approval snapshot", executions[1]["error"])
             active = gateway.checkpoint_recovery.list_interrupted_apply_recoveries({"includeResolved": False})
@@ -5771,8 +5784,8 @@ class DashboardServerTests(unittest.TestCase):
             ):
                 execution = gateway.approval_transactions.apply_approved({"approvalId": approval_id})
 
-            self.assertFalse(execution["ok"])
-            self.assertEqual(execution["status"], "failed")
+            self.assertEqual(execution["status"], "not_executed")
+            self.assertEqual(execution["outcome"]["status"], "not_executed")
             self.assertEqual(execution["error"], "snapshot_changed")
             self.assertEqual(store_path.read_bytes(), concurrent)
             active = gateway.checkpoint_recovery.list_interrupted_apply_recoveries({"includeResolved": False})
@@ -5785,7 +5798,7 @@ class DashboardServerTests(unittest.TestCase):
                 if item.get("resolution") == "no_write_snapshot_conflict"
             ]
             self.assertEqual(len(no_write), 1)
-            self.assertEqual(no_write[0]["status"], "not_applied")
+            self.assertEqual(no_write[0]["status"], "not_executed")
             self.assertFalse(no_write[0]["blockingWrites"])
 
     def test_skill_quarantine_rejects_changed_manifest_snapshot(self) -> None:
@@ -6854,7 +6867,8 @@ class DashboardServerTests(unittest.TestCase):
             def delete_handler(args: dict) -> dict:
                 target = Path(args["assetPath"])
                 target.unlink(missing_ok=True)
-                return {"ok": True, "deleted": target.name}
+                return {"ok": True, "status": "done", "deleted": target.name, "persistenceState": "persisted",
+                        "readback": {"exists": target.exists()}}
 
             gateway.approval_transactions.register_write_handler("vrcforge_test_delete_asset", "Delete test asset.", "high", delete_handler)
             config = gateway.ensure_config()
@@ -6891,7 +6905,8 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 }
             )
-            self.assertEqual(full_request["status"], "executed")
+            self.assertEqual(full_request["status"], "done")
+            self.assertEqual(full_request["outcome"]["readback"], {"exists": False})
             self.assertTrue(full_request["autoApproved"])
             self.assertTrue(full_request["fullPermission"])
             self.assertEqual(full_request["permissionLabel"], "full permission")
@@ -7000,6 +7015,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("stepCount", run)
 
     def test_agent_runtime_cancel_records_request(self) -> None:
+        state = dashboard_server.AGENT_GATEWAY._runtime_session_state
+        owner = dict(session_id="sess-cancel", turn_id="turn-cancel-1", client_turn_id="client-cancel-1")
+        self.assertTrue(state.begin_turn(**owner))
+        self.addCleanup(state.finish_turn, **owner)
         with TestClient(dashboard_server.app) as client:
             response = client.post(
                 "/api/app/agent/runs/cancel",
@@ -7022,11 +7041,11 @@ class DashboardServerTests(unittest.TestCase):
     def test_agent_runtime_cancel_by_session_is_observed_by_turn(self) -> None:
         session_id = "sess-cancel-observed"
         dashboard_server.AGENT_GATEWAY.request_runtime_cancel({"session_id": session_id, "reason": "user_stop"})
-        payload = dashboard_server.AGENT_GATEWAY.runtime_message(
-            {"message": "hello after cancel", "session_id": session_id},
-        )
-
-        self.assertEqual(payload["plan"]["nextStep"], "cancelled")
+        with self.assertRaisesRegex(AgentGatewayError, "stopped before execution") as stopped:
+            dashboard_server.AGENT_GATEWAY.runtime_message(
+                {"message": "hello after cancel", "session_id": session_id},
+            )
+        self.assertEqual(stopped.exception.status_code, 409)
 
         followup = dashboard_server.AGENT_GATEWAY.runtime_message(
             {"message": "hello after consumed cancel", "session_id": session_id},
@@ -8914,9 +8933,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(payload["plan"]["skillNeeded"])
         self.assertEqual(payload["steps"][0]["tool"], "vrcforge_unity_status")
         self.assertEqual(payload["plan"]["nextStep"], "done")
-        self.assertEqual(payload["plan"]["taskCompletion"]["status"], "completed")
+        self.assertEqual(payload["plan"]["task"]["status"], "completed")
         self.assertEqual(
-            payload["plan"]["taskCompletion"]["evidenceActionIds"],
+            [item["actionId"] for item in payload["plan"]["task"]["actions"] if item["status"] == "completed"],
             [payload["steps"][0]["actionId"]],
         )
         self.assertEqual(payload["skill"]["tool"], "vrcforge_unity_status")
@@ -9327,7 +9346,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(low.json()["shell"]["status"], "executed")
                 self.assertEqual(low.json()["shell"]["classification"]["risk"], "low")
                 self.assertEqual(low.json()["plan"]["nextStep"], "done")
-                self.assertEqual(low.json()["plan"]["taskCompletion"]["status"], "completed")
+                self.assertEqual(low.json()["plan"]["task"]["status"], "completed")
 
                 high = client.post(
                     "/api/app/agent/message",
@@ -9592,7 +9611,11 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(todo_tool_names.issubset(tool_names))
         todo_tools = [tool for tool in payload["tools"] if tool["name"] in todo_tool_names]
         self.assertTrue(all("user-visible TODO" in tool["description"] for tool in todo_tools))
-        self.assertTrue(all("upper-right workspace rail" in tool["description"] for tool in todo_tools))
+        for tool in todo_tools:
+            if tool["name"] == "vrcforge_progress_replace":
+                self.assertIn("Explicit [] clears the scoped list", tool["description"])
+            else:
+                self.assertIn("upper-right workspace rail", tool["description"])
         self.assertIn("vrcforge_ask_user", tool_names)
         self.assertIn("vrcforge_classify_shell", tool_names)
         self.assertIn("vrcforge_execute_shell", tool_names)
@@ -10841,7 +10864,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(planning.status_code, 200)
         planning_tools = planning.json()["result"]["tools"]
         self.assertTrue(planning_tools)
-        self.assertTrue(all(tool["_meta"]["permission"] == "ReadOnly" for tool in planning_tools))
+        self.assertEqual({(tool["_meta"]["permission"], tool["_meta"]["effect"]) for tool in planning_tools},
+                         {("ReadOnly", "read"), ("Session", "session")})
         self.assertNotIn("vrcforge_request_apply", {tool["name"] for tool in planning_tools})
         self.assertNotIn("vrcforge_shell_process", {tool["name"] for tool in planning_tools})
 
@@ -11366,7 +11390,8 @@ class DashboardServerTests(unittest.TestCase):
         # Scene persistence is opt-in. A failed explicit save reverts the Undo
         # group, while a pre-existing dirty scene stays explicitly dirty.
         self.assertIn('var saveSceneToken = @params["saveScene"] ?? @params["save_scene"]', source)
-        self.assertIn("EditorSceneManager.SaveScene(targetScene)", source)
+        self.assertIn("EditorSceneManager.MarkSceneDirty(targetScene)", source)
+        self.assertIn("inMemoryReadback = true", source)
         self.assertIn("EditorSceneManager.MarkSceneDirty(targetScene)", source)
         self.assertNotIn("EditorSceneManager.MarkSceneClean(targetScene)", source)
         self.assertNotIn("EditorSceneManager.ClearSceneDirtiness(targetScene)", source)
@@ -12083,8 +12108,10 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
             def write_handler(args: dict) -> dict:
-                (Path(args["projectRoot"]) / "Assets" / "generated.txt").write_text("after", encoding="utf-8")
-                return {"ok": True, "wrote": "Assets/generated.txt"}
+                target = Path(args["projectRoot"]) / "Assets" / "generated.txt"
+                target.write_text("after", encoding="utf-8")
+                return {"committed": True, "persistedReadback": True, "wrote": "Assets/generated.txt",
+                        "readback": {"value": target.read_text(encoding="utf-8")}}
 
             original_handlers = dict(dashboard_server.AGENT_GATEWAY._write_handlers)
             original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
@@ -12108,7 +12135,8 @@ class DashboardServerTests(unittest.TestCase):
                 dashboard_server.AGENT_GATEWAY.approval_transactions.approve(approval_id)
                 applied = dashboard_server.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
 
-                self.assertTrue(applied["ok"])
+                self.assertEqual(applied["status"], "done")
+                self.assertEqual(applied["result"]["readback"]["value"], "after")
                 self.assertTrue(applied["checkpoint"]["ok"])
                 self.assertTrue((project / "Assets" / "generated.txt").exists())
 
@@ -12164,7 +12192,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-            self.assertTrue(applied["ok"])
+            assert applied["status"] == "pending"
             self.assertEqual(applied["checkpoint"]["strategy"], "archive")
             self.assertTrue(Path(applied["checkpoint"]["archivePath"]).is_file())
             self.assertEqual(existing.read_text(encoding="utf-8"), "after")
@@ -12533,7 +12561,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-            self.assertTrue(applied["ok"])
+            assert applied["status"] == "pending"
             checkpoint_audit = applied["checkpoint"]["rollbackCoverageAudit"]
             self.assertEqual(checkpoint_audit["schema"], "vrcforge.rollback_coverage_audit.v1")
             checkpoint_checks = {item["id"]: item for item in checkpoint_audit["checks"]}
@@ -12674,7 +12702,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway.approval_transactions.approve(request["approval"]["id"])
             applied = gateway.approval_transactions.apply_approved({"approval_id": request["approval"]["id"]})
 
-            self.assertTrue(applied["ok"])
+            self.assertEqual(applied["status"], "done")
             checkpoint = applied["checkpoint"]
             self.assertEqual(checkpoint["strategy"], "local_state_archive")
             self.assertEqual(checkpoint["pathspecs"], ["skill-packages", "skills"])
@@ -12688,7 +12716,6 @@ class DashboardServerTests(unittest.TestCase):
                 {
                     "checkpointId": checkpoint["id"],
                     "preview": False,
-                    "currentStateDigest": preview["currentStateDigest"],
                 }
             )
 
@@ -12729,8 +12756,8 @@ class DashboardServerTests(unittest.TestCase):
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-            self.assertFalse(applied["ok"])
-            self.assertEqual(applied["status"], "failed")
+            self.assertEqual(applied["status"], "unknown")
+            self.assertEqual((project / "Assets" / "generated-before-fail.txt").read_text(), "generated")
             self.assertIn("Unity MCP disconnected", applied["error"])
             self.assertTrue(applied["checkpoint"]["ok"])
             self.assertEqual(applied["approval"]["checkpoint"]["id"], applied["checkpoint"]["id"])
@@ -12790,8 +12817,8 @@ class DashboardServerTests(unittest.TestCase):
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-            self.assertFalse(applied["ok"])
-            self.assertEqual(applied["status"], "failed")
+            self.assertEqual(applied["status"], "not_executed")
+            self.assertEqual(applied["outcome"]["status"], "not_executed")
             self.assertIn("No Unity project root", applied["error"])
             self.assertTrue(applied["checkpoint"]["blocking"])
             self.assertEqual(called, [])
@@ -12823,8 +12850,8 @@ class DashboardServerTests(unittest.TestCase):
             ):
                 applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-        self.assertFalse(applied["ok"])
-        self.assertEqual(applied["status"], "failed")
+        self.assertEqual(applied["status"], "not_executed")
+        self.assertEqual(applied["outcome"]["status"], "not_executed")
         self.assertIn("incomplete result", applied["error"])
         self.assertTrue(applied["checkpoint"]["blocking"])
         self.assertEqual(called, [])
@@ -12877,7 +12904,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-            self.assertTrue(applied["ok"])
+            assert applied["status"] == "pending"
             restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": applied["checkpoint"]["id"], "preview": False})
 
             self.assertFalse(restored["ok"])
@@ -13183,6 +13210,8 @@ class DashboardServerTests(unittest.TestCase):
         }
         independently_managed_tools = {
             "vrcforge_create_safe_backup": "create_new_backup_artifact",
+            "vrcforge_create_project_checkpoint": "create_new_backup_artifact",
+            "vrcforge_open_unity_project": "editor_process_launch",
             "vrcforge_handle_unity_editor_dialog": "native_dialog_optional_operation_continuation",
         }
         observed_no_rollback_tools = {
@@ -13296,7 +13325,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn('toolId: "vrc_prepare_checkpoint"', source)
         self.assertIn('toolId: "vrc_reload_after_checkpoint_restore"', source)
         self.assertNotIn("EditorSceneManager.SaveOpenScenes", source)
-        self.assertIn('"unsaved_open_scene"', source)
+        self.assertIn("var unsavedScenes = loadedScenes.Where(scene => string.IsNullOrWhiteSpace(scene.path))", source)
+        self.assertIn("scenes, activeScenePath, unsavedScenes", source)
         self.assertIn('"scene_outside_project_assets"', source)
         self.assertIn('private const string NdmfPreviewSceneGuid = "8cbd3f19cef3477439841053ced0661b";', source)
         self.assertIn("scene.isDirty || !scene.isSubScene", source)
@@ -13338,14 +13368,12 @@ class DashboardServerTests(unittest.TestCase):
             / "Editor"
             / "CompileErrorReader.cs"
         ).read_text(encoding="utf-8")
-        self.assertIn("InspectCurrentProcessIdentity()", compile_source)
-        for field in (
-            "unityProcessId",
-            "unityProcessStartedAtUtc",
-            "unityExecutableDigest",
-            "projectPathDigest",
-        ):
-            self.assertIn(field, compile_source)
+        self.assertIn('["source"] = "compilation_pipeline"', compile_source)
+        server = Path("Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
+        self.assertIn('["compileSnapshot"] = CompileErrorMonitor.ReadCoreInfoSnapshot(30)', server)
+        self.assertIn('["processId"] = System.Diagnostics.Process.GetCurrentProcess().Id', server)
+        for field in ("unityProcessId = processId", "unityProcessStartedAtUtc = processStartedAtUtc", "projectPathDigest"):
+            self.assertIn(field, source)
 
     def test_refresh_asset_database_tool_can_resolve_packages(self) -> None:
         source = (
@@ -13429,7 +13457,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("suppressField?.SetValue(null, true)", source)
         self.assertNotIn("EditorApplication.ExecuteMenuItem(", source)
 
-    def test_setup_outfit_saves_target_scene_only(self) -> None:
+    def test_setup_outfit_marks_target_scene_dirty_and_reports_in_memory_readback(self) -> None:
         source = (
             Path(__file__).resolve().parents[1]
             / "Assets"
@@ -13437,8 +13465,9 @@ class DashboardServerTests(unittest.TestCase):
             / "Editor"
             / "SetupOutfitTool.cs"
         ).read_text(encoding="utf-8")
-        self.assertIn("SaveTargetScene(outfit.gameObject.scene)", source)
-        self.assertIn("EditorSceneManager.SaveScene(scene)", source)
+        self.assertIn("EditorSceneManager.MarkSceneDirty(outfit.gameObject.scene)", source)
+        self.assertIn('payload["inMemoryReadback"] = true', source)
+        self.assertNotIn("EditorSceneManager.SaveScene(", source)
         self.assertNotIn("EditorSceneManager.SaveOpenScenes", source)
 
     def test_setup_outfit_preview_requires_humanoid_avatar_hips(self) -> None:
@@ -13510,7 +13539,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["status"], "completed")
         self.assertEqual([call.args[2] for call in mock_invoke.call_args_list], [
-            {"avatarPath": "Avatar", "outfitPath": "Avatar/Hoodie", "preview": False, "saveScene": True},
+            {"avatarPath": "Avatar", "outfitPath": "Avatar/Hoodie", "preview": False, "saveScene": False},
             {"jobId": "job-1"},
             {"jobId": "job-1"},
         ])
@@ -13589,7 +13618,10 @@ class DashboardServerTests(unittest.TestCase):
 
         def write_handler(args: dict) -> dict:
             calls.append(args)
-            return {"ok": True, "wrote": args.get("name")}
+            target = project / "Assets" / "name.txt"
+            target.write_text(args["name"], encoding="utf-8")
+            return {"committed": True, "persistedReadback": True, "wrote": args["name"],
+                    "readback": {"value": target.read_text(encoding="utf-8")}}
 
         try:
             dashboard_server.AGENT_GATEWAY.approval_transactions.register_write_handler(
@@ -13611,7 +13643,8 @@ class DashboardServerTests(unittest.TestCase):
                 ).json()
 
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["execution"]["status"], "applied")
+            self.assertEqual(payload["execution"]["status"], "done")
+            self.assertEqual(payload["execution"]["result"]["readback"]["value"], "value")
             self.assertEqual(payload["execution"]["result"]["wrote"], "value")
             self.assertEqual(calls, [{"projectRoot": str(project), "name": "value"}])
         finally:
@@ -13681,7 +13714,9 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(restore_request["approval"]["targetTool"], "vrcforge_restore_checkpoint")
                 stored_restore = dashboard_server.AGENT_GATEWAY._approvals[restore_approval_id]  # noqa: SLF001 - verify executable approval payload.
                 self.assertEqual(stored_restore["arguments"]["projectRoot"], str(project.resolve()))
-                self.assertTrue(applied["execution"]["ok"], applied)
+                self.assertEqual(applied["execution"]["status"], "pending", applied)
+                self.assertTrue(applied["execution"]["result"]["restored"])
+                self.assertIn("Read back", applied["execution"]["next"]["instruction"])
                 self.assertFalse((project / "Assets" / "generated.txt").exists())
             finally:
                 dashboard_server.AGENT_GATEWAY._write_handlers = original_handlers
@@ -14099,8 +14134,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("Undo.DestroyObjectImmediate", source)
         self.assertIn("Undo.RecordObject", source)
         self.assertIn("Undo.FlushUndoRecordObjects();", source)
-        self.assertIn("SceneObjectCopyCore.ResolveSavedScene", source)
-        self.assertIn("EditorSceneManager.SaveScene", source)
+        self.assertIn("SceneObjectCopyCore.ResolveLoadedSceneSnapshot", source)
+        self.assertIn("EditorSceneManager.MarkSceneDirty(beforeScene.Scene)", source)
         self.assertIn("checkpointRecoveryRequired = !restored", source)
         get_property_start = source.index("public static class GetPropertyTool")
         get_property_end = source.index("public static class AddComponentTool", get_property_start)
@@ -14141,9 +14176,11 @@ class DashboardServerTests(unittest.TestCase):
             mutation_source = source[start : end if end >= 0 else len(source)]
             self.assertIn("ComponentCrudCore.ResolveSavedSceneFor", mutation_source)
             self.assertIn("Undo.IncrementCurrentGroup", mutation_source)
-            self.assertIn("ComponentCrudCore.SaveAndResolveScene", mutation_source)
-            self.assertIn("sceneSaved = true", mutation_source)
-            self.assertIn("persistedReadback = true", mutation_source)
+            self.assertIn("ComponentCrudCore.MarkSceneDirtyAndResolve", mutation_source)
+            self.assertIn("sceneSaved = false", mutation_source)
+            self.assertIn("sceneDirty = afterScene.Scene.isDirty", mutation_source)
+            self.assertIn("persistedReadback = false", mutation_source)
+            self.assertIn("inMemoryReadback = true", mutation_source)
             self.assertIn("mutationStarted = true", mutation_source)
             self.assertIn("committed = true", mutation_source)
             self.assertIn("ComponentCrudCore.RestoreFailedMutation", mutation_source)
@@ -14183,9 +14220,10 @@ class DashboardServerTests(unittest.TestCase):
             restore_source.index("Undo.FlushUndoRecordObjects();"),
             restore_source.index("Undo.RevertAllDownToGroup(undoGroup);"),
         )
-        self.assertIn('MutationCleanupResult.Failed("scene_save"', restore_source)
+        self.assertIn('cleanupStage = "scene_readback"', restore_source)
         self.assertIn('MutationCleanupResult.Failed("scene_identity"', restore_source)
-        self.assertIn('MutationCleanupResult.Failed("scene_content"', restore_source)
+        self.assertIn("SceneObjectCopyCore.ResolveLoadedSceneSnapshot(", restore_source)
+        self.assertIn("!verifyObject(restoredObject)", restore_source)
         self.assertIn('cleanupStage = "object_readback"', restore_source)
         self.assertIn('MutationCleanupResult.Failed("pre_state_verification"', restore_source)
         self.assertIn("MutationCleanupResult.Failed(cleanupStage", restore_source)
@@ -14202,8 +14240,8 @@ class DashboardServerTests(unittest.TestCase):
             source.index("public static class SetPropertyTool") :
         ]
         self.assertIn('failureStage = "unity_mutation"', set_property_source)
-        self.assertIn('failureStage = "scene_save"', set_property_source)
-        self.assertIn('failureStage = "persisted_readback"', set_property_source)
+        self.assertIn("ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)", set_property_source)
+        self.assertIn('failureStage = "in_memory_readback"', set_property_source)
         self.assertIn(
             "ComponentCrudCore.ValuesExactlyEqual(oldValue, newValue)",
             set_property_source,
@@ -14230,11 +14268,11 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("bool? mutationApplied = null", avatar_write_source)
         self.assertLess(
             avatar_write_source.index("mutationStarted = true;"),
-            avatar_write_source.index("Apply(descriptor, @params);"),
+            avatar_write_source.index("Apply(descriptor, @params, sourceDescriptor, referenceRemap, eyeLookSourceDescriptor, eyeLookReferenceRemap);"),
         )
         self.assertGreater(
             avatar_write_source.index("mutationApplied = true;"),
-            avatar_write_source.index("Apply(descriptor, @params);"),
+            avatar_write_source.index("Apply(descriptor, @params, sourceDescriptor, referenceRemap, eyeLookSourceDescriptor, eyeLookReferenceRemap);"),
         )
 
     def test_component_crud_tools_registered_in_gateway(self) -> None:
@@ -14512,7 +14550,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("Undo.SetTransformParent", source)
         self.assertIn("Undo.DestroyObjectImmediate", source)
         self.assertIn("Undo.RecordObject", source)
-        self.assertEqual(source.count("Undo.FlushUndoRecordObjects();"), 5)
+        for writer in ("CreateGameObjectTool", "RenameGameObjectTool", "ReparentGameObjectTool",
+                       "DeleteGameObjectTool", "SetGameObjectActiveTool"):
+            body = source.split("public static class " + writer, 1)[1].split("public static class ", 1)[0]
+            flush = "Undo.FlushUndoRecordObjects();"
+            self.assertLess(body.index(flush), body.index("catch (Exception"))
+            self.assertLess(body.rindex(flush), body.rindex("Undo.RevertAllDownToGroup("))
         create_source = source[source.index("public static class CreateGameObjectTool") : source.index("public static class RenameGameObjectTool")]
         get_source = source[source.index("public static class GetGameObjectTool") : source.index("public static class CreateGameObjectTool")]
         self.assertIn('VRCForgeToolResult.FailedWithCode(\n                    "gameobject_not_found"', get_source)
@@ -14532,50 +14575,27 @@ class DashboardServerTests(unittest.TestCase):
             / "VRCForgeToolResult.cs"
         ).read_text(encoding="utf-8")
         self.assertIn("public static VRCForgeToolResult FailedWithCode(", result_source)
-        self.assertIn("EditorSceneManager.SaveScene(targetScene)", create_source)
-        self.assertIn("GlobalObjectId.GetGlobalObjectIdSlow(readback)", create_source)
-        self.assertIn("sceneSaved = true", create_source)
-        self.assertIn("persistedReadback = true", create_source)
-        self.assertIn("SceneObjectCopyCore.ResolveSavedScene", create_source)
-        self.assertIn("SceneObjectCopyCore.ResolveUniqueGameObject", create_source)
-        self.assertIn("AssetPrefabCore.CountHierarchyPath", create_source)
-        self.assertIn("parent.scene.handle != targetScene.handle", create_source)
-        self.assertIn("UnityEngine.Object.DestroyImmediate(created)", create_source)
-        self.assertIn("EditorSceneManager.SaveScene(beforeScene.Scene)", create_source)
-        self.assertIn("cleanup.FileDigest == beforeScene.FileDigest", create_source)
-        self.assertIn("cleanup.FileIdentity == beforeScene.FileIdentity", create_source)
-        self.assertIn("AssetPrefabCore.CountHierarchyPath(createdPath, cleanup.Handle) == 0", create_source)
-        self.assertNotIn("Undo.RevertAllDownToGroup", create_source)
-        self.assertIn("checkpointRecoveryRequired = !restored", create_source)
-        self.assertLess(
-            create_source.index('ResolveSavedScene(targetScene.path, "target scene")'),
-            create_source.index("created = new GameObject(name)"),
-        )
-        active_source = source[source.index("public static class SetGameObjectActiveTool") :]
-        self.assertIn("SceneObjectCopyCore.ResolveSavedScene(targetScene.path, \"target scene\")", active_source)
-        self.assertIn("EditorSceneManager.MarkSceneDirty(targetScene)", active_source)
-        self.assertIn("EditorSceneManager.SaveScene(targetScene)", active_source)
-        self.assertIn("SceneObjectCopyCore.ResolveUniqueGameObject", active_source)
-        self.assertIn("readback.activeSelf != active", active_source)
-        self.assertIn("sceneSaved = true", active_source)
-        self.assertIn("persistedReadback = true", active_source)
-        self.assertIn("checkpointRecoveryRequired = !restored", active_source)
-        self.assertIn("EditorSceneManager.SaveScene(beforeScene.Scene)", active_source)
-        for tool_class, save_target, readback_marker in (
-            ("RenameGameObjectTool", "EditorSceneManager.SaveScene(target.scene)", "renamed object"),
-            ("ReparentGameObjectTool", "EditorSceneManager.SaveScene(target.scene)", "reparented object"),
-            ("DeleteGameObjectTool", "EditorSceneManager.SaveScene(beforeScene.Scene)", "deletedStillExists"),
+        for fragment in ("GlobalObjectId.GetGlobalObjectIdSlow(readback)", "SceneObjectCopyCore.ResolveUniqueGameObject",
+                         "var targetScene = parent != null ? parent.scene : SceneManager.GetActiveScene()", "cleanup.Guid == beforeScene.Guid",
+                         "cleanup.Handle == beforeScene.Handle", "AssetPrefabCore.CountHierarchyPath(createdPath, cleanup.Handle) == 0"):
+            self.assertIn(fragment, create_source)
+        self.assertLess(create_source.index('ResolveLoadedSceneSnapshot(targetScene, "target scene")'),
+                        create_source.index("created = new GameObject(name)"))
+        for tool_class, readback_marker in (
+            ("CreateGameObjectTool", "GlobalObjectId.GetGlobalObjectIdSlow(readback)"),
+            ("SetGameObjectActiveTool", "readback.activeSelf != active"),
+            ("RenameGameObjectTool", "renamed object"),
+            ("ReparentGameObjectTool", "reparented object"),
+            ("DeleteGameObjectTool", "deletedStillExists"),
         ):
             start = source.index(f"public static class {tool_class}")
             end = source.find("public static class ", start + 1)
             mutation_source = source[start : end if end >= 0 else len(source)]
-            self.assertIn("SceneObjectCopyCore.ResolveSavedScene", mutation_source)
-            self.assertIn("EditorSceneManager.MarkSceneDirty", mutation_source)
-            self.assertIn(save_target, mutation_source)
-            self.assertIn(readback_marker, mutation_source)
-            self.assertIn("sceneSaved = true", mutation_source)
-            self.assertIn("persistedReadback = true", mutation_source)
-            self.assertIn("checkpointRecoveryRequired = !restored", mutation_source)
+            for fragment in ("ResolveLoadedSceneSnapshot", "EditorSceneManager.MarkSceneDirty",
+                             "sceneSaved = false", "persistedReadback = false", "inMemoryReadback = true",
+                             "Undo.RevertAllDownToGroup", "checkpointRecoveryRequired = !restored", readback_marker):
+                self.assertIn(fragment, mutation_source)
+            self.assertNotIn("EditorSceneManager.SaveScene", mutation_source)
             if tool_class == "ReparentGameObjectTool":
                 self.assertIn("newParent.scene.handle != target.scene.handle", mutation_source)
                 self.assertLess(
@@ -14829,7 +14849,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["commitState"], "not_started")
         mock_emit_log.assert_not_called()
 
-    def test_gameobject_crud_write_handlers_capture_console_before_and_after(self) -> None:
+    def test_gameobject_crud_write_handlers_use_registered_console_finalizer(self) -> None:
         for name in (
             "vrcforge_create_gameobject",
             "vrcforge_rename_gameobject",
@@ -14839,8 +14859,8 @@ class DashboardServerTests(unittest.TestCase):
         ):
             handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]  # noqa: SLF001 - registration contract.
             self.assertEqual(handler.verification_profile, "persisted_scene_write_console")
-            self.assertIsNotNone(handler.verification_prepare_handler)
-            self.assertIsNotNone(handler.verification_finalize_handler)
+            self.assertIsNone(handler.verification_prepare_handler)
+            self.assertIs(handler.verification_finalize_handler, dashboard_server.finalize_persisted_scene_console_verification)
 
     def test_asset_prefab_crud_tool_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor" / "Generic"
@@ -15139,14 +15159,15 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["failureLayer"], "external_tool_arguments")
         self.assertFalse(result["mutationStarted"])
         self.assertFalse(result["committed"])
-        self.assertEqual(result["commitState"], "not_started")
+        self.assertEqual(result["persistenceState"], "not_started")
+        self.assertEqual(result["status"], "not_executed")
 
     def test_delete_gameobject_requires_exact_identity(self) -> None:
         result = dashboard_server.delete_gameobject_sync({})
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "gameobject_identity_required")
         self.assertFalse(result["mutationStarted"])
-        self.assertEqual(result["commitState"], "not_started")
+        self.assertEqual(result["mutationStarted"], False)
 
     @patch("dashboard_server.invoke_unity_mcp")
     @patch("dashboard_server.load_dashboard_settings")
@@ -15226,7 +15247,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "gameobject_path_required")
         self.assertFalse(result["mutationStarted"])
-        self.assertEqual(result["commitState"], "not_started")
+        self.assertEqual(result["persistenceState"], "not_started")
+        self.assertEqual(result["status"], "not_executed")
 
     @patch("dashboard_server.invoke_unity_mcp")
     @patch("dashboard_server.load_dashboard_settings")
@@ -17659,8 +17681,8 @@ namespace VRCForge.Editor
         self.assertIn("expectedBeforeShaderAssetGuid", source)
         self.assertIn("expectedMaterialAssetPath", source)
         self.assertIn("expectedMaterialAssetGuid", source)
-        self.assertIn("expectedMaterialFileDigest", source)
-        self.assertIn("expectedSharedImpactDigest", source)
+        self.assertNotIn("expectedMaterialFileDigest", source)
+        self.assertNotIn("expectedSharedImpactDigest", source)
         self.assertIn("expectedRendererComponentId", source)
         self.assertIn("rendererSceneGuid", source)
         self.assertIn("rendererComponentType", source)
@@ -17673,14 +17695,16 @@ namespace VRCForge.Editor
         self.assertIn("AssetDatabase.IsMainAsset", source)
         self.assertIn('StartsWith("Assets/"', source)
         self.assertIn("FileAttributes.ReadOnly", source)
-        self.assertIn("FileAttributes.ReparsePoint", source)
+        self.assertIn("!fullTarget.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)", source)
         self.assertIn("ComputeFileSha256", source)
         self.assertIn("BuildSharedMaterialImpact", source)
-        self.assertIn("ComputeImpactPartitionDigest", source)
-        self.assertIn("ComputeImpactCommitment", source)
-        self.assertIn("sharedImpactDisplayDigest", source)
-        self.assertIn("sharedImpactTailDigest", source)
-        self.assertIn("vrcforge.material_shader_impact.v2", source)
+        self.assertNotIn("ComputeImpactPartitionDigest", source)
+        self.assertNotIn("ComputeImpactCommitment", source)
+        self.assertNotIn("sharedImpactDisplayDigest", source)
+        self.assertNotIn("sharedImpactTailDigest", source)
+        self.assertIn("loadedRendererSlotCount = loadedRendererSlots.Count", source)
+        self.assertIn("dependentAssetCount = dependentAssets.Count", source)
+        self.assertIn("listsTruncated = listsTruncated", source)
         self.assertIn("scenePath", source)
         self.assertIn("sceneGuid", source)
         self.assertIn("sceneHandle", source)
@@ -19737,7 +19761,7 @@ namespace VRCForge.Editor
                 {"image_path": "D:/private.png"},
             )
 
-        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "failed")
         mock_audit.assert_not_called()
 
     def test_normalize_vision_audit_payload_keeps_position_annotations(self) -> None:
@@ -19978,7 +20002,10 @@ namespace VRCForge.Editor
         self.assertIn("compile", codes)
         self.assertFalse(payload["repairPolicy"]["automaticRepair"])
         self.assertTrue(payload["repairPolicy"]["requiresPreviewApprovalCheckpointValidationRollback"])
-        self.assertIn("retry_vpm_install_request", {item["id"] for item in payload["suggestedFixPlans"]})
+        plans = {item["id"]: item for item in payload["suggestedFixPlans"]}
+        self.assertEqual(plans["missing_package_install_plan"]["tool"], "vrcforge_package_install_plan")
+        self.assertEqual(plans["missing_package_install_plan"]["risk"], "plan_only")
+        self.assertEqual(plans["explain_compile_errors"]["risk"], "read_only")
 
     def test_package_install_diagnostics_does_not_scan_status_snapshot_as_log(self) -> None:
         workflow = PackageInstallWorkflowService(
@@ -20080,7 +20107,7 @@ def test_app_harness_journey_routes_return_only_process_authenticated_safe_field
 
     monkeypatch.setattr(
         dashboard_server,
-        "app_agent_runtime_message",
+        "_execute_app_agent_runtime_message",
         AsyncMock(return_value={**runtime_payload, "harnessJourneyReceipt": receipt}),
     )
     monkeypatch.setattr(dashboard_server, "AGENT_HARNESS_JOURNEY_RECEIPTS", Authority())

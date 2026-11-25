@@ -214,7 +214,7 @@ def test_apply_rejects_live_validation_drift_before_core(monkeypatch: pytest.Mon
     external = exc_info.value.external_error
     assert external["mutationStarted"] is False
     assert external["committed"] is False
-    assert external["commitState"] == "not_started"
+    assert external["mutationStarted"] is False
     assert external["checkpointRecoveryRequired"] is False
     assert external["toolRoutingStarted"] is False
     assert dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack == {}

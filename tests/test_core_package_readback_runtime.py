@@ -73,7 +73,16 @@ def test_reload_post_message_failure_remains_an_error(monkeypatch):
 def test_native_dialog_probe_distinguishes_push_buttons_from_checkboxes(monkeypatch):
     labels = {10: "Unity", 11: "OK", 12: "Remember choice", 13: "Dialog body"}
     classes = {10: "#32770", 11: "Button", 12: "Button", 13: "Static"}
+    def read_child(hwnd, message, capacity, address, flags, timeout, copied):
+        assert message == 0x000D
+        text = labels[hwnd]
+        assert len(text) < capacity
+        (w.ctypes.c_wchar * capacity).from_address(address).value = text
+        copied._obj.value = len(text)
+        return 1
+
     fake = SimpleNamespace(
+        SendMessageTimeoutW=_FakeWin32Function(read_child),
         EnumWindows=_FakeWin32Function(lambda callback, _value: callback(10, 0)),
         EnumChildWindows=_FakeWin32Function(lambda _hwnd, callback, _value: [callback(child, 0) for child in (11, 12, 13)] and 1),
         GetWindowThreadProcessId=_FakeWin32Function(lambda _hwnd, target: setattr(target._obj, "value", 99) or 100),

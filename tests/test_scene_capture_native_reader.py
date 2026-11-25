@@ -192,9 +192,9 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
     assert result["ok"] is True
     assert result["preview"]["schema"] == "vrcforge.scene_capture_preview.v1"
     outcome = normalize_agent_tool_result(result, fallback_summary="capture", write=True)
-    assert outcome["status"] == "ok"
-    assert outcome["commitState"] == "complete"
-    assert outcome["commitStateKnown"] is True
+    assert outcome["status"] == "done"
+    assert outcome["committed"] is True
+    assert (result["preview"]["sourceWidth"], result["preview"]["sourceHeight"]) == (48, 32)
     assert "recovery" not in outcome
 
     with gateway.resource_context(context_id):

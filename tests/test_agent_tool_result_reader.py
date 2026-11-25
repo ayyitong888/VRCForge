@@ -350,7 +350,7 @@ def test_bounded_pages_advance_without_dropping_rows_and_nested_target_is_exact(
     assert pointers == [f"/rows/{i}" for i in range(28)]
 
 
-def test_terminal_plan_receives_exact_next_page_until_real_read_finishes():
+def test_read_receipts_provide_exact_next_page_until_real_read_finishes():
     from agent_task_loop import AgentTaskLoop
     from agent_tool_result_contract import normalize_agent_tool_result
 
@@ -358,21 +358,23 @@ def test_terminal_plan_receives_exact_next_page_until_real_read_finishes():
     loop = AgentTaskLoop("Read all 48 rows")
     args = {"resultRef": step["resultRead"]["resultRef"], "jsonPointer": "/rows", "limit": 20}
     offsets = []
+    results = []
     with bind_tool_result_context("session", "turn", "project", [step]):
         while True:
             page = read_tool_result(args, sanitize=sanitize)
             offsets.append(page["offset"])
-            loop.record_action(kind="skill", tool=TOOL_NAME, arguments=args, raw_result=page,
-                               outcome=normalize_agent_tool_result(page, write=False, fallback_summary="Read rows"))
-            terminal = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "done"})
+            results.extend(item["value"] for item in page["items"])
+            outcome = normalize_agent_tool_result(page, write=False, fallback_summary="Read rows")
+            loop.record_action(kind="skill", tool=TOOL_NAME, arguments=args, raw_result=page, outcome=outcome)
             if not page["hasMore"]:
-                assert terminal["nextStep"] == "done"
+                assert outcome["status"] == "ok"
+                assert loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "done"})["nextStep"] == "done"
                 break
-            assert terminal["nextStep"] == "paused"
-            assert terminal["completionGate"]["status"] == "partial"
-            assert terminal["completionGate"]["nextRequest"] == page["nextRequest"]
-            args = terminal["completionGate"]["nextRequest"]["arguments"]
+            assert outcome["status"] == "truncated"
+            assert outcome["nextRequest"] == page["nextRequest"]
+            args = outcome["nextRequest"]["arguments"]
     assert offsets == [0, 20, 40]
+    assert results == list(range(48))
 
 
 def test_default_12000_page_keeps_medium_candidate_list_and_source_unchanged():

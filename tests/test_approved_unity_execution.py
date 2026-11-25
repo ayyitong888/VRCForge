@@ -185,7 +185,7 @@ def test_approved_write_uses_bound_claim_once_and_rejects_explicit_dict(
 
     class FakeCoreClient:
         def __init__(self, _project: str, *, timeout_seconds: int) -> None:
-            assert timeout_seconds == 45
+            assert timeout_seconds == 300
 
         def call_tool(self, _name: str, _arguments: dict, *, execution_context=None) -> dict:
             observed.append(dict(execution_context or {}))
@@ -278,7 +278,7 @@ def test_approved_core_upgrade_alone_enables_and_verifies_previous_contract(
         uses_previous_contract = True
 
         def __init__(self, _project: str, *, timeout_seconds: int, allow_previous_contract: bool) -> None:
-            assert timeout_seconds == 45
+            assert timeout_seconds == 300
             assert allow_previous_contract is True
             events.append("opened_previous")
 
@@ -359,7 +359,7 @@ def test_approved_write_waits_for_missing_core_descriptor_before_claim(
 
     class FakeCoreClient:
         def __init__(self, _project: str, *, timeout_seconds: int) -> None:
-            assert timeout_seconds == 45
+            assert timeout_seconds == 300
 
         def call_tool(self, _name: str, _arguments: dict, *, execution_context=None) -> dict:
             nonlocal transport_attempts
@@ -405,8 +405,8 @@ def test_missing_core_descriptor_is_a_known_pre_route_no_mutation_failure(tmp_pa
     assert error["toolRoutingStarted"] is False
     assert error["mutationStarted"] is False
     assert error["committed"] is False
-    assert error["commitState"] == "not_started"
-    assert error["commitStateKnown"] is True
+    assert error["mutationStarted"] is False and error["committed"] is False
+    assert "commitStateKnown" not in error
     assert plan.consumed is False
     assert plan.uncertain_state is False
 
@@ -452,7 +452,7 @@ def test_reload_dialog_is_reported_before_core_routing_or_retry(
     assert error["toolRoutingStarted"] is False
     assert error["mutationStarted"] is False
     assert error["committed"] is False
-    assert error["commitState"] == "not_started"
+    assert error["mutationStarted"] is False and error["committed"] is False
     assert error["details"]["editorBlocker"]["dialog"]["reloadLabel"] == "reload"
 
 
@@ -489,7 +489,7 @@ def test_reload_probe_failure_uses_the_same_pre_route_no_mutation_contract(
     assert error["toolRoutingStarted"] is False
     assert error["mutationStarted"] is False
     assert error["committed"] is False
-    assert error["commitState"] == "not_started"
+    assert error["mutationStarted"] is False and error["committed"] is False
 
 
 def test_reload_dialog_classifier_requires_dialog_or_reload_button() -> None:

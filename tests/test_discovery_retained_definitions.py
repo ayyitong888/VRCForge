@@ -199,5 +199,5 @@ def test_reload_after_history_definition_loss_rehydrates_and_call_tool_still_exe
         write=False,
     )
     result = gateway.call_tool("read_fx_state", {"avatarPath": "Avatar"})
-    assert result["ok"] is True
+    assert result["status"] == "ok"
     assert invoked == [{"avatarPath": "Avatar"}]

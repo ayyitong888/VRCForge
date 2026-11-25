@@ -48,7 +48,8 @@ def test_actual_registered_internal_gm_entry_waits_for_verified_connection(tmp_p
     service.approve(request["approval"]["id"])
     result = service.apply_approved({"approval_id": request["approval"]["id"]})
     assert calls == ["vrc_gesture_manager_enter_play_mode", "connected_readback"]
-    assert result["status"] == "applied"
-    assert result["outcome"]["status"] == "ok"
+    assert result["status"] == "done"
+    assert result["outcome"]["status"] == "done"
+    assert result["outcome"]["readback"]["moduleConnected"] is True
     assert result["result"]["moduleConnected"] is True
     assert gateway.checkpoint_recovery._active_apply_recoveries() == []

@@ -34,7 +34,7 @@ def test_corrective_action_survives_failed_external_transaction(monkeypatch, tmp
         return raw
     monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", handler)
     applied = service.execute_prepared_external_mcp_write(prepared)
-    assert applied["ok"] is False
+    assert applied["status"] == "not_executed"
     assert applied["result"] == original
     assert applied["nextAction"] == raw["nextAction"]
     receipt = gateway._external_mcp_write_result(name, applied)
@@ -89,7 +89,7 @@ def test_checkpoint_preflight_cause_reaches_both_agents(tmp_path, lane, raises):
     else:
         prepared = service.prepare_external_mcp_write(name, {"projectRoot": str(project)})
         result = gateway._external_mcp_write_result(name, service.execute_prepared_external_mcp_write(prepared))
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert writes == []
     outcome = result["outcome"]
     if raises:
@@ -100,4 +100,4 @@ def test_checkpoint_preflight_cause_reaches_both_agents(tmp_path, lane, raises):
         assert raw["nextAction"] in str(outcome["nextAction"])
         assert outcome["diagnostics"] == raw["diagnostics"]
     assert outcome["mutationStarted"] is False
-    assert outcome["commitState"] == "not_started"
+    assert outcome["committed"] is False

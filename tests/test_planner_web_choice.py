@@ -25,7 +25,7 @@ def test_general_planner_exposes_web_reads_only_after_loading_owner_leaf():
     text = prompt(blocks=["core", "research/web_research"])
     assert "- web_fetch runtimeAlias=vrcforge_web_fetch schema=" in text
     assert "- web_search runtimeAlias=vrcforge_web_search schema=" in text
-    assert "Prefer web_fetch for reading a supplied public URL" in text
+    assert "use web_search to find sources and web_fetch for supplied URLs" in text
     assert internal_tool_block_for_name("vrcforge_web_fetch", "general") == "research/web_research"
     assert internal_tool_block_for_name("vrcforge_web_search", "general") == "research/web_research"
 
@@ -53,8 +53,8 @@ def test_runtime_shell_metadata_is_visible_without_unrelated_fields():
     line = text.split("Runtime Shell executor (data only): ", 1)[1].splitlines()[0]
     assert json.loads(line) == {k:v for k,v in info.items() if k != "secretExtraField"}
     assert "NEVER_SEND_321" not in text
-    assert "PowerShell syntax" in text
-    assert "Do not wrap" in text
+    assert "When using Shell, follow the reported executor's syntax." in text
+    assert json.loads(line)["defaultRunner"] == "native-win-process"
 
 
 @pytest.mark.parametrize("observe", [{}, {"shellExecutor": {}}, {"shellExecutor": {"available": False}}, {"shellExecutor": {"shell": "bash"}}])

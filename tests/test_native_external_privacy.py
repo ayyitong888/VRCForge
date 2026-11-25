@@ -21,7 +21,7 @@ def pending_native_approval(tmp_path):
         "supervised-write", gateway.approval_transactions.apply_approved, write=True,
     )
     result = _run(gateway, tmp_path)
-    assert result["write"]["status"] == "approval_pending"
+    assert result["write"]["status"] == "awaiting_approval"
     assert not invoked
     return gateway, result["approval_id"]
 

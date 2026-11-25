@@ -4,12 +4,12 @@ from tests.test_external_installed_skill_registry import isolated_installed_skil
 
 
 def _committed(response, *, changed=True):
-    assert response["ok"] is True, response
+    assert response["status"] == "done", response
     outcome = response["outcome"]
-    assert outcome["commitState"] == ("committed" if changed else "no_change"), response
+    assert outcome["mutationApplied"] is changed, response
     assert outcome["committed"] is True
     assert outcome["mutationStarted"] is changed
-    assert outcome["readbackState"] == "verified"
+    assert outcome["readback"], response
     assert not outcome.get("recovery", {}).get("required", False)
 
 

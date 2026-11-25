@@ -43,7 +43,11 @@ def test_single_turn_settled_multicall_compacts_and_keeps_all_user_instructions(
     assert not any(m["role"] == "tool" for m in turn.messages())
     assert state._native_pending(turn.snapshot()) == set()
     assert turn.snapshot()["messages"][turn.snapshot()["activeTurnStart"]]["content"] == "Inspect this avatar; do not write assets."
-    assert model.requests[-1]["messages"][0]["role"] == "system"
+    messages = model.requests[-1]["messages"]
+    assert messages[0] == {"role": "user", "content": "[User message ui-current]\nInspect this avatar; do not write assets."}
+    assert messages[1]["role"] == "user"
+    assert messages[1]["content"].split("\n", 1)[1] == "Keep the original materials and report only."
+    assert state._is_native_runtime_state_message(messages[-1])
 
 
 @pytest.mark.parametrize("status,tool,result", [

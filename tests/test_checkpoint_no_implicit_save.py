@@ -180,7 +180,7 @@ def test_production_play_registration_prepare_execute_never_checkpoints(
     )
     result = service.execute_prepared_external_mcp_write(prepared)
 
-    assert result["ok"] is True, result
+    assert result["status"] == "done", result
     assert checkpoint_calls == []
     assert len(transport_calls) == 1
     assert not result.get("checkpoint")

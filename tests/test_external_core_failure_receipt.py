@@ -48,8 +48,8 @@ def test_424_nested_core_failure_promotes_exact_no_write_state() -> None:
     error = _build(_nested_424_result())
     assert error["mutationStarted"] is False
     assert error["committed"] is False
-    assert error["commitState"] == "not_started"
-    assert error["commitStateKnown"] is True
+    assert error["status"] == "not_executed"
+    assert "commitStateKnown" not in error
 
 
 def test_direct_core_failure_shape_uses_the_same_bounded_projection() -> None:
@@ -63,31 +63,31 @@ def test_direct_core_failure_shape_uses_the_same_bounded_projection() -> None:
         },
     }
     error = _build(raw)
-    assert error["commitState"] == "not_started"
-    assert error["commitStateKnown"] is True
+    assert error["status"] == "not_executed"
+    assert "commitStateKnown" not in error
 
 
 def test_nested_data_is_ignored_without_exact_transport_failure_shape() -> None:
     raw = _nested_424_result()
     raw["result"]["isError"] = False
     error = _build(raw)
-    assert error["commitState"] == "unknown"
-    assert error["commitStateKnown"] is False
+    assert error["committed"] is None
+    assert error["persistenceState"] == "unknown"
 
 
 def test_nested_data_is_ignored_on_operation_or_outer_state_conflict() -> None:
     mismatched = _nested_424_result()
     mismatched["result"]["operationId"] = "different-operation"
     error = _build(mismatched)
-    assert error["commitState"] == "unknown"
-    assert error["commitStateKnown"] is False
+    assert error["committed"] is None
+    assert error["persistenceState"] == "unknown"
 
     conflicted = _nested_424_result()
     conflicted["commitState"] = "partial"
     conflicted["mutationStarted"] = True
     error = _build(conflicted)
-    assert error["commitState"] == "partial"
-    assert error["commitStateKnown"] is True
+    assert error["status"] == "partial"
+    assert "commitStateKnown" not in error
     assert error["mutationStarted"] is True
 
 
@@ -96,8 +96,8 @@ def test_gateway_projection_repairs_unknown_outer_commit_state_from_validated_ou
     projected = AgentGateway._external_mcp_write_result(
         AgentGateway.__new__(AgentGateway), "vrcforge_set_material_shader", raw
     )
-    assert projected["commitState"] == "not_started"
-    assert projected["outcome"]["commitState"] == "not_started"
+    assert projected["status"] == "not_executed"
+    assert projected["outcome"]["status"] == "not_executed"
     assert projected["mutationStarted"] is False
 
 
@@ -108,5 +108,5 @@ def test_gateway_projection_keeps_explicit_outer_conflict_conservative() -> None
     projected = AgentGateway._external_mcp_write_result(
         AgentGateway.__new__(AgentGateway), "vrcforge_set_material_shader", raw
     )
-    assert projected["commitState"] == "partial"
+    assert projected["status"] == "partial"
     assert projected["mutationStarted"] is True

@@ -61,13 +61,14 @@ def test_actual_finalizer_and_resource_keep_observation_frames(tmp_path, monkeyp
     gateway.register_external_mcp_unity_tool(name, "avatar")
     proposal = gateway.call_external_mcp_tool(name, request)
     result = gateway.call_external_mcp_tool(name, {**request, "confirmation": review_external_proposal(gateway, proposal)})
-    assert triggers == polls == [request["jobId"]]
-    assert result["ok"] is True, result
-    actual = result["result"]["completionVerification"]
+    assert result["status"] == "pending" and triggers == [request["jobId"]] and polls == []
+    starter = dict(result["result"])
+    actual = ds.runtime_observation_finalize(request, {}, starter)
+    assert polls == triggers and starter["completionVerification"] == actual
     assert actual["frames"] == frames and actual["readback"]["artifactHashes"] == [frame["sha256"] for frame in frames]
-    gateway.publish_mcp_tool_result_resource(name, request, result, source_mode="external_agent")
-    stored = gateway.read_mcp_resource(result["operationResource"])["structuredContent"]["data"]["result"]
-    assert stored["result"]["completionVerification"] == actual
+    gateway.publish_mcp_tool_result_resource("vrcforge_get_runtime_observation", request, actual, source_mode="external_agent")
+    stored = gateway.read_mcp_resource(actual["operationResource"])["structuredContent"]["data"]["result"]
+    assert stored["frames"] == frames and stored["readback"] == actual["readback"]
 
 
 def test_timeout_queries_same_job_without_restarting(monkeypatch):
@@ -137,9 +138,10 @@ def test_pending_runtime_observation_releases_project_lock_without_finalize(tmp_
     result = gateway.approval_transactions.apply_approved(
         {"approval_id": request["approval"]["id"]}
     )
-    assert result["ok"] is True and result["status"] == "pending"
+    assert result["status"] == "pending"
     assert result["result"]["status"] == "pending"
-    assert result["readbackState"] == "pending" and result["commitState"] == "pending"
+    assert result["result"]["verified"] is False and result["result"]["commitState"] == "pending"
+    assert result["result"]["jobId"] == arguments["jobId"]
     assert finalized == []
     lock = gateway.approval_transactions._project_write_locks[
         gateway.approval_transactions._project_lock_key(project)
@@ -176,7 +178,12 @@ def test_observation_transaction_releases_project_lock_on_terminal_paths(tmp_pat
     result = gateway.approval_transactions.apply_approved(
         {"approval_id": request["approval"]["id"]}
     )
-    assert result["ok"] is (mode == "completed")
+    if mode == "completed":
+        assert result["status"] == "done"
+        assert result["result"]["readback"] == {"jobId": mode}
+    else:
+        assert result["status"] == "unknown"
+        assert result["why"] == ("sampling failed" if mode == "failed" else "sampling exit")
     lock = gateway.approval_transactions._project_write_locks[
         gateway.approval_transactions._project_lock_key(project)
     ]
@@ -204,7 +211,7 @@ def test_public_external_observation_pending_allows_same_project_write(tmp_path)
     gateway.approval_transactions.register_write_handler(
         start, "Runtime observation", "medium",
         lambda args: {"schema": "vrcforge.runtime_observation.v1", "ok": True,
-                      "jobId": args["jobId"], "avatarPath": args["avatarPath"],
+                      "jobId": "pending-job", "avatarPath": args["avatarPath"],
                       "status": "pending", "verified": False,
                       "mutationStarted": True, "commitState": "pending"},
         verification_finalize_handler=lambda *_args: pytest.fail("pending public start must not finalize"),
@@ -219,15 +226,19 @@ def test_public_external_observation_pending_allows_same_project_write(tmp_path)
     )
     gateway.register_external_mcp_unity_tool(start, "avatar")
     gateway.register_external_mcp_unity_tool(setter, "avatar")
-    common = {"projectRoot": str(project), "executionTarget": target}
+    from test_runtime_observation import args as observation_args
+    start_args = {**observation_args(), "projectPath": str(project)}
+    proposal = gateway.call_external_mcp_tool(start, start_args)
     pending = gateway.call_external_mcp_tool(
-        start, {**common, "jobId": "pending-job", "avatarPath": "Root/Avatar"}
+        start, {**start_args, "confirmation": review_external_proposal(gateway, proposal)}
     )
-    assert pending["ok"] is True and pending["status"] == "pending"
+    assert pending["status"] == "pending" and pending["result"]["jobId"] == "pending-job"
+    setter_args = {"projectPath": str(project), "avatarPath": "Root/Avatar", "parameterName": "衣柜", "value": 0}
+    proposal = gateway.call_external_mcp_tool(setter, setter_args)
     applied = gateway.call_external_mcp_tool(
-        setter, {**common, "avatarPath": "Root/Avatar", "parameterName": "衣柜", "value": 0}
+        setter, {**setter_args, "confirmation": review_external_proposal(gateway, proposal)}
     )
-    assert applied["ok"] is True and applied["result"]["status"] == "completed"
+    assert applied["status"] == "done" and applied["result"]["readback"] == {"afterValue": 0}
 
 
 def test_status_partial_is_not_projected_as_success(monkeypatch):

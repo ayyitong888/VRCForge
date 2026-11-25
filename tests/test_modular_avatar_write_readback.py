@@ -353,8 +353,10 @@ def test_structured_field_rejects_requested_member_mismatch() -> None:
 def test_public_schema_exposes_component_references_and_write_options() -> None:
     schema = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_add_modular_avatar_component"]
     assert schema["required"] == ["projectPath", "gameObjectPath", "componentType"]
-    assert schema["properties"]["references"] == {"type": "object", "additionalProperties": True}
-    assert schema["properties"]["fields"] == {"type": "object", "additionalProperties": True}
+    for name, example in (("references", "scene hierarchy paths"), ("fields", "referencePath")):
+        spec = dict(schema["properties"][name])
+        assert example in spec.pop("description")
+        assert spec == {"type": "object", "additionalProperties": True}
     assert schema["properties"]["saveScene"]["type"] == "boolean"
     assert schema["properties"]["allowDuplicate"]["type"] == "boolean"
 
@@ -429,8 +431,8 @@ def test_sync_delayed_editor_update_verifies_bindings_but_preserves_pending_save
     assert result["readback"]["fields"] == request["fields"]
     assert reads[0]["propertyPath"] == "Bindings"
     outcome = normalize_agent_tool_result(result, fallback_summary="MA Sync configuration", write=True)
-    assert outcome["status"] == "ok", outcome
-    assert outcome.get("commitState") == "complete"
+    assert outcome["status"] == "done", outcome
+    assert result["before"]["count"] == 0 and result["after"]["count"] == 1
     assert outcome.get("persistenceState") == "in_memory"
 
 
@@ -487,7 +489,7 @@ def test_verified_sync_pending_save_does_not_fail_approval_or_create_recovery_lo
     approval_id = created["approval"]["id"]
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert applied["ok"] is True, applied
+    assert applied["status"] == "done", applied
     assert applied["approval"]["status"] == "applied"
     assert applied["result"]["verified"] is True
     assert applied["result"]["sceneSaved"] is False
@@ -498,8 +500,8 @@ def test_verified_sync_pending_save_does_not_fail_approval_or_create_recovery_lo
     assert applied["result"]["pending"] is False
     assert applied["result"]["commitState"] == "committed"
     assert applied["result"]["sceneSaveNotice"] == "改动在内存里，场景还没保存"
-    assert applied["outcome"]["status"] == "ok"
-    assert applied["outcome"].get("commitState") == "complete"
+    assert applied["outcome"]["status"] == "done"
+    assert applied["outcome"]["committed"] is True
     assert applied["outcome"].get("persistenceState") == "in_memory"
     assert "writeFailure" not in applied
     assert applied["checkpoint"]["ok"] is True

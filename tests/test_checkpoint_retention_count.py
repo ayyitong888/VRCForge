@@ -102,7 +102,7 @@ def test_automatic_prewrite_checkpoint_uses_count_policy_in_both_lanes(tmp_path,
         approval_id = request["approval"]["id"]
         service.approve(approval_id)
         result = service.apply_approved({"approval_id": approval_id})
-    assert result["ok"] is True, result
+    assert result["status"] == "done", result
     assert len(calls) == 1
     assert not any(p.exists() for p in old)
     usage = gateway.checkpoint_recovery.checkpoint_archive_usage()

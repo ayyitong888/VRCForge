@@ -9,8 +9,15 @@ def test_blendshape_flushes_before_scoped_save_and_checks_result(tmp_path):
  s=subprocess.check_output(["git","show",f"{ref}:Assets/VRCForge/Editor/BlendshapeApplier.cs"],cwd=ROOT,text=True,encoding="utf-8") if ref else (ROOT/"Assets/VRCForge/Editor/BlendshapeApplier.cs").read_text(encoding="utf-8")
  body=method(s,"public static object HandleCommand(JObject @params)")
  receipt=method(s,"private sealed class BlendshapeChangeReceipt")
+ journal=(ROOT/"Assets/VRCForge/Editor/SceneMutationJournal.cs").read_text(encoding="utf-8")
+ change=method(journal,"public struct BlendshapeWeightChange")
  code=r"""using System;using System.Linq;using System.Collections.Generic;using Newtonsoft.Json.Linq;using SkinnedMeshRenderer=Renderer;
-namespace UnityEngine.SceneManagement {public class Scene {public string path="Assets/Test.unity";public bool isDirty;public bool isLoaded=true;public bool IsValid()=>true;}}
+namespace UnityEngine.SceneManagement {public class Scene {public string path="Assets/Test.unity";public bool isDirty;public bool isLoaded=true;public bool IsValid()=>true;} public static class SceneManager {public static Scene GetActiveScene()=>Probe.Target.gameObject.scene;}}
+class SceneMutationJournal {
+ public static string EffectiveInstanceId=>"probe-editor";
+ public static string RecordBlendshapeWeights(string tool,string operation,UnityEngine.SceneManagement.Scene scene,IEnumerable<BlendshapeWeightChange> changes)=>string.Join(",",changes.Select(c=>c.BlendshapeName));
+ """+change+r"""
+}
 class Go {public UnityEngine.SceneManagement.Scene scene=new UnityEngine.SceneManagement.Scene();}
 class Mesh {public int GetBlendShapeIndex(string s)=>0;}
 class Renderer {public Go gameObject=new Go();public Mesh sharedMesh=new Mesh();public float weight=100;public static bool ThrowAfterWrite;public float GetBlendShapeWeight(int i)=>weight;public void SetBlendShapeWeight(int i,float w){weight=w;if(ThrowAfterWrite)throw new Exception("injected write failure");}}
@@ -23,7 +30,7 @@ class AssetDatabase {public static int Saves;public static void SaveAssets(){Sav
 class EditorSceneManager {public static bool Fail;public static int GlobalSaves,SceneSaves;public static void MarkSceneDirty(UnityEngine.SceneManagement.Scene s){s.isDirty=true;}public static bool SaveScene(UnityEngine.SceneManagement.Scene s){SceneSaves++;return !Fail;}public static bool SaveOpenScenes(){GlobalSaves++;return !Fail;}}
 class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message,payload); public bool ok;public object payload;public static object Completed(string s,object p)=>new VRCForgeToolResult{ok=true,payload=p};public static object Failed(string s,object p=null)=>new VRCForgeToolResult{ok=false,payload=p};}
 class WriteAnimationCurveTool {public class AssetEditRecovery {float weight;bool dirty;public static bool Fail,MemoryMismatch,DirtyMismatch;public static int Restores,Captures;public void Capture(string p){Captures++;}public void Begin(){weight=Probe.Target.weight;dirty=Probe.Target.gameObject.scene.isDirty;}public void Complete(){}public bool Restore(){Restores++;if(!MemoryMismatch)Probe.Target.weight=weight;Probe.Target.gameObject.scene.isDirty=DirtyMismatch?!dirty:dirty;Undo.Pending=false;return !Fail;}}}
-class Probe {public static Renderer Target=new Renderer();static Renderer ResolveRenderer(string a,string r)=>Target;
+class Probe {public const string ToolName="vrc_apply_blendshapes";public static Renderer Target=new Renderer();static Renderer ResolveRenderer(string a,string r)=>Target;
 """+body+receipt+r"""
 static int Main(){var request=JObject.FromObject(new {adjustments=new[]{new {rendererPath="Avatar/Coat",blendshapeName="BigBreast",targetWeight=99}}});
 var result=(VRCForgeToolResult)HandleCommand(request);var p=JObject.FromObject(result.payload);

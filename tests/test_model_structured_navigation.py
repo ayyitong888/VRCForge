@@ -5,8 +5,7 @@ import pytest
 
 
 def test_large_owner_page_exposes_existing_structured_reader_without_reading_text_tail():
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    planner._catalog = SimpleNamespace(read=lambda *a, **k: PlannerCatalogSnapshot())
+    planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *a, **k: PlannerCatalogSnapshot()), desktop=None)
     step = {"index": 0, "actionId": "scan", "tool": "fixture_scan", "result": {
         "items": [{"name": "nested-value", "description": "retained evidence " * 5000}],
         "summary": {"truncated": True}}}
@@ -22,8 +21,7 @@ def test_large_owner_page_exposes_existing_structured_reader_without_reading_tex
 
 @pytest.mark.parametrize("tool", ["shell", "vrcforge_read_text_file", "vrcforge_capture_screenshot"])
 def test_owner_only_tools_do_not_gain_structured_raw_navigation(tool):
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    planner._catalog = SimpleNamespace(read=lambda *a, **k: PlannerCatalogSnapshot())
+    planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *a, **k: PlannerCatalogSnapshot()), desktop=None)
     step = {"index": 0, "tool": tool, "result": {"text": "private raw"},
         "resultRead": {"resultRef": "result_" + "a" * 32}}
     step.update(retain_model_information("session", "turn", "project", step,

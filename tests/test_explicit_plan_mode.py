@@ -164,7 +164,7 @@ def test_same_chat_execute_after_explicit_plan_exit_runs_authorized_request(tmp_
     )
     assert executed["planMode"] is False
     assert "fixture_write" in runtime_state(model.requests[-1])["availableToolNames"]
-    assert executed["write"]["status"] == "approval_pending"
+    assert executed["write"]["status"] == "awaiting_approval"
     assert not invoked
 
 

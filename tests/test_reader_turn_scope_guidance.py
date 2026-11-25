@@ -42,14 +42,15 @@ def test_reader_schema_copy_contains_no_relaxation_wording():
         assert phrase.lower() not in lowered, f"relaxing phrase {phrase!r} found in reader schema"
 
 
-def test_reader_schema_structure_unchanged():
-    # The batch C change is copy-only: schema shape and constraints stay fixed.
+def test_reader_schema_selects_one_source_with_its_supported_page_arguments():
     assert TOOL_NAME == "vrcforge_read_tool_result"
-    assert INPUT_SCHEMA["required"] == ["resultRef"]
+    sources = {row["required"][0]: row for row in INPUT_SCHEMA["oneOf"]}
+    assert set(sources) == {"resultRef", "archiveId", "messageId", "executionId", "receiptId", "historyQuery"}
+    assert all(row["additionalProperties"] is False for row in sources.values())
     assert INPUT_SCHEMA["additionalProperties"] is False
     result_ref = INPUT_SCHEMA["properties"]["resultRef"]
     assert result_ref["type"] == "string"
     assert result_ref["pattern"] == "^result_[0-9a-f]{32}$"
-    assert set(INPUT_SCHEMA["properties"]) == {
-        "resultRef", "jsonPointer", "offset", "limit", "textOffset", "source",
+    assert set(sources["resultRef"]["properties"]) == {
+        "resultRef", "jsonPointer", "offset", "limit", "textOffset", "source", "matchNameOrPath",
     }

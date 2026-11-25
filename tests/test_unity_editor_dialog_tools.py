@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from tests.external_mcp_approval_support import target_effect_verified
+from unity_mcp_core_client import UnityMcpCoreClient
 import unity_editor_dialog_tools as tools
 
 
@@ -153,7 +154,7 @@ def test_standalone_reload_uses_generic_approval_without_core_binding(context, m
     config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
     gateway.save_config(config)
     monkeypatch.setattr(
-        gateway, "resolve_execution_target_reference",
+        UnityMcpCoreClient, "call_tool",
         lambda *_args, **_kwargs: pytest.fail("A native Reload modal must not bind a Core target"),
     )
     click.side_effect = lambda *_args: windows.clear()
@@ -169,11 +170,11 @@ def test_standalone_reload_uses_generic_approval_without_core_binding(context, m
     result = gateway.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", arguments)
 
     if execution_mode == "roslyn_full_auto":
-        assert result["status"] == "executed"
+        assert result["status"] == "done"
         assert result["result"]["dialogClosed"] is True
         click.assert_called_once_with(4242, 101, 103, "Reload")
     else:
-        assert result["status"] == "user_confirmation_required"
+        assert result["status"] == "awaiting_approval"
         click.assert_not_called()
     lookup.assert_not_called()
 
@@ -280,7 +281,7 @@ def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
     gateway.save_config(config)
-    monkeypatch.setattr(gateway, "resolve_execution_target_reference", lambda *a, **kw: pytest.fail("Modal dismissal must not call Core"))
+    monkeypatch.setattr(UnityMcpCoreClient, "call_tool", lambda *a, **kw: pytest.fail("Modal dismissal must not call Core"))
     close = Mock(side_effect=lambda *_args: windows.clear())
     monkeypatch.setattr(tools.native, "post_native_dialog_close", close)
     gateway.approval_transactions.register_write_handler(
@@ -289,7 +290,7 @@ def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch
         pre_write_checkpoint_required=False)
     gateway.register_external_mcp_unity_tool("vrcforge_handle_unity_editor_dialog", "project")
     result = gateway.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", args)
-    assert result["status"] == "executed", result
+    assert result["status"] == "done", result
     close.assert_called_once_with(4242, 101)
     click.assert_not_called()
 

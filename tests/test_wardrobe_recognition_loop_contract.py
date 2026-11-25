@@ -14,7 +14,9 @@ def test_recognition_is_separate_bounded_read_only_loop() -> None:
     guide = GUIDE.read_text(encoding="utf-8")
     workflow = json.loads(WORKFLOW.read_text(encoding="utf-8"))
     loop = workflow["recognitionLoop"]
-    first = workflow["steps"][0]
+    steps = workflow["steps"]
+    first = next(step for step in steps if step["name"] == "inspect_relevant_existing_evidence")
+    assert all(step["writes"] is False for step in steps[:steps.index(first) + 1])
 
     assert "识别现有结构" in skill and "AnyState 只是扫描线索" in skill
     assert "现有结构识别循环（只读）" in guide
@@ -45,7 +47,9 @@ def test_recognition_tools_remain_within_signed_skill_allowlist() -> None:
     skill_lines = SKILL.read_text(encoding="utf-8").splitlines()
     allowed = {line.strip()[2:] for line in skill_lines if line.strip().startswith("- vrcforge_")}
     workflow = json.loads(WORKFLOW.read_text(encoding="utf-8"))
-    first = workflow["steps"][0]
+    steps = workflow["steps"]
+    first = next(step for step in steps if step["name"] == "inspect_relevant_existing_evidence")
+    assert all(step["writes"] is False for step in steps[:steps.index(first) + 1])
     assert {first["tool"], *first["tools"]} <= allowed
     assert first["tool"] == "vrcforge_read_avatar_descriptor"
     assert first["tools"].index("vrcforge_read_avatar_descriptor") < first["tools"].index("vrcforge_scan_fx_animator")

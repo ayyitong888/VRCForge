@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from agent_gateway import redact_background_goal_persistence
 from agent_runtime_native_turn import NativeRuntimeTurn
 from general_agent_tools import read_text_file
 from tests.test_agent_runtime_skill_executor import FakeTool, make_executor
@@ -51,5 +52,8 @@ def test_file_failure_reaches_next_internal_request(tmp_path, projected, failure
                      if message.get("role") == "tool"]
     visible = " ".join(tool_messages)
     assert category in visible and reason in visible and correction in visible
-    assert "<path redacted>" in visible
-    assert str(root) not in visible and str(root).replace("\\", "\\\\") not in visible
+    failure_reason = json.loads(tool_messages[0])["observations"][0]["why"]
+    assert str(path) in failure_reason
+    persisted = redact_background_goal_persistence(failure_reason)
+    assert "<path redacted>" in persisted
+    assert str(path) not in persisted and str(root) not in persisted

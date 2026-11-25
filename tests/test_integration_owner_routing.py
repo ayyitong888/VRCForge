@@ -45,4 +45,4 @@ def test_stdio_inventory_and_selected_load_agree_with_integration_alias(monkeypa
         assert {item["name"] for item in inventory["tree"]["tools"]} == {item["name"] for item in descriptors}
         loaded = invoke("vrcforge_load_tool_block", {"block": block,
                         "toolNames": [prefix + "setup_outfit", prefix + "preview_setup_outfit"]})
-        assert loaded["ok"] is True
+        assert loaded["status"] == "ok"

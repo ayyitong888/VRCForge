@@ -156,7 +156,7 @@ def test_stdio_get_prompt_projects_gateway_rejection(monkeypatch):
     })
     assert "error" not in response or response.get("error", {}).get("code") != -32603
     structured = response["result"]["structuredContent"]
-    assert structured["ok"] is False
+    assert structured["status"] == "failed"
     error_value = structured["error"]
     error_text = error_value.get("message", "") if isinstance(error_value, dict) else str(error_value)
     assert "Identity Resource anchors do not match its ExecutionTarget" in error_text

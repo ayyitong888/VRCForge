@@ -791,7 +791,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
 
     outcome = gateway.call_tool("vrcforge_failure_trace_fixture", {}, agent_name="trace-test")
 
-    assert outcome["ok"] is False
+    assert outcome["status"] == "failed"
     trace = outcome["requestTrace"]
     assert trace["gatewayRequestId"] == outcome["requestId"]
     assert len(trace["unityCoreCallAudits"]) == 1

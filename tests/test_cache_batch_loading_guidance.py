@@ -6,13 +6,12 @@ from tests.test_native_tool_ordering import Catalog, build
 
 def assert_result_reference_scope_guidance(instructions):
     assert "resultRef values are valid only within the turn that produced the result" not in instructions
-    assert "Owned scan resultRefs with scope=validated_scope may be read across turns" in instructions
+    assert "For the same target and parameters, read a validated_scope reference before rescanning" in instructions
+    assert "the host revalidates it across turns" in instructions
     assert "same session and project" in instructions
-    assert "host verifies Core scope or the complete observable business result on read" in instructions
-    assert "same target and scan parameters, read the existing reference before rescanning" in instructions
-    assert "If replacementRef is returned, page it instead of scanning again" in instructions
-    assert "current_turn references, including owner_model recovery references, expire when their turn ends" in instructions
-    assert "Failure to verify is not validity" in instructions
+    assert "Page replacementRef when returned" in instructions
+    assert "otherwise rescan an expired scope as needed" in instructions
+    assert "Other references expire with their turn" in instructions
 
 
 def test_instructions_promote_early_batch_loading_and_scoped_result_refs():
@@ -20,11 +19,13 @@ def test_instructions_promote_early_batch_loading_and_scoped_result_refs():
     request, _ = build(planner, "execution", False, {}, ["core"])
     instructions = request["instructions"]
 
-    assert "Call independent read tools together when useful" in instructions
+    assert "Batch ready independent reads" in instructions
     assert "one exact owner leaf" in instructions
-    assert "Load additional tools on demand" in instructions
-    assert "loading and unloading never change the native tools array" in instructions
-    assert "Use available results before repeating work" in instructions
+    assert "use load_internal_tool_block to discover or load missing tools" in instructions
+    loaded, _ = build(planner, "execution", False, {"b": ["b_read"]}, ["core", "b"])
+    assert loaded["tools"] == request["tools"]
+    assert "Newly loaded tools become callable on the next model response" in instructions
+    assert "use the latest settled tool round to choose the next action" in instructions
     assert_result_reference_scope_guidance(instructions)
 
 

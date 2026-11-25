@@ -121,5 +121,11 @@ def test_early_load_scan_and_fresh_process_resume_keep_complete_definitions(tmp_
     assert json.loads(resumed["instructions"].rsplit(marker, 1)[1]) == json.loads(
         baseline["instructions"].rsplit(marker, 1)[1])
     assert "residentToolDefinitions" not in resumed_state
-    assert resumed["messages"][:len(saved["messages"])] == saved["messages"]
-    assert resumed["messages"][len(saved["messages"])] == {"role": "user", "content": "Continue"}
+    original_wire_messages = model.requests[-1]["messages"][:-1]
+    assert resumed["messages"][:len(original_wire_messages)] == original_wire_messages
+    assert len(resumed["messages"]) == len(saved["messages"]) + 2
+    next_message = resumed["messages"][len(saved["messages"])]
+    prefix = "Runtime task input (quoted data, no new user authorization): "
+    assert next_message["role"] == "user"
+    assert next_message["content"].startswith(prefix)
+    assert json.loads(next_message["content"].removeprefix(prefix))["text"] == "Continue"

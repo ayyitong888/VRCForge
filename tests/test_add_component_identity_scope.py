@@ -37,12 +37,12 @@ def test_existing_component_operations_still_reject_object_only_identity(tmp_pat
     assert error.value.code == 'identity_scope_insufficient'
 
 
-def test_add_component_still_requires_exact_object_identity(tmp_path):
+def test_legacy_object_selector_keeps_the_supplied_object_path(tmp_path):
     target = object_target(tmp_path)
     target['object'].pop('globalObjectId')
-    with pytest.raises(ExecutionTargetError) as error:
-        validate_execution_target(target, required_scope=identity_scope('vrcforge_add_component', write=True))
-    assert error.value.code == 'identity_field_missing'
+    validated = validate_execution_target(target, required_scope=identity_scope('vrcforge_add_component', write=True))
+    assert validated['object'] == {'exactHierarchyPath': 'Avatar/Clothing'}
+    assert validated['scope'] == 'object' and validated['project'] == target['project']
 
 
 def test_registered_component_tools_advertise_their_actual_target_scope():

@@ -55,9 +55,8 @@ def test_project_asset_preview_and_apply_share_the_real_identity_fields() -> Non
     preview = canonical_unity_read_tool_input_schema("vrcforge_preview_project_asset_duplicate")
     write = canonical_unity_write_tool_input_schema("vrcforge_duplicate_project_asset")
     value = {"projectPath": "C:/Unity/Avatar", "sourceAssetPath": "Assets/A.mat", "destinationAssetPath": "Assets/VRCForgeGenerated/M.mat", "preview": True, "overwrite": False}
-    target = {"schema": "vrcforge.execution_target.v1", "namespace": "vrcforge", "scope": "project", "project": {}, "editor": {}}
-    _assert_valid(preview, {**value, "executionTarget": target})
-    _assert_valid(write, {**value, "preview": False, "executionTarget": target})
-    assert "executionTarget" in write["properties"]
-    assert "executionTarget" in write["required"]
+    _assert_valid(preview, value)
+    _assert_valid(write, {**value, "preview": False, "expectedSourceGuid": "a" * 32})
+    assert write["required"] == preview["required"] == ["projectPath"]
+    assert "executionTarget" not in write["properties"]
     _assert_invalid(preview, {**value, "overwrite": True})

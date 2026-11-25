@@ -16,7 +16,7 @@ def test_startup_restores_project_without_activating_historical_chat() -> None:
     end = source.index("const reloadChatStorageState", start)
     restore_effect = source[start:end]
 
-    assert "fetchChats<unknown>" in restore_effect
+    assert "fetchLoadedChatSnapshot(restoreProjectPaths, isCurrentRestore)" in restore_effect
     assert "reconcileFetchedChatStorage" in restore_effect
     assert "setActiveChatId" not in restore_effect
     assert "expandProjectGroup" not in restore_effect
@@ -35,7 +35,7 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
 
     for required in (
         'title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}',
-        'title={t("workspace.subAgents")}',
+        'data-vrcforge-project-sub-agents',
         'title={workspaceSectionTitle}',
         'attachmentCount > 0 ? (',
         'title={t("workspace.sources")}',
@@ -51,10 +51,11 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
         "unityBridgeComponent",
         "unityInstanceComponent",
         "unityToolsComponent",
-        "!approvalsLoaded ? \"unknown\"",
         "data-vrcforge-project-workbench-activity",
     ):
         assert required in workbench
+
+    assert '!approvalsLoaded ? "unknown"' in source
 
     for deliberately_still_excluded_from_the_lazy_rail in (
         "RuntimeRunRow",
@@ -85,13 +86,13 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
     assert "activityPanel={" not in app
     assert "runtimeRuns={runtimeRuns}" in app
     assert "projectWorkspace={projectChatWorkspace}" in app
-    assert "subAgentPanel={projectChatWorkspace ? subAgentActivityPanel : undefined}" in app
-    assert "subAgentTaskCount={activeSubAgentTasks.length}" in app
+    assert "subAgentPanel={activeView === \"chat\" ? subAgentActivityPanel : undefined}" in app
+    assert "tasks={activeSubAgentTasks}" in app
     assert "userAttachmentSources={userAttachmentSources}" in app
     assert 'const backendStatus = backendComponent?.status || "unknown"' in source
     assert 'runtimeConnected ? t("workspace.online") : t("workspace.notLoaded")' in source
 
-    assert "subAgentPanel={projectChatWorkspace ? subAgentActivityPanel : undefined}" in app
+    assert "subAgentPanel={activeView === \"chat\" ? subAgentActivityPanel : undefined}" in app
 
 
 def test_project_without_a_session_does_not_load_or_poll_historical_runtime_activity() -> None:
@@ -109,20 +110,20 @@ def test_project_without_a_session_does_not_load_or_poll_historical_runtime_acti
     assert "bootstrap.approvalsState?.ok !== false" in app
     assert "? bootstrap.approvals ?? []" in app
     assert "clearScopedRuntimeProjection();" in source
-    clear_definition = source.index("function clearScopedRuntimeProjection()")
+    clear_definition = source.index("function clearScopedRuntimeProjection(keepActiveQuestions = false)")
     clear_end = source.index("useEffect(() =>", clear_definition)
     clear_body = source[clear_definition:clear_end]
     for setter in (
         "setRuntimeRuns([])",
         "setAgentGoals([])",
         "setAgentProgress([])",
-        "setAgentQuestions([])",
+        "setAgentQuestions((items) => keepActiveQuestions ? items.filter(isActiveAgentQuestion) : [])",
         "setAgentMemory([])",
     ):
         assert setter in clear_body
     assert "setActiveDesktopActions([])" not in clear_body
     scope_layout = source.index("useLayoutEffect(() =>")
-    synchronous_clear = source.index("clearScopedRuntimeProjection();", scope_layout)
+    synchronous_clear = source.index("clearScopedRuntimeProjection(keepActiveQuestions);", scope_layout)
     session_guard = source.index("if (!runtimeConnected || !sessionId.trim())", synchronous_clear)
     assert synchronous_clear < session_guard
 
@@ -130,7 +131,7 @@ def test_project_without_a_session_does_not_load_or_poll_historical_runtime_acti
 def test_active_desktop_safety_state_survives_scope_changes_without_loading_history() -> None:
     source = _read("src/hooks/use-runtime-workspace.ts")
 
-    clear_definition = source.index("function clearScopedRuntimeProjection()")
+    clear_definition = source.index("function clearScopedRuntimeProjection(keepActiveQuestions = false)")
     clear_end = source.index("useEffect(() =>", clear_definition)
     clear_body = source[clear_definition:clear_end]
     assert "setActiveDesktopActions([])" not in clear_body
@@ -173,7 +174,7 @@ def test_runtime_ledger_leaves_chat_while_capture_and_subagent_paths_remain() ->
     assert "runtimeRuns={runtimeRuns}" in app
     assert "matchPathToSkillRuntimeOperation(item.response, runtimeRuns)" in chat
     assert "onSaveOperationAsSkill" in chat
-    assert "subAgentPanel={projectChatWorkspace ? subAgentActivityPanel : undefined}" in app
+    assert "subAgentPanel={activeView === \"chat\" ? subAgentActivityPanel : undefined}" in app
     assert "{subAgentPanel}" in _read("src/components/runtime/project-workbench-sections.tsx")
     assert "data-vrcforge-runtime-activity-panel" in activity
     assert "RuntimeRunRow" in activity
@@ -234,7 +235,7 @@ def test_main_window_close_hides_to_tray_while_explicit_quit_stops_backend() -> 
     assert 'listen("vrcforge-app-quit-requested"' in app_source
     assert "flushChatsBeforeQuit(" in app_source
     assert "persistChatsNowRef.current" in app_source
-    assert 'setError(t("chat.sessionSaveBlocked"))' in app_source
+    assert 'reportChatSaveError(new Error(t("chat.sessionSaveFailed")))' in app_source
     assert "window.hide()" in source[source.index("fn confirm_app_quit"):source.index("fn shutdown_and_exit_app")]
     assert 'invoke("confirm_app_quit")' in app_source
     quit_commands = source[prepare_start:lifecycle_end]
@@ -360,7 +361,7 @@ def test_startup_shell_paints_before_loading_app_and_global_styles() -> None:
     assert 'appStyles["./styles.css"](),' in app_dependencies
     assert "appModule," in app_dependencies
     assert main_source.index("await Promise.all") < main_source.index("const root = createRoot")
-    assert "React.createElement(React.StrictMode, null, React.createElement(App))" in main_source
+    assert "React.createElement(React.StrictMode, null, React.createElement(RootErrorBoundary, null, React.createElement(App)))" in main_source
 
 
 def test_app_bootstrap_defers_heavy_catalog_and_hydrates_skills_asynchronously() -> None:
@@ -393,7 +394,7 @@ def test_app_bootstrap_defers_heavy_catalog_and_hydrates_skills_asynchronously()
     silent_end = app.index("async function refreshFullHealth", silent_start)
     silent_body = app[silent_start:silent_end]
     assert silent_body.index("if (bootstrapForegroundRequestRef.current !== 0)") < silent_body.index(
-        "fetchBootstrap(target"
+        "fetchBootstrap(activeTarget"
     )
     assert "deferAgentCatalog: Boolean(options.deferAgentCatalog)" in api
     assert 'url.searchParams.set("deferAgentCatalog", "true")' in api
@@ -454,7 +455,7 @@ def test_native_setup_starts_the_owned_backend_before_webview_hydration() -> Non
         'app.get_webview_window("main")'
     )
     assert start_command.index("ready_backend_start_result(") < start_command.index(
-        "begin_backend_start(&state)?"
+        "claim_backend_start(&mut status, retry.unwrap_or(false))"
     )
     assert "backend_session_verify_cache_valid()" in start_command
 

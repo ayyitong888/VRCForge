@@ -10,9 +10,12 @@ def test_actual_external_texture_queries_route_import_to_project_assets():
     catalog=d._RuntimePlannerCatalog().read('execution',project_context_active=True)
     tools={tool.name:tool for tool in catalog.visible_tools}
     assert tools[IMPORT].block==ASSETS
-    for query in ('import external texture assign material texture','copy external file into Unity project import'):
-        result=search_tool_leaves(query,catalog.visible_tools,{})
-        assert any(match['leafPath']==ASSETS and IMPORT in match['toolNames'] for match in result['matches'][:2])
+    combined = search_tool_leaves("import external texture assign material texture", catalog.visible_tools, {})
+    assert any("unity_set_material_texture" in match["toolNames"] for match in combined["matches"])
+    copy_step = search_tool_leaves("copy external file into Unity project import", catalog.visible_tools, {})
+    assert copy_step["matches"][0]["leafPath"] == ASSETS
+    assert IMPORT in copy_step["matches"][0]["toolNames"]
+    assert copy_step["matches"][0]["loadCall"]["block"] == ASSETS
 
 
 def test_directory_and_planning_keep_import_preflight_and_write_separate():

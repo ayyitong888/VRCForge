@@ -38,25 +38,26 @@ def _preview():
     row = _request(Path("D:/SyntheticUnity"))["assignments"][0]
     before_material = {
         "name": "Old", "shader": "lilToon", "renderQueue": 2000,
-        "assetPath": "Assets/Old.mat", "assetGuid": "b" * 32, "fileDigest": "c" * 64,
+        "assetPath": "Assets/Old.mat", "assetGuid": "b" * 32, "assetLocalId": 2100000,
     }
     new_material = {
         "name": "New", "shader": "lilToon", "renderQueue": 2000,
-        "assetPath": "Assets/New.mat", "assetGuid": "d" * 32, "fileDigest": "e" * 64,
+        "assetPath": "Assets/New.mat", "assetGuid": "d" * 32, "assetLocalId": 2100000,
     }
     before = {
         "rendererPath": row["rendererPath"],
         "rendererComponentId": row["rendererComponentId"],
         "rendererComponentType": "UnityEngine.SkinnedMeshRenderer",
         "rendererComponentIndex": 0,
-        "slots": ["Assets/Old.mat|" + "b" * 32],
+        "slots": ["Assets/Old.mat|" + "b" * 32 + "|2100000"],
     }
     after = deepcopy(before)
-    after["slots"][0] = "Assets/New.mat|" + "d" * 32
+    after["slots"][0] = "Assets/New.mat|" + "d" * 32 + "|2100000"
     plan = {
         "scene": {
             "scenePath": "Assets/Main.unity", "sceneGuid": "1" * 32,
-            "sceneHandle": 1,
+            "sceneHandle": 1, "sceneFileVersion": "123:456:789:1024",
+            "sceneFileDigest": "7" * 64, "sceneMetaDigest": "8" * 64, "sceneMetaIdentity": "meta",
         },
         "beforeRenderers": [before],
         "afterRenderers": [after],

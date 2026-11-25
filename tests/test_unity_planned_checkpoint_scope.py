@@ -98,10 +98,13 @@ def test_single_animation_clip_path_uses_core_preview_plan(checkpoint_server, mo
     monkeypatch.setattr(server, "write_animation_curve_sync", lambda *a, **k: {
         "ok": True, "preview": True,
         "plan": {"action": "set_curve", "clipPath": "Assets/Generated/New.anim", "willCreateClip": True},
+        "clipFiles": [{"clipPath": "Assets/Generated/New.anim", "exists": False}],
     })
+    handler = server.AGENT_GATEWAY._write_handlers["vrcforge_write_animation_curve"]
+    approved, preview = handler.request_preparer({"clipPath": "Assets/Generated/New.anim", "action": "set_curve"}, None)
+    assert approved["previewClips"] == preview["clipFiles"]
     result = server.prepare_authoritative_unity_checkpoint_sync(
-        root, {"_checkpointTargetTool": "vrcforge_write_animation_curve",
-              "clipPath": "Assets/Generated/New.anim", "action": "set_curve"},
+        root, {**approved, "_checkpointTargetTool": "vrcforge_write_animation_curve"},
     )
     assert result["ok"] is True, result
     assert "Assets/Generated/New.anim" in result["assetFootprint"]["archiveAbsentFiles"]
@@ -155,7 +158,6 @@ def test_user_tool_install_revalidates_prepared_package_before_full_project_chec
 
 def test_explicit_none_uses_the_core_full_project_checkpoint_contract(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    import inspect
     import dashboard_server as server
 
     calls = []
@@ -171,14 +173,13 @@ def test_explicit_none_uses_the_core_full_project_checkpoint_contract(tmp_path, 
             payload={"structuredContent": {"data": {"ok": True}}},
         )
     ))
-    signature = inspect.signature(server.prepare_unity_checkpoint_sync)
-    with pytest.raises(TypeError):
-        signature.bind(tmp_path)
+    implicit = server.prepare_unity_checkpoint_sync(tmp_path)
+    assert implicit["ok"] is True
     result = server.prepare_unity_checkpoint_sync(tmp_path, checkpoint_files=None)
     assert result["ok"] is True
     assert calls == [("vrc_prepare_checkpoint", {"projectPath": str(tmp_path)}, {
         "execution_context": {"lane": "app_safety_control"}, "preserve_tool_error": True,
-    })]
+    })] * 2
 
 
 def test_scene_visibility_checkpoint_revalidates_exact_target(checkpoint_server, monkeypatch):

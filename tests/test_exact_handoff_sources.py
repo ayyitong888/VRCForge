@@ -19,11 +19,12 @@ from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _T
     (RuntimeInputSource.USER, False), (RuntimeInputSource.PARENT_AGENT, False), (RuntimeInputSource.USER, True),
 ])
 def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_path, monkeypatch, first_source, retire_session):
-    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     project = tmp_path / "project"
     project.mkdir()
     global_text = "\ufeff\r\n  Global scope 中文  \r\n"
     project_text = "\ufeff\r\n\tProject scope 🐾\r\n\r\n"
+    assert gateway.user_constraints_path.parent == tmp_path
     gateway.user_constraints_path.write_bytes(global_text.encode())
     (project / "AGENTS.md").write_bytes(project_text.encode())
     prompts = []
@@ -154,7 +155,7 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     assert graph["edges"] == original_graph["edges"]
     digest, record_index = graph["nodes"]["old-inspection"]["evidence"][0]["id"].split(":")
     archive = next(archive for archive in saved_again["compactionRecovery"] if archive["sourceDigest"] == digest)
-    assert archive["sourceEntries"][int(record_index)]["text"] == ("Long historical detail " * 850).strip()
+    assert archive["sourceEntries"][int(record_index)]["text"] == "Long historical detail " * 850
 
     state.begin_native_turn("short", binding=binding, turn_id="first", message="Only the first request")
     response = client.post("/api/app/agent/compact", json={

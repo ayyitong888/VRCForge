@@ -72,7 +72,7 @@ namespace UnityEditor {
   public override string ToString()=>value;}
  public static class PrefabUtility {public static bool instance;public static int calls;public static bool IsPartOfPrefabInstance(Component c)=>instance;public static void RecordPrefabInstancePropertyModifications(Component c){calls++;}}
 }
-class SavedSceneSnapshot {public string Path="Assets/Actual.unity",Guid="guid",FileDigest="digest";public int Handle=17;}
+class SavedSceneSnapshot {public string Path="Assets/Actual.unity",Guid="guid",FileDigest="digest";public int Handle=17;public bool IsUntitled=>string.IsNullOrWhiteSpace(Path);}
 [Serializable] class FixtureSettings {public int count;}
 [Serializable] class FixtureEntry {public float weight;public UnityEngine.GameObject reference;}
 class FixtureDataComponent:UnityEngine.MonoBehaviour {

@@ -18,6 +18,6 @@ def test_read_schemas_keep_single_owner_and_reviewed_paging_progress_contract() 
 def test_read_schema_owner_has_only_forward_dependencies() -> None:
     tree = ast.parse(Path(unity_read_input_schemas.__file__).read_text(encoding="utf-8"))
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {
-        "__future__", "typing", "external_mcp_tool_blocks", "path_to_skill_controller", "unity_shared_input_schemas", "checkpoint_recovery_input_schemas", "component_property_batch", "package_input_schemas",
+        "__future__", "typing", "external_mcp_tool_blocks", "path_to_skill_controller", "unity_shared_input_schemas", "checkpoint_recovery_input_schemas", "component_property_batch", "package_input_schemas", "local_image_reader", "pdf_document_reader", "unity_editor_extension_tools", "unity_host_diagnostics", "unity_yaml_inspection",
     }
     assert not any(isinstance(node, (ast.Import, ast.FunctionDef, ast.ClassDef)) for node in ast.walk(tree))

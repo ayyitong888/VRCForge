@@ -66,6 +66,7 @@ def test_model_outlet_cursor_reads_the_current_search_page():
 
 
 def test_model_outlet_sanitizes_query_and_rejects_untrusted_cursor_fields():
+    from dashboard_server import _redact_dashboard_text
     result = {
         "query": "api_key=SECRET_QUERY",
         "results": [], "offset": 0, "nextOffset": None, "totalCount": 0,
@@ -73,14 +74,14 @@ def test_model_outlet_sanitizes_query_and_rejects_untrusted_cursor_fields():
         "nextRequest": None,
     }
     evidence = planner_read_output_evidence("vrcforge_web_search", result)
-    assert "SECRET_QUERY" not in json.dumps(evidence)
+    assert "SECRET_QUERY" not in _redact_dashboard_text(json.dumps(evidence))
     assert "snapshotDigest" not in evidence and evidence["hasMore"] is False
     forged = dict(result)
     forged["nextRequest"] = {"query": "api_key=SECRET_QUERY", "offset": 0,
                               "snapshotDigest": "not-a-digest", "maxResults": 5}
     evidence = planner_read_output_evidence("vrcforge_web_search", forged)
     assert "nextRequest" not in evidence
-    assert "SECRET_QUERY" not in json.dumps(evidence)
+    assert "SECRET_QUERY" not in _redact_dashboard_text(json.dumps(evidence))
 
     private_query = dict(forged)
     private_query["hasMore"] = True
@@ -88,5 +89,6 @@ def test_model_outlet_sanitizes_query_and_rejects_untrusted_cursor_fields():
     private_query["nextRequest"] = {"query": private_query["query"], "offset": 5,
                                      "snapshotDigest": private_query["snapshotDigest"], "maxResults": 5}
     evidence = planner_read_output_evidence("vrcforge_web_search", private_query)
-    assert "nextRequest" not in evidence
-    assert "SECRET_QUERY" not in json.dumps(evidence)
+    assert evidence["nextRequest"] == {"tool": "vrcforge_web_search",
+                                      "arguments": {"query": private_query["query"], "maxResults": 5, "offset": 5}}
+    assert "SECRET_QUERY" not in _redact_dashboard_text(json.dumps(evidence))

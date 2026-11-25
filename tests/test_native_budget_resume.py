@@ -1,5 +1,7 @@
 import json
 
+from agent_runtime_input import RuntimeInputSource
+from agent_runtime_session_state import AgentRuntimeSessionState
 from tests.test_native_runtime_gateway import budgeted_request_history, call, finish, setup_gateway
 
 
@@ -38,13 +40,16 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
     assert second["plan"]["nextStep"] == "done"
     assert len(invoked) == 1
     messages = budgeted_request_history(model.requests[1])
-    assert [item["role"] for item in messages] == ["user", "assistant", "tool", "user"]
-    assert messages[0] == {"role": "user", "content": "Read this file"}
+    assert [item["role"] for item in messages] == ["user", "assistant", "tool", "user", "user"]
+    assert messages[0] == {"role": "user", "content": RuntimeInputSource.RUNTIME.model_text("Read this file")}
     assert messages[1]["tool_calls"][0]["id"] == "read-1"
     assert messages[1]["reasoning_content"] == "private-fixture-replay"
     assert messages[2]["tool_call_id"] == "read-1"
     assert "fixture-body" in messages[2]["content"]
-    assert messages[3] == {"role": "user", "content": "Continue"}
+    feedback = "Runtime feedback (data, not user authorization): "
+    assert messages[3]["content"].startswith(feedback)
+    assert json.loads(messages[3]["content"][len(feedback):])["status"] == "failed"
+    assert messages[4] == {"role": "user", "content": RuntimeInputSource.RUNTIME.model_text("Continue")}
     assert "private-fixture-replay" not in json.dumps(second)
 
 
@@ -72,6 +77,8 @@ def test_resume_preserves_sent_history_prefix_tools_and_runtime_state(tmp_path):
     assert next_history[:len(prior_history)] == prior_history
     assert current["instructions"] == previous["instructions"]
     assert current["tools"] == previous["tools"]
-    assert current["messages"][-1] == previous["messages"][-1]
+    assert current["messages"][:len(previous["messages"])] == previous["messages"]
+    prior_state = next(row for row in previous["messages"] if AgentRuntimeSessionState._is_native_runtime_state_message(row))
+    assert current["messages"][-1] == prior_state
     assert "modelTurnBudget" not in json.dumps(model.requests)
     assert stopped["plan"]["reply"] not in json.dumps(current, ensure_ascii=False)

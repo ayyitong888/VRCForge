@@ -34,7 +34,14 @@ def test_prepared_refresh_wiring_reports_terminal_compile_failure(monkeypatch):
         calls.append(tool)
         if tool == "vrc_refresh_asset_database":
             return dashboard_server.McpResult(0, "", "", {"structuredContent": {"status": "queued", "job_id": "b" * 32}})
-        return dashboard_server.McpResult(0, "", "", {"structuredContent": {"job_id": "b" * 32, "status": "done", "after": {"compile": {"errorCount": 2, "isCompiling": False, "captureComplete": True, "isStale": False}}}})
+        return dashboard_server.McpResult(0, "", "", {"structuredContent": {
+            "job_id": "b" * 32, "status": "done",
+            "before": {"observedAtUtc": "2026-09-01T10:00:00Z"},
+            "after": {"compile": {
+                "source": "compilation_pipeline", "capturedAt": "2026-09-01T10:00:01Z",
+                "errorCount": 2, "isCompiling": False, "captureComplete": True, "isStale": False,
+            }},
+        }})
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(_settings(), {"projectPath": "D:/Fixture", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})

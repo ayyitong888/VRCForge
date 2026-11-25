@@ -27,12 +27,11 @@ def test_native_instructions_batch_independent_result_refs_with_exact_cursors():
         project_instructions="",
     )
 
-    assert "all currently ready, independent read calls in one assistant response" in request["instructions"]
-    assert "owner-supplied non-overlapping windows that share a resultRef" in request["instructions"]
-    assert "copy nextRequest arguments, including jsonPointer, offset, and limit, exactly from the latest page" in request["instructions"]
-    assert "Wait for an unread page only when nextOffset or a byte/window boundary depends on that page or is missing" in request["instructions"]
-    assert "never guess a cursor or request an overlapping window" in request["instructions"]
-    assert "at most one write per response" in request["instructions"]
+    assert "Batch ready independent reads, including supplied non-overlapping windows of the same resultRef." in request["instructions"]
+    assert "Copy supplied resultRef, window and nextRequest arguments exactly." in request["instructions"]
+    assert "Wait for a page when it determines the next cursor." in request["instructions"]
+    assert "the host dispatches strictly serially through approval, checkpoint and readback" in request["instructions"]
+    assert "Keep dependent calls and runtime control actions in separate responses." in request["instructions"]
 
 
 def _multi_read_receipt():

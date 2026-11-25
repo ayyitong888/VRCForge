@@ -17,7 +17,7 @@ def test_shared_failure_factories_keep_original_exception_and_rollback_facts(tmp
     program = r'''
 using System;using System.Reflection;using Newtonsoft.Json.Linq;using VRCForge.Core.MCP;
 CONTRACT
-class SceneObjectCopyException:Exception{public SceneObjectCopyException(string s):base(s){}}
+SCENE_EXCEPTION
 class ComponentFeatureWriteException:Exception{public ComponentFeatureWriteException(string s):base(s){}}
 class SceneObjectCopyCore {CHANGED_MESSAGE}
 class SceneProbe {SCENE}
@@ -38,7 +38,7 @@ class Probe {
  static void Main(){
   Exception failure;try{ThrowLeaf();throw new Exception("unreachable");}catch(Exception e){failure=new TargetInvocationException("Reflection invocation failed.",e);}
   var scene=Json(SceneProbe.Failure(failure));Diagnostics(scene);Check(scene["success"].Value<bool>()==false,"scene failure status");
-  Check(scene["data"]?["mutationStarted"]==null,"unknown scene mutation became false");
+  Check((string)scene["data"]["status"]=="not_executed" && scene["data"]["mutationStarted"].Value<bool>()==false,"preflight failed before mutation");
   var feature=Json(FeatureProbe.Failure(failure));Diagnostics(feature);
   var rejected=Json(CurveProbe.EditFailure("curve_validation",failure,false,"binding_validation",null));Diagnostics(rejected);
   Check((string)rejected["code"]=="curve_validation"&&(string)rejected["data"]["failurePhase"]=="binding_validation", "precise code and phase changed");
@@ -50,11 +50,11 @@ class Probe {
    Check(curve["data"]["checkpointRecoveryRequired"].Value<bool>()==!restored,"recovery instruction changed");
   }
   var controlled=Json(SceneProbe.Failure(new SceneObjectCopyException("Choose one saved scene.")));
-  Check(controlled["data"]==null&&(string)controlled["error"]=="Choose one saved scene.","clear parameter rejection was inflated");
+  Check((string)controlled["data"]["status"]=="not_executed" && controlled["data"]["committed"].Value<bool>()==false && (string)controlled["error"]=="Choose one saved scene.","preflight rejection lost its state or reason");
   Console.WriteLine("original exceptions and existing mutation/rollback facts preserved");
  }
 }
-'''.replace("CONTRACT",contract).replace("SCENE",scene).replace("FEATURE",feature).replace("CURVE",curve).replace("CHANGED_MESSAGE",changed_message)
+'''.replace("SCENE_EXCEPTION", method(scene_source, "internal class SceneObjectCopyException")).replace("CONTRACT",contract).replace("SCENE",scene).replace("FEATURE",feature).replace("CURVE",curve).replace("CHANGED_MESSAGE",changed_message)
     assert "original exceptions and existing mutation/rollback facts preserved" in run(tmp_path, program)
 
 

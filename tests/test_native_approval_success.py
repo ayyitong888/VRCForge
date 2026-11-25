@@ -27,12 +27,15 @@ def _setup_write(project: Path, replies: list[object]):
 
     def handler(arguments: dict[str, object]) -> dict[str, object]:
         handler_calls.append(dict(arguments))
+        path = Path(str(arguments["path"]))
+        path.write_text(str(arguments["content"]), encoding="utf-8")
         return {
             "ok": True,
-            "status": "applied",
+            "status": "done",
             "path": arguments["path"],
+            "persistenceState": "persisted",
             "persistedReadback": True,
-            "readback": {"text": "hello"},
+            "readback": {"text": path.read_text(encoding="utf-8")},
         }
 
     gateway.register_tool(
@@ -83,15 +86,15 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
     )
     approval_id = next(iter(gateway._approvals))
     approval = gateway._approvals[approval_id]
-    assert first["write"]["status"] == "approval_pending"
+    assert first["write"]["status"] == "awaiting_approval"
     assert approval["status"] == "pending"
     assert approval["taskContext"]["_nativeConversation"]["messages"][-1]["tool_calls"][0]["id"] == "write"
     assert handler_calls == []
 
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert applied["ok"] is True
-    assert applied["status"] == "applied"
+    assert applied["status"] == "done"
+    assert applied["readback"] == {"text": "hello"}
     assert applied["result"]["persistedReadback"] is True
     assert applied["result"]["readback"] == {"text": "hello"}
     assert len(handler_calls) == 1
@@ -241,7 +244,7 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
         "maxAgenticTurns": 5,
     })
     approval_id = initial["approval_id"]
-    assert initial["write"]["status"] == "approval_pending"
+    assert initial["write"]["status"] == "awaiting_approval"
     assert original_calls == []
     saved = original._approvals[approval_id]["taskContext"]["_nativeConversation"]
 
@@ -258,7 +261,7 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
 
     restarted.approval_transactions.approve(approval_id)
     applied = restarted.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert applied["ok"] is True and applied["status"] == "applied"
+    assert applied["status"] == "done"
     assert applied["result"]["persistedReadback"] is True
     assert applied["result"]["readback"] == {"text": "hello"}
     assert len(restarted_calls) == 1 and original_calls == []
@@ -268,13 +271,17 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
     assert len(original_model.requests) == 2
     assert len(resumed_model.requests) == 1
     messages = resumed_model.requests[0]["messages"]
-    assert messages[:len(saved["messages"])] == saved["messages"]
+    persisted_prefix = [
+        {key: value for key, value in item.items() if key != "runtimeInputSource"}
+        for item in saved["messages"]
+    ]
+    assert messages[:len(persisted_prefix)] == persisted_prefix
     write_receipts = [item for item in messages if item.get("tool_call_id") == "write"]
     assert len(write_receipts) == 1
     result = json.loads(write_receipts[0]["content"])
     assert result["status"] == "completed"
     assert result["actionId"] == restored["taskContext"]["requestedActionId"]
-    assert any(item.get("actionId") == result["actionId"] and item["outcome"]["status"] == "ok"
+    assert any(item.get("actionId") == result["actionId"] and item["outcome"]["status"] == "done"
                for item in result["observations"])
 
     snapshot = restarted.runtime_sessions.native_conversation("native-restart-success", binding=saved["binding"])
@@ -284,9 +291,8 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
     ]
     assert "private-fixture-replay" not in json.dumps(resumed)
     # Repeated delivery of the same terminal approval cannot execute or sample again.
-    with pytest.raises(AgentGatewayError, match="already been settled") as duplicate:
-        restarted.resume_runtime_task_after_approval(restored, applied)
-    assert duplicate.value.status_code == 409
+    assert restarted.resume_runtime_task_after_approval(restored, applied) is None
+    assert (project / "Assets" / "out.txt").read_bytes() == b"hello"
     assert len(restarted_calls) == 1 and len(resumed_model.requests) == 1
 
 def test_native_auto_approved_write_returns_its_checkpoint_inline(tmp_path: Path) -> None:
@@ -307,4 +313,8 @@ def test_native_auto_approved_write_returns_its_checkpoint_inline(tmp_path: Path
     assert approval["status"] == "applied"
     snapshot = next(iter(gateway.runtime_sessions._native_conversations.values()))
     reply = next(m for m in snapshot["messages"] if m.get("tool_call_id") == "write")
-    assert "checkpointId=" + approval["checkpoint"]["id"] in reply["content"]
+    outcome = json.loads(reply["content"])["observations"][0]["outcome"]
+    assert outcome["status"] == "done"
+    assert outcome["persistenceState"] == "persisted"
+    checkpoints = gateway.checkpoint_recovery.list_checkpoints({"projectRoot": str(project)})
+    assert approval["checkpoint"]["id"] in {item["id"] for item in checkpoints["checkpoints"]}

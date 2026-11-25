@@ -27,6 +27,7 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
         "EVENT_BUS": SimpleNamespace(set_loop=lambda loop: None),
         "_RUNTIME_PLANNER_MODEL": SimpleNamespace(start=lambda: calls.append("planner")),
         "BACKEND_OWNER_LEASE": SimpleNamespace(owned=owned),
+        "cross_session_conversation_runtime": lambda: SimpleNamespace(start=lambda: calls.append("relay")),
         "AGENT_GATEWAY": SimpleNamespace(
             start_runtime_continuations=lambda: calls.append("admission"),
             runtime_runs=SimpleNamespace(recover_interrupted_runs=lambda: calls.append("recover")),
@@ -36,4 +37,4 @@ def test_only_backend_owner_recovers_before_shell_start(owned):
     }
     exec(compile(ast.Module(body=[startup], type_ignores=[]), str(source), "exec"), namespace)
     asyncio.run(namespace["on_startup"]())
-    assert calls == (["planner", "admission", "recover", "shell"] if owned else ["planner", "admission", "shell"])
+    assert calls == (["planner", "admission", "relay", "recover", "shell"] if owned else ["planner", "admission", "shell"])

@@ -24,6 +24,9 @@ def test_native_dialog_tools_are_exposed_without_a_core_binding():
     assert read_name in external and write_name in external
     assert external[write_name]["inputSchema"]["required"] == schema["required"]
     for name, field in schema["properties"].items():
+        if name == "projectPath":
+            field = {**field, "minLength": 1,
+                     "description": "Supply the absolute project root on each external call. App project selection is unnecessary."}
         assert external[write_name]["inputSchema"]["properties"][name] == field
     assert external[write_name]["_meta"]["inputEnvelopeExtension"]["requiredAtRuntime"] is False
     removed_reload_name = "vrcforge_confirm_unity_reload_dialog"
@@ -68,7 +71,7 @@ def test_registered_dialog_inspector_runs_from_product_agent(monkeypatch, tmp_pa
     result = host.AGENT_GATEWAY.runtime_skills.execute(
         "vrcforge_inspect_unity_editor_dialogs", {"projectPath": str(project)}, "dialog-inspector-regression"
     )
-    assert result["ok"] is True, result
     assert result["status"] == "executed", result
+    assert result["outcome"]["status"] == "ok"
     assert result["result"]["available"] is True
     assert result["result"]["dialogs"] == []

@@ -210,7 +210,8 @@ namespace VRCForge.Editor {
     (project / "Assets").mkdir(parents=True)
     plan = UserUnityToolService(store).prepare_installed("com.example.user", project)
     applied = UserUnityToolService(store).apply(plan)
-    assert applied["status"] == "pending_compile"
+    assert applied["status"] == "pending" and applied["pendingCompile"] is True
+    assert applied["committed"] is True and applied["readback"]["verified"] is True
     record = json.loads((project / "Assets/VRCForgeUserTools/com.example.user/Editor/tool-package.json").read_text(encoding="utf-8"))
     assert record["schema"] == "vrcforge.user_unity_tool_install.v1"
     assert record["tools"][0]["source"].startswith("Assets/VRCForgeUserTools/com.example.user/Editor/")

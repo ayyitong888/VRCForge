@@ -45,9 +45,10 @@ def test_model_visible_projection_keeps_sort_argument_and_exact_identity():
     schema=canonical_unity_write_tool_input_schema('vrcforge_reparent_gameobject')
     assert schema['properties']['siblingIndex']['type']=='integer'
     assert schema['properties']['siblingIndex']['minimum']==0
-    assert 'executionTarget' in schema['required']
+    assert schema['required'] == ['projectPath', 'gameObjectPath']
     descriptor=standardize_tool_descriptor({'name':'vrcforge_reparent_gameobject','inputSchema':schema},write=True)
     assert descriptor['requiredIdentity']['scope']=='object'
+    assert descriptor['requiredIdentity']['required'] == ['projectPath', 'gameObjectPath']
     assert descriptor['permission']=='RequiresApproval'
     assert descriptor['checkpoint']['required'] is True
 

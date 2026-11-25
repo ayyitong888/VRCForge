@@ -49,12 +49,17 @@ def _isolated_gateway(tmp_path) -> Iterator[object]:
     gateway = dashboard_server.AGENT_GATEWAY
     old_paths = (gateway.config_path, gateway.audit_dir)
     was_accepting = bool(getattr(dashboard_server._RUNTIME_PLANNER_MODEL, "_accepting", False))
+    continuations_running = gateway._runtime_continuation_accepting
     gateway.configure_paths(tmp_path / "gateway-config.json", tmp_path / "gateway-audit")
+    if not continuations_running:
+        gateway.start_runtime_continuations()
     if not was_accepting:
         dashboard_server._RUNTIME_PLANNER_MODEL.start()
     try:
         yield gateway
     finally:
+        if not continuations_running:
+            gateway.shutdown_runtime_continuations()
         if not was_accepting:
             dashboard_server._RUNTIME_PLANNER_MODEL.shutdown(timeout_seconds=1.0)
         gateway.configure_paths(*old_paths)
@@ -248,7 +253,7 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
         config_path = tmp_path / "provider-config.json"
         configured_service = _configured_service(config_path, base_url)
 
-        def execute_skill(_owner, tool, _params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, _params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             return {
                 "ok": True,
                 "tool": tool,
@@ -337,7 +342,7 @@ def _run_non_chat_protocol_loop(tmp_path, api_type: str, protocol_name: str) -> 
     with _provider_protocol_loopback(api_type, responses, records) as base_url:
         configured_service = _configured_service(tmp_path / f"{api_type}-provider-config.json", base_url, api_type)
 
-        def execute_skill(_owner, tool, _params, agent_name=None, owner_id=""):
+        def execute_skill(_owner, tool, _params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             return {"ok": True, "tool": tool, "status": "executed", "result": {"ok": True, "marker": tool}, "outcome": {"status": "ok", "summary": tool + " completed", "verification": {"state": "not_required", "checks": []}}}
 
         with _isolated_gateway(tmp_path) as gateway:

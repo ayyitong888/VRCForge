@@ -104,6 +104,7 @@ def test_atomic_write_failure_keeps_previous_disk_and_memory(tmp_path, monkeypat
 
 
 def test_real_gateway_restart_request_keeps_original_native_prefix(tmp_path):
+    from agent_runtime_input import RuntimeInputSource
     from tests.test_native_runtime_gateway import setup_gateway, run, call, finish
     first, first_model, invoked = setup_gateway(tmp_path, [
         call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}), finish])
@@ -118,8 +119,11 @@ def test_real_gateway_restart_request_keeps_original_native_prefix(tmp_path):
     run(restarted, tmp_path, message="Continue", clientTurnId="second-turn",
         history=[{"role": "agent", "text": "UI-only summary must not replace tool history"}])
     sent = resumed_model.requests[0]
-    assert sent["messages"][:len(saved["messages"])] == saved["messages"]
-    assert sent["messages"][len(saved["messages"])] == {"role": "user", "content": "Continue"}
+    persisted = saved["messages"]
+    projected = [{key: value for key, value in row.items() if key != "runtimeInputSource"}
+                 for row in persisted]
+    assert sent["messages"][:len(projected)] == projected
+    assert sent["messages"][len(projected)] == {"role": "user", "content": RuntimeInputSource.RUNTIME.model_text("Continue")}
     assert sent["tools"] == first_model.requests[-1]["tools"]
     assert {k: v for k, v in sent.items() if k != "messages"} == {
         k: v for k, v in first_model.requests[-1].items() if k != "messages"}

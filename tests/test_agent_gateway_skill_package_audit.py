@@ -284,7 +284,7 @@ def test_runtime_support_loader_blocks_traversal_and_sensitive_text(
     result = gateway.runtime_skills.execute("unsafe-support", {}, "test-agent")
 
     assert result["status"] == "blocked"
-    assert result["ok"] is False
+    assert "ok" not in result
     assert "support" in result["error"]
 
 

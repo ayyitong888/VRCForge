@@ -29,6 +29,7 @@ def test_batch_impact_dependency_reads_once(tmp_path):
         if sig in src:selected.append(method(src,sig))
     seam=r'''
 namespace UnityEngine {
+ public static class Application {public static string dataPath=>Path.Combine(Directory.GetCurrentDirectory(),"Assets");}
  public enum HideFlags {HideAndDontSave=61}
  public class Object {public static int Destroyed;public static void DestroyImmediate(Material m){Destroyed++;}}
  public class Material {public string Path;public Material parent;public bool MissingParent,IgnoreShader,ThrowShader;public bool isVariant=>parent!=null||MissingParent;public HideFlags hideFlags;public bool Probe;public static int Writes;private Shader own=new Shader();public Shader shader{get=>parent!=null?parent.shader:own;set{if(!Probe)Writes++;if(ThrowShader)throw new Exception("setter");if(parent==null&&!IgnoreShader)own=value;}}public Material(){}public Material(Material m){Path=m.Path;parent=m.parent;own=m.own;IgnoreShader=m.IgnoreShader;ThrowShader=m.ThrowShader;Probe=true;}}
@@ -54,11 +55,6 @@ namespace UnityEditor {
   public static void SaveAssets(){throw new Exception("preview saved");}
   public static void SaveAssetIfDirty(Material m){}
  }
-}
-namespace VRCForge.Core.MCP {
- public class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload); public bool IsSuccessful;public object Payload;public string Message;
- public static object Completed(string s,object p)=>new VRCForgeToolResult{IsSuccessful=true,Payload=p,Message=s};
- public static object FailedWithCode(string c,string s,object p)=>new VRCForgeToolResult{IsSuccessful=false,Payload=p,Message=s};}
 }
 namespace VRCForge.Editor {
  public class StableAssetEvidence {public string Guid;public FileEvidence File=new FileEvidence(),Meta=new FileEvidence();}
@@ -125,6 +121,8 @@ namespace VRCForge.Editor {
         seam=seam.replace('// OPTIONAL_CONTEXT_SINGLE','internal static object HandleSingleCommand(JObject q,BatchSharedMaterialImpact context){var m=AssetDatabase.LoadAssetAtPath<Material>(q["materialAssetPath"].Value<string>());return Payload(q,m,ResolveSharedMaterialImpact(m,InspectWritableMaterialAsset(m),context));}')
     seam=seam.replace('// ACTUAL_IMPACT_METHODS','\n'.join([*selected, dirty_material_methods()]))
     program='using System;using System.IO;using System.Linq;using System.Text;using System.Security.Cryptography;using System.Collections.Generic;using System.Globalization;using Newtonsoft.Json;using Newtonsoft.Json.Linq;using UnityEditor;using UnityEngine;using VRCForge.Core.MCP;\n'+seam+'\n'+batch.replace('using System;','',1).replace('using System.Collections.Generic;','',1).replace('using System.IO;','',1).replace('using System.Linq;','',1).replace('using System.Security.Cryptography;','',1).replace('using System.Text;','',1).replace('using Newtonsoft.Json;','',1).replace('using Newtonsoft.Json.Linq;','',1).replace('using UnityEditor;','',1).replace('using UnityEngine;','',1).replace('using VRCForge.Core.MCP;','',1)
+    result_source = (ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs").read_text(encoding="utf-8")
+    program += result_source[result_source.index("namespace VRCForge.Core.MCP"):]
     cs=tmp_path/'Probe.cs';cs.write_text(program,encoding='utf-8');dll=tmp_path/'Probe.dll'
     built=subprocess.run([dotnet,str(sdk),'-nologo','-target:exe','-nostdlib+','-langversion:8.0',f'-out:{dll}',*[f'-r:{p}' for p in refs.glob('*.dll')],f'-r:{dll_json}',str(cs)],capture_output=True,text=True,timeout=60)
     assert built.returncode==0,built.stdout+built.stderr

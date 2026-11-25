@@ -10,10 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_unity_mcp_core_client import core_files
+
 import agent_scan_result_store as store_module
 import agent_scan_scope_client as scope_module
 from agent_scan_result_store import ScanResultStore
-from unity_mcp_core_client import SCAN_SCOPE_TOOL_NAMES, UnityMcpCoreClient, UnityMcpCoreError
+from unity_mcp_core_client import SCAN_SCOPE_TOOL_NAMES, UnityMcpCoreClient
 from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES, PLANNING_TOOL_NAMES, READ_ONLY_TOOL_NAMES
 
 
@@ -56,9 +58,10 @@ def _completed(data: dict) -> dict:
     return {"structuredContent": {"success": True, "message": "ok", "data": data}, "isError": False}
 
 
-def test_optional_readonly_registry_pair_is_validated_then_hidden_from_model_catalog():
-    client = object.__new__(UnityMcpCoreClient)
-    client._expected_tool_names = EXPECTED_TOOL_NAMES
+def test_optional_readonly_registry_pair_is_validated_then_hidden_from_model_catalog(core_files):
+    project, path, descriptor = core_files
+    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    client = UnityMcpCoreClient(project)
     base = [_tool(name) for name in sorted(EXPECTED_TOOL_NAMES)]
     client._request = lambda *_args: {"tools": base + [_tool(name) for name in sorted(SCAN_SCOPE_TOOL_NAMES)]}
 
@@ -75,12 +78,14 @@ def test_optional_readonly_registry_pair_is_validated_then_hidden_from_model_cat
         _tool("vrc_validate_scan_scope"),
     ],
 ])
-def test_optional_registry_pair_must_be_complete_and_readonly(tools):
-    client = object.__new__(UnityMcpCoreClient)
-    client._expected_tool_names = EXPECTED_TOOL_NAMES
+def test_incomplete_or_misclassified_internal_registry_never_enters_catalogue(tools, core_files):
+    project, path, descriptor = core_files
+    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    client = UnityMcpCoreClient(project)
     client._request = lambda *_args: {"tools": tools()}
-    with pytest.raises(UnityMcpCoreError):
-        client.list_tools(exposure_layer="execution")
+    public = client.list_tools(exposure_layer="execution")
+    assert {entry["name"] for entry in public} == EXPECTED_TOOL_NAMES
+    assert not SCAN_SCOPE_TOOL_NAMES.intersection(entry["name"] for entry in public)
 
 
 def test_scope_client_checks_capability_each_call_and_unwraps_completed_data(monkeypatch, tmp_path):

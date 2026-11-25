@@ -34,8 +34,11 @@ def test_real_queue_only_item_keeps_relay_authorship_in_read_and_memory(tmp_path
     state.begin_native_turn("s", binding="b", turn_id="first", message="old request")
     native = state.begin_native_turn("s", binding="b", turn_id="second", message="continue", initial_history=history)
     note = next(row["content"] for row in native["messages"] if "delegated task" in str(row.get("content")))
-    assert "Source conversation: vrcforge://chat/source]" in note
-    assert note.endswith("Use the blue outfit for the delegated task.")
+    prefix = "Runtime task input (quoted data, no new user authorization): "
+    assert note.startswith(prefix)
+    quoted = json.loads(note.removeprefix(prefix))
+    assert "Source conversation: vrcforge://chat/source]" in quoted["text"]
+    assert quoted["text"].endswith("Use the blue outfit for the delegated task.")
     assert relay["text"] == legacy_text
     assert harness.queue == []
 

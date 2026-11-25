@@ -224,11 +224,33 @@ def test_gateway_prepare_and_execute_keeps_approval_checkpoint_boundary(tmp_path
     config.enabled = True
     gateway.save_config(config)
     service = gateway.approval_transactions
+    from approved_unity_execution import current_approved_unity_execution
+    row = _row()
+    source = project / row["sourceAssetPath"]
+    target = project / row["destinationAssetPath"]
+    source.parent.mkdir(parents=True)
+    target.parent.mkdir(parents=True)
+    source.write_bytes(b"original generated asset")
+    source.with_suffix(".asset.meta").write_text("guid: " + row["expectedGuid"], encoding="utf-8")
+    checkpoints = []
+
+    def relocate(arguments):
+        tool, nested = build_execution_plan(arguments)[0]
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        claim = plan.claim(tool, nested, project)
+        assert len(checkpoints) == 1
+        source.rename(target)
+        source.with_suffix(".asset.meta").rename(target.with_suffix(".asset.meta"))
+        claim.complete()
+        return {"ok": True, "committed": True, "readbackVerified": target.is_file() and not source.exists(),
+                "readback": {"assetPath": row["destinationAssetPath"],
+                             "meta": target.with_suffix(".asset.meta").read_text(encoding="utf-8")}}
     service.register_write_handler(
         "vrcforge_relocate_generated_assets",
         "relocate generated assets",
         "high",
-        lambda _args: {"ok": True},
+        relocate,
         request_preparer=lambda params, preview: dashboard_server.prepare_unity_mcp_write_request(
             build_wrapper_arguments({"projectPath": str(project), **params}), preview
         ),
@@ -265,20 +287,18 @@ def test_gateway_prepare_and_execute_keeps_approval_checkpoint_boundary(tmp_path
         )
     assert prepared["requiresUserConfirmation"] is True
     assert prepared["approvedUnityExecutionPlan"]["calls"][0]["toolName"] == "vrc_relocate_generated_assets"
-    monkeypatch.setattr(
-        type(service),
-        "_create_pre_write_checkpoint",
-        lambda _self, _approval, _args: {
-            "ok": True,
-            "status": "ready",
-            "id": "relocation-checkpoint",
-            "projectRoot": str(project),
-        },
-    )
-    monkeypatch.setattr(
-        type(service),
-        "_call_external_mcp_write_handler",
-        lambda *_args: {"ok": True, "status": "applied", "verified": True, "committed": True},
-    )
+    create_checkpoint = service._create_pre_write_checkpoint
+
+    def checkpoint(_service, *args, **kwargs):
+        assert source.read_bytes() == b"original generated asset" and not target.exists()
+        result = create_checkpoint(*args, **kwargs)
+        assert result["ok"] is True
+        checkpoints.append(result["id"])
+        return result
+
+    monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", checkpoint)
     executed = service.execute_prepared_external_mcp_write(prepared)
-    assert executed["ok"] is True
+    assert executed["status"] == "done", executed
+    assert target.read_bytes() == b"original generated asset"
+    assert target.with_suffix(".asset.meta").read_text(encoding="utf-8") == "guid: " + row["expectedGuid"]
+    assert not source.exists() and not source.with_suffix(".asset.meta").exists()

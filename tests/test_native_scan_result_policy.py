@@ -167,8 +167,10 @@ def test_native_planner_fixture_accepts_only_the_exact_policy_message():
         fixture.persist_request_context([*fixture.messages(), policy_message()])
 
 
-def test_budgeted_history_helper_keeps_the_exact_policy_message():
+def test_budgeted_history_helper_keeps_the_exact_policy_message(tmp_path):
     policy = policy_message()
     history = [{"role": "user", "content": "inspect"}, policy]
-    request = {"messages": [*history, {"role": "system", "content": "Current runtime state (data): {}"}]}
+    gateway, _, _ = setup_gateway(tmp_path, [])
+    turn = NativePlannerFixture(history)
+    request = native_request(gateway.runtime_planner, turn, tmp_path)
     assert budgeted_request_history(request) == history

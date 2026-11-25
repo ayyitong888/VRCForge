@@ -103,7 +103,8 @@ def test_unapproved_requests_do_not_expire_scans(fixture, status):
     approval_id = requested["approval"]["id"]
     if status == "rejected":
         owner.reject(approval_id)
-    assert owner.apply_approved({"approvalId": approval_id})["status"] == status
+    receipt = owner.apply_approved({"approvalId": approval_id})
+    assert receipt["status"] == ("denied" if status == "rejected" else "awaiting_approval")
     assert events == []
     assert "expired" not in store.lookup("session", "before", str(project), before["resultRef"])
 
@@ -291,7 +292,7 @@ def test_scene_save_no_change_preserves_scan_through_checkpoint_prepare(fixture)
     owner.approve(approval_id)
     applied = owner.apply_approved({"approval_id": approval_id})
 
-    assert applied["ok"] is True
+    assert applied["status"] == "done"
     assert store.lookup("session", "before-checkpoint", str(project), before["resultRef"]) == {
         "step": {
             "id": "scan",
@@ -370,7 +371,7 @@ def test_failed_checkpoint_gate_never_invalidates(fixture, monkeypatch):
     owner.approve(approval_id)
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint",
                         lambda *_args: {"ok": False, "error": "checkpoint unavailable"})
-    assert owner.apply_approved({"approvalId": approval_id})["ok"] is False
+    assert owner.apply_approved({"approvalId": approval_id})["status"] == "not_executed"
     assert events == []
 
 
@@ -407,7 +408,7 @@ def test_read_only_checkpoint_prepare_failure_blocks_archive_and_write(fixture, 
                                           "arguments": {"projectPath": str(project)}})
     owner.approve(request["approval"]["id"])
     result = owner.apply_approved({"approvalId": request["approval"]["id"]})
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert result["checkpoint"]["blocking"] is True
     assert result["checkpoint"]["status"] == "failed"
     assert result["checkpoint"]["unityPrepare"]["ok"] is False

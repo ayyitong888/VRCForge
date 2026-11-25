@@ -18,7 +18,7 @@ def load_skill(package: str):
 
 def test_hairstyle_existing_design_is_preserved_and_new_design_is_user_confirmed():
     package = load_skill("vrcforge-avatar-hairstyle")
-    assert package["manifest"]["version"] == "1.0.3"
+    assert package["manifest"]["version"] == "1.0.5"
     text = "\n".join((package["skill"], package["guide"]))
     contract = package["workflow"]["communityContract"]
     assert "existingProjectDesign" in contract
@@ -40,7 +40,7 @@ def test_hairstyle_existing_design_is_preserved_and_new_design_is_user_confirmed
 
 def test_accessory_existing_design_is_preserved_and_new_design_is_user_confirmed():
     package = load_skill("vrcforge-avatar-accessory-switch")
-    assert package["manifest"]["version"] == "1.0.2"
+    assert package["manifest"]["version"] == "1.0.9"
     text = "\n".join((package["skill"], package["guide"]))
     contract = package["workflow"]["communityContract"]
     assert contract["existingProjectDesign"] == "preserve_observed_parameters_menu_paths_and_animation_timing"
@@ -53,4 +53,12 @@ def test_accessory_existing_design_is_preserved_and_new_design_is_user_confirmed
     assert "target bone" in text and "PhysBone" in text and "collider" in text
     assert "Bone Proxy" in text and "constraint" in text
     assert "OFF 空 Motion" in text and "证实其中有错误" in text
-    assert all(step.get("conditional") for step in package["workflow"]["steps"] if step["writes"])
+    for step in package["workflow"]["steps"]:
+        if not step["writes"]:
+            continue
+        if step["name"] == "clean_linked_menu_parameters_and_fx_only_for_requested_removal":
+            assert step["when"] == ("the user removes a menu control, parameter, or its function; "
+                                    "follow linkedRemoval within the same requested scope")
+            assert step["runtimeApprovalRequired"] is True
+        else:
+            assert step["conditional"]

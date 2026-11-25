@@ -84,14 +84,14 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
         return gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
     ephemeral = apply(False)
-    assert ephemeral["ok"] is True
+    assert ephemeral["status"] == "pending"
     assert ephemeral["result"]["saved"] is False
     assert ephemeral["result"]["pending"] is True
     assert checkpoint_calls == []
     assert unity_calls[-1][3] is False
 
     persisted = apply(True)
-    assert persisted["ok"] is True
+    assert persisted["result"]["active"] is False
     assert persisted["result"]["saved"] is True
     assert persisted["result"]["pending"] is False
     assert checkpoint_calls == [True]
@@ -109,7 +109,11 @@ def test_toggle_schema_and_descriptions_reach_internal_and_external_agents():
     for name in ("vrcforge_toggle_scene_object", "vrcforge_set_gameobject_active"):
         assert name in external
         assert name in internal
-        assert external[name]["inputSchema"] == internal[name]["inputsSchema"]
+        from agent_gateway import _external_project_input_schema
+        public_schema = external[name]["inputSchema"]
+        assert public_schema == _external_project_input_schema(name, internal[name]["inputsSchema"])
+        assert "projectPath" in public_schema["required"]
+        assert public_schema["properties"]["projectPath"]["minLength"] == 1
         description = external[name]["description"]
         assert "When to use:" in description
         assert "When NOT to use:" in description

@@ -123,7 +123,7 @@ def test_http_gateway_interleaved_sessions_keep_current_state_and_share_history(
             b = (await post("server/discover")).headers["Mcp-Session-Id"]
             first = (await post("tools/call", a, name=name, arguments={})) .json()["result"]["structuredContent"]
             second = (await post("tools/call", b, name=name, arguments={})) .json()["result"]["structuredContent"]
-            assert first["ok"] and second["ok"]
+            assert first["status"] == second["status"] == "ok"
             for session, own, other in ((a, first, second), (b, second, first)):
                 listed = (await post("resources/list", session)).json()["result"]["resources"]
                 uris = {r["uri"] for r in listed}

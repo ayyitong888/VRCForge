@@ -1,23 +1,31 @@
 """Registered interrupted-recovery callers reject contradictory exact selectors."""
-from types import SimpleNamespace
+from dataclasses import replace
 from unittest.mock import Mock
 import pytest
 import dashboard_server as d
 import agent_checkpoint_recovery as domain
-from agent_gateway import AgentGatewayError
+from agent_gateway import AgentGateway, AgentGatewayError
 
 TOOLS=['vrcforge_resolve_interrupted_apply_recovery','vrcforge_preview_interrupted_apply_recovery','vrcforge_export_interrupted_apply_incident_bundle']
 
 @pytest.fixture
 def ports(tmp_path,monkeypatch):
- svc=d.AGENT_GATEWAY.checkpoint_recovery
- records=[{'id':'A','checkpointId':'CA','status':'applying'},{'id':'B','checkpointId':'CB','status':'applying'}]
- finish=Mock(side_effect=lambda r,**k:{**r,**k});write=Mock(wraps=domain.atomic_write_json);preview=Mock(return_value={'ok':True})
- monkeypatch.setattr(domain.AgentCheckpointRecoveryService,'_coalesced_apply_recoveries',lambda self,**kw:records)
- monkeypatch.setattr(domain.AgentCheckpointRecoveryService,'preview_restore_checkpoint',lambda self,p:preview(p))
- monkeypatch.setattr(svc,'_ports',SimpleNamespace(approval=SimpleNamespace(apply_recovery_blocks_writes=lambda r:r['status']=='applying',finish_apply_recovery=finish),recent_audit_logs=lambda **k:[],audit_dir=lambda:tmp_path,append_audit=Mock()))
- monkeypatch.setattr(domain,'atomic_write_json',write)
- return records,finish,write,preview
+ gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+ svc = gateway.checkpoint_recovery
+ monkeypatch.setattr(d.AGENT_GATEWAY, "_checkpoint_recovery_owner", svc)
+ records = [
+     {"id": "A", "checkpointId": "CA", "status": "applying", "updatedAt": "2026-01-02"},
+     {"id": "B", "checkpointId": "CB", "status": "applying", "updatedAt": "2026-01-01"},
+ ]
+ for record in records:
+     svc._append_apply_recovery_entry(record)
+ finish = Mock(wraps=svc._ports.approval.finish_apply_recovery)
+ monkeypatch.setattr(svc, "_ports", replace(svc._ports, approval=replace(svc._ports.approval, finish_apply_recovery=finish)))
+ write = Mock(wraps=domain.atomic_write_json)
+ preview = Mock(return_value={"ok": True})
+ monkeypatch.setattr(type(svc), "preview_restore_checkpoint", lambda self, params: preview(params))
+ monkeypatch.setattr(domain, "atomic_write_json", write)
+ return records, finish, write, preview
 
 def call(name,args):
  if name==TOOLS[0]:return d.AGENT_GATEWAY._write_handlers[name].handler({'preview':False,**args})
@@ -46,5 +54,5 @@ def test_latest_and_consistent_exact_selectors_preserved(ports,name,args):
 
 def test_checkpoint_first_match_semantics_not_expanded(ports):
  records,finish,write,preview=ports
- records[1]['checkpointId']='CA'
+ d.AGENT_GATEWAY.checkpoint_recovery._append_apply_recovery_entry({**records[1], 'checkpointId': 'CA'})
  assert call(TOOLS[0],{'checkpointId':'CA'})['recovery']['id']=='A'

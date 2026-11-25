@@ -32,7 +32,10 @@ def test_applied_write_restores_result_after_restart_without_reexecution(tmp_pat
     with pytest.raises(ProcessStopped):
         run(gateway, tmp_path, message="Restore the preview")
     assert len(invoked) == 1
-    assert "private-fixture-secret" not in gateway.audit_log_path.read_text(encoding="utf-8")
+    from dashboard_server import redact_support_payload
+    audit = [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
+    assert "private-fixture-secret" not in json.dumps(redact_support_payload(audit))
+    assert any(entry.get("event") == "approval_applied" for entry in audit)
 
     for attempt in range(2):
         resumed, model, executed = _write_gateway_for_mode(tmp_path, [{"role": "assistant", "content": "Restoration recorded."}])
@@ -41,7 +44,7 @@ def test_applied_write_restores_result_after_restart_without_reexecution(tmp_pat
         replies = [m for m in messages if m.get("tool_call_id") == "wrist-cuffs"]
         assert len(replies) == 1
         restored = json.loads(replies[0]["content"])
-        assert restored["observations"][0]["outcome"]["status"] == "ok"
+        assert restored["observations"][0]["outcome"]["status"] == "pending"
         assert '"after":true' in restored["observations"][0]["observation"]
         assert '"saved":false' in restored["observations"][0]["observation"]
         later = next(m for m in messages if m.get("tool_call_id") == "later-proposal")
@@ -73,5 +76,5 @@ def test_pending_approval_restart_preserves_native_result_link_without_planner(t
     resumed, model, executed = _write_gateway_for_mode(tmp_path, [{"role": "assistant", "content": "Recorded."}])
     run(resumed, tmp_path, clientTurnId="manual-resume", message="Report the previous result")
     reply = next(m for m in model.requests[0]["messages"] if m.get("tool_call_id") == "manual-write")
-    assert json.loads(reply["content"])["observations"][0]["outcome"]["status"] == "ok"
+    assert json.loads(reply["content"])["observations"][0]["outcome"]["status"] == "done"
     assert not executed

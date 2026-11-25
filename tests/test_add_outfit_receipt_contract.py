@@ -20,7 +20,7 @@ def test_prefab_tools_support_exact_approval_receipts_without_renaming_tools():
     for field in ("approvedObjectReceiptNonce", "approvedContinuationTools", "continuationRegistered", "continuationConsumed"):
         assert field not in CRUD
     assert "VRCForgeApprovedObjectReceipt.Matches(p.targetGlobalObjectId, go)" in CRUD
-    for field in ("committed = true", 'commitState = "unknown"', "checkpointRecoveryRequired = true"):
+    for field in ("committed = true", 'commitState = restored ? "rolled_back" : "unknown"', "checkpointRecoveryRequired = !restored"):
         assert CRUD.count(field) >= 2
 
 

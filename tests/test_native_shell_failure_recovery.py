@@ -19,7 +19,10 @@ def test_normal_nonzero_exit_returns_failed_evidence_to_planner():
     result = prepared()
     assert result['terminalPlan'] is None
     assert result['completion']['status'] == 'failed'
-    assert result['completion']['outcome']['success'] is False
+    outcome = result["completion"]["outcome"]
+    assert outcome["status"] == "failed"
+    assert outcome["why"] == "The child process returned exit code 1."
+    assert outcome["next"]["action"] == "follow_instruction"
 
 
 def test_zero_exit_retains_successful_continuation():

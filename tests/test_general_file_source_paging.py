@@ -81,5 +81,8 @@ def test_search_pages_keep_privacy_and_incomplete_resource_truth(tmp_path):
     assert first["skipped_resource_limit"] == last["skipped_resource_limit"] == 1
     assert first["skipped_binary"] == last["skipped_binary"] == 1
     assert "credential-secret" not in str(first) + str(last)
-    redacted = search_text(tmp_path / "a.txt", "api_key", allowed_roots=[tmp_path / "a.txt"], max_count=1)
+    from dashboard_server import redact_support_payload
+    local = search_text(tmp_path / "a.txt", "api_key", allowed_roots=[tmp_path / "a.txt"], max_count=1)
+    assert local["matches"][0]["text"] == "api_key=private-secret"
+    redacted = redact_support_payload(local)
     assert "private-secret" not in str(redacted) and "[REDACTED]" in redacted["matches"][0]["text"]

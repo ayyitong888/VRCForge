@@ -33,7 +33,7 @@ def test_dispatch_receipt_is_recoverable_after_compaction_with_exact_execution_i
     assert native_handoff_operations(snapshot) == [{
         "kind": "execution", "id": "exec-1", "callId": "call-write", "tool": "unity_write",
         "state": "readback_pending", "actionId": "action-1", "outcomeStatus": "ok",
-        "operationKind": "write", "commitState": "pending", "readbackState": "pending", "executionId": "exec-1",
+        "operationKind": "write", "executionId": "exec-1",
     }]
     assert lookup_native_handoff_receipt(snapshot, "exec-1")["handoffReceipt"]["readbackState"] == "pending"
     assert lookup_native_handoff_receipt(snapshot, "not-owned") is None
@@ -55,8 +55,8 @@ def test_unconsumed_legacy_receipt_uses_exact_call_not_reused_action_id():
 def test_execution_metadata_comes_from_owner_receipt():
     assert native_handoff_receipt_fields({
         "result": {"requestTrace": {"executionId": "exec-real"}, "result": {"previewId": "preview-real"}},
-        "outcome": {"readbackState": "pending", "summary": "executionId=exec-untrusted"},
-    }) == {"executionId": "exec-real", "previewId": "preview-real", "readbackState": "pending"}
+        "outcome": {"persistenceState": "pending", "summary": "executionId=exec-untrusted"},
+    }) == {"executionId": "exec-real", "previewId": "preview-real", "persistenceState": "pending"}
 
 
 def test_durable_archive_receipt_retains_scope_and_readback_without_recovery_slice():
@@ -66,10 +66,12 @@ def test_durable_archive_receipt_retains_scope_and_readback_without_recovery_sli
     result_ref = "result_" + "e" * 32
     response = receipt("call-write", "action-1", tool="vrcforge_write", commitState="complete",
                        readbackState="verified", resultRef=result_ref)
-    rows = native_handoff_operations({"handoffArchive": {"old:1": {"source": "tool", "text": json.dumps([call, response])}}})
-    row, = rows
+    snapshot = {"handoffArchive": {"old:1": {"source": "tool", "text": json.dumps([call, response])}}}
+    row, = native_handoff_operations(snapshot)
     assert row["scopeId"] and row["selectors"] == {"assetPath": "Assets/Exact"}
-    assert row["readbackState"] == "verified" and row["resultRef"] == result_ref
+    assert row["resultRef"] == result_ref
+    archived_receipt = lookup_native_handoff_receipt(snapshot, row["id"])
+    assert archived_receipt["handoffReceipt"]["readbackState"] == "verified"
 
 
 def test_recorded_correction_binds_the_failed_call_and_exact_result_reference():

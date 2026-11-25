@@ -35,13 +35,16 @@ def test_invalid_receipt_gets_one_correction_opportunity(tmp_path, count):
         assert current["messages"][:len(retained)] == retained
 
 
-def test_second_invalid_provider_receipt_still_stops(tmp_path):
+def test_rejected_batches_only_dispatch_the_later_corrected_read(tmp_path):
     gateway, model, invoked = setup_gateway(tmp_path, [invalid_batch("first", 3),
-        invalid_batch("second", 2), corrected("unreachable"), finish])
+        invalid_batch("second", 2), corrected("valid"), finish])
     result = run(gateway, tmp_path, maxAgenticTurns=10)
-    assert result["plan"]["nextStep"] == "planner_failed"
-    assert len(model.requests) == 2
-    assert not invoked
+    assert result["plan"]["nextStep"] == "done"
+    assert len(model.requests) == 4
+    assert [args["path"] for args in invoked] == ["valid.txt"]
+    errors = [step for step in result["steps"] if step.get("kind") == "planner_validation"]
+    assert len(errors) == 5
+    assert all(step["issues"][0]["code"] == "tool_not_visible" for step in errors)
 
 
 def test_successful_correction_resets_receipt_budget(tmp_path):

@@ -521,12 +521,15 @@ def nsi_sources():
 
 def test_installer_sources_record_and_reuse_the_configurable_data_root():
     for source in nsi_sources():
-        assert 'WriteRegStr HKCU "Software\\VRCForge" "DataDir" "$DataDir"' in source
-        assert 'ReadRegStr $R0 HKCU "Software\\VRCForge" "DataDir"' in source
+        assert '!include "VRCForge_InstallFinalization.nsh"' in source
+        assert "!insertmacro VrcForgeFinishInstallation" in source
+        finalization = (NSI_OFFLINE_PATH.parent / "VRCForge_InstallFinalization.nsh").read_text(encoding="utf-8")
+        assert 'WriteRegStr HKCU "Software\\VRCForge" "DataDir" "$DataDir"' in finalization
+        assert 'ReadRegStr $R0 HKCU "Software\\VRCForge" "DataDir"' in finalization
         assert 'ReadRegStr $DataDir HKCU "Software\\VRCForge" "DataDir"' in source
-        assert "Goto data_dir_resolved" in source
+        assert "Goto data_dir_resolved" in finalization
         for subdir in ("config", "logs", "artifacts", "backups"):
-            assert f'CreateDirectory "$DataDir\\{subdir}"' in source
+            assert f'CreateDirectory "$DataDir\\{subdir}"' in finalization
 
 
 def test_installer_sources_prefill_the_default_data_root_rule():
@@ -562,7 +565,7 @@ def test_installer_sources_uninstall_deletes_data_root_only_when_checked():
         assert 'DeleteRegValue HKCU "Software\\VRCForge" "DataDir"' in source
         assert "${NSD_SetState} $ClearUserDataCheckbox ${BST_UNCHECKED}" in source
         assert 'RMDir /r "$DataDir"' in source
-        for text in ("同时删除个人数据", "同時刪除個人資料", "個人データも削除する", "Also delete personal data"):
+        for text in ("同时删除个人数据", "同時刪除個人資料", "個人データと既知プロジェクトのチャット履歴も削除する", "Also delete personal data"):
             assert text in source
 
 

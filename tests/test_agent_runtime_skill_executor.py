@@ -105,9 +105,9 @@ def test_gateway_and_subagents_share_one_least_authority_runtime_skill_owner(tmp
     assert not hasattr(gateway, "_execute_skill_package")
     assert not hasattr(gateway, "_execute_skill_entrypoint")
     handler = dashboard_server.SUB_AGENT_COLLABORATION._registry.handlers["project_index_review"]
-    assert dashboard_server.AGENT_GATEWAY.runtime_skills in {
-        cell.cell_contents for cell in (handler.__closure__ or ())
-    }
+    from sub_agent_collaboration_service import SubAgentExecutionPorts
+    ports, = (cell.cell_contents for cell in handler.__closure__ if isinstance(cell.cell_contents, SubAgentExecutionPorts))
+    assert ports.execute == dashboard_server.AGENT_GATEWAY.runtime_skills.execute
     assert {field.name for field in fields(AgentRuntimeSkillExecutorPorts)} == {
         "ensure_config",
         "tool_for_name",
@@ -130,6 +130,7 @@ def test_gateway_and_subagents_share_one_least_authority_runtime_skill_owner(tmp
         "direct_categories",
         "direct_write_tools",
         "request_supervised_write",
+        "pending_approval",
     }
 
 
@@ -216,8 +217,7 @@ def test_runtime_result_preserves_executable_arguments_and_directory_cursor(tmp_
         "maxCount": 60,
     }
 
-    # RED: the former runtime wiring used the UI/audit redactor, shortening
-    # the actual handler cursor before returning it to the model.
+    # Both local projections preserve the absolute paths needed for the next page.
     red_executor, _red_events = make_executor(tools={tool.name: tool})
     red_executor._ports = replace(
         red_executor._ports,
@@ -226,29 +226,29 @@ def test_runtime_result_preserves_executable_arguments_and_directory_cursor(tmp_
     )
     red_result = red_executor.execute(tool.name, params, "agent")
     red_cursor = red_result["result"]["nextRequest"]["arguments"]
-    assert red_cursor["path"] == project.name
-    assert red_cursor["projectPath"] == project.name
-    with pytest.raises(PermissionError, match="exactly one authorized root"):
-        registered.handler({**red_cursor, "_generalAllowedRoots": allowed_roots})
+    assert red_cursor["path"] == red_cursor["projectPath"] == str(project.resolve())
+    assert registered.handler({**red_cursor, "_generalAllowedRoots": allowed_roots})["offset"] == 60
+    with pytest.raises(PermissionError):
+        registered.handler({**red_cursor, "_generalAllowedRoots": [str(other_root.resolve())]})
 
     # GREEN: the runtime executor uses shape-preserving secret redaction,
     # then the normal result contract/view and planner observation expose
     # a callable absolute cursor without host-owned authorization roots.
     executed = executor.execute(tool.name, params, "agent")
-    assert executed["ok"] is True
+    assert executed["outcome"]["status"] == "truncated"
     runtime_page = executed["result"]
     cursor = runtime_page["nextRequest"]["arguments"]
     assert cursor["path"] == str(project.resolve())
     assert cursor["projectPath"] == str(project.resolve())
     assert "_generalAllowedRoots" not in cursor
     outcome = normalize_agent_tool_result(
-        {"status": "succeeded", "result": runtime_page},
+        executed,
         fallback_summary="directory page",
         write=False,
     )
     observation = RuntimePlannerService._llm_loop_step_observation(
         object.__new__(RuntimePlannerService),
-        {"tool": tool.name, "status": "succeeded", "actionId": "synthetic", "result": runtime_page, "outcome": outcome},
+        {"tool": tool.name, "status": executed["status"], "actionId": "synthetic", "result": runtime_page, "outcome": outcome},
     )
     evidence = json.loads(observation.split("; readEvidence=", 1)[1])
     model_cursor = evidence["nextRequest"]["arguments"]
@@ -278,14 +278,18 @@ def test_runtime_redaction_preserves_pending_protocol_and_filters_host_and_secre
     display = redact_sensitive(source)
 
     assert runtime["arguments"]["path"] == r"C:\workspace\Avatar"
-    assert runtime["arguments"]["token"] == "<redacted>"
-    assert runtime["arguments"]["authorization"] == "<redacted>"
+    from diagnostic_privacy import redact_public_evidence
+    assert runtime["arguments"]["token"] == source["arguments"]["token"]
+    assert runtime["arguments"]["authorization"] == source["arguments"]["authorization"]
+    exported = str(redact_public_evidence(runtime))
+    assert "top-secret" not in exported and "abc.def" not in exported
     assert "_generalAllowedRoots" not in runtime["arguments"]
     assert "_generalAllowedRoots" not in runtime
     assert runtime["_mcp_status"] == "pending"
     assert runtime["_mcp_job"]["status"] == "pending"
     assert "_nativeReadObservation" not in runtime
-    assert display["arguments"]["path"] == "Avatar"
+    assert display["arguments"]["path"] == source["arguments"]["path"]
+    assert source["arguments"]["path"] not in exported
 
 
 def test_direct_tool_result_contract_rejects_inner_failure_and_unverified_completion() -> None:

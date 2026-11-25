@@ -56,7 +56,8 @@ def test_context_appends_once_without_rewriting_earlier_messages():
 def test_actual_gateway_persists_context_once(tmp_path):
     from tests.test_native_runtime_gateway import setup_gateway, run, call, finish
     gateway, model, _ = setup_gateway(tmp_path, [call('read', 'vrcforge_read_text_file', {'path': 'a.txt'}), finish])
-    gateway.runtime_planner.complete_runtime_context_information = lambda *a, **kw: 'UNIQUE_RUNTIME_CONTEXT'
+    memory = gateway.create_agent_memory({"scope": "user", "kind": "fact", "text": "UNIQUE_RUNTIME_CONTEXT"})
+    assert memory["ok"] is True
     run(gateway, tmp_path)
     assert len(model.requests) == 2
     before = model.requests[0]['messages'][:-1]

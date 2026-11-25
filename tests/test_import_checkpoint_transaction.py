@@ -59,7 +59,7 @@ def test_approved_import_persists_created_file_witness_and_restores_exact_scope(
     approval = created['approval']['id']
     service.approve(approval)
     result = service.apply_approved({'approval_id': approval})
-    assert result['ok'] is True, result
+    assert result["status"] == "done", result
     checkpoint = result['checkpoint']
     assert checkpoint['checkpointScope']['kind'] == 'unity_project_asset_footprint'
     assert checkpoint['archiveFiles'] == []

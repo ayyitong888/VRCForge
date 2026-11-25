@@ -375,7 +375,8 @@ def test_receipt_pipeline_accepts_verified_in_memory_writes_and_fails_closed_on_
         normalize_agent_tool_result(in_memory_raw, fallback_summary="Set active in memory", write=True),
         verification_profile="persisted_scene_write",
     )
-    assert verified_outcome["status"] == "ok", verified_outcome
+    assert verified_outcome["status"] == "done", verified_outcome
+    assert verified_outcome["readback"] == in_memory_raw["readback"]
 
     unverified_raw = {
         "ok": True,
@@ -394,18 +395,19 @@ def test_receipt_pipeline_accepts_verified_in_memory_writes_and_fails_closed_on_
         normalize_agent_tool_result(unverified_raw, fallback_summary="Unverified write", write=True),
         verification_profile="persisted_scene_write",
     )
-    assert rejected_outcome["status"] != "ok"
+    assert rejected_outcome["status"] == "pending", rejected_outcome
+    assert rejected_outcome["next"]["action"] == "follow_instruction"
 
     normalized = normalize_agent_tool_result(in_memory_raw, fallback_summary="Scene edit in memory", write=True)
-    assert normalized["status"] == "ok"
-    assert normalized["readbackState"] == "verified"
-    assert normalized["targetEffectVerified"] is True
+    assert normalized["status"] == "done"
+    assert normalized["readback"] == in_memory_raw["readback"]
     assert normalized["persistenceState"] == "in_memory"
     native_fields = native_success_receipt({"kind": "write", "result": in_memory_raw, "outcome": normalized})
     assert "readbackEvidence" in native_fields
 
     normalized_unverified = normalize_agent_tool_result(unverified_raw, fallback_summary="Unverified write", write=True)
-    assert normalized_unverified["targetEffectVerified"] is False
+    assert normalized_unverified["status"] == "pending"
+    assert "readback" not in normalized_unverified
 
     accepted = agent_progress_evidence.accepted_receipt(
         "vrcforge_set_property",
@@ -427,7 +429,7 @@ def test_receipt_pipeline_accepts_verified_in_memory_writes_and_fails_closed_on_
         status="applied",
     ) is None
 
-    ext_facts = canonical_result_facts([in_memory_raw], success=True, status="ok", write=True)
+    ext_facts = canonical_result_facts([in_memory_raw], success=True, status="done", write=True)
     assert ext_facts["persistenceState"] == "in_memory"
 
     gateway = AgentGateway(tmp_path / "app" / "config.json", tmp_path / "app" / "audit")
@@ -450,7 +452,8 @@ def test_receipt_pipeline_accepts_verified_in_memory_writes_and_fails_closed_on_
             "mutationApplied": True,
         },
     )
-    assert projected["ok"] is True
+    assert projected["status"] == "done"
+    assert projected["outcome"]["readback"] == in_memory_raw["readback"]
     assert projected["persistenceState"] == "in_memory"
     assert projected["inMemoryReadback"] is True
     assert projected["readbackVerified"] is True

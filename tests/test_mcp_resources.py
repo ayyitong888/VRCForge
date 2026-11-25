@@ -246,4 +246,5 @@ def test_operation_resource_resolves_to_persisted_receipt_without_inventing_stat
     assert captured["resourceType"] == "operation_receipt"
     assert captured["sourceMode"] == source_mode
     assert captured["data"]["operationId"] == "property-operation"
-    assert captured["data"]["result"]["ok"] is succeeded
+    assert captured["data"]["result"]["status"] == response["status"]
+    assert captured["data"]["result"]["status"] == ("pending" if succeeded else "unknown")

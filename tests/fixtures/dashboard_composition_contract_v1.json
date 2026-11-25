@@ -5,21 +5,21 @@
     "runtimeCommit": "49aa5d1"
   },
   "routes": {
-    "count": 266,
+    "count": 273,
     "kinds": {
-      "APIRoute": 257,
+      "APIRoute": 264,
       "APIWebSocketRoute": 1,
       "Mount": 4,
       "Route": 4
     },
     "methods": {
       "DELETE": 6,
-      "GET": 74,
+      "GET": 75,
       "HEAD": 4,
-      "POST": 178,
+      "POST": 184,
       "PUT": 3
     },
-    "tableSha256": "e29cece5fd81b49931b4d573a5c74f8db11e790543f4ee7e63383328ceca0992",
+    "tableSha256": "4dc9fbe854f2280bb14b5775bf77dce7d01e31c15fc6d3db632a03f539f09e56",
     "items": [
       {
         "kind": "Route",
@@ -74,6 +74,22 @@
         "name": "runtime_artifacts",
         "path": "/runtime-artifacts",
         "methods": []
+      },
+      {
+        "kind": "APIRoute",
+        "name": "predict",
+        "path": "/api/app/chat/input-prediction",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "cancel",
+        "path": "/api/app/chat/input-prediction/cancel",
+        "methods": [
+          "POST"
+        ]
       },
       {
         "kind": "APIRoute",
@@ -221,6 +237,14 @@
       },
       {
         "kind": "APIRoute",
+        "name": "app_chat_title",
+        "path": "/api/app/chat-title",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "app_agent_runtime_message",
         "path": "/api/app/agent/message",
         "methods": [
@@ -269,8 +293,32 @@
       },
       {
         "kind": "APIRoute",
+        "name": "app_agent_resource_image",
+        "path": "/api/app/agent/resource-image",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "app_agent_resource_file",
+        "path": "/api/app/agent/resource-file",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "app_agent_runtime_runs",
         "path": "/api/app/agent/runs",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "app_agent_runtime_timeline",
+        "path": "/api/app/agent/runs/timeline",
         "methods": [
           "GET"
         ]
@@ -845,6 +893,14 @@
       },
       {
         "kind": "APIRoute",
+        "name": "write_single_chat",
+        "path": "/api/app/chats/single",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "app_session_handoff_send",
         "path": "/api/app/session-handoff/send",
         "methods": [
@@ -1357,6 +1413,14 @@
       },
       {
         "kind": "APIRoute",
+        "name": "app_resume_sub_agent",
+        "path": "/api/app/sub-agents/{task_id}/resume",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "app_merge_sub_agent",
         "path": "/api/app/sub-agents/{task_id}/merge",
         "methods": [
@@ -1565,6 +1629,38 @@
         "kind": "APIRoute",
         "name": "refresh_projects",
         "path": "/api/projects/refresh",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "desktop_create_project_options",
+        "path": "/api/projects/create-options",
+        "methods": [
+          "GET"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "desktop_create_unity_project",
+        "path": "/api/projects/create",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "desktop_register_project_managers",
+        "path": "/api/projects/register-managers",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
+        "name": "recycle_unity_project",
+        "path": "/api/projects/recycle",
         "methods": [
           "POST"
         ]
@@ -2106,8 +2202,8 @@
     ]
   },
   "openApi": {
-    "pathCount": 231,
-    "schemaCount": 133,
+    "pathCount": 232,
+    "schemaCount": 137,
     "schemaNames": [
       "AdjustmentCheckpointCreateRequest",
       "AdjustmentCheckpointOverwriteRequest",
@@ -2159,6 +2255,9 @@
       "CameraVector3",
       "ChatAttachmentUploadBeginRequest",
       "ChatAttachmentUploadFinishRequest",
+      "ChatResourceFileRequest",
+      "ChatResourceImageRequest",
+      "ChatTitleRequest",
       "ChatTranscriptsRequest",
       "ClothingApplyFxRequest",
       "ClothingToggleRequest",
@@ -2215,6 +2314,7 @@
       "ShaderTuningPresetDuplicateRequest",
       "ShaderTuningPresetRenameRequest",
       "ShaderVisionReviewRequest",
+      "SingleChatTranscriptRequest",
       "SkillPackageBlockRequest",
       "SkillPackageExportRequest",
       "SkillPackagePathRequest",
@@ -2225,6 +2325,7 @@
       "SubAgentCreateRequest",
       "SubAgentHandoffAckRequest",
       "SubAgentMergeRequest",
+      "SubAgentResumeRequest",
       "SupportBundleRequest",
       "TuningLocksAiSelectRequest",
       "TuningLocksUpdateRequest",
@@ -2242,8 +2343,8 @@
       "VisionCaptureStatusRequest",
       "VisionConfigRequest"
     ],
-    "schemasSha256": "0b39a0cc89c6e35a3e6ff1d31254af37ec08280cb393ffc5ef679aa30e5b5063",
-    "sha256WithoutRuntimeVersion": "ec688fa7a7dc64cb37c6c1bac85f93c94c407f9961dada1d835a27773b954947"
+    "schemasSha256": "f0d5fae6a4f4f73e93da649303955c325fe6dbc7c609e29839751e7e4affd4c6",
+    "sha256WithoutRuntimeVersion": "9c45c848b780a5800d5066f33f93ecdb5e81673d478e0893fa22f025b1653f80"
   },
   "events": {
     "envelopeKeys": [
@@ -2254,6 +2355,7 @@
     "observedTypes": [
       "advancedSettings",
       "agentApprovals",
+      "agentConnection",
       "agentDesktopActions",
       "agentGoalBackground",
       "agentGoals",
@@ -2263,6 +2365,7 @@
       "agentPermission",
       "agentProgress",
       "agentQuestions",
+      "agentRecoveries",
       "agentRuntimeCancel",
       "agentRuntimeDelta",
       "agentRuntimeQueue",

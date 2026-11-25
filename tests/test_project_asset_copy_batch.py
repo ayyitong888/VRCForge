@@ -69,7 +69,8 @@ def test_copy_public_schema_is_conditional_and_bounded():
   schema=build(name)
   assert schema["properties"]["copies"]["maxItems"]==128
   assert schema["oneOf"][0]["required"]==["sourceAssetPath","destinationAssetPath"]
-  values=request();values["executionTarget"]={"schema":"vrcforge.execution_target.v1","namespace":"test","scope":"project","project":{},"editor":{}}
+  values=request()
+  assert schema["required"] == ["projectPath"]
   jsonschema.validate(values,schema)
   values["sourceAssetPath"]="Assets/A.mat"
   with pytest.raises(jsonschema.ValidationError):jsonschema.validate(values,schema)

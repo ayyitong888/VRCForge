@@ -75,4 +75,6 @@ def test_preflight_still_rejects_write_tool_exposed_during_planning(tmp_path, mo
     })
     report = bridge.preflight()
     assert not report["ok"]
-    assert report["status"] == "external_tool_contract_not_ready"
+    assert report["status"] == "failed"
+    assert report["errorCode"] == "external_tool_contract_not_ready"
+    assert not report["readReady"] and not report["writeReady"]

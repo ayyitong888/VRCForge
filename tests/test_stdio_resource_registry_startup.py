@@ -59,6 +59,10 @@ def test_stdio_preflight_entrypoint_skips_registry_load(tmp_path):
     assert result.returncode == 0, result.stderr[-4000:]
     report = json.loads(result.stdout)
     assert report["ok"] is False
-    assert report["status"] == "gateway_token_missing"
-    assert report["commitState"] == "not_started"
+    assert report["status"] == "failed"
+    assert report["errorCode"] == "external_gateway_token_missing"
+    assert report["mutationStarted"] is False
+    assert report["committed"] is False
+    assert report["manifestToolCount"] == 0
+    assert report["runtimeOnline"] is False
     assert "Resource registry is busy or unavailable" not in result.stderr

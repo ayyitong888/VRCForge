@@ -200,7 +200,8 @@ def test_stage1_core_sources_keep_preview_nonmutating_and_identity_fail_closed()
     assert "inpaint" not in texture.casefold()
 
     assert handoff.index("if (p.preview ?? false)") < handoff.index("new GameObject(proxyName)")
-    assert "target.SetParent(proxy.transform, true)" in handoff
+    assert "Undo.SetTransformParent(target, proxy.transform, true," in handoff
+    assert "Undo.RevertAllDownToGroup(undoGroup)" in handoff
     assert "GlobalObjectIdentifierToObjectSlow" in handoff
     assert "was deleted, replaced, or recreated." in handoff
     assert "hierarchy path" not in handoff.casefold() or "never resolve by hierarchy path" in handoff.casefold()

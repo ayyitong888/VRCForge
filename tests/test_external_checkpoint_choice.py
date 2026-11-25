@@ -71,7 +71,7 @@ def test_external_explicit_choice_writes_without_checkpoint_and_records_quote(tm
     args = arguments(project, checkpointChoice={"mode": "skip", "quote": QUOTE})
     original = deepcopy(args)
     result = call(gateway, args)
-    assert result["ok"] is True, result
+    assert result["status"] == "done", result
     assert target.read_text(encoding="utf-8") == "after"
     assert calls == [arguments(project)]
     assert args == original
@@ -92,7 +92,7 @@ def test_external_explicit_choice_writes_without_checkpoint_and_records_quote(tm
 def test_external_choice_requires_explicit_nonempty_user_quote(tmp_path, choice):
     gateway, project, target, calls = fixture_gateway(tmp_path)
     result = call(gateway, arguments(project, checkpointChoice=choice))
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert calls == []
     assert target.read_text(encoding="utf-8") == "before"
 
@@ -101,7 +101,7 @@ def test_external_choice_requires_explicit_nonempty_user_quote(tmp_path, choice)
 def test_external_private_skip_flags_are_rejected(tmp_path, field):
     gateway, project, _, calls = fixture_gateway(tmp_path)
     result = call(gateway, arguments(project, **{field: True}))
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert calls == []
 
 
@@ -113,7 +113,7 @@ def test_external_omitted_choice_still_requires_checkpoint(tmp_path, monkeypatch
         return {"ok": False, "error": "fixture checkpoint unavailable"}
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint", unavailable)
     result = call(gateway, arguments(project))
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert checkpoint_calls == [True]
     assert calls == []
     assert target.read_text(encoding="utf-8") == "before"
@@ -123,7 +123,7 @@ def test_external_omitted_choice_still_requires_checkpoint(tmp_path, monkeypatch
 def test_noncheckpointed_write_does_not_claim_checkpoint_was_skipped(tmp_path):
     gateway, project, _, _ = fixture_gateway(tmp_path, checkpoint=False)
     result = call(gateway, arguments(project, checkpointChoice={"mode": "skip", "quote": QUOTE}))
-    assert result["ok"] is True, result
+    assert result["status"] == "done", result
     assert "checkpointSkipped" not in result
     assert not any(row.get("event") == "external_mcp_checkpoint_skipped_by_user" for row in events(gateway))
 
@@ -134,18 +134,18 @@ def test_external_confirmation_shows_quote_rejects_other_session_and_consumes_on
                         lambda *_: pytest.fail("explicit user choice must omit checkpoint"))
     args = arguments(project, checkpointChoice={"mode": "skip", "quote": QUOTE})
     proposal = call(gateway, args)
-    assert proposal["status"] == "user_confirmation_required", proposal
+    assert proposal["status"] == "awaiting_approval", proposal
     assert "No restore point" in proposal["message"] and QUOTE in proposal["message"]
     assert proposal["taskContext"]["checkpointUserPolicy"]["sourceQuote"] == QUOTE
     assert proposal["taskContext"]["checkpointUserPolicy"]["operationId"] == proposal["operationId"]
     assert proposal["rollbackAvailable"] is False
     confirmation = review_external_proposal(gateway, proposal)
     confirmed_args = {**args, "confirmation": confirmation}
-    assert call(gateway, confirmed_args, "external:other")["ok"] is False
+    assert call(gateway, confirmed_args, "external:other")["status"] == "denied"
     assert calls == []
-    assert call(gateway, confirmed_args)["ok"] is True
+    assert call(gateway, confirmed_args)["status"] == "done"
     assert target.read_text(encoding="utf-8") == "after"
-    assert call(gateway, confirmed_args)["ok"] is False
+    assert call(gateway, confirmed_args)["status"] == "denied"
     assert len(calls) == 1
 
 
@@ -187,7 +187,7 @@ def test_skipping_retained_checkpoint_preserves_handler_atomic_failure(tmp_path,
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint",
                         lambda *_: pytest.fail("explicit user choice must omit checkpoint"))
     result = call(gateway, arguments(project, checkpointChoice={"mode": "skip", "quote": QUOTE}))
-    assert result["ok"] is False
+    assert result["status"] == "unknown"
     assert len(calls) == 1
     assert target.read_text(encoding="utf-8") == "before"
     assert not target.with_suffix(".pending").exists()
@@ -204,13 +204,13 @@ def test_session_switch_persists_until_explicit_require_and_new_session_defaults
     assert second["checkpointSkipped"] is True
     assert second["sourceQuote"] == "Turn off checkpoints"
     fresh = call(gateway, arguments(project, value="fresh"), "external:fresh")
-    assert fresh["ok"] is True and fresh.get("checkpoint"), fresh
+    assert fresh["status"] == "done" and fresh.get("checkpoint"), fresh
     assert "checkpointSkipped" not in fresh
     enabled = call(gateway, arguments(project, checkpointChoice={"mode": "require", "quote": "Turn checkpoints back on"}))
-    assert enabled["ok"] is True and enabled.get("checkpoint"), enabled
+    assert enabled["status"] == "done" and enabled.get("checkpoint"), enabled
     assert "checkpointSkipped" not in enabled
     later = call(gateway, arguments(project, value="later"))
-    assert later["ok"] is True and later.get("checkpoint"), later
+    assert later["status"] == "done" and later.get("checkpoint"), later
     assert "checkpointSkipped" not in later
     assert target.read_text(encoding="utf-8") == "later"
     assert len(calls) == 5
@@ -221,9 +221,9 @@ def test_reenable_invalidates_pending_skip_confirmation(tmp_path):
     off_args = arguments(project, checkpointChoice={"mode": "skip", "quote": "Disable checkpoints"})
     off = call(gateway, off_args)
     on = call(gateway, arguments(project, checkpointChoice={"mode": "require", "quote": "Enable checkpoints"}))
-    assert on["status"] == "user_confirmation_required"
+    assert on["status"] == "awaiting_approval"
     result = call(gateway, {**off_args, "confirmation": review_external_proposal(gateway, off)})
-    assert result["ok"] is False
+    assert result["status"] == "denied"
     assert "re-enabled" in str(result)
     assert calls == []
 

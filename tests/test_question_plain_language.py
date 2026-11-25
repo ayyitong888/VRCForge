@@ -43,16 +43,16 @@ def test_actual_planner_request_guides_all_user_question_text(layer, native):
         prompt = model.requests[0]["instructions"]
     else:
         prompt = service()._build_llm_plan_prompt("Inspect the outfit", [], exposure_layer=layer)
-    assert "everyday language" in prompt
-    assert "ask_user and call_user" in prompt
-    assert "why the user's help is needed" in prompt
-    assert "exact visible names" in prompt
-    assert "diagnostic details" in prompt
-    assert "specific capability or permission gap" in prompt
-    assert "missing fact, preference, or decision" in prompt
-    assert "use the relevant tools to resolve factual uncertainty" in prompt
-    assert "If the user gives you a criterion, apply it yourself" in prompt
-    assert "reuse the existing confirmation card" in prompt
+    assert "Use plain language" in prompt
+    assert "Use ask_user for a missing decision only the user can supply" in prompt
+    assert "Set blocking=false and continue independent work" in prompt
+    assert "Wait before dependent actions" in prompt
+    assert "do every step an available tool can perform" in prompt
+    assert "If it needs approval, submit the tool request" in prompt
+    assert "Use call_user only for the specific action or judgment that requires the user" in prompt
+    assert "Keep questions short, specific and in the user's language" in prompt
+    assert "Reuse existing question and approval cards" in prompt
+    assert "ask again only for a distinct new decision" in prompt
 
 
 @pytest.mark.parametrize("tool", ["vrcforge_ask_user", "vrcforge_call_user"])

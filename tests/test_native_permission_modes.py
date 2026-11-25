@@ -248,7 +248,9 @@ def test_native_approved_prewrite_failure_resumes_planner_without_replaying_writ
     gateway, model, invoked = _write_gateway_for_mode(tmp_path, [
         call("phase-1", "vrcforge_runtime_action", {"action": "enter_execution"}),
         call("write-1", "fixture_write", {"projectRoot": str(tmp_path / "UnityProject"), "value": "retry"}),
-        {"role": "assistant", "content": decision},
+        call("prewrite-final", "vrcforge_runtime_action", {
+            "action": "reply", "reply": decision, "completion_claim": {"satisfied": False},
+        }),
     ], handler_result=failure)
     _set_mode(gateway, "approval")
 
@@ -260,8 +262,10 @@ def test_native_approved_prewrite_failure_resumes_planner_without_replaying_writ
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
     assert applied["status"] == "not_executed"
     assert applied["error"] == failure["error"]
-    assert applied["writeFailure"]["safeToRetry"] is True
+    assert applied["writeFailure"]["mutationStarted"] is False
     assert applied["writeFailure"]["checkpointRecoveryRequired"] is False
+    assert applied["next"]["action"] == "call_tool"
+    assert applied["next"]["tool"] != "fixture_write"
     resumed = gateway.resume_runtime_task_after_approval(approval, applied)
 
     assert len(model.requests) == 3

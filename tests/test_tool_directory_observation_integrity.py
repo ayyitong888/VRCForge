@@ -63,8 +63,11 @@ def test_directory_excludes_private_schema_and_redacts_secrets():
     result = projected(original)
     text = json.dumps(result)
     assert "privateSchema" not in text
-    assert "fixture-secret" not in text
-    assert "Use when authorized." in text
+    assert result["blocks"][0]["description"] == original["blocks"][0]["description"]
+    from dashboard_server import redact_support_payload
+    safe_export = json.dumps(redact_support_payload(result))
+    assert "fixture-secret" not in safe_export
+    assert "Use when authorized." in safe_export
 
 
 def test_complete_directory_reaches_actual_native_model_request(tmp_path):

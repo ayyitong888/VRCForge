@@ -71,7 +71,9 @@ def test_public_get_and_png_resource_preserve_probes(tmp_path, monkeypatch):
     import dashboard_server as ds
     from mcp_resource_registry import McpResourceRegistry
     from contextlib import nullcontext
-    request, receipt = complete_receipt(tmp_path / "latest")
+    core_root = tmp_path / "core"
+    monkeypatch.setattr(domain, "core_artifact_root", lambda: core_root)
+    request, receipt = complete_receipt(core_root)
     receipt.update(width=128, height=128, coreIdentity="fixed-core")
     receipt["rendererProbes"] = request["rendererProbes"] = probes()
     row = {**probes()[0], "rendererComponentIndex": 0, "rendererInstanceId": 42,

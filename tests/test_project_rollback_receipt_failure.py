@@ -22,14 +22,15 @@ def test_rollback_receipt_failure_preserves_current_catalog_and_retry(tmp_path, 
     target = tmp_path / 'settings.json'
     rid = 'receipt_failure_123456'
     before = {'version': 2, 'customProjects': [], 'hiddenPaths': []}
-    after = dict(before, customProjects=[{'path': 'retained-entry'}])
+    entry = {'path': str(tmp_path / 'retained-entry'), 'projectType': 'unity'}
+    after = dict(before, customProjects=[entry])
     before_bytes = json.dumps(before).encode()
     after_bytes = json.dumps(after).encode()
     target.write_bytes(after_bytes)
     receipt = {'receiptId': rid, 'status': 'active', 'kind': 'register_project'}
     if kind == 'lifecycle':
         service = ProjectLifecycleService(prefs_path=target, receipts_dir=receipts, template_roots=[])
-        receipt.update(schema=PROJECT_LIFECYCLE_RECEIPT_SCHEMA, prefsBefore=before,
+        receipt.update(schema=PROJECT_LIFECYCLE_RECEIPT_SCHEMA, projectPath=entry["path"], prefsBefore=before,
                        prefsAfterSha256=hashlib.sha256(_canonical_json_bytes(after)).hexdigest())
     else:
         service = ProjectCatalogRegistrationService(receipts_dir=receipts, catalog_paths={'vcc': [target]})

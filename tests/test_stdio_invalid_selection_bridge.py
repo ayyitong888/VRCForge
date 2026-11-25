@@ -24,7 +24,7 @@ def test_upstream_selection_error_only_translates_invalid_params(monkeypatch, tr
     result = request('tools/call', name='vrcforge_load_tool_block', arguments={'block':LEAF,'toolNames':['missing_tool']})
     if code == -32602 and http_status in (None, 400):
         value = result['result']['structuredContent']
-        assert value['status'] == 'invalid_tool_selection'
+        assert value['status'] == 'failed'
         assert value['error'] == message
         assert value['errorCode'] == 'external_tool_selection_invalid'
         assert value['mutationStarted'] is False and value['committed'] is False

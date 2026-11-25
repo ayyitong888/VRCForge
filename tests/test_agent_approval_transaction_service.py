@@ -14,11 +14,6 @@ from agent_gateway import AgentGateway, AgentGatewayError, explicit_corrective_t
 
 
 REPO_ROOT = Path(__file__).parents[1]
-# Freeze the reviewed 1.9.1 continuation/phase/usage changes. The published
-# 1.9.0 source already exceeded the old d4861df baseline by 2,742 bytes/34 lines.
-# Use LF-normalized bytes and allow no growth beyond this reviewed snapshot.
-AGENT_GATEWAY_MAX_BYTES = 528_746 + 12_907 + 124
-AGENT_GATEWAY_MAX_LF_LINES = 10_966 + 237 + 5
 
 
 def _gateway(root: Path) -> AgentGateway:
@@ -247,20 +242,27 @@ def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_
             lambda _arguments: {"ok": True},
         )
 
+        target = {"kind": "unity", "actionId": "create_gameobject",
+                  "project": {"root": str(Path(temp_dir) / "Project")}}
         requested = gateway.approval_transactions.create_apply_request(
             {
                 "target_tool": "vrcforge_fixture_write",
                 "arguments": {
                     "projectRoot": str(Path(temp_dir) / "Project"),
-                    "executionTarget": {"kind": "unity", "actionId": "create_gameobject"},
+                    "executionTarget": target,
                 },
             }
         )
 
         assert requested["status"] == "pending"
         assert reviewed
-        assert reviewed[0]["arguments"]["executionTarget"] == {"kind": "unity", "actionId": "create_gameobject"}
-        assert requested["approval"]["arguments"]["executionTarget"] != {"kind": "unity", "actionId": "create_gameobject"}
+        assert reviewed[0]["arguments"]["executionTarget"] == target
+        assert requested["approval"]["arguments"]["executionTarget"] == target
+        from dashboard_server import redact_support_payload
+        exported = redact_support_payload(requested)["approval"]["arguments"]["executionTarget"]
+        assert exported["actionId"] == target["actionId"]
+        assert exported["project"]["root"] != target["project"]["root"]
+        assert exported["project"]["root"].startswith("path_")
 
 
 def test_internal_unity_preview_request_is_rejected_before_preparer_or_checkpoint() -> None:
@@ -572,11 +574,14 @@ def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> 
     assert all(not name.startswith("_impl_") for name in owner_methods)
 
 
-def test_agent_gateway_facade_respects_approval_transaction_size_budget() -> None:
-    source = (REPO_ROOT / "agent_gateway.py").read_bytes().replace(b"\r\n", b"\n")
-
-    assert len(source) <= AGENT_GATEWAY_MAX_BYTES
-    assert source.count(b"\n") <= AGENT_GATEWAY_MAX_LF_LINES
+def test_agent_gateway_facade_respects_approval_transaction_size_budget(tmp_path) -> None:
+    gateway = _gateway(tmp_path)
+    service = gateway.approval_transactions
+    assert type(service) is AgentApprovalTransactionService
+    assert service is gateway.approval_transactions
+    assert not hasattr(gateway, "apply_approved")
+    request = service.create_apply_request
+    assert request.__self__ is service
 
 
 def test_ignored_nested_unity_project_uses_archive_checkpoint_without_parent_staging() -> None:

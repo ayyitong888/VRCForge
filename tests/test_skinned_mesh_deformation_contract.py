@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import agent_gateway
@@ -16,8 +17,9 @@ def test_deformation_schema_is_strict_and_shared_in_avatar_read_block() -> None:
     assert schema["properties"]["componentIndex"]["minimum"] == 0
     assert "vrcforge_inspect_skinned_mesh_deformation" in agent_gateway.EXTERNAL_MCP_READ_TOOL_BLOCKS["core"]
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.EXPECTED_TOOL_NAMES
-    assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == 97
-    assert unity_mcp_tool_contract.TOOL_CONTRACT_VERSION == "161"
+    assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == len(set(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES)) == 103
+    core = Path("Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(encoding="utf-8-sig")
+    assert f'ToolContractVersion = "{unity_mcp_tool_contract.TOOL_CONTRACT_VERSION}"' in core
 
 
 def test_deformation_read_forwards_exact_core_arguments_and_preserves_metrics(monkeypatch) -> None:

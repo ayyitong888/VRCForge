@@ -59,7 +59,7 @@ def test_real_bridge_offline_local_block_inventory_skips_revision_polls(monkeypa
         "params": {"name": "vrcforge_list_tool_blocks", "arguments": {}},
     })
     assert "error" not in response
-    assert response["result"]["structuredContent"]["ok"] is True
+    assert response["result"]["structuredContent"]["status"] == "ok"
     assert "resources/list" not in calls
     assert "prompts/list" not in calls
 

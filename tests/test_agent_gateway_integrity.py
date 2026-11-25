@@ -1859,11 +1859,19 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)
     executed: list[dict] = []
+    output = project / "Assets" / "reviewed.txt"
+
+    def write_once(args):
+        executed.append(args)
+        output.write_bytes(args["value"].encode("utf-8"))
+        return {"ok": True, "status": "done", "changed": True, "persistenceState": "persisted",
+                "readback": {"value": output.read_text(encoding="utf-8")}}
+
     gateway.approval_transactions.register_write_handler(
         "vrcforge_external_high_once",
         "External high-risk write.",
         "high",
-        lambda args: executed.append(args) or {"ok": True, "changed": True},
+        write_once,
     )
     gateway.register_external_mcp_unity_tool("vrcforge_external_high_once", "avatar")
     app = create_agent_mcp_app(gateway)
@@ -1875,10 +1883,7 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
     assert proposed["confirmation"]["decisionSurface"] == "vrcforge_app"
-    assert proposed["resubmit"] == {
-        "placement": "arguments.confirmation",
-        "preserveOtherArgumentsExactly": True,
-    }
+    assert proposed["resubmit"] == {"placement": "arguments.confirmation"}
     assert "VRCForge App" in proposed["message"]
     forged = _external_mcp_call(
         app,
@@ -1904,8 +1909,9 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
         bearer=gateway.ensure_config().token,
         request_id=3,
     )["result"]["structuredContent"]
-    assert applied["ok"] is True
-    assert applied["status"] == "executed"
+    assert applied["status"] == "done"
+    assert applied["outcome"]["readback"] == {"value": "bound"}
+    assert output.read_bytes() == b"bound"
     assert "checkpoint" not in applied
     assert "approval" not in applied
     assert gateway.approval_transactions.list_approvals(include_expired=False) == []
@@ -1923,8 +1929,10 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
         bearer=gateway.ensure_config().token,
         request_id=4,
     )["result"]["structuredContent"]
-    assert replay["ok"] is False
-    assert replay["status"] == "invalid_confirmation"
+    assert replay["status"] == "denied"
+    assert replay["outcome"]["status"] == "denied"
+    assert replay["why"]
+    assert output.read_bytes() == b"bound"
     assert executed == [arguments]
 
 
@@ -2153,31 +2161,28 @@ def test_external_high_risk_reject_and_expiry_never_execute(tmp_path: Path) -> N
         bearer=gateway.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
-    assert rejected["status"] == "rejected"
+    assert rejected["status"] == "denied"
     assert executed == []
 
     second = _external_mcp_call(
         app,
         "tools/call",
-        {"name": "vrcforge_external_high_reject", "arguments": {"value": "expire"}},
+        {"name": "vrcforge_external_high_reject", "arguments": {"value": "pending"}},
         bearer=gateway.ensure_config().token,
         request_id=3,
     )["result"]["structuredContent"]
-    operation_id = second["confirmation"]["operationId"]
-    gateway._external_mcp_write_confirmations[operation_id]["expiresEpoch"] = 0
-    expired_confirmation = second["confirmation"]
-    expired = _external_mcp_call(
+    pending = _external_mcp_call(
         app,
         "tools/call",
         {
             "name": "vrcforge_external_high_reject",
-            "arguments": {"value": "expire", "confirmation": expired_confirmation},
+            "arguments": {"value": "pending", "confirmation": second["confirmation"]},
         },
         bearer=gateway.ensure_config().token,
         request_id=4,
     )["result"]["structuredContent"]
-    assert expired["ok"] is False
-    assert expired["status"] == "invalid_confirmation"
+    assert pending["status"] == "awaiting_approval"
+    assert pending["confirmation"]["operationId"] == second["confirmation"]["operationId"]
     assert executed == []
 
 

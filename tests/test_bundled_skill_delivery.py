@@ -55,7 +55,7 @@ def test_fresh_normal_profile_loads_complete_guide_internally_and_external_promp
         "vrcforge_exit_skill",
     }.issubset(set(skill["allowedTools"]))
     result = gateway.runtime_skills.execute(delivery.SKILL_NAME, {}, "test")
-    assert result["ok"] and result["status"] == "loaded", result
+    assert result["status"] == "loaded", result
     assert result["execution"] == "agentic"
     context = gateway._runtime_skill_package_audit_context_locked(skill)
     assert context["distribution"] == "bundled"
@@ -96,7 +96,7 @@ def test_content_tamper_is_not_authorized_by_projection_marker(app_profile):
     target.mkdir(parents=True)
     target.joinpath("SKILL.md").write_text("---\nname: vrcforge-first-run-guide\ntitle: User copy\n---\nUnapproved replacement\n", encoding="utf-8")
     result = gateway.runtime_skills.execute(delivery.SKILL_NAME, {}, "test")
-    assert result["ok"] and result["status"] == "loaded"
+    assert result["status"] == "loaded"
     assert result["result"]["source"] == "builtin"
     assert "Unapproved replacement" not in result["result"]["instructions"]
     assert target.joinpath("SKILL.md").read_text(encoding="utf-8").endswith("Unapproved replacement\n")
@@ -128,7 +128,7 @@ def test_app_upgrade_uses_new_source_and_preserves_owned_old_projection(app_prof
     assert (old_projection / "SKILL.md").read_bytes() == old_bytes
     assert sentinel.read_text(encoding="utf-8") == "user-owned sentinel"
     replay = gateway.runtime_skills.execute(delivery.SKILL_NAME, {}, "upgrade-readback")
-    assert replay["ok"] and "Upgrade-only instruction." in replay["result"]["instructions"]
+    assert replay["status"] == "loaded" and "Upgrade-only instruction." in replay["result"]["instructions"]
     assert replay["result"]["supportFiles"]
     assert all(
         item["content"] == (upgraded / item["path"]).read_text(encoding="utf-8")

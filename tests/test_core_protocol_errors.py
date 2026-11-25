@@ -35,9 +35,27 @@ class Probe {
     const string descriptorProjectId = "project", descriptorInstanceId = "instance";
     static JObject ProtocolRangeResult() => new JObject();
     static JObject CoreInfoResult() => new JObject();
-    static JObject DiscoverResult() => new JObject();
+    static readonly object Gate = new object();
+    static int activeSessionPeerPid;
+    static string activeSessionPeerName;
+    static string CurrentSessionToken => "fixture-paired-session";
+    static string EnsureSessionToken() => CurrentSessionToken;
+    static bool IsSessionTokenAuthorized(string token) => token == CurrentSessionToken;
+    static void PersistSessionState(string token, int pid, string name) { }
+    static class Debug { internal static void Log(string message) { } }
+    private sealed class VRCForgeMcpPeerProcessEvidence {
+        internal int ProcessId;
+        internal string ProcessName;
+    }
+    static bool TryPairBackendPeer(TcpClient unused, out VRCForgeMcpPeerProcessEvidence peer) {
+        peer = new VRCForgeMcpPeerProcessEvidence { ProcessId = 111, ProcessName = "fixture-backend" };
+        return fixturePeerApproved;
+    }
+    static bool fixturePeerApproved;
+    static JObject DiscoverResult(string token, bool sessionResumed, VRCForgeMcpPeerProcessEvidence peerEvidence = null) =>
+        new JObject { ["sessionToken"] = token };
     static JObject ToolsListResult(bool modern, string layer) => new JObject();
-    static JObject InvokeTool(JObject p, TcpClient c, bool modern) => throw new Exception("Unexpected dispatch");
+    static JObject InvokeTool(JObject p, TcpClient c, VRCForgeMcpConnectionSession s, bool modern) => throw new Exception("Unexpected dispatch");
     static JObject ReadMcpWriteOperation(JObject p) => throw new Exception("Unexpected dispatch");
     static JObject Result(JToken id, JToken result, bool modern) =>
         new JObject { ["id"] = id, ["result"] = result };
@@ -102,9 +120,14 @@ class Probe {
         metadata = Metadata(); metadata[Binding]["instanceId"] = "other";
         Check(IsApplicationError(Request(metadata, "server/discover"), "core_project_binding_mismatch"), "instance binding still enforced");
         var session = new VRCForgeMcpConnectionSession();
+        Check(IsApplicationError(Request(Metadata(), "server/discover", session), "managed_peer_ineligible"),
+              "unpaired discovery stays rejected");
+        Check(IsApplicationError(Request(Metadata(), "tools/list", session), "core_discovery_required"),
+              "refused discovery cannot enable tools");
+        fixturePeerApproved = true;
         Check(Request(Metadata(), "server/discover", session)["result"] != null
               && Request(Metadata(), "tools/list", session)["result"] != null, "discovery admits normal requests");
         return failures == 0 ? 0 : 1;
     }
 }
-'''.replace("MEMBERS", members).replace("GUIDANCE", guidance), 12)
+'''.replace("MEMBERS", members).replace("GUIDANCE", guidance), 14)

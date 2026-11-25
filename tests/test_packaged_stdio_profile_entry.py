@@ -34,7 +34,7 @@ def test_packaged_entry_accepts_generated_profile_args_and_forwards_to_bridge(tm
     monkeypatch.setattr(stdio, "configure_utf8_stdio", lambda: None)
     observed = []
 
-    def check_bridge(bridge, **_kwargs):
+    def check_bridge(bridge, exposure_layer=None, **_kwargs):
         assert bridge.resolve_config_path() == profile.resolve()
         assert bridge.require_token() == "active-profile-fixture"
         assert bridge.start_runtime is False

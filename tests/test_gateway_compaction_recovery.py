@@ -141,7 +141,7 @@ def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
                 response = gateway.runtime_message({"message": "Recall the earlier facts",
                     "session_id": "recovery-reader", "compactionRecovery": [recovery]})
                 assert response["plan"]["nextStep"] == "done"
-                assert response["plan"]["taskCompletion"]["evidenceActionIds"] == [response["steps"][-1]["actionId"]]
+                assert response["plan"]["completionClaim"]["evidenceActionIds"] == [response["plan"]["task"]["actions"][-1]["actionId"]]
                 assert all(row["tool"] != "runtime_context_information" for row in response.get("steps", []))
         assert len(set(references)) == 2
     finally:
@@ -189,7 +189,7 @@ def test_gateway_state_has_one_bounded_catalog_and_all_twenty_entries_are_pageab
             response = gateway.runtime_message({"message": "Read the recovery catalog", "session_id": "catalog-reader",
                                                 "compactionRecovery": recoveries})
             assert response["plan"]["nextStep"] == "done"
-            assert response["plan"]["taskCompletion"]["evidenceActionIds"] == [response["steps"][-1]["actionId"]]
+            assert response["plan"]["completionClaim"]["evidenceActionIds"] == [response["plan"]["task"]["actions"][-1]["actionId"]]
         assert state_lengths and state_lengths[0] < 5000
     finally:
         fixture.tearDown()

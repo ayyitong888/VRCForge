@@ -39,6 +39,16 @@ def test_nonstream_terminal_status_before_dispatch(adapter_type, status, mode):
             assert json.loads(result.text) == action
         else:
             assert result.text == "probe result"
+    elif status == "incomplete":
+        result = adapter.send_request(request)
+        assert result.finish_reason == "length" and result.usage["total_tokens"] == 20
+        if mode == "planner":
+            assert result.text == ""
+            discarded, = result.truncation["discardedToolCalls"]
+            assert discarded["name"] == "vrcforge_plan_action"
+            assert json.loads(discarded["arguments"]) == action
+        else:
+            assert result.text == "probe result"
     else:
         with pytest.raises(ProviderResponseError, match="did not complete") as rejected:
             adapter.send_request(request)

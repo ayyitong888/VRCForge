@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_apply_blendshapes_reports_readback_and_saves_only_touched_scenes() -> None:
+def test_apply_blendshapes_reports_readback_and_marks_only_touched_scenes_dirty() -> None:
     source = (ROOT / "Assets/VRCForge/Editor/BlendshapeApplier.cs").read_text(
         encoding="utf-8"
     )
@@ -14,35 +14,31 @@ def test_apply_blendshapes_reports_readback_and_saves_only_touched_scenes() -> N
     assert write_index < readback_index
     assert "AssetDatabase.SaveAssets" not in source
     assert "EditorSceneManager.SaveOpenScenes" not in source
-    flush_index = source.index("Undo.FlushUndoRecordObjects();", readback_index)
-    scoped_loop_index = source.index("foreach (var scene in touchedScenes)", flush_index)
-    save_index = source.index("EditorSceneManager.SaveScene(scene)", scoped_loop_index)
-    assert readback_index < flush_index < scoped_loop_index < save_index
-    assert "if (!EditorSceneManager.SaveScene(scene) || scene.isDirty)" in source
+    dirty = source.index("EditorSceneManager.MarkSceneDirty(renderer.gameObject.scene);", readback_index)
+    journal = source.index("SceneMutationJournal.RecordBlendshapeWeights", dirty)
+    assert readback_index < dirty < journal
+    assert "EditorSceneManager.SaveScene(" not in source
+    assert "sceneSaved = false" in source and "persistedReadback = false" in source
     assert "before = applied.Select" in source
     assert "after = applied.Select" in source
-    assert "pending = !saveAssets" in source
-    assert 'note = saveAssets ? "已修改并落盘" : "已修改，尚未落盘"' in source
+    assert "pending = false" in source
+    assert 'note = SceneObjectCopyCore.SceneNotSavedNotice' in source
 
 
-def test_toggle_scene_object_uses_verified_save_and_keeps_pending_memory_readback() -> None:
-    source = (ROOT / "Assets/VRCForge/Editor/AvatarControlScanner.cs").read_text(
-        encoding="utf-8"
-    )
-    block = source[source.index("public static class SceneObjectToggler") :]
-
-    write_index = block.index("target.gameObject.SetActive(active);")
-    readback_index = block.index("var afterActive = target.gameObject.activeSelf;", write_index)
-    assert write_index < readback_index
-    assert "AssetDatabase.SaveAssets" not in block
-    assert "EditorSceneManager.SaveOpenScenes" not in block
-    assert "SetGameObjectActiveTool.HandleCommand" in block
-    assert "ComponentCrudCore.ResolveGameObject(normalized)" in block
-    assert "Undo.RecordObject(target.gameObject" in block
-    assert "before = beforeActive" in block
-    assert "after = afterActive" in block
-    assert "pending = !saveAssets" in block
-    assert 'note = saveAssets ? "已修改并落盘" : "已修改，尚未落盘"' in block
+def test_toggle_scene_object_delegates_and_reports_verified_in_memory_readback() -> None:
+    wrapper = (ROOT / "Assets/VRCForge/Editor/AvatarControlScanner.cs").read_text(encoding="utf-8")
+    wrapper = wrapper[wrapper.index("public static class SceneObjectToggler"):]
+    core = (ROOT / "Assets/VRCForge/Editor/Generic/UnityGameObjectCrud.cs").read_text(encoding="utf-8")
+    core = core[core.index("public static class SetGameObjectActiveTool"):]
+    assert "SetGameObjectActiveTool.HandleCommand" in wrapper
+    write = core.index("target.SetActive(active);")
+    assert core.index("Undo.RecordObject(target,") < write < core.index("readback.activeSelf != active", write)
+    assert "ReferenceEquals(readback, target)" in core
+    assert "EditorSceneManager.SaveScene(" not in core and "AssetDatabase.SaveAssets" not in wrapper
+    assert 'inMemory["before"] = inMemory["oldActive"]' in wrapper
+    assert 'inMemory["after"] = inMemory["newActive"]' in wrapper
+    assert 'inMemory["sceneSaved"] = false' in wrapper
+    assert 'inMemory["readbackVerified"]' in wrapper and "SceneNotSavedNotice" in wrapper
 
 
 def test_material_tuning_reports_adapter_memory_readback_without_changing_save_behavior() -> None:
@@ -77,11 +73,11 @@ def test_add_modular_avatar_component_reports_memory_state_without_adding_saveas
     assert "GlobalObjectId.GetGlobalObjectIdSlow(existingComponent)" in source
     assert "action=update cannot be combined with allowDuplicate=true." in source
     assert "action=update requires at least one field or reference assignment." in source
-    assert "pending = !sceneSaved" in source
-    assert 'note = sceneSaved ? "已修改并落盘" : "已修改，尚未落盘"' in source
+    assert "pending = false" in source and "inMemoryReadback = true" in source
+    assert "note = SceneObjectCopyCore.SceneNotSavedNotice" in source
 
 
-def test_instantiate_prefab_saves_and_verifies_persisted_scene_state() -> None:
+def test_instantiate_prefab_verifies_in_memory_scene_state() -> None:
     source = (
         ROOT / "Assets/VRCForge/Editor/Generic/UnityAssetPrefabCrud.cs"
     ).read_text(encoding="utf-8")
@@ -92,18 +88,18 @@ def test_instantiate_prefab_saves_and_verifies_persisted_scene_state() -> None:
     write_index = block.index("PrefabUtility.InstantiatePrefab")
     readback_index = block.index("var readbackInstance = ComponentCrudCore.ResolveGameObject(goPath);", write_index)
     assert write_index < readback_index
-    assert "ComponentCrudCore.SaveAndResolveScene(beforeScene)" in block
+    assert "ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)" in block
     assert "ResolveUniqueGameObject" in block
     assert "before = new" in block
     assert "after = new" in block
-    assert "sceneSaved = true" in block
-    assert "persistedReadback = true" in block
+    assert "sceneSaved = false" in block
+    assert "persistedReadback = false" in block
     assert "readbackVerified = true" in block
     assert "verified = true" in block
-    assert "readback = new { persisted = true, data = after }" in block
+    assert "readback = new { persisted = false, inMemory = true, data = after }" in block
     assert 'schema = "vrcforge.instantiate_prefab_receipt.v1"' in block
     assert "pending = false" in block
-    assert 'note = "已修改并落盘"' in block
+    assert 'note = SceneObjectCopyCore.SceneNotSavedNotice' in block
     assert 'commitState = "committed"' in block
 
 
@@ -116,7 +112,7 @@ def test_instantiate_prefab_preview_is_explicitly_non_mutating() -> None:
     assert 'commitState = "not_started"' in preview
 
 
-def test_unpack_prefab_saves_and_verifies_its_own_scene_state() -> None:
+def test_unpack_prefab_verifies_its_own_dirty_scene() -> None:
     source = (
         ROOT / "Assets/VRCForge/Editor/Generic/UnityAssetPrefabCrud.cs"
     ).read_text(encoding="utf-8")
@@ -128,7 +124,7 @@ def test_unpack_prefab_saves_and_verifies_its_own_scene_state() -> None:
     assert "before = new" in block
     assert "after = new" in block
     assert "pending = false" in block
-    assert "ComponentCrudCore.SaveAndResolveScene(beforeScene)" in block
+    assert "ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)" in block
     assert "SceneObjectCopyCore.ResolveUniqueGameObject" in block
-    assert "persistedReadback = true" in block
-    assert 'note = "Unpacked and saved to disk"' in block
+    assert "persistedReadback = false" in block
+    assert 'note = SceneObjectCopyCore.SceneNotSavedNotice' in block

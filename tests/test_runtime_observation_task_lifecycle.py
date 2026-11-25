@@ -46,7 +46,7 @@ def test_unrelated_or_unverified_poll_cannot_close_start(patch):
 
 def test_pending_approval_still_requires_user():
     value={'status':'pending','ok':True,'approval':{'id':'approval'}}
-    assert normalize_agent_tool_result(value,fallback_summary='approval',write=True)['status']=='needs_user_action'
+    assert normalize_agent_tool_result(value,fallback_summary='approval',write=True)['status']=='awaiting_approval'
 
 
 @pytest.mark.parametrize("ending", ["completed", "failed", "unavailable", "timeout"])

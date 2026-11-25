@@ -52,7 +52,7 @@ def test_external_mcp_exposes_general_read_leaf_and_binds_server_root(tmp_path: 
     )
     assert "projectPath" in descriptor["inputSchema"]["properties"]
     assert "absolute existing source workspace root" in descriptor["inputSchema"]["properties"]["projectPath"]["description"].lower()
-    assert "relative UTF-8 text file path" in descriptor["inputSchema"]["properties"]["path"]["description"]
+    assert "UTF-8 text or PDF file path under projectPath" in descriptor["inputSchema"]["properties"]["path"]["description"]
 
     result = gateway.call_external_mcp_tool(
         "vrcforge_read_text_file",
@@ -71,15 +71,14 @@ def test_external_mcp_general_read_rejects_missing_or_forged_scope(tmp_path: Pat
     with pytest.raises(AgentGatewayError, match="absolute projectPath"):
         gateway.call_external_mcp_tool("vrcforge_read_text_file", {"path": "note.txt"})
 
-    with pytest.raises(AgentGatewayError, match="server-owned"):
-        gateway.call_external_mcp_tool(
-            "vrcforge_read_text_file",
-            {
-                "projectPath": str(root.resolve()),
-                "path": "note.txt",
-                "_generalAllowedRoots": [str(tmp_path)],
-            },
-        )
+    forged = gateway.call_external_mcp_tool(
+        "vrcforge_read_text_file",
+        {"projectPath": str(root.resolve()), "path": "note.txt", "_generalAllowedRoots": [str(tmp_path)]},
+    )
+    assert forged["status"] == "failed"
+    assert forged["errorCode"] == "external_tool_arguments_invalid"
+    assert forged["errorDetails"]["toolRoutingStarted"] is False
+    assert "evidence" not in str(forged.get("result", {}))
 
     escaped = gateway.call_external_mcp_tool(
         "vrcforge_read_text_file",
@@ -141,8 +140,8 @@ def test_external_file_continuation_is_executable_without_rebuilding_paths(tmp_p
     parts = []
     for _ in range(30):
         result = gateway.call_external_mcp_tool("vrcforge_read_text_file", args)
-        assert result["ok"] is True
         body = result["result"]
+        assert result["status"] == ("truncated" if body["hasMore"] else "ok")
         parts.append(body["text"])
         if not body["hasMore"]:
             break
@@ -174,6 +173,7 @@ def test_external_read_keeps_observed_progress_and_followup(tmp_path, state):
         "completionKnown": False, "nextAction": continuation, "nextRequest": continuation,
     }, write=False)
     reply = gateway.call_external_mcp_tool(tool, {"projectPath": str(tmp_path), "path": "one.txt"})
-    assert reply["status"] == reply["readbackState"] == state
-    assert reply["operationStatus"] == state and reply["completionKnown"] is False
+    assert reply["status"] == ("truncated" if state == "partial" else "ok")
+    assert "readbackState" not in reply
+    assert reply["result"]["operationStatus"] == state and reply["result"]["completionKnown"] is False
     assert reply["nextAction"] == reply["nextRequest"] == continuation

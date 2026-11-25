@@ -1023,8 +1023,8 @@ def test_non_optimizer_apply_request_can_still_auto_approve(monkeypatch, tmp_pat
             }
         )
 
-        assert payload["ok"] is True
-        assert payload["status"] == "executed"
+        assert payload["status"] == "pending"
+        assert payload["outcome"]["status"] == "pending"
         assert payload["autoApproved"] is True
         assert payload["approval"]["status"] == "applied"
         assert len(calls) == 1
@@ -1082,8 +1082,8 @@ def test_full_permission_overrides_explicit_approval_with_checkpoint(monkeypatch
             }
         )
 
-        assert payload["ok"] is True
-        assert payload["status"] == "executed"
+        assert payload["status"] == "pending"
+        assert payload["outcome"]["status"] == "pending"
         assert payload["autoApproved"] is True
         assert payload["approval"]["status"] == "applied"
         assert payload["approval"].get("requiresExplicitApproval") is not True
@@ -1510,7 +1510,8 @@ def test_parameter_optimizer_entry_reprepares_then_runs_the_approved_canonical_w
     assert gateway.approval_transactions.approve(approval_id)["ok"] is True
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert applied["ok"] is True
+    assert applied["status"] == "pending"
+    assert "read back" in applied["why"].lower()
     assert checkpoint_roots == [project.resolve()]
     assert len(executed) == 1
     assert executed[0]["arguments"]["expectedPreviewDigest"] == "a" * 64
@@ -1750,7 +1751,7 @@ def test_vrc_get_install_rejects_unprepared_direct_execution(monkeypatch, tmp_pa
     )
 
     assert result["ok"] is False
-    assert "seal" in result["error"].lower()
+    assert result["error"] == "Prepared Unity execution payload is invalid."
     assert calls == []
 
 

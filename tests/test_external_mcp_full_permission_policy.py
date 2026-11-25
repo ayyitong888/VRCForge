@@ -22,6 +22,16 @@ def _gateway(tmp_path: Path, execution_mode: str) -> AgentGateway:
     return gateway
 
 
+def _local_edit(tool_name: str, project: Path) -> dict:
+    if tool_name == "vrcforge_scene_save":
+        return {"projectPath": str(project), "action": "save", "scenePath": "Assets/Main.unity"}
+    if tool_name == "vrcforge_restore_shader_tuning":
+        return {"projectPath": str(project), "avatarPath": "Avatar"}
+    if tool_name == "vrcforge_undo_blendshapes":
+        return {"projectPath": str(project), "avatar_path": "Avatar"}
+    return {"value": "local edit"}
+
+
 @pytest.mark.parametrize(
     "tool_name",
     [
@@ -53,11 +63,12 @@ def test_external_full_permission_executes_local_unity_writes_without_confirmati
     )
     gateway.register_external_mcp_unity_tool(tool_name, "avatar")
 
-    result = gateway.call_external_mcp_tool(tool_name, {"value": "local edit"})
+    arguments = _local_edit(tool_name, tmp_path)
+    result = gateway.call_external_mcp_tool(tool_name, arguments)
 
-    assert result["status"] == "executed"
+    assert result["status"] == "pending"
     assert "confirmation" not in result
-    assert executed == [{"value": "local edit"}]
+    assert executed == [arguments]
 
 
 def test_external_write_promotes_nested_core_receipt_facts(tmp_path: Path) -> None:
@@ -93,12 +104,12 @@ def test_external_write_promotes_nested_core_receipt_facts(tmp_path: Path) -> No
         {"value": 2},
     )
 
-    assert result["status"] == "executed"
+    assert result["status"] == "done"
     assert result["mutationStarted"] is True
     assert result["mutationApplied"] is True
-    assert result["commitState"] == "committed"
-    assert result["persistenceState"] == "persisted"
-    assert result["readbackState"] == "verified"
+    assert result["result"]["result"]["payload"]["data"]["commitState"] == "committed"
+    assert result["persistenceState"] == "handler_reported"
+    assert result["readbackEvidence"]["readback"] == result["readback"] == {"value": 2}
 
 
 @pytest.mark.parametrize("execution_mode", ["approval", "auto"])
@@ -125,9 +136,10 @@ def test_external_other_modes_preserve_high_risk_user_confirmation(
     )
     gateway.register_external_mcp_unity_tool(tool_name, "avatar")
 
-    result = gateway.call_external_mcp_tool(tool_name, {"value": "local edit"})
+    arguments = _local_edit(tool_name, tmp_path)
+    result = gateway.call_external_mcp_tool(tool_name, arguments)
 
-    assert result["status"] == "user_confirmation_required"
+    assert result["status"] == "awaiting_approval"
     assert result["confirmation"]["targetTool"] == tool_name
     assert executed == []
 
@@ -159,18 +171,27 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
     )
     gateway.register_external_mcp_unity_tool(tool_name, "avatar")
 
-    result = gateway.call_external_mcp_tool(tool_name, {"value": "protected"})
+    arguments = {"checkpointId": "checkpoint-probe", "preview": False}
+    if tool_name == "vrcforge_build_and_upload_avatar":
+        arguments = {
+            "projectPath": str(tmp_path), "avatarPath": "Avatar", "uploadMode": "update",
+            "buildType": "build_and_upload", "platforms": ["StandaloneWindows64"],
+            "metadata": {"mode": "preserve_remote"}, "thumbnail": {"mode": "keep"},
+            "expectedAvatarGlobalObjectId": "avatar-fixture", "expectedCurrentPipelineId": "avtr_fixture",
+            "expectedSdkUserId": "usr_fixture", "expectedPlatform": "StandaloneWindows64",
+        }
+    result = gateway.call_external_mcp_tool(tool_name, arguments)
 
     auto_in_full_permission = (
         tool_name == "vrcforge_build_and_upload_avatar"
         and execution_mode in {"roslyn_full_auto", "full_auto", "full_permission"}
     )
     if auto_in_full_permission:
-        assert result["status"] == "executed"
+        assert result["status"] == "pending"
         assert "confirmation" not in result
-        assert executed == [{"value": "protected"}]
+        assert executed == [arguments]
     else:
-        assert result["status"] == "user_confirmation_required"
+        assert result["status"] == "awaiting_approval"
         assert reason_fragment in result["reason"]
         assert executed == []
 
@@ -195,7 +216,7 @@ def test_full_permission_restore_auto_approves_only_bound_incident(monkeypatch, 
     unbound = gateway.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "other-checkpoint", "preview": False}
     )
-    assert unbound["status"] == "user_confirmation_required"
+    assert unbound["status"] == "awaiting_approval"
     assert executed == []
 
     bound = gateway.call_external_mcp_tool(
@@ -206,7 +227,12 @@ def test_full_permission_restore_auto_approves_only_bound_incident(monkeypatch, 
             "_restorePrepareForRecovery": {"ok": True, "scenes": ["forged-scene"]},
         },
     )
-    assert bound["status"] == "executed"
+    assert bound["status"] == "not_executed"
+    assert executed == []
+    bound = gateway.call_external_mcp_tool(
+        "vrcforge_restore_checkpoint", {"checkpointId": "checkpoint-bound", "preview": False},
+    )
+    assert bound["status"] == "pending"
     assert executed == [{
         "checkpointId": "checkpoint-bound",
         "preview": False,
@@ -217,7 +243,7 @@ def test_full_permission_restore_auto_approves_only_bound_incident(monkeypatch, 
         "vrcforge_restore_checkpoint",
         {"checkpointId": "checkpoint-bound", "recoveryId": "wrong-recovery", "preview": False},
     )
-    assert mismatched_id["status"] == "user_confirmation_required"
+    assert mismatched_id["status"] == "awaiting_approval"
 
 
 @pytest.mark.parametrize(
@@ -242,7 +268,9 @@ def test_full_permission_keeps_all_rollback_tools_manual(
     )
     gateway.register_external_mcp_unity_tool(tool_name, "project")
 
-    result = gateway.call_external_mcp_tool(tool_name, {"value": "rollback"})
+    arguments = ({"projectPath": str(tmp_path), "snapshot_path": "snapshot.json"}
+                 if tool_name == "vrcforge_rollback_parameters" else {"receiptId": "rollback-fixture"})
+    result = gateway.call_external_mcp_tool(tool_name, arguments)
 
-    assert result["status"] == "user_confirmation_required"
+    assert result["status"] == "awaiting_approval"
     assert executed == []

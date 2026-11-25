@@ -224,7 +224,8 @@ def test_package_discovery_describes_app_capabilities_and_unity_without_global_i
         assert row['expandArguments'] == {'block': 'project_environment', 'tools': []}
     elif selector == 'project_environment':
         assert {row['name'] for row in result['blocks']} == {
-            'project_environment/assets_packages', 'project_environment/files', 'project_environment/shell'}
+            'project_environment/assets_packages', 'project_environment/conversations',
+            'project_environment/files', 'project_environment/shell'}
         row = next(row for row in result['blocks'] if row['name'].endswith('/assets_packages'))
         assert row['toolNames'] == next(item['toolNames'] for item in raw['tree']['children']
                                         if item['id'] == row['id'])
@@ -236,13 +237,15 @@ def test_package_discovery_describes_app_capabilities_and_unity_without_global_i
         assert row['tools'] == raw['tree']['tools']
         assert row['tools']
     description = row['description']
-    assert 'installed VRCForge .vsk capability package state' in description
-    assert 'enablement' in description
-    assert 'Unity' in description and 'assets' in description and 'dependencies' in description
-    assert 'packages, dependencies' in description
-    assert 'asset/package inventory' in description
-    if selector is not None:
-        assert 'prefabs, packages, dependencies, imports' in description
+    if selector is None:
+        assert 'installed VRCForge .vsk capability package state' in description
+        assert 'enablement' in description and 'asset/package inventory' in description
+        assert 'Unity' in description and 'assets, packages, dependencies' in description
+    else:
+        assert 'inspect packages and imports' in description
+        assert 'AssetDatabase asset search' in description
+        assert 'exact asset metadata' in description
+        assert 'package inventory' in description
     assert 'Do not use when:' in description
     assert 'Planning: read, inspect, and preview only' in description
     assert 'Execution: approved' in description

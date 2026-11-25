@@ -17,11 +17,12 @@ def test_loads_only_bounded_root_agents_file(tmp_path) -> None:
     assert snapshot.content == "- Inspect before editing.\n"
 
 
-def test_agents_source_and_prompt_preserve_bom_crlf_and_surrounding_whitespace(tmp_path):
+def test_agents_source_and_prompt_preserve_bom_crlf_and_surrounding_whitespace(tmp_path, monkeypatch):
     from agent_gateway import AgentGateway
 
     original = "\ufeff\r\n  AGENTS 中文 🐾  \r\n\r\n".encode("utf-8")
     (tmp_path / "AGENTS.md").write_bytes(original)
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path))
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     for content, tag, render in (
         (load_project_instructions(tmp_path).content, "project_instructions", project_instruction_prompt_block),

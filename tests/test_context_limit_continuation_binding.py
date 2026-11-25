@@ -54,4 +54,6 @@ def test_missing_client_limit_compacts_before_first_native_request_and_keeps_use
     assert len(compactor.calls) == 1
     assert len(model.requests) == 1
     assert turn.compaction["applied"] is True
-    assert any(m.get("content") == "Keep the accepted model unchanged." for m in model.requests[0]["messages"])
+    messages = [m["content"] for m in model.requests[0]["messages"] if m["role"] == "user"]
+    assert messages.count("[User message ui-current]\nKeep the accepted model unchanged.") == 1
+    assert turn.snapshot()["messages"][turn.snapshot()["activeTurnStart"]]["content"] == "Keep the accepted model unchanged."

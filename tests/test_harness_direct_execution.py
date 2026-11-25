@@ -28,6 +28,8 @@ def test_basic_read_exposure_does_not_eagerly_expose_writes_or_unity_operations(
 def test_action_commentary_is_optional_and_not_a_repeated_plan():
     prompt = dashboard_server.AGENT_GATEWAY._runtime_planner._build_llm_plan_prompt(
         'Read an explicitly named file', [], internal_tool_blocks=['core'])
-    assert 'Non-final action commentary is optional' in prompt
-    assert 'Do not repeat preparation or narrate routine tool discovery/loading' in prompt
+    assert 'Give a brief opening before the first tool call explaining the immediate work.' in prompt
+    assert 'Let the visible list and tool activity show routine progress.' in prompt
+    assert 'Update the user for a changed direction, material finding or blocker.' in prompt
+    assert 'Omit repeated assurances, defensive commentary and private reasoning.' in prompt
     assert '自然地说明你理解了什么、打算怎么做' not in prompt

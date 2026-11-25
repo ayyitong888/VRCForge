@@ -80,13 +80,13 @@ def test_native_fix_transaction_preserves_checkpoint_and_unverified_outcome(disp
     if failed:
         receipts[name]["error"] = "Native callback partially changed assets and raised."
     result = _execute(dispatch_case, lane, name, {"projectPath": args["projectPath"], "source": "ndmf", "index": 0, "message": "original"})
-    assert bool(result["ok"]) is not failed, result
+    assert result["status"] == ("partial" if failed else "pending")
     assert len(checkpoints) == 1 and calls == [name]
     if failed:
         assert service._ports.checkpoint.active_apply_recoveries()
-        assert result["outcome"]["status"] == "failed"
+        assert result["outcome"]["status"] == "partial"
     else:
-        assert result["status"] == "invoked" and result["outcome"]["status"] == "pending"
+        assert result["result"]["state"] == "invoked" and result["outcome"]["status"] == "pending"
         assert service._ports.checkpoint.active_apply_recoveries() == []
 
 

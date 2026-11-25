@@ -32,7 +32,7 @@ def test_unknown_serializable_values_use_bounded_field_projection():
 
 def test_baseline_would_return_unknown_dto_type_name():
     baseline = __import__("subprocess").check_output(
-        ["git", "show", "HEAD:Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs"],
+        ["git", "show", "6aaca509:Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs"],
         cwd=ROOT,
         text=True,
         encoding="utf-8",
@@ -65,7 +65,7 @@ def structured_probe(tmp_path):
     end = SOURCE.index("internal static Type FindType", start)
     actual = SOURCE[start:end]
     baseline = __import__("subprocess").check_output(
-        ["git", "show", "HEAD:Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs"],
+        ["git", "show", "6aaca509:Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs"],
         cwd=ROOT, text=True, encoding="utf-8",
     )
     baseline_start = baseline.index("private static object DescribeUnityObject")
@@ -128,7 +128,7 @@ namespace VRCForge.Editor {
    var unsupported=(Dictionary<string,object>)ComponentCrudCore.DescribeValue(new Unsupported(),20,out returned,out total,out truncated,out incomplete); Check(incomplete && unsupported.ContainsKey("__type"),"unmarked DTO must not be treated as complete");
    var duplicate=(Dictionary<string,object>)ComponentCrudCore.DescribeValue(new Child(),20,out returned,out total,out truncated,out incomplete); Check(incomplete && duplicate.ContainsKey("__duplicateField"),"inherited duplicate fields must not overwrite");
    var scalar=ComponentCrudCore.DescribeValue(new Vector3{x=1,y=2,z=3},20,out returned,out total,out truncated,out incomplete); Check(!incomplete && scalar != null,"known geometry remains supported");
-   var baselineRows=(List<object>)BaselineCrud.DescribeValue(values,200,out returned,out total,out truncated); Check(baselineRows.Count==91 && baselineRows[0] is string && ((string)baselineRows[0]).Contains("ParameterConfig"),"HEAD baseline must fail typed DTO readback");
+   var baselineRows=(List<object>)BaselineCrud.DescribeValue(values,200,out returned,out total,out truncated); Check(baselineRows.Count==91 && baselineRows[0] is string && ((string)baselineRows[0]).Contains("ParameterConfig"),"pre-fix revision must fail typed DTO readback");
    Console.WriteLine("PASS bounded production structured projection"); return 0;
   }
  }

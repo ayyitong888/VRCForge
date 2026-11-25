@@ -28,8 +28,9 @@ def execute(tmp_path):
     result = gateway.call_external_mcp_tool(name, {
         "confirmation": review_external_proposal(gateway, proposal)
     })
-    assert result["ok"] is True and result["readbackState"] == "verified"
-    assert result["commitState"] == "complete"
+    assert result["status"] == "done"
+    assert result["completionVerification"]["readback"] == {"isPlayMode": False, "requested": False}
+    assert result["completionVerification"]["committed"] is True
     assert result["result"] == initial  # Preserve original scheduling facts.
     return gateway, result, final
 

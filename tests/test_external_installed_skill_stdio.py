@@ -152,7 +152,7 @@ def test_installed_skill_stdio_branch_loads_only_when_requested(
             return call(request_id, template["name"], {**template["arguments"], "arguments": arguments})
 
         listing = invoke(7, "vrcforge_list_installed_skills", {})
-        assert listing["ok"] is True
+        assert listing["status"] == "ok"
         entries = {item["name"]: item for item in listing["result"]["skills"]}
         assert {"installed-stdio-skill", SKILL_NAME} <= entries.keys()
         assert entries[SKILL_NAME]["source"] == "builtin"
@@ -174,4 +174,5 @@ def test_installed_skill_stdio_branch_loads_only_when_requested(
         assert unloaded["block"] == "project_environment/files"
         assert unloaded["loadedBlocks"] == ["core"]
         stale = invoke(11, "vrcforge_list_installed_skills", {})
-        assert stale["status"] == "invalid_activation_handle"
+        assert stale["status"] == "failed"
+        assert stale["errorCode"] == "external_tool_activation_handle_invalid"

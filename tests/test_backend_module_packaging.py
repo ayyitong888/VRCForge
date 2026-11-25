@@ -1,80 +1,95 @@
-"""Exercise publication checks without compiling or executing a backend."""
+"""Exercise real onedir module collection and the backend output handoff in isolation."""
+import importlib.util
 import os
-import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 
 import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows packaging script')
+SCRIPT = ROOT / "packaging/build_backend.ps1"
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows packaging script")
 
 
-def run_build(tmp_path: Path, *, omit_module: bool = False):
-    repo = tmp_path / 'repo'
-    (repo / 'packaging').mkdir(parents=True)
-    shutil.copyfile(ROOT / 'packaging/build_backend.ps1', repo / 'packaging/build_backend.ps1')
-    shutil.copytree(
-        ROOT / 'examples/skill-packages/vrcforge-first-run-guide',
-        repo / 'examples/skill-packages/vrcforge-first-run-guide',
-    )
-    # Windows PowerShell 5.1 reads Get-Content using the active code page;
-    # keep this inert fixture ASCII so the packaging contract is tested
-    # independently of the machine locale.
-    manifest = repo / 'examples/skill-packages/vrcforge-first-run-guide/manifest.json'
-    manifest.write_text(json.dumps(json.loads(manifest.read_text(encoding='utf-8'))), encoding='ascii')
-    binaries = tmp_path / 'bin'
-    binaries.mkdir()
-    # This command only creates inert fixture files under the test's build dir.
-    (binaries / 'pyinstaller.ps1').write_text(r'''
-$out = Join-Path $args[([Array]::IndexOf($args, '--distpath') + 1)] 'vrcforge_backend'
-New-Item -ItemType Directory -Force -Path (Join-Path $out '_internal\winpty') | Out-Null
-Set-Content -LiteralPath (Join-Path $out 'vrcforge_backend.exe') -Value 'inert-test-fixture'
-$guideOut = Join-Path $out '_internal\examples\skill-packages\vrcforge-first-run-guide'
-Copy-Item -LiteralPath $env:VRCFORGE_TEST_GUIDE_SOURCE -Destination $guideOut -Recurse -Force
-foreach ($name in @('OpenConsole.exe','winpty-agent.exe')) {
-    Set-Content -LiteralPath (Join-Path $out ('_internal\winpty\' + $name)) -Value 'inert-test-fixture'
-}
-if ($args -contains 'noarchive') {
-    foreach ($name in @('agent_approval_transactions','agent_checkpoint_recovery','unity_read_input_schemas','unity_shared_input_schemas','unity_write_input_schemas','runtime_observation')) {
-        if ($env:VRCFORGE_TEST_OMIT_MODULE -eq '1' -and $name -eq 'unity_shared_input_schemas') { continue }
-        Set-Content -LiteralPath (Join-Path $out ('_internal\' + $name + '.pyc')) -Value 'inert-module-fixture'
-    }
-}
-exit 0
-''', encoding='utf-8')
-    output = repo / 'dist/backend'
-    output.mkdir(parents=True)
-    (output / 'previous-build.txt').write_text('preserve until candidate is verified')
-    env = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ['PATH'])
-    env['VRCFORGE_TEST_OMIT_MODULE'] = '1' if omit_module else '0'
-    env['VRCFORGE_TEST_GUIDE_SOURCE'] = str(repo / 'examples/skill-packages/vrcforge-first-run-guide')
-    env['PSModulePath'] = os.pathsep.join(
-        filter(None, [
-            env.get('PSModulePath', ''),
-            r'C:\Windows\System32\WindowsPowerShell\v1.0\Modules',
-        ])
+@pytest.fixture(scope="module")
+def collected(tmp_path_factory):
+    for dependency in ("PyInstaller", "winpty"):
+        if importlib.util.find_spec(dependency) is None:
+            pytest.skip(f"Isolated onedir collection requires {dependency}")
+
+    with TemporaryDirectory(dir=tmp_path_factory.mktemp("backend-collector")) as directory:
+        workspace = Path(directory)
+        script = SCRIPT.read_text(encoding="utf-8")
+        invocation = script.split("& $pyinstaller.Source", 1)[1].split("if ($LASTEXITCODE", 1)[0]
+        options = []
+        for pattern in (r"--onedir\b", r"--debug\s+noarchive", r"--collect-data\s+winpty"):
+            options.extend(re.search(pattern, invocation)[0].split())
+        modules = ("agent_approval_transactions", "agent_checkpoint_recovery", "unity_read_input_schemas",
+                   "unity_shared_input_schemas", "unity_write_input_schemas", "runtime_observation")
+        for name in modules:
+            (workspace / f"{name}.py").write_text("VALUE = 1\n", encoding="utf-8")
+        main = workspace / "collector.py"
+        main.write_text("".join(f"import {name}\n" for name in modules) + "import winpty\n", encoding="utf-8")
+        search = [part for part in os.getenv("PYTHONPATH", "").split(os.pathsep)
+                  if part and Path(part).resolve() != ROOT]
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(workspace), *search]),
+                   PYINSTALLER_CONFIG_DIR=str(workspace / "config"))
+        build = subprocess.run(
+            [sys.executable, "-m", "PyInstaller", *options, "--name", "vrcforge_backend", str(main)],
+            cwd=workspace, env=env, capture_output=True, text=True, errors="replace", timeout=180,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        assert build.returncode == 0, build.stderr
+        yield workspace / "dist/vrcforge_backend"
+
+
+@pytest.fixture
+def build_tree(tmp_path):
+    with TemporaryDirectory(dir=tmp_path) as directory:
+        yield Path(directory)
+
+
+def check_and_copy(tmp_path, collected, *, omit_module=False):
+    candidate = tmp_path / "candidate"
+    shutil.copytree(collected, candidate)
+    if omit_module:
+        (candidate / "_internal/unity_shared_input_schemas.pyc").unlink()
+    output = tmp_path / "previous"
+    output.mkdir()
+    (output / "previous-build.txt").write_bytes(b"preserve until candidate is verified")
+
+    script = SCRIPT.read_text(encoding="utf-8")
+    start = script.index("$requiredWinPtyFiles =")
+    # Execute the production checks and replacement in their original order.
+    probe = tmp_path / "verify-output.ps1"
+    probe.write_text(
+        'param($sourceOutputDir, $resolvedOutputDir)\n$ErrorActionPreference = "Stop"\n' + script[start:],
+        encoding="utf-8-sig",
     )
     result = subprocess.run(
-        ['powershell', '-NoProfile', '-File', str(repo / 'packaging/build_backend.ps1')],
-        cwd=repo, env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30,
+        ["powershell", "-NoProfile", "-File", str(probe), str(candidate), str(output)],
+        cwd=tmp_path, capture_output=True, text=True, errors="replace", timeout=30,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     return result, output
 
 
-def test_backend_publishes_external_modules_with_existing_onedir_layout(tmp_path):
-    result, output = run_build(tmp_path)
+def test_backend_publishes_external_modules_with_existing_onedir_layout(build_tree, collected):
+    result, output = check_and_copy(build_tree, collected)
     assert result.returncode == 0, result.stderr
-    assert (output / '_internal/unity_shared_input_schemas.pyc').is_file()
-    assert (output / '_internal/winpty/OpenConsole.exe').is_file()
-    assert not (output / 'previous-build.txt').exists()
+    for relative in ("_internal/unity_shared_input_schemas.pyc", "_internal/winpty/OpenConsole.exe"):
+        assert (output / relative).read_bytes() == (collected / relative).read_bytes()
+    assert not (output / "previous-build.txt").exists()
 
 
-def test_backend_missing_required_module_preserves_previous_build(tmp_path):
-    result, output = run_build(tmp_path, omit_module=True)
-    assert result.returncode != 0, 'An incomplete backend must not replace the working output'
-    assert 'unity_shared_input_schemas.pyc' in result.stderr
-    assert (output / 'previous-build.txt').read_text() == 'preserve until candidate is verified'
+def test_backend_missing_required_module_preserves_previous_build(build_tree, collected):
+    result, output = check_and_copy(build_tree, collected, omit_module=True)
+    assert result.returncode != 0
+    assert "unity_shared_input_schemas.pyc" in result.stderr
+    assert list(output.iterdir()) == [output / "previous-build.txt"]
+    assert (output / "previous-build.txt").read_bytes() == b"preserve until candidate is verified"

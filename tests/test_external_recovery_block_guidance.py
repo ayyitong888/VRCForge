@@ -1,9 +1,8 @@
-import pytest
-from test_external_mcp_apply_recovery import _gateway, _project, _register, _prepared
+from test_external_mcp_apply_recovery import _gateway, _project, _prepared
 from agent_gateway import AgentGatewayError
 
 
-def test_prior_recovery_gate_returns_discoverable_guidance_without_current_mutation(tmp_path):
+def test_prior_recovery_stays_discoverable_while_independent_write_proceeds(tmp_path):
     gateway = _gateway(tmp_path)
     project = _project(tmp_path)
     service = gateway.approval_transactions
@@ -12,24 +11,31 @@ def test_prior_recovery_gate_returns_discoverable_guidance_without_current_mutat
         {"projectRoot": str(project)},
         {"ok": True, "id": "prior-checkpoint", "projectRoot": str(project)},
     )
-    _register(service, "vrcforge_test_blocked_write", checkpoint=False)
-    prepared = _prepared(service, "vrcforge_test_blocked_write", project)
-    with pytest.raises(AgentGatewayError) as raised:
-        service.execute_prepared_external_mcp_write(prepared)
-    result = gateway._external_mcp_no_write_error("vrcforge_test_blocked_write", "transaction_start", raised.value)
-    assert result["blockingRecoveries"] == [{"recoveryId": recovery["id"], "checkpointId": "prior-checkpoint", "targetTool": "vrcforge_refresh_unity_asset_database", "status": "applying"}]
-    assert result["recoveryDiscovery"] == {"tool": "vrcforge_list_interrupted_apply_recoveries", "arguments": {"projectRoot": str(project), "includeResolved": False}}
-    assert "vrcforge_preview_interrupted_apply_recovery" in result["nextAction"]
-    assert result["outcome"]["nextAction"] == result["nextAction"]
-    from external_mcp_result_projection import project_result
-    compact = project_result({**result, "operationResource": "vrcforge://operation/test/receipt"}, mode="compact", resource_readable=True)
-    assert compact["nextAction"] == result["nextAction"]
-    assert compact["blockingRecoveries"] == result["blockingRecoveries"]
-    assert compact["recoveryDiscovery"] == result["recoveryDiscovery"]
-    assert result["errorDetails"]["mutationStarted"] is False
-    assert result["errorDetails"]["commitState"] == "not_started"
-    assert result["errorDetails"]["safeToRetry"] is False
-    assert service._ports.checkpoint.active_apply_recoveries()[0]["id"] == recovery["id"]
+    target = project / "Assets" / "independent.txt"
+
+    def write_independent(_arguments):
+        target.write_bytes(b"verified")
+        return {"ok": True, "status": "done", "persistenceState": "persisted",
+                "readback": {"text": target.read_text(encoding="utf-8")}}
+
+    name = "vrcforge_test_unrelated_write"
+    service.register_write_handler(name, "Independent fixture write.", "medium", write_independent,
+                                   pre_write_checkpoint_required=False)
+    result = service.execute_prepared_external_mcp_write(_prepared(service, name, project))
+    assert result["status"] == "done"
+    assert result["outcome"]["readback"] == {"text": "verified"}
+    assert target.read_bytes() == b"verified"
+
+    recoveries = gateway.checkpoint_recovery.list_interrupted_apply_recoveries(
+        {"projectRoot": str(project), "includeResolved": False})
+    assert recoveries["blockingWrites"] is False and recoveries["activeCount"] == 1
+    assert [row["id"] for row in recoveries["recoveries"]] == [recovery["id"]]
+    preview = gateway.checkpoint_recovery.preview_interrupted_apply_recovery(
+        {"projectRoot": str(project), "recoveryId": recovery["id"]})
+    assert preview["recovery"]["status"] == "applying"
+    assert preview["restoreRequest"]["arguments"] == {
+        "checkpointId": "prior-checkpoint", "recoveryId": recovery["id"], "preview": False,
+    }
 
 
 def test_unrelated_transaction_error_does_not_invent_recovery(tmp_path):

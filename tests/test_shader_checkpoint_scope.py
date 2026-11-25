@@ -43,7 +43,9 @@ def test_invalid_semantic_seal_is_blocked_without_global_checkpoint(tmp_path: Pa
     arguments[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]["calls"][0]["toolName"] = "unknown"
     with patch("dashboard_server.prepare_unity_checkpoint_sync") as save_prepare:
         result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(project, arguments)
-    assert result == {"ok": False, "error": "The prepared Unity execution plan is invalid."}
+    assert result["ok"] is False
+    assert result["blocking"] is True
+    assert result["error"] == "The registered write has no valid approved Core execution plan for checkpoint preparation."
     save_prepare.assert_not_called()
 
 

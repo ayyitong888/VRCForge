@@ -52,9 +52,11 @@ def test_inline_projection_keeps_redaction_and_never_calls_missing_public_data_c
     summary = scan_result_summary(step(source), sanitize)
     rendered = json.dumps(summary)
     assert "secret-marker" not in rendered
-    assert "C:/secret/outside" not in rendered
-    assert summary["detailsOmitted"] is True
-    assert summary["inlineComplete"] is False
+    from dashboard_server import redact_support_payload
+    assert summary["fields"]["materials"] == [{"name": "Face", "assetPath": source["materials"][0]["assetPath"]}]
+    assert "C:/secret/outside" not in str(redact_support_payload(summary))
+    assert summary["detailsOmitted"] is False
+    assert summary["inlineComplete"] is True
 
 
 def test_oversized_control_is_explicitly_incomplete_and_never_emits_partial_cursor():
@@ -80,7 +82,13 @@ def test_source_continuation_never_exposes_secret_or_redacted_argument():
         source = {"ok": True, "rows": list(range(10000)),
                   "nextRequest": {"tool": "vrcforge_scan_materials", "arguments": arguments}}
         summary = scan_result_summary(step(source), sanitize)
-        assert summary["pagingControlsIncomplete"] is True
-        assert "nextRequest" not in summary["fields"]
+        if "apiKey" in arguments:
+            assert summary["pagingControlsIncomplete"] is True
+            assert "nextRequest" not in summary["fields"]
+        else:
+            assert summary["pagingControlsIncomplete"] is False
+            assert summary["fields"]["nextRequest"] == source["nextRequest"]
+        from dashboard_server import redact_support_payload
+        exported = json.dumps(redact_support_payload(summary))
         assert "secret-marker" not in json.dumps(summary)
-        assert "C:/private" not in json.dumps(summary)
+        assert "C:/private" not in exported

@@ -15,7 +15,9 @@ def test_lifecycle_receipt_preserves_exact_block_and_result_snapshot(operation, 
             "result": {"ok": True, "status": status, "block": "behavior/animator_parameters",
                        "loadedBlocks": loaded, "toolCount": 12, "privateDump": "do-not-project"}}
     observation = service()._llm_loop_step_observation(step)
-    receipt = json.loads(observation.split("toolBlockReceipt=", 1)[1])
+    fields = observation.split("toolBlockReceipt=", 1)[1]
+    receipt, end = json.JSONDecoder().raw_decode(fields)
+    assert json.loads(fields[end:].removeprefix("; canonicalOutcome=")) == {"status": "ok"}
     assert receipt["block"] == "behavior/animator_parameters"
     assert receipt["loadedBlocks"] == loaded
     assert receipt["status"] == status
@@ -38,7 +40,7 @@ def test_old_list_snapshot_is_labelled_historical_and_current_state_is_explicit(
 def test_unity_selection_rule_uses_binding_inspection_without_hardcoded_tool_or_avatar():
     prompt = service()._build_llm_plan_prompt("inspect", [], project_context_active=True)
     assert "current scene, component bindings, or Avatar behavior" in prompt
-    assert "filenames do not prove current bindings" in prompt
-    assert "Explicit file-content or file-location tasks" in prompt
+    assert "Distinguish configured bindings from observed behavior" in prompt
+    assert "Use filesystem readers for file contents or locations." in prompt
     general = service()._build_llm_plan_prompt("inspect", [], project_context_active=False)
     assert "current scene, component bindings, or Avatar behavior" not in general

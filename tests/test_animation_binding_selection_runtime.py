@@ -196,7 +196,7 @@ def test_public_animation_continuations_validate_without_internal_handler_fields
 
     from agent_tool_result_contract import normalize_agent_tool_result
     normalized = normalize_agent_tool_result(result, fallback_summary="", write=False)
-    assert normalized["readbackState"] == "partial"
+    assert normalized["status"] == "truncated"
     assert normalized["hasMore"] is True
     assert normalized["nextRequest"]["tool"] == "vrcforge_scan_animation_bindings"
     from agent_task_loop import _bounded_outcome

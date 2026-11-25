@@ -10,8 +10,7 @@ from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerServic
 
 @pytest.mark.parametrize("support_field", ["observed", "expected", "delta", "evidence", "causeChain"])
 def test_support_fields_are_paged_while_recovery_controls_remain_direct(support_field):
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    planner._catalog = SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot())
+    planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot()), desktop=None)
     support = "inspected supporting detail " * 1300 + "SUPPORTING_TAIL_SENTINEL"
     outcome = {"status": "failed", "summary": "Required context " * 20 + "SUMMARY_END",
         support_field: {"detail": support},
@@ -32,7 +31,8 @@ def test_support_fields_are_paged_while_recovery_controls_remain_direct(support_
     assert "SUPPORTING_TAIL_SENTINEL" not in direct
     for marker in ("SUMMARY_END", "CAUSE_END", "ACTION_END", outcome["nextAction"]):
         assert marker in direct
-    for field in ("status", "nextAction", "recovery", "mutationStarted", "committed", "commitState", "safeToRetry", "checkpointRecoveryRequired"):
+    assert "commitState" not in canonical
+    for field in ("status", "nextAction", "recovery", "mutationStarted", "committed", "safeToRetry", "checkpointRecoveryRequired"):
         assert canonical[field] == outcome[field]
     page = step["modelInformationRead"]["page"]
     chunks = [page["items"][0]["value"]]

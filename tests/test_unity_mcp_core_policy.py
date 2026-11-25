@@ -314,8 +314,7 @@ def test_core_and_backend_handshake_identity_matches_the_product_version() -> No
     # The backend and Unity Core share a product identity; the desktop App
     # release version can advance independently when the Core is unchanged.
     # Tool-contract revisions remain independent from the product version.
-    assert len(PRODUCT_VERSION.split(".")) == 3
-    assert all(part.isdigit() for part in PRODUCT_VERSION.split("."))
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", PRODUCT_VERSION)
     assert f'internal const string CoreIdentity = "{CORE_IDENTITY}";' in CONTRACT
     assert f'internal const string HandshakeProtocol = "{HANDSHAKE_PROTOCOL}";' in CONTRACT
     assert f'internal const string ProductVersion = "{PRODUCT_VERSION}";' in CONTRACT
@@ -325,7 +324,7 @@ def test_core_and_backend_handshake_identity_matches_the_product_version() -> No
     assert 'metadata["io.vrcforge/projectBinding"] as JObject' in metadata
     assert 'projectBinding["projectId"], descriptorProjectId, StringComparison.Ordinal)' in metadata
     assert 'descriptorProjectId = ComputeProjectId(root);' in SERVER
-    descriptor = SERVER[SERVER.index("private static void WriteDescriptor("):SERVER.index("private static void WriteJsonAtomically(")]
+    descriptor = SERVER[SERVER.index("private static void WriteDescriptor("):SERVER.index("internal static void WriteJsonAtomically(")]
     assert descriptor.count("ComputeProjectId(root)") == 1
     assert '["projectId"] = descriptorProjectId' in descriptor
     assert 'projectBinding["instanceId"], descriptorInstanceId' in metadata
@@ -499,9 +498,10 @@ def test_import_migration_deletes_only_byte_verified_retired_owned_assets() -> N
 def test_core_negotiates_a_protocol_compatibility_range() -> None:
     assert 'metadata["io.modelcontextprotocol/protocolVersion"]' in SERVER
     assert 'metadata["io.vrcforge/protocolRange"] as JObject' in SERVER
-    assert "string.CompareOrdinal(MinimumProtocolVersion, requested) <= 0" in SERVER
-    assert "string.CompareOrdinal(requested, MaximumProtocolVersion) <= 0" in SERVER
-    assert "No compatible MCP protocol version was negotiated." in SERVER
+    assert "!string.Equals(requested, ModernProtocolVersion, StringComparison.Ordinal)" in SERVER
+    assert "string.CompareOrdinal((string)minimum, requested) <= 0" in SERVER
+    assert "string.CompareOrdinal(requested, (string)maximum) <= 0" in SERVER
+    assert "The VRCForge client protocol range excludes the requested version." in SERVER
     gate = SERVER[SERVER.index("private static VRCForgeMcpMetadataError ValidateProtocolVersion") : SERVER.index("private static VRCForgeMcpMetadataError ValidateModernMetadata")]
     assert '"coreRange"' in gate
 
@@ -682,7 +682,7 @@ def test_csharp_contract_exactly_matches_the_current_owned_tool_declarations() -
         source = path.read_text(encoding="utf-8-sig")
         namespace = re.search(r"namespace\s+([\w.]+)", source)
         for match in re.finditer(
-            r'\[VRCForgeCommand\(\s*toolId:\s*"([^"]+)"[\s\S]{0,700}?\)\]\s*'
+            r'\[VRCForgeCommand\(\s*toolId:\s*"([^"]+)"(?:(?!\)\])[\s\S])*\)\]\s*'
             r"(?:public|internal)\s+(?:static\s+)?class\s+(\w+)",
             source,
         ):

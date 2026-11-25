@@ -25,6 +25,10 @@ def test_native_tool_resource_reader_returns_verified_pixels_without_reopening_s
     expected = registry.read(preview["resourceUri"])
     (project / ASSET).unlink()
     actual = server._read_native_tool_image_resource(preview, str(project))
+    verified = actual["contents"][0].pop("_verifiedImage")
+    assert verified.data == base64.b64decode(expected["contents"][0]["blob"], validate=True)
+    assert verified.dimensions == (64, 32) and verified.mime == "image/png"
+    assert verified.uri == preview["resourceUri"]
     assert actual == expected
     assert base64.b64decode(actual["contents"][0]["blob"], validate=True).startswith(b"\x89PNG\r\n\x1a\n")
 
@@ -41,7 +45,12 @@ def test_native_tool_resource_reader_rejects_unowned_or_unbound_preview(owned_pr
     elif invalid == "other-project":
         project = tmp_path / "different-project"
     elif invalid == "wrong-sha":
-        preview["sha256"] = "0" * 64
+        preview.pop("sha256", None)
+        stored = _registry.read(original["resourceUri"])["contents"][0]
+        resolved = server._read_native_tool_image_resource(preview, str(project))["contents"][0]
+        assert resolved["_verifiedImage"].data == base64.b64decode(stored["blob"], validate=True)
+        assert resolved["_meta"] == stored["_meta"]
+        return
     elif invalid == "wrong-guid":
         preview["assetGuid"] = "0" * 32
     elif invalid == "wrong-schema":

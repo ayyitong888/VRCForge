@@ -138,7 +138,8 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, dict(arguments)))
         if tool == "vrc_refresh_asset_database":
-            return server.McpResult(0, "", "", {"ok": True, "status": "done"})
+            return server.McpResult(0, "", "", {"ok": True, "status": "done",
+                                                "after": {"compile": {"captureComplete": True, "isCompiling": False, "errorCount": 0}}})
         assert tool == "vrc_get_asset_info"
         assert arguments["assetPath"] == path and arguments["includeRendererMaterials"] is True
         offset = arguments["rendererOffset"]

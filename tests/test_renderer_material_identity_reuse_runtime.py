@@ -59,7 +59,7 @@ using System; using System.Linq; using System.Collections.Generic; using Newtons
 class Material { public string Path; }
 class Renderer { public string Path, Id; public Material[] sharedMaterials; }
 class GameObject { public Renderer Value; public T[] GetComponents<T>() { return new[] {(T)(object)Value}; } }
-class SavedSceneSnapshot { public string Path, Guid="guid", FileDigest="before", MetaDigest="meta", MetaIdentity="identity"; public int Handle=1; public object Scene; }
+class SavedSceneSnapshot { public string Path, Guid="guid", FileDigest="before", MetaDigest="meta", MetaIdentity="identity"; public string FileVersion="fixture-version"; public bool IsUntitled => string.IsNullOrWhiteSpace(Path); public int Handle=1; public object Scene; }
 class RendererComponentIdentityEvidence { public Renderer renderer; public string rendererPath, componentId, componentType="Renderer"; public int componentIndex; }
 static class RendererComponentIdentity {
  public static int Calls;
@@ -72,6 +72,7 @@ static class SceneObjectCopyCore {
  public static readonly Dictionary<string,Renderer> Renderers = new Dictionary<string,Renderer>();
  public static SavedSceneSnapshot ResolveSavedScene(string path,string label) { HashReads++; return ResolveSavedSceneOwner(path,label); }
  public static SavedSceneSnapshot ResolveSavedSceneOwner(string path,string label) { Reads++; return new SavedSceneSnapshot {Path=path,Scene=path,FileDigest=Digest}; }
+ public static SavedSceneSnapshot ResolveSceneForWrite(string path,string label,JObject approved,string key) => ResolveSavedSceneOwner(path,label);
  public static GameObject ResolveUniqueGameObject(object scene,string path,string label) { return new GameObject { Value=Renderers[path] }; }
 }
 static class RendererMaterialSlotTool {
@@ -82,8 +83,8 @@ static class RendererMaterialSlotTool {
  internal static string NormalizeMaterialPath(string path) => path;
  internal static MaterialEvidence ReadMaterial(string path,string label) { MaterialReads++; return new MaterialEvidence {Path=path,Material=new Material {Path=path}}; }
  internal static MaterialEvidence ReadMaterialAsset(Material value,string label) => ReadMaterial(value.Path,label);
- internal static string MaterialIdentity(Material value) => value == null ? "null" : value.Path+"|material-guid";
- internal static object MaterialPayload(MaterialEvidence value) => value == null ? null : new {assetPath=value.Path,assetGuid=value.Guid,fileDigest=value.Digest};
+ internal static string MaterialIdentity(Material value) => value == null ? "null" : value.Path+"|material-guid|2100000";
+ internal static object MaterialPayload(MaterialEvidence value) => value == null ? null : new {assetPath=value.Path,assetGuid=value.Guid,assetLocalId=2100000};
 SLOT_METHOD
 }
 class Probe {
@@ -99,16 +100,16 @@ BATCH_METHODS
   SceneObjectCopyCore.Renderers["Avatar/A"]=new Renderer {Path="Avatar/A",Id="aaa",sharedMaterials=new[] {oldMaterial,oldMaterial}};
   SceneObjectCopyCore.Renderers["Avatar/B"]=new Renderer {Path="Avatar/B",Id="bbb",sharedMaterials=new[] {oldMaterial}};
   SceneObjectCopyCore.Renderers["Other/C"]=new Renderer {Path="Other/C",Id="ccc",sharedMaterials=new Material[1]};
-  var first=Build(Rows());
+  var first=Build(Rows(),null);
   Console.WriteLine("COUNTS first scene="+SceneObjectCopyCore.Reads+" renderer="+RendererComponentIdentity.Calls);
   Check(SceneObjectCopyCore.Reads==1,"one scene observation for three assignments");
   Check(SceneObjectCopyCore.HashReads==0,"batch planning does not hash scene content");
   Check(RendererComponentIdentity.Calls==2,"one identity per unique renderer");
-  Check(RendererMaterialSlotTool.MaterialReads==2,"one new and one shared old material read");
+  Check(RendererMaterialSlotTool.MaterialReads==4,"one new asset read and three live slot reads");
   Check(first.Targets.Count==2 && ((JArray)first.Evidence["assignments"]).Count==3,"plan preserves assignments");
-  var second=Build(Rows());
+  var second=Build(Rows(),null);
   Check(SceneObjectCopyCore.Reads==2 && RendererComponentIdentity.Calls==4,"fresh observation at next Build boundary");
-  Check(RendererMaterialSlotTool.MaterialReads==4,"unique material evidence reused in each Build");
+  Check(RendererMaterialSlotTool.MaterialReads==8,"one new asset read per Build");
   Verify(first.Evidence,second.Evidence);
   SceneObjectCopyCore.Digest="after";
   var saved=SceneObjectCopyCore.ResolveSavedSceneOwner("Assets/Main.unity","saved");
@@ -116,14 +117,14 @@ BATCH_METHODS
   var readback=READBACK;
   Check(SceneObjectCopyCore.Reads==reads && RendererComponentIdentity.Calls==identities+2,"readback uses fresh saved scene and fresh renderer identities");
   Check(readback.Count==2,"readback retains both renderers");
-  Verify(first.Evidence,Build(Rows()).Evidence);
+  Verify(SceneEvidence(first.Scene),SceneEvidence(Build(Rows(),null).Scene));
   Check(SceneObjectCopyCore.HashReads==0,"unrelated scene bytes do not block batch identity");
   SceneObjectCopyCore.Renderers["Avatar/A"].sharedMaterials[1]=null;
-  Check(Reject(()=>Verify(first.Evidence,Build(Rows()).Evidence)),"actual slot drift remains rejected at next boundary");
+  Check(Reject(()=>Verify(first.Evidence["beforeRenderers"],Build(Rows(),null).Evidence["beforeRenderers"])),"fresh readback detects actual slot drift");
   var other=Rows(); other[2]["rendererPath"]="Other/C";other[2]["rendererComponentId"]="ccc";
-  Check(Reject(()=>Build(other)),"cross-scene batch remains rejected");
+  Check(Reject(()=>Build(other,null)),"cross-scene batch remains rejected");
   var bad=Rows();bad[1]["rendererPath"]="Avatar/B";
-  Check(Reject(()=>Build(bad)),"same ID with wrong path remains rejected");
+  Check(Reject(()=>Build(bad,null)),"same ID with wrong path remains rejected");
   return 0;
  }
 }

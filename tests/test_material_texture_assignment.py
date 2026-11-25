@@ -194,15 +194,16 @@ def test_material_texture_tool_is_shared_supervised_and_execution_only() -> None
     assert gateway.external_mcp_tool_block_for_name(name, write=True) == "materials"
     schema = canonical_unity_write_tool_input_schema(name)
     assert schema["additionalProperties"] is False
-    assert schema["required"] == ["projectPath", "executionTarget"]
+    assert schema["required"] == ["projectPath"]
     assert schema["oneOf"][0]["required"] == ["materialAssetPath", "propertyName", "textureAssetPath"]
     assert schema["oneOf"][1]["required"] == ["assignments"]
     assert schema["properties"]["assignments"]["maxItems"] == 128
     assert "enum" not in schema["properties"]["propertyName"]
     assert schema["properties"]["propertyName"]["minLength"] == 1
-    assert canonical_unity_read_tool_input_schema(
-        "vrcforge_preview_material_texture_assignment"
-    ) == schema
+    preview_schema = canonical_unity_read_tool_input_schema("vrcforge_preview_material_texture_assignment")
+    assert "checkpointChoice" in schema["properties"]
+    assert preview_schema == {**schema, "properties": {key: value for key, value in schema["properties"].items()
+                                                      if key != "checkpointChoice"}}
 
     planning = dashboard_server._RuntimePlannerCatalog().read("planning")
     execution = dashboard_server._RuntimePlannerCatalog().read("execution")
@@ -211,8 +212,10 @@ def test_material_texture_tool_is_shared_supervised_and_execution_only() -> None
     assert tool.block == "appearance/textures_visual_properties"
     assert "vrcforge_preview_material_texture_assignment" in gateway._tools
     assert "vrc_set_material_texture" in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
-    assert unity_mcp_tool_contract.TOOL_CONTRACT_VERSION == "161"
-    assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == 97
+    contract = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(encoding="utf-8")
+    assert f'ToolContractVersion = "{unity_mcp_tool_contract.TOOL_CONTRACT_VERSION}"' in contract
+    assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == len(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES)
+    assert "vrc_set_material_texture" in unity_mcp_tool_contract.EXPECTED_TOOL_NAMES
 
 
 def test_csharp_texture_tool_guards_property_and_rolls_back_failed_mutations() -> None:

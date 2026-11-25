@@ -6,7 +6,6 @@ import pytest
 
 from agent_gateway import AgentGateway
 from agent_approval_transactions import AgentApprovalTransactionService
-from agent_shell_service import ShellApprovalRequest
 from agent_task_loop import TASK_LOOP_SCHEMA
 from checkpoint_user_policy import bind_user_checkpoint_skip, checkpoint_skip_matches
 
@@ -60,39 +59,12 @@ def _shell_request(gateway, project, *, grant="valid", change_requested_argument
     if policy is not None:
         seed["checkpointUserPolicy"] = policy
 
-    approval_arguments = {
-        "command": command,
-        "cwd": str(project),
-        "workspace_root": str(project),
-        "projectRoot": str(project),
-        "session_id": source["sessionId"],
-        "turn_id": source["turnId"],
-        "timeout_seconds": 15,
-        "classification_snapshot": {
-            "command": command,
-            "cwd": str(project),
-            "workspaceRoot": str(project),
-            "projectRoot": str(project),
-            "risk": "high",
-            "readOnly": False,
-        },
+    params = {
+        "command": command, "cwd": str(project), "workspace_root": str(project),
+        "projectRoot": str(project), "session_id": source["sessionId"],
+        "turn_id": source["turnId"], "timeout_seconds": 15,
     }
-    request = ShellApprovalRequest(
-        agent_name="test-shell",
-        target_tool="vrcforge_shell_execute",
-        arguments=approval_arguments,
-        reason="Synthetic Shell checkpoint binding regression.",
-        preview={"projectRoot": str(project)},
-        risk_level="high",
-        user_constraints=None,
-        requires_explicit_approval=False,
-        explicit_approval_reason="",
-        goal_delivery_id="",
-        task_context=seed,
-    )
-    # This is the actual ShellApprovalPorts.create callback registered by
-    # AgentGateway; it reaches create_shell_approval without running a command.
-    approval = gateway.shell._ports.approvals.create(request)
+    approval = gateway.shell._create_approval(params, gateway.shell.classify(params), "test-shell", task_context=seed)
     return approval, requested_arguments
 
 
@@ -101,7 +73,10 @@ def _gateway(tmp_path):
     config = gateway.ensure_config()
     gateway.save_config(config)
     project = tmp_path / "SyntheticUnityProject"
-    (project / "Assets").mkdir(parents=True)
+    for folder in ("Assets", "ProjectSettings", "Packages"):
+        (project / folder).mkdir(parents=True)
+    (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
+    (project / "Packages/manifest.json").write_text("{}", encoding="utf-8")
     return gateway, project
 
 
@@ -116,11 +91,11 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
         return {"ok": False, "blocking": True, "status": "failed", "error": "checkpoint sentinel"}
 
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint", checkpoint)
-    monkeypatch.setattr(
-        gateway.shell,
-        "execute_payload",
-        lambda arguments: shell_calls.append(arguments) or {"ok": True, "status": "written", "committed": True},
-    )
+    execute = gateway.shell.execute_payload
+    def run_shell(arguments):
+        shell_calls.append(arguments)
+        return execute(arguments)
+    monkeypatch.setattr(gateway.shell, "execute_payload", run_shell)
     # The Shell callback returns the normal redacted approval projection;
     # checkpoint matching consumes the trusted stored approval.
     stored_approval = gateway.approval_transactions._ports.state.approvals[approval["id"]]
@@ -143,7 +118,8 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
         f"checkpointSkipApplied={result.get('approval', {}).get('taskContext', {}).get('checkpointSkipApplied')}"
     )
     assert checkpoint_calls == []
-    assert result["status"] == "applied", result.get("error")
+    assert (project / "Assets" / "probe.txt").read_text(encoding="utf-8-sig").strip() == "synthetic"
+    assert result["approval"]["status"] == "applied", result.get("error")
     assert result["approval"]["taskContext"]["checkpointSkipApplied"] is True
     bound_policy = result["approval"]["taskContext"]["checkpointUserPolicy"]
     assert bound_policy["targetTool"] == "vrcforge_shell_execute"
@@ -192,7 +168,7 @@ def test_registered_shell_approval_keeps_checkpoint_for_unbound_grants(
         assert checkpoint_calls == [] and len(shell_calls) == 1
         assert result["approval"]["taskContext"]["checkpointSkipApplied"] is True
         return
-    assert result["status"] == "failed"
+    assert result["status"] == "not_executed"
     assert checkpoint_calls == [True], {
         "resultStatus": result.get("status"),
         "error": result.get("error"),

@@ -16,12 +16,13 @@ def test_unknown_tool_returns_failure_without_invocation_or_permission_dereferen
 
     result = executor.execute("missing-runtime-tool", {"requested": "value"}, "agent", "owner")
 
-    assert result["ok"] is False
     assert result["status"] == "blocked"
+    assert "ok" not in result
     assert result["tool"] == "missing-runtime-tool"
     assert result["error"] == "Unknown skill: missing-runtime-tool"
-    assert result["outcome"]["status"] == "needs_user_action"
-    assert result["outcome"]["success"] is False
+    assert result["outcome"]["status"] == "failed"
+    assert result["next"] == {"action": "call_tool", "tool": "load_internal_tool_block",
+                              "arguments": {"query": "missing-runtime-tool", "tools": []}}
     assert result["outcome"]["summary"] == result["error"]
     assert events == ["lock-enter", ("prepare", "missing-runtime-tool", {"packageId": "missing-runtime-tool"}), "lock-exit"]
     forbidden.assert_not_called()

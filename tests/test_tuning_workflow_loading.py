@@ -32,8 +32,8 @@ def test_tuning_workflow_load_does_not_auto_invoke_planner(
     finally:
         monkeypatch.setattr(executor, "_ports", original_ports)
 
-    assert loaded["ok"] is True
     assert loaded["status"] == "loaded"
+    assert "ok" not in loaded
     assert loaded.get("entrypointTool", "") == ""
     assert loaded.get("entrypoint") is None
     assert invoked == [], f"loading {skill_name} unexpectedly invoked {planner_tool}"

@@ -271,7 +271,7 @@ def test_native_approval_reject_keeps_call_id_and_never_runs_handler(tmp_path):
         {"role": "assistant", "content": "rejected"},
     ], invoked)
     initial = _run(gateway, tmp_path)
-    assert initial["write"]["status"] == "approval_pending"
+    assert initial["write"]["status"] == "awaiting_approval"
     approval_id = initial["approval_id"]
     snapshot = gateway.runtime_sessions.native_conversation(
         "native-continuation-session", binding=_binding(tmp_path)
@@ -351,7 +351,7 @@ def test_native_approval_after_new_owner_message_keeps_exact_receipt(tmp_path, r
         gateway.approval_transactions.approve(approval_id)
         execution = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
         approval = execution["approval"]
-        assert execution["status"] == "applied"
+        assert execution["status"] == "done"
         with ThreadPoolExecutor(max_workers=1) as pool:
             pending = pool.submit(gateway.resume_runtime_task_after_approval, approval, execution)
             try:

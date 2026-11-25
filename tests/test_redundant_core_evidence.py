@@ -18,8 +18,13 @@ def test_single_material_slot_apply_uses_the_resolved_scene_evidence():
 def test_batch_apply_builds_the_current_plan_once_before_mutation():
     source = _source("Assets/VRCForge/Editor/Generic/UnityRendererMaterialSlotsBatch.cs")
     handle = method(source, "internal static object HandleCommand")
-    assert handle.count("Build(rows)") == 1
-    assert "Verify(request[\"expectedBatchPlan\"], plan.Evidence)" in handle
+    before_mutation = handle[:handle.index("Undo.IncrementCurrentGroup();")]
+    assert handle.count("Build(rows, approvedScene)") == 1
+    assert 'var current = (JArray)plan.Evidence["assignments"];' in before_mutation
+    for field in ("rendererComponentId", "slotIndex", "beforeMaterial", "newMaterial"):
+        assert f'bound["{field}"]' in before_mutation
+        assert f'row["{field}"]' in before_mutation
+    assert "return VRCForgeToolResult.TargetChanged(" in before_mutation
 
 
 def test_component_feature_preview_reuses_the_verified_snapshot():

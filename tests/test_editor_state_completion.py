@@ -58,14 +58,13 @@ def test_play_mode_unknown_never_verifies(monkeypatch):
     monkeypatch.setattr(ds, "GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS", -1)
     result = ds.set_play_mode_finalize({"projectPath": "D:/Project", "isPlaying": False}, {}, {"ok": True})
     assert result["ok"] is False
-    assert result["commitState"] == "unknown"
+    assert result["persistenceState"] == "unknown"
     assert result.get("verified") is not True
     assert result["retryable"] is False
 
 
 def test_play_mode_retries_transient_reload_identity_until_fresh_target(monkeypatch):
     from contextlib import contextmanager
-    from execution_target import ExecutionTargetError
 
     calls = []
 
@@ -73,9 +72,8 @@ def test_play_mode_retries_transient_reload_identity_until_fresh_target(monkeypa
     def readback(_arguments):
         calls.append(1)
         if len(calls) == 1:
-            raise ExecutionTargetError(
-                "editor_identity_mismatch",
-                "ExecutionTarget coreInstanceId does not match the active Unity Core.",
+            raise ds.UnityMcpError(
+                "Unity MCP Core connection closed unexpectedly during Play Mode reload."
             )
         yield {"verified": True}
 
@@ -90,6 +88,7 @@ def test_play_mode_retries_transient_reload_identity_until_fresh_target(monkeypa
     )
     assert result["verified"] is True
     assert len(calls) == 2
+    assert result["readback"] == {"isPlayMode": True, "requested": True}
     assert target_effect_verified(result)
 
 
@@ -166,9 +165,9 @@ def test_verified_editor_receipt_passes_external_completion(tmp_path):
     gateway.register_external_mcp_unity_tool(name, "avatar")
     proposal = gateway.call_external_mcp_tool(name, {})
     result = gateway.call_external_mcp_tool(name, {"confirmation": review_external_proposal(gateway, proposal)})
-    assert result["ok"] is True
-    assert result["readbackState"] == "verified"
-    assert result["commitState"] == "complete"
+    assert result["status"] == "done"
+    assert result["readback"]["isPlayMode"] is True
+    assert result["completionVerification"]["committed"] is True
 
 @pytest.mark.parametrize("target_matches", [True, False])
 def test_scene_selection_uses_selected_object_readback(monkeypatch, target_matches):

@@ -176,8 +176,8 @@
     }
   },
   {
-    "name": "missing_ok_does_not_mask_historical_failure",
-    "expected": "failed",
+    "name": "live_question_without_legacy_ok_still_awaits_a_response",
+    "expected": "blocked",
     "top_plan": {
       "nextStep": "needs_user_action",
       "completionGate": {

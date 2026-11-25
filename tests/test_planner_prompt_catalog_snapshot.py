@@ -128,7 +128,7 @@ def test_standalone_context_still_reads_its_own_snapshot():
 
 
 @pytest.mark.parametrize("active", [True, False])
-def test_connection_guidance_uses_the_visible_readiness_tool_before_generic_reads(active):
+def test_connection_guidance_exposes_the_readiness_tool_under_its_runtime_alias(active):
     readiness = PlannerTool("custom_readiness", "Inspect readiness.", "read", block="core",
                             runtime_name="vrcforge_know_yourself", write=False)
     snapshot = PlannerCatalogSnapshot(visible_tools=(readiness,))
@@ -136,11 +136,11 @@ def test_connection_guidance_uses_the_visible_readiness_tool_before_generic_read
 
     prompt = planner._build_llm_plan_prompt("Connection failed", [], project_context_active=active)
 
-    assert "call custom_readiness before filesystem, Shell or repair tools" in prompt
-    assert "先遵循上面的只读 readiness 路径" in prompt
-    assert "After a successful report, answer from that report" in prompt
-    assert "Ordinary Internet, GitHub and unrelated network support are not readiness triggers" in prompt
-    assert "Do not run a mandatory readiness preflight for every ordinary Unity read" in prompt
+    assert "- custom_readiness runtimeAlias=vrcforge_know_yourself: When to use: Inspect readiness." in prompt
+    assert "discover and load the relevant read-only diagnostic tools" in prompt
+    assert "Use visible diagnostics instead of host Shell for those logs" in prompt
+    assert "For public web research, use web_search" in prompt
+    assert "call custom_readiness before filesystem" not in prompt
 
 
 @pytest.mark.parametrize("readiness", [

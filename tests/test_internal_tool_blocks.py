@@ -528,7 +528,10 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         write=True,
     )["inputSchema"]
     external_wrapper = external_catalog["vrcforge_install_vpm_package"]["inputSchema"]
-    assert set(wrapper_schema["required"]) <= set(external_wrapper["required"])
+    assert wrapper_schema["anyOf"] == external_wrapper["anyOf"] == [
+        {"required": ["packageId"]}, {"required": ["package_id"]}
+    ]
+    assert set(wrapper_schema.get("required", [])) <= set(external_wrapper["required"])
     assert "projectPath" in external_wrapper["required"]
 
 
@@ -583,7 +586,7 @@ def test_internal_schema_preserves_patterns_and_fx_delete_parameter_branch() -> 
 
     canonical = canonical_unity_write_tool_input_schema("vrcforge_manage_fx_animator")
     internal = bounded_planner_tool_schema(canonical)
-    assert "executionTarget" in internal["properties"]
+    assert "projectPath" in internal["properties"] and "executionTarget" not in internal["properties"]
     internal_without_checkpoint_choice = deepcopy(internal)
     checkpoint_choice = internal_without_checkpoint_choice["properties"].pop("checkpointChoice")
     preview = bounded_planner_tool_schema(
@@ -611,13 +614,6 @@ def test_internal_schema_preserves_patterns_and_fx_delete_parameter_branch() -> 
             "projectPath": "P",
             "action": "delete_parameter",
             "parameterName": "Unused",
-            "executionTarget": {
-                "schema": "vrcforge.execution_target.v1",
-                "namespace": "fixture",
-                "scope": "avatar",
-                "project": {},
-                "editor": {},
-            },
         },
     )["ok"] is True
 
@@ -702,4 +698,5 @@ def test_legacy_navigation_uses_same_loader_for_browsing_and_loading():
     planner = dashboard_server.AGENT_GATEWAY._runtime_planner
     prompt = planner._build_llm_plan_prompt("Inspect only", [], exposure_layer="execution", project_context_active=True, internal_tool_blocks=["core"])
     assert "再用独立的工具块加载工具" not in prompt
-    assert "同一个加载工具" in prompt
+    loader = next(line for line in prompt.splitlines() if line.startswith("- load_internal_tool_block "))
+    assert "browse root" in loader and "allTools" in loader and "load" in loader

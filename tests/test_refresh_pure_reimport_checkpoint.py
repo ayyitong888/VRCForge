@@ -38,7 +38,7 @@ def test_registered_project_refresh_creates_checkpoint_before_dispatch(tmp_path,
     prepared = service.prepare_external_mcp_write(NAME, {'projectPath': str(project), **changes})
     assert order == []
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result['ok'] is True, result
+    assert result["status"] == "pending"
     assert order == ['prepare_full_project', 'dispatch']
     assert result.get('checkpoint'), result
 def item():
@@ -75,7 +75,7 @@ def test_production_registration_approval_execute_pure_reimport_never_checkpoint
     assert calls==[]
     assert prepared['approvedUnityExecutionPlan']['calls'][0]['toolName']=='vrc_refresh_asset_database'
     result=service.execute_prepared_external_mcp_write(prepared)
-    assert result['ok'] is True,result
+    assert result["status"] == "pending"
     assert len(calls)==1
     assert not result.get('checkpoint')
     assert not result.get('recovery')

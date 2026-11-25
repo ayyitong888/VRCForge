@@ -42,13 +42,12 @@ def project_boundary(exc, kind="read", mutation=False, committed=False):
 
 def test_captured_binding_read_cap_failure_keeps_no_mutation_through_native_projection():
     exc = captured_transport_exception()
-    assert exc.external_error["commitState"] == "unknown"  # recorded upstream shape
+    assert exc.external_error["status"] == "unknown"
     error, outcome, observation = project_boundary(exc)
     for facts in (error, outcome):
-        assert facts["success"] is False
+        assert facts["status"] == "failed"
         assert facts["mutationStarted"] is False and facts["committed"] is False
-        assert facts["commitState"] == "not_started"
-        assert facts["commitStateKnown"] is True
+        assert "commitState" not in facts and "commitStateKnown" not in facts
         assert facts["recovery"]["required"] is False
         assert facts["errorCode"] == "unity_core_jsonrpc_error"
         assert facts["retryable"] is False  # cap is not solved by blindly retrying
@@ -56,7 +55,7 @@ def test_captured_binding_read_cap_failure_keeps_no_mutation_through_native_proj
     assert error["operationKind"] == "read"
     assert MESSAGE in observation
     assert WRITE_RETRY not in observation
-    assert '"commitState":"not_started"' in observation
+    assert '"mutationStarted":false' in observation
 
 
 @pytest.mark.parametrize("kind,mutation,committed", [
@@ -66,8 +65,8 @@ def test_captured_binding_read_cap_failure_keeps_no_mutation_through_native_proj
 def test_uncertain_write_or_unknown_operation_is_not_promoted_to_no_write(kind, mutation, committed):
     error, outcome, _ = project_boundary(captured_transport_exception(), kind, mutation, committed)
     for facts in (error, outcome):
-        assert facts["commitState"] == "unknown"
-        assert facts["recovery"]["required"] is True
+        assert facts["mutationStarted"] is mutation and facts["committed"] is committed
+        assert facts["recovery"]["required"] is not (mutation is False and committed is False)
         assert facts["safeToRetry"] is False
 
 
@@ -77,7 +76,7 @@ def test_known_read_keeps_custom_recovery_and_next_action():
     exc.external_error.update(recovery=recovery, nextAction="Inspect checkpoint status.")
     error, outcome, observation = project_boundary(exc)
     for facts in (error, outcome):
-        assert facts["commitState"] == "not_started"
+        assert facts["mutationStarted"] is False
         assert facts["recovery"] == recovery
         assert facts["nextAction"] == "Inspect checkpoint status."
     assert "Inspect checkpoint status." in observation
@@ -88,6 +87,6 @@ def test_known_read_does_not_erase_explicit_checkpoint_recovery():
     exc.external_error["checkpointRecoveryRequired"] = True
     error, outcome, _ = project_boundary(exc)
     for facts in (error, outcome):
-        assert facts["commitState"] == "not_started"
+        assert facts["mutationStarted"] is False
         assert facts["checkpointRecoveryRequired"] is True
         assert facts["recovery"]["required"] is True

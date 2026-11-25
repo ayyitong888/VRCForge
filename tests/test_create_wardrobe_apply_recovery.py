@@ -74,7 +74,7 @@ def _execute(monkeypatch, gateway: AgentGateway, wardrobe: CreateWardrobeApprove
     monkeypatch.setattr(
         type(service),
         "_call_external_mcp_write_handler",
-        lambda _self, _handler, _tool, _operation, arguments, _digest, _plan: wardrobe.execute(arguments),
+        lambda _self, _handler, _tool, _operation, arguments, _digest, _plan, recovery=None: wardrobe.execute(arguments),
     )
     prepared = service.prepare_external_mcp_write(
         "vrcforge_create_wardrobe",
@@ -99,11 +99,10 @@ def test_wardrobe_three_verified_step_receipts_are_applied(monkeypatch, tmp_path
 
     result = _execute(monkeypatch, gateway, wardrobe, project)
 
-    assert result["ok"] is True
-    assert result["status"] == "applied"
-    assert result["commitState"] == "committed"
-    assert result["readbackState"] == "verified"
-    assert result["recovery"]["status"] == "applied"
+    assert result["status"] == "done"
+    assert result["outcome"]["committed"] is True
+    assert result["outcome"]["verification"]["state"] == "passed"
+    assert result["recovery"]["status"] == "done"
     assert result["result"]["verified"] is True
     assert result["result"]["persistedReadback"] is True
     assert len(result["result"]["readback"]["steps"]) == 3
@@ -119,8 +118,8 @@ def test_wardrobe_second_step_failure_preserves_partial_facts_and_recovery(
 
     result = _execute(monkeypatch, gateway, wardrobe, project)
 
-    assert result["ok"] is False
-    assert result["recovery"]["status"] == "needs_recovery"
+    assert result["status"] == "partial"
+    assert result["recovery"]["status"] == "partial"
     assert result["result"]["steps"][0]["result"]["committed"] is True
     assert result["result"]["steps"][1]["result"]["ok"] is False
     assert result["writeFailure"]["mutationStarted"] is True
@@ -134,8 +133,8 @@ def test_wardrobe_first_explicit_no_write_closes_recovery(monkeypatch, tmp_path:
 
     result = _execute(monkeypatch, gateway, wardrobe, project)
 
-    assert result["ok"] is False
-    assert result["recovery"]["status"] == "not_applied"
+    assert result["status"] == "not_executed"
+    assert result["recovery"]["status"] == "not_executed"
     assert result["writeFailure"]["mutationStarted"] is False
-    assert result["writeFailure"]["commitState"] == "not_started"
+    assert result["writeFailure"]["committed"] is False
     assert result["result"]["steps"][-1]["tool"] == "vrc_ensure_expression_parameter"

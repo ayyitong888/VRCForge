@@ -3,13 +3,15 @@ from runtime_planner_service import sanitize_planner_observation_text as sanitiz
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
 
-def test_native_scan_is_persisted_slim_and_legacy_ref_expires_normally_next_turn(tmp_path):
+def test_native_scan_is_persisted_slim_and_owned_stale_page_remains_readable(tmp_path):
     payload = {"parameters": [{"name": f"Control{i}", "type": "Int"} for i in range(600)],
                "captureComplete": False}
     invoked = []
     gateway, model, _ = setup_gateway(tmp_path, [
         call("scan", "vrcforge_scan_fx_animator", {"avatarPath": "Avatar"}), finish,
-        lambda request: call("old-ref", "vrcforge_read_tool_result", {"resultRef": ref}), finish,
+        lambda request: call("old-ref", "vrcforge_read_tool_result", {
+            "resultRef": ref, "jsonPointer": "/parameters", "offset": 599, "limit": 1,
+        }), finish,
     ])
     gateway.register_tool("vrcforge_scan_fx_animator", "When to use: scan. When NOT to use: write.",
                           "read/debug", lambda args: invoked.append(args) or payload, write=False)
@@ -30,10 +32,11 @@ def test_native_scan_is_persisted_slim_and_legacy_ref_expires_normally_next_turn
     second = run(gateway, tmp_path, message="Follow up", clientTurnId="later")
     assert len(invoked) == 1
     read = next(row for row in second["steps"] if row["tool"] == "vrcforge_read_tool_result")
-    assert read["status"] == "unknown"
-    assert read["outcome"]["completionKnown"] is False
-    assert read["result"]["status"] == "needs_rescan" and read["result"]["ok"] is True
-    assert read["result"]["reason"] == "core_scope_unavailable"
+    assert read["status"] == "executed"
+    assert read["outcome"]["status"] in {"ok", "truncated"}
+    assert read["result"]["ok"] is True
+    assert read["result"]["stale"] is True
+    assert read["result"]["items"][0]["value"] == {"name": "Control599", "type": "Int"}
     assert model.requests[2]["messages"][:len(old_history)] == old_history
     assert model.requests[0]["instructions"] == model.requests[-1]["instructions"]
     assert model.requests[0]["tools"] == model.requests[-1]["tools"]

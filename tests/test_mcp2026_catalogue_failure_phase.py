@@ -32,7 +32,7 @@ def test_catalogue_failure_is_before_routing_and_mutation():
     assert data["toolRoutingStarted"] is False
     assert data["mutationStarted"] is False
     assert data["committed"] is False
-    assert data["commitState"] == "not_started"
+    assert data["mutationStarted"] is False and data["committed"] is False
     assert called == []
 
 

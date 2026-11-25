@@ -74,12 +74,13 @@ def test_descriptor_exposes_stage1_contract_and_future_unavailable_boundaries():
         add_identity_schema=True,
     )
     assert descriptor["canonicalName"] == "vrcforge.set.property"
-    assert descriptor["requiredIdentity"]["hierarchyPathFallback"] is False
+    assert descriptor["requiredIdentity"]["scope"] == "component"
+    assert descriptor["requiredIdentity"]["writeBinding"] == "handler_managed"
     assert descriptor["_meta"]["resources"]["status"] == "unavailable"
     assert descriptor["_meta"]["promptSkillProvenance"]["status"] == "unavailable"
     assert descriptor["outputSchema"]["properties"]["operationId"]["type"] == "string"
     assert "operationId" in descriptor["outputSchema"]["required"]
-    assert "operationStatus" in descriptor["outputSchema"]["required"]
+    assert "status" in descriptor["outputSchema"]["required"]
     assert "resources" not in descriptor["outputSchema"]["required"]
     assert "promptSkillProvenance" not in descriptor["outputSchema"]["required"]
     assert "operationResource" in descriptor["outputSchema"]["required"]
@@ -97,8 +98,8 @@ def test_gateway_read_and_supervised_write_return_operation_and_fresh_readback_c
     gateway.register_external_mcp_unity_tool("vrcforge_stage1_read", "diagnostics")
     read_result = gateway.call_external_mcp_tool("vrcforge_stage1_read", {})
     assert read_result["operationId"].startswith("mcpread_")
-    assert read_result["commitState"] == "not_started"
-    assert read_result["readbackState"] == "complete"
+    assert read_result["mutationStarted"] is False
+    assert read_result["status"] == "ok" and read_result["result"]["value"] == 1
 
     target = tmp_path / "value.txt"
 
@@ -122,14 +123,14 @@ def test_gateway_read_and_supervised_write_return_operation_and_fresh_readback_c
     )
     gateway.register_external_mcp_unity_tool("vrcforge_stage1_supervised_write", "avatar")
     proposal = gateway.call_external_mcp_tool("vrcforge_stage1_supervised_write", {"value": 2})
-    assert proposal["outcome"]["status"] == "needs_user_action"
+    assert proposal["outcome"]["status"] == "awaiting_approval"
     assert "VRCForge App" in proposal["nextAction"] and "arguments.confirmation" in proposal["nextAction"]
-    assert proposal["commitState"] == proposal["readbackState"] == "not_started"
+    assert proposal["mutationStarted"] is False and proposal["mutationApplied"] is False
     assert not target.exists()
     confirmation = review_external_proposal(gateway, proposal)
     write_result = gateway.call_external_mcp_tool("vrcforge_stage1_supervised_write", {"value": 2, "confirmation": confirmation})
     assert write_result["operationId"] == proposal["operationId"] == confirmation["operationId"]
     assert target.read_text(encoding="utf-8") == "2"
-    assert write_result["readbackState"] == "verified"
+    assert write_result["readback"] == {"value": "2"}
     assert write_result["persistenceState"] == "persisted"
-    assert write_result["outcome"]["status"] != "failed"
+    assert write_result["outcome"]["status"] == "done"

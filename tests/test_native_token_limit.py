@@ -4,6 +4,7 @@ import types
 
 import pytest
 
+from provider_runtime_adapters import ProviderTokenLimitError
 from runtime_planner_service import RuntimePlannerService
 from tests.test_provider_protocol_clients import _native_chat_settings
 from tests.test_runtime_planner_service import FakeModel, PlannerModelResult, service
@@ -37,17 +38,22 @@ def test_native_token_limit_is_distinct_without_reissue(monkeypatch, streaming, 
             pass
 
     monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=Client))
-    with pytest.raises(RuntimeError) as caught:
-        request_openai_compatible_plan_with_metadata(
+    def request():
+        return request_openai_compatible_plan_with_metadata(
             _native_chat_settings(), "continue", native_tools=[],
             stream_callback=(lambda text: None) if streaming else None,
         )
-    code = RuntimePlannerService._planner_failure_code(caught.value)
+
     if expected:
-        assert code == expected
-        assert "finish_reason=length" in str(caught.value)
-        assert "private-reasoning" not in str(caught.value)
-        model = FakeModel(PlannerModelResult("unused"), error=caught.value)
+        response = request()
+        assert response.finish_reason == "length"
+        assert not response.assistant_message.get("tool_calls")
+        dropped, = response.truncation["discardedToolCalls"]
+        assert (dropped["id"], dropped["name"], dropped["arguments"]) == ("partial", "read", "{")
+        assert dropped["reason"] == "tool_call_truncated"
+        assert "private-reasoning" not in str(response.truncation)
+        error = ProviderTokenLimitError("Provider token limit reached (finish_reason=length).")
+        model = FakeModel(PlannerModelResult("unused"), error=error)
         plan = service(model=model)._llm_plan_agent_turn(
             "continue", {}, [], loop_state=[{"tool": "vrcforge_scan_materials", "status": "executed",
                                             "result": {"materialCount": 3}}],
@@ -62,7 +68,9 @@ def test_native_token_limit_is_distinct_without_reissue(monkeypatch, streaming, 
         assert "token" in plan["reply"]
         assert "连接或账户" not in plan["reply"]
     else:
-        assert code != "provider_token_limit"
+        with pytest.raises(RuntimeError) as caught:
+            request()
+        assert RuntimePlannerService._planner_failure_code(caught.value) != "provider_token_limit"
     assert len(calls) == 1
 
 

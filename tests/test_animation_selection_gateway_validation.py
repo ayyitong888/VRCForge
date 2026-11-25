@@ -13,7 +13,7 @@ def _assert_rejected(arguments):
     assert result["mutationStarted"] is False
     assert result["toolRoutingStarted"] is False
     assert result["committed"] is False
-    assert result["commitState"] == "not_started"
+    assert result["mutationStarted"] is False and result["committed"] is False
     assert result["details"]["issues"]
     core.assert_not_called()
     return result["details"]["issues"]

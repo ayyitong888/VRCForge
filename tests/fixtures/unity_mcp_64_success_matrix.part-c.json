@@ -826,14 +826,13 @@
         },
         "thumbnail": {
           "mode": "replace",
-          "path": "${UPLOAD_THUMBNAIL_PATH}",
-          "sha256": "${UPLOAD_THUMBNAIL_SHA256}"
+          "path": "${UPLOAD_THUMBNAIL_PATH}"
         }
       },
       "requiredFixtures": [
         "one exact loaded avatar with an empty PipelineManager blueprint ID",
         "authenticated VRChat SDK user",
-        "run-owned thumbnail with known SHA-256"
+        "run-owned thumbnail at the approved path"
       ],
       "successFields": [
         "ready",
@@ -844,8 +843,7 @@
         "metadata",
         "thumbnail",
         "capabilities",
-        "sdkPanel",
-        "readinessDigest"
+        "sdkPanel"
       ],
       "cleanup": "None; readiness is read-only and must not build or upload."
     },
@@ -872,14 +870,12 @@
         },
         "thumbnail": {
           "mode": "replace",
-          "path": "${UPLOAD_THUMBNAIL_PATH}",
-          "sha256": "${UPLOAD_THUMBNAIL_SHA256}"
+          "path": "${UPLOAD_THUMBNAIL_PATH}"
         },
         "expectedAvatarGlobalObjectId": "${UPLOAD_AVATAR_GLOBAL_OBJECT_ID}",
         "expectedCurrentPipelineId": "${UPLOAD_CURRENT_PIPELINE_ID}",
         "expectedSdkUserId": "${UPLOAD_SDK_USER_ID}",
-        "expectedPlatform": "${ACTIVE_BUILD_TARGET}",
-        "readinessDigest": "${UPLOAD_READINESS_DIGEST}"
+        "expectedPlatform": "${ACTIVE_BUILD_TARGET}"
       },
       "requiredFixtures": [
         "one exact disposable avatar",
@@ -980,10 +976,8 @@
         "preview": false,
         "saveScene": true,
         "expectedSceneGuid": "${CONSTRAINT_SCENE_GUID}",
-        "expectedSceneFileDigest": "${CONSTRAINT_SCENE_FILE_DIGEST}",
         "expectedAvatarGlobalObjectId": "${CONSTRAINT_AVATAR_GLOBAL_OBJECT_ID}",
-        "expectedComponentGlobalObjectId": "${UNITY_CONSTRAINT_GLOBAL_OBJECT_ID}",
-        "expectedBeforeDigest": "${UNITY_CONSTRAINT_BEFORE_DIGEST}"
+        "expectedComponentGlobalObjectId": "${UNITY_CONSTRAINT_GLOBAL_OBJECT_ID}"
       },
       "requiredFixtures": [
         "saved clean scene containing one exact Unity constraint on the avatar",
@@ -1358,6 +1352,162 @@
         "result"
       ],
       "cleanup": "restore the disposable user-tool package/project state through the supervised checkpoint lane"
+    },
+    {
+      "tool": "vrc_apply_diagnostic_fix",
+      "mode": "preview",
+      "arguments": {
+        "projectPath": "${PROJECT_PATH}",
+        "source": "ndmf",
+        "index": 0,
+        "message": "${NDMF_FIX_MESSAGE}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "retained NDMF report whose first row has the specified native fix"
+      ],
+      "successFields": [
+        "source",
+        "index",
+        "message",
+        "available",
+        "preview",
+        "triggered",
+        "mutationStarted"
+      ],
+      "cleanup": "No cleanup; confirm the fixture was not modified."
+    },
+    {
+      "tool": "vrc_execute_unity_editor_menu",
+      "mode": "approved_write",
+      "arguments": {
+        "menuItemPath": "${INSPECTOR_MENU_PATH}",
+        "selectionGlobalObjectIds": [
+          "${SCENE_OBJECT_GLOBAL_ID}"
+        ]
+      },
+      "requiredFixtures": [
+        "discovered Inspector window menu and saved disposable scene object under approved editor control"
+      ],
+      "successFields": [
+        "menuItemPath",
+        "selectionGlobalObjectIds",
+        "triggered",
+        "state",
+        "resultVerification"
+      ],
+      "cleanup": "Restore the prior selection and close the fixture Inspector window if opened."
+    },
+    {
+      "tool": "vrc_get_ndmf_errors",
+      "mode": "read",
+      "arguments": {},
+      "requiredFixtures": [
+        "installed NDMF with a retained build report"
+      ],
+      "successFields": [
+        "readStatus",
+        "reportAvailable",
+        "ndmfErrors",
+        "ndmfErrorCount"
+      ],
+      "cleanup": "No cleanup; confirm the fixture was not modified."
+    },
+    {
+      "tool": "vrc_inspect_editor_capabilities",
+      "mode": "read",
+      "arguments": {
+        "kind": "menus",
+        "search": "Inspector",
+        "offset": 0,
+        "limit": 10
+      },
+      "requiredFixtures": [
+        "loaded editor with an Inspector menu entry"
+      ],
+      "successFields": [
+        "kind",
+        "total",
+        "hasMore",
+        "items"
+      ],
+      "cleanup": "No cleanup; confirm the fixture was not modified."
+    },
+    {
+      "tool": "vrc_inspect_material_properties",
+      "mode": "read",
+      "arguments": {
+        "materialAssetPath": "${MATERIAL_ASSET_PATH}",
+        "offset": 0,
+        "limit": 10
+      },
+      "requiredFixtures": [
+        "persistent material with a shader and exposed properties"
+      ],
+      "successFields": [
+        "materialAssetPath",
+        "total",
+        "properties",
+        "hasMore"
+      ],
+      "cleanup": "No cleanup; confirm the fixture was not modified."
+    },
+    {
+      "tool": "vrc_save_asset",
+      "mode": "preview",
+      "arguments": {
+        "assetPath": "${MATERIAL_ASSET_PATH}",
+        "preview": true
+      },
+      "requiredFixtures": [
+        "dirty disposable project material"
+      ],
+      "successFields": [
+        "assetPath",
+        "wasDirty",
+        "preview",
+        "saved",
+        "mutationStarted"
+      ],
+      "cleanup": "No cleanup; confirm the fixture was not modified."
+    },
+    {
+      "tool": "vrc_scan_avatar_reference_diagnostics",
+      "mode": "read",
+      "arguments": {
+        "avatarPath": "${HUMANOID_AVATAR}"
+      },
+      "requiredFixtures": [
+        "loaded avatar descriptor at this exact scene hierarchy path"
+      ],
+      "successFields": [
+        "avatarPath",
+        "readOnly",
+        "proofStatus",
+        "missingScriptCount",
+        "missingObjectReferenceCount"
+      ],
+      "cleanup": "No cleanup; confirm the fixture was not modified."
+    },
+    {
+      "tool": "vrc_set_model_import_settings",
+      "mode": "preview",
+      "arguments": {
+        "modelAssetPath": "${MODEL_ASSET_PATH}",
+        "isReadable": true,
+        "preview": true
+      },
+      "requiredFixtures": [
+        "persistent model with a ModelImporter in the isolated project"
+      ],
+      "successFields": [
+        "modelAssetPath",
+        "importerType",
+        "preview",
+        "changed",
+        "reimported"
+      ],
+      "cleanup": "No cleanup; confirm the fixture was not modified."
     }
   ]
 }

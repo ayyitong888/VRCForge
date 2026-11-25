@@ -48,7 +48,7 @@ def test_delegate_schema_uses_injected_role_snapshot_without_reloading(monkeypat
     schema = sub_agent_delegate.build_sub_agent_input_schema(roles)
     role_property = schema["properties"]["role"]
     assert role_property["enum"] == ["fixture_role"]
-    assert "fixture_role (Fixture role): Use the fixture role snapshot." in role_property["description"]
+    assert "fixture_role (single-run inspector, Fixture role): Use the fixture role snapshot." in role_property["description"]
     loader.assert_not_called()
 
 

@@ -61,7 +61,8 @@ class SdkStartupTests(unittest.TestCase):
         logs = [value[1] for value in events if isinstance(value, tuple)]
         self.assertEqual(len(logs), 1)
         self.assertEqual(logs[0][0], "warn")
-        self.assertIn("No module named 'openai'", logs[0][3]["error"])
+        self.assertEqual(logs[0][1:3], ("provider", "OpenAI SDK resources could not be initialized during startup."))
+        self.assertEqual(logs[0][3], {})
 
     def test_sdk_import_failure_remains_visible(self):
         def broken(*args, **kwargs):
@@ -70,7 +71,8 @@ class SdkStartupTests(unittest.TestCase):
         self.assertEqual(events[-1], "worker")
         logs = [value[1] for value in events if isinstance(value, tuple)]
         self.assertEqual(len(logs), 1)
-        self.assertIn("openai.resources", logs[0][3]["error"])
+        self.assertEqual(logs[0][:3], ("warn", "provider", "OpenAI SDK resources could not be initialized during startup."))
+        self.assertEqual(logs[0][3], {})
 
 
 if __name__ == "__main__":

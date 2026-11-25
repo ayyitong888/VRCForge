@@ -18,4 +18,6 @@ def test_read_completion_instructions_allow_success_without_correction(tmp_path)
     result = run(gateway, tmp_path, maxAgenticTurns=2)
     assert len(model.requests) == 2 and len(invoked) == 1
     assert result["plan"]["nextStep"] == "done"
-    assert result["plan"]["taskCompletion"]["evidenceActionIds"]
+    action, = result["plan"]["task"]["actions"]
+    assert action["status"] == "completed"
+    assert result["plan"]["completionClaim"]["evidence_action_ids"] == [action["actionId"]]

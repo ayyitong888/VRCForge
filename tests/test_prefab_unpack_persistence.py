@@ -1,4 +1,4 @@
-"""Unpack must finish its own scene save and verify the persisted target."""
+"""Unpack verifies the scene instance in memory and leaves saving to the user."""
 import json
 import os
 from pathlib import Path
@@ -15,13 +15,15 @@ def unpack_source():
 
 def test_unpack_saves_and_resolves_before_verified_receipt():
     source=unpack_source()
-    steps=['ComponentCrudCore.ResolveSavedSceneFor(go)', 'PrefabUtility.UnpackPrefabInstance', 'ComponentCrudCore.SaveAndResolveScene(beforeScene)', 'SceneObjectCopyCore.ResolveUniqueGameObject', 'IsPersistedUnpackMatch(', 'verified = true']
+    steps=['ComponentCrudCore.ResolveSavedSceneFor(go)', 'PrefabUtility.UnpackPrefabInstance', 'ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)', 'SceneObjectCopyCore.ResolveUniqueGameObject', 'IsPersistedUnpackMatch(', 'verified = true']
     positions=[source.index(step) for step in steps]
     assert positions==sorted(positions)
     assert 'pending = true' not in source
     assert 'pending = false' in source
     assert 'AssetDatabase.SaveAssets' not in source
     assert 'AssetDatabase.Refresh' not in source
+    assert 'sceneSaved = false' in source and 'inMemoryReadback = true' in source
+    assert 'persistedReadback = false' in source and 'SaveAndResolveScene(' not in source
     assert source.index('mutationStarted = true') < source.index('PrefabUtility.UnpackPrefabInstance')
 
 
@@ -31,11 +33,13 @@ def test_production_persisted_unpack_identity_predicate(tmp_path):
     program='using System; class Probe {\n'+source[start:end]+r'''
 static void Check(bool value){if(!value)throw new Exception("Unpack persistence predicate mismatch");}
 static int Main(){
-Check(IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","",false));
-Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Other","id","",false));
-Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","changed","",false));
-Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","Assets/Mask.prefab",false));
-Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","",true));
+Check(IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","",false,true,0));
+Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Other","id","",false,true,0));
+Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","changed","",false,true,0));
+Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","Assets/Mask.prefab",false,true,0));
+Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","",true,true,0));
+Check(!IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","",false,true,1));
+Check(IsPersistedUnpackMatch("Avatar/Mask","id","Avatar/Mask","id","",false,false,1));
 Console.WriteLine("PASS unpack identity");return 0;}}
 '''
     base=Path(os.environ.get('ProgramFiles','C:/Program Files'))/'dotnet'

@@ -126,7 +126,7 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
                 "privateKeyPem": "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----",
             },
         )
-        assert inline["ok"] is False
+        assert inline["status"] == "not_executed"
         assert inline["errorDetails"]["errorCode"] == "vsk_inline_private_key_rejected"
         assert inline["errorDetails"]["mutationStarted"] is False
         assert inline["errorDetails"]["commitState"] == "not_started"
@@ -177,7 +177,7 @@ def test_external_vsk_export_missing_user_skill_is_truthful_pre_route_rejection(
             },
         )
 
-        assert rejected["ok"] is False
+        assert rejected["status"] == "not_executed"
         assert rejected["error"] == "User skill was not found: missing-user-skill"
         assert rejected["result"] is None
         assert rejected["errorDetails"]["errorCode"] == "vsk_user_skill_not_found"
@@ -186,10 +186,10 @@ def test_external_vsk_export_missing_user_skill_is_truthful_pre_route_rejection(
         assert rejected["errorDetails"]["toolRoutingStarted"] is False
         assert rejected["errorDetails"]["mutationStarted"] is False
         assert rejected["errorDetails"]["committed"] is False
-        assert rejected["errorDetails"]["commitState"] == "not_started"
+        assert rejected["errorDetails"]["mutationStarted"] is False
         assert rejected["writeFailure"]["mutationStarted"] is False
         assert rejected["writeFailure"]["committed"] is False
-        assert rejected["writeFailure"]["commitState"] == "not_started"
+        assert rejected["writeFailure"]["mutationStarted"] is False
         assert not output.exists()
 
 
@@ -205,7 +205,7 @@ def test_external_vsk_dev_export_preflight_import_roundtrip_preserves_handler_re
                 "outputPath": str(output),
             },
         )
-        assert exported["ok"] is True
+        assert exported["status"] == "done"
         assert exported["result"]["ok"] is True
         assert Path(exported["result"]["exported"]["package_path"]) == output
         assert output.is_file()
@@ -214,7 +214,7 @@ def test_external_vsk_dev_export_preflight_import_roundtrip_preserves_handler_re
             "vrcforge_preflight_skill_package",
             {"packagePath": str(output)},
         )
-        assert preflight["ok"] is True
+        assert preflight["status"] == "ok"
         assert preflight["result"]["ok"] is True
         package_id = preflight["result"]["preview"]["manifest"]["id"]
 
@@ -226,7 +226,7 @@ def test_external_vsk_dev_export_preflight_import_roundtrip_preserves_handler_re
                 "projectToUserSkills": False,
             },
         )
-        assert imported["ok"] is True
+        assert imported["status"] == "done"
         assert imported["result"]["ok"] is True
         assert imported["result"]["projectedSkill"] is None
         installed_path = Path(imported["result"]["imported"]["installed_path"])
@@ -315,7 +315,7 @@ def test_external_vsk_roundtrip_crosses_stdio_and_reads_back_an_isolated_import(
                 "outputPath": str(package_path),
             },
         )
-        assert exported["ok"] is True
+        assert exported["status"] == "done"
         assert package_path.is_file()
 
         importer_root = root / "isolated-importer"
@@ -336,7 +336,7 @@ def test_external_vsk_roundtrip_crosses_stdio_and_reads_back_an_isolated_import(
             "vrcforge_preflight_skill_package",
             {"packagePath": str(package_path)},
         )
-        assert preflight["ok"] is True
+        assert preflight["status"] == "ok"
         package_id = preflight["result"]["preview"]["manifest"]["id"]
 
         imported = call(
@@ -348,7 +348,7 @@ def test_external_vsk_roundtrip_crosses_stdio_and_reads_back_an_isolated_import(
                 "projectToUserSkills": False,
             },
         )
-        assert imported["ok"] is True
+        assert imported["status"] == "done"
         installed_path = Path(imported["result"]["imported"]["installed_path"])
         assert installed_path.is_relative_to(importer_root)
         assert installed_path.joinpath("SKILL.md").is_file()

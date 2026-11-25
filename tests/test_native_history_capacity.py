@@ -54,6 +54,7 @@ def test_compaction_keeps_parallel_calls_and_all_results_in_one_transaction():
     # turn boundary before any compaction can run.
     state.settle_native_call('s', binding='b', call_id='first-read', content='FIRST_RESULT')
     state.settle_native_call('s', binding='b', call_id='second-read', content='SECOND_RESULT')
+    state.append_native_user('s', binding='b', message='Continue after both independent reads.')
     # Oversized settled history compacts inline (the terminal
     # context_compaction_required outcome is only the failure fallback), so
     # the turn proceeds after one compaction pass.

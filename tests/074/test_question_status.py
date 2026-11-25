@@ -28,3 +28,13 @@ def test_question_candidate_preserves_failure_and_stop_precedence(case):
     )
 
     assert actual == case["expected"]
+
+
+def test_question_without_an_id_cannot_mask_the_historical_failure():
+    case = next(row for row in CASES if row["name"] == "live_question_without_legacy_ok_still_awaits_a_response")
+    status = AgentRuntimeRunLedger.turn_run_status(
+        top_plan=case["top_plan"], shell_payload=None, approval_id="",
+        skill_payload={**case["skill_payload"], "result": {"question": {}}},
+        write_payload=case["write_payload"],
+    )
+    assert status == "failed"

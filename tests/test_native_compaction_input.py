@@ -171,7 +171,7 @@ def test_native_runtime_accepts_bounded_provider_summary_and_keeps_current_instr
     assert turn.compaction["applied"] is True
     assert compactor.result["coverage"]["omittedEntries"] > 0
     assert compactor.result["completeness"]["sourceRecoveryComplete"] is True
-    assert any(message.get("content") == "Do not edit any model; wait for my review."
+    assert any(message == {"role": "user", "content": "[User message ui-current]\nDo not edit any model; wait for my review."}
                for message in model.requests[0]["messages"])
     assert any("old context" in item["text"] for item in compactor.result["recovery"]["sourceEntries"])
 

@@ -13,9 +13,6 @@ def test_pending_observation_status_uses_registered_runtime_read_route(monkeypat
     job_id = "00000000000000000000000000000001"  # fixture-job-existing
     avatar_path = "Avatar"
     project_root = tmp_path / "unity-project"
-    from tests.test_execution_target_reference_equivalence import _live_target
-
-    target = _live_target(project_root, scope="avatar")
     observed = []
 
     def read_pending_job(arguments):
@@ -46,9 +43,6 @@ def test_pending_observation_status_uses_registered_runtime_read_route(monkeypat
     monkeypatch.setattr(ds, "runtime_observation_status_raw", read_pending_job)
 
     with gateway.resource_context("runtime:runtime-route-regression"):
-        execution_target = gateway.bind_execution_target(
-            target, project_root=str(project_root)
-        )["executionTarget"]
         result = gateway.runtime_skills.execute(
             tool_name,
             {
@@ -57,20 +51,22 @@ def test_pending_observation_status_uses_registered_runtime_read_route(monkeypat
                 "jobId": job_id,
                 "stateDetail": "inline",
                 "stateSelection": {"layerName": "Outfit"},
-                "executionTarget": execution_target,
             },
             "runtime-route-regression",
         )
 
     assert tool.handler is ds.runtime_observation_status_sync
     assert tool.write is False
-    assert result["status"] == "pending", result
-    assert result["outcome"]["status"] == "pending"
+    assert result["status"] == "executed", result
+    assert result["outcome"]["status"] == "ok"
+    assert result["outcome"]["jobId"] == job_id
+    assert result["outcome"]["jobStatus"] == "pending"
     assert result["result"]["status"] == "pending"
     assert len(observed) == 1
     assert observed[0]["jobId"] == job_id
     assert observed[0]["avatarPath"] == avatar_path
-    assert observed[0]["executionTarget"] == target
+    assert observed[0]["projectPath"] == str(project_root)
+    assert result["result"]["frames"][0]["states"][0]["stateHash"] == 1
 
 
 def test_runtime_observation_start_remains_in_supervised_write_registry():

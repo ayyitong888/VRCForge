@@ -44,5 +44,5 @@ def test_minimal_complete_destination_binds_without_optional_fields(schema):
     bound, _ = bind_authoritative_preview(build_wrapper_arguments(deepcopy(request), DUPLICATE_TOOL_NAME), _duplicate_payload())
     for key in ("targetParentScenePath", "targetParentPath", "targetName"):
         assert bound["arguments"][key] == request[key]
-    assert bound["arguments"]["saveScene"] is True
+    assert bound["arguments"]["saveScene"] is False
     assert bound["arguments"]["preserveWorldTransform"] is False

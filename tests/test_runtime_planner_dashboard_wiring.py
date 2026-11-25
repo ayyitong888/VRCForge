@@ -839,8 +839,10 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
     # the registered/internal identity used for routing and handler lookup.
     assert {item.runtime_name for item in planning.visible_tools} == expected_planning
     assert {item.runtime_name for item in execution.visible_tools} == expected_execution
-    assert {item.runtime_name for item in planning.routable_tools} == expected_routable
-    assert {item.runtime_name for item in execution.routable_tools} == expected_routable
+    for snapshot, layer in ((planning, EXPOSURE_LAYER_PLANNING), (execution, EXPOSURE_LAYER_EXECUTION)):
+        browser_visible = gateway._tool_runtime_visible(gateway._tools["vrcforge_browser"], config, layer)
+        routable = expected_routable if browser_visible else expected_routable - {"vrcforge_browser"}
+        assert {item.runtime_name for item in snapshot.routable_tools} == routable
     for profile, snapshot in (
         (CapabilityProfile.UNITY_PROJECT, planning),
         (CapabilityProfile.UNITY_PROJECT, execution),
@@ -875,9 +877,12 @@ def test_no_project_catalog_exposes_only_general_agent_capabilities() -> None:
     planning_runtime = {item.runtime_name for item in planning.visible_tools}
     execution_runtime = {item.runtime_name for item in execution.visible_tools}
     routable_runtime = {item.runtime_name for item in execution.routable_tools}
-    assert planning_runtime <= dashboard_server.RUNTIME_PLANNER_GENERAL_AGENT_TOOLS
-    assert execution_runtime <= dashboard_server.RUNTIME_PLANNER_GENERAL_AGENT_TOOLS
-    assert routable_runtime <= dashboard_server.RUNTIME_PLANNER_GENERAL_AGENT_TOOLS
+    setup_reads = {"vrcforge_project_lifecycle_status", "vrcforge_project_create_plan"}
+    setup_writes = {"vrcforge_create_project", "vrcforge_register_project", "vrcforge_select_project"}
+    general = dashboard_server.RUNTIME_PLANNER_GENERAL_AGENT_TOOLS
+    assert planning_runtime - general == setup_reads
+    assert execution_runtime - general == setup_reads | setup_writes
+    assert routable_runtime - general == setup_reads | setup_writes
     assert "ask_user" in planning_names
     assert "delegate_subagent" in planning_names
     assert "know_yourself" in planning_names
@@ -887,11 +892,13 @@ def test_no_project_catalog_exposes_only_general_agent_capabilities() -> None:
     assert "vrcforge_avatar_encryption_scan" not in routable_runtime
     assert "vrcforge_scan_project_index" not in routable_runtime
     assert "vrcforge_unity_status" not in routable_runtime
-    assert all(not name.startswith("unity_") for name in planning_names | execution_names | routable_names)
+    assert {item.runtime_name for item in execution.routable_tools if item.name.startswith("unity_")} <= setup_reads | setup_writes
     # Installed instruction metadata is readable before a Unity project is
     # bound; this does not expose builtin workflows or executable Unity tools.
-    assert all(skill.source == "user" and skill.skill_type == "package" for skill in planning.skills)
-    assert all(skill.source == "user" and skill.skill_type == "package" for skill in execution.skills)
+    for snapshot in (planning, execution):
+        for skill in snapshot.skills:
+            assert skill.skill_type == "package"
+            assert skill.source == "user" or (skill.source, skill.distribution) == ("builtin", "bundled")
 
 
 def test_app_planner_tool_registry_uses_profiled_model_names() -> None:
@@ -1016,7 +1023,7 @@ def test_no_project_planner_prompt_is_general_and_omits_unity_tools() -> None:
     assert "know_yourself" in prompt
     assert "completion_claim.satisfied=true" in prompt
     assert "The host verifies the full task and outstanding requirements" in prompt
-    assert "cite completed actionIds in completion_claim.evidence_action_ids" in prompt
+    assert "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids" in prompt
     assert "avatar_encryption_scan" not in prompt
     assert "scan_project_index" not in prompt
     assert "unity_status" not in prompt

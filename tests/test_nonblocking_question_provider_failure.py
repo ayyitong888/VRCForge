@@ -59,7 +59,7 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
         )
         plans = iter([question_plan] if blocking else [question_plan, read_plan, failure_plan])
 
-        def fake_skill(_owner, tool, params, agent_name=None, owner_id=""):
+        def fake_skill(_owner, tool, params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             if tool == "vrcforge_ask_user":
                 created = self.gateway.create_runtime_question(params)
                 return {

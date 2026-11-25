@@ -68,7 +68,10 @@ def test_selection_supports_full_descriptors_and_rejects_use_on_calls(transport)
     full=request(_meta=meta)['result']['tools']
     selected=request(_meta={**meta,KEY:['fixture']})['result']['tools']
     assert selected==full
-    assert selected[0]['inputSchema']==descriptor['inputSchema']
+    schema = dict(selected[0]['inputSchema'])
+    confirmation = schema.pop('properties')
+    assert set(confirmation) == {'confirmation'} and confirmation['confirmation']['type'] == 'object'
+    assert schema == descriptor['inputSchema']
     assert selected[0]['_meta']['approval']==descriptor['_meta']['approval']
     assert request('tools/call',selection=['fixture'],name='fixture',arguments={})['error']['code']==-32602
     assert calls==[]
@@ -86,7 +89,7 @@ def test_tools_call_uses_live_exact_catalogue_without_full_catalogue(transport):
         router=cls(lambda params: [descriptor],lambda name,args:calls.append((name,args)) or {'ok':True},tool_call_catalogue=lambda params: exact(params['name'], params.get('arguments', {})))
     request=requester(router,transport)
     response=request('tools/call',name='fixture',arguments={})
-    assert response['result']['structuredContent']['ok'] is True
+    assert response['result']['structuredContent']['status'] == 'pending'
     assert catalogue==[('fixture',{})]
     assert full_calls==[]
     assert calls==[('fixture',{})]

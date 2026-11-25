@@ -91,8 +91,8 @@ def test_completed_copy_keeps_commit_facts_when_later_console_validation_fails(t
     for receipt in (result, error):
         assert receipt["mutationStarted"] is True
         assert receipt["committed"] is True
-        assert receipt["commitState"] == "complete"
-        assert receipt["commitStateKnown"] is True
+    assert result["commitState"] == "complete" and result["commitStateKnown"] is True
+    assert error["status"] == "partial"
     assert error["errorCode"] == "unity_console_regression"
 
 

@@ -89,12 +89,12 @@ def test_native_approval_resume_exposes_bounded_verification_and_reader_pointer(
     })
     approval_id = next(iter(gateway._approvals))
     approval = gateway._approvals[approval_id]
-    assert first["write"]["status"] == "approval_pending"
+    assert first["write"]["status"] == "awaiting_approval"
     assert calls == []
 
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert applied["status"] == "applied", applied
+    assert applied["status"] == "done", applied
     assert "writeVerification" in json.dumps(applied)
     assert len(calls) == 1
 

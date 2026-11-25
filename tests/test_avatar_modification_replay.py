@@ -98,7 +98,7 @@ def test_simple_write_does_not_fabricate_author_document_read_evidence(tmp_path:
     result = run(gateway, tmp_path, message="直接替换贴图")
     write_steps = [s for s in (result.get("steps") or []) if s.get("kind") == "write"]
     assert write_steps, "the write step must be recorded"
-    assert write_steps[0]["status"] == "executed"
+    assert write_steps[0]["status"] == "pending"
     assert write_steps[0]["result"]["committed"] is True
     assert "targetReadBeforeWrite" not in write_steps[0]
 

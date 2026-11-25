@@ -40,7 +40,7 @@ namespace UnityEditor {
   public override string ToString()=>value;
  }
 }
-class SavedSceneSnapshot{public string Path="Assets/Main.unity",Guid="guid",FileDigest="before";public int Handle=17;}
+class SavedSceneSnapshot{public string Path="Assets/Main.unity",Guid="guid",FileDigest="before";public int Handle=17;public bool IsUntitled=>string.IsNullOrWhiteSpace(Path);}
 class Plain:MonoBehaviour {public int number;public Vector3 vector;public GameObject reference;public int[] numbers;public List<GameObject> refs;[SerializeField]private float hidden;[NonSerialized]public int transient;public readonly int readOnly;public static int shared;}
 class Managed:MonoBehaviour{public int number;[SerializeReference]public object managed;}
 class DecimalData:MonoBehaviour{public int number;public decimal value;}

@@ -12,16 +12,19 @@ CORE_SERVER = (ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCor
 
 
 def test_execution_target_tool_is_fixed_read_only_core_contract() -> None:
-    assert contract.TOOL_CONTRACT_VERSION == "163"
-    assert contract.EXPECTED_TOOL_COUNT == 97
-    assert "vrc_get_execution_targets" in contract.EXPECTED_TOOL_NAMES
-    assert "vrc_get_execution_targets" in contract.READ_ONLY_TOOL_NAMES
-    assert "vrc_get_execution_targets" not in contract.PREVIOUS_CORE_TOOL_NAMES
-    assert "vrc_set_renderer_material_slot" not in contract.PREVIOUS_CORE_TOOL_NAMES
-    assert len(contract.PREVIOUS_CORE_TOOL_NAMES) == 91
-    assert '{ "vrc_get_execution_targets", "VRCForge.Editor.ExecutionTargetInspector" }' in (
+    core_contract = (
         ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs"
     ).read_text(encoding="utf-8-sig")
+    version = re.search(r'ToolContractVersion = "([^"]+)"', core_contract)
+    assert version and contract.TOOL_CONTRACT_VERSION == version.group(1)
+    names = set(re.findall(r'\{"?\s*"?(vrc_[a-z0-9_]+)"\s*,\s*"VRCForge\.', core_contract))
+    assert names == contract.EXPECTED_TOOL_NAMES | contract.SCAN_SCOPE_TOOL_NAMES
+    assert len(names) == contract.EXPECTED_TOOL_COUNT + len(contract.SCAN_SCOPE_TOOL_NAMES)
+    assert "vrc_get_execution_targets" in contract.EXPECTED_TOOL_NAMES
+    assert "vrc_get_execution_targets" in contract.READ_ONLY_TOOL_NAMES
+    assert {"vrc_get_execution_targets", "vrc_set_renderer_material_slot"} <= contract.PREVIOUS_CORE_TOOL_NAMES
+    assert contract.EXPECTED_TOOL_NAMES - contract.PREVIOUS_CORE_TOOL_NAMES == contract.PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
+    assert '{ "vrc_get_execution_targets", "VRCForge.Editor.ExecutionTargetInspector" }' in core_contract
 
 
 def test_inspector_emits_complete_identity_fields_and_never_mutates_scene() -> None:

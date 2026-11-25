@@ -28,6 +28,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json.Linq;
+using VRCForge.Core.MCP;
 namespace UnityEngine { public class Object {} }
 static class AssetDatabase {
     public static bool Imported;
@@ -51,10 +52,6 @@ static class File {
         if (meta) Meta=false; else Png=false;
     }
 }
-static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload);
-    public static object FailedWithCode(string code,string message,object payload) { return new {code,message,data=payload}; }
-    public static object RejectedBeforeMutation(string code,string message,string layer,string phase,bool retry,System.Exception exception=null) { return new {code,message}; }
-}
 class Probe {
     const string ResultSchema="vrcforge.texture_patch.v1";
     static string ComputeSha256(string path) { File.GetAttributes(path); return "owned"; }
@@ -74,13 +71,18 @@ class Probe {
             File.FailRead = scenario == "attribute_read_denied";
             File.Deletes.Clear();
             AssetDatabase.Imported = scenario == "imported_remains";
-            var result=JObject.FromObject(Run(scenario != "before_mutation"));
+            var raw=(VRCForgeToolResult)Run(scenario != "before_mutation");
+            var result=new JObject { ["code"]=raw.ErrorCode, ["message"]=raw.Message,
+                ["data"]=raw.Payload==null ? JValue.CreateNull() : JToken.FromObject(raw.Payload) };
             Console.WriteLine(new JObject { ["scenario"]=scenario, ["png"]=File.Png, ["meta"]=File.Meta,
                 ["imported"]=AssetDatabase.Imported, ["deletes"]=new JArray(File.Deletes), ["result"]=result }.ToString(Newtonsoft.Json.Formatting.None));
         }
     }
 }
 '''.replace("// OWNERSHIP", ownership).replace("// CLEANUP", cleanup).replace("// CATCH", catch)
+    result_source = (ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs").read_text(encoding="utf-8")
+    program = "using System.Linq;using System.Text;using System.Diagnostics;" + program
+    program += result_source[result_source.index("namespace VRCForge.Core.MCP"):]
     dotnet = shutil.which("dotnet")
     base = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "dotnet"
     compilers = sorted((base / "sdk").glob("*/Roslyn/bincore/csc.dll"))

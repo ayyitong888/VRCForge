@@ -28,6 +28,7 @@ def test_descriptor_viseme_rejects_duplicate_renderer_paths(tmp_path):
     raw=source("Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs")
     raw=raw[raw.index("public static class WriteAvatarDescriptorTool"):]
     body=method(raw,"private static T ResolveSceneComponent")
+    normalize=method(source("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs"), "internal static string NormalizePath(")
     run(tmp_path,r'''using System;using System.Linq;using System.Collections.Generic;
 class Scene{public bool isLoaded=true;public bool IsValid()=>true;}
 class GameObject{public Scene scene=new Scene();}
@@ -36,6 +37,7 @@ class SkinnedMeshRenderer:Component{}
 static class Resources{public static List<Component> items=new List<Component>();public static T[] FindObjectsOfTypeAll<T>()=>items.OfType<T>().ToArray();}
 static class EditorUtility{public static bool IsPersistent(Component o)=>false;}
 static class AvatarPrimitiveCrudCore{public static string NormalizePath(string p)=>p;public static string GetTransformPath(string p)=>p;}
+static class ComponentCrudCore{NORMALIZE}
 class Probe{BODY
 static void Main(){var a=new SkinnedMeshRenderer{transform="Avatar/Face"};var b=new SkinnedMeshRenderer{transform="Avatar/Face"};Resources.items.Add(a);Resources.items.Add(b);bool rejected=false;try{ResolveSceneComponent<SkinnedMeshRenderer>("Avatar/Face");}catch(InvalidOperationException){rejected=true;}if(!rejected)throw new Exception("duplicate viseme renderer selected first");Resources.items.Remove(b);Resources.items.Add(a);if(ResolveSceneComponent<SkinnedMeshRenderer>("Avatar/Face")!=a)throw new Exception("unique/deduplicated renderer changed");if(ResolveSceneComponent<SkinnedMeshRenderer>("")!=null)throw new Exception("explicit clear changed");}}
-'''.replace("BODY",body))
+'''.replace("BODY",body).replace("NORMALIZE",normalize))

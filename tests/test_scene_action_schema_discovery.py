@@ -12,12 +12,12 @@ from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
 ])
 def test_scene_actions_publish_handler_inputs_without_hiding_legacy_arguments(tool, fields):
     schema = canonical_unity_write_tool_input_schema(tool)
-    assert {'projectPath', 'executionTarget', *fields} <= schema['properties'].keys()
-    target = {'schema': 'vrcforge.execution_target.v1', 'namespace': 'fixture', 'scope': 'object', 'project': {}, 'editor': {}}
+    assert {'projectPath', *fields} <= schema['properties'].keys()
+    assert 'executionTarget' not in schema['properties']
     validator = Draft202012Validator(schema)
-    validator.validate({'projectPath': '/fixture', 'executionTarget': target, **fields})
+    validator.validate({'projectPath': '/fixture', **fields})
     # Existing snake-case aliases are still handled by the implementation.
-    validator.validate({'projectPath': '/fixture', 'executionTarget': target, 'game_object_path': 'Avatar/Hat'})
+    validator.validate({'projectPath': '/fixture', 'game_object_path': 'Avatar/Hat'})
 
 
 def test_toggle_discovery_rejects_string_false_before_boolean_coercion():

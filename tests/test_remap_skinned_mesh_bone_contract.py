@@ -13,22 +13,24 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
     assert schema["additionalProperties"] is False
     assert schema["required"] == [
         "projectPath", "gameObjectPath", "componentIndex", "boneIndex",
-        "expectedCurrentBonePath", "targetBonePath", "expectedMeshName", "preview", "executionTarget",
+        "expectedCurrentBonePath", "targetBonePath", "expectedMeshName", "preview",
     ]
     assert set(source_schema["properties"]) < set(schema["properties"])
-    assert schema["properties"]["executionTarget"]["description"].startswith("Exact vrcforge.execution_target.v1")
+    assert set(schema["properties"]) - set(source_schema["properties"]) == {"checkpointChoice"}
     assert "vrcforge_remap_skinned_mesh_bone" in agent_gateway.EXTERNAL_MCP_WRITE_TOOL_BLOCKS["avatar"]
     assert "vrcforge_remap_skinned_mesh_bone" in dashboard_server.AGENT_GATEWAY.approval_transactions.registered_write_target_names()
-    assert unity_mcp_tool_contract.TOOL_CONTRACT_VERSION == "161"
-    assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == 97
-    assert unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_CONTRACT_VERSION == "87"
-    assert len(unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES) == 91
+    from pathlib import Path
+    core_contract = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text()
+    assert f'ToolContractVersion = "{unity_mcp_tool_contract.TOOL_CONTRACT_VERSION}"' in core_contract
+    assert f"ToolCount = {len(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES | unity_mcp_tool_contract.SCAN_SCOPE_TOOL_NAMES)};" in core_contract
+    assert int(unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_CONTRACT_VERSION) < int(unity_mcp_tool_contract.TOOL_CONTRACT_VERSION)
+    assert unity_mcp_tool_contract.EXPECTED_TOOL_NAMES - unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES == {"vrc_scan_avatar_reference_diagnostics"}
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_set_material_texture" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_configure_aao_merge_physbone" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_revert_removed_component" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
     assert "vrc_duplicate_scene_asset" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
-    assert "vrc_get_execution_targets" not in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
+    assert "vrc_get_execution_targets" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES
 
 
 def test_remap_execution_plan_freezes_one_exact_core_call() -> None:

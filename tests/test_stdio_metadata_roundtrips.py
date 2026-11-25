@@ -110,7 +110,7 @@ def test_previous_success_does_not_cache_visibility_or_authentication(session, c
     calls.clear()
     rejected = request("tools/call", {"name": TOOL, "arguments": {}})
     assert rejected["error"]["code"] == (-32603 if change == "unauthenticated" else -32602)
-    assert rejected["error"]["data"]["commitState"] == "not_started"
+    assert rejected["error"]["data"]["mutationStarted"] is False and rejected["error"]["data"]["committed"] is False
     assert rejected["error"]["data"]["mutationStarted"] is False
     if change == "unauthenticated":
         assert rejected["error"]["data"]["failurePhase"] == "gateway_http_rejection"
@@ -147,6 +147,6 @@ def test_manifest_failure_retains_local_controls_and_prevents_domain_call(sessio
     error = request("tools/call", {"name": TOOL, "arguments": {}})["error"]
     assert error["code"] == -32603
     assert error["data"]["failurePhase"] == "tool_catalogue_lookup"
-    assert error["data"]["commitState"] == "not_started"
+    assert error["data"]["mutationStarted"] is False and error["data"]["committed"] is False
     assert error["data"]["mutationStarted"] is False
     assert not any(method == "tools/call" for method, _ in calls)

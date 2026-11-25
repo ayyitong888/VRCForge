@@ -78,7 +78,8 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
         descriptor = next(item for item in execution if item["name"] == name)
         assert descriptor["write"] is True
         assert descriptor["_meta"]["toolBlock"] == "checkpoint"
-        assert set(descriptor["inputSchema"]["required"]) == {"projectPath", "expectedDigest", "storeId", "executionTarget"}
+        assert set(descriptor["inputSchema"]["required"]) == {"projectPath", "expectedDigest", "storeId"}
+        assert "executionTarget" not in descriptor["inputSchema"]["properties"]
         assert {"projectPath", "projectRoot", "expectedDigest", "storeId"} <= set(descriptor["inputSchema"]["properties"])
 
         key = dashboard_server.normalize_chat_project_key(str(project))
@@ -90,7 +91,7 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
             "storeId": store_id,
         }
         pending = gateway.call_external_mcp_tool(name, arguments, agent_name="external-test")
-        assert pending["status"] == "user_confirmation_required"
+        assert pending["status"] == "awaiting_approval"
         assert pending["confirmation"]["decisionSurface"] == "vrcforge_app"
         assert pending["mutationStarted"] is False
         assert store.read_bytes() == original
@@ -102,8 +103,8 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
             {**arguments, "confirmation": confirmation},
             agent_name="external-test",
         )
-        assert applied["ok"] is True, applied
-        assert applied["status"] == "executed"
+        assert applied["status"] == "done", applied
+        assert target_effect_verified(applied)
         assert not store.exists()
         backup = next(project.glob(".vrcforge/chat-transcripts.json.vrcforge-backup-*"))
         assert backup.read_bytes() == original

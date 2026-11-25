@@ -67,7 +67,7 @@ def test_duplicate_rejects_nonexact_source_or_unsealed_destination(scene_case):
                    lambda a:a['arguments'].update(targetParentScenePath='Assets/../Outside.unity'),
                    lambda a:a['arguments'].update(expectedTargetParentObjectId=''),
                    lambda a:a['arguments'].update(expectedTargetSceneGuid=''),
-                   lambda a:a['arguments'].update(expectedPreviewDigest='')):
+                   lambda a:a['arguments'].update(expectedDestinationPath='AnotherParent/AnotherItem')):
         args, _ = _duplicate(scene_case)
         mutate(args)
         result, observed = _run(scene_case, 'vrcforge_duplicate_scene_object', args)

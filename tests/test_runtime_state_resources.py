@@ -271,12 +271,12 @@ def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_
                                   {"name": name, "arguments": {}},
                                   bearer=gateway.ensure_config().token, result_mode="full")
     result = response["result"]["structuredContent"]
-    assert result["ok"] is False
+    assert result["status"] == "failed"
     assert result["errorDetails"]["errorCode"] == "state_selection_ambiguous"
     assert result["errorDetails"]["details"]["candidates"] == [{"controllerIndex": 1, "layerIndex": 0, "layerName": "Target"}]
     assert result["errorDetails"]["mutationStarted"] is False
     assert result["errorDetails"]["retryable"] is False
-    assert result["errorDetails"]["commitState"] == "not_started"
+    assert result["errorDetails"]["mutationStarted"] is False
 
 
 @pytest.mark.parametrize("frames", [pytest.param("__missing__"), None, []])

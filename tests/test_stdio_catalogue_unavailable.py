@@ -69,7 +69,7 @@ def test_offline_local_control_call_remains_available(captured_router):
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "vrcforge_list_tool_blocks", "arguments": {}},
     })
-    assert response["result"]["structuredContent"]["ok"] is True
+    assert response["result"]["structuredContent"]["status"] == "ok"
 
 
 def test_reachable_backend_unknown_tool_stays_not_exposed(reachable_router):

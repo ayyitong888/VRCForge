@@ -227,7 +227,7 @@ def test_retained_success_is_evidence_for_handoff_reconciliation_without_quoting
             "tool": "unity_import_outfit_package", "arguments": {"packagePath": private_path,
             "selectedPrefab": "Assets/Material/Prefab.prefab", "dependencyMode": "selected_only"}})}}]},
         {"role": "tool", "tool_call_id": "recent-callback", "content": json.dumps({"observations": [{"runtimeTool": "vrcforge_import_outfit_package",
-          "actionId": "later-exact-action", "outcome": {"status": "ok", "readbackState": "verified"},
+          "actionId": "later-exact-action", "outcome": {"status": "done", "persistenceState": "persisted"},
           "observation": "VERBATIM_TAIL_BODY"}]})},
     ]
     evidence = native_handoff_retained_evidence(tail)
@@ -248,8 +248,8 @@ def test_retained_success_is_evidence_for_handoff_reconciliation_without_quoting
     assert facts["callId"] == "recent-callback"
     assert facts["selectors"] == {"packagePath": "Material.zip", "selectedPrefab": "Assets/Material/Prefab.prefab",
                                   "dependencyMode": "selected_only"}
-    assert facts["outcomes"] == [{"tool": "vrcforge_import_outfit_package", "actionId": "later-exact-action", "status": "ok",
-                                  "readbackState": "verified"}]
+    assert facts["outcomes"] == [{"tool": "vrcforge_import_outfit_package", "actionId": "later-exact-action", "status": "done",
+                                  "persistenceState": "persisted"}]
     assert "Private Name" not in prompts[0] and "VERBATIM_TAIL_BODY" not in prompts[0]
 
 

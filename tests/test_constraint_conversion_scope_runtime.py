@@ -72,26 +72,38 @@ def test_conversion_saves_clips_and_flushes_before_scene(tmp_path):
       class AvatarDynamicsSetup { public static bool DoConvertUnityConstraints(object[] c, object a, bool rebind) {
         if(!rebind) throw new Exception("animation rebinding disabled"); Undo.pending = true; return false;
       }}
-      class Undo { public static bool pending; public static void FlushUndoRecordObjects() {
+      class Undo { public static bool pending; public static int collapsed; public static void FlushUndoRecordObjects() {
         if(pending) Probe.immediate.Scene.Scene.dirty = true; pending = false;
-      }}
-      class EditorSceneManager { public static bool Fail;
+      }
+        public static void CollapseUndoOperations(int group) { if(Undo.pending || group!=7) throw new Exception("wrong undo scope"); collapsed++; }
+      }
+      class EditorSceneManager {
+        public static int saved;
         public static void MarkSceneDirty(Scene s) { s.dirty = true; }
-        public static bool SaveScene(Scene s) { s.dirty = false; return !Fail; }
+        public static bool SaveScene(Scene s) { saved++; s.dirty = false; return true; }
       }
       class Probe {
         public static Snapshot immediate = new Snapshot();
-        static void SaveConvertedClips(bool[] clips) { if(Undo.pending) throw new Exception("unflushed Undo"); clips[0] = true; }
+        static bool failClips;
+        static void SaveConvertedClips(bool[] clips) {
+          if(Undo.pending) throw new Exception("unflushed Undo");
+          if(failClips) throw new InvalidOperationException("clip persistence failed");
+          if(immediate.Scene.Scene.dirty == false) throw new Exception("conversion was not flushed");
+          clips[0] = true;
+        }
         static void Apply() {
+          bool clipsSaved = false;
+          int undoGroup = 7;
     ''' + section + r'''
         }
         static int Main() {
           Apply(); Undo.FlushUndoRecordObjects();
           if(!immediate.Clips[0]) throw new Exception("converted animation was not saved");
-          if(immediate.Scene.Scene.dirty) throw new Exception("deferred Undo dirtied saved scene");
-          EditorSceneManager.Fail = true; bool rejected = false;
-          try { Apply(); } catch(InvalidOperationException) { rejected = true; }
-          if(!rejected) throw new Exception("save failure reported success");
+          if(!immediate.Scene.Scene.dirty || EditorSceneManager.saved!=0 || Undo.collapsed!=1)
+            throw new Exception("scene edit did not stay in memory with one Undo scope");
+          failClips = true; bool rejected = false;
+          try { Apply(); } catch(InvalidOperationException ex) { rejected = ex.Message=="clip persistence failed"; }
+          if(!rejected || EditorSceneManager.saved!=0) throw new Exception("clip save failure reported success");
           return 0;
         }
       }

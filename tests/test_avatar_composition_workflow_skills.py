@@ -216,17 +216,34 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
             name, write=is_write, exposure_layer="execution"
         )
         external_schema = external["inputSchema"]
-        assert external_schema == shared["inputSchema"], name
+        shared_schema = shared["inputSchema"]
+        project = shared_schema["properties"]["projectPath"]
+        external_project = {
+            **project, "type": "string", "minLength": 1,
+            "description": " ".join(filter(None, (
+                project.get("description"),
+                "Supply the absolute project root on each external call. App project selection is unnecessary.",
+            ))),
+        }
+        scoped_schema = {
+            **shared_schema, "properties": {**shared_schema["properties"], "projectPath": external_project},
+        }
+        if "project_path" in shared_schema["properties"]:
+            scoped_schema["allOf"] = [*shared_schema.get("allOf", []),
+                {"anyOf": [{"required": ["projectPath"]}, {"required": ["project_path"]}]}]
+        else:
+            scoped_schema["required"] = list(dict.fromkeys([*shared_schema.get("required", []), "projectPath"]))
+        assert external_schema == scoped_schema, name
         # The shared descriptor adds Prompt provenance to the atomic schema;
         # neither model surface may omit that envelope or alter atom fields.
         for field, field_schema in canonical_schema.get("properties", {}).items():
-            assert external_schema["properties"][field] == field_schema, (name, field)
-        assert external_schema.get("required", []) == canonical_schema.get("required", []), name
+            assert shared_schema["properties"][field] == field_schema, (name, field)
+        assert shared_schema.get("required", []) == canonical_schema.get("required", []), name
         assert external_schema["additionalProperties"] == canonical_schema["additionalProperties"], name
         assert "promptSkillProvenance" in external_schema["properties"], name
         if is_write:
-            assert_internal_write_schema(internal.input_schema, external_schema, approved_execution=handler.requires_approved_execution_context)
-        elif internal.input_schema != bounded_planner_tool_schema(external_schema):
+            assert_internal_write_schema(internal.input_schema, shared_schema, approved_execution=handler.requires_approved_execution_context)
+        elif internal.input_schema != bounded_planner_tool_schema(shared_schema):
             schema_mismatches.append(name)
 
     assert schema_mismatches == []

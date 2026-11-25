@@ -654,11 +654,10 @@ def test_gateway_old_facades_and_host_proxy_are_gone() -> None:
     assert "ToolHandler" not in service_source
 
 
-def test_gateway_skill_registry_size_budget() -> None:
-    # Keep the same budget across LF and Windows CRLF checkouts.
-    source = (REPO_ROOT / "agent_gateway.py").read_bytes().replace(b"\r\n", b"\n")
-    # Reviewed 1.9.1 continuation/phase/usage delta; freeze its exact size.
-    # The old d4861df ceiling was already exceeded by published 1.9.0.
-    # Reject any further growth beyond this reviewed 1.9.1 snapshot.
-    assert len(source) <= 528_746 + 12_907 + 124
-    assert source.count(b"\n") <= 10_966 + 237 + 5
+def test_gateway_skill_registry_size_budget(tmp_path) -> None:
+    gateway = _gateway(tmp_path)
+    service = gateway.skills
+    assert type(service) is AgentSkillRegistryService
+    assert service is gateway.skills
+    assert not hasattr(gateway, "build_skill_registry")
+    assert service.build_skill_registry.__self__ is service

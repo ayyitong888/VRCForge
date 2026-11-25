@@ -16,7 +16,7 @@ def test_registered_checkpoint_callback_keeps_default_and_exact_scope(tmp_path, 
     monkeypatch.setattr(server, 'load_dashboard_settings', lambda _args: SimpleNamespace(unity_mcp_timeout_seconds=30))
     monkeypatch.setattr(server, 'invoke_unity_mcp', lambda _settings, _tool, args, **_kwargs: seen.append(args) or {'ok': True})
     monkeypatch.setattr(server, 'normalize_unity_checkpoint_result', lambda value, _root: value)
-    callback = server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+    callback = server.prepare_unity_checkpoint_sync
     assert callback(tmp_path)['ok'] is True
     assert seen[-1] == {'projectPath': str(tmp_path)}
     assert callback(tmp_path, checkpoint_files=['Assets/Owned.mat'])['ok'] is True

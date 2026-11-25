@@ -8,7 +8,8 @@ def read_source(relative):
 
 def test_animation_reader_selectors_reject_ambiguous_avatar_and_fx(tmp_path):
     folder=tmp_path
-    classes=[]
+    component = read_source("Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs")
+    classes = ["static class ComponentCrudCore {" + _extract(component, "internal static string NormalizePath") + "}"]
     for name,file in [('Fx','ComponentTools.cs'),('Bindings','AssetTools.cs')]:
      source=read_source('Assets/VRCForge/Editor/'+file)
      methods=[_public(source,'private static '+sig) for sig in ['Component ResolveAvatarDescriptor','AnimatorController ResolveFxController','Type FindType','bool IsSceneObject','string GetTransformPath','string NormalizePath','object GetMemberValue']]

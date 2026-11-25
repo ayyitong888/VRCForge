@@ -276,4 +276,4 @@ def test_gesture_manager_enter_play_mode_finalizer_preserves_exact_connection_fa
     assert result["error"] == "Gesture Manager rejected the selected avatar."
     assert result["failureLayer"] == "unity_core_gesture_manager"
     assert result["mutationStarted"] is True
-    assert result["commitState"] == "partial"
+    assert result["status"] == "partial"

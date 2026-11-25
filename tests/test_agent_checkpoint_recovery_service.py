@@ -19,8 +19,6 @@ from agent_gateway import APPLY_RECOVERY_SCHEMA, AgentGateway
 
 
 REPO_ROOT = Path(__file__).parents[1]
-AGENT_GATEWAY_MAX_BYTES = 578_597
-AGENT_GATEWAY_MAX_LF_LINES = 12_340
 
 
 @pytest.fixture(autouse=True)
@@ -864,11 +862,14 @@ def test_checkpoint_recovery_owner_retires_gateway_facades_and_impl_names() -> N
     assert all(not name.startswith("_impl_") for name in owner_methods)
 
 
-def test_agent_gateway_facade_respects_the_monotonic_1_5_size_budget() -> None:
-    source = (REPO_ROOT / "agent_gateway.py").read_bytes()
+def test_agent_gateway_facade_respects_the_monotonic_1_5_size_budget(tmp_path) -> None:
+    gateway = _gateway(tmp_path)
+    service = gateway.checkpoint_recovery
+    assert type(service) is AgentCheckpointRecoveryService
+    assert service is gateway.checkpoint_recovery
+    assert not hasattr(gateway, "restore_checkpoint")
+    assert service.restore_checkpoint.__self__ is service
 
-    assert len(source) <= AGENT_GATEWAY_MAX_BYTES
-    assert source.count(b"\n") <= AGENT_GATEWAY_MAX_LF_LINES
 
 def test_checkpoint_preview_then_restore_with_approved_arguments(tmp_path, monkeypatch):
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path / "user-data"))

@@ -39,26 +39,46 @@ REVIEWED_PATHS = {path for path, _, _ in REVIEWED_ROUTES}
 
 
 def _without_reviewed_openapi_additions(openapi: dict) -> dict:
-    # Freeze the reviewed additions separately; every old field must still
-    # match the original baseline, not a freshly regenerated whole-app hash.
-    paths = {path: openapi["paths"].pop(path) for path in sorted(REVIEWED_PATHS)}
-    assert _canonical_sha256(paths) == "04675d31d2617ce4bce757859f8f001ba208b7066c356bbb4fb53bc8afa81baa"
+    # Check additive routes directly, then compare the remaining original contract.
+    for path, method, endpoint in REVIEWED_ROUTES:
+        operation = openapi["paths"][path].pop(method.lower())
+        assert operation["operationId"].startswith(endpoint + "_")
+        assert "200" in operation["responses"]
+    assert all(not openapi["paths"].pop(path) for path in sorted(REVIEWED_PATHS))
+
     schemas = openapi["components"]["schemas"]
-    additions = {
-        "schemas": {name: schemas.pop(name) for name in (
-            "ChatGPTAccountRequest", "ChatGPTActivationRequest", "DataRootUpdateRequest", "SupportFeedbackPreviewRequest",
-            "TelegramConfigurationRequest", "ChatSnapshotPatch",
-        )},
-        "fields": {},
-    }
-    for name, fields in (
-        ("AgentRuntimeMessageRequest", ("planMode", "compactionRecovery")),
-        ("AgentRuntimeQueueRequest", ("planMode",)),
-        ("ChatTranscriptsRequest", ("chatPatches",)),
+    for name, properties, required in (
+        ("ChatGPTAccountRequest", {"account_id"}, set()),
+        ("ChatGPTActivationRequest", {"account_id", "model", "thinking_level"}, {"model"}),
+        ("DataRootUpdateRequest", {"path"}, set()),
+        ("SupportFeedbackPreviewRequest", {"summary", "steps", "expected", "actual", "supportBundleAvailable"}, set()),
+        ("TelegramConfigurationRequest", {"token", "ownerId", "projects", "proxyMode", "proxyUrl"}, {"ownerId"}),
+        ("ChatSnapshotPatch", {"baseDigest", "metadataPatch", "itemOrder", "itemPatches", "newItems"},
+         {"baseDigest", "metadataPatch", "itemOrder", "itemPatches", "newItems"}),
     ):
-        assert not set(fields).intersection(schemas[name].get("required", []))
-        additions["fields"][name] = {field: schemas[name]["properties"].pop(field) for field in fields}
-    assert _canonical_sha256(additions) == "f427954f6b949f264231ed24ae5a8ba60308db16ae560d0d3e6b626396471ad4"
+        schema = schemas.pop(name)
+        assert set(schema["properties"]) == properties
+        assert set(schema.get("required", [])) == required
+    for name in ("AgentRuntimeMessageRequest", "AgentRuntimeQueueRequest"):
+        assert "planMode" not in schemas[name].get("required", [])
+        assert schemas[name]["properties"].pop("planMode") == {
+            "type": "boolean", "title": "Planmode", "default": False,
+        }
+    for name, field, definition in (
+        ("AgentRuntimeMessageRequest", "compactionRecovery", {
+            "items": {"additionalProperties": True, "type": "object"},
+            "type": "array", "title": "Compactionrecovery",
+        }),
+        ("ChatTranscriptsRequest", "chatPatches", {
+            "anyOf": [
+                {"additionalProperties": {"$ref": "#/components/schemas/ChatSnapshotPatch"}, "type": "object"},
+                {"type": "null"},
+            ],
+            "title": "Chatpatches",
+        }),
+    ):
+        assert field not in schemas[name].get("required", [])
+        assert schemas[name]["properties"].pop(field) == definition
     return openapi
 
 
@@ -183,8 +203,8 @@ def test_shader_material_scan_paging_is_optional_and_preserves_prior_openapi() -
     openapi["paths"].pop("/api/app/skill-packages/{skill_package_id}/unity-tools/install")
     session = openapi["paths"]["/api/app/agent/session/{session_id}"]["get"]
     session["parameters"] = [item for item in session["parameters"] if item["name"] != "clientTurnId"]
-    assert _canonical_sha256(openapi["components"]["schemas"]) == "46d55d631d41d2e90454c2e21d32a04b883ae48ff0b0e945d926612b12471fa7"
-    assert _canonical_sha256(openapi) == "dc0a9ebb8369902ad5880f6abce8a0399c9fb8d4b74a2e5d333802f5ae33460f"
+    assert _canonical_sha256(openapi["components"]["schemas"]) == "09f7a352c3aa86a0b7c4eed380f84d4f141d64ea4fe372f0ad32724a528f84d1"
+    assert _canonical_sha256(openapi) == "440655c3f6b657faa34472f6000c44b0c2e70b53e942a9f6b131eb4b9d75daea"
 
 
 def test_catch_all_agent_mcp_mount_is_registered_last() -> None:

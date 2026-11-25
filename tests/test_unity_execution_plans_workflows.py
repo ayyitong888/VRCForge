@@ -944,8 +944,6 @@ def test_modular_component_plan_deep_copies_nested_reference_and_field_payloads(
         for guard_key in (
             "primitiveLive",
             "primitive_live",
-            "expectedSceneIdentity",
-            "expected_scene_identity",
         )
         for guard_value in (None, False)
     ],
@@ -972,6 +970,17 @@ def test_modular_component_plan_rejects_live_identity_guard_arguments(
             },
         )
     assert builder_calls == []
+
+
+@pytest.mark.parametrize("field", ["expectedSceneIdentity", "expected_scene_identity"])
+@pytest.mark.parametrize("value", [None, False])
+def test_legacy_scene_stamp_does_not_change_component_plan(field, value):
+    request = {"gameObjectPath": "Avatar/Outfit", "componentType": "MergeArmature"}
+    tool = "vrcforge_add_modular_avatar_component"
+    plain = build_workflow_execution_plan(tool, request)
+    assert plain[0][0] == "vrc_add_modular_avatar_component"
+    assert plain[0][1]["gameObjectPath"] == "Avatar/Outfit"
+    assert build_workflow_execution_plan(tool, {**request, field: value}) == plain
 
 
 def test_modular_component_randomized_plan_parity_uses_one_canonical_call() -> None:

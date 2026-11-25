@@ -40,7 +40,7 @@ def test_internal_load_is_agentic_without_automatic_diagnosis(docs_profile, monk
         executor._ports, invoke_tool=lambda *_args: pytest.fail("Loading docs must not run a diagnostic or repair"),
     ))
     loaded = executor.execute(delivery.DOCS_SKILL_NAME, {}, "docs-test")
-    assert loaded["ok"] and loaded["status"] == "loaded", loaded
+    assert loaded["status"] == "loaded", loaded
     assert loaded["execution"] == "agentic"
     assert "entrypoint" not in loaded
     assert loaded["result"]["entrypointTool"] == ""
@@ -63,7 +63,7 @@ def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_p
         assert entries[name]["source"] == "builtin"
         assert Path(entries[name]["storagePath"]).is_relative_to(Path(entries[name]["bundleRoot"]))
         loaded = gateway.runtime_skills.execute(name, {}, "docs-source-test")
-        assert loaded["ok"] and loaded["result"]["source"] == "builtin"
+        assert loaded["status"] == "loaded" and loaded["result"]["source"] == "builtin"
     prompts = gateway.list_mcp_prompts()["prompts"]
     prompt_names = {item["name"] for item in prompts}
     assert {delivery.DOCS_SKILL_NAME, delivery.SKILL_NAME}.issubset(prompt_names)
@@ -134,7 +134,7 @@ def test_modified_docs_cannot_claim_bundled_identity(docs_profile):
     target = target / "SKILL.md"
     target.write_text("---\nname: vrcforge-docs\ntitle: user docs\n---\nReplacement\n", encoding="utf-8")
     loaded = gateway.runtime_skills.execute(delivery.DOCS_SKILL_NAME, {}, "docs-test")
-    assert loaded["ok"] and loaded["result"]["source"] == "builtin"
+    assert loaded["status"] == "loaded" and loaded["result"]["source"] == "builtin"
     assert "Replacement" not in loaded["result"]["instructions"]
 
 

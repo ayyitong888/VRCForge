@@ -53,6 +53,8 @@ def test_registry_contains_only_the_guarded_write_protocols() -> None:
         SCENE_TRANSITION_TOOL,
         TEXTURE_PATCH_TOOL,
         USER_ADJUSTMENT_HANDOFF_TOOL,
+        "vrc_write_animation_curve",
+        "vrc_set_model_import_settings",
     }
 
 
@@ -243,7 +245,7 @@ def test_transport_failure_returns_only_the_spec_safe_message(
     assert str(captured.value) == spec.bridge_error
     assert "private" not in str(captured.value)
     error = build_external_tool_error(operation_kind="write", exception=captured.value)
-    assert error["commitState"] == "not_started"
+    assert error["mutationStarted"] is False and error["committed"] is False
     assert error["toolRoutingStarted"] is False
 
 
@@ -301,4 +303,4 @@ def test_authoritative_mapping_rejects_non_absolute_projects(project_path: str) 
 
     assert captured.value.status_code == 400
     error = build_external_tool_error(operation_kind="write", exception=captured.value)
-    assert error["commitState"] == "not_started"
+    assert error["mutationStarted"] is False and error["committed"] is False

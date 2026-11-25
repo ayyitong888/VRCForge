@@ -57,7 +57,7 @@ def test_actual_skill_reader_content_reaches_next_provider_turn(installed_guide,
     app, gateway = installed_guide
     params = {"name": SKILL_NAME, **({"file": file} if file else {})}
     read = gateway.runtime_skills.execute("vrcforge_read_installed_skill", params, "test")
-    assert read["ok"] and read["status"] == "executed", read
+    assert read["status"] == "executed", read
     content = read["result"]["content" if file else "instructions"]
     assert len(content) > 600
     prompts = []
@@ -91,7 +91,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     before = gateway.ensure_config()
     with gateway._bind_runtime_skill_scope(loop):
         result = gateway.runtime_skills.execute("vrcforge_exit_skill", {"name": SKILL_NAME, "reason": "Return to the original wardrobe task."}, "test")
-    assert result["ok"], result
+    assert result["status"] == "executed", result
     assert result["result"]["completionVerified"] is False
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == ""
     assert not loop.approval_seed().get("skillPolicy")
@@ -101,7 +101,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     assert "vrcforge_exit_skill" in audit_after
     # Caller-supplied names/session IDs cannot acquire another turn's loop.
     outside = gateway.runtime_skills.execute("vrcforge_exit_skill", {"name": SKILL_NAME, "reason": "outside"}, "test")
-    assert outside["ok"] is False
+    assert outside["status"] == "failed"
 
 
 def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():
@@ -142,7 +142,7 @@ def test_readable_metadata_does_not_enable_general_mode_package_execution(instal
 def test_shared_skill_runtime_names_route_through_registered_internal_alias(installed_guide, name, arguments):
     app, gateway = installed_guide
     read = gateway.runtime_skills.execute("vrcforge_read_installed_skill", {"name": SKILL_NAME}, "test")
-    assert read["ok"]
+    assert read["status"] == "executed"
     prompts = []
     planner = RuntimePlannerService(
         catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
@@ -159,7 +159,7 @@ def test_shared_skill_runtime_names_route_through_registered_internal_alias(inst
     assert not plan.get("writeNeeded")
     assert f"runtimeAlias={name}" in prompts[0]
     result = gateway.runtime_skills.execute(plan["skillTool"], {**plan["skillParams"], "sessionId": "skill-alias-test"}, "test")
-    assert result["ok"], result
+    assert result["status"] == "executed", result
 
 
 @pytest.mark.parametrize("requested,visible", [
@@ -189,7 +189,7 @@ def test_runtime_alias_never_exposes_hidden_inferred_ambiguous_or_write_tools(re
 def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads(installed_guide):
     app, gateway = installed_guide
     loaded = gateway.runtime_skills.execute(SKILL_NAME, {}, "test")
-    assert loaded["ok"] and loaded["status"] == "loaded"
+    assert loaded["status"] == "loaded"
     loop = AgentTaskLoop("Follow the connection guide")
     loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=loaded["result"]["allowedTools"], disallowed_tools=[])
     for name, arguments in (
@@ -207,7 +207,7 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
         assert plan.get("skillNeeded"), plan
         assert loop.skill_policy_block_reason(plan["skillTool"]) == ""
         result = gateway.runtime_skills.execute(plan["skillTool"], {**plan["skillParams"], "sessionId": "guide-policy-test"}, "test")
-        assert result["ok"], result
+        assert result["status"] == "executed", result
     # The guide now permits host downloads; the Shell's own authorization and
     # Unity-write checks still apply after this instruction-scope decision.
     assert loop.skill_policy_block_reason("vrcforge_execute_shell") == ""
@@ -228,7 +228,7 @@ def test_observe_summary_keeps_installed_guides_after_large_builtin_catalogue():
 def test_bundled_guide_does_not_reintroduce_hidden_directory_entry(installed_guide):
     _app, gateway = installed_guide
     loaded = gateway.runtime_skills.execute(SKILL_NAME, {}, "test")
-    assert loaded["ok"]
+    assert loaded["status"] == "loaded"
     assert "vrcforge_load_internal_tool_block" in loaded["result"]["allowedTools"]
     assert "vrcforge_list_internal_tool_blocks" not in loaded["result"]["allowedTools"]
 
@@ -236,4 +236,4 @@ def test_bundled_guide_does_not_reintroduce_hidden_directory_entry(installed_gui
 def test_previous_directory_handler_remains_directly_callable(installed_guide):
     _app, gateway = installed_guide
     result = gateway.runtime_skills.execute("vrcforge_list_internal_tool_blocks", {"sessionId": "old-directory-compat"}, "test")
-    assert result["ok"]
+    assert result["status"] == "executed"

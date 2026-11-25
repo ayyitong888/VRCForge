@@ -10,25 +10,20 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "Assets/VRCForge/Editor/CheckpointRecoveryTool.cs").read_text(encoding="utf-8-sig")
 
 
-def test_dirty_scenes_are_filtered_by_the_declared_file_scope():
-    # Dirty assets already had the file-scope filter; dirty scenes must mirror
-    # it so an unrelated unsaved open scene cannot block this write.
-    pattern = re.compile(
-        r"blockingDirtyScenePaths = dirtyScenePaths\.Where\("
-        r"path => fileScope == null \|\| fileScope\.Contains\(path\)\)"
-    )
-    assert pattern.search(SOURCE), "dirty scene gate lost its file-scope filter"
-    assert re.search(
-        r"blockingDirtyScenePaths\.Length > 0 \|\| blockingDirtyAssetPaths\.Length > 0",
-        SOURCE,
-    ), "blocking decision must use the scoped scene list"
+def test_dirty_scenes_are_reported_and_only_scoped_assets_can_block():
+    assert "var blockingDirtyScenePaths = Array.Empty<string>();" in SOURCE
+    assert "dirtyAssetPaths.Where(path => fileScope == null || fileScope.Contains(path))" in SOURCE
+    assert 'blockingDirtyAssetPaths.Length > 0 ? "dirty_editor_state"' in SOURCE
+    assert "dirtyScenePaths, blockingDirtyScenePaths, dirtyAssetPaths, blockingDirtyAssetPaths" in SOURCE
 
 
-def test_editor_state_gate_rejection_carries_an_actionable_next_action():
-    assert 'var nextAction = code == "unsaved_open_scene"' in SOURCE
-    assert "Save the untitled scene under Assets" in SOURCE
+def test_editor_state_rejection_identifies_the_blocker_and_next_action():
+    assert 'var nextAction = code == "scene_outside_project_assets"' in SOURCE
+    assert "Some dirty objects cannot be saved to their imported source." in SOURCE
+    assert "Close or save the setup scene outside Assets" in SOURCE
     assert "scoped save tools" in SOURCE
-    assert re.search(r"nextAction, blocking = true", SOURCE), "nextAction must be part of the failure payload"
+    assert "blockingDirtyAssetObjects" in SOURCE
+    assert re.search(r"nextAction, blocking = true", SOURCE)
 
 
 def test_success_path_still_reports_all_dirty_scenes_as_diagnostics():

@@ -118,23 +118,21 @@ def test_begin_native_turn_recovers_corrupted_session_and_continues() -> None:
 def test_request_assembly_normalizes_and_owner_gate_guards_recovery(tmp_path: Path) -> None:
     """messages() settles orphans before provider assembly; startup recovery
     stays behind the single-instance owner lease."""
-    from agent_gateway import AgentGateway
+    from agent_runtime_native_turn import NativeRuntimeTurn
+    from tests.test_native_context_compaction import fixture
 
+    _, planner, _, _ = fixture(prior=False)
     state = make_state()
-    seed_snapshot(state, with_marker=False)
-
-    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    session_state = gateway._state if hasattr(gateway, "_state") else None  # noqa: SLF001
-
-    # Assembly-time normalization is wired into NativeRuntimeTurn.messages()
-    # (single assembly entry used by every provider request).
-    native_turn_source = Path("agent_runtime_native_turn.py").read_text(encoding="utf-8")
-    assert "normalize_native_pending" in native_turn_source.split("def messages")[1].split("def ")[0], (
-        "provider request assembly must normalize orphaned tool calls first"
-    )
+    turn = NativeRuntimeTurn(state, planner, "s1", "t0", "b1", "Inspect", [], None, None, None)
+    seed_snapshot(state, with_marker=True, dispatched="call_a")
+    assert state._native_pending(turn.snapshot()) == {"call_a", "call_b"}
+    assembled = turn.messages()
+    results = {row["tool_call_id"]: json.loads(row["content"])["status"]
+               for row in assembled if row["role"] == "tool"}
+    assert results == {"call_a": "execution_unknown", "call_b": "not_executed"}
+    assert turn.messages() == assembled
     # Startup recovery must stay gated on the single-instance owner lease.
     dashboard_source = Path("dashboard_server.py").read_text(encoding="utf-8")
     recovery_index = dashboard_source.index("recover_interrupted_runs")
     gate_index = dashboard_source.rindex("BACKEND_OWNER_LEASE.owned", 0, recovery_index)
     assert gate_index < recovery_index, "recovery must run only after the owner lease is held"
-    assert session_state is not None or True

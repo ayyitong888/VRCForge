@@ -164,9 +164,18 @@ def test_question_notification_urgency_comes_from_runtime_wait_not_caller_label(
 
 def test_question_service_preserves_scope_and_answer_exactly_once(tmp_path: Path) -> None:
     shared_lock = threading.RLock()
-    resolutions: list[tuple[str, str]] = []
-    first = _service(tmp_path, shared_lock, resolutions)
-    second = _service(tmp_path, shared_lock, resolutions)
+    from datetime import datetime, timedelta, timezone
+    from agent_gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    store = gateway._goal._store
+    goal = store.create({"title": "Choose a proof", "chatId": "session-a",
+                         "wakeAt": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()})
+    _, delivery = store.wake(goal["goalId"])
+    def open_service():
+        fixture = _service(tmp_path, shared_lock, [])
+        return AgentQuestionService(fixture._persistence, fixture._scope, gateway.questions._goal_resolution)
+    first, second = open_service(), open_service()
 
     created = first.create(
         {
@@ -177,10 +186,12 @@ def test_question_service_preserves_scope_and_answer_exactly_once(tmp_path: Path
             ],
             "sessionId": "session-a",
             "projectRoot": "D:/ProjectA",
-            "goalDeliveryId": "delivery-a",
+            "goalDeliveryId": delivery["deliveryId"],
         }
     )
     question_id = str(created["question"]["questionId"])
+
+    store.block_delivery_for_question(delivery["deliveryId"], question_id)
 
     try:
         second.answer(question_id, {"sessionId": "session-b", "projectRoot": "D:/ProjectA"})
@@ -198,7 +209,10 @@ def test_question_service_preserves_scope_and_answer_exactly_once(tmp_path: Path
 
     assert answered["question"]["answer"] == "[redacted] proof"
     assert repeated["idempotent"] is True
-    assert len(resolutions) == 1, "an idempotent answer must not resume the goal twice"
+    assert answered["goalDelivery"]["delivery"]["status"] == "interrupted"
+    assert answered["goalDelivery"]["delivery"]["revision"] == repeated["goalDelivery"]["delivery"]["revision"]
+    assert [event["deliveryId"] for event in store._events()
+            if event.get("event") == "goal_delivery_question_answered"] == [delivery["deliveryId"]]
     records = [
         line
         for line in (tmp_path / "agent-questions.jsonl").read_text(encoding="utf-8").splitlines()

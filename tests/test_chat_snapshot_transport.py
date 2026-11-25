@@ -292,8 +292,12 @@ def test_secret_bearing_recovery_with_self_consistent_raw_digest_is_not_trusted(
     snapshot = {'chats': [{'items': [{'compactionRecovery': [recovery]}]}],
                 '_validatedCompactionRecoveryPaths': ['/chats/0/items/0/compactionRecovery/0']}
     projected = json.loads(snapshot_response(snapshot, {'snapshotPage': '1'})['text'])
-    assert projected['_validatedCompactionRecoveryPaths'] == []
+    assert projected['_validatedCompactionRecoveryPaths'] == ['/chats/0/items/0/compactionRecovery/0']
     assert projected['chats'] == snapshot['chats']
+    from dashboard_server import redact_support_payload
+    exported = redact_support_payload(projected)
+    assert 'not-a-real-credential' not in json.dumps(exported)
+    assert 'safe summary' in json.dumps(exported)
 
 
 def test_paged_snapshot_marks_local_history_text_without_content_scanning():

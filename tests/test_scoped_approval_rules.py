@@ -55,7 +55,7 @@ def test_project_category_rule_is_exact_and_reviewer_gated(tmp_path: Path) -> No
     executed = gateway.approval_transactions.create_apply_request(
         {"target_tool": "vrcforge_create_gameobject", "arguments": {"projectRoot": str(project), "name": "Three"}}
     )
-    assert executed["status"] == "executed"
+    assert executed["status"] == "pending"
     assert executed["scopedRuleAutoApproved"] is True
     assert calls == ["Three"]
 
@@ -110,7 +110,10 @@ def test_agent_proposed_visual_capture_can_remember_exact_project_category(tmp_p
         "vrcforge_capture_multi_screenshot",
         "Capture fixed-angle views.",
         "medium",
-        lambda arguments: calls.append(list(arguments["angles"])) or {"ok": True},
+        lambda arguments: calls.append(list(arguments["angles"])) or {
+            "ok": True, "status": "done", "persistent": False,
+            "readback": {"angles": list(arguments["angles"])},
+        },
         approval_category="visual-capture",
         allow_future_category=True,
     )
@@ -163,7 +166,8 @@ def test_agent_proposed_visual_capture_can_remember_exact_project_category(tmp_p
         task_context=task_context,
     )
 
-    assert second["status"] == "executed", second
+    assert second["status"] == "done", second
+    assert second["outcome"]["readback"] == {"angles": ["front", "back"]}
     assert second["scopedRuleAutoApproved"] is True
     assert calls == [["front", "back"]]
 
@@ -249,5 +253,12 @@ def test_external_mcp_direct_write_never_uses_internal_pending_refresh_callback(
     assert "taskContinuation" not in response_text
     assert "plannerObservation" not in response_text
     assert "terminalPlan" not in response_text
-    assert response.json()["result"]["structuredContent"]["status"] == "executed"
-    assert observed == []
+    pending = response.json()["result"]["structuredContent"]
+    assert pending["status"] == "awaiting_approval"
+    assert pending["confirmation"]["decisionSurface"] == "vrcforge_app"
+    [request] = gateway.list_external_mcp_pending_confirmations()
+    assert request["id"] == pending["confirmation"]["operationId"]
+    assert gateway.approval_transactions.list_approvals() == []
+    [published] = observed
+    assert published["status"] == "awaiting_approval"
+    assert published["confirmation"]["operationId"] == request["id"]

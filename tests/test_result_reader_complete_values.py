@@ -128,7 +128,14 @@ def test_complete_collection_projection_keeps_private_fields_and_unsafe_identity
         current = page(request_for(step, "/rows"))
         safe = current["items"][0]["value"]
         assert safe["name"] == "safe"
-        assert "targetPath" not in safe and "privateDump" not in safe and "apiKey" not in safe
-        assert "secret-tail" not in json.dumps(current)
-        with pytest.raises(ValueError):
-            page({**request_for(step, "/rows/0/targetPath"), "textOffset": 0})
+        assert safe["targetPath"] == "C:/private/host.txt"
+        assert "privateDump" not in safe and "apiKey" not in safe
+        from dashboard_server import redact_support_payload
+        projected = redact_support_payload(current)
+        assert "secret-tail" not in json.dumps(projected)
+        assert "C:/private/" not in json.dumps(projected)
+        path_request = {**request_for(step, "/rows/0/targetPath"), "textOffset": 0}
+        assert page(path_request)["items"][0]["value"] == safe["targetPath"]
+    with bind_tool_result_context("another-session", "turn", "project", []):
+        with pytest.raises(PermissionError, match="Result reference is unavailable"):
+            page(path_request)

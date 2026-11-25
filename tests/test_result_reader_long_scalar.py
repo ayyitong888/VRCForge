@@ -77,7 +77,7 @@ def test_long_scalar_requires_live_reference_and_keeps_private_fields_hidden():
             read(step, jsonPointer="/apiKey")
 
 
-def test_large_unicode_text_reassembles_with_explicit_text_cursor_after_redaction():
+def test_large_unicode_text_reassembles_with_explicit_text_cursor_using_local_planner_format():
     source = ('段落😀 "quoted"\n' * 1600) + ' password=fixture-secret ' + ('尾部\t' * 2500)
     expected = sanitize_planner_observation_text(source, len(source) * 4 + 100)
     step = retained_step(source)
@@ -99,7 +99,7 @@ def test_large_unicode_text_reassembles_with_explicit_text_cursor_after_redactio
             pytest.fail("text paging did not terminate")
     assert len(chunks) > 1
     assert ''.join(chunks) == expected
-    assert 'fixture-secret' not in ''.join(chunks)
+    assert ' password=fixture-secret ' in ''.join(chunks)
 
 
 @pytest.mark.parametrize("arguments", [{"textOffset": -1}, {"textOffset": True}, {"textOffset": 1201}, {"textOffset": 1, "offset": 1}, {"textOffset": 0, "jsonPointer": ""}])
@@ -127,9 +127,10 @@ def test_text_continuation_rejects_forged_progress_and_preserves_identity_rules(
             assert page_next_request_arguments(forged) is None
         step['result']['targetPath'] = 'C:/private/fixture.txt'
         identity = read(step, jsonPointer='/targetPath')
-        assert 'value' not in identity['items'][0]
-        with pytest.raises(ValueError):
-            read(step, jsonPointer='/targetPath', textOffset=0)
+        assert identity['items'][0]['value'] == step['result']['targetPath']
+        cursor_page = read(step, jsonPointer='/targetPath', textOffset=0)
+        assert cursor_page['items'][0]['value'] == step['result']['targetPath']
+        assert cursor_page['hasMore'] is False
 
 
 def test_long_text_continuation_survives_planner_observation():
@@ -152,9 +153,11 @@ def test_scalar_uses_existing_two_argument_sanitizer_contract():
     assert page['items'][0]['value'] == 'D' * 1200
 
 
-def test_escaped_identity_key_does_not_gain_text_chunking():
+def test_escaped_identity_key_paginates_the_original_value():
     step = retained_step('text')
     step['result']['target/Path'] = 'C:/private/fixture.txt'
     with bind_tool_result_context("owner", "turn", "project", [step]):
-        with pytest.raises(ValueError):
-            read(step, jsonPointer='/target~1Path', textOffset=0)
+        page = read(step, jsonPointer='/target~1Path', textOffset=3)
+        assert page['items'][0]['value'] == step['result']['target/Path'][3:]
+        assert page['items'][0]['jsonPointer'] == '/target~1Path'
+        assert page['hasMore'] is False

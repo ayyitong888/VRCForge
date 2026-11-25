@@ -33,7 +33,9 @@ def test_catalog_http_discovers_before_model_selection_without_saving(tmp_path, 
         assert variants.status_code==200,variants.text
         if model in {'deepseek-auto',None}:assert variants.json()['variants']==[]
         rejected=client.post('/api/config',json={**body,'model':'deepseek-auto'},headers={'Authorization':'Bearer catalog-http-fixture-token'})
-        assert rejected.status_code==400 and 'Select a DeepSeek model' in rejected.json()['detail']
+        assert rejected.status_code == 400
+        error = rejected.json()['detail']
+        assert error['code'] == 'config_request_failed' and 'Select a DeepSeek model' in error['message']
     assert calls==[('fixture-key','https://api.deepseek.com')]
     assert owner.current_api_config()==active
     assert owner.config_path.read_bytes()==before

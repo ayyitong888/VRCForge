@@ -96,6 +96,8 @@ def test_optional_project_read_schemas_are_known_and_project_bindable() -> None:
         'vrcforge_project_create_plan',
         'vrcforge_read_avatar_descriptor',
         'vrcforge_read_text_file',
+        'vrcforge_get_property',
+        'vrcforge_package_install_request',
         'vrcforge_run_validation_report',
         'vrcforge_scan_animation_bindings',
         'vrcforge_scan_avatar_controls',
@@ -154,7 +156,7 @@ def test_external_project_path_is_explicit_even_with_a_single_scope(tmp_path, to
 
     assert rejected.value.external_error["toolRoutingStarted"] is False
     assert rejected.value.external_error["mutationStarted"] is False
-    assert rejected.value.external_error["commitState"] == "not_started"
+    assert rejected.value.external_error["mutationStarted"] is False and rejected.value.external_error["committed"] is False
     gateway._guard_external_mcp_project_scope(tool_name, {"projectPath": project})
 
 

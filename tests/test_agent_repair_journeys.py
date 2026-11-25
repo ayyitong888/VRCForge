@@ -48,7 +48,7 @@ class AgentRepairJourneyTests(unittest.TestCase):
             approval_id = request["approval"]["id"]
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approvalId": approval_id})
-            self.assertTrue(applied["ok"], applied)
+            self.assertEqual(applied["status"], "done", applied)
             self.assertEqual(applied["result"]["status"], "quarantined")
             self.assertFalse(store.exists())
             backup = next(project.glob(".vrcforge/chat-transcripts.json.vrcforge-backup-*"))

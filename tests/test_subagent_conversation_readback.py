@@ -1,7 +1,6 @@
 """HTTP replay of a read-only child conversation from its durable runtime ledger."""
 
 import json
-from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -114,7 +113,7 @@ def test_http_child_conversation_readback_survives_resume_and_ledger_rebuild(tmp
 
             # The public route reads the same durable file through a fresh ledger instance.
             reopened_ledger = AgentRuntimeRunLedger(gateway.runtime_runs._ports)
-            monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=reopened_ledger))
+            monkeypatch.setattr(gateway, "_runtime_run_ledger", reopened_ledger)
             resumed_timeline = _read_timeline(client, child_session_id, resumed_id)
             assert resumed_timeline["run"]["sessionId"] == child_session_id
             assert resumed_timeline["run"]["clientTurnId"] == resumed_id

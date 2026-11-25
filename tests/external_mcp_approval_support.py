@@ -25,4 +25,5 @@ def review_external_proposal(
 
 def target_effect_verified(result: dict) -> bool:
     receipt = _domain_write_receipt(result)
-    return normalize_agent_tool_result(receipt, fallback_summary="", write=True)["targetEffectVerified"]
+    outcome = normalize_agent_tool_result(receipt, fallback_summary="", write=True)
+    return outcome["status"] == "done" and bool(outcome.get("readbackEvidence"))

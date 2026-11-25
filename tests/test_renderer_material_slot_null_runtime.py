@@ -44,7 +44,12 @@ def test_actual_binder_distinguishes_null_from_missing():
 def test_actual_core_sealed_null_precondition(tmp_path):
     raw=source("Assets/VRCForge/Editor/RendererMaterialSlotTool.cs")
     methods="\n".join(method(raw,s) for s in ("private static string Required(","private static void RequireApplyFields("))
+    target_changed = method(
+        source("Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs"),
+        "public sealed class VRCForgeTargetChangedException",
+    )
     program=r'''using System;using System.Linq;using Newtonsoft.Json.Linq;
+TARGET_CHANGED
 class Shader {public string name="shader";}
 class Material {public Shader shader=new Shader();public int renderQueue=2000;}
 class MaterialEvidence {public string Path="Assets/Old.mat",Guid="old";public long LocalId=2100000;}
@@ -58,14 +63,16 @@ static JObject Request(){return new JObject{["expectedScenePath"]="Assets/Scene.
 static void Check(bool ok,string label){if(!ok)throw new Exception(label);}
 static int Main(){
 var p=Request();p["expectedBeforeMaterialIsNull"]=true;Check(!Reject(p,null,null),"sealed empty slot must accept");
-Check(Reject(Request(),null,null),"missing null evidence rejects");
+Check(!Reject(Request(),null,null),"direct caller may address the current empty slot");
+p=Request();p["expectedNewMaterialLocalId"]=2100002;
+Check(Reject(p,null,null),"supplied replacement identity still has to match");
 foreach(var value in new JToken[]{new JValue(false),new JValue("true"),JValue.CreateNull()}){p=Request();p["expectedBeforeMaterialIsNull"]=value;Check(Reject(p,null,null),"invalid null evidence rejects");}
 p=Request();p["expectedBeforeMaterialIsNull"]=true;p["expectedBeforeMaterialGuid"]="old";Check(Reject(p,null,null),"contradictory evidence rejects");
 p=Request();p["expectedBeforeMaterialIsNull"]=true;Check(Reject(p,new Material(),new MaterialEvidence()),"newly occupied slot rejects");
 p=Request();p["expectedBeforeMaterialAssetPath"]="Assets/Old.mat";p["expectedBeforeMaterialGuid"]="old";p["expectedBeforeMaterialLocalId"]=2100000;
 Check(!Reject(p,new Material(),new MaterialEvidence()),"existing nonempty contract accepts");Check(Reject(p,null,null),"newly emptied slot rejects");
 Console.WriteLine("PASS null and existing material identity preconditions");return 0;}
-}'''.replace("METHODS",methods)
+}'''.replace("METHODS",methods).replace("TARGET_CHANGED",target_changed)
     base=Path(os.environ.get("ProgramFiles","C:/Program Files"))/"dotnet"
     compilers=sorted((base/"sdk").glob("*/Roslyn/bincore/csc.dll"));refs=sorted((base/"packs/Microsoft.NETCore.App.Ref").glob("*/ref/netcoreapp3.1"));dotnet=shutil.which("dotnet")
     if not dotnet or not compilers or not refs:pytest.skip("Local .NET SDK/reference pack required")

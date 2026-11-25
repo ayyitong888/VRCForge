@@ -156,15 +156,13 @@ def test_registered_asset_save_handler_calls_core_once_and_normalizes_saved_and_
         assert calls == [("vrc_save_asset", {"assetPath": "Assets/Menu.asset", "preview": False})]
         receipt = _domain_write_receipt(transport)
         outcome = normalize_agent_tool_result(receipt, fallback_summary=handler.description, write=True)
-        assert outcome["status"] == "ok"
-        assert outcome["targetEffectVerified"] is True
+        assert outcome["status"] == "done"
+        assert outcome["readback"] == {"assetPath": "Assets/Menu.asset", "dirty": False}
         assert outcome["mutationStarted"] is changed
         assert outcome["committed"] is True
-        if changed:
-            assert outcome["commitState"] == "complete"
-        else:
-            assert outcome.get("commitState", "no_change") != "unknown"
-            assert receipt["commitState"] == "no_change"
+        assert receipt["changed"] is changed
+        assert receipt["saved"] is changed
+        assert receipt["commitState"] == raw["commitState"]
 
 
 def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_before_core(monkeypatch, tmp_path) -> None:

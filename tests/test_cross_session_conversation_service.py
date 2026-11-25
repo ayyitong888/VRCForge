@@ -20,7 +20,7 @@ class Harness:
                 "id": "source",
                 "sessionId": "source-session",
                 "title": "Source",
-                "projectPath": "C:/Unity/Project",
+                "projectPath": "C:/FixtureProjects/Project",
                 "updatedAt": "2026-11-02T00:00:00Z",
                 "revision": 1,
                 "items": [{"id": "user-source", "type": "user", "clientTurnId": "source-turn", "text": "Delegate this."}],
@@ -29,7 +29,7 @@ class Harness:
                 "id": "offscreen",
                 "sessionId": "offscreen-session",
                 "title": "Offscreen target",
-                "projectPath": "c:\\unity\\project",
+                "projectPath": "c:\\fixtureprojects\\project",
                 "updatedAt": "2026-11-03T00:00:00Z",
                 "revision": 4,
                 "items": [{"id": "old", "type": "agent", "response": {"plan": {"reply": "Earlier reply."}}}],
@@ -38,7 +38,7 @@ class Harness:
                 "id": "foreign",
                 "sessionId": "foreign-session",
                 "title": "Other project",
-                "projectPath": "C:/Unity/Other",
+                "projectPath": "C:/FixtureProjects/Other",
                 "revision": 1,
                 "items": [],
             },
@@ -191,7 +191,7 @@ def trusted_context(*, chat_id: str = "source", session_id: str = "source-sessio
             "sessionId": session_id,
             "clientTurnId": turn_id,
             "actionId": action_id,
-            "projectRoot": "C:/Unity/Project",
+            "projectRoot": "C:/FixtureProjects/Project",
             "maxAgenticTurns": budget,
         }
     }
@@ -220,7 +220,7 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         harness = Harness()
         result = harness.service().read_conversation({**trusted_context(), "chatId": "source"})
         self.assertEqual(result["chatId"], "source")
-        self.assertEqual(harness.load_calls, [("source", "C:/Unity/Project")])
+        self.assertEqual(harness.load_calls, [("source", "C:/FixtureProjects/Project")])
         self.assertEqual(result["messages"], [{
             "role": "user",
             "text": "Delegate this.",
@@ -232,7 +232,7 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         harness = Harness()
         result = harness.service().read_conversation({**trusted_context(), "chatId": "offscreen"})
         self.assertEqual(result["chatId"], "offscreen")
-        self.assertEqual(harness.load_calls, [("offscreen", "C:/Unity/Project")])
+        self.assertEqual(harness.load_calls, [("offscreen", "C:/FixtureProjects/Project")])
 
     def test_create_uses_fresh_session_and_does_not_copy_history(self):
         harness = Harness()
@@ -240,7 +240,7 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         self.assertTrue(result["readbackVerified"])
         created = harness.chats[result["chatId"]]
         self.assertNotEqual(created["sessionId"], "source-session")
-        self.assertEqual(created["projectPath"], "C:/Unity/Project")
+        self.assertEqual(created["projectPath"], "C:/FixtureProjects/Project")
         self.assertEqual(created["items"], [])
 
     def test_send_message_is_queue_only_for_idle_target(self):
@@ -314,7 +314,7 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         params = harness.dispatched[0]
         self.assertTrue(harness.assert_forward_only)
         self.assertEqual(params["maxAgenticTurns"], 8)
-        self.assertEqual(params["projectRoot"], "C:/Unity/Project")
+        self.assertEqual(params["projectRoot"], "C:/FixtureProjects/Project")
         self.assertEqual(params["history"][0], {"role": "assistant", "text": "Earlier reply."})
         self.assertIn("Keep this note", params["history"][1]["text"])
         self.assertIn("Inspect this project now.", params["message"])
@@ -389,7 +389,7 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         from agent_tool_result_contract import normalize_agent_tool_result
         absent = service.read_conversation({**trusted_context(), "chatId": "offscreen", "clientTurnId": client_turn_id})
         self.assertEqual(absent["status"], "result_unavailable")
-        self.assertEqual(normalize_agent_tool_result(absent, fallback_summary="", write=False)["status"], "unknown")
+        self.assertEqual(normalize_agent_tool_result(absent, fallback_summary="", write=False)["status"], "failed")
         for turn_id, client_id, session_id, text in [
             ("actual-runtime-turn", client_turn_id, "offscreen-session", "Exact answer."),
             ("old-session-turn", client_turn_id, "old-session", "Old branch."),

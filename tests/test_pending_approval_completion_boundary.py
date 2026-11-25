@@ -77,7 +77,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     approval = gateway._approvals[approval_id]
     assert approval["status"] == "pending"
     assert result["approvalId"] == approval_id
-    assert result["plan"]["completionGate"]["status"] == "needs_user_action"
+    assert result["plan"]["completionGate"]["status"] == "awaiting_approval"
     assert any(
         action.get("status") == "failed"
         and action.get("kind") == "shell"
@@ -119,7 +119,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
         continuation = gateway.resume_runtime_task_after_approval(approval, applied)
 
-    assert applied["status"] == "applied"
+    assert applied["status"] == "done" and applied["approval"]["status"] == "applied"
     assert continuation["resumedApprovalId"] == approval_id
     assert resumed_invoke.call_count == 1
     assert continuation["plan"]["nextStep"] != "done"

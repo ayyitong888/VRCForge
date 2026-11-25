@@ -358,13 +358,13 @@ def test_preview_and_write_share_one_closed_public_input_schema() -> None:
         "projectPath",
         "sourceScenePath",
         "destinationScenePath",
-        "executionTarget",
     ]
-    assert preview_schema["properties"]["executionTarget"]["type"] == "object"
+    assert "executionTarget" not in preview_schema["properties"]
     canonical_write_schema = agent_gateway.canonical_unity_write_tool_input_schema(
         "vrcforge_duplicate_scene_asset"
     )
-    assert canonical_write_schema == preview_schema
+    write_properties = dict(canonical_write_schema["properties"])
+    assert write_properties.pop("checkpointChoice")["required"] == ["mode", "quote"]
+    assert {**canonical_write_schema, "properties": write_properties} == preview_schema
     assert canonical_write_schema["additionalProperties"] is False
-    assert "executionTarget" in canonical_write_schema["required"]
-    assert canonical_write_schema["properties"]["executionTarget"]["type"] == "object"
+    assert "executionTarget" not in canonical_write_schema["properties"]

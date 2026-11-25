@@ -305,7 +305,7 @@ def test_runtime_stops_before_write_without_bypassing_approval_or_checkpoint(
 
     result = gateway.runtime_skills.execute("deterministic-skill", {}, "test-agent")
 
-    assert result["status"] == "needs_user_action"
+    assert result["status"] == "awaiting_approval"
     assert result["targetTool"] == "vrcforge_write_target"
     assert result["failedStep"] == 1
     assert result["requiresApproval"] is True

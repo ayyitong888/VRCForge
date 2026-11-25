@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dashboard_server import redact_support_payload
 from agent_runtime_native_turn import NativeRuntimeTurn
 from runtime_planner_service import RuntimePlannerService
 from tests.test_native_runtime_gateway import setup_gateway
@@ -61,10 +62,14 @@ def test_complete_canonical_json_keeps_redaction_and_typed_facts():
     assert canonical["nextAction"] == TAIL
     assert canonical["committed"] is False and canonical["mutationStarted"] is False
     assert canonical["observed"]["quoted"] == outcome["observed"]["quoted"]
-    assert "secret-value" not in observation
-    assert "private-value" not in observation
-    assert "private\\\\avatar" not in observation
-    assert "<redacted>" in observation and "<path redacted>" in observation
+    exported = redact_support_payload(canonical)
+    assert exported["observed"]["credential"] == exported["observed"]["password"] == "[REDACTED]"
+    assert exported["observed"]["path"].startswith("path_")
+    assert exported["observed"]["quoted"] == outcome["observed"]["quoted"]
+    assert exported["nextAction"] == TAIL
+    for private in ("secret-value", "private-value", "avatar.asset"):
+        assert private not in json.dumps(exported)
+
 
 
 @pytest.mark.parametrize("value", [
@@ -77,6 +82,7 @@ def test_canonical_nonstandard_json_values_still_pass_through_redaction(value):
         "result": None, "outcome": {"status": "failed", "observed": value}})
     canonical, _ = json.JSONDecoder().raw_decode(observation.split("canonicalOutcome=", 1)[1])
     assert canonical["status"] == "failed"
-    assert "nested-secret" not in observation and "object-secret" not in observation
-    assert "private-tuple-value" not in observation
-    assert "<redacted>" in observation
+    exported = json.dumps(redact_support_payload(canonical))
+    assert "nested-secret" not in exported and "object-secret" not in exported
+    assert "private-tuple-value" not in exported
+    assert "[REDACTED]" in exported

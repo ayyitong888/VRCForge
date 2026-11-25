@@ -24,9 +24,10 @@ def test_create_safe_backup_returns_bounded_transaction_with_copied_file_readbac
     source = (ROOT / "Assets/VRCForge/Editor/ConsoleTools.cs").read_text(
         encoding="utf-8"
     )
-    copy_index = source.index("File.Copy(sourceFullPath, backupFullPath, false);")
-    readback_index = source.index("item.after_sha256 = ComputeSha256(backupFullPath);", copy_index)
-    assert copy_index < readback_index
+    copy = source.index("WriteOwnedBackupFile(backupFullPath, output =>")
+    assert copy < source.index("input.CopyTo(output)", copy) < source.index("if (item.sha256 != item.after_sha256)", copy)
+    helper = source[source.index("private static void WriteOwnedBackupFile"):source.index("private static object BuildTransaction")]
+    assert helper.index("write(stream)") < helper.index("stream.Flush()") < helper.index("stream.Position = 0") < helper.index("ComputeHash(stream)")
     assert "catch (SafeBackupTransactionException ex)" in source
     assert "assets_touched = transactionItems.Count" in source
     assert "items = transactionItems.Take(20).ToArray()" in source
@@ -120,9 +121,9 @@ def test_apply_clothing_fx_returns_bounded_multi_asset_transaction() -> None:
     source = (ROOT / "Assets/VRCForge/Editor/ClothingFxAuthor.cs").read_text(
         encoding="utf-8"
     )
-    save_index = source.index("AssetDatabase.SaveAssets();")
-    controller_readback = source.index("LoadAssetAtPath<AnimatorController>", save_index)
-    assert save_index < controller_readback
+    save_index = source.index("saveScope.Save(authoredClips.Values")
+    for read in ("ReadController", "ReadExpressionAssets", "ReadActiveCurves"):
+        assert save_index < source.index("WardrobeToggleReadback." + read, save_index)
     assert "assets_touched = transactionItems.Count" in source
     assert "items = transactionItems.Take(20).ToArray()" in source
     assert "handle = assetDir" in source

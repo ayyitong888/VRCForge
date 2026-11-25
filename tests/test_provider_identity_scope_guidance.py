@@ -58,9 +58,12 @@ def _loaded_request(planner, tools):
     return request
 
 
-def _assert_object_guidance(text):
-    for term in ("minimum scope: object", "avatar reference is insufficient", "existing host object"):
-        assert term in text
+def _assert_object_selector(name, schema, resolve=lambda value: value):
+    properties = resolve(schema)["properties"]
+    selector = "objectPath" if name == "unity_toggle_scene_object" else "gameObjectPath"
+    assert resolve(properties[selector])["type"] == "string"
+    assert resolve(properties["projectPath"])["type"] == "string"
+    assert "executionTarget" not in properties
 
 
 def test_object_scope_survives_gpt_responses_wire_payload(projected_tools):
@@ -87,7 +90,7 @@ def test_object_scope_survives_gpt_responses_wire_payload(projected_tools):
                    for definition in observation["loadedToolDefinitions"]]
     assert {item["name"] for item in definitions} == {tool.name for tool in tools}
     for definition in definitions:
-        _assert_object_guidance(definition["parameters"]["properties"]["executionTarget"]["description"])
+        _assert_object_selector(definition["name"], definition["parameters"])
 
 
 def test_object_scope_survives_glm_chat_wire_payload_and_legacy_prompt(projected_tools, monkeypatch):
@@ -112,7 +115,7 @@ def test_object_scope_survives_glm_chat_wire_payload_and_legacy_prompt(projected
                    for definition in observation["loadedToolDefinitions"]]
     assert {item["name"] for item in definitions} == {tool.name for tool in tools}
     for definition in definitions:
-        _assert_object_guidance(definition["parameters"]["properties"]["executionTarget"]["description"])
+        _assert_object_selector(definition["name"], definition["parameters"])
 
     prompt = planner._build_llm_plan_prompt("Adjust outfit", [], exposure_layer="execution",
         project_context_active=True, internal_tool_blocks=[tool.block for tool in tools])
@@ -131,5 +134,4 @@ def test_object_scope_survives_glm_chat_wire_payload_and_legacy_prompt(projected
     for tool in tools:
         line = next(line for line in legacy_text.splitlines() if line.startswith("- " + tool.name))
         schema, _ = json.JSONDecoder().raw_decode(line.split(" schema=", 1)[1])
-        identity = resolve(resolve(schema)["properties"]["executionTarget"])
-        _assert_object_guidance(identity["description"])
+        _assert_object_selector(tool.name, schema, resolve)

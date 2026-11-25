@@ -68,8 +68,8 @@ def test_approved_apply_binds_checkpoint_and_recovery_to_arguments_execution_tar
 
     result = gateway.approval_transactions.apply_approved({"approval_id": approval["id"]})
 
-    assert result["ok"] is False
-    assert result["status"] == "failed"
+    assert result["status"] == "unknown"
+    assert result["why"] == "simulated final write boundary failure"
     checkpoint = result["checkpoint"]
     recoveries = gateway.checkpoint_recovery.list_interrupted_apply_recoveries(
         {"includeResolved": True}

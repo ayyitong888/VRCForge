@@ -9,7 +9,18 @@ def _public_schema(name):
     tools = {tool["name"]: tool for tool in server.AGENT_GATEWAY.build_external_mcp_tools(
         "execution", tool_blocks=["*"])}
     schema = tools[name]["inputSchema"]
-    assert schema == server.AGENT_GATEWAY.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
+    internal = server.AGENT_GATEWAY.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
+    assert set(schema["required"]) == {*internal.get("required", []), "projectPath"}
+    for field, definition in internal["properties"].items():
+        if field == "projectPath":
+            assert schema["properties"][field]["type"] == "string"
+            assert "absolute project root" in schema["properties"][field]["description"]
+        else:
+            assert schema["properties"][field] == definition
+    assert schema["properties"].keys() == internal["properties"].keys()
+    assert {k: v for k, v in schema.items() if k not in {"required", "properties"}} == {
+        k: v for k, v in internal.items() if k not in {"required", "properties"}
+    }
     return schema
 
 
@@ -17,7 +28,7 @@ def _public_schema(name):
 def test_material_reader_does_not_advertise_ignored_write_options(field, value):
     schema = _public_schema("vrcforge_scan_materials")
     assert field not in schema["properties"]
-    assert list(Draft202012Validator(schema).iter_errors({field: value}))
+    assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Fixture", field: value}))
     # Neither option exists on the actual reader request model. Do not forward
     # them to Core just to match the old inaccurate public declaration.
     assert field not in {item.alias or name for name, item in server.ShaderMaterialScanRequest.model_fields.items()}

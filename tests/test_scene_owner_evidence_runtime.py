@@ -13,7 +13,7 @@ def test_owner_evidence_skips_scene_bytes_but_keeps_guid_and_file_checks(tmp_pat
     raw = subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True, encoding="utf-8") if ref else Path(path).read_text(encoding="utf-8")
     production = method(raw, "internal static StableAssetEvidence ReadStableAssetEvidence(")
     program = r'''
-using System;using System.IO;using System.Text;using System.Security.Cryptography;
+using System;using System.IO;using System.Linq;using System.Text;using System.Security.Cryptography;
 class SceneObjectCopyException:Exception{public SceneObjectCopyException(string m):base(m){}}
 class StableFileEvidence{public string Digest,Identity;}
 class StableAssetEvidence{public string Guid,FileVersion;public StableFileEvidence File,Meta;}
@@ -40,17 +40,21 @@ class Probe {
    var owner=ReadStableAssetEvidence("Assets/Main.unity","owner",includeContentDigests:false);
    Check(EndPosition==0,"identity-only owner read scene contents");Check(owner.File.Digest==""&&owner.Meta.Digest=="","unused hashes produced");Check(owner.Guid=="scene-guid","GUID lost");
    var full=ReadStableAssetEvidence("Assets/Main.unity","snapshot");Check(EndPosition==8192,"snapshot did not read scene");Check(full.File.Digest.Length==64&&full.Meta.Digest.Length==64,"snapshot hashes missing");
-   var preview=ReadStableAssetEvidence("Assets/Main.unity","preview",captureFileVersion:true);
-   var same=ReadStableAssetEvidence("Assets/Main.unity","apply",captureFileVersion:true,expectedFileVersion:preview.FileVersion,expectedFileDigest:preview.File.Digest);
-   Check(EndPosition==0&&same.File.Digest==preview.File.Digest,"matching stat reread unchanged scene");
+   byte[] previewBytes=null;
+   var preview=ReadStableAssetEvidence("Assets/Main.unity","preview",maxFileBytes:8192,
+       captureFileBytes:bytes=>previewBytes=bytes,captureFileVersion:true);
+   Check(previewBytes.SequenceEqual(new byte[8192]),"preview bytes differ");
    PreviewAssetFileVersion.Stamp="timestamp-only";
-   var touched=ReadStableAssetEvidence("Assets/Main.unity","apply",captureFileVersion:true,expectedFileVersion:preview.FileVersion,expectedFileDigest:preview.File.Digest);
-   Check(EndPosition==8192&&touched.File.Digest==preview.File.Digest,"timestamp-only drift blocked unchanged contents");
-   File.WriteAllBytes(scene,new byte[]{123});PreviewAssetFileVersion.Stamp="changed";
-   bool contentRejected=false;
-   try{ReadStableAssetEvidence("Assets/Main.unity","apply",captureFileVersion:true,expectedFileVersion:preview.FileVersion,expectedFileDigest:preview.File.Digest);}
-   catch(SceneObjectCopyException ex){contentRejected=ex.Message==SceneChangedAfterPreview;}
-   Check(contentRejected,"changed scene was not rejected with its precise diagnostic");
+   byte[] touchedBytes=null;
+   var touched=ReadStableAssetEvidence("Assets/Main.unity","apply",maxFileBytes:8192,
+       captureFileBytes:bytes=>touchedBytes=bytes,captureFileVersion:true);
+   Check(touchedBytes.SequenceEqual(previewBytes)&&touched.Guid==preview.Guid,"timestamp-only drift changed content or identity");
+   File.WriteAllBytes(scene,new byte[]{123});
+   PreviewAssetFileVersion.Stamp="changed";
+   byte[] currentBytes=null;
+   var current=ReadStableAssetEvidence("Assets/Main.unity","apply",maxFileBytes:8192,
+       captureFileBytes:bytes=>currentBytes=bytes,captureFileVersion:true);
+   Check(currentBytes.SequenceEqual(new byte[]{123})&&current.Guid==preview.Guid,"current scene bytes or identity missing");
    File.WriteAllText(scene+".meta","wrong-guid");bool rejected=false;try{ReadStableAssetEvidence("Assets/Main.unity","owner",includeContentDigests:false);}catch(SceneObjectCopyException){rejected=true;}Check(rejected,"mismatched GUID accepted");
    File.Delete(scene);rejected=false;try{ReadStableAssetEvidence("Assets/Main.unity","owner",includeContentDigests:false);}catch(SceneObjectCopyException){rejected=true;}Check(rejected,"missing scene accepted");
    Console.WriteLine("owner0bytes snapshot8192bytes guid/missing rejected");

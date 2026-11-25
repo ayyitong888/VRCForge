@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_async_write_runs_on_next_editor_tick_without_game_frame_advance(tmp_path):
     source = (ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
-    signatures = ["private sealed class PendingInvocation", "internal static void EnsureInvocationPumpRegistered(",
+    signatures = ["private enum InvocationLane", "private static bool IsEditorCompiling(", "private sealed class PendingInvocation", "internal static void EnsureInvocationPumpRegistered(",
                   "private static void DrainInvocations(", "private static void DrainMcpWriteExecutions("]
     if "private static void OnEditorUpdate(" in source:
         signatures.append("private static void OnEditorUpdate(")
@@ -21,8 +21,8 @@ def test_async_write_runs_on_next_editor_tick_without_game_frame_advance(tmp_pat
         signatures.append("private static void QueueMcpWriteExecution(")
     methods = "\n".join(method(source, signature) for signature in signatures)
     program = r'''
-using System; using System.Collections.Concurrent; using System.Net.Sockets; using System.Reflection; using System.Threading; using Newtonsoft.Json.Linq;
-static class EditorApplication { public static Action update; public static void Tick() => update?.Invoke(); }
+using System; using System.IO; using System.Collections.Concurrent; using System.Net.Sockets; using System.Reflection; using System.Threading; using Newtonsoft.Json.Linq;
+static class EditorApplication { public static bool isCompiling; public static Action update; public static void Tick() => update?.Invoke(); }
 static class Time { public static int frameCount=0; }
 class VRCForgeMcpPeerProcessEvidence {}
 class Descriptor { public MethodInfo Handler=typeof(Probe).GetMethod("Handler"); }
@@ -35,7 +35,7 @@ static class UnityAsyncJobRegistry {
  public static void MarkMcpWriteUnknown(string id,string error) { throw new Exception(error); }
 }
 class Probe {
- enum InvocationLane { ApprovedWrite }
+ static bool SimulateIsCompilingForTesting;
  static readonly ConcurrentQueue<PendingInvocation> PendingInvocations=new ConcurrentQueue<PendingInvocation>();
  static readonly ConcurrentQueue<PendingInvocation> PendingMcpWriteExecutions=new ConcurrentQueue<PendingInvocation>();
  static readonly ConcurrentDictionary<string,PendingInvocation> McpWriteSubmissions=new ConcurrentDictionary<string,PendingInvocation>();

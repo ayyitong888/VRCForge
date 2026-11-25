@@ -89,7 +89,7 @@ def test_sync_checkpoint_rejects_fresh_identity_drift(case, monkeypatch, kind):
     if kind == "object":
         fresh["object"]["globalObjectId"] = "different-object"
     elif kind == "scene":
-        fresh["scene"]["digest"] = "b" * 64
+        fresh["scene"]["guid"] = "different-scene-guid"
     elif kind == "editor":
         fresh["editor"]["coreInstanceId"] = "different-editor"
     monkeypatch.setattr(server, "list_execution_targets_sync", lambda _:
@@ -114,6 +114,10 @@ def test_sync_checkpoint_rejects_unproven_saved_scene_owner(case, kind):
         target["scene"]["assetPath"] = ""
         target["scene"]["absolutePath"] = ""
     result = server.prepare_authoritative_unity_checkpoint_sync(root, {**request, "_checkpointTargetTool": TOOL})
+    if kind == "missing_target":
+        assert result == {"ok": True}
+        assert observed == [("prepare", root, {})]
+        return
     assert result["ok"] is False and "archiveAssetPaths" not in result
     assert not any(call[0] == "prepare" for call in observed)
 

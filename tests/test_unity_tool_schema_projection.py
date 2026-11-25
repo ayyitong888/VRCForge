@@ -14,7 +14,7 @@ def test_gateway_exports_the_same_canonical_projection_functions() -> None:
         assert getattr(agent_gateway, name) is getattr(projection, name)
     tree = ast.parse(Path(projection.__file__).read_text(encoding="utf-8"))
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {
-        "__future__", "copy", "typing", "mcp_tool_descriptor", "unity_read_input_schemas", "unity_write_input_schemas",
+        "__future__", "copy", "typing", "mcp_tool_descriptor", "unity_read_input_schemas", "outfit_import_receipt", "unity_write_input_schemas",
     }
     assert {item.name for node in ast.walk(tree) if isinstance(node, ast.Import) for item in node.names} == {"runtime_planner_service"}
 

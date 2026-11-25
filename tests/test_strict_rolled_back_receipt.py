@@ -42,7 +42,7 @@ def test_real_approval_lifecycle_finishes_only_proven_atomic_rollback(tmp_path):
     project=create_project(tmp_path)
     gateway=AgentGateway(tmp_path/"config/gateway.json",tmp_path/"audit")
     result=approved_write(gateway,project,handler=lambda _:wrapped(payload()))
-    assert result["ok"] is False and result["writeFailure"]["commitState"]=="rolled_back"
+    assert result["status"] == "rolled_back" and result["writeFailure"]["status"] == "rolled_back"
     assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["activeCount"]==0
 
 
@@ -51,7 +51,7 @@ def test_real_approval_lifecycle_keeps_unproven_recovery(tmp_path,change):
     project=create_project(tmp_path)
     gateway=AgentGateway(tmp_path/"config/gateway.json",tmp_path/"audit")
     result=approved_write(gateway,project,handler=lambda _:wrapped({**payload(),**change}))
-    assert result["ok"] is False
+    assert result["status"] == "partial"
     assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["activeCount"]==1
 
 
@@ -67,8 +67,8 @@ def test_external_call_cleanup_state_uses_proven_rollback(tmp_path,proven):
     gateway.register_external_mcp_unity_tool(name,"avatar")
     proposal=gateway.call_external_mcp_tool(name,{})
     result=gateway.call_external_mcp_tool(name,{"confirmation":review_external_proposal(gateway, proposal)})
-    assert result["ok"] is False
+    assert result["status"] == ("rolled_back" if proven else "partial")
     assert result["cleanupState"]==("complete" if proven else "unknown")
-    assert result["commitState"]==("rolled_back" if proven else "unknown")
+    assert result["writeFailure"]["status"] == result["status"]
     assert result["writeFailure"]["checkpointRecoveryRequired"] is (not proven)
-    assert result["readbackState"]=="failed"
+    assert result["result"]["verified"] is False

@@ -54,8 +54,11 @@ def test_routed_failure_with_uncertain_commit_stays_unknown():
 
 
 def test_incomplete_failure_evidence_does_not_invent_known_status():
-    actual = ensure_operation_result({"ok": False, "status": "gateway_http_rejection"}, write=True)
-    assert actual["status"] == "unknown"
+    before_route = ensure_operation_result({"ok": False, "status": "gateway_http_rejection"}, write=True)
+    assert before_route["status"] == "not_executed" and before_route["mutationStarted"] is False
+    actual = ensure_operation_result({"ok": False, "error": "Transport ended after submission",
+                                      "toolRoutingStarted": True, "executionInterrupted": True}, write=True)
+    assert actual["status"] == "unknown" and actual["mutationStarted"] is None
     assert not (set(actual) & DELETED_STATUS_FIELDS)
 
 
@@ -64,6 +67,6 @@ def test_outer_routed_write_is_not_overridden_by_nested_rejection():
     result.update(toolRoutingStarted=True, mutationStarted=True,
                   committed=None, commitState="unknown")
     actual = ensure_operation_result(result, write=True)
-    assert actual["status"] == "unknown"
+    assert actual["status"] == "partial"
     assert actual["mutationStarted"] is True
     assert not (set(actual) & DELETED_STATUS_FIELDS)

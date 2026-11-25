@@ -160,8 +160,8 @@ def test_future_polling_failure_persists_job_witness_in_recovery(tmp_path):
         "committed": True, "commitState": "unknown", "checkpointRecoveryRequired": True,
         "error": "Import job polling transport failed.",
     })
-    assert result["ok"] is False
+    assert result["status"] == "partial"
     recovery = gateway.checkpoint_recovery._active_apply_recoveries()[0]
     assert recovery["resultSummary"]["jobId"] == "a" * 32
     assert recovery["operationId"] == result["approval"]["id"]
-    assert recovery["status"] == "needs_recovery"
+    assert recovery["status"] == "pending" and recovery["jobId"] == "a" * 32

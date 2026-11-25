@@ -1311,7 +1311,8 @@ def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, dec
         assert "Target is outside the requested directory." in approval["reason"]
         assert gateway.approval_transactions.approve(approval["id"])["ok"]
         applied = gateway.shell.execute_approved({"approval_id": approval["id"]})
-        assert applied["status"] == "applied", applied
+        assert applied["status"] == "pending", applied
+        assert applied["outcome"]["status"] == "pending"
         assert len(process_owner.processes) == 1
     else:
         assert result["status"] == "rejected" and not process_owner.processes
@@ -1377,7 +1378,7 @@ def test_gateway_composes_shell_owner_with_fake_process_and_nonrecoverable_v14_a
     approval_id = pending["approval_id"]
     assert gateway.approval_transactions.approve(approval_id)["ok"] is True
     applied = gateway.shell.execute_approved({"approval_id": approval_id})
-    assert applied["ok"] is True
+    assert applied["status"] == "pending"
     assert process_owner.processes
 
     restarted = AgentGateway(

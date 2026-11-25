@@ -353,7 +353,7 @@ def test_example_skill_package_trust_import_execute_and_audit(
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-        assert applied["ok"] is True
+        assert applied["status"] == "pending"
         assert applied["checkpoint"]["ok"] is True
         assert [call["tool"] for call in calls] == [target_tool]
         assert calls[0]["arguments"] == request_arguments

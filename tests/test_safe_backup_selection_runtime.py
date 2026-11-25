@@ -126,7 +126,7 @@ static void Main(string[] args){
         assert "preview" in payload["nextAction"]
         for write in (False, True):
             outcome = normalize_agent_tool_result(payload, fallback_summary="Restore selection", write=write)
-            assert outcome["status"] == "failed"
+            assert outcome["status"] == ("not_executed" if write else "failed")
             assert outcome["error"]["code"] == payload["code"]
             assert outcome["nextAction"] == payload["nextAction"]
     assert counts == {"missing": 4, "blank": 8, "snapshot": 8}
@@ -147,7 +147,9 @@ static void Main(string[] args){
         observation = json.loads(message["content"])["observations"][0]
         assert observation["outcome"]["status"] == "failed"
         assert payload["code"] in message["content"] and "preview" in message["content"]
-        assert result["plan"]["nextStep"] != "done"
+        assert result["plan"]["reply"] == "Correct the backup request before retrying."
+        action, = result["plan"]["task"]["actions"]
+        assert action["status"] == "failed" and action["tool"] == "vrcforge_preview_restore_backup"
     config = gateway.ensure_config()
     config.enabled = True
     gateway.save_config(config)

@@ -173,16 +173,16 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             root = Path(tmp)
             project = create_unity_project(root)
             gateway = create_gateway(root)
+            def set_active(args):
+                target = project / "Assets" / "hat-active.txt"
+                target.write_text(str(args["active"]))
+                observed = target.read_text() == "True"
+                return {"ok": True, "action": "set_gameobject_active", "preview": False,
+                        "newActive": observed, "committed": True, "persistedReadback": True,
+                        "readback": {"active": observed}}
+
             gateway.approval_transactions.register_write_handler(
-                "vrcforge_set_gameobject_active",
-                "Set active",
-                "low",
-                lambda _args: {
-                    "ok": True,
-                    "action": "set_gameobject_active",
-                    "preview": False,
-                    "newActive": False,
-                },
+                "vrcforge_set_gameobject_active", "Set active", "low", set_active,
             )
             request = gateway.approval_transactions.create_apply_request(
                 {
@@ -197,7 +197,8 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             approval_id = request["approval"]["id"]
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            self.assertTrue(applied["ok"])
+            self.assertEqual(applied["status"], "done")
+            self.assertFalse(applied["result"]["readback"]["active"])
             applied_event = next(
                 event
                 for event in reversed(gateway.approval_transactions.recent_audit_logs(limit=20))
@@ -277,7 +278,8 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                 lambda _args: {"ok": True, "validated": True},
             )
             generic_id = approved_apply_request(gateway, "vrcforge_test_unvalidated", project)
-            self.assertTrue(gateway.approval_transactions.apply_approved({"approval_id": generic_id})["ok"])
+            generic = gateway.approval_transactions.apply_approved({"approval_id": generic_id})
+            self.assertEqual(generic["status"], "pending")
             generic_event = next(
                 event
                 for event in reversed(gateway.approval_transactions.recent_audit_logs(limit=20))
@@ -299,8 +301,8 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
 
             approval_id = approved_apply_request(gateway, "vrcforge_test_failing_write", project)
             failed = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            self.assertFalse(failed["ok"])
-            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["status"], "unknown")
+            self.assertIn("Write handler crashed mid-apply.", failed["why"])
 
             # finally 分支必须清空登记表；后续写不会被幽灵在飞写或恢复锁定挡下。
             self.assertEqual(gateway._in_flight_apply_writes, {})
@@ -350,8 +352,8 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                 self.assertEqual(gateway._in_flight_apply_writes, {})
                 self.assertEqual(calls, [])
                 retried = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-                self.assertTrue(retried["ok"])
-                self.assertEqual(retried["status"], "applied")
+                assert retried["status"] == "pending"
+                assert retried["outcome"]["status"] == "pending"
                 self.assertEqual(len(calls), 1)
 
     def test_recovery_writes_wait_for_the_live_write_to_finish(self) -> None:
@@ -525,7 +527,7 @@ class CheckpointStorageIsolationTests(unittest.TestCase):
             relocate_worker.join(timeout=30)
             self.assertFalse(apply_worker.is_alive())
             self.assertFalse(relocate_worker.is_alive())
-            self.assertTrue(apply_result["ok"])
+            assert apply_result["status"] == "pending"
             checkpoint_id = apply_result["checkpoint"]["id"]
             self.assertTrue(gateway.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint_id})["ok"])
 
@@ -546,12 +548,12 @@ class CrossProjectCheckpointIsolationTests(unittest.TestCase):
 
             approval_a = approved_apply_request(gateway, "vrcforge_test_marker_write", project_a)
             applied_a = gateway.approval_transactions.apply_approved({"approval_id": approval_a})
-            self.assertTrue(applied_a["ok"])
+            assert applied_a["status"] == "pending"
             checkpoint_a = applied_a["checkpoint"]
 
             approval_b = approved_apply_request(gateway, "vrcforge_test_marker_write", project_b)
             applied_b = gateway.approval_transactions.apply_approved({"approval_id": approval_b})
-            self.assertTrue(applied_b["ok"])
+            self.assertEqual(applied_b["status"], "pending")
             checkpoint_b = applied_b["checkpoint"]
 
             # 检查点记录各自归属自己的项目根，互不混淆。

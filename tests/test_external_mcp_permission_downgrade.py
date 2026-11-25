@@ -61,23 +61,23 @@ def test_external_write_obeys_per_action_approval_mode(tmp_path: Path, risk: str
     else:
         assert gateway.approval_transactions.permission_state()["autoApprove"] is True
     result = gateway.call_external_mcp_tool("vrcforge_permission_probe", {"value": 1})
-    assert result["status"] == "user_confirmation_required"
+    assert result["status"] == "awaiting_approval"
     assert executed == []
     if mode == "auto":
         assert "independent approval reviewer" in result["reason"]
     confirmation = review_external_proposal(gateway, result, decision)
     resolved = gateway.call_external_mcp_tool("vrcforge_permission_probe", {"value": 1, "confirmation": confirmation})
-    assert resolved["status"] == ("executed" if decision == "approve" else "rejected")
+    assert resolved["status"] == ("pending" if decision == "approve" else "denied")
     assert executed == ([{"value": 1}] if decision == "approve" else [])
     assert len(reviews) == (1 if mode == "auto" else 0)
 
 
 @pytest.mark.parametrize(("risk", "decision", "manual_reason", "mode_after_review", "expected"), [
-    ("medium", "allow_auto", "", None, "executed"),
-    ("high", "allow_auto", "", None, "user_confirmation_required"),
-    ("medium", "allow_auto", "Requires a manual decision for this exact tool.", None, "user_confirmation_required"),
-    ("low", "unavailable", "", None, "user_confirmation_required"),
-    ("medium", "allow_auto", "", "approval", "failed"),
+    ("medium", "allow_auto", "", None, "pending"),
+    ("high", "allow_auto", "", None, "awaiting_approval"),
+    ("medium", "allow_auto", "Requires a manual decision for this exact tool.", None, "awaiting_approval"),
+    ("low", "unavailable", "", None, "awaiting_approval"),
+    ("medium", "allow_auto", "", "approval", "not_executed"),
 ])
 def test_external_auto_uses_only_the_app_review_for_eligible_writes(
     tmp_path, risk, decision, manual_reason, mode_after_review, expected,
@@ -107,7 +107,7 @@ def test_external_auto_uses_only_the_app_review_for_eligible_writes(
     result = gateway.call_external_mcp_tool(name, {"value": 1})
 
     assert result["status"] == expected
-    assert executed == ([{"value": 1}] if expected == "executed" else [])
+    assert executed == ([{"value": 1}] if expected == "pending" else [])
     assert [record["arguments"] for record in reviewed] == ([] if risk == "high" or manual_reason else [{"value": 1}])
     if mode_after_review:
         assert "Permission changed after write preparation" in result["error"]
@@ -130,4 +130,4 @@ def test_external_auto_without_app_task_context_waits_for_manual_review(tmp_path
     )
 
     result = gateway.call_external_mcp_tool(name, {"value": 1})
-    assert result["status"] == "user_confirmation_required"
+    assert result["status"] == "awaiting_approval"

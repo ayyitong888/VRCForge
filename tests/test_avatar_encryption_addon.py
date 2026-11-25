@@ -535,8 +535,9 @@ def test_avatar_encryption_liltoon_apply_request_creates_explicit_connector_appr
     assert approval["targetTool"] == dashboard_server.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL
     assert approval["requiresExplicitApproval"] is True
     assert approval["arguments"]["targetShaderFamily"] == "liltoon"
-    assert approval["arguments"]["targets"] == {"type": "list", "count": 1}
+    assert len(approval["arguments"]["targets"]) == 1
     stored_approval = dashboard_server.AGENT_GATEWAY._approvals[approval["id"]]
+    assert approval["arguments"]["targets"] == stored_approval["arguments"]["targets"]
     assert stored_approval["arguments"]["targetShaderFamily"] == "liltoon"
     assert stored_approval["arguments"]["projectPath"] == "E:/unity/Hero"
     assert stored_approval["arguments"]["profile"] == "standard"
@@ -623,7 +624,7 @@ def test_avatar_encryption_apply_request_keeps_long_constraints_out_of_write_arg
     assert approval["userConstraintsApplied"] is True
     assert constraints_meta["contentInline"] is False
     assert constraints_meta["contentRedacted"] is True
-    assert constraints_meta["contentLength"] == len(constraints_body.strip())
+    assert constraints_meta["contentLength"] == len(constraints_path.read_bytes())
     assert "content" not in constraints_meta
     assert "userConstraints" not in approval["arguments"]
     assert "user_constraints" not in approval["arguments"]
@@ -714,8 +715,8 @@ def test_write_handler_ok_false_marks_approval_failed(tmp_path, monkeypatch) -> 
 
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert applied["ok"] is False
-    assert applied["status"] == "failed"
+    assert applied["status"] == "unknown"
+    assert applied["why"] and applied["next"]
     assert applied["approval"]["status"] == "failed"
     assert applied["checkpoint"]["id"] == "ckpt_test"
     assert "BlendShape target is blocked" in applied["error"]

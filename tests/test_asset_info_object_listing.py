@@ -27,7 +27,7 @@ def test_backend_forwards_renderer_listing_parameters(monkeypatch):
     monkeypatch.setattr(server, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
     monkeypatch.setattr(server, 'extract_tool_result_payload', lambda result: {'rendererMaterialListing': {'renderers': []}})
     server.get_asset_info_sync({'assetPath': 'Assets/a.prefab', 'includeRendererMaterials': True, 'rendererOffset': 2, 'rendererLimit': 3})
-    assert calls[-1] == {'assetPath': 'Assets/a.prefab', 'guid': '', 'includeRendererMaterials': True, 'rendererOffset': 2, 'rendererLimit': 3}
+    assert calls[-1] == {'assetPath': 'Assets/a.prefab', 'guid': '', 'includeLiveInspection': True, 'includeRendererMaterials': True, 'rendererOffset': 2, 'rendererLimit': 3}
 
 
 def test_public_object_listing_schema():
@@ -117,10 +117,16 @@ namespace UnityEngine {
   public T GetComponent<T>() where T:class=>components.OfType<T>().FirstOrDefault();
   public T[] GetComponentsInChildren<T>(bool includeInactive){if(!includeInactive)throw new Exception("inactive omitted");Enumerations++;return renderers.OfType<T>().ToArray();}
  }
- public class Transform {public int childCount=0;public GameObject gameObject;public string name=>gameObject.name;public Transform parent;public int siblingIndex;public int GetSiblingIndex()=>siblingIndex;}
+ public class Transform {public Transform[] children=Array.Empty<Transform>(); public int childCount=>children.Length; public Transform GetChild(int i)=>children[i]; public T[] GetComponents<T>()=>gameObject.GetComponents<T>(); public GameObject gameObject;public string name=>gameObject.name;public Transform parent;public int siblingIndex;public int GetSiblingIndex()=>siblingIndex;}
  public class Component:Object {public GameObject gameObject;public Transform transform=>gameObject.transform;public T[] GetComponents<T>()=>gameObject.GetComponents<T>();public T GetComponent<T>() where T:class=>gameObject.GetComponent<T>();public bool TryGetComponent<T>(out T value) where T:class{value=GetComponent<T>();return value!=null;}}
 }
+namespace UnityEngine.SceneManagement {
+ public struct Scene {public string path; public bool isLoaded,isDirty; public bool IsValid()=>isLoaded; public GameObject[] GetRootGameObjects()=>Array.Empty<GameObject>();}
+ public static class SceneManager {public static int sceneCount=>0; public static Scene GetSceneAt(int index)=>throw new ArgumentOutOfRangeException();}
+}
 namespace UnityEditor {
+ public class PrefabStage {public GameObject prefabContentsRoot; public string assetPath; public UnityEngine.SceneManagement.Scene scene;}
+ public static class PrefabStageUtility {public static PrefabStage GetCurrentPrefabStage()=>null;}
  public static class EditorApplication {public static bool isCompiling=false;}
  public class AssetImporter {public static AssetImporter GetAtPath(string path)=>null;}
  public enum PrefabAssetType {NotAPrefab,Regular}
@@ -134,6 +140,7 @@ namespace UnityEditor {
   public static UnityEngine.Object Main=new Material{id=1};public static UnityEngine.Object[] Objects; public static int Loads;
   public static UnityEngine.Object LoadMainAssetAtPath(string path)=>Main;
   public static Type GetMainAssetTypeAtPath(string path)=>typeof(Material);
+  public static string GUIDToAssetPath(string guid)=>guid=="guid"?"Assets/a.mat":"";
   public static string AssetPathToGUID(string path)=>"guid";
   public static string GetAssetDependencyHash(string path)=>"dependency";
   public static UnityEngine.Object[] LoadAllAssetsAtPath(string path){Loads++;return Objects;}
@@ -160,7 +167,7 @@ namespace VRCForge.Core.MCP {
  public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message); public static object Completed(string message,object data)=>JObject.FromObject(data);public static object Failed(string message)=>new JObject{["ok"]=false,["error"]=message};}
 }
 namespace VRCForge.Editor {
- public static class AssetPrefabCore {public static string ResolveAssetPath(string path,string guid)=>"Assets/a.mat";}
+ public static class ComponentCrudCore {public static string GetHierarchyPath(Transform t)=>t.parent==null?t.name:GetHierarchyPath(t.parent)+"/"+t.name;}
  public class ProjectAssetCopyException:Exception {public ProjectAssetCopyException(string s):base(s){}}
  public class Runner {
   static int failures;
@@ -201,8 +208,10 @@ namespace VRCForge.Editor {
    Check(Run(new JObject{["assetPath"]="Assets/a.mat",["localFileId"]="9",["importedTextSearch"]=new JObject{["literal"]="x"}})["ok"]?.Value<bool>()==false,"nonpersistent imported child is rejected");
    AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,new TextAsset{id=11,path="Assets/other.mat",text="x"}};
    Check(Run(new JObject{["assetPath"]="Assets/a.mat",["localFileId"]="11",["importedTextSearch"]=new JObject{["literal"]="x"}})["ok"]?.Value<bool>()==false,"cross-path imported child is rejected");
-   AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,new TextAsset{id=10,text=string.Concat(Enumerable.Repeat("é",2500000))}};
-   Check(Run(new JObject{["assetPath"]="Assets/a.mat",["localFileId"]="10",["importedTextSearch"]=new JObject{["literal"]="x"}})["ok"]?.Value<bool>()==false,"UTF8 text bound is enforced before digest allocation");
+   AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,new TextAsset{id=10,text="x"+new string('é',2500000)+"x"}};
+   var longPage=Run(new JObject{["assetPath"]="Assets/a.mat",["localFileId"]="10",["importedTextSearch"]=new JObject{["literal"]="x",["maxMatches"]=1}});
+   var longTail=Run((JObject)longPage["nextRequest"]["arguments"]);
+   Check(longPage["truncated"].Value<bool>() && longTail["importedTextSearch"]["matches"][0]["matchStartCharacter"].Value<int>()==2500001 && !longTail["importedTextSearch"]["truncated"].Value<bool>(),"large UTF8 text can be searched through the last match");
    AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,extra,extra,null};
    AssetDatabase.Loads=0;
    var old=Run(new JObject{["assetPath"]="Assets/a.mat"});Check(old["objectListing"]==null&&AssetDatabase.Loads==0&&old["assetType"].Value<string>()=="UnityEngine.Material","default response unchanged and no enumeration");
@@ -212,7 +221,7 @@ namespace VRCForge.Editor {
    AssetDatabase.DefaultImporterType=null;AssetDatabase.OverrideImporterType=null;
    var result=Run(Request());var listing=result["objectListing"] as JObject;
    Check(listing!=null&&listing["total"].Value<int>()==3&&listing["count"].Value<int>()==2&&listing["offset"].Value<int>()==0&&listing["truncated"].Value<bool>()&&listing["objects"].Count()==2&&listing["nextOffset"].Value<int>()==2,"bounded pagination preserves duplicates");
-   Check(AssetDatabase.Loads==1,"one enumeration for listing and digest");
+   Check(AssetDatabase.Loads==1,"one enumeration for listing");
    Check(listing!=null&&listing["objectLayoutScope"].Value<string>()=="authoring_objects_excluding_unity_import_logs","listing reports its authoring layout");
    var q=Request();q["objectOffset"]=2;var next=Run(q)["objectListing"] as JObject;
    Check(next!=null&&next["offset"].Value<int>()==2&&next["count"].Value<int>()==1&&next["nextOffset"].Type==JTokenType.Null&&!next["truncated"].Value<bool>(),"last page reports completion");
@@ -223,8 +232,9 @@ namespace VRCForge.Editor {
    q=Request();q["objectOffset"]=-1;Check(Run(q)["ok"]?.Value<bool>()==false&&AssetDatabase.Loads==loads,"negative offset rejected");
    q=Request();q["objectLimit"]=1.5;Check(Run(q)["ok"]?.Value<bool>()==false&&AssetDatabase.Loads==loads,"fractional limit rejected");
    AssetDatabase.Objects=Enumerable.Range(0,4097).Select(i=>(UnityEngine.Object)new Material{id=i+3}).ToArray();q=Request();q["objectOffset"]=4096;Check(Run(q)["objectListing"]?["count"]?.Value<int>()==1,"last object can be read");
-   AssetDatabase.Objects=new[]{new Material{id=3,name=new string('x',9000)}};Check(Run(Request())["ok"]?.Value<bool>()==false,"oversized entry rejected without truncating evidence");
-   AssetDatabase.Objects=Enumerable.Range(0,128).Select(i=>(UnityEngine.Object)new Material{id=i+3,name=new string('x',2000)}).ToArray();q=Request();q["objectLimit"]=128;Check(Run(q)["nextRequest"]?["arguments"]?["responseOffset"]?.Value<int>()>0,"large result provides next page");
+   AssetDatabase.Objects=new[]{new Material{id=3,name=new string('x',9000)}};Check(Run(Request())["objectListing"]["objects"][0]["name"].Value<string>()==new string('x',9000),"long entry retains its entire name");
+   AssetDatabase.Objects=Enumerable.Range(0,129).Select(i=>(UnityEngine.Object)new Material{id=i+3,name=new string('x',2000)}).ToArray();q=Request();q["objectLimit"]=128;var large=Run(q);var largeTail=Run((JObject)large["nextRequest"]["arguments"]);
+   Check(large["hasMore"].Value<bool>() && large["objectListing"]["objects"].Count()==128 && largeTail["objectListing"]["objects"].Count()==1 && largeTail["objectListing"]["objects"][0]["instanceId"].Value<int>()==131,"large result provides the last object on a structured continuation");
    AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,new UnityEditor.AssetImporters.ImportLog{id=77,name="Import Logs",hideFlags=HideFlags.HideInHierarchy}};
    var logListing=Run(Request())["objectListing"] as JObject;
    Check(logListing!=null&&logListing["total"].Value<int>()==2&&logListing["objects"].Any(x=>x["instanceId"].Value<int>()==77&&x["includedInCopyLayout"]?.Value<bool>()==false&&x["exclusionReason"]?.Value<string>()=="unity_import_diagnostic"),"public listing retains ImportLog with precise scope annotation");
@@ -245,14 +255,16 @@ namespace VRCForge.Editor {
    q["rendererOffset"]=3;page=Run(q)["rendererMaterialListing"] as JObject;Check(page["count"].Value<int>()==0&&!page["truncated"].Value<bool>(),"past-end page explicitly empty");
    beforeEnumeration=GameObject.Enumerations;q["rendererLimit"]=129;Check(Run(q)["ok"]?.Value<bool>()==false&&GameObject.Enumerations==beforeEnumeration,"renderer limit rejects before enumeration");
    q["rendererLimit"]=1.5;Check(Run(q)["ok"]?.Value<bool>()==false,"renderer fractional limit rejected");q["rendererLimit"]=1;q["rendererOffset"]=-1;Check(Run(q)["ok"]?.Value<bool>()==false,"renderer negative offset rejected");q["rendererOffset"]=0;q["includeRendererMaterials"]=1;Check(Run(q)["ok"]?.Value<bool>()==false,"renderer nonboolean option rejected");q["includeRendererMaterials"]=true;
-   root.renderers=Enumerable.Repeat<Renderer>(skin,4097).ToArray();q["rendererOffset"]=4096;Check(Run(q)["rendererMaterialListing"]?["count"]?.Value<int>()==1,"last renderer is accessible");q["rendererOffset"]=0;root.renderers=new Renderer[]{skin};skin.sharedMaterials=Enumerable.Repeat(new Material{name=new string('x',4096)},128).ToArray();Check(Run(q)["truncated"]?.Value<bool>()==true&&Run(q)["nextRequest"]!=null,"large renderer listing offers continuation");
+   root.renderers=Enumerable.Repeat<Renderer>(skin,4097).ToArray();q["rendererOffset"]=4096;Check(Run(q)["rendererMaterialListing"]?["count"]?.Value<int>()==1,"last renderer is accessible");q["rendererOffset"]=0;root.renderers=new Renderer[]{skin};skin.sharedMaterials=Enumerable.Repeat(new Material{name=new string('x',4096)},257).ToArray();
+   var slotsPage=Run(q);var slotsTail=Run((JObject)slotsPage["nextRequest"]["arguments"]);
+   Check(slotsPage["truncated"].Value<bool>() && slotsPage["rendererMaterialListing"]["renderers"][0]["materials"].Count()==256 && slotsTail["rendererMaterialListing"]["renderers"][0]["materials"][0]["slotIndex"].Value<int>()==256 && !slotsTail["rendererMaterialListing"]["truncated"].Value<bool>(),"large renderer listing offers continuation and returns the final slot");
    return failures==0?0:1;
   }
  }
 }
 '''
     helper=method(copy,'internal static bool IsCopyLayoutObject(') if 'internal static bool IsCopyLayoutObject(' in copy else ''
-    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
+    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + 'internal static class AssetPrefabCore {\n' + method(code, 'internal static string NormalizeAssetPath(') + '\n' + method(code, 'internal static string ResolveAssetPath(') + '\n}\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
     cs=tmp_path/'Probe.cs'; cs.write_text(program,encoding='utf-8');dll=tmp_path/'Probe.dll'
     command=[dotnet,str(compiler),'-nologo','-target:exe','-nostdlib+','-langversion:8.0',f'-out:{dll}']+[f'-r:{p}' for p in refs[-1].glob('*.dll')]+[f'-r:{newtonsoft}',str(cs)]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=60)

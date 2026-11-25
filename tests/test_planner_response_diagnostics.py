@@ -43,8 +43,12 @@ def test_diagnostics_redact_secrets_and_bound_preview_and_selected_keys():
     result = failure(raw)
     assert result["stage"] == "action_validation"
     assert len(result["preview"]) <= 1200
-    assert secret not in json.dumps(result)
-    assert result["selectedKeys"] == ["action", "<redacted>", "reply"]
+    assert result["selectedKeys"] == ["action", secret, "reply"]
+    from dashboard_server import redact_support_payload
+    exported = redact_support_payload(result)
+    assert secret not in json.dumps(exported)
+    assert exported["selectedKeys"] == ["action", "[REDACTED]", "reply"]
+    assert exported["stage"] == result["stage"]
     assert "jsonError" not in result
 
 

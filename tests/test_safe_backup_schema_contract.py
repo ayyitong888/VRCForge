@@ -42,7 +42,8 @@ def test_safe_backup_preview_schema_is_exposed_by_read_catalogue(tmp_path) -> No
     exposed_schema = listed["vrcforge_preview_restore_backup"]["inputSchema"]
     assert exposed_schema["additionalProperties"] is False
     assert set(preview_schema["properties"]).issubset(exposed_schema["properties"])
-    assert {"projectPath", "executionTarget"}.issubset(exposed_schema["required"])
+    assert exposed_schema["required"] == ["projectPath"]
+    jsonschema.validate({"projectPath": str(tmp_path), "backupId": "backup-1"}, exposed_schema)
     assert "backupPath" in exposed_schema["properties"]
     assert "backupId" in exposed_schema["properties"]
 

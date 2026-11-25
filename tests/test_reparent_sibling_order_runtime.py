@@ -14,7 +14,7 @@ using System; using System.Collections.Generic; using System.Linq; using Newtons
 class VRCForgeInputAttribute:Attribute {public VRCForgeInputAttribute(string s){} public bool IsRequired{get;set;} }
 struct Vector3 { public int value; public static Vector3 zero=>new Vector3(); public static Vector3 one=>new Vector3{value=1}; }
 struct Quaternion {public int value; public static Quaternion identity=>new Quaternion{value=1};}
-class Scene {public string path="Assets/Main.unity";public int handle=1; public List<Transform> roots=new List<Transform>(); public int rootCount=>roots.Count;}
+class Scene {public bool isDirty;public string path="Assets/Main.unity";public int handle=1; public List<Transform> roots=new List<Transform>(); public int rootCount=>roots.Count;}
 class GameObject {public string name;public Transform transform; public Scene scene;public GameObject PrefabRoot;public GameObject(string n,Scene s,Transform p=null){name=n;scene=s;transform=new Transform{gameObject=this,localScale=Vector3.one,localRotation=Quaternion.identity};transform.SetParent(p,false);} }
 class Transform {
  public GameObject gameObject;public string name=>gameObject.name; public Transform parent;public List<Transform> children=new List<Transform>();public int childCount=>children.Count;
@@ -36,12 +36,30 @@ static class SceneObjectCopyCore {
  public static Scene Current;public static bool CorruptReadback,UnchangedDigest;public static string Initial;
  public static string Digest()=>string.Join("|",Current.roots.Select(t=>t.name+":"+string.Join(",",t.children.Select(c=>c.name))));
  public static SavedSceneSnapshot ResolveSavedScene(string path,string label)=>new SavedSceneSnapshot{Path=path,Scene=Current,FileDigest=UnchangedDigest?Initial:Digest(),FileIdentity=UnchangedDigest?Initial:Digest()};
+ public const string SceneNotSavedNotice="fixture scene is unsaved";
+ public static SavedSceneSnapshot ResolveLoadedSceneSnapshot(Scene scene,string label)=>ResolveSavedScene(scene.path,label);
  public static GameObject ResolveUniqueGameObject(Scene s,string path,string label){var x=ComponentCrudCore.ResolveGameObject(path);if(CorruptReadback&&label=="reparented object"){CorruptReadback=false;x.transform.SetSiblingIndex(1);}return x;}
 }
 static class PrefabUtility {public static GameObject GetNearestPrefabInstanceRoot(GameObject g)=>g.PrefabRoot;}
-static class Undo {public static int ParentCalls,OrderCalls; public static void SetTransformParent(Transform t,Transform p,bool keep,string label){ParentCalls++;t.SetParent(p,keep);}public static void SetSiblingIndex(Transform t,int i,string label){OrderCalls++;t.SetSiblingIndex(i);} public static void FlushUndoRecordObjects(){} }
+static class Undo {
+ public static Action Restore;
+ public static void IncrementCurrentGroup(){Restore=Probe.SnapshotUndo();}
+ public static int GetCurrentGroup()=>1;
+ public static void SetCurrentGroupName(string name){}
+ public static void CollapseUndoOperations(int group){if(group!=1)throw new Exception("wrong Undo group");}
+ public static void RevertAllDownToGroup(int group){if(group!=1)throw new Exception("wrong Undo group");Restore();}
+ public static int ParentCalls,OrderCalls; public static void SetTransformParent(Transform t,Transform p,bool keep,string label){ParentCalls++;t.SetParent(p,keep);}public static void SetSiblingIndex(Transform t,int i,string label){OrderCalls++;t.SetSiblingIndex(i);} public static void FlushUndoRecordObjects(){} }
 static class EditorUtility {public static void SetDirty(object x){} }
-static class EditorSceneManager {public static bool FailNextSave;public static int Saves;public static void MarkSceneDirty(Scene s){}public static bool SaveScene(Scene s){Saves++;if(FailNextSave){FailNextSave=false;return false;}return true;} }
+static class EditorSceneManager {public static bool FailNextSave;public static int Saves;public static void MarkSceneDirty(Scene s){s.isDirty=true;}public static bool SaveScene(Scene s){Saves++;if(FailNextSave){FailNextSave=false;return false;}return true;} }
+static class SceneMutationJournal {
+ public static bool FailRecord;
+ public static string EffectiveInstanceId=>"fixture";
+ public static string RecordGameObjectParent(string t,string label,Scene s,GameObject readback,Transform oldParent,
+      string oldPath,int oldIndex,Vector3 pos,Quaternion rot,Vector3 scale) {
+  if(FailRecord)throw new InvalidOperationException("journal write failed");
+  return "journal-entry";
+ }
+}
 static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message);
  public static object Completed(string m,object p)=>new {ok=true,summary=m,data=p};
  public static object Failed(string m)=>new {ok=false,summary=m};
@@ -50,10 +68,19 @@ static class VRCForgeToolResult { public static object FailedWithException(strin
 ''' + handler + r'''
 class Probe {
  static GameObject avatar,a,b,c,group;static Scene scene;
- static void Setup(){scene=new Scene();ComponentCrudCore.Objects.Clear();avatar=Add("Avatar");a=Add("A",avatar.transform);b=Add("B",avatar.transform);c=Add("C",avatar.transform);group=Add("Group");SceneObjectCopyCore.Current=scene;SceneObjectCopyCore.CorruptReadback=false;SceneObjectCopyCore.UnchangedDigest=false;SceneObjectCopyCore.Initial=SceneObjectCopyCore.Digest();Undo.ParentCalls=Undo.OrderCalls=EditorSceneManager.Saves=0;EditorSceneManager.FailNextSave=false;}
+ static void Setup(){scene=new Scene();ComponentCrudCore.Objects.Clear();avatar=Add("Avatar");a=Add("A",avatar.transform);b=Add("B",avatar.transform);c=Add("C",avatar.transform);group=Add("Group");SceneObjectCopyCore.Current=scene;SceneObjectCopyCore.CorruptReadback=false;SceneObjectCopyCore.UnchangedDigest=false;SceneObjectCopyCore.Initial=SceneObjectCopyCore.Digest();Undo.ParentCalls=Undo.OrderCalls=EditorSceneManager.Saves=0;EditorSceneManager.FailNextSave=false;SceneMutationJournal.FailRecord=false;}
  static GameObject Add(string n,Transform p=null){var g=new GameObject(n,scene,p);ComponentCrudCore.Objects[n]=g;return g;}
  static JObject Call(string path,string parent,int? index,bool preview=false){var p=new JObject{["gameObjectPath"]=path,["newParentPath"]=parent,["preview"]=preview};if(index.HasValue)p["siblingIndex"]=index.Value;return JObject.FromObject(ReparentGameObjectTool.HandleCommand(p));}
  static void Require(bool yes,string message){if(!yes)throw new Exception(message);}
+ public static Action SnapshotUndo(){
+  var entries=ComponentCrudCore.Objects.Values.Select(x=>x.transform).Select(
+    t=>new{Target=t,t.parent,Index=t.GetSiblingIndex(),t.localPosition,t.localRotation,t.localScale}).ToArray();
+  return ()=>{
+   foreach(var entry in entries){entry.Target.SetParent(entry.parent,false);entry.Target.localPosition=entry.localPosition;
+    entry.Target.localRotation=entry.localRotation;entry.Target.localScale=entry.localScale;}
+   foreach(var entry in entries.OrderBy(row=>row.Index))entry.Target.SetSiblingIndex(entry.Index);
+  };
+ }
  static string Order()=>string.Join(",",avatar.transform.children.Select(x=>x.name));
  static void Main(){
   Setup();var beforePath=ComponentCrudCore.GetHierarchyPath(c.transform);var local=c.transform.localScale.value;
@@ -63,11 +90,11 @@ class Probe {
   Setup();result=Call("Avatar/A","Group",0);Require((bool)result["ok"]&&group.transform.children[0]==a.transform,"move+index failed");
   Setup();result=Call("Avatar/A","",2);Require((bool)result["ok"]&&a.transform.parent==null&&a.transform.GetSiblingIndex()==2,"root destination range failed");
   Setup();result=Call("Avatar/A","Group",null);Require((bool)result["ok"]&&a.transform.parent==group.transform&&Undo.OrderCalls==0,"legacy no-index move changed");
-  Setup();EditorSceneManager.FailNextSave=true;result=Call("Avatar/C","Avatar",0);Require(!(bool)result["ok"]&&(bool)result["data"]["restored"]&&Order()=="A,B,C","save failure did not restore exact sibling order");
+  Setup();SceneMutationJournal.FailRecord=true;result=Call("Avatar/C","Avatar",0);Require(!(bool)result["ok"]&&(bool)result["data"]["restored"]&&Order()=="A,B,C","journal failure did not restore exact sibling order");
   Setup();SceneObjectCopyCore.CorruptReadback=true;result=Call("Avatar/C","Avatar",0);Require(!(bool)result["ok"]&&(string)result["code"]=="reparent_persisted_readback_mismatch"&&Order()=="A,B,C","incorrect persisted index was accepted or not restored");
-  Setup();SceneObjectCopyCore.UnchangedDigest=true;result=Call("Avatar/C","Avatar",0);Require(!(bool)result["ok"]&&Order()=="A,B,C","unchanged scene digest accepted changed sibling order");
+  Setup();SceneObjectCopyCore.UnchangedDigest=true;result=Call("Avatar/C","Avatar",0);Require((bool)result["ok"]&&Order()=="C,A,B"&&!(bool)result["data"]["saved"]&&EditorSceneManager.Saves==0,"verified in-memory order must not depend on a disk write");
   Setup();c.PrefabRoot=avatar;result=Call("Avatar/C","Avatar",0);Require(!(bool)result["ok"]&&(string)result["code"]=="prefab_instance_child_reparent_not_supported"&&Order()=="A,B,C","prefab restriction bypassed");
-  Console.WriteLine("production-handler: same-parent/path/transform/undo/preview/range/move/root/legacy/save-failure/readback-failure/digest/prefab passed");
+  Console.WriteLine("production-handler: same-parent/path/transform/undo/preview/range/move/root/legacy/journal-failure/readback-failure/unsaved/prefab passed");
  }
 }
 '''

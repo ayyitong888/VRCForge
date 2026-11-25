@@ -14,13 +14,18 @@ from tests.test_native_runtime_gateway import call, run
 def _restore_failure_gateway(tmp_path, replies, *, manual_approval=True):
     gateway, model, invoked = _write_gateway_for_mode(tmp_path, replies)
 
+    target = tmp_path / "UnityProject/Assets/RecoveryProbe.txt"
+    target.write_text("before restore", encoding="utf-8")
+
     def restore(arguments):
         invoked.append(dict(arguments))
+        target.write_text("restored on disk", encoding="utf-8")
         return {
             "ok": False,
-            "status": "restored_unity_reload_failed",
+            "status": "restored_unity_reload_failed", "partialRestore": True,
+            "mutationStarted": True, "commitState": "partial",
+            "restoredFiles": ["Assets/RecoveryProbe.txt"],
             "checkpointRecoveryRequired": True,
-            "currentStateDigest": "d" * 64,
             "error": "raw machine restore rejection",
             "failureSummary": "恢复失败：Unity 重载未完成，已停止当前回合。",
             "turnControl": {"stopCurrentTurn": True, "automaticRetry": False},
@@ -54,6 +59,8 @@ def _approve_restore_failure(gateway, initial):
     applied = gateway.approval_transactions.apply_approved(
         {"approval_id": initial["approval_id"]},
     )
+    assert applied["result"]["turnControl"] == {"stopCurrentTurn": True, "automaticRetry": False}
+    assert applied["result"]["restoredFiles"] == ["Assets/RecoveryProbe.txt"]
     return gateway.resume_runtime_task_after_approval(approval, applied)
 
 
@@ -73,7 +80,8 @@ def test_single_restore_failure_plan_overrides_first_plan_and_stops(tmp_path):
     assert result["plan"]["failureSummary"] == "恢复失败：Unity 重载未完成，已停止当前回合。"
     assert result["plan"]["summary"] == result["plan"]["failureSummary"]
     assert result["plan"]["restoreFailure"]["error"] == "raw machine restore rejection"
-    assert result["plan"]["restoreFailure"]["currentStateDigest"] == "d" * 64
+    assert result["plan"]["restoreFailure"]["mutationStarted"] is True
+    assert (tmp_path / "UnityProject/Assets/RecoveryProbe.txt").read_text(encoding="utf-8") == "restored on disk"
     assert len(model.requests) == 2
     assert len(invoked) == 1
 

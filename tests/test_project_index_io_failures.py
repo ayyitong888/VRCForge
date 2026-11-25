@@ -21,6 +21,8 @@ def baseline(tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="Real Windows sharing violation")
 def test_locked_meta_preserves_existing_index_bytes(tmp_path):
     root, storage, meta, index, original = baseline(tmp_path)
+    new_guid = "fedcba9876543210fedcba9876543210"
+    meta.write_text(f"guid: {new_guid}\nextra: changed\n", encoding="utf-8")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
     kernel.CreateFileW.restype = ctypes.c_void_p
@@ -35,6 +37,8 @@ def test_locked_meta_preserves_existing_index_bytes(tmp_path):
         assert index.read_bytes() == original
     finally:
         assert kernel.CloseHandle(handle)
+    assert scan_project_memory(root, storage)["summary"]["changed"] is True
+    assert new_guid.encode("ascii") in index.read_bytes()
     assert scan_project_memory(root, storage)["summary"]["changed"] is False
 
 

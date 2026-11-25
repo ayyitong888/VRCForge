@@ -8,20 +8,26 @@ import dashboard_server as server
 def test_all_source_calls_explicitly_pass_required_checkpoint_files():
     root=Path(__file__).resolve().parents[1]
     files=[*root.glob('*.py'),*root.joinpath('tests').rglob('*.py'),*root.joinpath('tools').rglob('*.py'),*root.joinpath('scripts').rglob('*.py')]
-    violations=[]
+    import inspect
+    signature = inspect.signature(server.prepare_unity_checkpoint_sync)
+    scope = signature.parameters["checkpoint_files"]
+    assert scope.kind == inspect.Parameter.KEYWORD_ONLY and scope.default is None
+    calls = 0
     for path in files:
-        source=path.read_text(encoding='utf-8-sig')
-        if 'prepare_unity_checkpoint_sync' not in source:continue
+        source = path.read_text(encoding="utf-8-sig")
+        if "prepare_unity_checkpoint_sync" not in source:
+            continue
         for node in ast.walk(ast.parse(source)):
-            if not isinstance(node,ast.Call):continue
-            name=node.func.id if isinstance(node.func,ast.Name) else node.func.attr if isinstance(node.func,ast.Attribute) else ''
-            if name=='prepare_unity_checkpoint_sync' and not any(k.arg=='checkpoint_files' for k in node.keywords):
-                violations.append(f'{path.relative_to(root)}:{node.lineno}')
-    assert violations==[]
-    module=ast.parse((root/'dashboard_server.py').read_text(encoding='utf-8'))
-    function=next(n for n in module.body if isinstance(n,ast.FunctionDef) and n.name=='prepare_unity_checkpoint_sync')
-    index=next(i for i,a in enumerate(function.args.kwonlyargs) if a.arg=='checkpoint_files')
-    assert function.args.kw_defaults[index] is None
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+            if name == "prepare_unity_checkpoint_sync":
+                bound = signature.bind(*node.args, **{key.arg: key.value for key in node.keywords})
+                if "checkpoint_files" not in bound.arguments:
+                    bound.apply_defaults()
+                    assert bound.arguments["checkpoint_files"] is None
+                calls += 1
+    assert calls > 0
 
 @pytest.mark.parametrize('batch',[False,True])
 def test_real_fx_scope_reaches_keyword_only_preflight_without_meta(tmp_path,monkeypatch,batch):

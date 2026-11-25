@@ -23,26 +23,28 @@ def _assert_expression_persistence_save_import_readback() -> None:
     assert "handle = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(root))" in source[verify:]
 
 
-def test_set_property_returns_persisted_before_after_and_bounded_affected() -> None:
+def test_set_property_returns_live_before_after_and_bounded_affected() -> None:
     source = (ROOT / "Assets/VRCForge/Editor/Generic/UnityComponentCrud.cs").read_text(
         encoding="utf-8"
     )
     block = _tool_block(source, "SetPropertyTool")
 
     assert "AssetDatabase.SaveAssets();" not in block
-    save_index = block.index("ComponentCrudCore.SaveAndResolveScene(beforeScene)")
+    dirty_index = block.index("ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)")
     member_readback_index = block.index("ComponentCrudCore.GetMemberValue(readbackComponent, readbackMember)")
-    assert save_index < member_readback_index
+    assert dirty_index < member_readback_index
     serialized_apply_index = block.index("serialized.ApplyModifiedProperties()")
     serialized_update_index = block.index("serialized.Update();", serialized_apply_index)
     serialized_readback_index = block.index("ComponentCrudCore.ReadSerializedPropertyValue", serialized_update_index)
     assert serialized_apply_index < serialized_update_index < serialized_readback_index
     assert "ComponentCrudCore.ResolvePropertyPath(p.propertyPath, p.serializedPropertyPath)" in block
     assert 'scope["serializedPropertyPath"] = propertyPath' in source
-    helper_start = source.index("internal static SavedSceneSnapshot SaveAndResolveScene(")
-    scene_save = source.index("EditorSceneManager.SaveScene(beforeScene.Scene)", helper_start)
-    scene_readback = source.index("var afterScene = SceneObjectCopyCore.ResolveSavedScene(", scene_save)
-    assert helper_start < scene_save < scene_readback
+    helper_start = source.index("internal static SavedSceneSnapshot MarkSceneDirtyAndResolve(")
+    mark = source.index("EditorSceneManager.MarkSceneDirty(beforeScene.Scene)", helper_start)
+    scene_readback = source.index("var afterScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(", mark)
+    assert helper_start < mark < scene_readback
+    assert "afterScene.Handle != beforeScene.Handle" in source[scene_readback:]
+    assert "afterScene.Guid != beforeScene.Guid" in source[scene_readback:]
     assert "before = ComponentCrudCore.DescribeValue(oldValue)" in block
     assert "after = ComponentCrudCore.DescribeValue(readbackValue)" in block
     assert "after = ComponentCrudCore.DescribeValue(unchangedReadbackValue)" in block
@@ -156,7 +158,7 @@ def test_manage_expression_parameters_returns_reimported_state() -> None:
     _assert_expression_persistence_save_import_readback()
 
 
-def test_write_avatar_descriptor_returns_persisted_descriptor_state() -> None:
+def test_write_avatar_descriptor_verifies_the_live_descriptor_and_preserves_unsaved_state() -> None:
     source = (
         ROOT / "Assets/VRCForge/Editor/Generic/UnityAvatarPrimitiveCrud.cs"
     ).read_text(encoding="utf-8")
@@ -166,18 +168,21 @@ def test_write_avatar_descriptor_returns_persisted_descriptor_state() -> None:
         "public static class WriteAnimationCurveTool",
     )
 
-    save_index = block.index("AssetDatabase.SaveAssets();")
+    assert "AssetDatabase.SaveAssets();" not in block
+    dirty_index = block.index("ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)")
     readback_index = block.index("var readbackDescriptor =")
-    assert save_index < readback_index
+    assert dirty_index < readback_index
     assert "before = JToken.Parse(beforeJson)" in block
     assert "after = JToken.Parse(EditorJsonUtility.ToJson(readbackDescriptor))" in block
     assert "after = JToken.Parse(unchangedJson)" in block
     assert "GlobalObjectId.GetGlobalObjectIdSlow(unchangedDescriptor)" in block
     assert "string.Equals(unchangedJson, beforeJson" in block
-    assert "unchangedScene.FileDigest, beforeScene.FileDigest" in block
-    assert block.count("verified = true") == 2
-    assert block.count("saved = true") == 2
-    assert block.count("readback = new { persisted = true") == 2
+    assert "SceneObjectCopyCore.ResolveLoadedSceneSnapshot(" in block
+    assert "GlobalObjectId.GetGlobalObjectIdSlow(readbackDescriptor)" in block
+    assert sum(line.strip() == "verified = true," for line in block.splitlines()) == 2
+    assert block.count("inMemory = true, verified = true, data = JToken.Parse(") == 2
+    assert block.count("saved = false") == 2
+    assert block.count("readback = new { persisted = false, inMemory = true") == 2
     assert block.count("count = plan.changedFields.Count") == 2
     assert "count = plan.changedFields.Length" not in block
     assert "items = plan.changedFields.Take(20).ToArray()" in block
