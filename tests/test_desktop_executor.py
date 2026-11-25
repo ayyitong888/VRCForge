@@ -220,6 +220,28 @@ class DesktopExecutorTests(unittest.TestCase):
                 lambda: False,
             )
 
+    def test_runtime_owned_windows_are_excluded_independent_of_filename(self):
+        import os
+        controller = object.__new__(WindowsDesktopController)
+        for identity in ({"processId": os.getpid()}, {"processId": os.getppid()},
+                         {"rootOwnerProcessId": os.getppid(), "processPath": "msedgewebview2.exe"}):
+            with self.subTest(identity=identity):
+                self.assertTrue(controller._self_target_reason(identity))
+
+    def test_chord_rechecks_focus_before_next_key_down(self):
+        controller = object.__new__(WindowsDesktopController)
+        controller._focus_window = lambda *_: {"window": {"windowHandle": 42}}
+        focus = [42]
+        controller.user32 = SimpleNamespace(GetForegroundWindow=lambda: focus[0])
+        delivered = []
+        def record(key, *, key_up=False):
+            delivered.append((key, key_up))
+            focus[0] = 43
+        controller._send_key = record
+        with self.assertRaisesRegex(DesktopExecutorError, "lost foreground focus"):
+            controller._key_press({"key": "ctrl+enter"}, {}, lambda: False)
+        self.assertEqual(delivered, [(0x11, False), (0x11, True)])
+
     def test_keyboard_stops_when_focus_changes_to_another_window(self) -> None:
         controller = object.__new__(WindowsDesktopController)
         controller._focus_window = lambda *_: {"window": {"windowHandle": 42}}

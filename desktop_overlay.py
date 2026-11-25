@@ -20,6 +20,13 @@ from desktop_overlay_visuals import (
 )
 
 
+_activity_window_handles: set[int] = set()
+
+
+def is_activity_window(handle: int) -> bool:
+    return handle in _activity_window_handles
+
+
 class DesktopOverlayError(RuntimeError):
     pass
 
@@ -541,6 +548,7 @@ class WindowsDesktopActivityOverlay:
         if not hwnd:
             raise DesktopOverlayError(f"CreateWindowExW failed with Windows error {ctypes.get_last_error()}.")
         self._windows.append(int(hwnd))
+        _activity_window_handles.add(int(hwnd))
         if not self._set_capture_exclusion(int(hwnd)):
             raise DesktopOverlayError(
                 "The Computer Use overlay could not be excluded from desktop capture "
@@ -860,6 +868,7 @@ class WindowsDesktopActivityOverlay:
                 self.user32.UnregisterHotKey(self._banner_hwnd, self.CONFIRM_HOTKEY_ID)
             for hwnd in reversed(self._windows):
                 self.user32.DestroyWindow(hwnd)
+                _activity_window_handles.discard(hwnd)
             self._release_surfaces()
             self._windows = []
             self._capture_affinity = {}

@@ -14,6 +14,7 @@ from typing import Any, Callable, Protocol
 from desktop_apps import DesktopAppCatalogError, WindowsAppCatalog
 from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture
 from desktop_operations import DESKTOP_INTERACTIVE_OPERATIONS, WINDOWS_DESKTOP_OPERATIONS, canonical_desktop_operation, canonical_desktop_params
+from desktop_overlay import is_activity_window
 from desktop_uia import DesktopUiaCancelled, DesktopUiaError, WindowsUiaAdapter
 
 
@@ -706,6 +707,9 @@ class WindowsDesktopController:
             if self.user32.GetGUIThreadInfo(thread_id, ctypes.byref(thread_info)):
                 owner = int(thread_info.hwndMenuOwner or 0)
         root_owner = int(self.user32.GetAncestor(owner or hwnd, self.GA_ROOTOWNER) or owner or hwnd)
+        root_pid = wintypes.DWORD(process_id.value)
+        if root_owner != hwnd:
+            self.user32.GetWindowThreadProcessId(root_owner, ctypes.byref(root_pid))
         process_path, application_id = self._process_application(int(process_id.value))
         content_path = process_path
         if Path(process_path).name.casefold() == "applicationframehost.exe":
@@ -733,6 +737,7 @@ class WindowsDesktopController:
             "threadId": thread_id,
             "ownerWindowHandle": owner or None,
             "rootOwnerWindowHandle": root_owner,
+            "rootOwnerProcessId": root_pid.value,
             "processPath": process_path,
             "app": process_path or f"pid:{int(process_id.value)}",
             "rect": {
@@ -844,6 +849,10 @@ class WindowsDesktopController:
 
     def _self_target_reason(self, window: dict[str, Any]) -> str:
         process_name = Path(str(window.get("processPath") or "")).name.casefold()
+        own_pids = (os.getpid(), os.getppid())
+        if (window.get("processId") in own_pids or window.get("rootOwnerProcessId") in own_pids
+                or is_activity_window(window.get("windowHandle")) or is_activity_window(window.get("rootOwnerWindowHandle"))):
+            return "Computer Use cannot control or inspect VRCForge's own window; target another application."
         if process_name in self.SELF_PROCESS_NAMES or Path(str(window.get("applicationProcessPath") or "")).name.casefold() in self.SELF_PROCESS_NAMES:
             return "Computer Use cannot control or inspect VRCForge's own window; target another application."
         return ""
@@ -1807,11 +1816,15 @@ class WindowsDesktopController:
         interval = max(0, min(int(params.get("intervalMs") or 50), 1000)) / 1000
         for index in range(repeat):
             self._raise_if_cancelled(cancel_check)
-            self._require_keyboard_focus(target)
-            for virtual_key in virtual_keys:
-                self._send_key(virtual_key)
-            for virtual_key in reversed(virtual_keys):
-                self._send_key(virtual_key, key_up=True)
+            pressed = []
+            try:
+                for virtual_key in virtual_keys:
+                    self._require_keyboard_focus(target)
+                    self._send_key(virtual_key)
+                    pressed.append(virtual_key)
+            finally:
+                for virtual_key in reversed(pressed):
+                    self._send_key(virtual_key, key_up=True)
             if index + 1 < repeat and interval:
                 time.sleep(interval)
         return {"operation": "key_press", "keys": keys, "repeat": repeat, "summary": f"Pressed {'+'.join(keys)}."}
