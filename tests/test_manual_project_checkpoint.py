@@ -59,22 +59,30 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
     request = {"projectPath": str(project)}
     with gateway.resource_context(session):
         proposal = gateway.call_external_mcp_tool(tool, request)
-        assert proposal["status"] == "user_confirmation_required", proposal
+        assert proposal["status"] == "awaiting_approval", proposal
         receipt = gateway.call_external_mcp_tool(tool, {
             **request,
             "confirmation": review_external_proposal(gateway, proposal),
         })
-    assert receipt["ok"] is True and receipt["status"] == "executed"
+    assert receipt["status"] == "done", receipt
     assert "checkpointSkipped" not in receipt
     result = receipt["result"]
-    assert result["ok"] is True and result["status"] == "ready"
+    assert result["ok"] is True and result["status"] == "done"
+    stored, = [row for row in gateway.checkpoint_recovery.list_checkpoints(
+        {"projectRoot": str(project)})["checkpoints"] if row["id"] == result["id"]]
+    assert stored["status"] == "ready"
+    assert result["checkpointStatus"] == stored["status"]
     assert result["targetTool"] == tool
     assert receipt["checkpointId"] == result["id"]
-    assert receipt["outcome"]["commitState"] == "complete"
+    assert receipt["outcome"]["status"] == "done"
+    assert receipt["outcome"]["readback"] == {
+        "checkpointId": result["id"], "archiveBytes": Path(result["archivePath"]).stat().st_size,
+    }
     assert receipt["outcome"]["persistenceState"] == "persisted"
     assert set(result["pathspecs"]) == {"Assets", "Packages", "ProjectSettings"}
     with zipfile.ZipFile(result["archivePath"]) as archive:
-        assert {"Assets/asset.txt", "Packages/manifest.json", "ProjectSettings/ProjectVersion.txt"} <= set(archive.namelist())
+        assert set(archive.namelist()) >= set(original)
+        assert {name: archive.read(name) for name in original} == original
 
     (project / "Packages/manifest.json").write_text('{"dependencies":{"com.example":"2.0.0"}}\n', encoding="utf-8")
     (project / "Assets/asset.txt").write_text("changed asset\n", encoding="utf-8")

@@ -36,7 +36,7 @@ def accepted_receipt(
     tool: str, kind: str, receipt_id: str, arguments: Mapping[str, Any], result: Any,
     outcome: Mapping[str, Any], *, status: str,
 ) -> dict[str, Any] | None:
-    if (not receipt_id or status not in {"executed", "applied"}
+    if (not receipt_id or status not in {"executed", "applied", "done"}
             or not isinstance(result, Mapping) or tool.startswith("vrcforge_progress_")
             or "preview" in tool.split("_") or "plan" in tool.split("_")):
         return None

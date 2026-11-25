@@ -63,7 +63,7 @@ from chat_attachment_vault import bind_attachment_inspection_chat
 from know_yourself_skill import bind_know_yourself_caller
 import agent_command_safety as command_safety
 import runtime_planner_service as planner_policy
-from credential_redaction import redact_persistence_text
+from credential_redaction import redact_credential_text, redact_persistence_text
 from diagnostic_privacy import _is_secret_key
 from tool_usage_contract import tool_usage_description
 from agent_shell_service import (
@@ -5722,11 +5722,11 @@ class AgentGateway:
                     except Exception as settlement_exc:
                         settlement_failure = {
                             "type": type(settlement_exc).__name__,
-                            "message": str(settlement_exc)[:2000],
+                            "message": redact_credential_text(str(settlement_exc))[:2000],
                         }
                 failure = redact_sensitive({
                     "type": type(exc).__name__,
-                    "message": str(exc)[:2000],
+                    "message": redact_credential_text(str(exc))[:2000],
                     "statusCode": getattr(exc, "status_code", None),
                     **({"settlementError": settlement_failure} if settlement_failure else {}),
                 })

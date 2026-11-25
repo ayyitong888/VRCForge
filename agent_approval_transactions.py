@@ -3769,8 +3769,12 @@ class AgentApprovalTransactionService:
             # synthetic approval, live Editor binding, or second checkpoint.
             archive = self._ports.checkpoint.create_archive_checkpoint(project_root, record)
             if archive.get("ok") is True:
-                return {**archive, "checkpointId": archive["id"], "committed": True,
-                        "commitState": "committed", "persistenceState": "persisted"}
+                return {
+                    **archive, "checkpointId": archive["id"], "committed": True,
+                    "status": "done", "checkpointStatus": archive["status"],
+                    "commitState": "committed", "persistenceState": "persisted",
+                    "readback": {"checkpointId": archive["id"], "archiveBytes": archive["archiveBytes"]},
+                }
             return archive
 
     def _create_pre_write_checkpoint_locked(

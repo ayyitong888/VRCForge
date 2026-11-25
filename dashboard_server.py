@@ -4834,7 +4834,7 @@ async def record_external_mcp_app_decision(
             global_only=bool(request.global_only if request else True),
         )
     except AgentGatewayError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise runtime_http_error("approval_request_failed", exc.status_code, exc, message=_redact_dashboard_text(str(exc))) from exc
     _notify_mcp_pending_approval(result)
     return result
 
@@ -10848,7 +10848,7 @@ async def desktop_create_unity_project(request: Request, body: DesktopCreateProj
             resolve_packages=lambda project: resolve_template_packages(project, PACKAGE_MANAGER_DISCOVERY.locate()),
         )
     except (ProjectLifecycleError, OSError, ValueError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
     project = Path(result["projectPath"])
     result["catalogs"] = await asyncio.to_thread(register_desktop_project_managers, project)
     result.pop("managerRegistration", None)
@@ -10869,7 +10869,7 @@ async def desktop_register_project_managers(request: Request, body: DesktopRegis
         if not is_unity_project_path(project) or not (project / "Packages" / "manifest.json").is_file():
             raise ValueError("The selected folder is not a Unity project.")
     except (OSError, ValueError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
     catalogs = await asyncio.to_thread(register_desktop_project_managers, project)
     return refresh_projects_after_lifecycle({"ok": True, "projectPath": str(project), "catalogs": catalogs})
 
@@ -10980,7 +10980,7 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
     try:
         result = await asyncio.to_thread(recycle_unity_project_sync, body.path)
     except (ValueError, OSError, ProjectCatalogRegistrationError, UnityProcessDiscoveryUnavailable) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
     await emit_log_async("warn" if result.get("cleanupWarning") else "info", "project",
                          result.get("cleanupWarning") or "Unity project removed.",
                          {"projectPath": result["path"], "deletionMode": result["deletionMode"]})
@@ -12214,7 +12214,7 @@ async def open_project(request: ProjectActionRequest) -> dict[str, Any]:
     try:
         result = await asyncio.to_thread(open_unity_project_sync, {"projectPath": project_path}, select_in_app=True)
     except AgentGatewayError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise runtime_http_error("workflow_request_failed", exc.status_code, exc, message=_redact_dashboard_text(str(exc))) from exc
     await EVENT_BUS.broadcast("state", serialize_dashboard_state())
     await emit_log_async("info", "project", "Opened Unity project.", result)
     return result

@@ -209,25 +209,30 @@ def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp
         {"tool": "vrcforge_ask_user", "result": {"question": "Appearance accepted?", "resolution": "pass"}},
     ]
     item = {"id": "inspect", "title": "Apply and accept the result", "completionChecks": checks}
-    gateway.replace_agent_progress({**scope, "items": [item]})
+    gateway.replace_agent_progress({**scope, "items": [{**item, "status": "in_progress"}]})
     gateway.replace_agent_progress({**scope, "sessionId": "other", "items": [item]})
-    verified = {"status": "ok", "readbackState": "verified"}
+    verified = {"status": "done", "readback": {"observed": True}}
     for receipt in [
         accepted_receipt(tool, "write", "preview", {}, {"target": "face", "preview": True}, verified, status="executed"),
         accepted_receipt(tool, "write", "pending", {}, {"target": "face"}, {"status": "needs_user_action"}, status="executed"),
-        accepted_receipt(tool, "write", "partial", {}, {"target": "face", "committed": True, "partial": True}, verified, status="executed"),
-        accepted_receipt(tool, "write", "unverified", {}, {"target": "face", "committed": True}, {"status": "ok"}, status="executed"),
+        accepted_receipt(tool, "write", "partial", {}, {"target": "face", "committed": True},
+                         {"status": "partial", "why": "Readback failed"}, status="partial"),
+        accepted_receipt(tool, "write", "unverified", {}, {"target": "face", "committed": True},
+                         {"status": "pending"}, status="pending"),
     ]:
         assert receipt is None
-    face = accepted_receipt(tool, "write", "face", {}, {"target": "face", "committed": True}, verified, status="executed")
+    face = accepted_receipt(tool, "write", "face", {}, {"target": "face", "committed": True}, verified, status="done")
+    assert face is not None
     gateway._advance_runtime_todos("owner", str(tmp_path), [face])
-    assert gateway.update_agent_progress("inspect", {**scope, "status": "completed"})["progress"]["status"] == "in_progress"
+    progress = gateway.list_agent_progress(session_id="owner")["items"][0]
+    assert progress["status"] == "in_progress"
+    assert progress["completionEvidence"] == {"0": "face"}
 
     approval = {"id": "approval", "taskContext": {**scope, "actionId": "body", "tool": tool}}
     gateway.resume_runtime_task_after_approval(approval, {"status": "approved", "outcome": verified})
     assert set(gateway.list_agent_progress(session_id="owner")["items"][0]["completionEvidence"]) == {"0"}
     gateway.resume_runtime_task_after_approval(approval, {
-        "status": "applied", "outcome": verified, "result": {"target": "body", "committed": True},
+        "status": "done", "outcome": verified, "result": {"target": "body", "committed": True},
     })
     assert set(gateway.list_agent_progress(session_id="owner")["items"][0]["completionEvidence"]) == {"0", "1"}
     for resolution in ("fail", "pass"):

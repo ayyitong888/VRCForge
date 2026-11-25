@@ -51,3 +51,26 @@ def test_unified_constructors_are_used_for_http_errors() -> None:
     schema_sites = len(re.findall(r"raise runtime_http_error\(", source))
     # Literal-detail raises remain allowed; raw exception details do not (test 1).
     assert schema_sites >= 80, "migrated raises must go through the schema constructor"
+
+
+def test_approval_error_keeps_domain_detail_and_scrubs_credential_text(monkeypatch):
+    import asyncio
+
+    import pytest
+    from fastapi import HTTPException
+    from agent_gateway import AgentGatewayError
+    import dashboard_server as server
+
+    def refuse(*_args, **_kwargs):
+        raise AgentGatewayError(
+            "The selected project does not own this approval. Authorization: Bearer fake-fixture-secret",
+            status_code=403,
+        )
+
+    monkeypatch.setattr(server.AGENT_GATEWAY, "decide_external_mcp_confirmation", refuse)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(server.record_external_mcp_app_decision("fixture", "reject", None))
+    assert caught.value.status_code == 403
+    assert caught.value.detail["code"] == "approval_request_failed"
+    assert "The selected project does not own this approval." in caught.value.detail["message"]
+    assert "fake-fixture-secret" not in str(caught.value.detail)
