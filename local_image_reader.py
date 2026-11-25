@@ -29,7 +29,7 @@ TOOL_NAME = "vrcforge_read_local_image"
 TOOL_DESCRIPTION = (
     "when-to-use: read a user-authorized local image file, or one image member of an explicitly selected ZIP or "
     "UnityPackage, so its pixels can inform this task. For an archive, provide path and entryPath; for a normal "
-    "image, provide path only. The source is bounded to 32 MiB and 16 megapixels; the tool creates an in-memory "
+    "image, provide path only. The source is bounded to 32 MiB; the tool creates an in-memory "
     "PNG preview with a maximum edge of 1024 pixels and a 1 MiB transport limit. Optionally set previewMaxSize "
     "from 16 to 1024 to request a smaller preview. when-NOT-to-use: do not read unrelated files, expand an archive to disk, inspect "
     "Unity assets, or use this for text; use read_text_file for text and Unity texture preview tools for project "
@@ -235,7 +235,7 @@ def make_image_content(data: bytes, preview_max_size: int) -> tuple[dict[str, An
         with Image.open(io.BytesIO(data), formats=[expected_format]) as original:
             width, height = original.size
             if width < 1 or height < 1 or getattr(original, "n_frames", 1) != 1:
-                raise LocalImageReadError("Image dimensions must be positive and the source must be a still image.", reason="image_dimensions_invalid")
+                raise LocalImageReadError("Image dimensions must be positive and animated images are not supported.", reason="image_dimensions_invalid")
             original.thumbnail((preview_max_size, preview_max_size), Image.Resampling.LANCZOS)
             rgba = original.convert("RGBA")
         with rgba:

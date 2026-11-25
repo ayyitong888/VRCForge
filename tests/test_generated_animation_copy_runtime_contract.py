@@ -32,13 +32,10 @@ def run_actual_validators(output: Path) -> subprocess.CompletedProcess:
     declarations = []
     for name in ("GeneratedRoot", "LegacyGeneratedRoot"):
         declarations.append(next(line.strip() for line in source.splitlines() if "const string " + name + " =" in line).replace("internal ", "private "))
-    start = source.index("private static readonly string[] AllowedExtensions")
-    declarations.append(source[start:source.index(";", start)+1])
     methods = [extract(source, visibility + " static " + signature) for visibility, signature in (
         ("internal", "string NormalizeSourcePath"),
         ("internal", "string NormalizeDestinationPath"),
         ("private", "string NormalizeAssetPath"),
-        ("private", "void ValidateExtension"),
         ("private", "string GeneratedSourceType"),
         ("private", "void ValidateGeneratedSourceType"),
     )]
@@ -64,6 +61,7 @@ def run_actual_validators(output: Path) -> subprocess.CompletedProcess:
         Expect("Assets/VRCForgeGenerated/FinalAvatar/Materials/Existing.mat", true);
         Expect("Assets/User/Existing.controller", true);
         Expect("Assets/User/Existing.anim", true);
+        Expect("Assets/User/Existing.fbx", true);
         Expect("Assets/VRCForgeGenerated/FinalAvatar/Unknown.asset", false);
         Expect("Assets/VRCForge/Generated/Legacy.anim", false);
         Expect("Assets/VRCForgeGenerated/FinalAvatar/Script.cs", false);
@@ -96,4 +94,4 @@ def run_actual_validators(output: Path) -> subprocess.CompletedProcess:
 def test_generated_animation_copy_actual_source_validator(tmp_path):
     result = run_actual_validators(tmp_path / "compiled")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS ") == 18
+    assert result.stdout.count("PASS ") == 19

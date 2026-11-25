@@ -118,6 +118,14 @@ def test_expanded_budgets_apply_before_transport(monkeypatch, limit):
     group = value["curves"][0]
     if limit == "256":
         group["bindingPaths"] = [f"Renderer{i}" for i in range(129)]
+        invocation = Mock(return_value={"ok": True})
+        monkeypatch.setattr(server, "load_dashboard_settings", lambda _: object())
+        monkeypatch.setattr(server, "invoke_unity_mcp", invocation)
+        monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result)
+        assert server.write_animation_curve_sync(value, preview=True) == {"ok": True}
+        assert invocation.call_args.args[2]["curves"] == flatten(value)["curves"]
+        assert build_scene_execution_plan(TOOL, value) == build_scene_execution_plan(TOOL, flatten(value))
+        return
     elif limit == "4096":
         group["properties"] = [{"propertyName": "x", "keys": [{"time": i, "value": 1} for i in range(2050)]}]
     else:

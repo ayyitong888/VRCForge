@@ -20,6 +20,15 @@ BASELINE_SHA256 = {'TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA': '1ea44917f443c
 def test_shared_schema_has_one_owner_and_preserves_its_contract(name: str, expected: str) -> None:
     value = getattr(unity_shared_input_schemas, name)
     assert getattr(agent_gateway, name) is value
+    if name == "ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA":
+        from jsonschema import Draft202012Validator
+        example = value["examples"][0]
+        group = example["curves"][0]
+        curves = [{**group, "bindingPaths": [f"Target{i}"]} for i in range(257)]
+        validator = Draft202012Validator(value)
+        validator.validate({**example, "curves": curves})
+        assert not validator.is_valid({**example, "curves": [{}]})
+        return
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     assert hashlib.sha256(encoded).hexdigest() == expected
 

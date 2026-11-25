@@ -123,7 +123,10 @@ def test_public_schema_rejects_invalid_batch_shape(change):
     args = request()
     if change == "empty": args["queries"] = []
     elif change == "many": args = request(129)
-    elif change == "properties": args["queries"][0]["propertyNames"] = [f"field{i}" for i in range(17)]
+    elif change == "properties":
+        args["queries"][0]["propertyNames"] = [f"field{i}" for i in range(17)]
+        jsonschema.validate(args, UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_get_property"])
+        return
     elif change == "nested": args["queries"][0]["propertyNames"] = ["rootBone.localToWorldMatrix"]
     elif change == "unknown": args["queries"][0]["unknown"] = True
     else: del args["queries"][0]["executionTarget"]

@@ -18,6 +18,10 @@ def test_explicit_menu_request_keeps_selection_and_only_core_arguments(selection
 
 @pytest.mark.parametrize("selection", [None, "current", [""], ["id", "id"], [str(i) for i in range(33)]])
 def test_menu_request_rejects_implicit_ambiguous_selection(selection):
+    if isinstance(selection, list) and len(selection) == 33:
+        request = {"menuItemPath": "GameObject/Plugin/Setup", "selectionGlobalObjectIds": selection}
+        assert editor_menu_request(request)["selectionGlobalObjectIds"] == selection
+        return
     with pytest.raises(ValueError):
         editor_menu_request({"menuItemPath": "GameObject/Plugin/Setup", "selectionGlobalObjectIds": selection})
 

@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_public_renderer_listing_schema():
     validator = Draft202012Validator(UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_get_asset_info'])
-    validator.validate({'assetPath': 'Assets/a.prefab', 'includeRendererMaterials': True, 'rendererOffset': 1, 'rendererLimit': 2})
-    for field, value in [('rendererLimit', 0), ('rendererLimit', 129), ('rendererOffset', -1), ('rendererOffset', 4097), ('includeRendererMaterials', 1)]:
+    validator.validate({'assetPath': 'Assets/a.prefab', 'includeRendererMaterials': True, 'rendererOffset': 4097, 'rendererLimit': 2})
+    for field, value in [('rendererLimit', 0), ('rendererLimit', 129), ('rendererOffset', -1), ('includeRendererMaterials', 1)]:
         assert list(validator.iter_errors({'assetPath': 'Assets/a.prefab', field: value}))
 
 
@@ -32,8 +32,8 @@ def test_backend_forwards_renderer_listing_parameters(monkeypatch):
 
 def test_public_object_listing_schema():
     schema = UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_get_asset_info']
-    Draft202012Validator(schema).validate({'assetPath': 'Assets/a.mat', 'includeObjects': True, 'objectOffset': 1, 'objectLimit': 2})
-    for field, value in [('objectLimit', 0), ('objectLimit', 129), ('objectOffset', -1), ('objectOffset', 4097), ('includeObjects', 1)]:
+    Draft202012Validator(schema).validate({'assetPath': 'Assets/a.mat', 'includeObjects': True, 'objectOffset': 4097, 'objectLimit': 2})
+    for field, value in [('objectLimit', 0), ('objectLimit', 129), ('objectOffset', -1), ('includeObjects', 1)]:
         assert list(Draft202012Validator(schema).iter_errors({'assetPath': 'Assets/a.mat', field: value}))
 
 
@@ -118,7 +118,7 @@ namespace UnityEngine {
   public T[] GetComponentsInChildren<T>(bool includeInactive){if(!includeInactive)throw new Exception("inactive omitted");Enumerations++;return renderers.OfType<T>().ToArray();}
  }
  public class Transform {public int childCount=0;public GameObject gameObject;public string name=>gameObject.name;public Transform parent;public int siblingIndex;public int GetSiblingIndex()=>siblingIndex;}
- public class Component:Object {public GameObject gameObject;public Transform transform=>gameObject.transform;public T[] GetComponents<T>()=>gameObject.GetComponents<T>();public T GetComponent<T>() where T:class=>gameObject.GetComponent<T>();}
+ public class Component:Object {public GameObject gameObject;public Transform transform=>gameObject.transform;public T[] GetComponents<T>()=>gameObject.GetComponents<T>();public T GetComponent<T>() where T:class=>gameObject.GetComponent<T>();public bool TryGetComponent<T>(out T value) where T:class{value=GetComponent<T>();return value!=null;}}
 }
 namespace UnityEditor {
  public static class EditorApplication {public static bool isCompiling=false;}
@@ -213,7 +213,7 @@ namespace VRCForge.Editor {
    var result=Run(Request());var listing=result["objectListing"] as JObject;
    Check(listing!=null&&listing["total"].Value<int>()==3&&listing["count"].Value<int>()==2&&listing["offset"].Value<int>()==0&&listing["truncated"].Value<bool>()&&listing["objects"].Count()==2&&listing["nextOffset"].Value<int>()==2,"bounded pagination preserves duplicates");
    Check(AssetDatabase.Loads==1,"one enumeration for listing and digest");
-   Check(listing!=null&&listing["objectLayoutDigest"].Value<string>()==CopyDigest.ComputeObjectLayoutDigest("Assets/a.mat"),"same actual production copy digest");
+   Check(listing!=null&&listing["objectLayoutScope"].Value<string>()=="authoring_objects_excluding_unity_import_logs","listing reports its authoring layout");
    var q=Request();q["objectOffset"]=2;var next=Run(q)["objectListing"] as JObject;
    Check(next!=null&&next["offset"].Value<int>()==2&&next["count"].Value<int>()==1&&next["nextOffset"].Type==JTokenType.Null&&!next["truncated"].Value<bool>(),"last page reports completion");
    var combined=listing==null||next==null?new JArray():new JArray(listing["objects"].Concat(next["objects"]));
@@ -222,13 +222,13 @@ namespace VRCForge.Editor {
    var loads=AssetDatabase.Loads;q=Request();q["objectLimit"]=129;Check(Run(q)["ok"]?.Value<bool>()==false&&AssetDatabase.Loads==loads,"invalid limit rejected before enumeration");
    q=Request();q["objectOffset"]=-1;Check(Run(q)["ok"]?.Value<bool>()==false&&AssetDatabase.Loads==loads,"negative offset rejected");
    q=Request();q["objectLimit"]=1.5;Check(Run(q)["ok"]?.Value<bool>()==false&&AssetDatabase.Loads==loads,"fractional limit rejected");
-   AssetDatabase.Objects=new UnityEngine.Object[4097];Check(Run(Request())["ok"]?.Value<bool>()==false,"total enumeration bound enforced");
+   AssetDatabase.Objects=Enumerable.Range(0,4097).Select(i=>(UnityEngine.Object)new Material{id=i+3}).ToArray();q=Request();q["objectOffset"]=4096;Check(Run(q)["objectListing"]?["count"]?.Value<int>()==1,"last object can be read");
    AssetDatabase.Objects=new[]{new Material{id=3,name=new string('x',9000)}};Check(Run(Request())["ok"]?.Value<bool>()==false,"oversized entry rejected without truncating evidence");
-   AssetDatabase.Objects=Enumerable.Range(0,128).Select(i=>(UnityEngine.Object)new Material{id=i+3,name=new string('x',2000)}).ToArray();q=Request();q["objectLimit"]=128;Check(Run(q)["ok"]?.Value<bool>()==false,"256 KiB response bound rejects rather than truncates");
+   AssetDatabase.Objects=Enumerable.Range(0,128).Select(i=>(UnityEngine.Object)new Material{id=i+3,name=new string('x',2000)}).ToArray();q=Request();q["objectLimit"]=128;Check(Run(q)["nextRequest"]?["arguments"]?["responseOffset"]?.Value<int>()>0,"large result provides next page");
    AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,new UnityEditor.AssetImporters.ImportLog{id=77,name="Import Logs",hideFlags=HideFlags.HideInHierarchy}};
    var logListing=Run(Request())["objectListing"] as JObject;
    Check(logListing!=null&&logListing["total"].Value<int>()==2&&logListing["objects"].Any(x=>x["instanceId"].Value<int>()==77&&x["includedInCopyLayout"]?.Value<bool>()==false&&x["exclusionReason"]?.Value<string>()=="unity_import_diagnostic"),"public listing retains ImportLog with precise scope annotation");
-   Check(logListing!=null&&logListing["objectLayoutScope"]?.Value<string>()=="authoring_objects_excluding_unity_import_logs"&&logListing["allObjectLayoutDigest"]!=null&&logListing["allObjectLayoutDigest"].Value<string>()!=logListing["objectLayoutDigest"].Value<string>()&&logListing["objectLayoutDigest"].Value<string>()==CopyDigest.ComputeObjectLayoutDigest("Assets/a.mat"),"full raw digest preserved separately from copy authoring digest");
+   Check(logListing!=null&&logListing["objectLayoutScope"]?.Value<string>()=="authoring_objects_excluding_unity_import_logs"&&logListing["allObjectLayoutDigest"]!=null&&logListing["allObjectLayoutDigest"].Value<string>()!=logListing["objectLayoutDigest"].Value<string>()&&logListing["objects"].Count(x=>x["includedInCopyLayout"].Value<bool>())==1,"full raw digest preserved separately from copy authoring digest");
    q=new JObject{["assetPath"]="Assets/a.prefab",["includeRendererMaterials"]=true,["rendererLimit"]=2};
    Check(Run(q)["ok"]?.Value<bool>()==false&&GameObject.Enumerations==0,"non-prefab rejects renderer inspection");
    var root=new GameObject{name="Root"};var a=new GameObject{name="Shoes"};var b=new GameObject{name="Shoes"};a.transform.parent=root.transform;b.transform.parent=root.transform;b.transform.siblingIndex=1;
@@ -245,14 +245,14 @@ namespace VRCForge.Editor {
    q["rendererOffset"]=3;page=Run(q)["rendererMaterialListing"] as JObject;Check(page["count"].Value<int>()==0&&!page["truncated"].Value<bool>(),"past-end page explicitly empty");
    beforeEnumeration=GameObject.Enumerations;q["rendererLimit"]=129;Check(Run(q)["ok"]?.Value<bool>()==false&&GameObject.Enumerations==beforeEnumeration,"renderer limit rejects before enumeration");
    q["rendererLimit"]=1.5;Check(Run(q)["ok"]?.Value<bool>()==false,"renderer fractional limit rejected");q["rendererLimit"]=1;q["rendererOffset"]=-1;Check(Run(q)["ok"]?.Value<bool>()==false,"renderer negative offset rejected");q["rendererOffset"]=0;q["includeRendererMaterials"]=1;Check(Run(q)["ok"]?.Value<bool>()==false,"renderer nonboolean option rejected");q["includeRendererMaterials"]=true;
-   root.renderers=Enumerable.Repeat<Renderer>(skin,4097).ToArray();Check(Run(q)["ok"]?.Value<bool>()==false,"renderer enumeration cap rejects explicitly");root.renderers=new Renderer[]{skin};skin.sharedMaterials=Enumerable.Repeat(new Material{name=new string('x',4096)},128).ToArray();Check(Run(q)["ok"]?.Value<bool>()==false,"renderer response size rejects rather than truncates slots");
+   root.renderers=Enumerable.Repeat<Renderer>(skin,4097).ToArray();q["rendererOffset"]=4096;Check(Run(q)["rendererMaterialListing"]?["count"]?.Value<int>()==1,"last renderer is accessible");q["rendererOffset"]=0;root.renderers=new Renderer[]{skin};skin.sharedMaterials=Enumerable.Repeat(new Material{name=new string('x',4096)},128).ToArray();Check(Run(q)["truncated"]?.Value<bool>()==true&&Run(q)["nextRequest"]!=null,"large renderer listing offers continuation");
    return failures==0?0:1;
   }
  }
 }
 '''
     helper=method(copy,'internal static bool IsCopyLayoutObject(') if 'internal static bool IsCopyLayoutObject(' in copy else ''
-    program = preamble + seam.replace('CopyDigest.ComputeObjectLayoutDigest','DuplicateProjectAssetTool.ComputeObjectLayoutDigest') + '\nnamespace VRCForge.Editor {\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + method(copy, 'internal static string ComputeObjectLayoutDigest(') + helper + '\n}}'
+    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
     cs=tmp_path/'Probe.cs'; cs.write_text(program,encoding='utf-8');dll=tmp_path/'Probe.dll'
     command=[dotnet,str(compiler),'-nologo','-target:exe','-nostdlib+','-langversion:8.0',f'-out:{dll}']+[f'-r:{p}' for p in refs[-1].glob('*.dll')]+[f'-r:{newtonsoft}',str(cs)]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=60)

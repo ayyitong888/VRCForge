@@ -162,9 +162,9 @@ def test_component_property_batch_runs_actual_reader(tmp_path):
         {**scalar, "queries": [query]}, {"queries": [query], "maxItems": 3},
         {**scalar, "unknown": True}, {"queries": [{**query, "unknown": True}]},
         {"queries": []}, {"queries": [query] * 129},
-        {"queries": [{**query, "propertyNames": [f"field{i}" for i in range(17)]}]},
         {"queries": [{**query, "propertyNames": ["rootBone.localToWorldMatrix"]}]},
     ]
+    jsonschema.validate({"queries": [{**query, "propertyNames": [f"field{i}" for i in range(17)]}]}, schema)
     invalid += [{k: v for k, v in scalar.items() if k != missing} for missing in scalar]
     for value in invalid:
         with pytest.raises(jsonschema.ValidationError):

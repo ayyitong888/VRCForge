@@ -11,8 +11,10 @@ def test_reimport_assets_schema_is_strict_and_bounded():
         "expectedImporterType": "UnityEditor.AssetImporter", "expectedSourceSha256": "b" * 64,
     }]}
     Draft202012Validator(schema).validate(valid)
-    for value in [[], valid["reimportAssets"] * 17]:
-        assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Project", "reimportAssets": value}))
+    assert list(Draft202012Validator(schema).iter_errors({**valid, "reimportAssets": []}))
+    many = [{**valid["reimportAssets"][0], "assetPath": f"Assets/Shaders/{i}.lilcontainer",
+             "guid": f"{i + 1:032x}"} for i in range(17)]
+    Draft202012Validator(schema).validate({**valid, "reimportAssets": many})
     assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Project", "reimportAssets": [{"assetPath": "Packages/a", "guid": "a" * 32, "expectedImporterType": "UnityEditor.AssetImporter", "expectedSourceSha256": "b" * 64}]}))
     assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Project", "reimportAssets": [{**valid["reimportAssets"][0], "unexpected": True}]}))
 
