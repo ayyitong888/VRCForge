@@ -100,8 +100,6 @@ def test_child_input_credits_its_author_and_keeps_selected_materials_separate(tm
 
 @pytest.mark.parametrize("has_project", [True, False])
 def test_native_child_project_read_rejects_foreign_alias_or_missing_parent_project(tmp_path, has_project):
-    from agent_gateway import AgentGatewayError
-
     selected_project = tmp_path / "owning-project"
     selected_project.mkdir()
     tool_name = "vrcforge_scan_modular_avatar"
@@ -114,9 +112,16 @@ def test_native_child_project_read_rejects_foreign_alias_or_missing_parent_proje
     gateway.register_tool(tool_name, "Inspect a fixture project.", "read/debug",
                           lambda params: scans.append(params) or {"ok": True}, write=False)
 
-    with pytest.raises(AgentGatewayError, match="runtime-bound projectRoot|parent project"):
-        _run(gateway, tmp_path, project_path=str(selected_project) if has_project else "")
+    result = _run(gateway, tmp_path, project_path=str(selected_project) if has_project else "")
     assert not scans
+    assert result["ok"] is False, result
+    [step] = result["rawResult"]["steps"]
+    assert step["kind"] == "planner_validation"
+    assert step["mutationStarted"] is False
+    [issue] = step["issues"]
+    assert (issue["code"], issue["path"]) == ("tool_scope_mismatch", "projectPath")
+    rejection = "runtime-bound projectRoot" if has_project else "parent project"
+    assert rejection in step["summary"], step
 
 
 @pytest.mark.parametrize("tool_name,has_project", [

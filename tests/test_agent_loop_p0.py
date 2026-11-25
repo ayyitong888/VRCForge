@@ -897,9 +897,14 @@ class AgentLoopP0Tests(unittest.TestCase):
             payload={
                 "data": {
                     "ok": True,
+                    "status": "done",
                     "gameObjectPath": "SampleAvatar/GameObject",
-                    "persistedReadback": True,
-                    "sceneSaved": True,
+                    "persistenceState": "in_memory",
+                    "readback": {"gameObjectPath": "SampleAvatar/GameObject", "inMemory": True, "persisted": False},
+                    "inMemoryReadback": True,
+                    "readbackVerified": True,
+                    "persistedReadback": False,
+                    "sceneSaved": False,
                 }
             },
         )
@@ -918,8 +923,11 @@ class AgentLoopP0Tests(unittest.TestCase):
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-        self.assertTrue(applied["ok"])
-        self.assertEqual(applied["status"], "applied")
+        self.assertEqual(applied["approval"]["status"], "applied")
+        self.assertEqual(applied["status"], "done", applied)
+        self.assertEqual(applied["outcome"]["readback"], {
+            "gameObjectPath": "SampleAvatar/GameObject", "inMemory": True, "persisted": False,
+        })
         _settings, tool_name, arguments = mock_invoke.call_args.args
         self.assertEqual(tool_name, "vrc_create_gameobject")
         self.assertEqual(arguments["name"], "GameObject")
@@ -2337,10 +2345,9 @@ class AgentLoopP0Tests(unittest.TestCase):
                 agent_name="external-agent",
             )
 
-        self.assertTrue(result["ok"])
-        self.assertEqual(captured[0]["parent_session_id"], "")
-        self.assertEqual(captured[0]["parent_chat_id"], "")
-        self.assertNotIn("_taskSeed", captured[0]["params"])
+        self.assertEqual(result["status"], "failed", result)
+        self.assertIn("requires an active Agent turn", result["outcome"]["why"])
+        self.assertEqual(captured, [])
 
     @provider_plan_fixture
     def test_projectless_fast_terminal_shell_uses_one_inline_action_identity(self) -> None:

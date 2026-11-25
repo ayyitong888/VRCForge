@@ -33,7 +33,7 @@ def test_objective_survives_seed_context_completion_and_restoration():
 
 @pytest.mark.parametrize("lane", ["approval", "shell", "subagent"])
 def test_continuation_objective_reaches_actual_legacy_model_request(lane):
-    _, seed, context = seed_and_context()
+    loop, seed, context = seed_and_context()
     if lane == "approval":
         prepared = prepare_approval_task_continuation({"id": "approval", "taskContext": context},
             {"status": "applied", "taskCompletion": {"status": "completed", "outcome": {"status": "ok"}}})
@@ -41,7 +41,11 @@ def test_continuation_objective_reaches_actual_legacy_model_request(lane):
         prepared = prepare_shell_task_continuation(seed,
             {"shellSessionId": "shell-fixture", "status": "finished", "exitCode": 0})
     else:
-        prepared = prepare_sub_agent_task_continuation(seed,
+        delegate_seed = loop.approval_seed(
+            requested_tool="vrcforge_delegate_subagent", requested_kind="skill",
+            requested_arguments={"role": "llm_readonly", "task": OBJECTIVE},
+        )
+        prepared = prepare_sub_agent_task_continuation(delegate_seed,
             {"subAgentTaskId": "sub-fixture", "parentSessionId": "objective-session",
              "status": "completed", "result": {"ok": True}, "summary": "Read complete"})
     assert prepared is not None
