@@ -31119,7 +31119,6 @@ PREPARED_ADD_OUTFIT_PREVIEW = PreparedAddOutfitPreviewService(
 )
 PREPARED_ADD_OUTFIT_PREPARER = PreparedAddOutfitPreparer(
     state_builder=PREPARED_ADD_OUTFIT_STATE,
-    nonce_hex=secrets.token_hex,
 )
 
 

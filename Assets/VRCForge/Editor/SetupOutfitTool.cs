@@ -37,9 +37,7 @@ namespace VRCForge.Editor
             public string avatarPath { get; set; } = "";
             public string outfitPath { get; set; } = "";
             public string outfitGlobalObjectId { get; set; } = "";
-            public string approvedObjectReceiptNonce { get; set; } = "";
             public bool saveScene { get; set; }
-            public bool continuationConsumed { get; set; }
             public bool mutationStarted { get; set; }
             public string status { get; set; } = "pending";
             public JObject result { get; set; }
@@ -56,8 +54,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Hierarchy path of the outfit object under the avatar root.", IsRequired = true)]
             public string outfitPath { get; set; } = "";
 
-            [VRCForgeInput("Approval-generated continuation nonce registered by vrc_instantiate_prefab.", IsRequired = false)]
-            public string approvedObjectReceiptNonce { get; set; } = "";
+            [VRCForgeInput("GlobalObjectId returned by the preceding write.", IsRequired = false)]
+            public string targetGlobalObjectId { get; set; } = "";
 
             [VRCForgeInput("Must be true to actually run Setup Outfit. False returns a readiness preview.", IsRequired = false)]
             public bool? confirmSetup { get; set; } = false;
@@ -84,6 +82,10 @@ namespace VRCForge.Editor
                     ? $"{action} Modular Avatar Setup Outfit for '{payload["outfitPath"]}'（{SceneObjectCopyCore.SceneNotSavedNotice}）."
                     : $"{action} Modular Avatar Setup Outfit for '{payload["outfitPath"]}'.";
                 return VRCForgeToolResult.Completed(message, payload);
+            }
+            catch (VRCForgeTargetChangedException ex)
+            {
+                return VRCForgeToolResult.TargetChanged(ex.Message);
             }
             catch (Exception ex)
             {
@@ -120,7 +122,6 @@ namespace VRCForge.Editor
                 avatarPath = previewPayload["avatarPath"]?.ToString() ?? parameters.avatarPath ?? "",
                 outfitPath = previewPayload["outfitPath"]?.ToString() ?? parameters.outfitPath ?? "",
                 outfitGlobalObjectId = previewPayload["outfitGlobalObjectId"]?.ToString() ?? "",
-                approvedObjectReceiptNonce = (parameters.approvedObjectReceiptNonce ?? "").Trim(),
                 saveScene = false,
             };
 
@@ -213,7 +214,7 @@ namespace VRCForge.Editor
             }
             catch (Exception ex)
             {
-                var recoveryRequired = job.mutationStarted || job.continuationConsumed;
+                var recoveryRequired = job.mutationStarted;
                 var payload = new JObject
                 {
                     ["ok"] = false,
@@ -224,7 +225,6 @@ namespace VRCForge.Editor
                     ["avatarPath"] = job.avatarPath,
                     ["outfitPath"] = job.outfitPath,
                     ["outfitGlobalObjectId"] = job.outfitGlobalObjectId,
-                    ["continuationConsumed"] = job.continuationConsumed,
                     ["committed"] = recoveryRequired,
                     ["commitState"] = recoveryRequired ? "unknown" : "not_started",
                     ["checkpointRecoveryRequired"] = recoveryRequired,
@@ -244,7 +244,6 @@ namespace VRCForge.Editor
             {
                 avatarPath = job.avatarPath,
                 outfitPath = job.outfitPath,
-                approvedObjectReceiptNonce = "",
                 confirmSetup = true,
                 saveScene = job.saveScene,
             };
@@ -262,16 +261,6 @@ namespace VRCForge.Editor
                     StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("Setup Outfit target identity drifted after approval.");
-            }
-            if (!string.IsNullOrWhiteSpace(job.approvedObjectReceiptNonce))
-            {
-                VRCForgeApprovedObjectReceipt.Consume(
-                    job.approvedObjectReceiptNonce,
-                    ToolName,
-                    outfit.gameObject);
-                job.continuationConsumed = true;
-                payload["continuationConsumed"] = true;
-                PersistJob(job);
             }
             job.mutationStarted = true;
             PersistJob(job);
@@ -386,6 +375,8 @@ namespace VRCForge.Editor
             }
 
             var outfitGlobalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(outfit.gameObject).ToString();
+            if (!VRCForgeApprovedObjectReceipt.Matches(parameters.targetGlobalObjectId, outfit.gameObject))
+                throw new VRCForgeTargetChangedException("The outfit instance changed before setup.");
 
             existingMerge = outfit.GetComponentsInChildren(mergeArmatureType, true).Length;
             if (existingMerge > 0)
@@ -416,7 +407,6 @@ namespace VRCForge.Editor
                 ["avatarName"] = descriptor.name,
                 ["outfitPath"] = GetTransformPath(outfit),
                 ["outfitGlobalObjectId"] = outfitGlobalObjectId,
-                ["continuationConsumed"] = false,
                 ["modularAvatarFound"] = true,
                 ["existingMergeArmatures"] = existingMerge,
                 ["avatarHasHumanoidHips"] = avatarHasHumanoidHips,
@@ -465,9 +455,8 @@ namespace VRCForge.Editor
                         {
                             return (JObject)persistedResult.DeepClone();
                         }
-                        var continuationConsumed = persisted["continuationConsumed"]?.Value<bool>() == true;
                         var mutationStarted = persisted["mutationStarted"]?.Value<bool>() == true;
-                        var recoveryRequired = mutationStarted || continuationConsumed;
+                        var recoveryRequired = mutationStarted;
                         return new JObject
                         {
                             ["ok"] = false,
@@ -479,7 +468,6 @@ namespace VRCForge.Editor
                             ["avatarPath"] = persisted["avatarPath"]?.ToString() ?? "",
                             ["outfitPath"] = persisted["outfitPath"]?.ToString() ?? "",
                             ["outfitGlobalObjectId"] = persisted["outfitGlobalObjectId"]?.ToString() ?? "",
-                            ["continuationConsumed"] = continuationConsumed,
                             ["mutationStarted"] = mutationStarted,
                             ["committed"] = recoveryRequired,
                             ["commitState"] = recoveryRequired ? "unknown" : "not_started",
@@ -512,7 +500,6 @@ namespace VRCForge.Editor
                     ["avatarPath"] = job.avatarPath,
                     ["outfitPath"] = job.outfitPath,
                     ["outfitGlobalObjectId"] = job.outfitGlobalObjectId,
-                    ["continuationConsumed"] = job.continuationConsumed,
                     ["mutationStarted"] = job.mutationStarted,
                     ["createdUtc"] = job.createdUtc.ToString("o"),
                 };
@@ -559,7 +546,6 @@ namespace VRCForge.Editor
                 ["outfitPath"] = job.outfitPath,
                 ["outfitGlobalObjectId"] = job.outfitGlobalObjectId,
                 ["status"] = job.status,
-                ["continuationConsumed"] = job.continuationConsumed,
                 ["mutationStarted"] = job.mutationStarted,
                 ["createdUtc"] = job.createdUtc.ToString("o"),
                 ["startedUtc"] = job.startedUtc?.ToString("o"),

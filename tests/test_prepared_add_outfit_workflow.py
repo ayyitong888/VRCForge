@@ -9,7 +9,6 @@ import pytest
 
 import dashboard_server
 from agent_gateway import AgentGateway
-from prepared_add_outfit_workflow_service import ADD_OUTFIT_CONTINUATION_NONCE_KEY
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
@@ -187,11 +186,8 @@ def test_add_outfit_preparer_freezes_exact_calls_and_executor_checks_readback(tm
     ]
     assert calls[0][1]["expectedParentGlobalObjectId"] == "gid-avatar"
     assert calls[0][1]["expectedResultPath"] == "Avatar/Hoodie"
-    nonce = calls[0][1]["approvedObjectReceiptNonce"]
-    assert len(nonce) == 64
-    assert calls[0][1]["approvedContinuationTools"] == ["vrc_setup_outfit", "vrc_add_wardrobe_outfit"]
-    assert calls[1][1]["approvedObjectReceiptNonce"] == nonce
-    assert calls[2][1]["approvedObjectReceiptNonce"] == nonce
+    assert "approvedObjectReceiptNonce" not in calls[0][1]
+    assert all(row["targetGlobalObjectId"] == "" for _, row in calls[1:])
     assert calls[-1][1]["value"] == 3
     assert calls[-1][1]["expectedAssignedValue"] == 3
     assert "expectedWardrobeFingerprint" not in calls[-1][1]
@@ -566,7 +562,7 @@ def test_prepared_add_outfit_rejects_explicit_core_failure_even_with_domain_payl
 
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == "unknown"
+    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
     assert result["checkpointRecoveryRequired"] is True
     assert result["steps"] == []
     assert result["error"] == "vrc_instantiate_prefab failed."
@@ -621,14 +617,10 @@ def test_add_outfit_rejects_caller_supplied_continuation_nonce(tmp_path: Path, m
     project = _project(tmp_path)
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", _read_mock(project, state, []))
-    with pytest.raises(RuntimeError, match="reserved Add Outfit continuation nonce"):
-        dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
-            "projectPath": str(project),
-            "avatarPath": "Avatar",
-            "assetPath": "Assets/Outfits/Hoodie.prefab",
-            "outfitName": "Hoodie",
-            ADD_OUTFIT_CONTINUATION_NONCE_KEY: "a" * 64,
-        }, None)
+    prepared, _ = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+        "projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab",
+        "__vrcforgeAddOutfitContinuationNonce": "ignored"}, None)
+    assert all("approvedObjectReceiptNonce" not in row for _, row in build_prepared_execution_plan(prepared))
 
 
 def test_add_outfit_optional_unpack_freezes_one_nonce_and_exact_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -646,14 +638,10 @@ def test_add_outfit_optional_unpack_freezes_one_nonce_and_exact_order(tmp_path: 
         "unpackPrefab": True,
     }, None)
     calls = build_prepared_execution_plan(prepared)
-    nonce = calls[0][1]["approvedObjectReceiptNonce"]
     assert [tool for tool, _arguments in calls] == [
         "vrc_instantiate_prefab", "vrc_unpack_prefab", "vrc_setup_outfit", "vrc_add_wardrobe_outfit",
     ]
-    assert calls[0][1]["approvedContinuationTools"] == [
-        "vrc_unpack_prefab", "vrc_setup_outfit", "vrc_add_wardrobe_outfit",
-    ]
-    assert all(arguments["approvedObjectReceiptNonce"] == nonce for _tool, arguments in calls[1:])
+    assert all(row["targetGlobalObjectId"] == "" for _,row in calls[1:])
 
     result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert result["ok"] is True
@@ -681,7 +669,7 @@ def test_setup_continuation_rejection_stops_wardrobe_and_requires_recovery(tmp_p
     result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == "unknown"
+    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
     assert result["checkpointRecoveryRequired"] is True
     assert [tool for tool, _arguments in write_calls] == ["vrc_instantiate_prefab", "vrc_setup_outfit"]
 
@@ -740,19 +728,9 @@ def test_add_outfit_all_step_combinations_freeze_one_server_nonce_without_empty_
     assert [tool for tool, _arguments in calls] == expected_tools
     if unpack_prefab:
         assert next(arguments for tool, arguments in calls if tool == "vrc_unpack_prefab")["mode"] == "completely"
-    nonce = prepared[ADD_OUTFIT_CONTINUATION_NONCE_KEY]
-    assert len(nonce) == 64
-    continuation_tools = expected_tools[1:]
-    if continuation_tools:
-        assert calls[0][1]["approvedObjectReceiptNonce"] == nonce
-        assert calls[0][1]["approvedContinuationTools"] == continuation_tools
-        assert all(
-            arguments["approvedObjectReceiptNonce"] == nonce
-            for _tool, arguments in calls[1:]
-        )
-    else:
-        assert "approvedObjectReceiptNonce" not in calls[0][1]
-        assert "approvedContinuationTools" not in calls[0][1]
+    assert "approvedObjectReceiptNonce" not in calls[0][1]
+    assert "targetGlobalObjectId" not in calls[0][1]
+    assert all(row["targetGlobalObjectId"] == "" for _, row in calls[1:])
     assert write_calls == []
 
 
@@ -818,7 +796,7 @@ def test_add_outfit_first_write_failures_require_recovery_with_no_completed_step
 
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == "unknown"
+    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
     assert result["checkpointRecoveryRequired"] is True
     assert result["steps"] == []
     assert [tool for tool, _arguments in write_calls] == ["vrc_instantiate_prefab"]
@@ -875,7 +853,7 @@ def test_add_outfit_receipt_and_final_readback_drift_always_requires_recovery(
             and tool == "vrc_setup_outfit"
             and "jobId" not in arguments
         ):
-            payload["continuationConsumed"] = True
+            payload["outfitGlobalObjectId"] = "gid-other"
         elif (
             drift == "setup_terminal"
             and tool == "vrc_setup_outfit"
@@ -903,7 +881,7 @@ def test_add_outfit_receipt_and_final_readback_drift_always_requires_recovery(
 
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == "unknown"
+    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
     assert result["checkpointRecoveryRequired"] is True
 
 
@@ -1057,3 +1035,69 @@ def test_add_outfit_owner_ports_are_narrow_and_registry_keeps_checkpoint_contrac
     assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
     with pytest.raises(ValueError, match="needs runtime readback"):
         build_workflow_execution_plan("vrcforge_add_outfit", {})
+
+def test_real_handler_resumes_after_instantiate_using_verified_object(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    state = {"created": False, "wardrobe_added": False, "target_drift": False}
+    writes = []
+    transport = _read_mock(project, state, writes)
+    def invoke(settings, tool, args, **kwargs):
+        if tool == "vrc_setup_outfit" and state.get("interrupt"):
+            raise RuntimeError("setup was not dispatched")
+        from approved_unity_execution import current_approved_unity_execution
+        active = current_approved_unity_execution()
+        if active and tool == "vrc_setup_outfit" and "jobId" not in args:
+            claim = active.claim(tool, args, project)
+            payload = transport(settings, tool, args, **kwargs)
+            claim.complete()
+            return payload
+        return transport(settings, tool, args, **kwargs)
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    prepared, _ = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+        "projectPath": str(project), "assetPath": "Assets/Outfits/Hoodie.prefab", "avatarPath": "Avatar",
+        "unpackPrefab": False, "manageWardrobe": False}, None)
+    handler = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
+    state["interrupt"] = True
+    first = handler.execute(prepared)
+    assert [step["tool"] for step in first["steps"]] == ["vrc_instantiate_prefab"]
+    state.update(interrupt=False, target_drift=True)
+    from approved_unity_execution import create_approved_unity_execution_plan, bind_approved_unity_execution
+    plan = create_approved_unity_execution_plan({"lane":"approved_write","approvalId":"one","targetTool":"vrcforge_add_outfit",
+        "checkpointId":"point","projectRoot":str(project)},build_prepared_execution_plan(prepared),start_index=1)
+    plan.completed_receipts = first["steps"]
+    with bind_approved_unity_execution(plan):
+        resumed = handler.execute(prepared)
+    assert plan.consumed
+    assert resumed["ok"] is True, resumed
+    assert resumed["readback"]["globalObjectId"] == "gid-outfit"
+    assert [name for name, _ in writes] == ["vrc_instantiate_prefab", "vrc_setup_outfit"]
+    assert writes[-1][1]["targetGlobalObjectId"] == "gid-outfit"
+
+def test_handler_resumes_a_started_setup_job_by_polling(tmp_path, monkeypatch):
+    project = _project(tmp_path)
+    writes = []
+    state = {"created": False, "target_drift": False, "wardrobe_added": False}
+    invoke = _read_mock(project, state, writes)
+    def interrupted(settings, tool, args, **kw):
+        if tool == "vrc_setup_outfit" and args.get("jobId") and not state.get("resume"):
+            raise RuntimeError("poll disconnected")
+        return invoke(settings, tool, args, **kw)
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", interrupted)
+    prepared, _ = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({"projectPath": str(project),
+        "assetPath": "Assets/Outfits/Hoodie.prefab", "avatarPath": "Avatar", "manageWardrobe": False}, None)
+    handler = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
+    failed = handler.execute(prepared)
+    assert failed["pendingSetup"]["jobId"]
+    from approved_unity_execution import create_approved_unity_execution_plan, bind_approved_unity_execution
+    calls = build_prepared_execution_plan(prepared)
+    plan = create_approved_unity_execution_plan({"lane":"approved_write","approvalId":"one","targetTool":"vrcforge_add_outfit",
+        "checkpointId":"point","projectRoot":str(project)},calls,start_index=len(calls))
+    plan.completed_receipts, plan.pending_setup = failed["steps"], failed["pendingSetup"]
+    state.update(resume=True, target_drift=True)
+    with bind_approved_unity_execution(plan):
+        result = handler.execute(prepared)
+    assert result["ok"] is True, result
+    assert len(writes) == len(calls)
+    assert result["finalObject"]["globalObjectId"] == "gid-outfit"

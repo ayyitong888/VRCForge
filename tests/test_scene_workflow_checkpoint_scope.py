@@ -93,8 +93,6 @@ def _installation(root, *, unpack=False):
             "expectedPrefabGuid":asset["guid"], "expectedAssetDependencyHash":asset["dependencyHash"],
             "expectedScenePath":"Assets/Main.unity", "expectedParentGlobalObjectId":"avatar-id",
             "expectedResultPath":"Avatar/Outfit", "preview":False,
-            "approvedObjectReceiptNonce":nonce,
-            "approvedContinuationTools":(["vrc_unpack_prefab", "vrc_setup_outfit"] if unpack else ["vrc_setup_outfit"]),
         }),
     ]
     if unpack:
@@ -102,10 +100,10 @@ def _installation(root, *, unpack=False):
             "projectPath":str(root), "gameObjectPath":"Avatar/Outfit",
             "expectedPrefabGuid":asset["guid"], "expectedAssetDependencyHash":asset["dependencyHash"],
             "expectedScenePath":"Assets/Main.unity", "mode":"completely", "preview":False,
-            "approvedObjectReceiptNonce":nonce,
+            "targetGlobalObjectId":"",
         }))
     calls.append(("vrc_setup_outfit", {"projectPath":str(root), "avatarPath":"Avatar", "outfitPath":"Avatar/Outfit",
-        "confirmSetup":True, "saveScene":True, "approvedObjectReceiptNonce":nonce}))
+        "confirmSetup":True, "saveScene":True, "targetGlobalObjectId":""}))
     evidence = {"schema":"vrcforge.prepared-add-outfit.v1", "projectIdentity":{"projectPath":str(root)},
         "readFacts":{"asset":asset,"avatar":deepcopy(owner),"parent":deepcopy(owner),"outfitPath":"Avatar/Outfit"},
         "manageWardrobe":False, "setupOutfit":True, "unpackPrefab":unpack, "outfitName":"Outfit"}
@@ -543,11 +541,6 @@ def test_optional_scene_only_installation_steps_are_checkpointable(scene_case,mo
     if not setup:
         calls.pop()
         evidence["setupOutfit"] = False
-        if unpack:
-            calls[0][1]["approvedContinuationTools"] = ["vrc_unpack_prefab"]
-        else:
-            calls[0][1].pop("approvedObjectReceiptNonce")
-            calls[0][1].pop("approvedContinuationTools")
     args = install_prepared_calls({"executionTarget":target},calls,evidence)
     observed=[]
     result = prepare_add_outfit_checkpoint(scene_case,args,

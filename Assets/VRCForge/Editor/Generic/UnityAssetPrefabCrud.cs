@@ -809,12 +809,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact hierarchy path expected for the new instance; it must be absent before mutation.", IsRequired = false)]
             public string expectedResultPath { get; set; } = "";
 
-            [VRCForgeInput("Approval-generated 64-hex nonce that binds Unity's new GlobalObjectId to the exact ordered continuation tools.", IsRequired = false)]
-            public string approvedObjectReceiptNonce { get; set; } = "";
-
-            [VRCForgeInput("Exact ordered continuation tools approved for the newly instantiated object.", IsRequired = false)]
-            public string[] approvedContinuationTools { get; set; } = Array.Empty<string>();
-
             [VRCForgeInput("If true, only report what would happen without mutating the scene (default false).", IsRequired = false)]
             public bool? preview { get; set; } = false;
         }
@@ -827,9 +821,6 @@ namespace VRCForge.Editor
             var mutatedGlobalObjectId = "";
             SavedSceneSnapshot beforeScene = null;
             var undoGroup = -1;
-            var continuationNonce = (p.approvedObjectReceiptNonce ?? "").Trim();
-            var continuationCount = 0;
-            var continuationReserved = false;
             var mutationSceneHandle = -1;
             TransformPreservationSnapshot transformSnapshot = null;
             TransformPreservationSnapshot.Report transformPreservation = null;
@@ -922,14 +913,6 @@ namespace VRCForge.Editor
                         previewPayload);
                 }
 
-                if (!string.IsNullOrWhiteSpace(continuationNonce) || (p.approvedContinuationTools?.Length ?? 0) > 0)
-                {
-                    continuationCount = VRCForgeApprovedObjectReceipt.Reserve(
-                        continuationNonce,
-                        p.approvedContinuationTools ?? Array.Empty<string>());
-                    continuationReserved = true;
-                }
-
                 beforeScene = SceneObjectCopyCore.ResolveLoadedSceneSnapshot(scene, "prefab target scene");
                 transformSnapshot = TransformPreservationSnapshot.Capture(
                     TransformPreservationSnapshot.FindHumanoidOwner(parent != null ? parent.transform : null));
@@ -939,8 +922,6 @@ namespace VRCForge.Editor
                 var instance = PrefabUtility.InstantiatePrefab(asset, scene) as GameObject;
                 if (instance == null)
                 {
-                    VRCForgeApprovedObjectReceipt.CancelReservation(continuationNonce);
-                    continuationReserved = false;
                     return VRCForgeToolResult.Failed($"Unity refused to instantiate the prefab at '{path}'.");
                 }
                 mutationStarted = true;
@@ -970,8 +951,6 @@ namespace VRCForge.Editor
                 if (!string.Equals(goPath, expectedResultPath, StringComparison.Ordinal)
                     || AssetPrefabCore.CountHierarchyPath(goPath, scene.handle) != 1)
                 {
-                    VRCForgeApprovedObjectReceipt.CancelReservation(continuationNonce);
-                    continuationReserved = false;
                     return CommittedFailure("Instantiated prefab hierarchy readback did not match the approved target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
                 }
                 var globalObjectId = GlobalObjectId.GetGlobalObjectIdSlow(instance).ToString();
@@ -980,8 +959,6 @@ namespace VRCForge.Editor
                 var readbackPrefabGuid = string.IsNullOrEmpty(readbackPrefabPath) ? "" : AssetDatabase.AssetPathToGUID(readbackPrefabPath);
                 if (!string.Equals(readbackPrefabGuid, prefabGuid, StringComparison.OrdinalIgnoreCase))
                 {
-                    VRCForgeApprovedObjectReceipt.CancelReservation(continuationNonce);
-                    continuationReserved = false;
                     return CommittedFailure("Instantiated prefab identity readback did not match the approved asset.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
                 }
                 var readbackInstance = ComponentCrudCore.ResolveGameObject(goPath);
@@ -1010,18 +987,7 @@ namespace VRCForge.Editor
                     || !string.Equals(persistedPrefabGuid, prefabGuid, StringComparison.OrdinalIgnoreCase)
                     || !string.Equals(ComponentCrudCore.GetHierarchyPath(persistedInstance.transform), goPath, StringComparison.Ordinal))
                 {
-                    VRCForgeApprovedObjectReceipt.CancelReservation(continuationNonce);
-                    continuationReserved = false;
                     return CommittedFailure("Instantiated prefab in-memory readback did not match the committed target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
-                }
-                if (continuationReserved)
-                {
-                    var boundGlobalObjectId = VRCForgeApprovedObjectReceipt.Bind(continuationNonce, persistedInstance);
-                    continuationReserved = false;
-                    if (!string.Equals(boundGlobalObjectId, persistedGlobalObjectId, StringComparison.Ordinal))
-                    {
-                        return CommittedFailure("Instantiated prefab continuation identity did not match in-memory readback.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, scene.handle, expectedResultPath);
-                    }
                 }
                 Undo.CollapseUndoOperations(undoGroup);
                 var journalEntryId = SceneMutationJournal.RecordCreatedGameObject(
@@ -1045,8 +1011,6 @@ namespace VRCForge.Editor
                     coreInstanceId = SceneMutationJournal.EffectiveInstanceId,
                     parentGlobalObjectId,
                     globalObjectId = readbackGlobalObjectId,
-                    continuationRegistered = continuationCount > 0,
-                    continuationCount,
                     before,
                     after,
                     readback = new { persisted = false, inMemory = true, data = after },
@@ -1081,10 +1045,6 @@ namespace VRCForge.Editor
             }
             catch (Exception ex)
             {
-                if (continuationReserved)
-                {
-                    VRCForgeApprovedObjectReceipt.CancelReservation(continuationNonce);
-                }
                 if (mutationStarted && transformPreservation == null && transformSnapshot != null)
                 {
                     try
@@ -1187,8 +1147,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact scene path expected before unpacking.", IsRequired = false)]
             public string expectedScenePath { get; set; } = "";
 
-            [VRCForgeInput("Approval-generated continuation nonce registered by vrc_instantiate_prefab.", IsRequired = false)]
-            public string approvedObjectReceiptNonce { get; set; } = "";
+            [VRCForgeInput("GlobalObjectId returned by the preceding write.", IsRequired = false)]
+            public string targetGlobalObjectId { get; set; } = "";
 
             [VRCForgeInput("Unpack mode: 'outermost' (default, only this prefab layer) or 'completely' (all nested prefabs).", IsRequired = false)]
             public string mode { get; set; } = "outermost";
@@ -1254,15 +1214,8 @@ namespace VRCForge.Editor
                 }
 
                 beforeScene = ComponentCrudCore.ResolveSavedSceneFor(go);
-                var continuationConsumed = false;
-                if (!string.IsNullOrWhiteSpace(p.approvedObjectReceiptNonce))
-                {
-                    VRCForgeApprovedObjectReceipt.Consume(
-                        p.approvedObjectReceiptNonce.Trim(),
-                        ToolName,
-                        go);
-                    continuationConsumed = true;
-                }
+                if (!VRCForgeApprovedObjectReceipt.Matches(p.targetGlobalObjectId, go))
+                    return VRCForgeToolResult.TargetChanged("The outfit instance changed before unpacking.");
 
                 var before = new
                 {
@@ -1315,12 +1268,6 @@ namespace VRCForge.Editor
                         persistedGlobalObjectId, persistedPrefabPath, persistedIsPartOfAnyPrefab,
                         completely, persistedNestedPrefabInstanceCount))
                         return CommittedFailure("Unpacked prefab in-memory readback differs from the committed target.", mutatedPath, mutatedGlobalObjectId, beforeScene, undoGroup, goPath);
-                    if (continuationConsumed && !string.IsNullOrWhiteSpace(p.approvedObjectReceiptNonce))
-                    {
-                        VRCForgeApprovedObjectReceipt.AdvanceAfterVerifiedUnpack(
-                            p.approvedObjectReceiptNonce.Trim(), go, globalObjectId, persistedGlobalObjectId,
-                            afterScene.Scene.path ?? "", persistedPath);
-                    }
                     Undo.CollapseUndoOperations(undoGroup);
                     var journalEntryId = SceneMutationJournal.RecordUnpackedPrefab(
                         ToolName,
@@ -1359,7 +1306,6 @@ namespace VRCForge.Editor
                         , coreInstanceId = SceneMutationJournal.EffectiveInstanceId
                         , unpacked
                         , nestedPrefabInstanceCount = persistedNestedPrefabInstanceCount
-                        , continuationConsumed
                         , before
                         , after
                         , readback = new { persisted = false, inMemory = true, data = after }

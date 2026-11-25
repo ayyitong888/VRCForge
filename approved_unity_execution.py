@@ -85,6 +85,9 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
         self._calls = normalized_calls
         self._execution_ids = tuple(secrets.token_urlsafe(24) for _ in self._calls)
         self._lock = threading.Lock()
+        self.completed_receipts: list[dict[str, Any]] = []
+        self.result_target = ""
+        self.pending_setup: dict[str, Any] = {}
         self._next_index = start_index
         self._active_index: int | None = None
         self._failed = False
@@ -173,7 +176,10 @@ class ApprovedUnityExecutionPlan(Mapping[str, Any]):
             expected = self._calls[self._next_index]
             if expected.tool_name != tool_name:
                 raise ApprovedUnityExecutionClaimError("Approved Unity execution tool does not match the approved plan.")
-            if normalized_arguments != expected.arguments:
+            bound = expected.arguments
+            if self.result_target and bound.get("targetGlobalObjectId") == "":
+                bound = {**bound, "targetGlobalObjectId": self.result_target}
+            if normalized_arguments != bound:
                 raise ApprovedUnityExecutionClaimError("Approved Unity execution arguments do not match the approved plan.")
 
             index = self._next_index

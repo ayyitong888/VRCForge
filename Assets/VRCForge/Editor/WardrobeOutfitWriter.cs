@@ -60,8 +60,8 @@ namespace VRCForge.Editor
             public string subMenuName { get; set; } = "Wardrobe";
             [VRCForgeInput("Assets-relative directory for the generated animation clip.", IsRequired = false)]
             public string clipOutputDir { get; set; } = "";
-            [VRCForgeInput("Optional approved object receipt nonce required by the continuation lane.", IsRequired = false)]
-            public string approvedObjectReceiptNonce { get; set; } = "";
+            [VRCForgeInput("GlobalObjectId returned by the preceding write.", IsRequired = false)]
+            public string targetGlobalObjectId { get; set; } = "";
             [VRCForgeInput("Optional explicit unused Int value for the new outfit.", IsRequired = false)]
             public int? value { get; set; }
             [VRCForgeInput("Optional assigned-value assertion from the approved plan.", IsRequired = false)]
@@ -75,7 +75,6 @@ namespace VRCForge.Editor
         public static object HandleCommand(JObject @params)
         {
             var mutationStarted = false;
-            var continuationConsumed = false;
             var recoveryAvatarPath = "";
             var recoveryParameterName = "";
             var recoveryClipPath = "";
@@ -92,7 +91,7 @@ namespace VRCForge.Editor
                 var setObjectsDefaultOff = @params["setObjectsDefaultOff"] == null || @params["setObjectsDefaultOff"].ToObject<bool>();
                 var subMenuOverflow = @params["subMenuOverflow"] == null || @params["subMenuOverflow"].ToObject<bool>();
                 var subMenuName = (@params["subMenuName"]?.ToString() ?? "Wardrobe").Trim();
-                var approvedObjectReceiptNonce = (@params["approvedObjectReceiptNonce"]?.ToString() ?? string.Empty).Trim();
+                var targetGlobalObjectId = (@params["targetGlobalObjectId"]?.ToString() ?? string.Empty).Trim();
                 var expectedCheckpointAssetPaths = @params["expectedCheckpointAssetPaths"]?.ToObject<string[]>();
 
                 if (string.IsNullOrWhiteSpace(parameterName))
@@ -441,18 +440,9 @@ namespace VRCForge.Editor
                 var sceneSaveScope = new WardrobeSceneSaveScope(
                     sceneDefaultChanges.Count > 0
                         ? descriptor.gameObject : null);
-                if (!string.IsNullOrWhiteSpace(approvedObjectReceiptNonce))
-                {
-                    if (resolvedTargets.Count != 1)
-                    {
-                        return VRCForgeToolResult.Failed("Approval-bound outfit continuation requires exactly one new outfit object.");
-                    }
-                    VRCForgeApprovedObjectReceipt.Consume(
-                        approvedObjectReceiptNonce,
-                        ToolName,
-                        resolvedTargets[0].gameObject);
-                    continuationConsumed = true;
-                }
+                if (!string.IsNullOrEmpty(targetGlobalObjectId)
+                    && (resolvedTargets.Count != 1 || !VRCForgeApprovedObjectReceipt.Matches(targetGlobalObjectId, resolvedTargets[0].gameObject)))
+                    return VRCForgeToolResult.TargetChanged("The outfit instance changed before wardrobe editing.");
                 mutationStarted = true;
                 AvatarAuthoringCrudCore.EnsureAssetFolder(clipDir);
                 Undo.IncrementCurrentGroup();
@@ -610,7 +600,6 @@ namespace VRCForge.Editor
                         sceneDefaultActiveByPath,
                         menuToggleAdded,
                         menuPath = appliedMenuPath,
-                        continuationConsumed,
                         warnings,
                         transaction = BuildTransaction(receipts, transactionHandle),
                         schema = "vrcforge.wardrobe_outfit_write.receipt.v1",
@@ -648,7 +637,6 @@ namespace VRCForge.Editor
                         avatarPath = recoveryAvatarPath,
                         parameterName = recoveryParameterName,
                         clipPath = recoveryClipPath,
-                        continuationConsumed,
                         transaction = BuildTransaction(receipts, transactionHandle)
                     });
                 }

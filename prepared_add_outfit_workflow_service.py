@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from approved_unity_execution import current_approved_unity_execution
+
 import copy
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -15,7 +17,6 @@ from prepared_unity_execution import (
 from wardrobe_outfit_workflow_service import build_add_wardrobe_outfit_request
 
 
-ADD_OUTFIT_CONTINUATION_NONCE_KEY = "__vrcforgeAddOutfitContinuationNonce"
 
 PreparedAddOutfitCall = tuple[str, dict[str, Any]]
 
@@ -262,17 +263,6 @@ class PreparedAddOutfitStateBuilder:
 
     def build(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         normalized = params or {}
-        continuation_nonce = str(
-            normalized.get(ADD_OUTFIT_CONTINUATION_NONCE_KEY) or ""
-        ).strip().lower()
-        if continuation_nonce and (
-            len(continuation_nonce) != 64
-            or any(
-                character not in "0123456789abcdef"
-                for character in continuation_nonce
-            )
-        ):
-            raise RuntimeError("Prepared Add Outfit continuation nonce is invalid.")
         project_root = self._ports.resolve_project_root(normalized)
         project_identity = self._ports.capture_project_identity(project_root)
         project_params = {"projectPath": project_identity["projectPath"]}
@@ -352,14 +342,6 @@ class PreparedAddOutfitStateBuilder:
             )
             parameter_name = str(selected_wardrobe.get("parameterName") or "")
 
-        continuation_tools: list[str] = []
-        if unpack_prefab:
-            continuation_tools.append("vrc_unpack_prefab")
-        if setup_outfit:
-            continuation_tools.append("vrc_setup_outfit")
-        if manage_wardrobe:
-            continuation_tools.append("vrc_add_wardrobe_outfit")
-
         instantiate_arguments = {
             **project_params,
             "assetPath": asset["assetPath"],
@@ -377,13 +359,6 @@ class PreparedAddOutfitStateBuilder:
             "expectedResultPath": outfit_path,
             "preview": False,
         }
-        if continuation_nonce and continuation_tools:
-            instantiate_arguments.update(
-                {
-                    "approvedObjectReceiptNonce": continuation_nonce,
-                    "approvedContinuationTools": continuation_tools,
-                }
-            )
         calls: list[PreparedAddOutfitCall] = [
             ("vrc_instantiate_prefab", instantiate_arguments)
         ]
@@ -405,8 +380,7 @@ class PreparedAddOutfitStateBuilder:
                 "mode": mode,
                 "preview": False,
             }
-            if continuation_nonce:
-                unpack_arguments["approvedObjectReceiptNonce"] = continuation_nonce
+            unpack_arguments["targetGlobalObjectId"] = ""
             calls.append(("vrc_unpack_prefab", unpack_arguments))
         if setup_outfit:
             setup_arguments = {
@@ -418,8 +392,7 @@ class PreparedAddOutfitStateBuilder:
                     normalized, ("save_scene", "saveScene"), False
                 ),
             }
-            if continuation_nonce:
-                setup_arguments["approvedObjectReceiptNonce"] = continuation_nonce
+            setup_arguments["targetGlobalObjectId"] = ""
             calls.append(("vrc_setup_outfit", setup_arguments))
         if manage_wardrobe:
             assert assigned_value is not None
@@ -474,10 +447,7 @@ class PreparedAddOutfitStateBuilder:
                     "expectedAssignedValue": assigned_value,
                 }
             )
-            if continuation_nonce:
-                wardrobe_arguments[
-                    "approvedObjectReceiptNonce"
-                ] = continuation_nonce
+            wardrobe_arguments["targetGlobalObjectId"] = ""
             calls.append(("vrc_add_wardrobe_outfit", wardrobe_arguments))
 
         read_facts = {
@@ -535,7 +505,6 @@ class PreparedAddOutfitPreviewService:
 @dataclass(frozen=True, slots=True)
 class PreparedAddOutfitPreparer:
     state_builder: PreparedAddOutfitStateBuilder
-    nonce_hex: Callable[[int], str]
 
     def prepare(
         self, arguments: dict[str, Any], preview: Any
@@ -544,12 +513,7 @@ class PreparedAddOutfitPreparer:
             raise RuntimeError(
                 "Caller may not provide the reserved prepared Unity execution key."
             )
-        if ADD_OUTFIT_CONTINUATION_NONCE_KEY in arguments:
-            raise RuntimeError(
-                "Caller may not provide the reserved Add Outfit continuation nonce."
-            )
         prepared_arguments = copy.deepcopy(arguments)
-        prepared_arguments[ADD_OUTFIT_CONTINUATION_NONCE_KEY] = self.nonce_hex(32)
         state = self.state_builder.build(prepared_arguments)
         return (
             install_prepared_calls(
@@ -595,7 +559,7 @@ class PreparedAddOutfitApprovedWriteService:
         self._ports = ports
 
     def _validate_before_write(
-        self, arguments: dict[str, Any]
+        self, arguments: dict[str, Any], prior_id: str
     ) -> tuple[dict[str, Any], dict[str, Any], list[PreparedAddOutfitCall]]:
         evidence = prepared_evidence(arguments)
         if (
@@ -622,27 +586,36 @@ class PreparedAddOutfitApprovedWriteService:
                 ),
                 "parent",
             )
-            if outfit_path in live_parent["children"]:
+            if prior_id:
+                existing = canonical_add_outfit_gameobject(self._ports.read_gameobject({
+                    "projectPath": project_identity["projectPath"], "gameObjectPath": outfit_path}), "existing outfit")
+                if existing["globalObjectId"] != prior_id:
+                    raise RuntimeError("The outfit instance from the completed step has changed.")
+            elif outfit_path in live_parent["children"]:
                 raise RuntimeError("Approval-bound Add Outfit target already exists.")
         return evidence, read_facts, build_prepared_execution_plan(arguments)
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        steps: list[dict[str, Any]] = []
+        plan = current_approved_unity_execution()
+        steps = copy.deepcopy(plan.completed_receipts) if plan else []
+        instantiate_global_id = next((str(step["receipt"]["globalObjectId"]) for step in reversed(steps)
+            if step["receipt"].get("globalObjectId")), "")
+        pending_setup = copy.deepcopy(plan.pending_setup) if plan else {}
         writes_started = False
         try:
-            evidence, read_facts, live_calls = self._validate_before_write(arguments)
+            evidence, read_facts, live_calls = self._validate_before_write(arguments, instantiate_global_id)
             settings = self._ports.load_settings(arguments)
             settings.unity_mcp_timeout_seconds = max(
                 int(settings.unity_mcp_timeout_seconds or 30), 300
             )
-            instantiate_global_id = ""
             writers = {
                 "vrc_instantiate_prefab": self._ports.instantiate,
                 "vrc_unpack_prefab": self._ports.unpack,
                 "vrc_setup_outfit": self._ports.start_setup,
                 "vrc_add_wardrobe_outfit": self._ports.add_wardrobe,
             }
-            for index, (expected_tool, expected_arguments) in enumerate(live_calls):
+            start = len(steps)
+            for index, (expected_tool, expected_arguments) in enumerate(live_calls[start:], start):
                 tool_name, tool_arguments = prepared_call(arguments, index)
                 if tool_name != expected_tool:
                     raise RuntimeError(
@@ -653,8 +626,12 @@ class PreparedAddOutfitApprovedWriteService:
                     tool_arguments,
                     "Add Outfit Core arguments",
                 )
+                if "targetGlobalObjectId" in tool_arguments:
+                    tool_arguments["targetGlobalObjectId"] = instantiate_global_id
+                    if plan:
+                        plan.result_target = instantiate_global_id
                 writes_started = True
-                payload = writers[tool_name](settings, tool_arguments)
+                payload = pending_setup if tool_name == "vrc_setup_outfit" and pending_setup else writers[tool_name](settings, tool_arguments)
                 if payload.get("ok") is not True:
                     raise RuntimeError(
                         payload.get("error") or f"{tool_name} failed."
@@ -669,13 +646,6 @@ class PreparedAddOutfitApprovedWriteService:
                             "parentGlobalObjectId": expected_arguments[
                                 "expectedParentGlobalObjectId"
                             ],
-                            "continuationRegistered": bool(
-                                expected_arguments.get("approvedContinuationTools")
-                            ),
-                            "continuationCount": len(
-                                expected_arguments.get("approvedContinuationTools")
-                                or []
-                            ),
                         },
                         payload,
                         "instantiate",
@@ -692,9 +662,6 @@ class PreparedAddOutfitApprovedWriteService:
                         {
                             "gameObjectPath": expected_arguments["gameObjectPath"],
                             "unpacked": True,
-                            "continuationConsumed": bool(
-                                expected_arguments.get("approvedObjectReceiptNonce")
-                            ),
                         },
                         payload,
                         "unpack",
@@ -710,11 +677,11 @@ class PreparedAddOutfitApprovedWriteService:
                     require_add_outfit_receipt(
                         {
                             "outfitGlobalObjectId": instantiate_global_id,
-                            "continuationConsumed": False,
                         },
                         payload,
                         "setup start",
                     )
+                    pending_setup = payload
                     payload = self._ports.poll_setup(settings, {}, payload)
                     if payload.get("ok") is not True or str(
                         payload.get("status") or ""
@@ -726,9 +693,6 @@ class PreparedAddOutfitApprovedWriteService:
                     require_add_outfit_receipt(
                         {
                             "outfitGlobalObjectId": instantiate_global_id,
-                            "continuationConsumed": bool(
-                                expected_arguments.get("approvedObjectReceiptNonce")
-                            ),
                             "committed": True,
                             "commitState": "complete",
                             "checkpointRecoveryRequired": False,
@@ -736,6 +700,7 @@ class PreparedAddOutfitApprovedWriteService:
                         payload,
                         "setup completion",
                     )
+                    pending_setup = {}
                 elif tool_name == "vrc_add_wardrobe_outfit":
                     require_add_outfit_receipt(
                         {
@@ -744,9 +709,6 @@ class PreparedAddOutfitApprovedWriteService:
                             "assignedValue": expected_arguments[
                                 "expectedAssignedValue"
                             ],
-                            "continuationConsumed": bool(
-                                expected_arguments.get("approvedObjectReceiptNonce")
-                            ),
                         },
                         payload,
                         "wardrobe",
@@ -869,8 +831,10 @@ class PreparedAddOutfitApprovedWriteService:
                 return {
                     "ok": False,
                     "committed": True,
-                    "commitState": "unknown",
+                    "status": "partial" if steps else "unknown",
+                    "commitState": "partial" if steps else "unknown",
                     "checkpointRecoveryRequired": True,
+                    **({"pendingSetup": pending_setup} if pending_setup else {}),
                     "steps": steps,
                     "error": str(exc),
                 }

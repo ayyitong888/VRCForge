@@ -18,7 +18,8 @@ def test_prefab_tools_support_exact_approval_receipts_without_renaming_tools():
     for field in ("expectedParentGlobalObjectId", "expectedResultPath", "unpacked"):
         assert field in CRUD
     for field in ("approvedObjectReceiptNonce", "approvedContinuationTools", "continuationRegistered", "continuationConsumed"):
-        assert field in CRUD
+        assert field not in CRUD
+    assert "VRCForgeApprovedObjectReceipt.Matches(p.targetGlobalObjectId, go)" in CRUD
     for field in ("committed = true", 'commitState = "unknown"', "checkpointRecoveryRequired = true"):
         assert CRUD.count(field) >= 2
 
@@ -35,26 +36,22 @@ def test_wardrobe_readback_is_stable_and_writer_echoes_assigned_value():
     assert "assignedValue = newValue" in WRITER
     assert "expectedAssignedValue" in WRITER
     assert "expectedWardrobeFingerprint" not in WRITER
-    assert "approvedObjectReceiptNonce" in WRITER
-    assert "continuationConsumed" in WRITER
-    assert "approvedObjectReceiptNonce" in SETUP
+    assert "approvedObjectReceiptNonce" not in WRITER
+    assert "VRCForgeApprovedObjectReceipt.Matches(targetGlobalObjectId" in WRITER
+    assert "approvedObjectReceiptNonce" not in SETUP
     assert "outfitGlobalObjectId" in SETUP
 
 
 def test_add_outfit_continuation_receipt_is_short_lived_ordered_and_identity_bound():
-    assert "TimeSpan.FromMinutes(10)" in CONTINUATION
-    assert "receipt.Tools[receipt.NextIndex]" in CONTINUATION
     assert "GlobalObjectId.GetGlobalObjectIdSlow(target)" in CONTINUATION
-    assert "Receipts.Remove(nonce)" in CONTINUATION
-    for tool in ("vrc_unpack_prefab", "vrc_setup_outfit", "vrc_add_wardrobe_outfit"):
-        assert tool in CONTINUATION
+    assert "VRCForgeApprovedObjectReceipt.Matches(parameters.targetGlobalObjectId" in SETUP
 
 
 def test_setup_outfit_persists_domain_reload_terminal_truth_without_nonce_material():
     assert "SessionState.SetString(JobSessionPrefix + job.jobId" in SETUP
     assert "LoadPersistedJob(jobId)" in SETUP
     assert "editor_reloaded_after_setup_job_started" in SETUP
-    assert "job.mutationStarted || job.continuationConsumed" in SETUP
+    assert "recoveryRequired = job.mutationStarted" in SETUP
     persisted_block = SETUP.split("private static void PersistJob", 1)[1].split(
         "private static JObject LoadPersistedJob", 1
     )[0]

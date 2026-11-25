@@ -2288,6 +2288,10 @@ class AgentApprovalTransactionService:
             "failedStep": failed_step,
             "remainingSteps": remaining_steps,
         }
+        if "receipts" in plan_progress:
+            progress_record["receipts"] = plan_progress["receipts"]
+            if plan_progress.get("pendingSetup"):
+                progress_record["pendingSetup"] = plan_progress["pendingSetup"]
         reason_text = str(error_message or f"Step {failed_step or completed_count + 1} failed.").strip()
         summary = (
             f"Stopped at step {completed_count + 1} of {total_count}"
@@ -3487,8 +3491,11 @@ class AgentApprovalTransactionService:
         execution_plan = create_approved_unity_execution_plan(
             execution_context,
             persisted_calls,
-            start_index=plan_start_index,
+            start_index=plan_start_index + int(bool(target_tool == "vrcforge_add_outfit" and plan_start_index and ensure_dict((approval or {}).get("planProgress")).get("pendingSetup"))),
         )
+        if plan_start_index and target_tool == "vrcforge_add_outfit":
+            execution_plan.pending_setup = copy.deepcopy(ensure_dict(ensure_dict((approval or {}).get("planProgress")).get("pendingSetup")))
+            execution_plan.completed_receipts = copy.deepcopy(ensure_dict((approval or {}).get("planProgress")).get("receipts") or [])
         result: Any = None
         try:
             from prepared_outfit_import_workflow_service import bind_import_operation_journal
@@ -3507,6 +3514,10 @@ class AgentApprovalTransactionService:
         finally:
             if plan_progress is not None:
                 plan_progress["completedCount"] = execution_plan.next_index
+                if target_tool == "vrcforge_add_outfit" and isinstance(result, dict) and isinstance(result.get("steps"), list):
+                    plan_progress["pendingSetup"] = ensure_dict(result.get("pendingSetup"))
+                    plan_progress["receipts"] = result["steps"]
+                    plan_progress["completedCount"] = len(result["steps"])
                 plan_progress["totalCount"] = execution_plan.call_count
                 plan_progress["stepNames"] = [call.tool_name for call in execution_plan.calls]
         result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""

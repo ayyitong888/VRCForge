@@ -111,7 +111,7 @@ def build_unpack_prefab_request(params: dict[str, Any], *, preview: bool | None 
         "preview": bool(params.get("preview", False)) if preview is None else preview,
     }
     for key in ("expectedGlobalObjectId", "expectedPrefabGuid",
-                "expectedScenePath", "approvedObjectReceiptNonce"):
+                "expectedScenePath", "targetGlobalObjectId"):
         if key in params:
             request[key] = params[key]
     return request
@@ -128,8 +128,7 @@ def build_instantiate_prefab_request(params: dict[str, Any], *, preview: bool | 
         "preview": bool(params.get("preview", False)) if preview is None else preview,
     }
     for key in ("expectedPrefabGuid", "expectedScenePath",
-                "expectedParentGlobalObjectId", "expectedResultPath", "approvedObjectReceiptNonce",
-                "approvedContinuationTools"):
+                "expectedParentGlobalObjectId", "expectedResultPath"):
         if key in params:
             request[key] = params[key]
     return request

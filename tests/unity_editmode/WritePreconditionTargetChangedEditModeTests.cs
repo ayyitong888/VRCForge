@@ -239,6 +239,21 @@ namespace VRCForge.Tests.EditMode
         }
 
         [Test]
+        public void Continuation_UsesLiveObjectIdAfterReopeningScene()
+        {
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var outfit = new GameObject("Outfit");
+            var other = new GameObject("Other");
+            Assert.IsTrue(EditorSceneManager.SaveScene(scene, _tempAssetDir + "/Resume.unity"));
+            var id = GlobalObjectId.GetGlobalObjectIdSlow(outfit).ToString();
+            Assert.IsTrue(VRCForgeApprovedObjectReceipt.Matches(id, outfit));
+            Assert.IsFalse(VRCForgeApprovedObjectReceipt.Matches(id, other));
+            EditorSceneManager.OpenScene(scene.path, OpenSceneMode.Single);
+            Assert.IsTrue(VRCForgeApprovedObjectReceipt.Matches(id, GameObject.Find("Outfit")));
+            Assert.IsFalse(VRCForgeApprovedObjectReceipt.Matches(id, GameObject.Find("Other")));
+        }
+
+        [Test]
         public void CarbonFx_UsesLiveDirtyController()
         {
             var path = _tempAssetDir + "/Fx.controller";

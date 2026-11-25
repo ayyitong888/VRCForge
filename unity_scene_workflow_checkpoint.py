@@ -78,10 +78,6 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
             raise ValueError("The sealed installation identity differs from its bound scene owner.")
         instantiate = dict(calls[0][1])
         instantiate.pop("expectedAssetDependencyHash", None)
-        nonce = instantiate.get("approvedObjectReceiptNonce")
-        if continuation_tools and (not isinstance(nonce, str) or len(nonce) != 64
-                                   or any(c not in "0123456789abcdef" for c in nonce)):
-            raise ValueError("The installation has no exact approved continuation nonce.")
         project = evidence["projectIdentity"]["projectPath"]
         expected_instantiate = {
             "projectPath": project, "assetPath": asset["assetPath"], "guid": asset["guid"],
@@ -91,9 +87,6 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
             "expectedScenePath": scene["assetPath"], "expectedParentGlobalObjectId": parent["globalObjectId"],
             "expectedResultPath": facts["outfitPath"], "preview": False,
         }
-        if continuation_tools:
-            expected_instantiate.update(approvedObjectReceiptNonce=nonce,
-                                        approvedContinuationTools=continuation_tools)
         if type(instantiate.get("worldPositionStays")) is not bool or instantiate != expected_instantiate:
             raise ValueError("The sealed installation calls do not match their exact scene-only effects.")
         if setup and (
@@ -102,7 +95,7 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
                 "projectPath": project, "avatarPath": owner["gameObjectPath"],
                 "outfitPath": facts["outfitPath"], "confirmSetup": True,
                 "saveScene": calls[-1][1]["saveScene"],
-                "approvedObjectReceiptNonce": nonce,
+                "targetGlobalObjectId": "",
             }
         ):
             raise ValueError("The sealed installation calls do not match their exact scene-only effects.")
@@ -115,7 +108,7 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
                 "expectedPrefabGuid": asset["guid"],
                 "expectedScenePath": scene["assetPath"],
                 "mode": unpack_request.get("mode"), "preview": False,
-                "approvedObjectReceiptNonce": nonce,
+                "targetGlobalObjectId": "",
             } or unpack_request.get("mode") not in {"outermost", "completely"}:
                 raise ValueError("The sealed unpack call does not continue the exact instantiated prefab in its bound scene.")
     except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
