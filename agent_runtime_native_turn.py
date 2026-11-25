@@ -672,6 +672,8 @@ class NativeRuntimeTurn:
                     if isinstance(outcome, Mapping)
                     else ""
                 )
+                if item.get("ownsInteraction"):
+                    return True
                 # A write wrapper may retain approval_pending at the transport
                 # layer even after its inner approved request has failed (for
                 # example, the interrupted-apply recovery guard).  Preserve
@@ -710,20 +712,6 @@ class NativeRuntimeTurn:
                     or (isinstance(result, Mapping) and (result.get("approval") or result.get("approvalId")))
                 ):
                     return True
-                if status not in {"needs_user_action", "awaiting_approval"} and outcome_status not in {"needs_user_action", "awaiting_approval"}:
-                    return False
-                # Only the explicit question tool owns a user-answer wait.
-                # Other needs_user_action outcomes (for example a scope
-                # denial) are terminal and must not block the next turn.
-                if str(item.get("tool") or "") not in {"vrcforge_ask_user", "vrcforge_call_user", "vrcforge_browser"}:
-                    return False
-                for candidate in (item.get("result"), item.get("resultRead"), outcome):
-                    if isinstance(candidate, Mapping) and str(candidate.get("questionId") or "").strip():
-                        if candidate.get("blocking") is not False:
-                            return True
-                    if isinstance(candidate, Mapping) and isinstance(candidate.get("question"), Mapping):
-                        if str(candidate["question"].get("questionId") or "").strip() and candidate["question"].get("blocking") is not False:
-                            return True
                 return False
 
             waiting = any(is_waiting(item) for item in observations if isinstance(item, Mapping))

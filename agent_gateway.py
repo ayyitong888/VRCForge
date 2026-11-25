@@ -9054,14 +9054,27 @@ class AgentGateway:
                         private_material_scan_result = candidate
                 tool_result = ensure_dict(step_payload.get("result"))
                 question = ensure_dict(tool_result.get("question"))
-                if question.get("questionId"):
+                question_tool = planned_definition and planned_definition.effective_effect in {ToolEffect.SESSION, ToolEffect.WRITE}
+                owned_question = {}
+                if question_tool and question.get("questionId"):
                     try:
-                        question = self.questions.get_scoped(str(question["questionId"]), session_id=session_id,
-                                                             project_root=project_root)
+                        owned_question = self.questions.get_scoped(str(question["questionId"]), session_id=session_id,
+                                                                   project_root=project_root)
                     except AgentQuestionServiceError:
-                        question = {}
-                posted_question = question.get("status") == "pending" and question.get("blocking", True) is not False
-                if tool_result.get("ok") is True and (posted_question or requested_selection):
+                        pass
+                posted_question = owned_question.get("status") == "pending"
+                answered_question = (tool_result.get("ok") is True and owned_question.get("status") == "answered"
+                                     and question.get("status") == "pending"
+                                     and owned_question.get("blocking", True) is not False)
+                if answered_question:
+                    step_payload["result"] = {**tool_result, "status": "ok", "question": {**question, "status": "answered"}}
+                    outcome = normalize_agent_tool_result(step_payload["result"], write=False,
+                                                          fallback_summary=str(owned_question.get("question") or ""))
+                    step_payload.update(status="executed", outcome=outcome)
+                    step_payload.pop("error", None)
+                if posted_question or requested_selection:
+                    step_payload["recordedInteraction"] = True
+                if tool_result.get("ok") is True and ((posted_question and owned_question.get("blocking", True) is not False) or requested_selection):
                     step_payload["pendingInteraction"] = True
                     session_outcome = normalize_agent_tool_result(
                         {**tool_result, "status": "awaiting_approval"},
@@ -9078,6 +9091,8 @@ class AgentGateway:
                     "result": step_payload.get("result"),
                     "outcome": step_payload.get("outcome"),
                 }
+                if answered_question or step_payload.get("pendingInteraction"):
+                    loop_step["ownsInteraction"] = True
                 if (
                     str(step_payload.get("status") or "").strip().casefold() == "loaded"
                     and not str(step_payload.get("entrypointTool") or "").strip()
@@ -9211,8 +9226,8 @@ class AgentGateway:
                     "actionId": task_action["actionId"],
                 }
             )
-            if step_payload.get("pendingInteraction"):
-                steps[-1]["pendingInteraction"] = True
+            if step_payload.get("recordedInteraction"):
+                steps[-1]["recordedInteraction"] = True
             retained_result: dict[str, Any] = {}
             if step_payload.get("result") is not None:
                 steps[-1]["result"] = step_payload.get("result")
@@ -12637,6 +12652,8 @@ def find_current_pending_question(steps: Any, questions: AgentQuestionService | 
     for step in reversed(steps):
         if not isinstance(step, dict) or bool(step.get("historical")):
             continue
+        if session_id and not step.get("recordedInteraction"):
+            continue
         if questions is None and str(ensure_dict(step.get("outcome")).get("status") or "") not in {"needs_user_action", "awaiting_approval"}:
             continue
         question_id = str(
@@ -12653,7 +12670,7 @@ def find_current_pending_question(steps: Any, questions: AgentQuestionService | 
                 current = questions._project(include_answered=True).get(question_id, {})
             if current.get("status") != "pending":
                 continue
-        if question_id or step.get("pendingInteraction") is True:
+        if question_id or step.get("recordedInteraction") is True:
             return step
     return None
 
