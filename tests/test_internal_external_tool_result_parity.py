@@ -39,7 +39,6 @@ CANONICAL_FAILURE_EXECUTION_FIELDS = (
     "toolRoutingStarted",
     "mutationStarted",
     "committed",
-    "retryable",
     "safeToRetry",
     "checkpointRecoveryRequired",
     "temporaryCleanupRequired",
@@ -306,6 +305,11 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
     for field in CANONICAL_FAILURE_EXECUTION_FIELDS:
         assert internal_failure["outcome"][field] == failure_payload[field]
         assert external_failure["outcome"][field] == internal_failure["outcome"][field]
+    # The unchanged raw result carries both hints. Unsafe retry wins in both public outcomes.
+    assert internal_failure["result"]["retryable"] is True
+    assert external_failure["result"]["retryable"] is True
+    assert internal_failure["outcome"]["retryable"] is False
+    assert external_failure["outcome"]["retryable"] is False
 
     internal_blocked, external_blocked = results["readiness_blocked"]
     assert "success" not in internal_blocked["outcome"] and "success" not in external_blocked["outcome"]

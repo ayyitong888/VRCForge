@@ -4628,10 +4628,10 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertIsNotNone(continuation)
         self.assertEqual(continuation["plan"]["nextStep"], "needs_user_action", continuation)
         self.assertEqual(continuation["task"]["status"], "needs_user_action")
-        self.assertEqual(continuation["plan"]["reply"], provider_summary)
         self.assertNotIn("Audit one frozen fixed-angle", continuation["plan"]["reply"])
         audit_action = continuation["task"]["actions"][-1]
         self.assertEqual(audit_action["tool"], "vrcforge_vision_audit_multi")
+        self.assertEqual(audit_action["outcome"]["summary"], provider_summary)
         self.assertEqual(audit_action["status"], "needs_user_action")
         self.assertEqual(audit_action["outcome"]["error"]["provider"], "deepseek")
         self.assertEqual(audit_action["outcome"]["error"]["model"], "deepseek-chat")

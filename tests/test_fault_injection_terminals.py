@@ -150,16 +150,14 @@ def test_context_overflow_lands_terminal_and_next_message_compacts_or_continues(
     from tests.test_native_permission_modes import _write_gateway_for_mode
 
     gateway, model, _invoked = _write_gateway_for_mode(tmp_path, [])
-    from unittest.mock import patch
-    with patch.object(
-        type(gateway._runtime_planner), "native_context_guard",  # noqa: SLF001
-        return_value={"blocked": True, "schema": "vrcforge.runtime_context_compaction.v1",
-                      "phase": "pre_turn", "trigger": "hard_limit", "targetAfterTokens": 250000,
-                      "beforeTokens": 480000, "triggerTokens": 425000, "hardLimitTokens": 475000,
-                      "requestTokens": 480000, "measurement": "native_serialized_request_estimate",
-                      "usageExact": True},
-    ):
-        first = run(gateway, tmp_path, message="超长对话")
+    from runtime_planner_service import PlannerTurnMetadata
+    from tests.test_native_context_guard import _Turn
+
+    gateway.runtime_planner._turn = _Turn(PlannerTurnMetadata(
+        native_binding="fixture-provider-model-route", verified_context_limit=8_000,
+    ))
+    first = run(gateway, tmp_path, message="Long preserved user instruction. " * 4_000)
+    assert not model.requests
     status = _turn_status(first)
     assert status is not None
     assert status["status"] in RUNTIME_TURN_TERMINAL
