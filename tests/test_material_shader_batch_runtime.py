@@ -10,6 +10,12 @@ from test_curve_fx_authoring_runtime_contract import method
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def dirty_material_methods():
+    source = (ROOT / "Assets/VRCForge/Editor/MaterialShaderTool.cs").read_text(encoding="utf-8")
+    return "\n".join(method(source, signature) for signature in
+                     ("internal static string CaptureDirtyMaterial", "internal static bool RestoreDirtyMaterial"))
+
+
 def test_actual_shader_batch_restore_ownership(tmp_path):
     base=Path(os.environ.get("ProgramFiles","C:/Program Files"))/"dotnet"
     compilers=sorted((base/"sdk").glob("*/Roslyn/bincore/csc.dll"))
@@ -18,11 +24,12 @@ def test_actual_shader_batch_restore_ownership(tmp_path):
     if not dotnet or not compilers or not refs: pytest.skip("Local .NET SDK/reference pack required")
     compiler=compilers[-1]; newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
     source=(ROOT/"Assets/VRCForge/Editor/Generic/UnityMaterialShaderBatch.cs").read_text(encoding="utf-8")
-    selected=[method(source,s) for s in ("private sealed class Edit","private static bool Restore","internal static JArray Validate","private static void CheckSize","internal static string Digest")]
+    selected=[method(source,s) for s in ("private sealed class Edit","private static bool Restore","internal static JArray Validate","private static void CheckSize")]
     seam=r'''
 class Shader {}
-class Material {internal string Json;}
-static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Json;}
+class Material {internal string Json; internal bool Dirty;}
+static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Json; internal static void FromJsonOverwrite(string json,Material m){m.Json=json;}}
+static class EditorUtility {internal static bool IsDirty(Material m)=>m.Dirty; internal static void SetDirty(Material m){m.Dirty=true;}}
 [Flags] enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
 static class AssetDatabase {
  internal static Dictionary<string,Material> Materials=new Dictionary<string,Material>();
@@ -59,6 +66,7 @@ static class MaterialShaderTool {internal static string NormalizeOptionalAssetPa
   return failures==0?0:1;
  }
 '''
+    seam = seam.replace("static class MaterialShaderTool {", "static class MaterialShaderTool {" + dirty_material_methods())
     program="using System;using System.IO;using System.Linq;using System.Text;using System.Security.Cryptography;using System.Collections.Generic;using Newtonsoft.Json;using Newtonsoft.Json.Linq;"+seam+"public class Probe {private const int MaxBytes=512*1024;"+"\n".join(selected)+runner+"}"
     cs=tmp_path/"Probe.cs";cs.write_text(program,encoding="utf-8");dll=tmp_path/"Probe.dll"
     command=[dotnet,str(compiler),"-nologo","-target:exe","-nostdlib+","-langversion:8.0",f"-out:{dll}"]+[f"-r:{p}" for p in refs[-1].glob("*.dll")]+[f"-r:{newtonsoft}",str(cs)]
@@ -86,8 +94,9 @@ def test_actual_shader_batch_catch_reports_all_recovery_rows(tmp_path):
     aggregation=source[aggregation_start:aggregation_end]
     seam=r'''
 class Shader {}
-class Material {internal string Json;}
-static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Json;}
+class Material {internal string Json; internal bool Dirty;}
+static class EditorJsonUtility {internal static string ToJson(Material m)=>m.Json; internal static void FromJsonOverwrite(string json,Material m){m.Json=json;}}
+static class EditorUtility {internal static bool IsDirty(Material m)=>m.Dirty; internal static void SetDirty(Material m){m.Dirty=true;}}
 [Flags] enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
 static class AssetDatabase {
  internal static Dictionary<string,Material> Materials=new Dictionary<string,Material>();
@@ -121,6 +130,7 @@ static class MaterialShaderTool {internal static string NormalizeOptionalAssetPa
   Check(!restored&&File.ReadAllText(edits[0].Path)=="old"&&File.ReadAllText(edits[1].Path)=="new"&&File.ReadAllText(edits[2].Path)=="new","aggregate remains failed");
   return 0;}
 '''
+    seam = seam.replace("static class MaterialShaderTool {", "static class MaterialShaderTool {" + dirty_material_methods())
     program="using System;using System.IO;using System.Linq;using System.Text;using System.Collections.Generic;using Newtonsoft.Json.Linq;"+seam+"public class Probe {"+"\n".join(selected)+runner+"}"
     cs=tmp_path/"Probe.cs";cs.write_text(program,encoding="utf-8");dll=tmp_path/"Probe.dll"
     command=[dotnet,str(compiler),"-nologo","-target:exe","-nostdlib+","-langversion:8.0",f"-out:{dll}"]+[f"-r:{p}" for p in refs[-1].glob("*.dll")]+[f"-r:{newtonsoft}",str(cs)]

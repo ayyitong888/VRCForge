@@ -29,7 +29,7 @@ def project(tmp_path, monkeypatch):
  ('vrcforge_restore_safe_backup',{'backupPath':'Backups/fixture.zip','backupId':'fixture','assetPaths':['Assets/Main.unity']}),
  ('vrcforge_add_outfit_part',{'avatarPath':'Avatar','parameterName':'Wardrobe','value':1,'partName':'Hat','objectPaths':['Avatar/Hat']}),
  ('vrcforge_manage_wardrobe',{'avatarPath':'Avatar','parameterName':'Wardrobe','action':'rename','outfitName':'Original','newName':'Updated'}),
- ('vrcforge_relocate_generated_assets',{'entries':[{'sourceAssetPath':'Assets/VRCForge/Generated/A.asset','destinationAssetPath':'Assets/VRCForgeGenerated/A.asset','expectedGuid':'a'*32,'expectedAssetSha256':'b'*64,'expectedMetaSha256':'c'*64}]}),
+ ('vrcforge_relocate_generated_assets',{'entries':[{'sourceAssetPath':'Assets/VRCForge/Generated/A.asset','destinationAssetPath':'Assets/VRCForgeGenerated/A.asset','expectedGuid':'a'*32}]}),
 ])
 def test_registered_project_writes_prepare_without_inventing_nested_tool_name(project, tool, args):
     root,calls=project

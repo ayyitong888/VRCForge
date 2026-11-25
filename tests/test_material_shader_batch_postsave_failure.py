@@ -3,6 +3,7 @@ import json, os, shutil, subprocess
 from pathlib import Path
 import pytest
 from test_curve_fx_authoring_runtime_contract import method
+from test_material_shader_batch_runtime import dirty_material_methods
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "Assets/VRCForge/Editor/Generic/UnityMaterialShaderBatch.cs").read_text(encoding="utf-8")
@@ -20,7 +21,7 @@ def test_saved_tail_ownership_survives_other_row_validation_failure(tmp_path):
     compiler = sdk[-1]
     newtonsoft = compiler.parents[2] / "Newtonsoft.Json.dll"
     selected = [method(SOURCE, name) for name in (
-        "internal static JArray Validate", "private static void CheckSize", "internal static string Digest",
+        "internal static JArray Validate", "private static void CheckSize",
         "private static JObject Preview", "private sealed class Edit", "private static bool Restore",
         "internal static JObject SavedMemoryStateFailure", "internal static JObject SavedStateFailure",
         "private static string Sha256", "private static JObject JsonEvidence", "private static JObject JsonDifference",
@@ -36,11 +37,15 @@ namespace VRCForge.Editor { using UnityEngine; public sealed class StableFile { 
 Directory.CreateDirectory("Assets"); var paths=new[]{"Assets/A.mat","Assets/B.mat","Assets/C.mat","Assets/Untouched.mat"}; foreach(var p in paths){File.WriteAllText(p,"old");File.WriteAllText(p+".meta","meta");UnityEditor.AssetDatabase.Mats[p]=new UnityEngine.Material(p,"Old");}
 var rows=new JArray(); foreach(var p in new[]{"Assets/A.mat","Assets/B.mat","Assets/C.mat"}) rows.Add(new JObject{{"materialAssetPath",p},{"shaderName","Native"}});
 var preview=new JObject{{"assignments",rows},{"expectedProjectPath",Directory.GetCurrentDirectory()},{"preview",true},{"saveAssets",true}}; var pr=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialShaderBatch.HandleCommand(preview); Check(pr.IsSuccessful,"preview"); var pp=JObject.FromObject(pr.Payload);
-var apply=(JObject)preview.DeepClone(); apply["preview"]=false; apply["expectedPreviewDigest"]=pp["previewDigest"]; apply["expectedAssignments"]=pp["assignments"];
+var apply=(JObject)preview.DeepClone(); apply["preview"]=false; apply["expectedAssignments"]=pp["assignments"];
     UnityEditor.AssetDatabase.SaveCalls=0; UnityEditor.AssetDatabase.FaultPath="Assets/B.mat"; UnityEditor.AssetDatabase.ForeignPath=""; var result=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialShaderBatch.HandleCommand(apply); var payload=JObject.FromObject(result.Payload);
     Check(!result.IsSuccessful&&payload["failureDetails"]["rowIndex"].Value<int>()==1&&payload["failureDetails"]["failurePhase"].Value<string>()=="post_save_memory","first row1 post-save failure retained"); Check(!payload["restored"].Value<bool>()&&payload["commitState"].Value<string>()=="unknown"&&payload["checkpointRecoveryRequired"].Value<bool>(),"ambiguous row still requires recovery"); Check(File.ReadAllText("Assets/A.mat")=="old","owned earlier row restored"); Check(File.ReadAllText("Assets/B.mat")=="Native"&&UnityEditor.AssetDatabase.Mats["Assets/B.mat"].Json=="drift-after-disk-write","failed row foreign memory preserved"); Check(File.ReadAllText("Assets/C.mat")=="old","later row restored after disk write"); Check(File.ReadAllText("Assets/Untouched.mat")=="old","untouched asset unchanged");
     foreach(var p in paths){File.WriteAllText(p,"old");File.WriteAllText(p+".meta","meta");UnityEditor.AssetDatabase.Mats[p]=new UnityEngine.Material(p,"Old");} UnityEditor.AssetDatabase.SaveCalls=0; UnityEditor.AssetDatabase.FaultPath="Assets/B.mat"; UnityEditor.AssetDatabase.ForeignPath="Assets/C.mat"; var result2=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialShaderBatch.HandleCommand(apply); var payload2=JObject.FromObject(result2.Payload); Check(!payload2["restored"].Value<bool>()&&File.ReadAllText("Assets/C.mat")=="foreign","foreign edit preserved"); Check(payload2["failureDetails"]["rowIndex"].Value<int>()==1&&payload2["failureDetails"]["failurePhase"].Value<string>()=="post_save_memory","first failure retained when later row also fails"); return failures==0?0:1; }}
 '''
+    stubs = stubs.replace("InspectWritableMaterialAsset(Material m)", "InspectWritableMaterialAsset(Material m,bool allowDirty=false)")
+    stubs = stubs.replace("class MaterialShaderTool {", "class MaterialShaderTool {" + dirty_material_methods())
+    stubs = stubs.replace("class EditorJsonUtility {", "class EditorJsonUtility { public static void FromJsonOverwrite(string json,Material m){m.Json=json;}")
+    stubs = stubs.replace("namespace VRCForge.Editor {", "namespace VRCForge.Editor { using UnityEditor;")
     extracted = "namespace VRCForge.Editor { using UnityEditor; using UnityEngine; using VRCForge.Core.MCP; internal static class UnityMaterialShaderBatch { private const string Schema=\"v1\"; private const int MaxBytes=512*1024;" + "\n".join(selected) + "}}"
     program = "using System;using System.IO;using System.Linq;using System.Text;using System.Security.Cryptography;using System.Collections.Generic;using Newtonsoft.Json;using Newtonsoft.Json.Linq;using UnityEngine;" + extracted + stubs + runner
     cs = tmp_path / "Probe.cs"; cs.write_text(program, encoding="utf-8"); dll = tmp_path / "Probe.dll"

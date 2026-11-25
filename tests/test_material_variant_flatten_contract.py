@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import pytest
+from test_material_shader_batch_runtime import dirty_material_methods
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +14,7 @@ SOURCE = (ROOT / "Assets/VRCForge/Editor/Generic/UnityMaterialVariantFlattenTool
 def test_flatten_tool_is_single_asset_approval_bound_primitive():
     assert 'toolId: "vrc_flatten_material_variant"' in SOURCE
     assert "Access = VRCForgeCommandAccess.RequiresApproval" in SOURCE
-    for field in ("assetPath", "expectedGuid", "expectedDependencyHash", "expectedFileDigest", "preview"):
+    for field in ("assetPath", "expectedGuid", "previewParentGuid", "preview"):
         assert f"public string {field}" in SOURCE or f"public bool? {field}" in SOURCE
     assert 'path.StartsWith("Assets/"' in SOURCE
     assert "target.parent = null" in SOURCE
@@ -114,7 +115,7 @@ public static class Probe {
   System.IO.File.WriteAllText("Assets/Parent.mat","parent");System.IO.File.WriteAllText("Assets/Parent.mat.meta","parent-meta");
   var request=new JObject{["assetPath"]="Assets/Target.mat",["preview"]=true};
   var preview=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialVariantFlattenTool.HandleCommand(request);
-  var plan=JObject.FromObject(preview.Payload);request["preview"]=false;request["expectedGuid"]=plan["guid"];request["expectedDependencyHash"]=plan["dependencyHash"];request["expectedFileDigest"]=plan["fileDigest"];
+  var plan=JObject.FromObject(preview.Payload);request["preview"]=false;request["expectedGuid"]=plan["guid"];request["previewParentGuid"]=plan["previewParentGuid"];
   UnityEditor.AssetDatabase.Fault=args[0];if(args[0]=="stale"){UnityEditor.AssetDatabase.Target.parent=null;request["expectedGuid"]="stale";}
   var r=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialVariantFlattenTool.HandleCommand(request);
   var again=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialVariantFlattenTool.HandleCommand(new JObject{["assetPath"]="Assets/Target.mat",["preview"]=true});
@@ -141,7 +142,9 @@ def compiled_flatten(tmp_path_factory):
     newtonsoft = compiler.parents[2] / "Newtonsoft.Json.dll"
     folder = tmp_path_factory.mktemp("flatten-sdk8")
     cs = folder / "Probe.cs"
-    cs.write_text(SOURCE + "\n" + STUBS, encoding="utf-8")
+    material_helpers = "namespace VRCForge.Editor { internal static class MaterialShaderTool {" + dirty_material_methods() + "}}"
+    serializer = "namespace UnityEditor { public static class EditorJsonUtility { public static string ToJson(Material m)=>m.renderQueue.ToString(); public static void FromJsonOverwrite(string json,Material m){m.renderQueue=int.Parse(json);} } }"
+    cs.write_text(SOURCE + "\n" + STUBS + material_helpers + serializer, encoding="utf-8")
     dll = folder / "Probe.dll"
     command = [str(dotnet), str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}"]
     command += [f"-r:{p}" for p in refs[-1].glob("*.dll")]
@@ -201,7 +204,7 @@ def test_actual_csharp_receipts_cross_python_authoritative_boundary(compiled_fla
     assert preview["effectiveSnapshot"] == receipts["payload"]["after"]
     actual = validate_authoritative_unity_write_result(canonical, receipts["payload"])
     assert actual["persistedReadback"] is True and actual["isVariant"] is False
-    assert actual["fileDigest"] != canonical["arguments"]["expectedFileDigest"]
+    assert actual["fileDigest"] != preview["fileDigest"]
     repeat, repeat_preview = prepare_authoritative_unity_write(request, None, lambda *args: receipts["repeatPreviewPayload"])
     assert repeat_preview["variant"] is False
     assert validate_authoritative_unity_write_result(repeat, receipts["repeatPreviewPayload"])["commitState"] == "not_started"
