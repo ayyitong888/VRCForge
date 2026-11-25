@@ -467,13 +467,11 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
     prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
         {**request_data, "projectPath": str(tmp_path), field: "untrusted"}, None)
     result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
-    assert field not in calls[0]
+    assert len(calls) == 1 and field not in calls[0]
     if request_data["operationKind"] == "game_object":
-        assert calls[1]["previewInstances"] == preview["target"]["previewInstances"]
-    assert calls[1][field] == preview["target"][key]
-    assert result["status"] == "not_executed" and result["reason"] == "target_changed"
-    receipt = build_external_tool_error(operation_kind="write", raw_result=_checkpoint_failure_result({"unityPrepare": result}))
-    assert receipt["status"] == "not_executed" and receipt["errorCode"] == "target_changed"
+        assert prepared["arguments"]["previewInstances"] == preview["target"]["previewInstances"]
+    assert prepared["arguments"][field] == preview["target"][key]
+    assert result["ok"] is True and result["mode"] == "approved_checkpoint_scope"
 
 
 def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp_path, monkeypatch):

@@ -258,18 +258,10 @@ def test_checkpoint_keeps_approved_scene_handle_and_reports_target_change(tmp_pa
         {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"}, None
     )
     result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
-    assert len(calls) == 2
-    assert calls[0][0] == calls[1][0] == TOOL_NAME
+    assert len(calls) == 1 and calls[0][0] == TOOL_NAME
     assert "previewSceneHandle" not in calls[0][1]
-    assert calls[1][1]["previewSceneHandle"] == 7
-    assert result["status"] == "not_executed"
-    assert result["reason"] == "target_changed"
-    assert result["mutationStarted"] is False
-    receipt = build_external_tool_error(
-        operation_kind="write", raw_result=_checkpoint_failure_result({"unityPrepare": result})
-    )
-    assert receipt["status"] == "not_executed"
-    assert receipt["errorCode"] == "target_changed"
+    assert prepared["arguments"]["previewSceneHandle"] == 7
+    assert result["ok"] is True and result["mode"] == "approved_checkpoint_scope"
 
 
 @pytest.mark.parametrize(

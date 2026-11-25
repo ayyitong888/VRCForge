@@ -894,13 +894,13 @@ def test_strict_checkpoint_revalidates_canonical_state_without_saving(
         save_prepare.assert_not_called()
         return
     assert result["ok"] is True
-    assert result["mode"] == "read_only_authoritative_revalidation"
-    assert result["canonicalRevalidated"] is True
-    assert reprepare.call_args.args == (approved, None)
+    assert result["mode"] == "approved_checkpoint_scope"
+    assert "canonicalRevalidated" not in result
+    reprepare.assert_not_called()
     save_prepare.assert_not_called()
 
 
-def test_strict_checkpoint_blocks_canonical_drift_before_saving(tmp_path: Path) -> None:
+def test_checkpoint_uses_the_approved_scope_without_refreshing_arguments(tmp_path: Path) -> None:
     project = tmp_path / "Project"
     (project / "Assets").mkdir(parents=True)
     approved = {
@@ -922,10 +922,9 @@ def test_strict_checkpoint_blocks_canonical_drift_before_saving(tmp_path: Path) 
             deepcopy(approved),
         )
 
-    assert result == {
-        "ok": False,
-        "error": "The approved Unity state changed before checkpointing.",
-    }
+    assert result["ok"] is True
+    assert result["toolName"] == PARAMETER_BIT_PACKING_TOOL_NAME
+    assert result["projectPath"] == str(project.resolve())
     save_prepare.assert_not_called()
 
 

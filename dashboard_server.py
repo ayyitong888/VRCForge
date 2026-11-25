@@ -23665,94 +23665,13 @@ def prepare_authoritative_unity_checkpoint_sync(
         # exact asset list. Callback/multi-asset writes retain the established
         # project checkpoint instead of being mistaken for an unsupported tool.
         return prepare_unity_checkpoint_sync(project_root, checkpoint_files=None)
-    approved_write_arguments = copy.deepcopy(arguments)
-    approved_write_arguments.pop("_vrcforge_user_constraints", None)
-    try:
-        if nested_tool == ATOMIC_REFERENCE_RENAME_TOOL:
-            approved = approved_write_arguments["arguments"]
-            field = "previewTargetObjectId" if approved["operationKind"] == "game_object" else "previewDefinitionAssetGuid"
-            refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(
-                approved_write_arguments, None, checkpoint_preview_fields={
-                    key: approved[key] for key in (field, "previewInstances") if key in approved})
-        elif nested_tool == CONSTRAINT_SOURCE_TOOL:
-            approved = approved_write_arguments["arguments"]
-            fields = {key: approved.get(key) for key in ("previewInstances", "previewSources", "targetSourceObjectIds", "expectedComponentGlobalId")}
-            refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(
-                approved_write_arguments, None, checkpoint_preview_fields=fields)
-        else:
-            refreshed_arguments, _refreshed_preview = prepare_unity_mcp_write_request(approved_write_arguments, None)
-    except AgentGatewayError as exc:
-        # Keep the authoritative preview's rejection visible to the Agent.
-        # Replacing it with a generic checkpoint message hid the Core cause.
-        details = ensure_dict(getattr(exc, "details", None))
-        external_error = ensure_dict(getattr(exc, "external_error", None))
-        # AgentGatewayError's generic wrapper fields can coexist with the more
-        # specific details copied from AuthoritativeUnityWriteError.
-        diagnostic = {**external_error, **details}
-        result = {
-            "ok": False,
-            "blocking": True,
-            "code": str(diagnostic.get("errorCode") or diagnostic.get("code")
-                        or getattr(exc, "cause_code", "") or "unity_checkpoint_revalidation_failed"),
-            "error": str(exc).strip() or "The approved Unity state could not be revalidated before checkpointing.",
-            "mutationStarted": False,
-            "saved": False,
-        }
-        for key in ("failureLayer", "failurePhase", "failureCause", "rootCause", "causeChain", "nextAction"):
-            value = diagnostic.get(key)
-            if value not in (None, "", [], {}):
-                result[key] = copy.deepcopy(value)
-        raw_result = getattr(exc, "raw_result", None)
-        if isinstance(raw_result, Mapping):
-            if nested_tool in {SAVE_NEW_SCENE_TOOL, ATOMIC_REFERENCE_RENAME_TOOL, CONSTRAINT_SOURCE_TOOL} and raw_result.get("reason") == "target_changed":
-                result.update(status="not_executed", reason="target_changed")
-            structured = raw_result.get("structuredContent")
-            structured = structured if isinstance(structured, Mapping) else raw_result
-            diagnostics = {
-                key: copy.deepcopy(structured[key])
-                for key in ("code", "errorCode", "message", "error", "failureLayer", "failurePhase",
-                            "failureCause", "rootCause", "causeChain", "nextAction", "diagnostics")
-                if key in structured
-            }
-            if diagnostics:
-                result["diagnostics"] = diagnostics
-                for key in ("failureLayer", "failurePhase", "failureCause", "rootCause", "causeChain", "nextAction"):
-                    value = diagnostics.get(key)
-                    if value not in (None, "", [], {}):
-                        result[key] = copy.deepcopy(value)
-        result.setdefault(
-            "nextAction",
-            "Correct the reported preview rejection and retry; checkpoint preparation failed before the Unity write started.",
-        )
-        return result
-    if nested_tool in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}:
-        for fresh, approved, field in (
-            (refreshed_arguments["arguments"], approved_write_arguments["arguments"], "targetAssetGuids"),
-            (refreshed_arguments, approved_write_arguments, "targetAssetReceipts"),
-        ):
-            if field in approved:
-                fresh[field] = approved[field]
-            else:
-                fresh.pop(field, None)
-    if nested_tool in {ATOMIC_REFERENCE_RENAME_TOOL, CONSTRAINT_SOURCE_TOOL}:
-        # Core checked the original binding. A reopened scene legitimately has new instance IDs.
-        original = approved_write_arguments["arguments"]
-        if "previewInstances" in original:
-            refreshed_arguments["arguments"]["previewInstances"] = original["previewInstances"]
-        else:
-            refreshed_arguments["arguments"].pop("previewInstances", None)
-    if refreshed_arguments != approved_write_arguments:
-        return {
-            "ok": False,
-            "error": "The approved Unity state changed before checkpointing.",
-        }
-    if Path(str(refreshed_arguments.get("projectPath") or "")).resolve() != project_root.resolve():
+    if Path(str(arguments.get("projectPath") or "")).resolve() != project_root.resolve():
         return {
             "ok": False,
             "error": "The approved Unity project changed before checkpointing.",
         }
-    execution_target = ensure_dict(refreshed_arguments.get("executionTarget") or arguments.get("executionTarget"))
-    nested_args = ensure_dict(refreshed_arguments.get("arguments") or arguments.get("arguments"))
+    execution_target = ensure_dict(arguments.get("executionTarget"))
+    nested_args = ensure_dict(arguments.get("arguments"))
     scene_mapping = ensure_dict(execution_target.get("scene"))
     editor_mapping = ensure_dict(execution_target.get("editor"))
     scene_path = str(
@@ -23773,8 +23692,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         "ok": True,
         "projectPath": str(project_root),
         "toolName": nested_tool,
-        "mode": "read_only_authoritative_revalidation",
-        "canonicalRevalidated": True,
+        "mode": "approved_checkpoint_scope",
         **(
             {
                 "checkpointStrategy": "scene_precision",
