@@ -873,7 +873,8 @@ def test_agent_gateway_facade_respects_the_monotonic_1_5_size_budget() -> None:
     assert len(source) <= AGENT_GATEWAY_MAX_BYTES
     assert source.count(b"\n") <= AGENT_GATEWAY_MAX_LF_LINES
 
-def test_checkpoint_preview_then_restore_with_approved_arguments(tmp_path):
+def test_checkpoint_preview_then_restore_with_approved_arguments(tmp_path, monkeypatch):
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path / "user-data"))
     gateway, point, roots, before = _local_state_restore_fixture(tmp_path, "no-second-confirm")
     service = gateway.checkpoint_recovery
     args = {"checkpointId": point["id"]}
