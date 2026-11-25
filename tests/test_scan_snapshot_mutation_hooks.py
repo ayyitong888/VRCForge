@@ -486,7 +486,12 @@ def test_restore_guard_covers_prepare_restore_cleanup_and_reload(fixture, monkey
 
 def test_unconfirmed_restore_never_invalidates(fixture, monkeypatch):
     owner = restore_fixture(fixture, monkeypatch)
-    assert owner.restore_checkpoint({"checkpointId": "checkpoint"})["ok"] is False
+    args = {"checkpointId": "checkpoint", "preview": True}
+    assert owner.restore_checkpoint(args)["ok"] is False
+    assert fixture[3] == []
+    owner = restore_fixture(fixture, monkeypatch, strategy="scene_precision")
+    preview = owner.restore_checkpoint(args)
+    assert preview["ok"] and preview["touchesDiskFiles"] is False
     assert fixture[3] == []
 
 
