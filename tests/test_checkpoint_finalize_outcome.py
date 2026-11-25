@@ -52,15 +52,15 @@ def failed_finalization(tmp_path, monkeypatch, request):
     result = service.apply_approved({"approval_id": approval_id})
     assert len(written) == 1, result
     assert result["approval"]["error"] == expected
-    assert result["outcome"]["status"] == "failed"
     return result, expected, layer
 
 
 def test_post_writer_failure_never_preserves_a_completed_task(failed_finalization):
     result, _, _ = failed_finalization
+    assert result["outcome"]["status"] == "partial"
     for owner in (result, result["approval"]):
-        assert owner["taskCompletion"]["status"] == "failed"
-        assert owner["taskCompletion"]["outcome"]["status"] == "failed"
+        assert owner["taskCompletion"]["status"] == "partial"
+        assert owner["taskCompletion"]["outcome"]["status"] == "partial"
 
 
 def test_post_writer_failure_preserves_its_actual_cause(failed_finalization):

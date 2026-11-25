@@ -43,6 +43,7 @@ def build_program() -> str:
 using System.Collections.Generic;
 using System.Threading;
 using Newtonsoft.Json.Linq;
+using VRCForge.Core.MCP;
 
 static class EditorApplication {{
     public delegate void CallbackFunction();
@@ -108,7 +109,8 @@ def compiled_probe(tmp_path_factory):
     source = folder / "Probe.cs"; dll = folder / "Probe.dll"
     source.write_text(build_program(), encoding="utf-8")
     command = [str(base / "dotnet.exe"), str(sdks[-1]), "-nologo", "-target:exe", "-nostdlib+", f"-out:{dll}"]
-    command += [f"-r:{ref}" for ref in refs[-1].glob("*.dll")] + [f"-r:{newtonsoft}", str(source)]
+    command += [f"-r:{ref}" for ref in refs[-1].glob("*.dll")] + [f"-r:{newtonsoft}", str(source),
+        str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     (folder / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {"tfm": "netcoreapp3.1", "framework": {"name": "Microsoft.NETCore.App", "version": "3.1.0"}}}), encoding="utf-8")

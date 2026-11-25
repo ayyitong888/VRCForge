@@ -18,7 +18,7 @@ PROBE = r'''
 class SnapshotProbe {
  static byte[] Encode(byte r,byte a){var t=new UnityEngine.Texture2D(2,1,UnityEngine.TextureFormat.RGBA32,false,false);t.SetPixels32(new[]{new UnityEngine.Color32(r,r,r,a),new UnityEngine.Color32(r,r,r,a)});return t.EncodeToPNG();}
  static string Hash(byte[] bytes){using(var sha=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();}
- static JObject Run(JObject p)=>JObject.FromObject(VRCForge.Editor.TexturePatchTool.HandleCommand(p));
+ static JObject Run(JObject p)=>((VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.TexturePatchTool.HandleCommand(p)).ToStructuredContent();
  static void Check(bool yes,string name){Console.WriteLine((yes?"PASS ":"FAIL ")+name);if(!yes)Environment.ExitCode=1;}
  static void Hook(int index,Action action){int count=0;UnityEngine.Texture2D.AfterDecode=()=>{if(++count==index){UnityEngine.Texture2D.AfterDecode=null;action();}};}
  public static Action<string> OnImport;
@@ -39,8 +39,12 @@ class SnapshotProbe {
   var preview=Run(p);p["preview"]=false;foreach(var pair in (JObject)preview["data"]["applyBinding"])p[pair.Key]=pair.Value.DeepClone();
   if(args[0]=="source_apply"){
    File.WriteAllBytes("Assets/source.png",other);Hook(1,()=>File.WriteAllBytes("Assets/source.png",approved));var result=Run(p);
-   Check(!result.Value<bool>("success"),"nonapproved decoded source rejects");
-   Check(!File.Exists("Assets/output.png")&&!File.Exists("Assets/output.png.meta"),"source drift leaves zero output artifacts");return;
+   Check(result.Value<bool>("success") && result["data"].Value<bool>("persistedReadback"),"live source with the approved identity is applied and verified");
+   var output=new UnityEngine.Texture2D(2,1,UnityEngine.TextureFormat.RGBA32,false,false);
+   output.LoadImage(File.ReadAllBytes("Assets/output.png"),false);var pixels=output.GetPixels32();
+   Check(pixels[0].r==50 && pixels[0].g==60 && pixels[0].b==70 && pixels[0].a==200 &&
+         pixels[1].r==100 && pixels[1].a==200 && File.ReadAllBytes("Assets/source.png").SequenceEqual(approved),
+         "the output preserves the decoded source outside the patch and leaves the later external edit intact");return;
   }
   if(args[0]=="target_readback"){
    OnImport=path=>File.WriteAllBytes(path,other);var result=Run(p);
@@ -79,7 +83,8 @@ def compiled_snapshot(tmp_path_factory):
     compiler = compilers[-1]
     newtonsoft = compiler.parents[2] / "Newtonsoft.Json.dll"
     command = [dotnet, str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}", f"-r:{newtonsoft}"]
-    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
+    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs"),
+        str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
     built = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stdout + built.stderr
     shutil.copy2(newtonsoft, folder / "Newtonsoft.Json.dll")

@@ -43,11 +43,6 @@ namespace UnityEditor {
 }
 namespace VRCForge.Core.MCP {
  [AttributeUsage(AttributeTargets.Property)]public class VRCForgeInputAttribute:Attribute {public bool IsRequired{get;set;}public VRCForgeInputAttribute(string text){}}
- public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload);
-  public static object Completed(string message,object data)=>new {success=true,message,data};
-  public static object FailedWithCode(string code,string message,object data)=>new {success=false,code,message,data};
-  public static object RejectedBeforeMutation(string code,string message,string layer,string phase,bool retry,System.Exception exception=null)=>new {success=false,code,message};
- }
 }
 namespace VRCForge.Editor { public static class SceneObjectCopyCore {public static bool MatchesCurrentProject(string path)=>Path.GetFullPath(path)==Directory.GetCurrentDirectory();} }
 class Probe {
@@ -55,7 +50,7 @@ class Probe {
  static void Check(bool yes,string name){Console.WriteLine((yes?"PASS ":"FAIL ")+name);if(!yes)failures++;}
  static UnityEngine.Color32[] Original=Enumerable.Range(0,12).Select(i=>new UnityEngine.Color32(10,20,30,(byte)(100+i))).ToArray();
  static void Save(string path,int width,int height,UnityEngine.Color32[] pixels){var texture=new UnityEngine.Texture2D(width,height,UnityEngine.TextureFormat.RGBA32,false,false);texture.SetPixels32(pixels);File.WriteAllBytes(path,texture.EncodeToPNG());}
- static JObject Run(JObject args)=>JObject.FromObject(VRCForge.Editor.TexturePatchTool.HandleCommand(args));
+ static JObject Run(JObject args)=>((VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.TexturePatchTool.HandleCommand(args)).ToStructuredContent();
  static JObject Args(string name,bool mask=true){var p=JObject.Parse(@"{'sourceTexturePath':'Assets/source.png','region':[0,0,4,3],'protectedRegions':[[1,0,1,1]],'red':110,'green':120,'blue':130,'alpha':255,'opacity':1,'featherPixels':0,'preview':true}");p["targetTexturePath"]="Assets/"+name+".png";if(mask)p["maskTexturePath"]="Assets/mask.png";return p;}
  static JObject Apply(JObject args,JObject preview){var p=(JObject)args.DeepClone();p["preview"]=false;foreach(var pair in (JObject)preview["data"]["applyBinding"])p[pair.Key]=pair.Value.DeepClone();return Run(p);}
  public static int Main(){
@@ -81,7 +76,11 @@ class Probe {
   var transparent=Enumerable.Repeat(new UnityEngine.Color32(255,255,255,0),12).ToArray();Save("Assets/mask.png",4,3,transparent);Check(!Run(Args("transparent")).Value<bool>("success") && !File.Exists("Assets/transparent.png"),"transparent white mask protects every pixel");
   File.WriteAllBytes("Assets/mask.png",maskBytes);
   var driftArgs=Args("drift");var old=Run(driftArgs);mask[0]=new UnityEngine.Color32(0,0,0,255);Save("Assets/mask.png",4,3,mask);
-  Check(!Apply(driftArgs,old).Value<bool>("success") && !File.Exists("Assets/drift.png"),"changed mask rejects before mutation");
+  var drift=Apply(driftArgs,old);
+  output.LoadImage(File.ReadAllBytes("Assets/drift.png"),false);var driftPixels=output.GetPixels32();
+  Check(drift.Value<bool>("success") && (int?)drift["data"]?["changedPixelCount"]==3 &&
+        driftPixels[0].r==10 && driftPixels[2].r==60 && driftPixels[4].r==60 && driftPixels[6].r==110,
+        "apply uses live mask coverage without modifying protected pixels");
   Save("Assets/mask.png",2,2,mask.Take(4).ToArray());Check(!Run(Args("size")).Value<bool>("success"),"mask dimensions reject");
   mask[0]=new UnityEngine.Color32(255,0,0,255);Save("Assets/mask.png",4,3,mask);Check(!Run(Args("color")).Value<bool>("success"),"colored mask rejects rather than guessing");
   var plainArgs=Args("plain",false);var plainPreview=Run(plainArgs);Check((int?)plainPreview["data"]?["changedPixelCount"]==11,"unmasked behavior preserved");
@@ -106,7 +105,8 @@ def test_production_texture_tool_mask_and_receipts(tmp_path):
     fixture.write_text(STUBS, encoding="utf-8")
     dll = tmp_path / "Probe.dll"
     command = [dotnet, str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}", f"-r:{newtonsoft}"]
-    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs")]
+    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(SOURCE), str(fixture), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs"),
+        str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
     built = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stdout + built.stderr
     shutil.copy2(newtonsoft, tmp_path / "Newtonsoft.Json.dll")

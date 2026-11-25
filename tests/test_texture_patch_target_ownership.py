@@ -15,7 +15,7 @@ class OwnershipProbe {
  static void Check(bool ok,string name){Console.WriteLine((ok?"PASS ":"FAIL ")+name);if(!ok)Environment.ExitCode=1;}
  public static void CreateCollision(string path,byte[] output){if(SameHashCollision)Sentinel=(byte[])output.Clone();File.WriteAllBytes(path,Sentinel);}
  static void Save(string path){var t=new UnityEngine.Texture2D(1,1,UnityEngine.TextureFormat.RGBA32,false,false);t.SetPixels32(new[]{new UnityEngine.Color32(1,2,3,4)});File.WriteAllBytes(path,t.EncodeToPNG());}
- static JObject Run(JObject args)=>JObject.FromObject(VRCForge.Editor.TexturePatchTool.HandleCommand(args));
+ static JObject Run(JObject args)=>((VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.TexturePatchTool.HandleCommand(args)).ToStructuredContent();
  public static Action<string> OnImport;
  public static void Main(string[] args){fault=args[0];Directory.CreateDirectory("Assets");Save("Assets/source.png");
   var input=JObject.Parse(@"{'sourceTexturePath':'Assets/source.png','targetTexturePath':'Assets/output.png','region':[0,0,1,1],'red':200,'green':100,'blue':50,'alpha':255,'opacity':1,'featherPixels':0,'preview':true}");
@@ -61,7 +61,8 @@ def test_texture_patch_only_rolls_back_owned_files(tmp_path, fault):
     newtonsoft = compiler.parents[2] / "Newtonsoft.Json.dll"
     dll = tmp_path / "Probe.dll"
     command = [dotnet, str(compiler), "-nologo", "-target:exe", "-nostdlib+", "-langversion:8.0", f"-out:{dll}", f"-r:{newtonsoft}"]
-    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(source_file), str(fixture)]
+    command += [f"-r:{p}" for p in refs[-1].glob("*.dll")] + [str(source_file), str(fixture), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs"),
+        str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
     built = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert built.returncode == 0, built.stdout + built.stderr
     shutil.copy2(newtonsoft, tmp_path / "Newtonsoft.Json.dll")

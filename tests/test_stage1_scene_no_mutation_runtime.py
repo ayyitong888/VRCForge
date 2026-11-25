@@ -31,6 +31,8 @@ def compiled(tmp_path_factory):
     source = SOURCE.read_text(encoding="utf-8-sig")
     helpers = "\n".join(method(source, signature) for signature in (
         "internal static object NoMutation(", "internal static object UnknownAfterMutation("))
+    copy_source = (ROOT / "Assets/VRCForge/Editor/SceneObjectCopyCore.cs").read_text(encoding="utf-8-sig")
+    exception = method(copy_source, "internal class SceneObjectCopyException")
     catches = []
     for name in ("SceneSaveTool", "SceneTransitionTool"):
         body = source.split("public static class " + name, 1)[1]
@@ -40,7 +42,7 @@ using VRCForge.Core.MCP;
 static class Stage1SceneToolCore {
  internal const string SaveSchema="vrcforge.scene_save.v1";
  internal const string TransitionSchema="vrcforge.scene_transition.v1";
-''' + helpers + "}\nclass Probe {\n"
+''' + helpers + "}\n" + exception + "\nclass Probe {\n"
     for name, catch in zip(("Save", "Transition"), catches):
         program += f'''static object {name}(bool mutationStarted,string message) {{
 var action="save";var project="C:/Project";
