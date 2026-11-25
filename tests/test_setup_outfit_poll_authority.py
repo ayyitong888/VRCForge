@@ -61,15 +61,15 @@ def test_setup_outfit_unavailable_after_continuation_is_recovery_required() -> N
         "status": "unavailable",
         "pending": False,
         "jobId": "a" * 32,
-        "continuationConsumed": True,
-        "mutationStarted": False,
+        "steps": [{"result": {"changed": True}}],
+        "mutationStarted": True,
     }
 
     result = normalize_setup_outfit_terminal_payload(payload)
 
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == "unknown"
+    assert result["commitState"] == "partial"
     assert result["checkpointRecoveryRequired"] is True
 
 
@@ -115,7 +115,7 @@ def test_setup_outfit_wait_rejects_incomplete_completed_receipt(monkeypatch) -> 
 
     assert result["ok"] is False
     assert result["status"] == "error"
-    assert result["committed"] is True
+    assert result["committed"] is None
     assert result["commitState"] == "unknown"
     assert result["checkpointRecoveryRequired"] is True
 
@@ -128,7 +128,6 @@ def test_setup_outfit_timeout_preserves_running_mutation_authority() -> None:
         "avatarPath": "Avatar",
         "outfitPath": "Avatar/Outfit",
         "outfitGlobalObjectId": "GlobalObjectId_V1-2-test",
-        "continuationConsumed": True,
         "mutationStarted": True,
     }
 
@@ -137,7 +136,7 @@ def test_setup_outfit_timeout_preserves_running_mutation_authority() -> None:
     assert result["ok"] is False
     assert result["status"] == "timeout"
     assert result["outfitGlobalObjectId"] == "GlobalObjectId_V1-2-test"
-    assert result["committed"] is True
+    assert result["committed"] is None
     assert result["commitState"] == "unknown"
     assert result["checkpointRecoveryRequired"] is True
 
@@ -152,7 +151,6 @@ def test_setup_outfit_wait_preserves_running_authority_across_bare_unavailable(m
                 "status": "running",
                 "jobId": job_id,
                 "outfitGlobalObjectId": "GlobalObjectId_V1-2-running",
-                "continuationConsumed": True,
                 "mutationStarted": True,
             },
             {
@@ -186,6 +184,6 @@ def test_setup_outfit_wait_preserves_running_authority_across_bare_unavailable(m
 
     assert result["status"] == "unavailable"
     assert result["outfitGlobalObjectId"] == "GlobalObjectId_V1-2-running"
-    assert result["committed"] is True
+    assert result["committed"] is None
     assert result["commitState"] == "unknown"
     assert result["checkpointRecoveryRequired"] is True

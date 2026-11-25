@@ -11,7 +11,7 @@ def test_actual_schedule_and_cleanup_faults(tmp_path):
     if not dotnet or not compilers or not refs:pytest.skip("SDK/reference pack required")
     compiler=compilers[-1];newtonsoft=compiler.parents[2]/"Newtonsoft.Json.dll"
     source=(ROOT/"Assets/VRCForge/Editor/RuntimeObservationTool.cs").read_text(encoding="utf-8")
-    top="\n".join(method(source,s) for s in ("internal static void ValidateLimits", "internal static int DueIndex", "internal static string Digest"))
+    top="\n".join(method(source,s) for s in ("internal static void PageDetails", "internal static void ValidateLimits", "internal static int DueIndex", "internal static string Digest"))
     actual="\n".join(method(source,s) for s in ("internal void RecordWatch", "internal void Tick", "internal void Cleanup", "internal void Finish", "internal JObject Result"))
     seams=r'''using System;using System.IO;using System.Linq;using System.Collections.Generic;using System.Security.Cryptography;using Newtonsoft.Json.Linq;
 namespace UnityEngine {class Object {public static int Destroyed; public static void DestroyImmediate(object o){Destroyed++;}}}

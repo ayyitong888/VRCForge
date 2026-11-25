@@ -1930,8 +1930,9 @@ def _carry_setup_progress(result: dict[str, Any], progress: dict[str, Any]) -> N
         if field in progress:
             result.setdefault(field, progress[field])
     if written or progress.get("committed") is True:
-        result.update(commitState="partial", checkpointRecoveryRequired=True)
+        result.update(committed=True, commitState="partial", checkpointRecoveryRequired=True)
     elif progress.get("mutationStarted") is True:
+        result.setdefault("committed", None)
         result.update(commitState="unknown", checkpointRecoveryRequired=True)
 
 

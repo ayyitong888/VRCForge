@@ -49,14 +49,17 @@ def test_single_turn_settled_multicall_compacts_and_keeps_all_user_instructions(
 @pytest.mark.parametrize("status,tool,result", [
     ("pending", "read", {}), ("running", "read", {}),
     ("approval_pending", "write", {}), ("pending_approval", "write", {}),
-    ("needs_user_action", "vrcforge_ask_user", {"questionId": "question-live"}),
+    ("awaiting_approval", "vrcforge_ask_user", {"questionId": "question-live"}),
 ])
 def test_current_turn_waits_never_enter_compactor(status, tool, result):
     state, planner, model, turn, compactor = settled_turn()
     turn.admit({"role": "assistant", "content": None, "tool_calls": [
         {"id": "waiting", "type": "function", "function": {"name": tool, "arguments": "{}"}}]})
     turn.next_receipt()
-    turn._loop_state.append({"status": status, "tool": tool, "result": result})
+    step = {"status": status, "tool": tool, "result": result}
+    if tool == "vrcforge_ask_user":
+        step["ownsInteraction"] = True
+    turn._loop_state.append(step)
     turn.settle()
     before = deepcopy(turn.snapshot())
     from tests.test_native_model_handoff import _request
