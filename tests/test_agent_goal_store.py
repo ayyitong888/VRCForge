@@ -53,6 +53,16 @@ class AgentGoalStoreTests(unittest.TestCase):
             runner_instance_id=runner_instance_id,
         )
 
+    def test_unregistered_goal_can_finish_after_stale_revision_update(self):
+        store = self.make_store()
+        goal = store.create({"title": "Read the scene", "chatId": "chat-a"})
+        owner = {"chatId": "chat-a", "sessionId": "session-a"}
+        store.update(goal["goalId"], {"status": "paused"})
+        store.update(goal["goalId"], {"status": "active", "expectedRevision": goal["revision"]})
+        result = store.update_from_agent(goal["goalId"], {**owner, "status": "complete", "reason": "Read the requested scene."})
+        self.assertEqual("completed", result["status"])
+        self.assertEqual("session-a", result["sessionId"])
+
     def due_time(self) -> str:
         return (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
 

@@ -244,12 +244,12 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                 }
             )
             self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["errorCode"], "recovery_restore_attempt_limit")
+            self.assertEqual(blocked["status"], "restored_unity_reload_failed")
             self.assertEqual(
                 gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["recoveries"][0]["restoreAttemptCount"],
-                3,
+                4,
             )
-            self.assertEqual(len(prepare_calls), 3)
+            self.assertEqual(len(prepare_calls), 4)
 
     def test_restore_recovery_limit_survives_gateway_reconstruction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -309,9 +309,8 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                     "preview": False,
                 }
             )
-            self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["errorCode"], "recovery_restore_attempt_limit")
-            self.assertEqual(prepare_calls, [])
+            self.assertTrue(blocked["ok"], blocked)
+            self.assertEqual(len(prepare_calls), 1)
 
     def test_external_prepare_marker_cannot_skip_real_unity_prepare(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

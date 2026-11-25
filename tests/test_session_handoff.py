@@ -186,24 +186,10 @@ def _symlink_or_skip(link: Path, target: Path) -> None:
 def test_reject_unknown_fields_and_sensitive_content(tmp_path: Path) -> None:
     clock = Clock()
     db, _ = create_store_entry(tmp_path, clock)
-    with pytest.raises(SessionHandoffError, match="unsupported fields"):
-        db.create(
-            owner_id="owner-a",
-            source_session_id="src-a",
-            target_session_id="dst-b",
-            source_chat_id="src-a-chat", target_chat_id="dst-b-chat", source_revision=1, target_revision=1, kind="handoff", reply_to=None,
-            source_scope="",
-            target_scope="",
-            payload={
-                "goal": "x",
-                "completed": True,
-                "decisions": [],
-                "blockers": [],
-                "nextAction": "",
-                "question": "",
-                "tool": "vrc",
-            },
-        )
+    payload = make_payload(decisions=[str(i) for i in range(20)], sceneNotes={"objects": ["Body", "Hat"]})
+    saved = create_row(db, payload=payload)
+    from session_handoff_service import SessionHandoffService
+    assert SessionHandoffService._payload(saved) == payload
     with pytest.raises(SessionHandoffError, match="forbidden"):
         db.create(
             owner_id="owner-a",

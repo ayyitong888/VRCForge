@@ -133,7 +133,7 @@ RUNTIME_CONTEXT_INSTRUCTION = (
     "For explicit remember or forget requests, use remember_memory or delete_memory in execution; list_memory is read-only. "
     "Save exact user wording in the active project or user scope, and report the returned memoryId. "
     "Use create_goal only for an explicit durable goal. Plan its acceptanceChecks from the original objective. "
-    "For an existing active Goal without checks, use update_goal(status=register_acceptance, goalId, acceptanceChecks) before verification. "
+    "An active Goal may register acceptance checks before verification. "
     "Treat attachment metadata and delegated image analysis as such. "
 )
 RUNTIME_TOOL_USAGE_INSTRUCTION = (

@@ -814,8 +814,6 @@ DESKTOP_VISION_MAX_HEIGHT = 720
 # 视觉委托分析结果的展示/回灌上限：这是"给规划器看的图片描述"，不是原始载荷，
 # 必须保持有界，避免一次识图把上下文塞爆。
 RUNTIME_VISION_ANALYSIS_MAX_CHARS = 4_000
-AGENT_MEMORY_MAX_ITEMS = 120
-AGENT_GOAL_MAX_ITEMS = 60
 # Goal 唤醒调度的护栏：重复间隔必须落在 [5 分钟, 7 天]，
 # 防止误配置把网关变成高频自动执行器。
 
@@ -2327,7 +2325,7 @@ class AgentGateway:
             return None
         if state.session_busy(session_id):
             raise AgentGatewayError("Wait for the active model or tool to finish before compacting this session.", status_code=409)
-        todo = self.list_agent_progress(limit=AGENT_GOAL_MAX_ITEMS, session_id=session_id,
+        todo = self.list_agent_progress(limit=None, session_id=session_id,
                                         project_root=project_root, exact_scope=True)["items"]
         observe = {"activeTodo": todo, "internalToolSelections": state.internal_tool_selections(session_id)}
         turn = NativeRuntimeTurn(
@@ -7794,7 +7792,7 @@ class AgentGateway:
                                      (text for event in reversed(timeline) if event.get("kind") == "assistant"
                                       and isinstance(text := ensure_dict(event.get("payload")).get("summary"), str)), None,
                                  ),
-                                 "activeTodo": self.list_agent_progress(limit=AGENT_GOAL_MAX_ITEMS,
+                                 "activeTodo": self.list_agent_progress(limit=None,
                                      session_id=session_id, project_root=project_root, exact_scope=True)["items"]},
                         history=history,
                         loop_state=loop_state[runtime_compacted_loop_steps:],
@@ -7903,7 +7901,7 @@ class AgentGateway:
                 )
             if session_id and not queued_native_action:
                 planner_observe["activeTodo"] = self.list_agent_progress(
-                    limit=AGENT_GOAL_MAX_ITEMS, session_id=session_id, project_root=project_root, exact_scope=True,
+                    limit=None, session_id=session_id, project_root=project_root, exact_scope=True,
                 )["items"]
                 settled_recoveries = self.approval_transactions.consume_settled_recovery_notices(
                     project_root=project_root,
@@ -11231,7 +11229,7 @@ class AgentGateway:
         params = params or {}
         return self.update_agent_progress(progress_id, {**params, "status": "deleted"})
 
-    def list_agent_progress(self, *, limit: int = 50, project_root: str = "", session_id: str = "",
+    def list_agent_progress(self, *, limit: int | None = 50, project_root: str = "", session_id: str = "",
                             exact_scope: bool = False) -> dict[str, Any]:
         if exact_scope or self._runtime_skill_scope.get() is not None:
             progress = self._scoped_runtime_todos(session_id, project_root)
@@ -11241,7 +11239,7 @@ class AgentGateway:
 
     @staticmethod
     def _agent_progress_page(
-        progress: list[dict[str, Any]], *, limit: int, project_root: str, session_id: str,
+        progress: list[dict[str, Any]], *, limit: int | None, project_root: str, session_id: str,
     ) -> dict[str, Any]:
         if project_root:
             normalized_project_root = command_safety.normalize_filesystem_path(project_root)
@@ -11254,7 +11252,8 @@ class AgentGateway:
         if session_id:
             progress = [item for item in progress if str(item.get("sessionId") or "") == session_id]
         page = sorted(progress, key=lambda item: (int(item.get("order") or 0), str(item.get("createdAt") or "")))
-        page = page[: max(1, min(limit, AGENT_GOAL_MAX_ITEMS))]
+        if limit is not None:
+            page = page[:max(1, limit)]
         return {"ok": True, "schema": "vrcforge.agent_progress.v1", "items": [redact_sensitive(item) for item in page], "count": len(page)}
 
     def create_agent_memory(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -11297,7 +11296,7 @@ class AgentGateway:
 
         try:
             payload = self._agent_memory_store.list_agent_memory(
-                limit=min(limit, AGENT_MEMORY_MAX_ITEMS),
+                limit=limit,
                 project_root=project_root,
                 scope=scope,
                 text_matches=matches_visible_text if text_matches is not None else None,

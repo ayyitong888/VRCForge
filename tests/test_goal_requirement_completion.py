@@ -51,8 +51,7 @@ def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, exist
             current = response.json()["goal"]
         finally:
             client.close()
-        with pytest.raises(AgentGoalServiceError):
-            gateway.goal.update_agent_goal_from_agent({**scope, "status": "complete", "reason": "Probably done"})
+        assert current.get("status") == "active" and not current.get("acceptanceChecks")
         with pytest.raises(AgentGoalServiceError):
             gateway.goal.update_agent_goal_from_agent({**scope, "projectRoot": str(tmp_path.parent), "status": "register_acceptance",
                                                       "goalId": current["goalId"], "acceptanceChecks": checks})

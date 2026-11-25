@@ -29062,7 +29062,7 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_update_goal",
-        "when-to-use: for an active Goal without checks, use status=register_acceptance with its goalId and acceptanceChecks before verifying. Use status=complete after the runtime records all matching receipts, or blocked after three distinct consecutive turns with the same reason. when-NOT-to-use: do not pause, resume, clear, cancel, or budget a Goal because those controls belong to the user. Negative example: a prose summary or a captured screenshot cannot complete a Goal.",
+        "when-to-use: for an active Goal, optionally register acceptanceChecks using status=register_acceptance with its goalId. Use status=complete with completion evidence and any registered receipts, or blocked after three distinct consecutive turns with the same reason. when-NOT-to-use: do not pause, resume, clear, cancel, or budget a Goal because those controls belong to the user. Negative example: a prose summary or a captured screenshot cannot complete a Goal.",
         "plan/preview",
         lambda params: AGENT_GATEWAY.goal.update_agent_goal_from_agent(params or {}),
         effect="session",

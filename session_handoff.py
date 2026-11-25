@@ -32,18 +32,8 @@ TERMINAL_STATUSES = frozenset(
     }
 )
 
-ALLOWED_PAYLOAD_KEYS = {
-    "goal",
-    "completed",
-    "decisions",
-    "blockers",
-    "nextAction",
-    "question",
-}
-
 MAX_ID_CHARS = 180
 MAX_TEXT_CHARS = 2000
-MAX_LIST_ITEMS = 16
 MAX_LIST_ITEM_CHARS = 768
 DEFAULT_HANDOFF_TTL_SECONDS = 60 * 60 * 24
 DEFAULT_CLAIM_TTL_SECONDS = 300.0
@@ -196,8 +186,6 @@ def _normalize_list_field(values: Any, *, field: str) -> list[str]:
         return []
     if not isinstance(values, list):
         raise SessionHandoffError(f"{field} must be a list.")
-    if len(values) > MAX_LIST_ITEMS:
-        raise SessionHandoffError(f"{field} exceeds list limit.")
     normalized: list[str] = []
     for item in values:
         if not isinstance(item, str):
@@ -212,10 +200,6 @@ def _normalize_list_field(values: Any, *, field: str) -> list[str]:
 def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise SessionHandoffError("payload must be an object.")
-    unknown = sorted(set(payload.keys()) - ALLOWED_PAYLOAD_KEYS)
-    if unknown:
-        raise SessionHandoffError(f"payload contains unsupported fields: {unknown}")
-
     goal = _normalize_text(payload.get("goal"), field="goal", required=True)
     question = _normalize_text(payload.get("question"), field="question", required=False)
     next_action = _normalize_text(payload.get("nextAction"), field="nextAction", required=False)
@@ -225,10 +209,11 @@ def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(completed, bool):
         raise SessionHandoffError("completed must be a boolean.")
 
-    for value in (goal, question, next_action, *decisions, *blockers):
+    for value in payload.items():
         if _contains_forbidden_text(value):
             raise SessionHandoffError("payload contains forbidden content.")
     return {
+        **payload,
         "goal": goal,
         "question": question,
         "nextAction": next_action,
@@ -264,6 +249,7 @@ def _as_row(row: sqlite3.Row) -> dict[str, Any]:
         "claim_owner": row["claim_owner"],
         "claim_token": row["claim_token"],
         "claim_expires_at": row["claim_expires_at"],
+        "payload": json.loads(row["payload_json"]) if row["payload_json"] else None,
         "goal": row["goal"],
         "completed": bool(row["completed"]),
         "decisions": json.loads(row["decisions"]),
@@ -383,6 +369,14 @@ class SessionHandoffStore:
                 )
                 """
             )
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if "payload_json" not in {row["name"] for row in self._conn.execute("PRAGMA table_info(session_handoffs)")}:
+                    self._conn.execute("ALTER TABLE session_handoffs ADD COLUMN payload_json TEXT")
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_session_handoffs_owner_scope_status ON session_handoffs(owner_id, source_scope, target_scope, status)"
             )
@@ -714,8 +708,8 @@ class SessionHandoffStore:
                     source_revision, target_revision, source_scope, target_scope,
                     status, revision, created_at, updated_at, expires_at, claim_owner, claim_token,
                     claim_expires_at, goal, completed, decisions, blockers, next_action, question, kind,
-                    reply_to, materialize_receipt, materialize_at, payload_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+                    reply_to, materialize_receipt, materialize_at, payload_hash, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
                     """,
                     (
                     handoff_id,
@@ -742,6 +736,7 @@ class SessionHandoffStore:
                     normalized_kind,
                     bound_reply_to,
                     _payload_digest(normalized_payload),
+                    json.dumps(normalized_payload, ensure_ascii=False),
                     ),
                 )
             except sqlite3.IntegrityError as exc:

@@ -720,7 +720,8 @@ class AgentGoalStore:
                 raise AgentGoalStoreError(f"Goal was not found: {goal_id}", 404)
             # The desktop slash command used to persist the chat before its first
             # runtime session existed. Bind that empty session once, under this lock.
-            bind_session = status == "register_acceptance" and not current.get("sessionId")
+            bind_session = bool(not current.get("sessionId") and current.get("chatId")
+                                and params.get("chatId") == current["chatId"] and params.get("sessionId"))
             owner = {**current, "sessionId": params.get("sessionId")} if bind_session else current
             self._assert_owner(owner, params)
             if str(current.get("status") or "") != "active":
@@ -745,10 +746,11 @@ class AgentGoalStore:
                                      sessionId=owner["sessionId"], projectRoot=current.get("projectRoot") or "")
                     self._append(event)
                 return self.with_live_elapsed(self.project_goals()[goal_id])
+            if bind_session:
+                self._append({"event": "goal_owner_bound", "goalId": goal_id, "chatId": current["chatId"],
+                              "sessionId": owner["sessionId"], "projectRoot": current.get("projectRoot") or ""})
             if status == "complete":
-                if not (current.get("acceptanceChecks") or current.get("wakeAt") or current.get("wakeEveryMinutes")):
-                    raise AgentGoalStoreError("Register acceptance receipts first with update_goal(status=register_acceptance, goalId, acceptanceChecks), then run the checks.", 409)
-                if not self._accepted(current) and not (current.get("wakeAt") or current.get("wakeEveryMinutes")):
+                if current.get("acceptanceChecks") and not self._accepted(current) and not (current.get("wakeAt") or current.get("wakeEveryMinutes")):
                     raise AgentGoalStoreError("The Goal still needs its registered acceptance receipts.", 409)
                 return self.update(
                     goal_id,
@@ -805,9 +807,6 @@ class AgentGoalStore:
             current_status = str(current.get("status") or "")
             if current_status in GOAL_TERMINAL_STATUSES and status != current_status:
                 raise AgentGoalStoreError("A completed or cancelled goal cannot be reactivated.", 409)
-            requested_revision = params.get("expectedRevision", params.get("expected_revision"))
-            if requested_revision is not None and int(requested_revision) != int(current.get("revision") or 0):
-                raise AgentGoalStoreError("Goal revision changed; refresh before updating.", 409)
             if status == "completed" and current_status != status and self._uncovered_requirements:
                 if gaps := self._uncovered_requirements(current):
                     raise AgentGoalStoreError(f"The Goal has uncovered requirements ({', '.join(gaps)}).", 409)
@@ -2712,9 +2711,6 @@ class AgentGoalStore:
             requested_chat = str(params.get("chatId") or params.get("chat_id") or "").strip()
             if requested_chat != str(delivery.get("chatId") or ""):
                 raise AgentGoalStoreError("Goal delivery must be materialized in its owner chat.", 409)
-            expected_revision = params.get("expectedRevision", params.get("expected_revision"))
-            if expected_revision is not None and int(expected_revision) != int(delivery.get("revision") or 0):
-                raise AgentGoalStoreError("Goal delivery revision changed; refresh before acknowledging.", 409)
             self._append(
                 {
                     "event": "goal_delivery_materialized",

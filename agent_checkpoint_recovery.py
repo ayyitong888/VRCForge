@@ -1578,7 +1578,7 @@ class AgentCheckpointRecoveryService:
             recovery
             and (incident_restore_auto or params.get("recoveryId") or params.get("recovery_id"))
         )
-        if recovery_safety_required and recovery:
+        if incident_restore_auto and recovery:
             try:
                 attempt_count = int(recovery.get("restoreAttemptCount") or 0)
             except (TypeError, ValueError):
@@ -1859,18 +1859,6 @@ class AgentCheckpointRecoveryService:
         except (TypeError, ValueError):
             attempt_limit = RESTORE_ATTEMPT_LIMIT
         attempt_limit = max(1, min(attempt_limit, RESTORE_ATTEMPT_LIMIT))
-        if attempt_count >= attempt_limit:
-            return {
-                "ok": False,
-                "checkpoint": checkpoint,
-                "status": "restore_attempt_limit_reached",
-                "errorCode": "recovery_restore_attempt_limit",
-                "error": f"This recovery incident has reached its {attempt_limit}-attempt restore limit; current state and prior evidence were preserved.",
-                "recoveryId": str(recovery.get("id") or ""),
-                "restoreAttemptCount": attempt_count,
-                "restoreAttemptLimit": attempt_limit,
-                "turnControl": {"stopCurrentTurn": True, "automaticRetry": False},
-            }
         backup_id = (
             f"restore_safety_{recovery.get('id') or 'incident'}_"
             f"{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"

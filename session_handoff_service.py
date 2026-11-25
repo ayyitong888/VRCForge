@@ -86,6 +86,8 @@ class SessionHandoffService:
 
     @staticmethod
     def _payload(row: Mapping[str, Any]) -> dict[str, Any]:
+        if isinstance(row.get("payload"), dict):
+            return dict(row["payload"])
         return {"goal": row["goal"], "completed": bool(row["completed"]), "decisions": list(row["decisions"]), "blockers": list(row["blockers"]), "nextAction": row["nextAction"], "question": row["question"]}
 
     def _exact_existing_card(self, *, card_id: str, chat_id: str, scope: str, digest: str) -> Mapping[str, Any] | None:
