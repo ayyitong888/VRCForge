@@ -15,7 +15,7 @@ from memory_consolidation_sources import (
     redact_memory_text,
     resolve_memory_scope,
 )
-from memory_review_host import MemoryReviewProviderContext, MemoryReviewSourceInventory
+from memory_review_host import MemoryReviewProviderContext, MemoryReviewSourceInventory, yield_project_scan_if_requested
 from memory_review_inputs import (
     collect_adopted_task_records,
     collect_project_chat_records,
@@ -161,6 +161,7 @@ class MemoryReviewDashboardAdapter:
         events: list[dict[str, Any]] = []
         invalid = False
         for line in selected:
+            yield_project_scan_if_requested()
             try:
                 parsed = json.loads(line.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
@@ -234,6 +235,7 @@ class MemoryReviewDashboardAdapter:
                     count_reason("chat_inventory_unavailable")
 
         if scope.kind == "project":
+            yield_project_scan_if_requested()
             tasks_payload = self.list_tasks()
             tasks = tasks_payload.get("tasks") if isinstance(tasks_payload, dict) else []
             task_items = tasks if isinstance(tasks, list) else []
@@ -248,6 +250,7 @@ class MemoryReviewDashboardAdapter:
             else:
                 count_reason("task_inventory_truncated")
 
+            yield_project_scan_if_requested()
             audit_events, audit_inventory_complete, audit_reason = self.read_audit_inventory()
             if audit_inventory_complete:
                 complete_source_types.add("validated_project_result")

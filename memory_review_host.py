@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import json
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
@@ -96,6 +97,15 @@ class MemoryReviewRunRequest(BaseModel):
     expected_revision: int = Field(default=0, alias="expectedRevision", ge=0)
 
     model_config = {"populate_by_name": True}
+
+
+_scan_yield_signal: ContextVar[threading.Event | None] = ContextVar("memory_review_scan_yield", default=None)
+
+
+def yield_project_scan_if_requested() -> None:
+    signal = _scan_yield_signal.get()
+    if signal is not None and signal.is_set():
+        raise MemoryReviewCommitDeferred("Project write is waiting for this scan.")
 
 
 class MemoryReviewCancelRequest(BaseModel):
@@ -461,17 +471,26 @@ class MemoryReviewHost:
     ) -> MemoryReviewSourceInventory:
         if scope.kind != "project":
             return self._source_inventory(self._collect_sources(scope, canonical_project))
+        signal = threading.Event()
         try:
-            acquired = self._acquire_background_lease(token, canonical_project)
+            acquired = self._acquire_background_lease(token, canonical_project, signal)
         except TypeError:
             # Compatibility for host fixtures that still expose the legacy
             # token-only lease callback; the production gateway accepts scope.
-            acquired = self._acquire_background_lease(token)
+            try:
+                acquired = self._acquire_background_lease(token, canonical_project)
+            except TypeError:
+                acquired = self._acquire_background_lease(token)
         if not acquired:
             raise MemoryReviewCommitDeferred("Project state is changing; retry the review scan.")
+        context = _scan_yield_signal.set(signal)
         try:
-            return self._source_inventory(self._collect_sources(scope, canonical_project))
+            yield_project_scan_if_requested()
+            inventory = self._source_inventory(self._collect_sources(scope, canonical_project))
+            yield_project_scan_if_requested()
+            return inventory
         finally:
+            _scan_yield_signal.reset(context)
             try:
                 released = self._release_background_lease(token, canonical_project)
             except TypeError:

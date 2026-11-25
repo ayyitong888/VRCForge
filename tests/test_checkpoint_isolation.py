@@ -83,7 +83,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             worker.start()
             self.assertTrue(entered_write.wait(timeout=30), "slow write handler never started")
             self.assertFalse(
-                gateway.approval_transactions.try_acquire_background_project_read("memory-review-background")
+                gateway.approval_transactions.try_acquire_background_project_read("memory-review-background", str(project))
             )
 
             pool = ThreadPoolExecutor(1)
@@ -125,7 +125,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             approval_id = approved_apply_request(gateway, "vrcforge_test_write", project)
 
             self.assertTrue(
-                gateway.approval_transactions.try_acquire_background_project_read("memory-review-background")
+                gateway.approval_transactions.try_acquire_background_project_read("memory-review-background", str(project))
             )
             with ThreadPoolExecutor(1) as pool:
                 queued = pool.submit(gateway.approval_transactions.apply_approved, {"approval_id": approval_id})
@@ -134,7 +134,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                         queued.result(timeout=0.2)
                     self.assertEqual(calls, [])
                 finally:
-                    self.assertTrue(gateway.approval_transactions.release_background_project_read("memory-review-background"))
+                    self.assertTrue(gateway.approval_transactions.release_background_project_read("memory-review-background", str(project)))
                 receipt = queued.result(timeout=5)
             self.assertEqual(receipt["approval"]["id"], approval_id)
             self.assertEqual(len(calls), 1)
@@ -587,3 +587,72 @@ class CrossProjectCheckpointIsolationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_rejection_wakes_project_writer_before_reader_finishes(tmp_path):
+    from time import monotonic, sleep
+    project = create_unity_project(tmp_path)
+    gateway = create_gateway(tmp_path)
+    service = gateway.approval_transactions
+    calls = []
+    service.register_write_handler("vrcforge_test_write", "write", "high", lambda args: calls.append(args))
+    aid = approved_apply_request(gateway, "vrcforge_test_write", project)
+    assert service.try_acquire_background_project_read("reader", str(project))
+    with ThreadPoolExecutor(1) as pool:
+        queued = pool.submit(service.apply_approved, {"approvalId": aid})
+        try:
+            deadline = monotonic() + 3
+            while not service._waiting_writes and monotonic() < deadline:
+                sleep(.01)
+            assert service._waiting_writes
+            service.reject(aid)
+            assert queued.result(timeout=2)["status"] == "denied"
+            assert calls == []
+        finally:
+            service.release_background_project_read("reader", str(project))
+
+
+def test_unscoped_desktop_write_can_resolve_busy_project_dialog(tmp_path):
+    project = create_unity_project(tmp_path)
+    gateway = create_gateway(tmp_path)
+    service = gateway.approval_transactions
+    calls = []
+    service.register_write_handler("vrcforge_apply_unity_desktop_input", "click", "high",
+                                   lambda args: calls.append(1) or {"changed": False, "readback": {"clicked": True}},
+                                   pre_write_checkpoint_required=False)
+    request = service.create_apply_request({"target_tool": "vrcforge_apply_unity_desktop_input", "arguments": {}}, internal_wrapper=True)
+    aid = request["approval"]["id"]
+    service.approve(aid)
+    key, held = service._try_acquire_project_write(project)
+    assert held
+    with ThreadPoolExecutor(1) as pool:
+        click = pool.submit(service.apply_approved, {"approvalId": aid})
+        try:
+            click.result(timeout=2)
+            assert calls == [1]
+        finally:
+            service._release_project_write(key)
+
+
+def test_stop_wakes_queued_session_before_scan_releases(tmp_path):
+    from agent_task_loop import TASK_LOOP_SCHEMA
+    project = create_unity_project(tmp_path)
+    gateway = create_gateway(tmp_path)
+    service = gateway.approval_transactions
+    calls = []
+    service.register_write_handler("vrcforge_test_write", "write", "high", lambda args: calls.append(args))
+    request = service.create_apply_request({"target_tool": "vrcforge_test_write", "arguments": {"projectRoot": str(project)}},
+                                           task_context={"sessionId": "owner", "clientTurnId": "turn", "schema": TASK_LOOP_SCHEMA, "objective": "write"})
+    aid = request["approval"]["id"]
+    service.approve(aid)
+    yielded = threading.Event()
+    assert service.try_acquire_background_project_read("slow-scan", str(project), yielded)
+    with ThreadPoolExecutor(1) as pool:
+        queued = pool.submit(service.apply_approved, {"approvalId": aid})
+        try:
+            assert yielded.wait(3)
+            gateway.request_runtime_cancel({"sessionId": "owner", "clientTurnId": "turn"})
+            assert queued.result(timeout=2)["status"] == "not_executed"
+            assert not calls
+        finally:
+            service.release_background_project_read("slow-scan", str(project))

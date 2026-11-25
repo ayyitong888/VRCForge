@@ -1179,6 +1179,7 @@ class AgentGateway:
                 shell_execute_payload=lambda params: self.shell.execute_payload(params),
                 checkpoint_pathspecs=self._checkpoint_pathspecs,
                 is_unity_project_root=self._is_unity_project_root,
+                runtime_cancel_requested=self._runtime_session_state.cancel_requested,
                 normalize_project_category_allow_rules=self._normalize_project_category_allow_rules,
                 run_git=self._run_git,
                 signal_background_activity=self._signal_background_activity,
@@ -4291,8 +4292,7 @@ class AgentGateway:
             applied = self.approval_transactions.execute_prepared_external_mcp_write(
                 prepared,
                 agent_name=agent_name,
-                **({"external_session_id": self.execution_target_session_context()}
-                   if prepared.get("checkpointUserPolicy") is not None else {}),
+                external_session_id=self.execution_target_session_context(),
             )
         except AgentGatewayError as exc:
             return self._external_mcp_no_write_error(name, "transaction_start", exc)
@@ -4449,8 +4449,7 @@ class AgentGateway:
             applied = self.approval_transactions.execute_prepared_external_mcp_write(
                 stored_prepared,
                 agent_name=agent_name,
-                **({"external_session_id": self.execution_target_session_context()}
-                   if stored_prepared.get("checkpointUserPolicy") is not None else {}),
+                external_session_id=self.execution_target_session_context(),
             )
         except AgentGatewayError as exc:
             result = self._external_mcp_no_write_error(
@@ -4493,7 +4492,7 @@ class AgentGateway:
                 self._external_mcp_approval_view(record)
                 for record in self._external_mcp_write_confirmations.values()
                 if not record.get("desktopDecision")
-            ]
+            ] + self.approval_transactions.queued_external_approvals()
 
     def decide_external_mcp_confirmation(
         self, operation_id: str, decision: str, *, expected_project_root: str = "", global_only: bool = True,
@@ -4502,17 +4501,23 @@ class AgentGateway:
             raise AgentGatewayError("An external request can only be approved or rejected.", status_code=400)
         with self._lock:
             record = self._external_mcp_write_confirmations.get(operation_id)
-            if record is None or record.get("desktopDecision"):
+            waiting = next((item for item in self.approval_transactions.queued_external_approvals()
+                            if item["id"] == operation_id), None)
+            if not (waiting and decision == "reject") and (record is None or record.get("desktopDecision")):
                 raise AgentGatewayError("This external request was not found or was already reviewed.", status_code=409)
-            approval = self._external_mcp_approval_view(record)
+            approval = waiting or self._external_mcp_approval_view(record)
             actual_project_root = approval["projectRoot"]
             normalize = command_safety.normalize_filesystem_path
             actual_key = normalize(actual_project_root) if actual_project_root else ""
             expected_key = normalize(expected_project_root) if expected_project_root else ""
             if (actual_key and global_only) or actual_key != expected_key:
                 raise AgentGatewayError("This approval belongs to a different project.", status_code=409)
-            record["desktopDecision"] = decision
-            approval = self._external_mcp_approval_view(record)
+            if waiting:
+                self.approval_transactions.reject_queued_external(operation_id)
+                approval = {**waiting, "status": "rejected"}
+            else:
+                record["desktopDecision"] = decision
+                approval = self._external_mcp_approval_view(record)
         self.append_audit({"event": "external_mcp_desktop_decision", "operationId": operation_id, "decision": decision})
         return {"ok": True, "approval": approval}
 
@@ -10592,6 +10597,8 @@ class AgentGateway:
                 client_turn_id=client_turn_id,
                 reason=reason,
             )
+            if target:
+                self.approval_transactions.cancel_queued_session(*target)
             exact_turn = bool(target and all(target) and self._runtime_session_state.dispatch_stopped(
                 session_id=target[0], turn_id=target[1], client_turn_id=target[2],
             ))

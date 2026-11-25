@@ -226,3 +226,27 @@ def test_reenable_invalidates_pending_skip_confirmation(tmp_path):
     assert result["ok"] is False
     assert "re-enabled" in str(result)
     assert calls == []
+
+
+def test_external_wait_is_scoped_visible_and_revocable(tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    gateway, project, target, calls = fixture_gateway(tmp_path, mode="approval", checkpoint=False)
+    service = gateway.approval_transactions
+    args = arguments(project)
+    proposal = call(gateway, args)
+    args["confirmation"] = review_external_proposal(gateway, proposal, "approve")
+    yielded = threading.Event()
+    assert service.try_acquire_background_project_read("memory-scan", str(project), yielded)
+    with ThreadPoolExecutor(1) as pool:
+        work = pool.submit(call, gateway, args)
+        try:
+            assert yielded.wait(3)
+            [queued] = gateway.list_external_mcp_pending_confirmations()
+            assert queued["waitingFor"] == ["memory-scan"]
+            gateway.decide_external_mcp_confirmation(queued["id"], "reject", expected_project_root=str(project),
+                                                     global_only=False)
+            assert work.result(timeout=2)["status"] == "denied"
+            assert calls == [] and target.read_text() == "before"
+        finally:
+            service.release_background_project_read("memory-scan", str(project))
