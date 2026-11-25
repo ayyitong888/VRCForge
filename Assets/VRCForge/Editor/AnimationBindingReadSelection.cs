@@ -14,7 +14,7 @@ namespace VRCForge.Editor
     // Stateless pages belong to one authenticated read call. No cache, jobs or files.
     public static class AnimationBindingReadSelection
     {
-        internal static readonly string[] Fields = { "bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset", "keyOffset", "maxTotalKeys", "expectedSnapshotDigest" };
+        internal static readonly string[] Fields = { "bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset", "keyOffset", "maxTotalKeys" };
         internal static bool Requested(JObject args) => args != null && Fields.Any(name => args[name] != null);
         internal static bool ValidReadArguments(JObject args)
         {
@@ -51,9 +51,6 @@ namespace VRCForge.Editor
                     if (field.Value.Type != JTokenType.String || field.Value.ToString().Length > 1024 || field.Name != "path" && field.Value.ToString().Length == 0)
                         throw new ArgumentException("Selector fields must be exact strings; only root path may be empty.");
             }
-            var digest = args["expectedSnapshotDigest"];
-            if (digest != null && (digest.Type != JTokenType.String || digest.ToString().Length != 64 || digest.ToString().Any(c => !Uri.IsHexDigit(c))))
-                throw new ArgumentException("expectedSnapshotDigest must be SHA256.");
             return new Options { View = view, Selectors = selectors, Offset = Integer(args,"bindingOffset",0,0,int.MaxValue),
                 Limit = Integer(args,"bindingLimit",16,1,256), ClipOffset = Integer(args,"clipOffset",0,0,int.MaxValue),
                 KeyOffset = Integer(args,"keyOffset",0,0,int.MaxValue), TotalKeys = Integer(args,"maxTotalKeys",4096,1,4096),
@@ -96,12 +93,6 @@ namespace VRCForge.Editor
             }
             entries = entries.OrderBy(e => e.ClipPath,StringComparer.Ordinal).ThenBy(e => e.ClipLocalId).ThenBy(e => e.Binding.path,StringComparer.Ordinal)
                 .ThenBy(e => e.Binding.type?.FullName,StringComparer.Ordinal).ThenBy(e => e.Binding.propertyName,StringComparer.Ordinal).ThenBy(e => e.Kind,StringComparer.Ordinal).ToList();
-            string snapshot;
-            using (var hash = SHA256.Create())
-                snapshot = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(new JArray(discovered.Select(c => new JObject {
-                    ["path"] = AssetDatabase.GetAssetPath(c), ["localId"] = LocalId(c), ["dependencyHash"] = AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(c)).ToString() })).ToString(Formatting.None)))).Replace("-", "").ToLowerInvariant();
-            if (args["expectedSnapshotDigest"] != null && args["expectedSnapshotDigest"].ToString() != snapshot)
-                throw new VRCForgeToolException("snapshot_digest_mismatch", "Animation snapshot changed; restart the summary/index before continuing.");
             var rows = new JArray();
             var keyCount = 0;
             var incompleteKeys = false;
@@ -157,7 +148,7 @@ namespace VRCForge.Editor
                         var keyRequest = new JObject();
                         keyRequest["bindingView"] = "details"; keyRequest["clipOffset"] = options.ClipOffset; keyRequest["bindingOffset"] = options.Offset + rows.Count;
                         keyRequest["bindingLimit"] = 1; keyRequest["keyOffset"] = end;
-                        keyRequest["expectedSnapshotDigest"] = snapshot; row["nextKeyRequest"] = keyRequest;
+                        row["nextKeyRequest"] = keyRequest;
                     }
                     incompleteKeys |= omitted; keyCount += returned;
                 }
@@ -166,10 +157,10 @@ namespace VRCForge.Editor
             var bindingEnd = (long)options.Offset+rows.Count;
             var nextBinding = options.View != "summary" && bindingEnd < entries.Count ? (int?)bindingEnd : null;
             var nextClip = options.ClipOffset+clips.Count < discovered.Count ? (int?)(options.ClipOffset+clips.Count) : null;
-            var nextRequest = (JObject)args.DeepClone(); nextRequest["expectedSnapshotDigest"] = snapshot; nextRequest["keyOffset"] = 0;
+            var nextRequest = (JObject)args.DeepClone(); nextRequest["keyOffset"] = 0;
             if (nextBinding.HasValue) nextRequest["bindingOffset"] = nextBinding.Value;
             else if (nextClip.HasValue) { nextRequest["clipOffset"] = nextClip.Value; nextRequest["bindingOffset"] = 0; }
-            return new JObject { ["type"] = "animation_bindings_selection", ["schema"] = "vrcforge.animation_binding_selection.v1", ["version"] = "1", ["snapshotDigest"] = snapshot,
+            return new JObject { ["type"] = "animation_bindings_selection", ["schema"] = "vrcforge.animation_binding_selection.v1", ["version"] = "1",
                 ["selection"] = new JObject { ["explicit"] = true, ["view"] = options.View, ["selectors"] = options.Selectors.DeepClone(), ["matchStatus"] = entries.Count == 0 ? "no_matches" : "matched" },
                 ["clips"] = options.View == "summary" ? index : new JArray(index.Where(c => rows.Any(r => r["clip_path"].ToString() == c["asset_path"].ToString() && r["clip_local_id"].Value<long>() == c["local_id"].Value<long>()))), ["bindings"] = rows,
                 ["summary"] = new JObject { ["totalDiscoveredClips"] = discovered.Count, ["scannedClipCount"] = clips.Count, ["totalBindingCount"] = index.Sum(c => c["binding_count"].Value<int>()), ["matchedBindingCount"] = entries.Count, ["returnedBindingCount"] = rows.Count, ["returnedKeyCount"] = keyCount },

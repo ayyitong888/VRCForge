@@ -76,16 +76,14 @@ def test_managed_capture_expiry_and_capacity_are_bounded(tmp_path: Path) -> None
     authority = ManagedVisualCaptureAuthority(
         managed,
         clock=lambda: now[0],
-        ttl_seconds=2,
         max_outstanding=1,
     )
     first = authority.issue([_capture(image, "front")], binding=TASK_BINDING)
-    second = authority.issue([_capture(image, "front")], binding=TASK_BINDING)
+    second = authority.issue([_capture(image, "oblique")], binding=TASK_BINDING)
     with pytest.raises(ManagedVisualCaptureError, match="invalid"):
         authority.consume(first["captureReceipt"], binding=TASK_BINDING)
-    now[0] = 103.0
-    with pytest.raises(ManagedVisualCaptureError, match="invalid"):
-        authority.consume(second["captureReceipt"], binding=TASK_BINDING)
+    now[0] += 3600
+    assert authority.consume(second["captureReceipt"], binding=TASK_BINDING)["captureEvidenceId"] == second["captureEvidenceId"]
 
 
 def test_managed_capture_rejects_cross_task_consumption_without_burning_receipt(tmp_path: Path) -> None:

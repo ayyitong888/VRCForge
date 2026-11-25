@@ -54,9 +54,6 @@ def test_cross_context_history_read_remains_but_prompt_admission_rejected(tmp_pa
     with pytest.raises(McpResourceError, match="context"):
         registry.validate_reference(record["uri"], context_id="chat-b")
     assert registry.validate_reference(record["uri"]) == record
-    monkeypatch.setattr("mcp_resource_registry.CURRENT_CONTEXT_TTL_SECONDS", -1)
-    with pytest.raises(McpResourceError, match="expired"):
-        registry.validate_reference(record["uri"], context_id="chat-a")
     assert registry.read(record["uri"])["structuredContent"] == record
 
 

@@ -24364,7 +24364,7 @@ def scan_animation_bindings_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     selection_fields = (
         "bindingView", "bindingSelectors", "bindingOffset", "bindingLimit",
-        "clipOffset", "keyOffset", "maxTotalKeys", "expectedSnapshotDigest",
+        "clipOffset", "keyOffset", "maxTotalKeys",
     )
     selection = {
         name: params[name] for name in selection_fields if name in params
@@ -24412,7 +24412,7 @@ def scan_animation_bindings_sync(params: dict[str, Any]) -> dict[str, Any]:
             "refreshAssets": False,
             **{name: params[name] for name in (
                 "bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset",
-                "keyOffset", "maxTotalKeys", "expectedSnapshotDigest",
+                "keyOffset", "maxTotalKeys",
             ) if name in params},
         },
         "animation binding scan",
@@ -28800,7 +28800,6 @@ def register_agent_gateway_tools() -> None:
             end_line=raw.get("endLine"),
             text_offset=raw.get("textOffset"),
             page_chars=raw.get("pageChars", 32_000),
-            snapshot_digest=raw.get("snapshotDigest"),
             enable_source_paging=True,
             pdf_read=pdf_options(raw),
             max_output_chars=(
@@ -28816,7 +28815,7 @@ def register_agent_gateway_tools() -> None:
             arguments = {key: value for key, value in raw.items() if key in {
                 "path", "projectPath", "startLine", "endLine", "maxBytes", "pageChars",
             }}
-            arguments.update(textOffset=result["nextTextOffset"], snapshotDigest=result["snapshotDigest"])
+            arguments.update(textOffset=result["nextTextOffset"])
             result["nextRequest"] = {"tool": "vrcforge_read_text_file", "arguments": arguments}
         if raw_path_text.casefold().endswith((".unity", ".prefab")):
             result["note"] = _SAVED_ASSET_TEXT_NOTE
@@ -28959,7 +28958,7 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_text_file",
-        "when-to-use: read an authorized UTF-8 text file or PDF as local evidence. For PDFs, startPage and maxPages select physical pages (1-based), renderScannedPages includes low-text page images, and maxBytes is the PDF size limit (up to 4 MiB). For UTF-8 text, the complete file is decoded and redacted before optional startLine/endLine selection (1-based, inclusive). maxBytes is the inline threshold (default and maximum 4 MiB), larger files use sanitized source pages with snapshotDigest, and maxOutputChars does not discard source text. Follow nextRequest to continue. when-NOT-to-use: do not use for other binary files, writes, secrets, or Unity project changes. Negative example: do not treat a resource-limit failure as proof of file contents.",
+        "when-to-use: read an authorized UTF-8 text file or PDF as local evidence. For PDFs, startPage and maxPages select physical pages (1-based), renderScannedPages includes low-text page images, and maxBytes is the PDF size limit (up to 4 MiB). For UTF-8 text, the complete file is decoded and redacted before optional startLine/endLine selection (1-based, inclusive). maxBytes is the inline threshold (default and maximum 4 MiB), larger files use source pages, and maxOutputChars does not discard source text. Follow nextRequest to continue. when-NOT-to-use: do not use for other binary files, writes, secrets, or Unity project changes. Negative example: do not treat a resource-limit failure as proof of file contents.",
         "read/debug",
         general_read_text_file_tool,
         write=False,

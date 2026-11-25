@@ -60,7 +60,7 @@ def test_exact_lookup_miss_preserves_source_paging_and_filter_scope():
     scan = retained({"items": [{"name": f"Item{index}"} for index in range(10)],
                      "totalCount": 726, "offset": 0, "hasMore": True,
                      "nextRequest": {"avatarPath": "Avatar", "offset": 10, "maxItems": 10,
-                                     "expectedSnapshotDigest": "a" * 64, "outputPath": "", "refreshAssets": False}},
+                                     "outputPath": "", "refreshAssets": False}},
                     tool="vrcforge_scan_avatar_items")
     face = retained({"blendshapes": [], "filterScope": "face", "selectedAvatar": {"avatarPath": "Avatar"},
                      "blendshapeNames": ["SomeShape"], "rendererPaths": ["Avatar/Body"]},
@@ -68,11 +68,13 @@ def test_exact_lookup_miss_preserves_source_paging_and_filter_scope():
     outfit = retained({"prefabCandidates": [{"path": f"Assets/Urban Grace/Color {index}.prefab"} for index in range(36)]},
                       tool="vrcforge_inspect_outfit_package", index=2)
     with bind_tool_result_context("session", "turn", "project", [scan, face, outfit]):
+        past = read(scan, jsonPointer="/items", offset=726)
+        assert past["items"] == [] and not past["hasMore"]
         head = read(scan, jsonPointer="/items", matchNameOrPath="Head")
         assert head["totalItems"] == 0 and head["hasMore"] is False
         assert head["lookup"]["sourceCoverage"] == {"scope": "source_page", "offset": 0, "totalItems": 726, "hasMore": True}
         assert head["lookup"]["sourceNextRequest"] == {
-            "tool": scan["tool"], "arguments": {"avatarPath": "Avatar", "offset": 10, "maxItems": 10, "expectedSnapshotDigest": "a" * 64},
+            "tool": scan["tool"], "arguments": {"avatarPath": "Avatar", "offset": 10, "maxItems": 10},
         }
         shapes = read(face, jsonPointer="/blendshapes", matchNameOrPath="SomeShape")
         assert shapes["lookup"]["sourceCoverage"]["filterScope"] == "face"
@@ -259,6 +261,24 @@ def test_history_search_returns_nearby_excerpt_and_receipt_for_full_text(query, 
         assert args == {"receiptId": receipt_id}
         full = read_tool_result(args, sanitize=sanitize)
         assert full["textOffset"] == 0 and full["text"] == source and not full["hasMore"]
+
+
+def test_handoff_pages_all_oversized_attachment_descriptions():
+    rows = [{"name": "item" + str(i) + "x" * 220, "messageId": str(i)} for i in range(80)]
+    record = {"text": "original message", "attachments": rows}
+    with bind_tool_result_context("owner", "turn", "project", [], handoff_lookup=lambda *_: record):
+        request, parts = {"messageId": "original"}, []
+        while True:
+            page = read_tool_result(request, sanitize=sanitize)
+            assert len(json.dumps(page, ensure_ascii=False, separators=(",", ":"))) <= 12000
+            assert page["attachmentsInText"] is True
+            parts.append(page["text"])
+            if not page["hasMore"]:
+                break
+            request = page["nextRequest"]["arguments"]
+        message, data = "".join(parts).split("\n", 1)
+        assert message == record["text"]
+        assert json.loads(data)["attachments"] == [{**row, "availability": "retained"} for row in rows]
 
 
 def test_occurrence_refs_are_scoped_and_context_expires_on_error():

@@ -124,9 +124,6 @@ def is_direct_read_call(tool_name: str, arguments: dict[str, Any]) -> bool:
     def strings(key: str, maximum: int = 2000) -> bool:
         return isinstance(a.get(key), list) and len(a[key]) <= maximum and all(isinstance(v, str) for v in a[key])
 
-    def digest(key: str) -> bool:
-        return string(key) and re.fullmatch(r"[0-9a-fA-F]{64}", a[key]) is not None
-
     if tool_name == "vrc_export_blendshapes":
         return exact("outputPath", "refreshAssets", "returnPayloadOnly") and a.get("outputPath") == "" and a.get("refreshAssets") is False and a.get("returnPayloadOnly") is True
     if tool_name in {"vrc_scan_avatar_controls", "vrc_scan_avatar_parameters", "vrc_scan_wardrobe", "vrc_scan_thry_avatar_performance"}:
@@ -138,13 +135,12 @@ def is_direct_read_call(tool_name: str, arguments: dict[str, Any]) -> bool:
         return shape and string("avatarPath") and a.get("outputPath") == "" and a.get("refreshAssets") is False
     if tool_name == "vrc_scan_avatar_items":
         required = {"avatarPath", "outputPath", "maxItems", "refreshAssets"}
-        return required <= set(a) <= required | {"offset", "expectedSnapshotDigest"} and string("avatarPath") and a.get("outputPath") == "" and integer("maxItems", 1, 2000) and (
-            "offset" not in a or integer("offset", 0, 2**31 - 1)) and (
-            "expectedSnapshotDigest" not in a or digest("expectedSnapshotDigest")) and a.get("refreshAssets") is False
+        return required <= set(a) <= required | {"offset"} and string("avatarPath") and a.get("outputPath") == "" and integer("maxItems", 1, 2000) and (
+            "offset" not in a or integer("offset", 0, 2**31 - 1)) and a.get("refreshAssets") is False
     if tool_name == "vrc_scan_fx_animator":
         return exact("avatarPath", "outputPath", "controllerPath", "refreshAssets") and string("avatarPath") and a.get("outputPath") == "" and string("controllerPath") and a.get("refreshAssets") is False
     if tool_name == "vrc_scan_animation_bindings":
-        selection_fields = {"bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset", "keyOffset", "maxTotalKeys", "expectedSnapshotDigest"}
+        selection_fields = {"bindingView", "bindingSelectors", "bindingOffset", "bindingLimit", "clipOffset", "keyOffset", "maxTotalKeys"}
         if selection_fields.intersection(a):
             if a.get("bindingView", "details") not in ("summary", "index", "details"):
                 return False
@@ -159,8 +155,6 @@ def is_direct_read_call(tool_name: str, arguments: dict[str, Any]) -> bool:
             for key, lower, upper in (("bindingOffset", 0, 2**31-1), ("bindingLimit", 1, 256), ("clipOffset", 0, 2**31-1), ("keyOffset", 0, 2**31-1), ("maxTotalKeys", 1, 4096)):
                 if key in a and not integer(key, lower, upper):
                     return False
-            if "expectedSnapshotDigest" in a and not digest("expectedSnapshotDigest"):
-                return False
             a = {k: v for k, v in a.items() if k not in selection_fields}
         required = {"avatarPath", "outputPath", "controllerPath", "clipPaths", "includeAllProjectClips", "includeBindingDetails", "maxClips", "refreshAssets"}
         return required <= set(a) <= required | {"maxKeysPerBinding"} and (

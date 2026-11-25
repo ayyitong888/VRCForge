@@ -107,7 +107,7 @@ def test_total_budget_and_key_continuation_are_complete(compiled_selection):
   projection=_sanitize_animation_binding_continuations(page,request)
   observation=_bounded_outcome(normalize_agent_tool_result(projection,fallback_summary='',write=False))
   request=observation['nextRequest']['arguments']
-  assert request['bindingSelectors']==args['bindingSelectors'] and request['expectedSnapshotDigest']==first['snapshotDigest']
+  assert request['bindingSelectors']==args['bindingSelectors'] and request['keyOffset']>0
   page=run(compiled_selection,request)['result'];row=page['bindings'][0];values.extend(k['value'] for k in row['keys'])
  assert values==list(range(7))
  assert _sanitize_animation_binding_continuations(page,request)['nextRequest']['arguments']['bindingOffset']==1
@@ -123,7 +123,7 @@ def test_zero_matches_stale_and_bad_input(compiled_selection):
  r=run(compiled_selection,{'bindingView':'details','bindingSelectors':[{'path':'Bra'}]})
  assert r['result']['selection']['matchStatus']=='no_matches' and r['result']['summary']['matchedBindingCount']==0 and r['curveReads']==0
  r=run(compiled_selection,{'bindingView':'details','expectedSnapshotDigest':'a'*64})
- assert not r['ok'] and r['curveReads']==0 and r['code']=='snapshot_digest_mismatch'
+ assert r['ok'] and r['curveReads']>0 and r['result']['bindings']
 
 @pytest.mark.parametrize('extra',[{'bindingView':'bad'},{'bindingSelectors':[{}]},{'bindingSelectors':[{'componentType':'Renderer'}]},{'bindingSelectors':[{'path':'bra','prefix':True}]},{'bindingSelectors':[{'path':'bra'}]*33},{'bindingLimit':0},{'maxTotalKeys':4097},{'keyOffset':-1},{'bindingOffset':True},{'expectedSnapshotDigest':'bad'},{'outputPath':'Assets/out.json'},{'refreshAssets':True},{'unknown':1}])
 def test_real_core_read_gate_rejects_unsafe_or_invalid(compiled_selection,extra):
@@ -148,7 +148,7 @@ def test_public_schema_and_gateway_preserve_selection_fields(monkeypatch):
  import dashboard_server as dashboard
  from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
  import jsonschema
- args={'clipPaths':['Assets/Test.anim'],'bindingView':'details','bindingSelectors':[{'path':'bra','propertyName':'m_IsActive','componentType':'GameObject'}],'bindingOffset':2,'bindingLimit':4,'clipOffset':0,'keyOffset':3,'maxTotalKeys':64,'expectedSnapshotDigest':'a'*64}
+ args={'clipPaths':['Assets/Test.anim'],'bindingView':'details','bindingSelectors':[{'path':'bra','propertyName':'m_IsActive','componentType':'GameObject'}],'bindingOffset':2,'bindingLimit':4,'clipOffset':0,'keyOffset':3,'maxTotalKeys':64}
  jsonschema.validate(args,UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_scan_animation_bindings'])
  seen=[]
  monkeypatch.setattr(dashboard,'run_unity_artifact_scan_sync',lambda *a, **kwargs:seen.append(a) or {'ok':True})

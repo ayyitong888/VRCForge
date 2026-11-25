@@ -16,7 +16,7 @@ def test_avatar_item_schema_accepts_continuation_and_rejects_invalid_digest_or_o
     schema = UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_scan_avatar_items"]
     base = {"avatarPath": "Avatar", "outputPath": "", "maxItems": 2, "refreshAssets": False}
     jsonschema.validate({**base, "offset": 2}, schema)
-    jsonschema.validate({**base, "offset": 2, "expectedSnapshotDigest": "a" * 64}, schema)
+    assert "expectedSnapshotDigest" not in schema["properties"]
     for invalid in ({**base, "offset": -1}, {**base, "expectedSnapshotDigest": "short"}):
         try:
             jsonschema.validate(invalid, schema)
@@ -32,10 +32,10 @@ def test_avatar_item_source_pages_after_complete_scan_and_exposes_continuation_m
     assert ".Take(16)" not in SOURCE
     assert "var orderedItems = items" in SOURCE
     assert "PageItems(orderedItems, offset, maxItems)" in SOURCE
-    for field in ("snapshotDigest", "totalCount", "hasMore", "nextOffset", "nextRequest"):
-        assert f"public {('string' if field == 'snapshotDigest' else 'int' if field in ('offset', 'maxItems', 'totalCount') else 'bool' if field == 'hasMore' else 'int?' if field == 'nextOffset' else 'JObject')} {field}" in SOURCE
+    for field in ("totalCount", "hasMore", "nextOffset", "nextRequest"):
+        assert f"public {('int' if field in ('offset', 'maxItems', 'totalCount') else 'bool' if field == 'hasMore' else 'int?' if field == 'nextOffset' else 'JObject')} {field}" in SOURCE
     assert '["nextRequest"] = nextRequest' in SOURCE
-    assert 'nextRequest["expectedSnapshotDigest"] = snapshotDigest' in SOURCE
+    assert 'nextRequest["offset"] = nextOffset' in SOURCE
 
 
 def test_avatar_item_page_helper_reconstructs_all_rows_in_compiled_fixture(tmp_path):

@@ -32,27 +32,6 @@ RESOURCE_PAGING_DESCRIPTION = (
     "pages return nextPageUri."
 )
 
-# Admission to current Prompt context only; immutable history never expires.
-CURRENT_CONTEXT_TTL_SECONDS = 300
-CURRENT_CONTEXT_TYPES = frozenset({
-    "session_identity_lock", "unity_snapshot", "control_graph", "gm_runtime",
-    "operation_receipt", "checkpoint_diff",
-})
-RECAPTURABLE_CONTEXT_TYPES = CURRENT_CONTEXT_TYPES - {"operation_receipt", "checkpoint_diff"}
-
-
-def _context_expired(record: Mapping[str, Any]) -> bool:
-    if record.get("resourceType") not in CURRENT_CONTEXT_TYPES:
-        return False
-    try:
-        captured = datetime.fromisoformat(record["capturedAt"])
-        if captured.tzinfo is None:
-            return True
-        return (datetime.now(timezone.utc) - captured).total_seconds() >= CURRENT_CONTEXT_TTL_SECONDS
-    except (KeyError, TypeError, ValueError):
-        return True
-
-
 RESOURCE_TEMPLATES: tuple[dict[str, Any], ...] = (
     {
         "uriTemplate": "vrcforge://session/{sessionId}/identity?revision={revision}&store={store}",
@@ -256,11 +235,7 @@ class McpResourceRegistry:
         latest = json.loads(row[0]) if row else None
         if latest and only_if_absent:
             return latest
-        renew_context = (
-            latest is not None and resource_type in RECAPTURABLE_CONTEXT_TYPES
-            and _context_expired(latest)
-        )
-        if latest and latest.get("contentHash") == payload_hash and bool(latest.get("stale")) == stale and not renew_context:
+        if latest and latest.get("contentHash") == payload_hash and bool(latest.get("stale")) == stale:
             return latest
         revision = int(latest.get("revision", 0) if latest else 0) + 1
         epoch = connection.execute("SELECT epoch FROM metadata").fetchone()[0]
@@ -413,11 +388,6 @@ class McpResourceRegistry:
             raise McpResourceError("Resource reference has the wrong resource type")
         if selected.get("stale"):
             raise McpResourceError("Resource reference is stale")
-        if _context_expired(selected):
-            raise McpResourceError(
-                "Resource context expired; explicitly recapture with a read Tool. "
-                "The immutable revision remains readable as historical evidence."
-            )
         if expected_identity:
             actual = selected.get("identity")
             if not isinstance(actual, Mapping) or any(

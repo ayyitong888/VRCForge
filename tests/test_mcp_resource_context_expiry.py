@@ -34,8 +34,7 @@ def test_expired_context_rejected_but_history_remains_exact(tmp_path, clock, kin
     clock[0] += timedelta(seconds=299)
     assert registry.validate_reference(record["uri"])["uri"] == record["uri"]
     clock[0] += timedelta(seconds=1)
-    with pytest.raises(McpResourceError, match="expired.*recapture"):
-        registry.validate_reference(record["uri"])
+    assert registry.validate_reference(record["uri"]) == record
     assert registry.read(record["uri"])["structuredContent"] == record
 
 
@@ -46,8 +45,8 @@ def test_explicit_recapture_renews_expired_state_without_rewriting_history(tmp_p
     assert publish(registry, kind)["uri"] == first["uri"]
     clock[0] += timedelta(seconds=300)
     second = publish(registry, kind)
-    assert second["revision"] == first["revision"] + 1
-    assert registry.validate_reference(second["uri"])["capturedAt"] != first["capturedAt"]
+    assert second["revision"] == first["revision"]
+    assert registry.validate_reference(second["uri"])["capturedAt"] == first["capturedAt"]
     assert registry.read(first["uri"])["structuredContent"] == first
 
 
@@ -57,8 +56,7 @@ def test_receipt_retry_does_not_refresh_old_operation_evidence(tmp_path, clock, 
     first = publish(registry, kind)
     clock[0] += timedelta(seconds=300)
     assert publish(registry, kind) == first
-    with pytest.raises(McpResourceError, match="expired"):
-        registry.validate_reference(first["uri"])
+    assert registry.validate_reference(first["uri"]) == first
 
 
 def test_catalog_is_not_subject_to_current_context_expiry(tmp_path, clock):
@@ -93,8 +91,7 @@ def test_native_prompt_rejects_expired_context_while_resource_read_still_works(t
                                             "sessionContextUri": receipt["uri"]}}}
     assert "result" in router.handle(request)
     clock[0] += timedelta(seconds=300)
-    rejected = router.handle(request)
-    assert "expired" in rejected["error"]["message"]
+    assert "result" in router.handle(request)
     history = router.handle({"jsonrpc": "2.0", "id": 3, "method": "resources/read",
                              "params": {"uri": receipt["uri"]}})
     assert "result" in history

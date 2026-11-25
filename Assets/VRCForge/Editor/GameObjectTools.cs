@@ -43,8 +43,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Zero-based page offset. Continue with paging.nextOffset.", IsRequired = false)]
             public int? offset { get; set; } = 0;
 
-            [VRCForgeInput("SHA256 digest from the preceding page; rejects a changed avatar snapshot.", IsRequired = false)]
-            public string expectedSnapshotDigest { get; set; }
 
             [VRCForgeInput("Refresh the Unity AssetDatabase after writing JSON.", IsRequired = false)]
             public bool? refreshAssets { get; set; } = true;
@@ -53,7 +51,7 @@ namespace VRCForge.Editor
         [MenuItem("VRCForge/Scan Avatar Items")]
         public static void ScanAvatarItemsFromMenu()
         {
-            var payload = BuildAvatarItemsPayload("", 500, 0, null, null);
+            var payload = BuildAvatarItemsPayload("", 500, 0, null);
             var absolutePath = WriteJson(DefaultOutputPath, payload, true, out _, out _);
             Debug.Log($"[{ScanAvatarItemsToolName}] Avatar item scan complete: {absolutePath}");
         }
@@ -67,7 +65,7 @@ namespace VRCForge.Editor
             {
                 var maxItems = Mathf.Clamp(parameters.maxItems ?? 500, 1, 2000);
                 var offset = Math.Max(parameters.offset ?? 0, 0);
-                var payload = BuildAvatarItemsPayload(parameters.avatarPath ?? "", maxItems, offset, parameters.expectedSnapshotDigest, @params);
+                var payload = BuildAvatarItemsPayload(parameters.avatarPath ?? "", maxItems, offset, @params);
                 var requestedPath = parameters.outputPath ?? "";
                 if (!string.IsNullOrWhiteSpace(requestedPath))
                 {
@@ -89,7 +87,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static AvatarItemsPayload BuildAvatarItemsPayload(string avatarPath, int maxItems, int offset, string expectedSnapshotDigest, JObject requestArguments)
+        private static AvatarItemsPayload BuildAvatarItemsPayload(string avatarPath, int maxItems, int offset, JObject requestArguments)
         {
             var normalizedAvatarPath = NormalizePath(avatarPath);
             var avatars = ResolveAvatarRoots(normalizedAvatarPath);
@@ -177,13 +175,6 @@ namespace VRCForge.Editor
                 .OrderBy(item => item.avatar_path, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(item => item.object_path, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var snapshotDigest = ComputeSnapshotDigest(orderedItems);
-            if (!string.IsNullOrWhiteSpace(expectedSnapshotDigest)
-                && !string.Equals(expectedSnapshotDigest, snapshotDigest, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new VRCForgeToolException("snapshot_digest_mismatch", "Avatar item snapshot changed; restart the scan from offset 0 before continuing.");
-            }
-
             var page = PageItems(orderedItems, offset, maxItems);
             var nextOffset = offset + page.Count;
             var hasMore = nextOffset < orderedItems.Count;
@@ -195,7 +186,6 @@ namespace VRCForge.Editor
                 nextRequest["maxItems"] = maxItems;
                 nextRequest["refreshAssets"] = false;
                 nextRequest["offset"] = nextOffset;
-                nextRequest["expectedSnapshotDigest"] = snapshotDigest;
             }
 
             return new AvatarItemsPayload
@@ -208,7 +198,6 @@ namespace VRCForge.Editor
                 requested_avatar_path = normalizedAvatarPath,
                 scenes = sceneNames.OrderBy(name => name).ToList(),
                 items = page,
-                snapshotDigest = snapshotDigest,
                 offset = offset,
                 maxItems = maxItems,
                 totalCount = orderedItems.Count,
@@ -233,15 +222,6 @@ namespace VRCForge.Editor
                     truncated = hasMore
                 }
             };
-        }
-
-        private static string ComputeSnapshotDigest(List<AvatarItem> items)
-        {
-            using (var hash = SHA256.Create())
-            {
-                var canonical = JsonConvert.SerializeObject(items, Formatting.None);
-                return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(canonical))).Replace("-", "").ToLowerInvariant();
-            }
         }
 
         private static List<AvatarItem> PageItems(List<AvatarItem> orderedItems, int offset, int maxItems)
@@ -528,7 +508,6 @@ namespace VRCForge.Editor
             public string requested_avatar_path;
             public List<string> scenes;
             public List<AvatarItem> items;
-            public string snapshotDigest;
             public int offset;
             public int maxItems;
             public int totalCount;

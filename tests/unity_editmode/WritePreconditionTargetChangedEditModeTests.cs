@@ -50,6 +50,27 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual("before", File.ReadAllText(disk));
         }
 
+        [Test]
+        public void LivePage_ReadsRenamedChildAtContinuation()
+        {
+            var avatar = new GameObject("AvatarPage", typeof(MeshRenderer));
+            try
+            {
+                var child = new GameObject("OldChild");
+                child.transform.SetParent(avatar.transform);
+                var request = new JObject { ["avatarPath"] = avatar.name, ["outputPath"] = "",
+                    ["refreshAssets"] = false, ["maxItems"] = 1 };
+                var first = (VRCForgeToolResult)GameObjectTools.HandleCommand(request);
+                Assert.IsTrue(first.IsSuccessful, first.Message);
+                var next = (JObject)JObject.FromObject(first.Payload)["nextRequest"];
+                child.name = "RenamedChild";
+                var second = (VRCForgeToolResult)GameObjectTools.HandleCommand(next);
+                Assert.IsTrue(second.IsSuccessful, second.Message);
+                Assert.AreEqual(child.name, (string)JObject.FromObject(second.Payload)["items"][0]["object_name"]);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(avatar); }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void CurveWrite_PreservesUnrelatedDirtyCurve(bool targetEdited)

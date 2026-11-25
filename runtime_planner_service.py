@@ -1991,19 +1991,17 @@ def planner_read_output_evidence(tool: str, result: dict[str, object]) -> dict[s
                     "offset": offset, "snapshotDigest": request_digest}}
     elif tool == "vrcforge_read_text_file" and isinstance(result.get("text"), str):
         evidence.update({"source": source(result.get("path")), "text": content(result["text"]),
-                         "continuation": "Follow nextRequest for remaining source text. The current-turn result reader recovers the current page without rerunning its tool. Source changes reject the old snapshotDigest; restart at textOffset 0 without the digest. startLine/endLine are original 1-based inclusive line numbers. Do not widen to the parent directory."})
+                         "continuation": "Follow nextRequest for remaining source text. The current-turn result reader recovers the current page without rerunning its tool. Each page reads the current file at the requested offset. startLine/endLine are original 1-based inclusive line numbers. Do not widen to the parent directory."})
         for field in ("startLine", "endLine", "textOffset", "nextTextOffset", "totalChars"):
             if type(result.get(field)) is int:
                 evidence[field] = result[field]
         if isinstance(result.get("hasMore"), bool):
             evidence["hasMore"] = result["hasMore"]
-        if isinstance(result.get("snapshotDigest"), str):
-            evidence["snapshotDigest"] = result["snapshotDigest"]
         request = result.get("nextRequest")
         if isinstance(request, dict) and request.get("tool") == tool and isinstance(request.get("arguments"), dict):
             evidence["nextRequest"] = {"tool": tool, "arguments": {
                 key: value for key, value in request["arguments"].items() if key in {
-                    "path", "projectPath", "startLine", "endLine", "maxBytes", "pageChars", "textOffset", "snapshotDigest",
+                    "path", "projectPath", "startLine", "endLine", "maxBytes", "pageChars", "textOffset",
                 }
             }}
     elif tool in {"vrcforge_search_text", "vrcforge_find_files", "vrcforge_list_directory"}:

@@ -19,7 +19,6 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 
 
-_ALLOWED_ANGLES = frozenset({"front", "side_left", "side_right", "back", "bottom"})
 
 
 class ManagedVisualCaptureError(RuntimeError):
@@ -38,7 +37,6 @@ class _ManagedImage:
 class _CaptureRecord:
     evidence_id: str
     issued_at: float
-    expires_at: float
     project_digest: str
     avatar_digest: str
     task_id: str
@@ -67,19 +65,17 @@ class ManagedVisualCaptureAuthority:
         *,
         trusted_anchor: Path | None = None,
         clock: Callable[[], float] = time.time,
-        ttl_seconds: int = 300,
         max_outstanding: int = 128,
         max_image_bytes: int = 20 * 1024 * 1024,
     ) -> None:
         root = Path(managed_root)
         if not callable(clock):
             raise TypeError("clock must be callable")
-        if ttl_seconds < 1 or max_outstanding < 1 or max_image_bytes < 1:
+        if max_outstanding < 1 or max_image_bytes < 1:
             raise ValueError("Managed visual evidence bounds must be positive.")
         self._root = root
         self._trusted_anchor = Path(trusted_anchor) if trusted_anchor is not None else root.parent
         self._clock = clock
-        self._ttl_seconds = int(ttl_seconds)
         self._max_outstanding = int(max_outstanding)
         self._max_image_bytes = int(max_image_bytes)
         self._records: dict[str, _CaptureRecord] = {}
@@ -130,8 +126,6 @@ class ManagedVisualCaptureAuthority:
 
     def _read_image(self, raw_path: Any, angle: Any) -> tuple[_ManagedImage, bytes]:
         angle_text = str(angle or "").strip().casefold()
-        if angle_text not in _ALLOWED_ANGLES:
-            raise ManagedVisualCaptureError("Visual capture evidence contains an unsupported angle.")
         candidate = Path(str(raw_path or "").strip())
         if not str(candidate):
             raise ManagedVisualCaptureError("Visual capture evidence contains an empty path.")
@@ -197,10 +191,7 @@ class ManagedVisualCaptureAuthority:
             "size": image.size,
         }
 
-    def _prune_locked(self, now: float) -> None:
-        expired = [token for token, record in self._records.items() if record.expires_at <= now]
-        for token in expired:
-            self._records.pop(token, None)
+    def _prune_locked(self) -> None:
         if len(self._records) < self._max_outstanding:
             return
         oldest = sorted(self._records.items(), key=lambda item: item[1].issued_at)
@@ -243,7 +234,6 @@ class ManagedVisualCaptureAuthority:
         record = _CaptureRecord(
             evidence_id=evidence_id,
             issued_at=now,
-            expires_at=now + self._ttl_seconds,
             project_digest=_digest_text(project_path),
             avatar_digest=_digest_text(avatar_path),
             task_id=binding_fields["taskId"],
@@ -253,7 +243,7 @@ class ManagedVisualCaptureAuthority:
             images=images,
         )
         with self._lock:
-            self._prune_locked(now)
+            self._prune_locked()
             self._records[token] = record
         return {
             "captureReceipt": token,
@@ -296,7 +286,6 @@ class ManagedVisualCaptureAuthority:
                 or len(image_bytes) != size
                 or not 0 < size <= self._max_image_bytes
                 or hashlib.sha256(image_bytes).hexdigest() != sha256
-                or angle not in _ALLOWED_ANGLES
                 or not path
             ):
                 raise ManagedVisualCaptureError("Consumed visual evidence bytes are invalid.")
@@ -360,7 +349,6 @@ class ManagedVisualCaptureAuthority:
         record = _CaptureRecord(
             evidence_id=evidence_id,
             issued_at=now,
-            expires_at=now + self._ttl_seconds,
             project_digest=project_digest,
             avatar_digest=avatar_digest,
             task_id=task_id,
@@ -370,7 +358,7 @@ class ManagedVisualCaptureAuthority:
             images=tuple(images),
         )
         with self._lock:
-            self._prune_locked(now)
+            self._prune_locked()
             self._records[token] = record
         return {
             "captureReceipt": token,
@@ -383,7 +371,6 @@ class ManagedVisualCaptureAuthority:
         token_text = str(token or "").strip()
         if not token_text or len(token_text) > 256:
             raise ManagedVisualCaptureError("The managed capture receipt is invalid.")
-        now = float(self._clock())
         expected_task_id = str(binding.get("taskId") or "").strip()
         expected_session_id = str(binding.get("sessionId") or "").strip()
         raw_action_ids = binding.get("captureActionIds")
@@ -399,7 +386,6 @@ class ManagedVisualCaptureAuthority:
         }
         expected_approval_id = str(binding.get("approvalId") or "").strip()
         with self._lock:
-            self._prune_locked(now)
             record = self._records.get(token_text)
             if record is not None and (
                 not expected_task_id
@@ -420,9 +406,6 @@ class ManagedVisualCaptureAuthority:
                 self._records.pop(token_text, None)
         if record is None:
             raise ManagedVisualCaptureError("The managed capture receipt is invalid or already consumed.")
-        if record.expires_at <= now:
-            raise ManagedVisualCaptureError("The managed capture receipt expired.")
-
         verified: list[dict[str, Any]] = []
         for image in record.images:
             current, image_bytes = self._read_image(image.path, image.angle)

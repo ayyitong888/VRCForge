@@ -16,13 +16,12 @@ def test_large_file_pages_restore_all_unicode_and_long_line(tmp_path):
     path = tmp_path / "large.txt"
     text = "a" * (4 * 1024 * 1024) + "😀終端\nTAIL"
     path.write_bytes(text.encode())
-    offset, digest, parts = 0, None, []
+    offset, parts = 0, []
     while True:
-        result = read(path, text_offset=offset, page_chars=1_000_000, snapshot_digest=digest)
+        result = read(path, text_offset=offset, page_chars=1_000_000)
         parts.append(result["text"])
         assert result["bytes"] == len(text.encode()) and result["totalChars"] == len(text)
         assert len(result["text"]) <= 1_000_000
-        digest = result["snapshotDigest"]
         if not result["hasMore"]:
             assert result["nextTextOffset"] is None
             break
@@ -37,12 +36,11 @@ def test_streaming_local_source_preserves_credential_shaped_text_across_chunks_a
             + "\n-----BEGIN RSA PRIVATE KEY-----\n" + "PEMSECRET\n" * 10000
             + "-----END RSA PRIVATE KEY-----\nTAIL")
     path.write_bytes(text.encode("utf-8"))
-    parts, offset, digest = [], 0, None
+    parts, offset = [], 0
     while True:
-        result = read(path, text_offset=offset, page_chars=16385, snapshot_digest=digest)
+        result = read(path, text_offset=offset, page_chars=16385)
         assert result["redacted"] is False
         parts.append(result["text"])
-        digest = result["snapshotDigest"]
         if not result["hasMore"]:
             break
         offset = result["nextTextOffset"]
@@ -72,8 +70,9 @@ def test_snapshot_change_and_invalid_offsets_are_rejected(tmp_path):
     path.write_text("text " * 100, encoding="utf-8")
     first = read(path, text_offset=0, page_chars=5)
     path.write_text("changed " * 100, encoding="utf-8")
-    with pytest.raises(ValueError, match="snapshot.*changed"):
-        read(path, text_offset=5, snapshot_digest=first["snapshotDigest"])
+    second = read(path, text_offset=first["nextTextOffset"], page_chars=3)
+    assert second["text"] == "ed "
+    assert "snapshotDigest" not in first
     for value in (-1, True, 0.5):
         with pytest.raises(ValueError):
             read(path, text_offset=value)
@@ -128,8 +127,8 @@ def test_mid_scan_mutation_fails_without_publishing_page(tmp_path, monkeypatch):
     original = general_text_stream._decoded_chars
     path = tmp_path / "changing.txt"
     path.write_bytes(b"safe " * 10000)
-    def changing(handle, digest):
-        chars = original(handle, digest)
+    def changing(handle):
+        chars = original(handle)
         yield next(chars)
         with path.open("ab") as writer:
             writer.write(b"changed")

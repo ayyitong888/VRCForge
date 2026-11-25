@@ -609,15 +609,12 @@ def _lookup_source_controls(
         if has_more and isinstance(request, dict):
             next_offset = request.get("offset")
             limit = request.get("maxItems")
-            digest = request.get("expectedSnapshotDigest")
             avatar = request.get("avatarPath")
             if (type(next_offset) is int and offset < next_offset < total
                     and type(limit) is int and 1 <= limit <= 2000
-                    and isinstance(digest, str) and re.fullmatch(r"[0-9a-fA-F]{64}", digest)
                     and isinstance(avatar, str) and sanitize(avatar, 1024) == avatar):
                 controls["sourceNextRequest"] = {"tool": tool, "arguments": {
                     "avatarPath": avatar, "offset": next_offset, "maxItems": limit,
-                    "expectedSnapshotDigest": digest,
                 }}
         return controls
     if tool == "vrcforge_scan_blendshapes" and pointer in {"/blendshapes", "/unknownBlendshapes"}:
@@ -834,11 +831,9 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         content = json.dumps(record, ensure_ascii=False, separators=(",", ":")) if key == "executionId" else record.get("text")
         if not isinstance(content, str):
             raise ValueError("The handoff record has no readable content")
-        if offset > len(content):
-            raise ValueError("textOffset is outside the handoff text")
         page = {"schema": PAGE_SCHEMA, "ok": True, "authority": "historical_context_data", key: identity,
                 "textOffset": offset, "textTotalChars": len(content)}
-        if key == "messageId" and isinstance(record.get("attachments"), list) and not offset:
+        if key == "messageId" and isinstance(record.get("attachments"), list):
             descriptors = []
             for attachment in record["attachments"]:
                 if not isinstance(attachment, dict):
@@ -856,7 +851,16 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
                     descriptor["availability"] = "unavailable"
                 descriptors.append(descriptor)
             if descriptors:
-                page["attachments"] = descriptors
+                metadata = {"attachments": descriptors}
+                first = {**page, **metadata, "text": content[:1], "hasMore": True,
+                         "nextRequest": {"tool": TOOL_NAME, "arguments": {key: identity, "textOffset": 1}}}
+                if _size(first) > MAX_PAGE_CHARS:
+                    content += "\n" + json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
+                    page.update(attachmentsInText=True, textTotalChars=len(content))
+                elif not offset:
+                    page.update(metadata)
+        offset = min(offset, len(content))
+        page["textOffset"] = offset
 
         def handoff_text_page(end: int) -> dict[str, Any]:
             more = end < len(content)
@@ -956,8 +960,6 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
                 }}
             if source == "result":
                 lookup.update(_lookup_source_controls(root, step["tool"], pointer, sanitize))
-    if offset > len(members):
-        raise ValueError("offset is outside the retained result")
     field_name = pointer.rsplit("/", 1)[-1].replace("~1", "/").replace("~0", "~")
     scalar_text = isinstance(value, str)
     if scalar_text and _identity_key(field_name):
@@ -1001,8 +1003,10 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         # whitespace; raw-result reads keep the historical sanitizer.
         text = value if source == "owner_model" else sanitize(value, max(1, len(value) * 4 + 100))
         start = params.get("textOffset", 0)
-        if type(start) is not int or not 0 <= start <= len(text):
+        if type(start) is not int or start < 0:
             raise ValueError("textOffset is outside the sanitized text")
+
+        start = min(start, len(text))
 
         def text_page(end: int) -> dict[str, Any]:
             more = end < len(text)

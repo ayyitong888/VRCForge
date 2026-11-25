@@ -507,7 +507,6 @@ def read_text_file(
     end_line: int | None = None,
     text_offset: int | None = None,
     page_chars: int = 32_000,
-    snapshot_digest: str | None = None,
     enable_source_paging: bool = False,
     pdf_read: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -528,16 +527,16 @@ def read_text_file(
     if pdf_read is not None and file_path.suffix.lower() == ".pdf":
         from pdf_document_reader import read_pdf_path
 
-        if any(value is not None for value in (start_line, end_line, text_offset, snapshot_digest)):
+        if any(value is not None for value in (start_line, end_line, text_offset)):
             raise ValueError("Use startPage, maxPages and pageTextOffset for PDFs.")
         return read_pdf_path(file_path, source=str(file_path), max_bytes=max_bytes, **pdf_read)
     if enable_source_paging:
         if type(page_chars) is not int or not 1 <= page_chars <= MAX_OUTPUT_CHARS:
             raise ValueError("page_chars must be between 1 and 1000000")
-        if text_offset is not None or snapshot_digest is not None or file_path.stat().st_size > max_bytes:
+        if text_offset is not None or file_path.stat().st_size > max_bytes:
             from general_text_stream import read_source_page
             return read_source_page(file_path, text_offset=0 if text_offset is None else text_offset,
-                                    page_chars=page_chars, snapshot_digest=snapshot_digest,
+                                    page_chars=page_chars,
                                     start_line=start_line, end_line=end_line)
     with file_path.open("rb") as handle:
         data = handle.read(max_bytes + 1)
@@ -545,7 +544,7 @@ def read_text_file(
         if enable_source_paging:
             from general_text_stream import read_source_page
             return read_source_page(file_path, text_offset=0, page_chars=page_chars,
-                                    snapshot_digest=snapshot_digest, start_line=start_line, end_line=end_line)
+                                    start_line=start_line, end_line=end_line)
         raise FileReadLimitError(
             f"complete file read exceeds max_bytes resource limit ({max_bytes} bytes): {file_path}"
         )

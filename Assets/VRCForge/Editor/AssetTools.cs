@@ -68,8 +68,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Selected-read total key budget 1..4096, default 4096.", IsRequired = false)]
             public int? maxTotalKeys { get; set; }
 
-            [VRCForgeInput("SHA256 from the preceding selected read; rejects stale continuation.", IsRequired = false)]
-            public string expectedSnapshotDigest { get; set; }
 
             [VRCForgeInput("Asset-relative or absolute output path. Leave empty to skip writing JSON.", IsRequired = false)]
             public string outputPath { get; set; } = DefaultOutputPath;

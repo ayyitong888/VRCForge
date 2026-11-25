@@ -31,7 +31,7 @@ def save(project, store, tool="vrcforge_scan_fx_animator", arguments=None, paylo
     if tool.endswith("animation_bindings"):
         arguments.setdefault("bindingView", "details")
     payload = payload or {"ok": True, "rows": [{"guid": uuid.uuid4().hex, "values": [0, 1]}],
-                          "complete": False, "nextRequest": {"expectedSnapshotDigest": "a" * 64}}
+                          "complete": False, "nextRequest": {"offset": 2}}
     step = {"index": 0, "actionId": uuid.uuid4().hex, "tool": tool, "status": "ok", "result": payload}
     step["resultRead"] = result_continuation("owner", "first", str(project), step, sanitize)
     start = store.start(project, tool, arguments)
@@ -101,7 +101,7 @@ def test_every_business_field_and_semantic_order_changes_expire_and_publish_new_
     elif field == "complete":
         fresh["complete"] = True
     else:
-        fresh["nextRequest"]["expectedSnapshotDigest"] = "b" * 64
+        fresh["nextRequest"]["offset"] = 3
     calls = []
     monkeypatch.setattr(rescan, "direct_scan", lambda *args: calls.append(args) or fresh)
     with sqlite3.connect(store._path) as db:
@@ -176,34 +176,28 @@ def test_scope_proof_fast_path_avoids_scan_and_scope_failure_falls_back(setup, m
     assert store.lookup("owner", "later", project, ref)["verification"] == "observable_result"
 
 
-def test_digest_mismatch_expires_and_restarts_first_read_preserving_selection(setup, monkeypatch):
+def test_changed_animation_page_keeps_selection_and_offsets(setup, monkeypatch):
     project, store = setup
     args = {"avatarPath": "Root", "bindingView": "details", "bindingSelectors": [{"path": "Body"}],
-            "expectedSnapshotDigest": "a" * 64, "clipOffset": 2, "bindingOffset": 3, "keyOffset": 4}
+            "clipOffset": 2, "bindingOffset": 3, "keyOffset": 4}
     ref, step, _ = save(project, store, "vrcforge_scan_animation_bindings", args)
     calls = []
     def scan(root, tool, arguments):
         calls.append(deepcopy(arguments))
-        if "expectedSnapshotDigest" in arguments:
-            raise rescan.SnapshotDigestMismatch("The original selection expired.")
-        return deepcopy(step["result"])
+        return {**step["result"], "complete": True}
     monkeypatch.setattr(rescan, "direct_scan", scan)
     reply = store.lookup("owner", "next", project, ref)
-    assert reply["expired"] is True
-    assert reply["reason"] == "snapshot_digest_mismatch"
+    assert reply["reason"] == "observable_result_changed"
     assert reply["replacement"]["resultRef"] != ref
-    assert calls[1]["bindingSelectors"] == args["bindingSelectors"]
-    assert all(calls[1][field] == 0 for field in ("clipOffset", "bindingOffset", "keyOffset"))
-    assert "expectedSnapshotDigest" not in calls[1]
-    store.lookup("owner", "next", project, ref)
-    assert len(calls) == 2
+    assert all(calls[0][field] == args[field] for field in args)
+    assert store.lookup("owner", "next", project, ref) == reply
+    assert len(calls) == 1
 
 
 def test_avatar_items_continuation_reuses_same_page_and_full_snapshot_guard(setup, monkeypatch):
     project, store = setup
-    digest = uuid.uuid4().hex + uuid.uuid4().hex
     args = {"avatarPath": "Avatar-" + uuid.uuid4().hex, "maxItems": 37,
-            "offset": 73, "expectedSnapshotDigest": digest}
+            "offset": 73}
     ref, step, _ = save(project, store, "vrcforge_scan_avatar_items", args)
     calls = []
 
@@ -218,30 +212,25 @@ def test_avatar_items_continuation_reuses_same_page_and_full_snapshot_guard(setu
     assert len(calls) == 1
 
 
-def test_avatar_items_digest_mismatch_expires_and_restarts_first_page(setup, monkeypatch):
+def test_avatar_items_reads_changed_page_at_same_offset(setup, monkeypatch):
     project, store = setup
     args = {"avatarPath": "Avatar-" + uuid.uuid4().hex, "maxItems": 37,
-            "offset": 73, "expectedSnapshotDigest": uuid.uuid4().hex + uuid.uuid4().hex}
+            "offset": 73}
     ref, step, _ = save(project, store, "vrcforge_scan_avatar_items", args)
     calls = []
 
     def scan(root, tool, arguments):
         calls.append(deepcopy(arguments))
-        if len(calls) == 1:
-            assert arguments["offset"] == args["offset"]
-            assert arguments["expectedSnapshotDigest"] == args["expectedSnapshotDigest"]
-            raise rescan.SnapshotDigestMismatch("The original selection expired.")
-        assert arguments == {"avatarPath": args["avatarPath"], "maxItems": 37,
-                             "offset": 0, "outputPath": "", "refreshAssets": False}
-        return deepcopy(step["result"])
+        assert arguments == {**args, "outputPath": "", "refreshAssets": False}
+        return {**step["result"], "complete": True}
 
     monkeypatch.setattr(rescan, "direct_scan", scan)
     reply = store.lookup("owner", "next", project, ref)
     assert reply["expired"] is True
-    assert reply["reason"] == "snapshot_digest_mismatch"
+    assert reply["reason"] == "observable_result_changed"
     assert reply["replacement"]["resultRef"] != ref
     assert store.lookup("owner", "next", project, ref) == reply
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
 def test_owner_isolation_and_mutation_after_verification_never_rescans_again(setup, monkeypatch):
@@ -307,7 +296,6 @@ def inventory_payload():
     root = "Avatar-" + uuid.uuid4().hex
     return {"ok": True, "type": "avatar_items_snapshot", "requested_avatar_path": "",
             "scenes": ["Scene-" + uuid.uuid4().hex],
-            "snapshotDigest": uuid.uuid4().hex + uuid.uuid4().hex,
             "items": [{"avatar_path": root, "object_path": root,
                        "item_id": uuid.uuid4().hex, "active_self": True},
                       {"avatar_path": root, "object_path": root + "/" + uuid.uuid4().hex,
@@ -339,7 +327,7 @@ def test_all_avatar_inventory_reuses_the_same_query_without_inventing_a_target(s
     assert step["result"] == payload
 
 
-@pytest.mark.parametrize("field", ["items", "scenes", "snapshotDigest"])
+@pytest.mark.parametrize("field", ["items", "scenes", "item_id"])
 def test_all_avatar_inventory_changes_expire_publish_and_page_a_new_reference(setup, monkeypatch, field):
     project, store = setup
     payload = inventory_payload()
@@ -351,7 +339,7 @@ def test_all_avatar_inventory_changes_expire_publish_and_page_a_new_reference(se
     elif field == "scenes":
         fresh["scenes"].append("Scene-" + uuid.uuid4().hex)
     else:
-        fresh["snapshotDigest"] = uuid.uuid4().hex + uuid.uuid4().hex
+        fresh["items"][0]["item_id"] = uuid.uuid4().hex
     calls = []
     monkeypatch.setattr(rescan, "direct_scan", lambda *args: calls.append(args) or deepcopy(fresh))
     with store._connection() as db:
@@ -373,7 +361,7 @@ def test_all_avatar_inventory_changes_expire_publish_and_page_a_new_reference(se
     {"type": "unknown"}, {"requested_avatar_path": None},
     {"requested_avatar_path": "Avatar-" + uuid.uuid4().hex},
     {"scenes": []}, {"scenes": [None]}, {"scenes": "unknown"},
-    {"snapshotDigest": None}, {"snapshotDigest": "x" * 64}, {"items": None},
+    {"items": None}, {"items": "unknown"}, {"items": {}},
 ])
 def test_all_avatar_inventory_without_scope_evidence_remains_current_turn(setup, monkeypatch, invalid):
     project, store = setup

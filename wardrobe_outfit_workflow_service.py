@@ -213,9 +213,8 @@ class WardrobeArtifactReadPorts:
 def build_avatar_item_scan_arguments(params: dict[str, Any]) -> dict[str, Any]:
     result = {"maxItems": int(params.get("max_items") or params.get("maxItems") or 2000),
               "refreshAssets": False}
-    for name in ("offset", "expectedSnapshotDigest"):
-        if name in params:
-            result[name] = params[name]
+    if "offset" in params:
+        result["offset"] = params["offset"]
     return result
 
 

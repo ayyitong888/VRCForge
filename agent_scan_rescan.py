@@ -32,7 +32,7 @@ OUTER_NOISE = frozenset({
     "receiptPath", "generatedAt", "scannedAt", "scanTimestamp",
 })
 _SELECTION = ("bindingView", "bindingSelectors", "bindingOffset", "bindingLimit",
-              "clipOffset", "keyOffset", "maxTotalKeys", "expectedSnapshotDigest")
+              "clipOffset", "keyOffset", "maxTotalKeys")
 
 
 def _alias(arguments, snake, camel, default):
@@ -95,9 +95,7 @@ def eligible(step: dict, arguments: dict) -> bool:
                     or payload.get("requested_avatar_path") != ""
                     or not isinstance(scenes, list) or not scenes
                     or not all(isinstance(scene, str) and scene.strip() for scene in scenes)
-                    or not isinstance(payload.get("items"), list)
-                    or not isinstance(payload.get("snapshotDigest"), str)
-                    or not re.fullmatch(r"[0-9a-fA-F]{64}", payload["snapshotDigest"])):
+                    or not isinstance(payload.get("items"), list)):
                 return False
         return True
     except (KeyError, TypeError, ValueError):
@@ -133,10 +131,6 @@ def _public_projection(tool: str, payload: dict) -> dict:
     return payload
 
 
-class SnapshotDigestMismatch(ValueError):
-    """The Core rejected an explicitly guarded continuation."""
-
-
 def direct_scan(project: str, tool: str, arguments: dict) -> dict:
     """One authenticated DirectRead; never load or write a latest artifact."""
     client = UnityMcpCoreClient(project, timeout_seconds=15, allow_previous_contract=True)
@@ -145,8 +139,6 @@ def direct_scan(project: str, tool: str, arguments: dict) -> dict:
     if envelope.get("isError") is True or not isinstance(structured, dict) \
             or structured.get("success") is not True or not isinstance(structured.get("data"), dict):
         message = str((structured or {}).get("message", "Read-only scan failed.")) if isinstance(structured, dict) else "Read-only scan failed."
-        if isinstance(structured, dict) and structured.get("code") == "snapshot_digest_mismatch":
-            raise SnapshotDigestMismatch(message)
         raise ValueError(message)
     return _public_projection(tool, structured["data"])
 
@@ -245,30 +237,15 @@ class ScanRescanVerifier:
     def _compare(self, session, turn, project, ref, row, raw, generation):
         step, supplied = raw["step"], raw["arguments"]
         arguments = normalized_arguments(step["tool"], supplied)
-        digest_mismatch = False
         try:
             fresh = direct_scan(project, step["tool"], arguments)
-        except SnapshotDigestMismatch:
-            # Guard rejection means the old selection is expired, not a valid
-            # empty result. Restart the same selection from its first page.
-            if "expectedSnapshotDigest" not in arguments:
-                return {"reason": "comparison_unavailable"}
-            arguments.pop("expectedSnapshotDigest")
-            for key in ("offset", "clipOffset", "bindingOffset", "keyOffset"):
-                if key in arguments:
-                    arguments[key] = 0
-            digest_mismatch = True
-            try:
-                fresh = direct_scan(project, step["tool"], arguments)
-            except Exception:
-                return {"reason": "comparison_unavailable"}
         except Exception:
             return {"reason": "comparison_unavailable"}
         try:
             if not eligible({**step, "result": fresh}, arguments):
                 return {"reason": "comparison_unavailable"}
             digest = business_digest(fresh)
-            if not digest_mismatch and digest == business_digest(step["result"]):
+            if digest == business_digest(step["result"]):
                 return {"reuse": True, "verification": "observable_result"}
             from agent_tool_result_reader import result_continuation
             from runtime_planner_service import sanitize_planner_observation_text
@@ -278,7 +255,7 @@ class ScanRescanVerifier:
             # Same generation makes the replacement an immutable, distinct scan.
             metadata = self.store.capture(session, turn, project, replacement, arguments, expected_generation=generation)
             replacement["scanSnapshot"] = metadata
-            return {"reason": "snapshot_digest_mismatch" if digest_mismatch else "observable_result_changed",
+            return {"reason": "observable_result_changed",
                     "replacementRef": metadata["resultRef"]}
         except (OSError, sqlite3.Error, TypeError, ValueError):
             return {"reason": "comparison_unavailable"}
