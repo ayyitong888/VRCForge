@@ -1177,7 +1177,7 @@ class AgentApprovalTransactionService:
         "_settled_recovery_notices",
         "_settled_recovery_notices_lock",
         "_project_write_locks",
-        "_project_write_locks_guard",
+        "_project_write_condition", "_waiting_writes",
         "_receipt_registry",
     )
 
@@ -1199,11 +1199,9 @@ class AgentApprovalTransactionService:
         self._on_recovery_changed: Callable[[], Any] | None = None
         self._settled_recovery_notices: list[dict[str, Any]] = []
         self._settled_recovery_notices_lock = threading.Lock()
-        # Project-scoped, non-blocking gates.  The gate is process-local and
-        # shared by internal approvals and external MCP writes through this
-        # service; unknown project scope deliberately uses the global key.
         self._project_write_locks: dict[str, threading.Lock] = {}
-        self._project_write_locks_guard = threading.Lock()
+        self._project_write_condition = threading.Condition(self._ports.state.shared_state_lock)
+        self._waiting_writes: list[tuple[object, str]] = []
         # One process-local receipt registry is shared by all modular patch
         # set operations; it is never split per file or per Agent surface.
         self._receipt_registry: dict[str, dict[str, Any]] = {}
@@ -1257,15 +1255,48 @@ class AgentApprovalTransactionService:
 
     def _try_acquire_project_write(self, project_root: Any) -> tuple[str, bool]:
         key = self._project_lock_key(project_root)
-        with self._project_write_locks_guard:
+        with self._project_write_condition:
             lock = self._project_write_locks.setdefault(key, threading.Lock())
-        return key, lock.acquire(blocking=False)
+            return key, lock.acquire(blocking=False)
 
     def _release_project_write(self, key: str) -> None:
-        with self._project_write_locks_guard:
+        with self._project_write_condition:
             lock = self._project_write_locks.get(key)
-        if lock is not None and lock.locked():
-            lock.release()
+            if lock is not None and lock.locked():
+                lock.release()
+            self._project_write_condition.notify_all()
+
+    def _wait_for_write_turn(self, project_root: Any, parent_id: str = "") -> None:
+        # The caller retains shared_state_lock between waking, re-reading approval and claiming the lane.
+        key = self._project_lock_key(project_root)
+        ticket = (object(), key)
+        self._waiting_writes.append(ticket)
+        try:
+            def ready() -> bool:
+                parent = self.get_native_dialog_source_approval(parent_id) if parent_id else None
+                if parent and self._project_lock_key(parent["projectPath"]) != key:
+                    parent = None
+                if not parent:
+                    for earlier, other_key in self._waiting_writes:
+                        if earlier is ticket[0]:
+                            break
+                        if key == "__global__" or other_key in {key, "__global__"}:
+                            return False
+                if self._project_has_background_read(project_root):
+                    return False
+                for entry_id, entry in self._ports.state.in_flight_apply_writes.items():
+                    if parent and entry_id == parent_id:
+                        continue
+                    if key == "__global__" or self._entry_project_key(entry) in {key, "__global__"}:
+                        return False
+                return bool(parent) or not any(
+                    lock.locked() for other_key, lock in self._project_write_locks.items()
+                    if key == "__global__" or other_key in {key, "__global__"}
+                )
+            self._project_write_condition.wait_for(ready)
+        finally:
+            self._waiting_writes.remove(ticket)
+            self._project_write_condition.notify_all()
 
     @staticmethod
     def _entry_project_key(entry: Mapping[str, Any]) -> str:
@@ -2418,9 +2449,14 @@ class AgentApprovalTransactionService:
             )
 
         with self._ports.state.shared_state_lock:
-            approval = self._ports.state.approvals.get(approval_id)
-            if not approval:
-                approval = self._load_approval_from_audit(approval_id)
+            approval = self._ports.state.approvals.get(approval_id) or self._load_approval_from_audit(approval_id)
+            parent_id = ""
+            if approval and approval.get("status") in {"approved", "partial", "applying"}:
+                if approval.get("targetTool") == "vrcforge_handle_unity_editor_dialog":
+                    source = ensure_dict(ensure_dict(approval.get("arguments")).get("expectedSource"))
+                    parent_id = str(source.get("sourceApprovalId") or "")
+                self._wait_for_write_turn(self._approval_project_root(approval), parent_id)
+                approval = self._ports.state.approvals.get(approval_id, approval)
             if not approval:
                 if self._reconcile_unrecoverable_linked_approval(approval_id):
                     raise AgentGatewayError(
@@ -2485,85 +2521,11 @@ class AgentApprovalTransactionService:
                 raise AgentGatewayError(f"Write target is no longer available: {target_tool}", status_code=404)
 
             project_root = self._approval_project_root(approval)
-            if self._project_has_background_read(project_root):
-                self._ports.append_audit(
-                    {
-                        "event": "approval_blocked_by_background_project_read",
-                        "approvalId": approval_id,
-                        "targetTool": target_tool,
-                        "activeReadCount": len(self._ports.state.background_project_read_leases),
-                    }
-                )
-                return {
-                    "status": "not_executed",
-                    "reason": "blocked_background_read",
-                    "approval": approval,
-                    "error": "A background project read is active. Retry this approved write after it finishes.",
-                    "what": "Blocked approved write because a background project scan is running.",
-                    "why": "Concurrent Unity project reads conflict with supervised write execution.",
-                    "next": "Wait for the background project read to finish, then retry.",
-                }
-
-            in_flight_writes = [
-                dict(entry)
-                for entry in self._ports.state.in_flight_apply_writes.values()
-                if isinstance(entry, Mapping)
-                and (
-                    self._entry_project_key(entry) in {self._project_lock_key(project_root), "__global__"}
-                    or self._project_lock_key(project_root) == "__global__"
-                )
-            ]
-            dialog_source = (
-                self.get_native_dialog_source_approval(str(ensure_dict(ensure_dict(approval.get("arguments")).get("expectedSource")).get("sourceApprovalId") or ""))
-                if target_tool == "vrcforge_handle_unity_editor_dialog" else None
-            )
-            if dialog_source:
-                in_flight_writes = [entry for entry in in_flight_writes if entry.get("approvalId") != dialog_source["sourceApprovalId"]]
-            if in_flight_writes:
-                self._ports.append_audit(
-                    {
-                        "event": "approval_blocked_by_in_flight_write",
-                        "approvalId": approval_id,
-                        "targetTool": target_tool,
-                        "inFlightWrites": in_flight_writes,
-                    }
-                )
-                return {
-                    "status": "not_executed",
-                    "reason": "blocked_concurrent_write",
-                    "approval": approval,
-                    "inFlightWrites": in_flight_writes,
-                    "error": "Another approved write is still applying. Wait for it to finish (or fail into recovery) before running this write.",
-                    "what": "Blocked approved write because another write is currently in flight.",
-                    "why": "Only one approved write can run against the project at a time.",
-                    "next": "Wait for the in-flight write to complete or enter recovery, then retry.",
-                }
-
-            if dialog_source:
-                # This button continues the same approved operation; its parent
-                # retains the project lock and the original asset checkpoint.
-                project_lock_key, project_lock_acquired = self._project_lock_key(project_root), False
+            dialog_source = self.get_native_dialog_source_approval(parent_id) if parent_id else None
+            if dialog_source and self._project_lock_key(dialog_source["projectPath"]) == self._project_lock_key(project_root):
+                project_lock_key = self._project_lock_key(project_root)
             else:
                 project_lock_key, project_lock_acquired = self._try_acquire_project_write(project_root)
-            if not project_lock_acquired and not dialog_source:
-                self._ports.append_audit(
-                    {
-                        "event": "approval_blocked_by_project_write_lock",
-                        "approvalId": approval_id,
-                        "targetTool": target_tool,
-                        "projectRoot": project_root,
-                    }
-                )
-                return {
-                    "status": "not_executed",
-                    "reason": "blocked_concurrent_write",
-                    "approval": approval,
-                    "inFlightWrites": [{"projectRoot": project_root}],
-                    "error": "Another write for this Unity project is still applying. Retry after it finishes.",
-                    "what": "Blocked approved write because the project write lock is held.",
-                    "why": "Another write for this Unity project is still applying.",
-                    "next": "Retry after the active write completes.",
-                }
 
             execution_id = f"exec_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
             native_context = ensure_dict(approval.get("taskContext"))
@@ -2609,6 +2571,7 @@ class AgentApprovalTransactionService:
                 approval.pop("executionId", None)
                 self._ports.state.approvals[approval_id] = approval
                 self._ports.state.in_flight_apply_writes.pop(approval_id, None)
+                self._project_write_condition.notify_all()
                 if project_lock_acquired:
                     self._release_project_write(project_lock_key)
                     project_lock_acquired = False
@@ -3219,6 +3182,7 @@ class AgentApprovalTransactionService:
         finally:
             with self._ports.state.shared_state_lock:
                 self._ports.state.in_flight_apply_writes.pop(approval_id, None)
+                self._project_write_condition.notify_all()
             if project_lock_acquired:
                 self._release_project_write(project_lock_key)
 
@@ -4017,6 +3981,7 @@ class AgentApprovalTransactionService:
             if stored not in self._ports.state.background_project_read_leases:
                 return False
             self._ports.state.background_project_read_leases.remove(stored)
+            self._project_write_condition.notify_all()
             return True
 
     def _apply_recovery_blocks_writes(self, recovery: dict[str, Any]) -> bool:
@@ -5718,6 +5683,7 @@ class AgentApprovalTransactionService:
             )
 
         with self._ports.state.shared_state_lock:
+            self._wait_for_write_turn(project_root)
             current_config = self._ports.ensure_config()
             current_mode = normalize_execution_mode(current_config.execution_mode)
             if (
@@ -5736,22 +5702,7 @@ class AgentApprovalTransactionService:
                     tool_routing_started=False, mutation_started=False,
                     committed=False, commit_state="not_started",
                 )
-            if self._project_has_background_read(project_root):
-                raise AgentGatewayError(
-                    "A background project read is active. Retry this external write after it finishes.",
-                    status_code=409,
-                )
-            if self._project_has_in_flight_write(project_root):
-                raise AgentGatewayError(
-                    "Another Unity write is active. Retry this external write after it finishes.",
-                    status_code=409,
-                )
             project_lock_key, project_lock_acquired = self._try_acquire_project_write(project_root)
-            if not project_lock_acquired:
-                raise AgentGatewayError(
-                    "Another Unity write is active for this project. Retry after it finishes.",
-                    status_code=409,
-                )
             self._ports.state.in_flight_apply_writes[operation_id] = {
                 "operationId": operation_id,
                 "targetTool": target_tool,

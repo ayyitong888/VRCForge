@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import threading
 import time
 from pathlib import Path
@@ -155,7 +156,7 @@ def test_dialog_child_continues_pending_writer_and_retains_parent_lock(pending_w
 
     child_id = _approve(service, "vrcforge_handle_unity_editor_dialog", _dialog_args(project, parent_id))
     result = service.apply_approved({"approvalId": child_id})
-    assert result["ok"], result
+    assert result["approval"]["status"] == "applied", result
     click.assert_called_once_with(4242, 101, 103, "Continue")
     assert result["result"]["checkpointId"] == checkpoint["id"]
     assert result["result"]["assetOperationVerified"] is False
@@ -166,15 +167,20 @@ def test_dialog_child_continues_pending_writer_and_retains_parent_lock(pending_w
     assert service._project_write_locks[key].locked(), "The child must not release its parent's lock."
 
     other_id = _approve(service, "vrcforge_fixture_other_write", {"projectPath": str(project)})
-    blocked = service.apply_approved({"approvalId": other_id})
-    assert blocked["status"] == "blocked_concurrent_write"
-    click.assert_called_once()
-    repeated = service.apply_approved({"approvalId": child_id})
-    assert repeated["ok"] is False and repeated["status"] == "applied"
-    click.assert_called_once()
-    release.set()
+    with ThreadPoolExecutor(1) as pool:
+        queued = pool.submit(service.apply_approved, {"approvalId": other_id})
+        try:
+            with pytest.raises(TimeoutError):
+                queued.result(timeout=0.2)
+            click.assert_called_once()
+            repeated = service.apply_approved({"approvalId": child_id})
+            assert repeated["executionId"] == result["executionId"]
+            click.assert_called_once()
+        finally:
+            release.set()
+        assert queued.result(timeout=5)["approval"]["id"] == other_id
     thread.join(5)
-    assert parent_results[0]["ok"], parent_results
+    assert parent_results[0]["approval"]["status"] == "applied", parent_results
     assert not service._project_write_locks[key].locked()
     assert service.get_native_dialog_source_approval(parent_id) is None
 

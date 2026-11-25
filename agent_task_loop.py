@@ -1213,7 +1213,7 @@ def prepare_approval_task_continuation(
     elif rejected:
         completion = rejected_approval_completion(context)
     else:
-        if _status(execution.get("status")) not in {"applied", "failed", "needs_user_action"}:
+        if _status(execution.get("status")) not in {"applied", "done", "failed", "needs_user_action"}:
             return None
         completion = execution.get("taskCompletion")
         if not isinstance(completion, Mapping) or not completion:

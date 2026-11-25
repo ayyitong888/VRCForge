@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import tempfile
 import threading
 import unittest
@@ -60,12 +61,12 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                 entered_write.set()
                 if not release_write.wait(timeout=30):
                     raise RuntimeError("Test release event was never set.")
-                return {"ok": True}
+                return {"ok": True, "committed": True, "readback": {"contents": Path(args["projectRoot"], "Assets", "slow-write.txt").read_text()}}
 
             def fast_write(args: dict) -> dict:
                 fast_calls.append(args)
                 Path(args["projectRoot"], "Assets", "fast-write.txt").write_text("fast", encoding="utf-8")
-                return {"ok": True}
+                return {"ok": True, "committed": True, "readback": {"contents": Path(args["projectRoot"], "Assets", "fast-write.txt").read_text()}}
 
             gateway.approval_transactions.register_write_handler("vrcforge_test_slow_write", "Slow write", "high", slow_write)
             gateway.approval_transactions.register_write_handler("vrcforge_test_fast_write", "Fast write", "high", fast_write)
@@ -85,16 +86,17 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                 gateway.approval_transactions.try_acquire_background_project_read("memory-review-background")
             )
 
-            blocked = gateway.approval_transactions.apply_approved({"approval_id": fast_id})
-            self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["status"], "blocked_concurrent_write")
+            pool = ThreadPoolExecutor(1)
+            self.addCleanup(pool.shutdown)
+            self.addCleanup(release_write.set)
+            queued = pool.submit(gateway.approval_transactions.apply_approved, {"approval_id": fast_id})
+            with self.assertRaises(TimeoutError):
+                queued.result(timeout=0.2)
             self.assertEqual(fast_calls, [])
-            in_flight = blocked["inFlightWrites"]
+            in_flight = list(gateway._in_flight_apply_writes.values())
             self.assertEqual(len(in_flight), 1)
             self.assertEqual(in_flight[0]["approvalId"], slow_id)
             self.assertEqual(in_flight[0]["targetTool"], "vrcforge_test_slow_write")
-
-            # 只允许第一笔写产生检查点：并发写被拒之门外，不会追加第二条记录。
             checkpoints = gateway.checkpoint_recovery.list_checkpoints({"projectRoot": str(project)})
             self.assertEqual(checkpoints["count"], 1)
             self.assertEqual(checkpoints["checkpoints"][0]["approvalId"], slow_id)
@@ -102,13 +104,8 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             release_write.set()
             worker.join(timeout=30)
             self.assertFalse(worker.is_alive())
-            self.assertTrue(slow_result["ok"])
-            self.assertEqual(slow_result["status"], "applied")
-
-            # 第一笔写收尾后，登记表已清空，被挡下的写可以重新执行。
-            unblocked = gateway.approval_transactions.apply_approved({"approval_id": fast_id})
-            self.assertTrue(unblocked["ok"])
-            self.assertEqual(unblocked["status"], "applied")
+            self.assertEqual(slow_result["status"], "done", slow_result)
+            self.assertEqual(queued.result(timeout=5)["status"], "done")
             self.assertEqual(len(fast_calls), 1)
             checkpoints = gateway.checkpoint_recovery.list_checkpoints({"projectRoot": str(project)})
             self.assertEqual(checkpoints["count"], 2)
@@ -130,16 +127,16 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertTrue(
                 gateway.approval_transactions.try_acquire_background_project_read("memory-review-background")
             )
-            blocked = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["status"], "blocked_background_read")
-            self.assertEqual(calls, [])
-
-            self.assertTrue(
-                gateway.approval_transactions.release_background_project_read("memory-review-background")
-            )
-            applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            self.assertTrue(applied["ok"])
+            with ThreadPoolExecutor(1) as pool:
+                queued = pool.submit(gateway.approval_transactions.apply_approved, {"approval_id": approval_id})
+                try:
+                    with self.assertRaises(TimeoutError):
+                        queued.result(timeout=0.2)
+                    self.assertEqual(calls, [])
+                finally:
+                    self.assertTrue(gateway.approval_transactions.release_background_project_read("memory-review-background"))
+                receipt = queued.result(timeout=5)
+            self.assertEqual(receipt["approval"]["id"], approval_id)
             self.assertEqual(len(calls), 1)
 
     def test_background_project_read_lease_allows_other_project_write(self) -> None:
@@ -152,7 +149,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                 "vrcforge_test_write",
                 "Test write",
                 "high",
-                lambda args: {"ok": True, "projectRoot": args.get("projectRoot")},
+                lambda args: {"ok": True, "committed": True, "readback": {"files": sorted(x.name for x in Path(args["projectRoot"], "Assets").iterdir())}},
             )
             approval_id = approved_apply_request(gateway, "vrcforge_test_write", project_b)
 
@@ -169,7 +166,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                         "memory-review-background", str(project_a)
                     )
                 )
-            self.assertTrue(applied["ok"], applied)
+            self.assertEqual(applied["status"], "done", applied)
 
     def test_only_allowlisted_applied_readback_emits_validated_memory_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -392,17 +389,17 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             worker.start()
             self.assertTrue(entered_write.wait(timeout=30), "slow write handler never started")
 
-            blocked = gateway.approval_transactions.apply_approved({"approval_id": exempt_id})
-            self.assertFalse(blocked["ok"])
-            self.assertEqual(blocked["status"], "blocked_concurrent_write")
-            self.assertEqual(resolve_calls, [])
-
-            release_write.set()
+            with ThreadPoolExecutor(1) as pool:
+                queued = pool.submit(gateway.approval_transactions.apply_approved, {"approval_id": exempt_id})
+                try:
+                    with self.assertRaises(TimeoutError):
+                        queued.result(timeout=0.2)
+                    self.assertEqual(resolve_calls, [])
+                finally:
+                    release_write.set()
+                self.assertEqual(queued.result(timeout=5)["approval"]["id"], exempt_id)
             worker.join(timeout=30)
             self.assertFalse(worker.is_alive())
-
-            exempt = gateway.approval_transactions.apply_approved({"approval_id": exempt_id})
-            self.assertTrue(exempt["ok"])
             self.assertEqual(len(resolve_calls), 1)
 
     def test_project_write_lanes_allow_different_projects_to_progress(self) -> None:
@@ -418,10 +415,10 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                 entered_write.set()
                 if not release_write.wait(timeout=30):
                     raise RuntimeError("Test release event was never set.")
-                return {"ok": True}
+                return {"ok": True, "persistent": False}
 
             gateway.approval_transactions.register_write_handler("vrcforge_test_slow_write", "Slow write", "high", slow_write)
-            gateway.approval_transactions.register_write_handler("vrcforge_test_fast_write", "Fast write", "high", lambda _args: {"ok": True})
+            gateway.approval_transactions.register_write_handler("vrcforge_test_fast_write", "Fast write", "high", lambda _args: {"ok": True, "persistent": False})
             slow_id = approved_apply_request(gateway, "vrcforge_test_slow_write", project_a)
             fast_id = approved_apply_request(gateway, "vrcforge_test_fast_write", project_b)
 
@@ -445,7 +442,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             fast_worker.start()
             fast_worker.join(timeout=30)
             self.assertFalse(fast_worker.is_alive())
-            self.assertTrue(fast_result.get("ok"), fast_result)
+            self.assertEqual(fast_result["status"], "done", fast_result)
             self.assertEqual(
                 gateway.checkpoint_recovery.list_checkpoints({"projectRoot": str(project_b)})["count"],
                 1,
@@ -454,7 +451,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             release_write.set()
             worker.join(timeout=30)
             self.assertFalse(worker.is_alive())
-            self.assertTrue(slow_result.get("ok"), slow_result)
+            self.assertEqual(slow_result["status"], "done", slow_result)
             self.assertEqual(gateway._approvals[fast_id]["status"], "applied")
 
 

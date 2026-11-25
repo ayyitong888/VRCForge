@@ -18,6 +18,7 @@ import os
 import re
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
@@ -1847,6 +1848,8 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "data": {
                     "ok": True,
                     "gameObjectPath": "RetryApprovalProbe",
+                    "readback": {"gameObjectPath": "RetryApprovalProbe"},
+                    "committed": True,
                     "persistedReadback": True,
                     "sceneSaved": True,
                 }
@@ -1870,36 +1873,26 @@ class AgentLoopP0Tests(unittest.TestCase):
                 },
             ).json()
             approval_id = initial["approvalId"]
-            with gateway._lock:
-                gateway._in_flight_apply_writes["other-write"] = {
-                    "approvalId": "other-write",
-                    "targetTool": "fixture",
-                }
-            try:
-                blocked = client.post(
-                    f"/api/app/agent/approvals/{approval_id}/approve",
-                    json={"expectedProjectRoot": str(project), "globalOnly": False},
-                )
-            finally:
-                with gateway._lock:
-                    gateway._in_flight_apply_writes.pop("other-write", None)
-            blocked_approval_status = gateway._approvals[approval_id]["status"]
-
+            service = gateway.approval_transactions
+            self.assertTrue(service.try_acquire_background_project_read("scan", str(project)))
             with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace(unity_project_path=str(project), unity_mcp_timeout_seconds=1)), patch(
                 "dashboard_server.invoke_unity_mcp",
                 side_effect=invoke_with_bound_execution,
             ) as invoke:
-                retried = client.post(
-                    f"/api/app/agent/approvals/{approval_id}/approve",
-                    json={"expectedProjectRoot": str(project), "globalOnly": False},
-                )
-
-        self.assertEqual(blocked.status_code, 200)
-        self.assertEqual(blocked.json()["execution"]["status"], "blocked_concurrent_write")
-        self.assertNotIn("continuation", blocked.json())
-        self.assertEqual(blocked_approval_status, "approved")
+                with ThreadPoolExecutor(1) as pool:
+                    queued = pool.submit(client.post, f"/api/app/agent/approvals/{approval_id}/approve",
+                                         json={"expectedProjectRoot": str(project), "globalOnly": False})
+                    try:
+                        with self.assertRaises(TimeoutError):
+                            queued.result(timeout=0.3)
+                        self.assertEqual(gateway._approvals[approval_id]["status"], "approved")
+                        invoke.assert_not_called()
+                    finally:
+                        service.release_background_project_read("scan", str(project))
+                    retried = queued.result(timeout=15)
         self.assertEqual(gateway._approvals[approval_id]["status"], "applied")
         self.assertEqual(retried.status_code, 200)
+        self.assertIn("continuation", retried.json(), (retried.json().get("continuationError"), retried.json()["execution"]["status"]))
         continuation = retried.json()["continuation"]
         self.assertEqual(continuation["sessionId"], "retry-approval-loop-session")
         self.assertEqual(continuation["task"]["taskId"], initial["task"]["taskId"])
@@ -1920,33 +1913,26 @@ class AgentLoopP0Tests(unittest.TestCase):
                 },
             ).json()
             approval_id = initial["approvalId"]
-            with gateway._lock:
-                gateway._in_flight_apply_writes["other-write"] = {
-                    "approvalId": "other-write",
-                    "targetTool": "fixture",
-                }
-            try:
-                blocked = client.post(
-                    f"/api/app/agent/approvals/{approval_id}/approve",
-                    json={"expectedProjectRoot": str(project), "globalOnly": False},
-                )
-            finally:
-                with gateway._lock:
-                    gateway._in_flight_apply_writes.pop("other-write", None)
-            rejected = client.post(
-                f"/api/app/agent/approvals/{approval_id}/reject",
-                json={"expectedProjectRoot": str(project), "globalOnly": False},
-            )
-
-        self.assertEqual(blocked.json()["execution"]["status"], "blocked_concurrent_write")
+            service = gateway.approval_transactions
+            self.assertTrue(service.try_acquire_background_project_read("scan", str(project)))
+            with ThreadPoolExecutor(1) as pool:
+                queued = pool.submit(client.post, f"/api/app/agent/approvals/{approval_id}/approve",
+                                     json={"expectedProjectRoot": str(project), "globalOnly": False})
+                try:
+                    with self.assertRaises(TimeoutError):
+                        queued.result(timeout=0.3)
+                    rejected = client.post(f"/api/app/agent/approvals/{approval_id}/reject",
+                                           json={"expectedProjectRoot": str(project), "globalOnly": False})
+                finally:
+                    service.release_background_project_read("scan", str(project))
+                self.assertEqual(queued.result(timeout=15).json()["execution"]["status"], "denied")
         self.assertEqual(rejected.status_code, 200)
         self.assertTrue(rejected.json()["ok"])
         self.assertEqual(gateway._approvals[approval_id]["status"], "rejected")
         self.assertEqual(rejected.json()["continuation"]["sessionId"], "cancel-retry-approval-session")
         self.assertEqual(rejected.json()["continuation"]["plan"]["nextStep"], "needs_user_action")
         cannot_apply = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        self.assertFalse(cannot_apply["ok"])
-        self.assertEqual(cannot_apply["status"], "rejected")
+        self.assertEqual(cannot_apply["status"], "denied")
 
     @provider_plan_fixture
     def test_scene_root_and_avatar_target_conflict_fails_closed(self) -> None:
