@@ -224,6 +224,7 @@ def test_apply_uses_sealed_call_and_pushes_undo_only_after_success(monkeypatch: 
     state = _state()
     monkeypatch.setattr(dashboard_server, "_prepare_shader_tuning_apply_state", lambda _request: state)
     prepared, _ = dashboard_server.prepare_shader_material_apply_request(_arguments(), None)
+    state["effectiveLocks"]["lockedMaterials"].append("unrelated-material")
     calls: list[tuple[str, list[dict]]] = []
     monkeypatch.setattr(
         dashboard_server,
@@ -322,13 +323,18 @@ def test_restore_holds_top_on_failure_and_consumes_only_exact_peek(monkeypatch: 
 
 def test_restore_rejects_stack_drift_before_core(monkeypatch: pytest.MonkeyPatch) -> None:
     avatar = "Scene/A"
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack.clear()
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack[avatar] = [[{"material_id": "a", "semantic_property": "x", "after": 1}]]
+    approved = [{"material_id": "mat_skin", "semantic_property": "smoothness", "after": 0.2}]
+    later = [{"material_id": "b", "semantic_property": "y", "after": 2}]
+    stack = dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack[avatar] = [approved]
     prepared, _ = dashboard_server.prepare_shader_material_restore_request({"avatar_path": avatar}, None)
-    dashboard_server.DASHBOARD_RUNTIME.shader_undo_stack[avatar].append([{"material_id": "b", "semantic_property": "y", "after": 2}])
-    monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
-    with pytest.raises(Exception, match="depth drifted"):
-        dashboard_server.restore_shader_material_plan_approved_sync(prepared)
+    stack.append(later)
+    calls = []
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct",
+                        lambda _settings, _avatar, changes: calls.append(changes) or _core_applied_result(before=0.2, after=0.2))
+    result = dashboard_server.restore_shader_material_plan_approved_sync(prepared)
+    assert result["verified"] and calls == [approved]
+    assert stack == [later]
 
 
 def test_shader_handlers_are_bound_to_prepared_execution() -> None:

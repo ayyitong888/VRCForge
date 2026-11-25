@@ -8,14 +8,14 @@ def test_reimport_assets_schema_is_strict_and_bounded():
     valid = {"projectPath": "D:/Project", "reimportAssets": [{
         "assetPath": "Assets/Shaders/a.lilcontainer",
         "guid": "a" * 32,
-        "expectedImporterType": "UnityEditor.AssetImporter", "expectedSourceSha256": "b" * 64,
+        "expectedImporterType": "UnityEditor.AssetImporter",
     }]}
     Draft202012Validator(schema).validate(valid)
     assert list(Draft202012Validator(schema).iter_errors({**valid, "reimportAssets": []}))
     many = [{**valid["reimportAssets"][0], "assetPath": f"Assets/Shaders/{i}.lilcontainer",
              "guid": f"{i + 1:032x}"} for i in range(17)]
     Draft202012Validator(schema).validate({**valid, "reimportAssets": many})
-    assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Project", "reimportAssets": [{"assetPath": "Packages/a", "guid": "a" * 32, "expectedImporterType": "UnityEditor.AssetImporter", "expectedSourceSha256": "b" * 64}]}))
+    assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Project", "reimportAssets": [{"assetPath": "Packages/a", "guid": "a" * 32, "expectedImporterType": "UnityEditor.AssetImporter"}]}))
     assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Project", "reimportAssets": [{**valid["reimportAssets"][0], "unexpected": True}]}))
 
 
@@ -24,7 +24,6 @@ def test_reimport_assets_accepts_embedded_package_csharp_only():
     base = {
         "guid": "a" * 32,
         "expectedImporterType": "UnityEditor.MonoImporter",
-        "expectedSourceSha256": "b" * 64,
     }
     Draft202012Validator(schema).validate({"projectPath": "D:/Project", "reimportAssets": [
         {**base, "assetPath": "Packages/jp.lilxyzw.liltoon/Editor/lilShaderContainerImporter.cs"},
@@ -47,7 +46,6 @@ def test_scripted_importer_restore_reference_is_exact_and_assets_only():
         "assetPath": "Assets/Shaders/a.lilcontainer",
         "guid": "a" * 32,
         "expectedImporterType": "UnityEditor.AssetImporters.ScriptedImporter",
-        "expectedSourceSha256": "b" * 64,
         "restoreScriptedImporterReference": {
             "scriptGuid": "c" * 32,
             "expectedMetadataSha256": "d" * 64,
@@ -69,7 +67,7 @@ def test_scripted_importer_restore_reference_is_exact_and_assets_only():
 
 def test_refresh_plan_forwards_reimport_items_without_changing_legacy_defaults():
     import dashboard_server
-    items = [{"assetPath": "Assets/a.lilcontainer", "guid": "a" * 32, "expectedImporterType": "UnityEditor.AssetImporter", "expectedSourceSha256": "b" * 64}]
+    items = [{"assetPath": "Assets/a.lilcontainer", "guid": "a" * 32, "expectedImporterType": "UnityEditor.AssetImporter"}]
     assert dashboard_server.build_refresh_asset_database_execution_plan({"projectPath": "D:/Project", "reimportAssets": items}) == [
         ("vrc_refresh_asset_database", {"projectPath": "D:/Project", "resolvePackages": False, "packageResolveTimeoutSeconds": 120, "reimportAssets": items})
     ]

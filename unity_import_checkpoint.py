@@ -1,14 +1,15 @@
 """Derive bounded asset rollback footprints from approved, sealed imports."""
 from pathlib import Path, PurePosixPath
 from contextlib import ExitStack
-import hashlib
+import gzip
 import tarfile
 import tempfile
 import zipfile
 
 from execution_target import is_lexical_path_within, same_lexical_path
-from prepared_archive_imports import _entry_manifest, _opened_source_matches
-from prepared_file_imports import verify_directory, verify_regular_file
+from prepared_archive_imports import _entry_manifest
+from outfit_package_inspector import _BoundedArchiveReader, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES
+from prepared_file_imports import capture_file_identity, verify_directory
 from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
 from outfit_import_planner import UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES
 from prepared_outfit_import_workflow_service import loose_outfit_refresh_arguments
@@ -86,7 +87,7 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 raise ValueError("The loose import project changed.")
             verify_directory(loose["assets"], label="Unity Assets")
             for item in loose["files"]:
-                verify_regular_file(item["sourceIdentity"], item["sourceSha256"], label="Import source")
+                capture_file_identity(Path(item["sourceIdentity"]["path"]), label="Import source")
                 target = item["target"]
                 target_relative_path = target["targetRelativePath"]
                 if PurePosixPath(target_relative_path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES:
@@ -107,19 +108,14 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 package = Path(identity["path"])
                 tool, request = calls[index]
                 if (tool != "vrc_import_unitypackage" or request.get("unityPackagePath") != str(package)
-                        or request.get("expectedSha256") != identity["sha256"]
-                        or request.get("expectedSize") != identity["size"]
                         or request.get("projectPath") != refresh[1]["projectPath"]):
                     raise ValueError("A sealed package call differs from its approved source.")
                 seen = set()
                 with ExitStack() as resources:
                     materialization_index = item.get("materializationIndex")
                     if materialization_index is None:
-                        package = verify_regular_file(
-                            {key: value for key, value in identity.items() if key != "sha256"},
-                            identity["sha256"], label="Import package",
-                        )
-                        archive = resources.enter_context(tarfile.open(package, "r:*"))
+                        capture_file_identity(package, label="Import package")
+                        incoming = resources.enter_context(package.open("rb"))
                     else:
                         facts_list = evidence.get("materializations")
                         if (type(materialization_index) is not int or not isinstance(facts_list, list)
@@ -136,13 +132,11 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                         target_name = selected["targetName"]
                         if Path(target_name).name != target_name or target_name in {"", ".", ".."}:
                             raise ValueError("The nested package target name is invalid.")
-                        expected_identity = {"path": str(parent / target_name),
-                                             "sha256": selected["sha256"], "size": selected["size"]}
-                        if identity != expected_identity or package.exists() or package.is_symlink():
-                            raise ValueError("The nested package target drifted from its sealed ZIP member.")
+                        if package != parent / target_name or package.exists() or package.is_symlink():
+                            raise ValueError("The nested package target differs from its selected ZIP member.")
                         source = Path(facts["sourceIdentity"]["path"])
+                        capture_file_identity(source, label="Archive source")
                         handle = resources.enter_context(source.open("rb"))
-                        _opened_source_matches(handle, facts["sourceIdentity"], facts["sourceSha256"])
                         container = resources.enter_context(zipfile.ZipFile(handle))
                         # The producer seals only the selected member(s). Rebuild that
                         # same bounded manifest at checkpoint time; comparing against
@@ -154,32 +148,20 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                             max_uncompressed_bytes=None,
                             hash_contents=False,
                         )
-                        # The seal is the selected entry itself: path, raw zip
-                        # name, CRC, sizes, content hash and ratio.  Whole-list
-                        # manifest equality broke across producer versions and
-                        # companion files the import never touches.
-                        if not any(
-                            {key: value for key, value in selected.items() if key != "sha256"}
-                            == {**entry, "targetName": target_name} for entry in manifest
-                        ):
-                            raise ValueError("The nested package ZIP member drifted from its sealed identity.")
-                        # The executor owns the future materialization. Inspection uses only an
-                        # auto-closed spool in the already-owned temp directory, never that path.
-                        spool = resources.enter_context(tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, dir=parent))
-                        digest = hashlib.sha256()
-                        size = 0
-                        with container.open(selected["zipPath"]) as member_source:
-                            while chunk := member_source.read(1024 * 1024):
-                                size += len(chunk)
-                                if size > selected["size"]:
-                                    raise ValueError("The nested package exceeded its sealed size.")
-                                spool.write(chunk)
-                                digest.update(chunk)
-                        if size != selected["size"] or digest.hexdigest() != selected["sha256"]:
-                            raise ValueError("The nested package content drifted from its sealed identity.")
-                        verify_regular_file(facts["sourceIdentity"], facts["sourceSha256"], label="Archive source")
-                        spool.seek(0)
-                        archive = resources.enter_context(tarfile.open(fileobj=spool, mode="r:*"))
+                        member = next(row for row in manifest if row["path"] == selected["path"])
+                        incoming = resources.enter_context(container.open(member["zipPath"]))
+                    spool = resources.enter_context(tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024))
+                    if incoming.read(2) == b"\x1f\x8b":
+                        incoming.seek(0)
+                        decoded = resources.enter_context(gzip.GzipFile(fileobj=incoming))
+                    else:
+                        incoming.seek(0)
+                        decoded = incoming
+                    bounded = _BoundedArchiveReader(decoded, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES)
+                    while chunk := bounded.read(1024 * 1024):
+                        spool.write(chunk)
+                    spool.seek(0)
+                    archive = resources.enter_context(tarfile.open(fileobj=spool, mode="r:"))
                     members = archive.getmembers()
                     if len(members) > 200000:
                         raise ValueError("The package exceeds the bounded footprint scan.")
@@ -259,5 +241,5 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
             "archiveFiles": existing, "archiveAbsentFiles": absent,
             "archiveAbsentDirectories": sorted(directories),
         }, "archiveScopeReason": "sealed_import_complete_asset_footprint"}
-    except (KeyError, TypeError, ValueError, RuntimeError, OSError, tarfile.TarError) as exc:
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError, tarfile.TarError, zipfile.BadZipFile, EOFError, StopIteration) as exc:
         return reject(str(exc))

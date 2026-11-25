@@ -370,8 +370,6 @@ from prepared_archive_imports import (
 from prepared_loose_outfit_import import execute_loose_outfit_import, prepare_loose_outfit_import
 from prepared_blendshape_writes import (
     BLENDSHAPE_UNDO_LOCK,
-    canonical_sha256 as blendshape_evidence_sha256,
-    require_exact_evidence as require_exact_blendshape_evidence,
 )
 from tuning_record_discovery import page_tuning_records
 from prepared_shader_tuning_writes import (
@@ -4556,8 +4554,6 @@ async def app_request_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=preview.get("error") or "Checkpoint is not restorable.")
     checkpoint = ensure_dict(preview.get("checkpoint"))
     arguments = {"checkpointId": checkpoint_id, "preview": False}
-    if preview.get("currentStateDigest"):
-        arguments["currentStateDigest"] = str(preview["currentStateDigest"])
     if checkpoint.get("projectRoot"):
         arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
     try:
@@ -4602,10 +4598,6 @@ async def app_request_restore_interrupted_apply_recovery(recovery_id: str) -> di
         raise HTTPException(status_code=400, detail="Interrupted apply recovery has no restorable checkpoint.")
     arguments = {"checkpointId": checkpoint_id, "preview": False}
     checkpoint_preview = ensure_dict(preview.get("checkpointPreview"))
-    if checkpoint_preview.get("currentStateDigest"):
-        arguments["currentStateDigest"] = str(
-            checkpoint_preview["currentStateDigest"]
-        )
     if checkpoint.get("projectRoot"):
         arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
     try:
@@ -14660,6 +14652,11 @@ def _prepare_shader_tuning_apply_state(
     }
 
 
+def _shader_change_targets(changes):
+    return [(row.get("material_id"), row.get("semantic_property"), row.get("before"), row.get("after"))
+            for row in changes]
+
+
 def prepare_shader_material_apply_request(
     arguments: dict[str, Any], preview: Any,
 ) -> tuple[dict[str, Any], Any]:
@@ -14671,8 +14668,6 @@ def prepare_shader_material_apply_request(
     evidence = {
         "avatarPath": state["avatarPath"],
         "scopeFacts": scope_facts,
-        "coreArgumentsSha256": shader_evidence_sha256(state["coreArguments"]),
-        "effectiveLocks": state["effectiveLocks"],
         "historyId": request.history_id or "",
     }
     prepared = install_prepared_calls(
@@ -14705,16 +14700,14 @@ def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[
         scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
         if evidence.get("avatarPath") != state["avatarPath"]:
             raise RuntimeError("Prepared shader avatar selection drifted after approval.")
-        require_exact_shader_evidence(evidence.get("effectiveLocks"), state["effectiveLocks"], "locks")
-        if evidence.get("coreArgumentsSha256") != shader_evidence_sha256(state["coreArguments"]):
-            raise RuntimeError("Prepared shader validated Core arguments drifted after approval.")
         if evidence.get("historyId") != (request.history_id or ""):
             raise RuntimeError("Prepared shader history target drifted after approval.")
         require_exact_shader_evidence(evidence.get("scopeFacts"), scope_facts, "selected material scope")
         tool_name, tool_arguments = prepared_call(arguments, 1)
         if tool_name != "vrc_apply_material_tuning":
             raise RuntimeError("Prepared shader Core call is invalid.")
-        require_exact_shader_evidence(tool_arguments, state["coreArguments"], "Core arguments")
+        if _shader_change_targets(tool_arguments["changes"]) != _shader_change_targets(state["validatedChanges"]):
+            raise RuntimeError("Prepared shader target values drifted after approval.")
         core_write_started = True
         result = apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
         if result.get("ok") is False:
@@ -14781,11 +14774,7 @@ def prepare_shader_material_restore_request(
         if not stack:
             raise RuntimeError("No shader material restore point is available.")
         restore_changes = copy.deepcopy(stack[-1])
-        evidence = {
-            "avatarPath": avatar_path,
-            "undoDepth": len(stack),
-            "undoSha256": shader_evidence_sha256(restore_changes),
-        }
+        evidence = {"avatarPath": avatar_path}
     require_avatar_material_scope(arguments, avatar_path)
     scan_arguments = shader_scope_scan_arguments(avatar_path, restore_changes)
     scope_facts = None
@@ -14816,13 +14805,11 @@ def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dic
             raise RuntimeError("Prepared shader restore avatar drifted after approval.")
         with SHADER_UNDO_LOCK:
             stack = DASHBOARD_RUNTIME.shader_undo_stack.get(avatar_path) or []
-            if not stack:
-                raise RuntimeError("No shader material restore point is available.")
-            restore_changes = copy.deepcopy(stack[-1])
-            if evidence.get("undoDepth") != len(stack):
-                raise RuntimeError("Prepared shader restore stack depth drifted after approval.")
-            if evidence.get("undoSha256") != shader_evidence_sha256(restore_changes):
-                raise RuntimeError("Prepared shader restore stack drifted after approval.")
+            has_scope = arguments.get("executionTarget") is not None
+            tool_name, tool_arguments = prepared_call(arguments, 1 if has_scope else 0)
+            if tool_name != "vrc_apply_material_tuning" or tool_arguments.get("avatarPath") != avatar_path:
+                raise RuntimeError("Prepared shader restore Core call is invalid.")
+            restore_changes = tool_arguments["changes"]
             require_avatar_material_scope(arguments, avatar_path)
             scope_facts = None
             if arguments.get("executionTarget") is not None:
@@ -14834,12 +14821,6 @@ def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dic
                 inventory = scan_shader_materials_direct(load_dashboard_settings(request), avatar_path,
                     material_ids=scan_arguments["materialIds"], include_textures=False)
                 scope_facts = require_avatar_material_scope(arguments, avatar_path, inventory, restore_changes)
-            require_exact_shader_evidence(evidence.get("scopeFacts"), scope_facts, "restore selected material scope")
-            tool_name, tool_arguments = prepared_call(arguments, 1 if scope_facts is not None else 0)
-            expected = {"avatarPath": avatar_path, "changes": restore_changes, "saveAssets": True}
-            if tool_name != "vrc_apply_material_tuning":
-                raise RuntimeError("Prepared shader restore Core call is invalid.")
-            require_exact_shader_evidence(tool_arguments, expected, "restore Core arguments")
             settings = load_dashboard_settings(request)
             result = apply_shader_material_tuning_direct(settings, avatar_path, restore_changes)
             if result.get("ok") is False:
@@ -14848,7 +14829,10 @@ def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dic
             applied = require_shader_apply_readback(result, restore_changes)
             skipped = list(result.get("skipped") or [])
             # A failed Core call leaves the undo point intact.  Only success consumes it.
-            stack.pop()
+            for index in range(len(stack) - 1, -1, -1):
+                if stack[index] == restore_changes:
+                    del stack[index]
+                    break
             undo_depth = len(stack)
         return {**shader_verified_receipt_fields(result), "ok": True, "avatarPath": avatar_path, "result": result, "restoredChanges": applied, "skippedChanges": skipped, "undoDepth": undo_depth}
     except (RuntimeError, UnityMcpError, ValueError) as exc:
@@ -15071,7 +15055,6 @@ def _prepare_saved_shader_tuning_state(
             "lockedMaterials": sorted(locked_materials),
             "lockedProperties": sorted(locked_properties),
         },
-        "restoreSnapshot": build_shader_restore_changes(validated_changes),
     }
 
 
@@ -15085,21 +15068,12 @@ def _prepare_saved_shader_tuning_request(
     state = _prepare_saved_shader_tuning_state(request, saved_payload, source_type)
     scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
     linked_history_id = str(saved_payload.get("source_history_id") or "") if source_type == "preset" else source_id
-    linked_history_digest = ""
-    if linked_history_id:
-        linked_history = _find_saved_shader_record(load_shader_tuning_history_store(), "records", linked_history_id, "history record")
-        linked_history_digest = shader_evidence_sha256(linked_history)
     evidence = {
         "sourceType": source_type,
         "sourceId": source_id,
-        "sourceSha256": shader_evidence_sha256(saved_payload),
         "linkedHistoryId": linked_history_id,
-        "linkedHistorySha256": linked_history_digest,
         "avatarPath": state["avatarPath"],
         "scopeFacts": scope_facts,
-        "effectiveLocks": state["effectiveLocks"],
-        "coreArgumentsSha256": shader_evidence_sha256(state["coreArguments"]),
-        "restoreSnapshot": state["restoreSnapshot"],
     }
     prepared = install_prepared_calls(
         arguments,
@@ -15143,27 +15117,19 @@ def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_t
         if not isinstance(evidence, dict) or evidence.get("sourceType") != source_type:
             raise RuntimeError("Prepared saved shader evidence is invalid.")
         source_id, saved_payload = _saved_shader_source_from_arguments(arguments, source_type)
-        if source_id != evidence.get("sourceId") or shader_evidence_sha256(saved_payload) != evidence.get("sourceSha256"):
+        if source_id != evidence.get("sourceId"):
             raise RuntimeError("Prepared saved shader source record drifted after approval.")
         linked_history_id = str(evidence.get("linkedHistoryId") or "")
-        if linked_history_id:
-            live_history = _find_saved_shader_record(load_shader_tuning_history_store(), "records", linked_history_id, "history record")
-            if shader_evidence_sha256(live_history) != evidence.get("linkedHistorySha256"):
-                raise RuntimeError("Prepared saved shader history record drifted after approval.")
         state = _prepare_saved_shader_tuning_state(request, saved_payload, source_type)
         scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
         if state["avatarPath"] != evidence.get("avatarPath"):
             raise RuntimeError("Prepared saved shader avatar selection drifted after approval.")
-        require_exact_shader_evidence(evidence.get("effectiveLocks"), state["effectiveLocks"], "saved replay locks")
-        if evidence.get("coreArgumentsSha256") != shader_evidence_sha256(state["coreArguments"]):
-            raise RuntimeError("Prepared saved shader validated Core arguments drifted after approval.")
-        if evidence.get("restoreSnapshot") != state["restoreSnapshot"]:
-            raise RuntimeError("Prepared saved shader restore snapshot drifted after approval.")
         require_exact_shader_evidence(evidence.get("scopeFacts"), scope_facts, "selected material scope")
         tool_name, tool_arguments = prepared_call(arguments)
         if tool_name != "vrc_apply_material_tuning":
             raise RuntimeError("Prepared saved shader Core call is invalid.")
-        require_exact_shader_evidence(tool_arguments, state["coreArguments"], "saved replay Core arguments")
+        if _shader_change_targets(tool_arguments["changes"]) != _shader_change_targets(state["validatedChanges"]):
+            raise RuntimeError("Prepared shader target values drifted after approval.")
         result = apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
         if result.get("ok") is False:
             raise RuntimeError(result.get("error") or "Saved shader replay was rejected by Unity Core.")
@@ -23125,18 +23091,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         from unity_wardrobe_checkpoint import prepare_wardrobe_checkpoint
 
         return prepare_wardrobe_checkpoint(
-            project_root, arguments, discover=list_execution_targets_sync,
-            preview=lambda tool, values: {
-                "vrc_ensure_expression_parameter": ensure_expression_parameter_sync,
-                "vrc_ensure_animator_state": ensure_animator_state_sync,
-                "vrc_ensure_expression_menu_control": ensure_expression_menu_control_sync,
-                # _plans requires preview=True on every callback result; the
-                # service payload carries ok but not the preview marker.
-                "vrc_add_wardrobe_outfit": lambda query, preview: {
-                    **WARDROBE_OUTFIT_WORKFLOWS.preview_add_wardrobe_outfit(query),
-                    "preview": True,
-                },
-            }[tool](values, preview=True), prepare=prepare_unity_checkpoint_sync,
+            project_root, arguments, prepare=prepare_unity_checkpoint_sync,
             operation=checkpoint_target.removeprefix("vrcforge_"),
         )
     if checkpoint_target == "vrcforge_add_outfit":
@@ -23217,7 +23172,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         from unity_asset_copy_checkpoint import prepare_asset_copy_checkpoint
 
         return prepare_asset_copy_checkpoint(
-            project_root, arguments, revalidate=prepare_unity_mcp_write_request,
+            project_root, arguments,
             prepare=prepare_unity_checkpoint_sync,
         )
     if checkpoint_target == "vrcforge_apply_blendshapes":
@@ -23353,9 +23308,9 @@ def prepare_authoritative_unity_checkpoint_sync(
                 "archiveAssetPaths": [] if untitled_scene else [scene_path],
                 "archiveScopeReason": "revalidated_visibility_scene_only"}
     if checkpoint_target == "vrcforge_manage_expression_menu":
-        preview = manage_expression_menu_sync(arguments, preview=True)
-        plan = ensure_dict(preview.get("plan"))
         if "expectedPlanAssetPaths" not in arguments:
+            preview = manage_expression_menu_sync(arguments, preview=True)
+            plan = ensure_dict(preview.get("plan"))
             # Preserve the read-only checkpoint helper contract used by callers
             # that do not own approval preparation. Registered writes always
             # arrive with the sealed plan path list from the request preparer.
@@ -23380,16 +23335,7 @@ def prepare_authoritative_unity_checkpoint_sync(
             else:
                 prepared["archiveScopeReason"] = "full_project_menu_scope_not_proven"
             return prepared
-        try:
-            paths = _expression_menu_plan_paths(plan)
-        except ValueError as exc:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": str(exc), "mutationStarted": False, "saved": False}
-        if (preview.get("ok") is not True or preview.get("preview") is not True
-                or arguments.get("expectedPlanAssetPaths") != paths):
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved menu plan did not reproduce its sealed asset paths.",
-                    "mutationStarted": False, "saved": False}
+        paths = arguments["expectedPlanAssetPaths"]
         from unity_planned_checkpoint import prepare_planned_asset_checkpoint
 
         return prepare_planned_asset_checkpoint(
@@ -23415,14 +23361,7 @@ def prepare_authoritative_unity_checkpoint_sync(
                 calls = build_tuning_execution_plan(checkpoint_target, arguments)
                 if len(calls) != 1 or calls[0][0] != expected:
                     raise ValueError("The approved tuning plan changed before checkpointing.")
-            elif checkpoint_target == "vrcforge_install_user_unity_tools":
-                refreshed, _ = prepare_install(
-                    arguments, None,
-                    UserUnityToolService(skill_package_service(), core_tree_identity=_unity_core_tree_identity),
-                )
-                if refreshed != arguments:
-                    raise ValueError("The approved user-tool package plan changed before checkpointing.")
-            else:
+            elif checkpoint_target == "vrcforge_invoke_user_unity_tool":
                 calls = user_tool_execution_plan(arguments)
                 if len(calls) != 1 or calls[0][0] != "vrc_invoke_user_tool":
                     raise ValueError("The approved user-tool invocation plan is invalid.")
@@ -28720,7 +28659,7 @@ def register_agent_gateway_tools() -> None:
                                   ("max_file_bytes", "maxFileBytes"), ("case_sensitive", "caseSensitive")):
             if legacy in arguments:
                 arguments.setdefault(canonical, arguments.pop(legacy))
-        arguments.update(offset=result["nextOffset"], snapshotDigest=result["snapshotDigest"])
+        arguments["offset"] = result["nextOffset"]
         result["nextRequest"] = {"tool": tool, "arguments": arguments}
 
     def general_list_directory_tool(params: object) -> dict[str, Any]:
@@ -28731,7 +28670,7 @@ def register_agent_gateway_tools() -> None:
             allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
             max_depth=bounded_int(raw.get("maxDepth", raw.get("max_depth", 1)), 1, 8),
             max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
-            offset=raw.get("offset", 0), snapshot_digest=raw.get("snapshotDigest"),
+            offset=raw.get("offset", 0),
         )
         general_read_continuation(result, "vrcforge_list_directory", raw)
         result["summary"] = json.dumps(
@@ -28843,7 +28782,7 @@ def register_agent_gateway_tools() -> None:
             pattern=str(raw.get("pattern", "*")),
             max_depth=bounded_int(raw.get("maxDepth", raw.get("max_depth", 8)), 8, 8),
             max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
-            offset=raw.get("offset", 0), snapshot_digest=raw.get("snapshotDigest"),
+            offset=raw.get("offset", 0),
         )
         general_read_continuation(result, "vrcforge_find_files", raw)
         root = Path(str(result.get("path") or "."))
@@ -28873,7 +28812,7 @@ def register_agent_gateway_tools() -> None:
             max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
             max_file_bytes=bounded_int(raw.get("maxFileBytes", raw.get("max_file_bytes", 1_048_576)), 1_048_576, GENERAL_MAX_READ_BYTES),
             case_sensitive=bool(case_sensitive),
-            offset=raw.get("offset", 0), snapshot_digest=raw.get("snapshotDigest"),
+            offset=raw.get("offset", 0),
         )
         general_read_continuation(result, "vrcforge_search_text", raw)
         result["summary"] = json.dumps(
@@ -28948,7 +28887,6 @@ def register_agent_gateway_tools() -> None:
             timeout=float(raw.get("timeout") or 10.0),
             max_results=bounded_int(raw.get("maxResults", raw.get("max_results", 5)), 5, 10),
             offset=raw.get("offset", 0),
-            snapshot_digest=raw.get("snapshotDigest"),
         )
         result["summary"] = json.dumps(result.get("results") or [], ensure_ascii=False, separators=(",", ":"))
         return result

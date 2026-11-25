@@ -37,6 +37,10 @@ def test_upload_schema_binds_account_and_pipeline_without_aggregate_digest() -> 
     assert "readinessDigest" not in schema["required"] and "readinessDigest" not in schema["properties"]
     keys = {"expectedSdkUserId": "usr_owner", "expectedCurrentPipelineId": "avtr_original"}
     assert keys.keys() <= set(schema["required"])
+    from pathlib import Path
+    core = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/VrchatBuildTestTool.cs").read_text(encoding="utf8")
+    assert "The upload thumbnail changed after readiness was inspected." not in core
+    assert 'RequireExact(raw, "expectedSdkUserId"' in core and 'RequireExactAllowEmpty(raw, "expectedCurrentPipelineId"' in core
     assert dashboard_server._avatar_upload_core_request(keys) == keys
     assert "SDK user" in dashboard_server._with_avatar_upload_readiness_cause(
         readiness_payload(ready=True, blockers=[]))["nextAction"]

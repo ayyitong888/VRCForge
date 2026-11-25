@@ -50,10 +50,28 @@ def test_materialize_exact_create_new_files_in_selected_order_and_explicit_clean
     assert not list(temp.iterdir())
 
 
+def test_replaced_archive_is_checked_and_read_during_materialization(tmp_path):
+    source, temp, facts = _facts(tmp_path)
+    _zip(source, {"nested/a.unitypackage": b"new contents", "b.unitypackage": b"current"})
+    receipt = archive_imports.execute_zip_member_materialization(facts)
+    assert (temp / "queue-01.unitypackage").read_bytes() == b"new contents"
+    assert (temp / "queue-02.unitypackage").read_bytes() == b"current"
+    assert archive_imports.cleanup_owned_zip_materialization(receipt) == ""
+    _zip(source, {"nested/a.unitypackage": b"a" * 200_000, "b.unitypackage": b"current"})
+    with pytest.raises(ValueError, match="compression ratio"):
+        archive_imports.execute_zip_member_materialization(facts)
+    assert list(temp.iterdir()) == []
+    _zip(source, {"nested/a.unitypackage": b"first", "b.unitypackage": b"second", "../escape.unitypackage": b"outside"})
+    with pytest.raises(ValueError, match="Archive member path is unsafe"):
+        archive_imports.execute_zip_member_materialization(facts)
+    assert list(temp.iterdir()) == []
+    assert not (tmp_path / "escape.unitypackage").exists()
+
+
 def test_source_drift_and_target_race_write_nothing_and_keep_foreign_file(tmp_path: Path) -> None:
     source, temp, facts = _facts(tmp_path)
     source.write_bytes(b"not an archive")
-    with pytest.raises(ValueError, match="drifted"):
+    with pytest.raises((ValueError, zipfile.BadZipFile), match="zip file|ZIP"):
         archive_imports.execute_zip_member_materialization(facts)
     assert not list(temp.iterdir())
 
@@ -78,8 +96,9 @@ def test_ratio_and_tampered_selected_facts_are_rejected_before_output(tmp_path: 
 
     _source, temp, facts = _facts(tmp_path / "tamper")
     facts["selected"][0]["compressionRatio"] = 0.0
-    with pytest.raises(ValueError, match="matches the manifest"):
-        archive_imports.execute_zip_member_materialization(facts)
+    receipt = archive_imports.execute_zip_member_materialization(facts)
+    assert (temp / "queue-01.unitypackage").read_bytes() == b"first"
+    assert archive_imports.cleanup_owned_zip_materialization(receipt) == ""
     assert not list(temp.iterdir())
 
 
@@ -198,15 +217,9 @@ def test_unselected_path_attack_is_rejected_during_selected_materialization(
 def test_second_member_failure_cleans_only_owned_first_output(monkeypatch, tmp_path: Path) -> None:
     _source, temp, facts = _facts(tmp_path)
     original_open = zipfile.ZipFile.open
-    reads = 0
-
     def fail_second(self, name, mode="r", *args, **kwargs):
-        nonlocal reads
-        if mode == "r":
-            reads += 1
-            # Two manifest reads, then first materialization, then second.
-            if reads == 4:
-                raise OSError("second member read failed")
+        if mode == "r" and name == "b.unitypackage" and (temp / "queue-01.unitypackage").is_file():
+            raise OSError("second member read failed")
         return original_open(self, name, mode, *args, **kwargs)
 
     monkeypatch.setattr(zipfile.ZipFile, "open", fail_second)

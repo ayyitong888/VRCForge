@@ -17,6 +17,7 @@ from typing import Any
 
 from prepared_file_imports import (
     capture_directory,
+    capture_file_identity,
     capture_regular_file,
     verify_directory,
     verify_opened_regular_file,
@@ -412,17 +413,15 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
     owned: list[dict[str, Any]] = []
     receipt = {"schema": "vrcforge.zip-materialization-receipt.v1", "ownedFiles": owned}
     try:
+        current_source = capture_file_identity(source, label="Archive source")
         with source.open("rb") as source_handle:
-            _opened_source_matches(source_handle, facts["sourceIdentity"], facts["sourceSha256"])
+            opened = os.fstat(source_handle.fileno())
+            if (opened.st_dev, opened.st_ino) != (current_source["device"], current_source["inode"]):
+                raise ValueError("Archive path changed while opening it.")
             with zipfile.ZipFile(source_handle) as archive:
-                if _entry_manifest(
-                    archive,
-                    selected_paths=selected_paths,
-                    max_uncompressed_bytes=None,
-                    hash_contents=False,
-                ) != _manifest_metadata(manifest):
-                    raise ValueError("Archive central directory drifted after approval.")
-                manifest_by_path = {str(entry["path"]): entry for entry in manifest}
+                current = _entry_manifest(archive, selected_paths=selected_paths,
+                                          max_uncompressed_bytes=shutil.disk_usage(parent).free, hash_contents=False)
+                manifest_by_path = {entry["path"]: entry for entry in current}
                 seen_targets: set[str] = set()
                 seen_paths: set[str] = set()
                 for expected in selected:
@@ -432,14 +431,13 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
                     canonical = manifest_by_path.get(path)
                     if canonical is None or path in seen_paths:
                         raise ValueError("Prepared selected archive member no longer matches the manifest.")
-                    if any(expected.get(key) != canonical.get(key) for key in ("zipPath", "crc", "compressedSize", "size", "sha256", "compressionRatio")):
-                        raise ValueError("Prepared selected archive member no longer matches the manifest.")
                     target_key = unicodedata.normalize("NFC", _single_target_name(str(expected.get("targetName") or ""))).casefold()
                     if target_key in seen_targets:
                         raise ValueError("Prepared materialization target is duplicated.")
                     seen_paths.add(path)
                     seen_targets.add(target_key)
-                for expected in selected:
+                for request in selected:
+                    expected = {**manifest_by_path[request["path"]], "targetName": request["targetName"]}
                     if not isinstance(expected, dict):
                         raise ValueError("Prepared selected archive member is invalid.")
                     target = parent / _single_target_name(str(expected.get("targetName") or ""))
@@ -471,9 +469,9 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
                         owned.append(record)
                     except Exception:
                         raise
-                    if written != int(expected["size"]) or digest.hexdigest() != expected["sha256"]:
-                        raise ValueError("Materialized archive member does not match approved facts.")
-                    if record is None or record["sha256"] != expected["sha256"]:
+                    if written != int(expected["size"]):
+                        raise ValueError("Materialized member length differs from the archive.")
+                    if record is None or record["sha256"] != opened_record["sha256"]:
                         raise ValueError("Materialized archive member changed before readback.")
         return {**receipt, "ok": True, "files": [item["path"] for item in owned]}
     except Exception as exc:

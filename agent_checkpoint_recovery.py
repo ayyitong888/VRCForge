@@ -59,7 +59,6 @@ from agent_gateway import (
     utc_now_iso,
 )
 from checkpoint_storage_baseline import measure_checkpoint_storage, verify_duplicate_candidates
-from file_change_time import file_change_time_ns
 
 RESTORE_ATTEMPT_LIMIT = 3
 
@@ -94,21 +93,6 @@ class _LocalStateRestoreRecoveryError(RuntimeError):
         self.recovery_paths = tuple(recovery_paths)
         rendered = ", ".join(str(path) for path in self.recovery_paths)
         super().__init__(f"{message}; recovery data remains at: {rendered}")
-
-
-@dataclass(frozen=True, slots=True)
-class _LocalStateFileEvidence:
-    metadata: tuple[int, int, int, int, int | None]
-    sha256: str
-    crc: int | None
-
-    @staticmethod
-    def identify(path: Path, metadata: os.stat_result) -> tuple[int, int, int, int, int | None]:
-        return (metadata.st_size, metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, file_change_time_ns(path, metadata))
-
-    @property
-    def size(self) -> int:
-        return self.metadata[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +155,6 @@ class AgentCheckpointRecoveryService:
         "_checkpoint_project_root_resolver",
         "_checkpoint_restore_handler",
         "_checkpoint_restore_prepare_handler",
-        "_local_state_preview",
         "_ports",
         "_project_chat_checkpoint_lock",
         "_scene_precision_rollback_handler",
@@ -191,7 +174,6 @@ class AgentCheckpointRecoveryService:
         self._checkpoint_restore_prepare_handler: Callable[..., dict[str, Any]] | None = None
         self._checkpoint_restore_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
         self._scene_precision_rollback_handler: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None
-        self._local_state_preview: tuple[str, dict[str, _LocalStateFileEvidence]] | None = None
 
     @contextmanager
     def _scan_mutation(self, project_root: Any, reason: str) -> Iterator[None]:
@@ -975,15 +957,6 @@ class AgentCheckpointRecoveryService:
                     "checkpointId": checkpoint_id,
                     "recoveryId": str(recovery.get("id") or ""),
                     "preview": False,
-                    **(
-                        {
-                            "currentStateDigest": str(
-                                checkpoint_preview.get("currentStateDigest") or ""
-                            )
-                        }
-                        if checkpoint_preview.get("currentStateDigest")
-                        else {}
-                    ),
                 },
             },
             "manualResolveRequest": {
@@ -1765,6 +1738,7 @@ class AgentCheckpointRecoveryService:
                 checkpoint,
                 restore_params,
                 internal_restore_prepare=prepared_for_restore,
+                local_safety_backup=recovery_update.get("safetyBackup"),
             )
         safety = recovery_update.get("safetyBackup") if recovery_safety_required and recovery else None
         if isinstance(safety, dict):
@@ -1944,6 +1918,7 @@ class AgentCheckpointRecoveryService:
         params: dict[str, Any],
         *,
         internal_restore_prepare: dict[str, Any] | None = None,
+        local_safety_backup: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         from checkpoint_unity_evidence import checkpoint_core_error, record_unity_recovery_evidence
 
@@ -1996,14 +1971,7 @@ class AgentCheckpointRecoveryService:
             payload = (
                 self._restore_project_chat_checkpoint(checkpoint)
                 if checkpoint.get("strategy") == "project_chat_archive"
-                else self._restore_local_state_checkpoint(
-                    checkpoint,
-                    expected_current_state_digest=str(
-                        params.get("current_state_digest")
-                        or params.get("currentStateDigest")
-                        or ""
-                    ),
-                )
+                else self._restore_local_state_checkpoint(checkpoint, safety_backup=local_safety_backup)
             )
         elif scene_precision_restore:
             payload = self._restore_scene_precision_checkpoint(checkpoint)
@@ -2905,9 +2873,7 @@ class AgentCheckpointRecoveryService:
                 }
                 for name in archived:
                     self._validate_local_state_archive_member(name)
-            current_state_digest, evidence = self._inspect_current_local_state(include_crc=True)
-            self._local_state_preview = (current_state_digest, evidence)
-            current = {name: (item.size, item.crc) for name, item in evidence.items()}
+            current = self._inspect_current_local_state()
             changed = [f"M\t{name}" for name in sorted(archived.keys() & current.keys()) if archived[name] != current[name]]
             changed.extend(f"D\t{name}" for name in sorted(archived.keys() - current.keys()))
             changed.extend(f"A\t{name}" for name in sorted(current.keys() - archived.keys()))
@@ -2916,7 +2882,6 @@ class AgentCheckpointRecoveryService:
                 "checkpoint": checkpoint,
                 "changedFiles": changed,
                 "workingTreeStatus": changed,
-                "currentStateDigest": current_state_digest,
                 "rollbackCoverageAudit": self._build_checkpoint_rollback_coverage_audit(checkpoint, phase="preview"),
                 "error": "",
             }
@@ -3148,16 +3113,9 @@ class AgentCheckpointRecoveryService:
         return ([r["name"] for r in records if r["stage"] is not None],
                 [r["name"] for r in records if r["stage"] is None])
 
-    def _restore_local_state_checkpoint(
-        self,
-        checkpoint: dict[str, Any],
-        expected_current_state_digest: str = "",
-    ) -> dict[str, Any]:
+    def _restore_local_state_checkpoint(self, checkpoint, *, safety_backup=None) -> dict[str, Any]:
         with self._ports.state.skill_package_write_lock, self._ports.skills.write_lock:
-            return self._restore_local_state_checkpoint_locked(
-                checkpoint,
-                expected_current_state_digest=expected_current_state_digest,
-            )
+            return self._restore_local_state_checkpoint_locked(checkpoint, safety_backup=safety_backup)
 
     def _validated_local_state_restore_members(
         self,
@@ -3511,38 +3469,7 @@ class AgentCheckpointRecoveryService:
                 list(dict.fromkeys(cleanup_failures)),
             )
 
-    def _restore_local_state_checkpoint_locked(
-        self,
-        checkpoint: dict[str, Any],
-        *,
-        expected_current_state_digest: str,
-    ) -> dict[str, Any]:
-        if re.fullmatch(r"[0-9a-f]{64}", expected_current_state_digest) is None:
-            return {
-                "ok": False,
-                "checkpoint": checkpoint,
-                "status": "current_state_digest_required",
-                "error": "currentStateDigest from the restore preview is required.",
-            }
-        try:
-            preview = self._local_state_preview
-            previous = preview[1] if preview and preview[0] == expected_current_state_digest else None
-            current_state_digest, current = self._inspect_current_local_state(previous=previous)
-        except Exception as exc:  # noqa: BLE001 - validation must fail before staging.
-            return {
-                "ok": False,
-                "checkpoint": checkpoint,
-                "status": "current_state_unavailable",
-                "error": f"Local state could not be verified before restore: {exc}",
-            }
-        if current_state_digest != expected_current_state_digest:
-            return {
-                "ok": False,
-                "checkpoint": checkpoint,
-                "status": "current_state_changed",
-                "currentStateDigest": current_state_digest,
-                "error": "currentStateDigest no longer matches local skill state; preview and approve again.",
-            }
+    def _restore_local_state_checkpoint_locked(self, checkpoint, *, safety_backup=None) -> dict[str, Any]:
         archive_path = self._resolve_checkpoint_archive_path(checkpoint, "local_state_archive")
         roots = self._local_state_checkpoint_roots()
         state_roots = {
@@ -3565,24 +3492,31 @@ class AgentCheckpointRecoveryService:
                     target_root = root.resolve()
                     if not is_path_within(target_root, app_state_root):
                         raise ValueError(f"Unsafe local state restore root: {target_root}")
+                if safety_backup is None:
+                    safety_backup = self._create_local_state_checkpoint_locked({
+                        "id": "restore_safety_" + secrets.token_hex(12),
+                        "schema": "vrcforge.checkpoint.v1", "createdAt": utc_now_iso(),
+                        "projectRoot": checkpoint.get("projectRoot", ""), "targetTool": "vrcforge_restore_checkpoint",
+                        "safetyBackupForCheckpointId": checkpoint["id"],
+                        "reason": "Current local skill state before checkpoint restore.",
+                    })
+                    if not safety_backup.get("ok"):
+                        return {"ok": False, "checkpoint": checkpoint, "status": "restore_safety_backup_failed",
+                                "error": safety_backup.get("error"), "safetyBackup": safety_backup}
                 records, restored = self._stage_local_state_restore(
                     archive,
                     roots,
                     members,
                     expected_exists,
                 )
-            deleted = [
-                name
-                for scope in roots
-                for name in sorted(current)
-                if name == scope or name.startswith(scope + "/")
-            ]
-            self._local_state_preview = None
+            with zipfile.ZipFile(safety_backup["archivePath"]) as before:
+                deleted = sorted(row.filename for row in before.infolist() if not row.is_dir())
             self._publish_local_state_restore(records)
 
             return {
                 "ok": True,
                 "checkpoint": checkpoint,
+                "safetyBackup": safety_backup,
                 "restoredArchive": str(archive_path),
                 "restoredFileCount": len(restored),
                 "restoredFiles": restored,
@@ -3999,109 +3933,25 @@ class AgentCheckpointRecoveryService:
             "skills": self._ports.skills.user_skills_dir(),
         }
 
-    def _inspect_current_local_state(
-        self, *, include_crc: bool = False, previous: dict[str, _LocalStateFileEvidence] | None = None,
-    ) -> tuple[str, dict[str, _LocalStateFileEvidence]]:
-        """Bind restore to the current trees and collect ZIP comparison data for preview."""
-
-        roots = self._local_state_checkpoint_roots()
-        root_rows: list[list[Any]] = []
-        entry_rows: list[list[Any]] = []
-        files: dict[str, _LocalStateFileEvidence] = {}
-        for scope, root in sorted(roots.items()):
-            exists = os.path.lexists(root)
-            if exists and (_path_is_link_like(root) or not root.is_dir()):
-                raise ValueError(
-                    f"Local state root is not a regular directory: {root}"
-                )
-            root_rows.append([scope, str(root.absolute()), exists])
-            if not exists:
-                continue
-            pending: list[tuple[Path, PurePosixPath]] = [
-                (root, PurePosixPath("."))
-            ]
-            while pending:
-                directory, relative_directory = pending.pop()
-                children = sorted(
-                    directory.iterdir(),
-                    key=lambda path: (path.name.casefold(), path.name),
-                )
-                for child in children:
-                    if _path_is_link_like(child):
-                        raise ValueError(
-                            f"Local state contains a linked path: {child}"
-                        )
-                    relative = (
-                        PurePosixPath(child.name)
-                        if relative_directory == PurePosixPath(".")
-                        else relative_directory / child.name
-                    )
-                    relative_text = relative.as_posix()
-                    if child.is_dir():
-                        entry_rows.append([scope, "directory", relative_text])
-                        pending.append((child, relative))
-                        continue
-                    if not child.is_file():
-                        raise ValueError(
-                            f"Local state contains a non-regular path: {child}"
-                        )
-                    before = child.stat(follow_symlinks=False)
-                    identity = _LocalStateFileEvidence.identify(child, before)
-                    file_name = f"{scope}/{relative_text}"
-                    evidence = previous.get(file_name) if previous is not None else None
-                    if before.st_ino and identity[-1] is not None and evidence is not None and evidence.metadata == identity:
-                        files[file_name] = evidence
-                        entry_rows.append([scope, "file", relative_text, before.st_size, evidence.sha256])
-                        continue
-                    file_digest = hashlib.sha256()
-                    consumed = 0
-                    crc = 0 if include_crc else None
-                    with child.open("rb") as stream:
-                        while chunk := stream.read(1024 * 1024):
-                            consumed += len(chunk)
-                            file_digest.update(chunk)
-                            if crc is not None:
-                                crc = zlib.crc32(chunk, crc)
-                    after = child.stat(follow_symlinks=False)
-                    if (
-                        consumed != before.st_size
-                        or _LocalStateFileEvidence.identify(child, after) != identity
-                    ):
-                        raise ValueError(
-                            f"Local state changed while being verified: {child}"
-                        )
-                    evidence = _LocalStateFileEvidence(identity, file_digest.hexdigest(), crc)
-                    files[file_name] = evidence
-                    entry_rows.append(
-                        [
-                            scope,
-                            "file",
-                            relative_text,
-                            consumed,
-                            evidence.sha256,
-                        ]
-                    )
-        payload = {
-            "roots": root_rows,
-            "entries": sorted(
-                entry_rows,
-                key=lambda row: (
-                    str(row[0]),
-                    str(row[2]).casefold(),
-                    str(row[2]),
-                    str(row[1]),
-                ),
-            ),
-        }
-        state_digest = hashlib.sha256(
-            json.dumps(
-                payload,
-                ensure_ascii=False,
-                separators=(",", ":"),
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest()
-        return state_digest, files
+    def _inspect_current_local_state(self) -> dict[str, tuple[int, int]]:
+        current = {}
+        for scope, root in self._local_state_checkpoint_roots().items():
+            if os.path.lexists(root) and (_path_is_link_like(root) or not root.is_dir()):
+                raise ValueError(f"Local state root is not a regular directory: {root}")
+            for path in root.rglob("*"):
+                if _path_is_link_like(path):
+                    raise ValueError(f"Local state contains a linked path: {path}")
+                if path.is_dir():
+                    continue
+                if not path.is_file():
+                    raise ValueError(f"Local state contains a non-regular path: {path}")
+                size, crc = 0, 0
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        size += len(block)
+                        crc = zlib.crc32(block, crc)
+                current[f"{scope}/{path.relative_to(root).as_posix()}"] = (size, crc)
+        return current
 
     def _validate_local_state_archive_member(self, name: str) -> None:
         text = str(name or "").replace("\\", "/")

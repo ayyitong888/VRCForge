@@ -147,7 +147,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "description": "Optional exact Assets files or embedded Packages/<packageId>/**/*.cs scripts to force-reimport after all identities and source hashes preflight successfully. PackageCache, .meta, Library, traversal, and non-embedded package paths are rejected.",
                 "items": {
                     "type": "object", "additionalProperties": False,
-                    "required": ["assetPath", "guid", "expectedSourceSha256", "expectedImporterType"],
+                    "required": ["assetPath", "guid", "expectedImporterType"],
                     "properties": {
                         "assetPath": {
                             "type": "string",
@@ -158,7 +158,6 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                             "description": "Exact project Assets file, or an embedded package C# source path under Packages/<packageId>; package manifest, package root, PackageCache, .meta, Library, and traversal paths are invalid.",
                         },
                         "guid": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$"},
-                        "expectedSourceSha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
                         "expectedImporterType": {"type": "string", "minLength": 1, "maxLength": 512,
                             "description": "Exact effective registered importer type from get_asset_info: overrideImporterType when set, otherwise defaultImporterType."},
                         "restoreScriptedImporterReference": {

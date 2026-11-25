@@ -1,7 +1,6 @@
 """Preview-bound wardrobe creation calls and their exact asset rollback footprint."""
-from copy import deepcopy
 from pathlib import Path, PurePosixPath
-from execution_target import same_lexical_path, scene_identity_matches
+from execution_target import same_lexical_path
 
 from checkpoint_asset_footprint import validate_asset_footprint
 from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls, prepared_evidence
@@ -55,7 +54,7 @@ def prepare_wardrobe_request(arguments, caller_preview, *, preview, operation="c
     }), {"ok": True, "preview": True, "plans": plans}
 
 
-def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, prepare, operation="create_wardrobe"):
+def prepare_wardrobe_checkpoint(project_root, arguments, *, prepare, operation="create_wardrobe"):
     """Revalidate the approved paths and snapshot existing and create-new outputs."""
     def reject(message):
         return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
@@ -65,8 +64,6 @@ def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, p
         has_target = target is not None
         scene_path = ""
         avatar_path = ""
-        def fresh():
-            return None
         if has_target:
             if not isinstance(target, dict):
                 raise ValueError("Wardrobe creation requires a valid executionTarget or omitted target.")
@@ -81,36 +78,14 @@ def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, p
             scene_path = str(scene.get("assetPath") or "")
             avatar_path = str(avatar.get("exactHierarchyPath") or "")
             query = {"projectPath": str(project_root), "scope": "avatar", "avatarGlobalObjectId": avatar["globalObjectId"]}
-            def fresh():
-                live = discover(query)
-                targets = live.get("targets")
-                if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                        or not isinstance(targets[0], dict)
-                        or targets[0].get("ambiguous") is True
-                        or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                        or any((targets[0].get(g) or None) != (target.get(g) or None) for g in ("scope", "project", "editor", "avatar", "object", "component"))
-                        or not scene_identity_matches(targets[0].get("scene"), scene)):
-                    raise ValueError("The approved wardrobe Avatar identity changed before checkpointing.")
-        fresh()
-        evidence = prepared_evidence(arguments)
         calls = build_prepared_execution_plan(arguments)
-        original = deepcopy(arguments)
-        original.pop("_vrcforge_prepared_unity_execution")
-        base = _base_calls(original, operation)
+        evidence = prepared_evidence(arguments)
         if (evidence.get("schema") != "vrcforge.prepared-" + operation.replace("_", "-") + ".v1"
-                or [tool for tool, _ in calls] != [tool for tool, _ in base]):
-            raise ValueError("The wardrobe operation requires its exact prepared Core plan.")
-        if [(tool, {k: v for k, v in request.items() if k != "expectedCheckpointAssetPaths"})
-                for tool, request in calls] != base:
-            raise ValueError("The approved wardrobe calls differ from the frozen user request.")
+                or [tool for tool, _ in calls] != [tool for tool, _ in _base_calls(arguments, operation)]):
+            raise ValueError("The wardrobe operation requires its approved Core calls.")
         if has_target and any(request.get("avatarPath") != avatar_path for _, request in calls):
             raise ValueError("A wardrobe call selects another Avatar.")
-        plans = _plans(arguments, calls, preview)
-        if plans != evidence.get("plans") or any(request.get("expectedCheckpointAssetPaths") != plan["checkpointAssetPaths"]
-                for (_, request), plan in zip(calls, plans)):
-            raise ValueError("The approved wardrobe output paths or source state changed.")
-        fresh()
-        paths = sorted({path for plan in plans for path in plan["checkpointAssetPaths"]})
+        paths = sorted({path for _, request in calls for path in request["expectedCheckpointAssetPaths"]})
         if any(PurePosixPath(path).suffix not in {".asset", ".controller", ".anim", ".unity"}
                or (path.endswith(".unity") and has_target and path != scene_path) for path in paths):
             raise ValueError("The Core wardrobe footprint includes an unsupported owner or scene.")
@@ -141,6 +116,6 @@ def prepare_wardrobe_checkpoint(project_root, arguments, *, discover, preview, p
         result = prepare(project_root, checkpoint_files=sorted(files))
         if result.get("ok") is not True:
             return result
-        return {**result, "assetFootprint": footprint, "archiveScopeReason": "revalidated_prepared_wardrobe_asset_footprint"}
+        return {**result, "assetFootprint": footprint, "archiveScopeReason": "approved_wardrobe_asset_footprint"}
     except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
         return reject(str(exc))

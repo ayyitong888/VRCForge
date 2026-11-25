@@ -120,17 +120,6 @@ def preferences() -> dict:
         "crossPlatformEquivalent": False,
         "localAppDataAccessed": False,
     }
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.PREFERENCE_SCHEMA,
-        value["compressorPresent"],
-        value["compressorValue"],
-        value["alignMobilePresent"],
-        value["alignMobileValue"],
-        value["buildTarget"],
-        value["platformScope"],
-        value["crossPlatformEquivalent"],
-        value["localAppDataAccessed"],
-    )
     return value
 
 
@@ -238,20 +227,6 @@ def manifest(*, staged: bool) -> dict:
         value["finalEnumerationVerified"],
     )
     return value
-
-
-def refresh_preference_receipt(value: dict) -> None:
-    value["receiptDigest"] = bitpack._sha256_framed(
-        bitpack.PREFERENCE_SCHEMA,
-        value["compressorPresent"],
-        value["compressorValue"],
-        value["alignMobilePresent"],
-        value["alignMobileValue"],
-        value["buildTarget"],
-        value["platformScope"],
-        value["crossPlatformEquivalent"],
-        value["localAppDataAccessed"],
-    )
 
 
 def refresh_behavior_evidence_receipt(value: dict) -> None:
@@ -927,7 +902,6 @@ def test_preview_rejects_canonically_reframed_nonautomatic_preference() -> None:
             "compressorMode": "explicit-automatic",
         }
     )
-    refresh_preference_receipt(payload["preferences"])
     payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ParameterBitPackingError, match="compressorValue"):
@@ -938,7 +912,6 @@ def test_preview_rejects_canonically_reframed_mobile_target_claim() -> None:
     payload = preview_payload()
     payload["preferences"]["buildTarget"] = "Android"
     payload["platformProof"]["buildTarget"] = "Android"
-    refresh_preference_receipt(payload["preferences"])
     payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ParameterBitPackingError, match="desktop build target"):

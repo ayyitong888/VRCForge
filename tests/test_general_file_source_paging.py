@@ -16,15 +16,13 @@ def test_all_pages_equal_independent_expected_rows(tmp_path, tool, key):
                 [{"name": path.name, "path": str(path), "type": "file", "size": path.stat().st_size} for path in paths]
                 if key == "entries" else [{"path": str(path), "name": path.name} for path in paths])
     args = (tmp_path, "needle") if key == "matches" else (tmp_path,)
-    rows, offset, digest = [], 0, None
+    rows, offset = [], 0
     while True:
-        result = tool(*args, allowed_roots=[tmp_path], max_count=2, offset=offset, snapshot_digest=digest)
+        result = tool(*args, allowed_roots=[tmp_path], max_count=2, offset=offset)
         assert result["offset"] == offset and result["totalCount"] == len(expected)
         assert len(result[key]) <= 2
         assert result["truncated"] == result["hasMore"]
-        if digest:
-            assert result["snapshotDigest"] == digest
-        digest = result["snapshotDigest"]
+        assert "snapshotDigest" not in result
         rows.extend(result[key])
         if not result["hasMore"]:
             assert result["nextOffset"] is None
@@ -35,13 +33,17 @@ def test_all_pages_equal_independent_expected_rows(tmp_path, tool, key):
 
 
 @pytest.mark.parametrize("tool", [list_directory, find_files, search_text])
-def test_changed_source_rejects_continuation(tmp_path, tool):
+def test_changed_source_returns_current_page(tmp_path, tool):
     (tmp_path / "a.txt").write_text("needle\nneedle", encoding="utf-8")
     args = (tmp_path, "needle") if tool is search_text else (tmp_path,)
     first = tool(*args, allowed_roots=[tmp_path], max_count=1)
     (tmp_path / "b.txt").write_text("needle", encoding="utf-8")
-    with pytest.raises(ValueError, match="snapshot.*changed"):
-        tool(*args, allowed_roots=[tmp_path], max_count=1, offset=1, snapshot_digest=first["snapshotDigest"])
+    initial = 2 if tool is search_text else 1
+    assert first["totalCount"] == initial and "snapshotDigest" not in first
+    page = tool(*args, allowed_roots=[tmp_path], max_count=1, offset=initial)
+    key = "matches" if tool is search_text else "files" if tool is find_files else "entries"
+    assert page["totalCount"] == initial + 1 and page[key][0]["path"] == str(tmp_path / "b.txt")
+
 
 
 def test_search_reaches_match_after_many_nonmatching_files(tmp_path):
@@ -61,7 +63,7 @@ def test_zero_limit_and_past_end_do_not_offer_nonprogress_page(tmp_path, tool, k
     zero = tool(*args, allowed_roots=[tmp_path], max_count=0)
     assert zero[key] == [] and zero["totalCount"] == 1
     assert zero["hasMore"] and zero["truncated"] and zero["nextOffset"] is None
-    final = tool(*args, allowed_roots=[tmp_path], offset=10, snapshot_digest=zero["snapshotDigest"])
+    final = tool(*args, allowed_roots=[tmp_path], offset=10)
     assert final[key] == [] and final["hasMore"] is False and final["nextOffset"] is None
     for bad in (-1, True, 1.5):
         with pytest.raises(ValueError, match="offset"):
@@ -74,7 +76,7 @@ def test_search_pages_keep_privacy_and_incomplete_resource_truth(tmp_path):
     (tmp_path / "large.txt").write_text("needle" * 100, encoding="utf-8")
     first = search_text(tmp_path, "needle", allowed_roots=[tmp_path], max_count=1, max_file_bytes=100)
     last = search_text(tmp_path, "needle", allowed_roots=[tmp_path], max_count=1, max_file_bytes=100,
-                       offset=first["nextOffset"], snapshot_digest=first["snapshotDigest"])
+                       offset=first["nextOffset"])
     assert last["hasMore"] is False and last["truncated"] is True
     assert first["skipped_resource_limit"] == last["skipped_resource_limit"] == 1
     assert first["skipped_binary"] == last["skipped_binary"] == 1

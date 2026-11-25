@@ -228,7 +228,7 @@ namespace VRCForge.Editor {
    AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,new UnityEditor.AssetImporters.ImportLog{id=77,name="Import Logs",hideFlags=HideFlags.HideInHierarchy}};
    var logListing=Run(Request())["objectListing"] as JObject;
    Check(logListing!=null&&logListing["total"].Value<int>()==2&&logListing["objects"].Any(x=>x["instanceId"].Value<int>()==77&&x["includedInCopyLayout"]?.Value<bool>()==false&&x["exclusionReason"]?.Value<string>()=="unity_import_diagnostic"),"public listing retains ImportLog with precise scope annotation");
-   Check(logListing!=null&&logListing["objectLayoutScope"]?.Value<string>()=="authoring_objects_excluding_unity_import_logs"&&logListing["allObjectLayoutDigest"]!=null&&logListing["allObjectLayoutDigest"].Value<string>()!=logListing["objectLayoutDigest"].Value<string>()&&logListing["objects"].Count(x=>x["includedInCopyLayout"].Value<bool>())==1,"full raw digest preserved separately from copy authoring digest");
+   Check(logListing!=null&&logListing["objectLayoutScope"]?.Value<string>()=="authoring_objects_excluding_unity_import_logs"&&logListing["allObjectLayoutDigest"]==null&&logListing["objectLayoutDigest"]==null&&logListing["objects"].Count(x=>x["includedInCopyLayout"].Value<bool>())==1,"returned rows distinguish authoring and import-log objects");
    q=new JObject{["assetPath"]="Assets/a.prefab",["includeRendererMaterials"]=true,["rendererLimit"]=2};
    Check(Run(q)["ok"]?.Value<bool>()==false&&GameObject.Enumerations==0,"non-prefab rejects renderer inspection");
    var root=new GameObject{name="Root"};var a=new GameObject{name="Shoes"};var b=new GameObject{name="Shoes"};a.transform.parent=root.transform;b.transform.parent=root.transform;b.transform.siblingIndex=1;

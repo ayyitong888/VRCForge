@@ -70,6 +70,17 @@ def preview_payload(*, generated_root_exists: bool = True) -> dict:
     return payload
 
 
+def test_copy_preview_accepts_only_guid_and_paths_for_existing_folders():
+    payload = preview_payload()
+    for key in ("fileIdentity", "metaIdentity"):
+        payload["source"].pop(key)
+    for key in ("generatedRootIdentity", "anchorFolderIdentity", "parentFolderIdentity"):
+        payload["target"].pop(key)
+    canonical, approval = bind_authoritative_preview(wrapper(), payload)
+    assert canonical["arguments"]["expectedSourceGuid"] == payload["source"]["guid"]
+    assert approval["target"]["assetPath"] == payload["target"]["assetPath"]
+
+
 def wrapper() -> dict:
     return build_wrapper_arguments(
         {
@@ -302,7 +313,7 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
     assert "overwrite is not supported" in tool
     assert 'internal const string GeneratedRoot = "Assets/VRCForgeGenerated";' in tool
     assert '".mat",' in tool
-    assert "ValidateGeneratedSourceType(sourcePath, sourceType.FullName ?? sourceType.Name)" in tool
+    assert "SourceMainAssetType = sourceType.FullName ?? sourceType.Name" in tool
 
 
 def test_external_copy_handler_binds_the_exact_core_execution_plan() -> None:
@@ -474,7 +485,7 @@ def test_classified_destination_binds_parent_identity_without_renaming() -> None
 @pytest.mark.parametrize("field,value", [
     ("parentFolderPath", "Assets/VRCForgeGenerated/Other"),
     ("parentFolderGuid", ""),
-    ("parentFolderIdentity", ""),
+    ("parentFolderGuid", "invalid"),
 ])
 def test_generated_copy_preview_rejects_unbound_destination_parent(field: str, value: str) -> None:
     payload = preview_payload()
@@ -539,7 +550,6 @@ def test_generated_animation_copy_binds_and_verifies_exact_identity(extension, t
 
 
 @pytest.mark.parametrize("path", [
-    f"{GENERATED_ROOT}/Unknown.asset", f"{GENERATED_ROOT}/Script.cs",
     "Assets/VRCForge/Generated/Legacy.anim", f"{GENERATED_ROOT}/../A.anim",
     f"{GENERATED_ROOT}/Folder/", "Packages/Other/A.anim",
 ])
@@ -549,12 +559,18 @@ def test_source_policy_rejects_unsupported_generated_assets(path):
         _source_path(path)
 
 
-def test_generated_source_type_cannot_be_spoofed_by_extension():
+@pytest.mark.parametrize("path", [f"{GENERATED_ROOT}/Unknown.asset", f"{GENERATED_ROOT}/Script.cs"])
+def test_generated_source_accepts_project_asset_types(path):
+    from project_asset_copy import _source_path
+    assert _source_path(path) == path
+
+
+def test_generated_copy_keeps_destination_extension():
     payload = preview_payload()
     payload["source"].update(assetPath=f"{GENERATED_ROOT}/Avatar/Fake.anim", mainAssetType="Untrusted.ScriptableAsset")
     request = wrapper()
     request["arguments"]["sourceAssetPath"] = payload["source"]["assetPath"]
-    with pytest.raises(ProjectAssetCopyError, match="type does not match"):
+    with pytest.raises(ProjectAssetCopyError, match="Source and destination extensions must match"):
         bind_authoritative_preview(request, payload)
 
 
@@ -579,7 +595,7 @@ def test_missing_classified_parents_are_bound_and_visible_before_copy():
     request["arguments"]["destinationAssetPath"] = payload["target"]["assetPath"]
     canonical, approval = bind_authoritative_preview(request, payload)
     assert canonical["arguments"]["expectedCreatedFolders"] == payload["target"]["folderCreation"]["paths"]
-    assert approval["target"]["folderCreation"] == payload["target"]["folderCreation"]
+    assert approval["target"]["folderCreation"] == {k: v for k, v in payload["target"]["folderCreation"].items() if k != "ancestorIdentity"}
     assert approval["mutationCount"] == 3
 
 

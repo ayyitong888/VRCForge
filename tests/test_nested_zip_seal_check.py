@@ -1,21 +1,25 @@
-"""The nested ZIP seal is the selected member identity, not the whole manifest."""
 from pathlib import Path
-import re
+from zipfile import ZipFile
 
-ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "unity_import_checkpoint.py").read_text(encoding="utf-8-sig")
-
-
-def test_seal_check_compares_the_selected_entry_not_the_whole_manifest():
-    assert 'manifest != facts.get("manifest")' not in SOURCE
-    match = re.search(r'if not any\(\s*selected == \{\*\*entry, "targetName": target_name\} for entry in manifest\s*\):', SOURCE)
-    assert match, "selected-entry seal comparison missing"
-    # The selected entry itself still pins the full identity: sha256 + crc + sizes.
-    for required in ('"sha256": entry["sha256"]', '"crc": entry["crc"]'):
-        in_producer = (ROOT / "prepared_archive_imports.py").read_text(encoding="utf-8-sig")
-        assert required in in_producer
+from prepared_unity_execution import install_prepared_calls
+from tests.test_import_asset_checkpoint_scope import _nested_package_fixture, _prepare
 
 
-def test_seal_rejection_message_names_the_identity():
-    assert "drifted from its sealed identity" in SOURCE
-    assert "drifted from its sealed manifest" not in SOURCE
+def test_selected_member_is_read_from_current_archive_for_checkpoint(tmp_path: Path):
+    project, source, staging, calls, evidence = _nested_package_fixture(tmp_path)
+    with ZipFile(source, "a") as archive:
+        archive.writestr("companion.txt", "changed since approval")
+    receipt = _prepare(project, install_prepared_calls({}, calls, evidence))
+    assert receipt["ok"] is True, receipt
+    assert "Assets/Outfits/Dress.prefab" in receipt["assetFootprint"]["archiveAbsentFiles"]
+    assert not list(staging.iterdir())
+
+
+def test_unavailable_selected_member_identifies_the_failure_without_writing(tmp_path: Path):
+    project, source, staging, calls, evidence = _nested_package_fixture(tmp_path)
+    with ZipFile(source, "w") as archive:
+        archive.writestr("other.unitypackage", "different selection")
+    receipt = _prepare(project, install_prepared_calls({}, calls, evidence))
+    assert receipt["ok"] is False and receipt["mutationStarted"] is False
+    assert "Selected archive member" in receipt["error"]
+    assert not list(staging.iterdir())

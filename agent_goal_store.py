@@ -1847,8 +1847,6 @@ class AgentGoalStore:
                 raise AgentGoalStoreError("Unknown goal delivery.", 404)
             if _delivery_is_terminal(delivery):
                 return delivery
-            if expected_revision is not None and int(delivery.get("revision") or 0) != int(expected_revision):
-                return delivery
             if str(delivery.get("status") or "") not in {"pending", "claimed"}:
                 return delivery
             deferred_at = now or _utc_now()
@@ -2591,30 +2589,25 @@ class AgentGoalStore:
             raise AgentGoalStoreError("Background acknowledgement kind must be recap, toast, or provider.")
         with self._lock:
             deliveries = self.project_deliveries()
-            requested: dict[str, int | None] = {}
+            requested: set[str] = set()
             for item in delivery_ids or []:
                 if isinstance(item, dict):
                     delivery_id = str(item.get("deliveryId") or item.get("delivery_id") or "").strip()
-                    raw_revision = item.get("expectedRevision", item.get("expected_revision"))
-                    expected_revision = int(raw_revision) if raw_revision is not None else None
                 else:
                     delivery_id = str(item or "").strip()
-                    expected_revision = None
                 if delivery_id:
-                    requested[delivery_id] = expected_revision
+                    requested.add(delivery_id)
             acknowledged_at = now or _utc_now()
             if normalized_kind == "provider":
                 warnings = {
                     str(item.get("warningKey") or ""): item
                     for item in self.project_provider_warnings(include_acknowledged=True)
                 }
-                for warning_key, expected_revision in requested.items():
+                for warning_key in requested:
                     warning = warnings.get(warning_key)
                     if warning is None:
                         continue
                     current_revision = int(warning.get("revision") or 0)
-                    if expected_revision is not None and expected_revision != current_revision:
-                        continue
                     if current_revision <= int(warning.get("acknowledgedRevision") or 0):
                         continue
                     self._append(
@@ -2632,10 +2625,7 @@ class AgentGoalStore:
                 delivery_id = str(delivery.get("deliveryId") or "")
                 if requested and delivery_id not in requested:
                     continue
-                expected_revision = requested.get(delivery_id) if requested else None
                 current_revision = int(delivery.get("revision") or 0)
-                if expected_revision is not None and expected_revision != current_revision:
-                    continue
                 if normalized_kind == "toast":
                     toast_revision = int(delivery.get("toastRevision") or 0)
                     if toast_revision <= int(delivery.get("toastSentRevision") or 0):

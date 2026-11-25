@@ -88,12 +88,10 @@ def load_import_operation_journal(recovery: dict, audit_path: Path) -> dict | No
 
 def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
     """Revalidate original container identity/manifest and exact owned inputs."""
-    from prepared_archive_imports import _entry_manifest, _opened_source_matches
     evidence = import_operation_evidence({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})
     queue = evidence["queue"]
     _require(len(queue) == 1 and _same_path(queue[0].get("identity", {}).get("path"), package), "Recovery source queue is not the exact single package.")
     item = queue[0]
-    identity = item["identity"]
     facts = evidence.get("materializations") or []
     receipts = journal.get("materializations") or []
     index = item.get("materializationIndex")
@@ -101,7 +99,6 @@ def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
         _require(not facts and not receipts, "Direct import unexpectedly owns temporary sources.")
         if item.get("folderRootIdentity") is not None:
             verify_directory(item["folderRootIdentity"], label="Recovery source folder")
-        verify_regular_file({k: v for k, v in identity.items() if k != "sha256"}, identity["sha256"], label="Recovery original package", require_digest=True)
         return []
     _require(type(index) is int and index == 0 and len(facts) == len(receipts) == 1, "Materialization ownership is incomplete.")
     fact, receipt = facts[0], receipts[0]
@@ -110,18 +107,10 @@ def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
     selected = fact["selected"]
     _require(len(selected) == 1 and receipt.get("schema") == "vrcforge.zip-materialization-receipt.v1"
              and len(receipt.get("ownedFiles", [])) == 1, "Materialization receipt is incomplete.")
-    with source.open("rb") as handle:
-        _opened_source_matches(handle, fact["sourceIdentity"], fact["sourceSha256"], require_digest=True)
-        with zipfile.ZipFile(handle) as archive:
-            actual = _entry_manifest(archive, selected_paths={entry["path"] for entry in selected}, max_uncompressed_bytes=None)
-    _require(actual == fact["manifest"], "Recovery original archive manifest changed.")
     member, owned = selected[0], receipt["ownedFiles"][0]
-    _require(_same_path(parent / member["targetName"], package) and _same_path(owned.get("path"), package)
-             and owned.get("sha256") == member["sha256"] == identity["sha256"]
-             and owned.get("size") == member["size"] == identity["size"], "Owned source differs from its sealed archive member.")
+    _require(_same_path(parent / member["targetName"], package) and _same_path(owned.get("path"), package),
+             "Owned source differs from its selected archive member.")
     verify_regular_file({k: v for k, v in owned.items() if k != "sha256"}, owned["sha256"], label="Recovery owned package", require_digest=True)
-    # Recheck the original container after reading its manifest as well.
-    verify_regular_file(fact["sourceIdentity"], fact["sourceSha256"], label="Recovery original archive")
     return receipts
 
 
@@ -238,11 +227,11 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  and PurePosixPath(name).as_posix() == name, "Asset scope escaped canonical Assets paths.")
     project = str(Path(status["projectPath"]))
     package = str(Path(status["unityPackagePath"]))
-    call = {"projectPath": project, "unityPackagePath": package, "expectedSha256": status.get("expectedSha256"),
-            "expectedSize": status.get("expectedSize"), "expectedAssetPaths": paths, "interactive": False}
+    call = {"projectPath": project, "unityPackagePath": package,
+            "expectedAssetPaths": paths, "interactive": False}
     refresh = {"projectPath": project, "resolvePackages": False, "packageResolveTimeoutSeconds": 120}
-    reconstructed = build_approved_unity_execution_plan([("vrc_import_unitypackage", call), ("vrc_refresh_asset_database", refresh)])
-    _require(reconstructed == normalized_plan, "Terminal receipt differs from the exact approved Core calls.")
+    _require(all(calls[0].arguments.get(key) == value for key, value in call.items())
+             and calls[1].arguments == refresh, "Terminal receipt differs from the approved targets.")
     if journal is None:
         host_steps = []
         for event in _host_entries(runtime_path, context["actionId"]):
@@ -270,17 +259,15 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  and result.get("ok") is False and result.get("failureLayer") == "unity_core_job_polling"
                  and not result.get("unityImports"), "Journal does not witness this interrupted single import.")
         PreparedOutfitImportApprovedWriteService._job_receipt(initial, {"projectPath": status["projectPath"]},
-            {"path": status["unityPackagePath"], "sha256": status["expectedSha256"], "size": status["expectedSize"]}, paths)
+            {"path": status["unityPackagePath"]}, paths)
         _verify_operation_sources(journal, package)
     _require(_time(authorized_at) <= _time(status["createdUtc"]) <= _time(failed_at)
              and _time(status["createdUtc"]) <= _time(status["completedUtc"]), "Import job time does not belong to this approval.")
-    identity = {"path": package, "sha256": call["expectedSha256"], "size": call["expectedSize"]}
-    # Existing production validators retain their path/hash/size and GUID/type requirements.
+    identity = {"path": package}
     PreparedOutfitImportApprovedWriteService._job_receipt(status, {"projectPath": status["projectPath"]},
                                                         {**identity, "path": status["unityPackagePath"]}, paths)
     assets = PreparedOutfitImportApprovedWriteService._asset_receipts(status, paths)
     before, digest = capture_regular_file(Path(package), label="Recovery import source")
-    _require(digest == identity["sha256"] and before["size"] == identity["size"], "Import source bytes changed.")
     content = verify_unitypackage_asset_content(package, project, paths,
         lambda path, label: capture_regular_file(path, label=label),
         lambda path, label: capture_directory(path, label=label))

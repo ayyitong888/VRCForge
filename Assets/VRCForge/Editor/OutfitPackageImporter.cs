@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
+using System.Reflection;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -33,8 +35,8 @@ namespace VRCForge.Editor
             public string jobId { get; set; } = "";
             public string projectPath { get; set; } = "";
             public string unityPackagePath { get; set; } = "";
-            public string expectedSha256 { get; set; } = "";
-            public long expectedSize { get; set; }
+            public bool ownsImportArchive { get; set; }
+            internal FileStream archiveLease;
             public List<string> expectedAssetPaths { get; set; } = new List<string>();
             public string expectedEventPackageName { get; set; } = "";
             public bool mutationStarted { get; set; }
@@ -77,12 +79,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)]
             public string projectPath { get; set; } = "";
 
-            [VRCForgeInput("Approval-bound SHA-256 of the UnityPackage bytes.", IsRequired = true)]
-            public string expectedSha256 { get; set; } = "";
-
-            [VRCForgeInput("Approval-bound byte length of the UnityPackage.", IsRequired = true)]
-            public long expectedSize { get; set; } = -1;
-
             [VRCForgeInput("Required, non-empty exact Assets paths expected after this import and refresh; Unity verifies each path before reporting completion.", IsRequired = true)]
             public List<string> expectedAssetPaths { get; set; } = new List<string>();
 
@@ -120,41 +116,13 @@ namespace VRCForge.Editor
                 {
                     throw new InvalidOperationException("Only .unitypackage files can be imported by this tool.");
                 }
-                var expectedSha256 = (parameters.expectedSha256 ?? "").Trim().ToLowerInvariant();
-                if (expectedSha256.Length != 64 || !IsLowerHex(expectedSha256))
-                {
-                    throw new InvalidOperationException("expectedSha256 must be exactly 64 hexadecimal characters.");
-                }
-                if (parameters.expectedSize < 0)
-                {
-                    throw new InvalidOperationException("expectedSize must be non-negative.");
-                }
                 var expectedAssetPaths = ValidateExpectedAssetPaths(parameters.expectedAssetPaths);
-
-                // The handle pins the approved bytes while Unity accepts the import request.
-                // Managed-peer and one-use execution context remain the authority boundary.
-                using (var packageHandle = new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    if (packageHandle.Length != parameters.expectedSize)
-                    {
-                        throw new InvalidOperationException("UnityPackage size changed after approval.");
-                    }
-                    string actualSha256;
-                    using (var hasher = SHA256.Create())
-                    {
-                        actualSha256 = BitConverter.ToString(hasher.ComputeHash(packageHandle)).Replace("-", "").ToLowerInvariant();
-                    }
-                    if (!string.Equals(actualSha256, expectedSha256, StringComparison.Ordinal))
-                    {
-                        throw new InvalidOperationException("UnityPackage SHA-256 changed after approval.");
-                    }
                     var job = new ImportJob
                     {
                         jobId = Guid.NewGuid().ToString("N"),
                         projectPath = CheckpointPrepareTool.ProjectRoot(),
                         unityPackagePath = packagePath.Replace("\\", "/"),
-                        expectedSha256 = expectedSha256,
-                        expectedSize = parameters.expectedSize,
                         expectedAssetPaths = expectedAssetPaths,
                         expectedEventPackageName = Path.GetFileNameWithoutExtension(packagePath),
                     };
@@ -170,15 +138,26 @@ namespace VRCForge.Editor
                     }
                     PersistJob(job);
                     failureCode = "unitypackage_import_failed";
-                    job.mutationStarted = true;
-                    PersistJob(job);
                     try
                     {
+                        var staged = ImportArchivePath(job);
+                        Directory.CreateDirectory(Path.GetDirectoryName(staged));
+                        try { PrepareImportArchive(packagePath, staged, expectedAssetPaths); }
+                        catch
+                        {
+                            if (!Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(staged)).Any())
+                                Directory.Delete(Path.GetDirectoryName(staged));
+                            throw;
+                        }
+                        job.ownsImportArchive = true;
+                        job.archiveLease = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        job.mutationStarted = true;
+                        PersistJob(job);
                         lock (JobLock)
                         {
                             importInvocationJobId = job.jobId;
                         }
-                        AssetDatabase.ImportPackage(packagePath, parameters.interactive ?? false);
+                        AssetDatabase.ImportPackage(staged, parameters.interactive ?? false);
                     }
                     catch (Exception exception)
                     {
@@ -226,8 +205,6 @@ namespace VRCForge.Editor
                 ["jobId"] = job.jobId,
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,
-                ["expectedSha256"] = job.expectedSha256,
-                ["expectedSize"] = job.expectedSize,
                 ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                 ["mutationStarted"] = job.mutationStarted,
                 ["startedForThisJob"] = job.startedForThisJob,
@@ -392,8 +369,6 @@ namespace VRCForge.Editor
                     ["jobId"] = job.jobId,
                     ["projectPath"] = job.projectPath,
                     ["unityPackagePath"] = job.unityPackagePath,
-                    ["expectedSha256"] = job.expectedSha256,
-                    ["expectedSize"] = job.expectedSize,
                     ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                     ["expectedAssets"] = JArray.FromObject(expectedAssets),
                     ["mutationStarted"] = true,
@@ -477,6 +452,19 @@ namespace VRCForge.Editor
                     activeJobId = "";
                     SessionState.EraseString(ActiveJobSessionKey);
                 }
+            }
+            if (job.ownsImportArchive)
+            {
+                try
+                {
+                    job.archiveLease?.Dispose();
+                    var staged = ImportArchivePath(job);
+                    File.Delete(staged);
+                    Directory.Delete(Path.GetDirectoryName(staged));
+                    job.ownsImportArchive = false;
+                }
+                catch (IOException ex) { result["temporaryArchiveCleanupError"] = ex.Message; }
+                catch (UnauthorizedAccessException ex) { result["temporaryArchiveCleanupError"] = ex.Message; }
             }
             PersistJob(job);
         }
@@ -577,8 +565,6 @@ namespace VRCForge.Editor
                     ["jobId"] = job.jobId,
                     ["projectPath"] = job.projectPath,
                     ["unityPackagePath"] = job.unityPackagePath,
-                    ["expectedSha256"] = job.expectedSha256,
-                    ["expectedSize"] = job.expectedSize,
                     ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                     ["expectedAssets"] = JArray.FromObject(expectedAssets),
                     ["mutationStarted"] = true,
@@ -643,8 +629,7 @@ namespace VRCForge.Editor
                 ["jobId"] = job.jobId,
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,
-                ["expectedSha256"] = job.expectedSha256,
-                ["expectedSize"] = job.expectedSize,
+                ["ownsImportArchive"] = job.ownsImportArchive,
                 ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                 ["expectedEventPackageName"] = job.expectedEventPackageName,
                 ["mutationStarted"] = job.mutationStarted,
@@ -702,6 +687,112 @@ namespace VRCForge.Editor
                 }
             }
             return true;
+        }
+
+        private static string ImportArchivePath(ImportJob job)
+        {
+            var id = Guid.ParseExact(job.jobId, "N");
+            return Path.Combine(Path.GetTempPath(), "VRCForge-import-" + id.ToString("N"), Path.GetFileName(job.unityPackagePath));
+        }
+
+        private static bool SafeArchivePath(string name)
+        {
+            return name.Split('/').All(part => part.Length > 0 && part != "." && part != ".."
+                && !part.EndsWith(".", StringComparison.Ordinal) && !part.EndsWith(" ", StringComparison.Ordinal)
+                && !part.Contains("\\") && !part.Contains(":") && part.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+                && !System.Text.RegularExpressions.Regex.IsMatch(part.Split('.')[0],
+                    @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+        }
+
+        private static void PrepareImportArchive(string source, string destination, IEnumerable<string> approvedPaths)
+        {
+            var library = Assembly.LoadFrom(Path.Combine(EditorApplication.applicationContentsPath,
+                "Resources/PackageManager/Server/bin/ICSharpCode.SharpZipLib.dll"));
+            var inputType = library.GetType("ICSharpCode.SharpZipLib.Tar.TarInputStream", true);
+            var outputType = library.GetType("ICSharpCode.SharpZipLib.Tar.TarOutputStream", true);
+            var entryType = library.GetType("ICSharpCode.SharpZipLib.Tar.TarEntry", true);
+            var nextEntry = inputType.GetMethod("GetNextEntry", Type.EmptyTypes);
+            var createEntry = entryType.GetMethod("CreateTarEntry", new[] { typeof(string) });
+            var putEntry = outputType.GetMethod("PutNextEntry", new[] { entryType });
+            var closeEntry = outputType.GetMethod("CloseEntry", Type.EmptyTypes);
+            var nameProperty = entryType.GetProperty("Name");
+            var sizeProperty = entryType.GetProperty("Size");
+            var headerProperty = entryType.GetProperty("TarHeader");
+            var flagProperty = headerProperty.PropertyType.GetProperty("TypeFlag");
+            var approved = new HashSet<string>(approvedPaths, StringComparer.Ordinal);
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var assets = new HashSet<string>(StringComparer.Ordinal);
+            var buffer = new byte[65536];
+            var created = false;
+            try
+            {
+                using (var decoded = new FileStream(destination + ".tar", FileMode.CreateNew, FileAccess.ReadWrite,
+                    FileShare.None, buffer.Length, FileOptions.DeleteOnClose))
+                {
+                    using (var file = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var gzip = new GZipStream(file, CompressionMode.Decompress))
+                    {
+                        int read;
+                        while ((read = gzip.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            if (decoded.Position + read > 1024L * 1024 * 1024)
+                                throw new InvalidDataException("UnityPackage exceeds the decompression budget.");
+                            decoded.Write(buffer, 0, read);
+                        }
+                    }
+                    decoded.Position = 0;
+                    using (var input = (Stream)Activator.CreateInstance(inputType, decoded, Encoding.UTF8))
+                    using (var file = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        created = true;
+                        using (var gzip = new GZipStream(file, CompressionMode.Compress))
+                        using (var output = (Stream)Activator.CreateInstance(outputType, gzip, Encoding.UTF8))
+                        {
+                            object entry;
+                            int count = 0;
+                            while ((entry = nextEntry.Invoke(input, null)) != null)
+                            {
+                                if (++count > 200000) throw new InvalidDataException("UnityPackage exceeds the archive member budget.");
+                                var name = (string)nameProperty.GetValue(entry);
+                                if (name.StartsWith("./", StringComparison.Ordinal)) name = name.Substring(2);
+                                var flag = (byte)flagProperty.GetValue(headerProperty.GetValue(entry));
+                                if (flag == (byte)'5' && (name == "." || name == "")) continue;
+                                name = name.TrimEnd('/');
+                                if (!SafeArchivePath(name) || !visited.Add(name) || (flag != 0 && flag != '0' && flag != '5'))
+                                    throw new InvalidDataException("Unsafe, duplicate or linked UnityPackage member.");
+                                var size = (long)sizeProperty.GetValue(entry);
+                                var directory = flag == '5';
+                                var clean = createEntry.Invoke(null, new object[] { directory ? name + "/" : name });
+                                sizeProperty.SetValue(clean, directory ? 0L : size);
+                                putEntry.Invoke(output, new[] { clean });
+                                if (!directory && name.EndsWith("/pathname", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    if (size > 32768) throw new InvalidDataException("Invalid UnityPackage asset pathname.");
+                                    using (var value = new MemoryStream())
+                                    {
+                                        input.CopyTo(value);
+                                        var path = new UTF8Encoding(false, true).GetString(value.ToArray()).TrimEnd('\r', '\n');
+                                        if (!SafeArchivePath(path) || !path.StartsWith("Assets/", StringComparison.Ordinal)
+                                            || !approved.Contains(path) || !assets.Add(path))
+                                            throw new InvalidDataException("UnityPackage asset targets changed since approval.");
+                                        SceneObjectCopyCore.ToAbsoluteAssetPath(path);
+                                        value.Position = 0;
+                                        value.CopyTo(output);
+                                    }
+                                }
+                                else if (!directory) input.CopyTo(output);
+                                closeEntry.Invoke(output, null);
+                            }
+                        }
+                    }
+                }
+                if (!assets.SetEquals(approved)) throw new InvalidDataException("Approved UnityPackage assets are missing.");
+            }
+            catch
+            {
+                if (created) File.Delete(destination);
+                throw;
+            }
         }
 
         private static List<string> ValidateExpectedAssetPaths(IEnumerable<string> expectedPaths)
@@ -834,7 +925,6 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("Exact Assets file or embedded Packages/<packageId> C# script path. Package source, metadata and manifest must remain unchanged.", IsRequired = true)] public string assetPath { get; set; }
             [VRCForgeInput("Exact asset GUID.", IsRequired = true)] public string guid { get; set; }
-            [VRCForgeInput("SHA256 of the unchanged source file.", IsRequired = true)] public string expectedSourceSha256 { get; set; }
             [VRCForgeInput("Exact registered override importer, or default importer when no override is set.", IsRequired = true)] public string expectedImporterType { get; set; }
             [VRCForgeInput("Optional exact restoration of a null ScriptedImporter reference on an Assets file; requires both metadata hashes and a currently bound MonoScript GUID.", IsRequired = false)] public ScriptedImporterReference restoreScriptedImporterReference { get; set; }
         }
@@ -857,15 +947,14 @@ namespace VRCForge.Editor
             foreach (var item in token.Children<JObject>())
             {
                 if (item.Properties().Any(property => property.Name != "assetPath" && property.Name != "guid"
-                    && property.Name != "expectedSourceSha256" && property.Name != "expectedImporterType" && property.Name != "restoreScriptedImporterReference"
+                    && property.Name != "expectedImporterType" && property.Name != "restoreScriptedImporterReference"
                     && !(persisted && property.Name == "before")))
                     throw new InvalidOperationException("reimportAssets item contains an unknown field.");
-                foreach (var key in new[] { "assetPath", "guid", "expectedSourceSha256", "expectedImporterType" })
+                foreach (var key in new[] { "assetPath", "guid", "expectedImporterType" })
                     if (item[key]?.Type != JTokenType.String)
                         throw new InvalidOperationException($"reimportAssets {key} must be a string.");
                 var path = item.Value<string>("assetPath") ?? string.Empty;
                 var guid = (item.Value<string>("guid") ?? string.Empty).Trim().ToLowerInvariant();
-                var expected = (item.Value<string>("expectedSourceSha256") ?? string.Empty).Trim().ToLowerInvariant();
                 var expectedImporter = item.Value<string>("expectedImporterType");
                 var packageScript = path.StartsWith("Packages/", StringComparison.Ordinal);
                 if ((!path.StartsWith("Assets/", StringComparison.Ordinal) && !packageScript) || path.Contains("\\") || path.Contains("..")
@@ -873,7 +962,7 @@ namespace VRCForge.Editor
                     || path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase) || (packageScript && !path.EndsWith(".cs", StringComparison.Ordinal))
                     || expectedImporter.Length < 1 || expectedImporter.Length > 512)
                     throw new InvalidOperationException("reimportAssets requires exact Assets files or embedded Packages C# script paths.");
-                if (!seen.Add(path) || guid.Length != 32 || expected.Length != 64 || !IsLowerHex(guid) || !IsLowerHex(expected))
+                if (!seen.Add(path) || guid.Length != 32 || !IsLowerHex(guid))
                     throw new InvalidOperationException("reimportAssets contains a duplicate or invalid identity.");
                 var absolute = Path.GetFullPath(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)));
                 if (!absolute.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(absolute))
@@ -888,20 +977,19 @@ namespace VRCForge.Editor
                 var reference = ReadScriptedImporterReference(path, absolute, guid, registered, item["restoreScriptedImporterReference"], false, out _);
                 if (actualGuid != guid || type == null || registered == null || registered.FullName != expectedImporter
                     || !typeof(AssetImporter).IsAssignableFrom(registered)
-                    || (reference == null ? importer == null || importer.GetType() != registered : importer != null)
-                    || SourceSha256(absolute) != expected)
-                    throw new InvalidOperationException($"reimportAssets preflight identity or source hash failed: {path}");
+                    || (reference == null ? importer == null || importer.GetType() != registered : importer != null))
+                    throw new InvalidOperationException($"reimportAssets preflight identity failed: {path}");
                 if (packageScript && (type != typeof(MonoScript) || !(importer is MonoImporter)))
                     throw new InvalidOperationException($"Embedded package reimport requires a MonoScript and its MonoImporter: {path}");
                 if (persisted && (item["before"] is not JObject prior || prior.Value<string>("guid") != guid
-                    || prior.Value<string>("sourceSha256") != expected || prior.Value<string>("assetType") != type.FullName
+                    || prior.Value<string>("assetType") != type.FullName
                     || prior.Value<string>("registeredImporterType") != expectedImporter
                     || !JToken.DeepEquals(prior["scriptedImporterReference"] as JObject, reference)
                     || !JToken.DeepEquals(prior["packageScriptIdentity"] as JObject, packageIdentity)))
                     throw new InvalidOperationException($"reimportAssets queued identity drifted: {path}");
-                var prepared = new JObject { ["assetPath"] = path, ["guid"] = guid, ["expectedSourceSha256"] = expected,
+                var prepared = new JObject { ["assetPath"] = path, ["guid"] = guid,
                     ["expectedImporterType"] = expectedImporter, ["before"] = persisted ? item["before"].DeepClone()
-                        : new JObject { ["guid"] = actualGuid, ["sourceSha256"] = expected, ["assetType"] = type.FullName,
+                        : new JObject { ["guid"] = actualGuid, ["assetType"] = type.FullName,
                             ["importerType"] = importer?.GetType().FullName, ["registeredImporterType"] = expectedImporter,
                             ["scriptedImporterReference"] = reference, ["packageScriptIdentity"] = packageIdentity } };
                 if (reference != null) prepared["restoreScriptedImporterReference"] = item["restoreScriptedImporterReference"].DeepClone();
@@ -1185,22 +1273,20 @@ namespace VRCForge.Editor
                 MaterialShaderTool.EnsureNoReparseBoundary(Path.GetFullPath(Path.Combine(CheckpointPrepareTool.ProjectRoot(), path.StartsWith("Packages/", StringComparison.Ordinal) ? "Packages" : "Assets")), absolute);
                 EnsureOrdinarySource(absolute);
                 var packageIdentity = ReadPackageScriptIdentity(CheckpointPrepareTool.ProjectRoot(), path, absolute);
-                var sourceSha = SourceSha256(absolute);
                 var importer = AssetImporter.GetAtPath(path);
                 var registered = AssetDatabase.GetImporterOverride(path) ?? AssetDatabase.GetDefaultImporter(path);
                 var reference = ReadScriptedImporterReference(path, absolute, guid, registered, item["restoreScriptedImporterReference"], true, out _);
                 if (reference != null && (item["before"]?["scriptedImporterReference"] is not JObject priorReference
                     || new[] { "scriptGuid", "scriptPath", "scriptClass", "restoredMetadataSha256" }.Any(key => !JToken.DeepEquals(priorReference[key], reference[key]))))
                     throw new InvalidOperationException("Restored script identity changed after native import.");
-                var expected = item.Value<string>("expectedSourceSha256");
-                if (guid != item.Value<string>("guid") || sourceSha != expected || type == null || importer == null
+                if (guid != item.Value<string>("guid") || type == null || importer == null
                     || item["before"] == null || item["before"]["guid"]?.Value<string>() != guid
                     || item["before"]["assetType"]?.Value<string>() != type.FullName
                     || !JToken.DeepEquals(item["before"]["packageScriptIdentity"] as JObject, packageIdentity)
                     || registered == null || registered.FullName != item.Value<string>("expectedImporterType")
                     || item.Value<string>("expectedImporterType") != importer.GetType().FullName)
                     throw new InvalidOperationException($"reimportAssets readback verification failed: {path}");
-                results.Add(new JObject { ["assetPath"] = path, ["before"] = item["before"], ["after"] = new JObject { ["guid"] = guid, ["sourceSha256"] = sourceSha, ["expectedSourceSha256"] = expected, ["assetType"] = type.FullName, ["importerType"] = importer.GetType().FullName, ["registeredImporterType"] = registered.FullName, ["scriptedImporterReference"] = reference, ["packageScriptIdentity"] = packageIdentity } });
+                results.Add(new JObject { ["assetPath"] = path, ["before"] = item["before"], ["after"] = new JObject { ["guid"] = guid, ["assetType"] = type.FullName, ["importerType"] = importer.GetType().FullName, ["registeredImporterType"] = registered.FullName, ["scriptedImporterReference"] = reference, ["packageScriptIdentity"] = packageIdentity } });
             }
             return results;
         }

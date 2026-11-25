@@ -330,7 +330,7 @@ class ShaderAdapterApplyRollbackSmoke:
         preview_target = ensure_dict(approval_preview.get("target"))
         preview_bound = (
             approval_preview.get("schema") == "vrcforge.material_shader_assignment_approval.v1"
-            and bool(approval_preview.get("sharedImpactDigest"))
+            and isinstance(approval_preview.get("sharedImpact"), dict)
             and bool(preview_target.get("materialAssetPath"))
             and bool(preview_target.get("materialAssetGuid"))
             and bool(preview_target.get("materialFileDigest"))

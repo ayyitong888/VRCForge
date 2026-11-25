@@ -49,7 +49,7 @@ def test_changed_rescan_flows_through_public_reader_and_model_projection(tmp_pat
             sanitize=sanitize_planner_observation_text,
         )
 
-    assert page["status"] == "replaced"
+    assert page["stale"] is True and page["items"]
     assert page["expired"] is True
     assert page["replacementSummary"]["detailsOmitted"] is False
     assert page["replacementSummary"]["inlineComplete"] is True
@@ -88,11 +88,11 @@ def test_nonwhitelisted_reference_stays_current_turn_only_in_public_reader(tmp_p
     ))
 
     with bind_tool_result_context("owner", "next", str(project), [], snapshot_lookup=store.lookup):
-        page = read_tool_result({"resultRef": ref}, sanitize=sanitize_planner_observation_text)
+        page = read_tool_result({"resultRef": ref, "jsonPointer": "/parameters"}, sanitize=sanitize_planner_observation_text)
 
-    assert page["status"] == "needs_rescan"
+    assert page["stale"] is True
     assert page["reason"] == "current_turn_only"
-    assert page["items"] == []
+    assert page["items"][0]["value"]["name"] == "Param"
     assert step["result"]["parameters"][0]["name"] == "Param"
 
 

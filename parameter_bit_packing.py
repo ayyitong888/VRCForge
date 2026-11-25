@@ -195,7 +195,7 @@ _PREFERENCE_KEYS = frozenset(
     {
         "schema", "compressorPresent", "compressorValue", "compressorMode",
         "alignMobilePresent", "alignMobileValue", "readOnly", "buildTarget",
-        "platformScope", "crossPlatformEquivalent", "localAppDataAccessed", "receiptDigest",
+        "platformScope", "crossPlatformEquivalent", "localAppDataAccessed",
     }
 )
 _PLATFORM_PROOF_KEYS = frozenset(
@@ -973,7 +973,6 @@ def compute_preview_digest(payload: dict[str, Any]) -> str:
         auxiliary.get("backupMaxBytes"),
         auxiliary.get("journalSchema"),
         auxiliary.get("reparseFree"),
-        preferences.get("receiptDigest"),
         platform.get("buildTarget"),
         platform.get("scope"),
         platform.get("crossPlatformEquivalent"),
@@ -1076,7 +1075,6 @@ def compute_apply_receipt_digest(payload: dict[str, Any]) -> str:
         output.get("prefabExistsAfter"),
         output.get("sceneLoadedAfter"),
         output.get("temporaryObjectResidue"),
-        preferences.get("receiptDigest"),
         platform.get("buildTarget"),
         platform.get("scope"),
         platform.get("crossPlatformEquivalent"),
@@ -1528,20 +1526,6 @@ def _preferences(value: Any) -> dict[str, Any]:
         or preferences.get("localAppDataAccessed") is not False
     ):
         raise ParameterBitPackingError("Parameter bit-packing preference scope is invalid.")
-    receipt = _hex(preferences.get("receiptDigest"), "preference receiptDigest")
-    expected = _sha256_framed(
-        PREFERENCE_SCHEMA,
-        compressor_present,
-        compressor_value,
-        align_mobile_present,
-        align_mobile_value,
-        DESKTOP_BUILD_TARGET,
-        PLATFORM_SCOPE,
-        False,
-        False,
-    )
-    if receipt != expected:
-        raise ParameterBitPackingError("Parameter bit-packing preference receipt digest is invalid.")
     return {
         "schema": PREFERENCE_SCHEMA,
         "compressorPresent": compressor_present,
@@ -1554,7 +1538,6 @@ def _preferences(value: Any) -> dict[str, Any]:
         "platformScope": PLATFORM_SCOPE,
         "crossPlatformEquivalent": False,
         "localAppDataAccessed": False,
-        "receiptDigest": receipt,
     }
 
 

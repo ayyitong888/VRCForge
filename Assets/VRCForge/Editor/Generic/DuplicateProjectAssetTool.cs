@@ -108,17 +108,14 @@ namespace VRCForge.Editor
                 throw new ProjectAssetCopyException("The source Unity authoring asset is unavailable.");
             }
 
-            var source = SceneObjectCopyCore.ReadStableAssetEvidence(sourcePath, "project asset copy source", includeContentDigests: false);
+            var sourceGuid = SceneObjectCopyCore.ReadAssetGuid(sourcePath, "project asset copy source");
 
             var anchorGuid = SceneObjectCopyCore.ReadAssetGuid(AnchorRoot, "generated asset anchor");
-            var anchorIdentity = SceneObjectCopyCore.ReadDirectoryIdentity(AnchorRoot, "generated asset anchor");
             var generatedRootExists = AssetDatabase.IsValidFolder(GeneratedRoot);
             string generatedRootGuid = string.Empty;
-            string generatedRootIdentity = string.Empty;
             if (generatedRootExists)
             {
                 generatedRootGuid = SceneObjectCopyCore.ReadAssetGuid(GeneratedRoot, "generated asset root");
-                generatedRootIdentity = SceneObjectCopyCore.ReadDirectoryIdentity(GeneratedRoot, "generated asset root");
             }
             else if (SceneObjectCopyCore.AssetOrMetaExists(GeneratedRoot))
             {
@@ -138,28 +135,22 @@ namespace VRCForge.Editor
                 ancestorPath = ancestorPath.Substring(0, ancestorPath.LastIndexOf('/'));
             }
             var ancestorGuid = SceneObjectCopyCore.ReadAssetGuid(ancestorPath, "destination existing ancestor");
-            var ancestorIdentity = SceneObjectCopyCore.ReadDirectoryIdentity(ancestorPath, "destination existing ancestor");
             var parentFolderGuid = missingFolders.Count == 0 ? ancestorGuid : string.Empty;
-            var parentFolderIdentity = missingFolders.Count == 0 ? ancestorIdentity : string.Empty;
 
             var snapshot = new ProjectAssetCopySnapshot
             {
                 SourcePath = sourcePath,
                 DestinationPath = destinationPath,
-                SourceEvidence = source,
+                SourceGuid = sourceGuid,
                 SourceMainAssetType = sourceType.FullName ?? sourceType.Name,
                 GeneratedRootExists = generatedRootExists,
                 GeneratedRootGuid = generatedRootGuid,
-                GeneratedRootIdentity = generatedRootIdentity,
                 AnchorFolderGuid = anchorGuid,
-                AnchorFolderIdentity = anchorIdentity,
                 ParentFolderPath = parentFolderPath,
                 ParentFolderGuid = parentFolderGuid,
-                ParentFolderIdentity = parentFolderIdentity,
                 MissingFolders = missingFolders.ToArray(),
                 ExistingAncestorPath = ancestorPath,
                 ExistingAncestorGuid = ancestorGuid,
-                ExistingAncestorIdentity = ancestorIdentity,
             };
             return snapshot;
         }
@@ -179,8 +170,7 @@ namespace VRCForge.Editor
                 foreach (var folderPath in snapshot.MissingFolders)
                 {
                     failurePhase = "destination_folder_creation";
-                    SceneObjectCopyCore.VerifyFolderIdentity(snapshot.ExistingAncestorPath,
-                        snapshot.ExistingAncestorGuid, snapshot.ExistingAncestorIdentity, "destination existing ancestor");
+                    VerifyFolderGuid(snapshot.ExistingAncestorPath, snapshot.ExistingAncestorGuid);
                     foreach (var owned in createdFolders) VerifyCreatedFolder(owned);
                     if (SceneObjectCopyCore.AssetOrMetaExists(folderPath))
                         throw new ProjectAssetCopyException("A planned destination folder changed before creation.");
@@ -204,9 +194,7 @@ namespace VRCForge.Editor
 
                 if (!string.IsNullOrEmpty(snapshot.ParentFolderGuid))
                 {
-                    SceneObjectCopyCore.VerifyFolderIdentity(
-                        snapshot.ParentFolderPath, snapshot.ParentFolderGuid, snapshot.ParentFolderIdentity,
-                        "project asset copy destination parent");
+                    VerifyFolderGuid(snapshot.ParentFolderPath, snapshot.ParentFolderGuid);
                 }
                 if (SceneObjectCopyCore.AssetOrMetaExists(snapshot.DestinationPath))
                 {
@@ -231,7 +219,7 @@ namespace VRCForge.Editor
                 failurePhase = "created_asset_readback";
                 createdEvidence = ReadCreatedEvidenceWithRetry(snapshot.DestinationPath);
                 var destinationType = AssetDatabase.GetMainAssetTypeAtPath(snapshot.DestinationPath);
-                if (createdEvidence.Guid == snapshot.SourceEvidence.Guid
+                if (createdEvidence.Guid == snapshot.SourceGuid
                     || destinationType == null
                     || !string.Equals(
                         destinationType.FullName ?? destinationType.Name,
@@ -393,7 +381,7 @@ namespace VRCForge.Editor
             }
             var expectedSourceGuid = parameters["expectedSourceGuid"]?.ToString() ?? string.Empty;
             if (!string.IsNullOrWhiteSpace(expectedSourceGuid)
-                && !string.Equals(expectedSourceGuid, snapshot.SourceEvidence.Guid, StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(expectedSourceGuid, snapshot.SourceGuid, StringComparison.OrdinalIgnoreCase))
             {
                 throw new VRCForgeTargetChangedException("The source asset GUID changed before copying the asset.");
             }
@@ -409,13 +397,19 @@ namespace VRCForge.Editor
             }
         }
 
+        internal static void VerifyFolderGuid(string path, string guid)
+        {
+            if (!AssetDatabase.IsValidFolder(path) || SceneObjectCopyCore.ReadAssetGuid(path, "destination folder") != guid)
+                throw new VRCForgeTargetChangedException("The destination folder changed.");
+        }
+
         internal static void VerifySnapshotCurrent(ProjectAssetCopySnapshot snapshot)
         {
             if (SceneObjectCopyCore.AssetOrMetaExists(snapshot.DestinationPath))
             {
                 throw new ProjectAssetCopyException("The destination asset or metadata already exists.");
             }
-            if (AssetDatabase.LoadMainAssetAtPath(snapshot.SourcePath) == null)
+            if (AssetDatabase.AssetPathToGUID(snapshot.SourcePath) != snapshot.SourceGuid)
             {
                 throw new VRCForgeTargetChangedException("The source asset is no longer available.");
             }
@@ -423,7 +417,7 @@ namespace VRCForge.Editor
 
         internal static void VerifySourceUnchanged(ProjectAssetCopySnapshot snapshot)
         {
-            if (AssetDatabase.AssetPathToGUID(snapshot.SourcePath) != snapshot.SourceEvidence.Guid)
+            if (AssetDatabase.AssetPathToGUID(snapshot.SourcePath) != snapshot.SourceGuid)
             {
                 throw new ProjectAssetCopyException("The source asset identity changed during the copy.");
             }
@@ -434,9 +428,7 @@ namespace VRCForge.Editor
             return new
             {
                 assetPath = snapshot.SourcePath,
-                guid = snapshot.SourceEvidence.Guid,
-                fileIdentity = snapshot.SourceEvidence.File.Identity,
-                metaIdentity = snapshot.SourceEvidence.Meta.Identity,
+                guid = snapshot.SourceGuid,
                 mainAssetType = snapshot.SourceMainAssetType,
                 unchanged = true,
             };
@@ -567,24 +559,20 @@ namespace VRCForge.Editor
         {
             internal string SourcePath = string.Empty;
             internal string DestinationPath = string.Empty;
-            internal StableAssetEvidence SourceEvidence;
+            internal string SourceGuid;
             internal string SourceMainAssetType = string.Empty;
             internal bool GeneratedRootExists;
             internal string GeneratedRootGuid = string.Empty;
-            internal string GeneratedRootIdentity = string.Empty;
             internal string AnchorFolderGuid = string.Empty;
-            internal string AnchorFolderIdentity = string.Empty;
             internal string ParentFolderPath = string.Empty;
             internal string ParentFolderGuid = string.Empty;
-            internal string ParentFolderIdentity = string.Empty;
             internal string[] MissingFolders = Array.Empty<string>();
             internal string ExistingAncestorPath = string.Empty;
             internal string ExistingAncestorGuid = string.Empty;
-            internal string ExistingAncestorIdentity = string.Empty;
             internal bool HasClassifiedFolderCreation => MissingFolders.Length > 0 && ParentFolderPath != GeneratedRoot;
             internal object FolderCreationPayload => HasClassifiedFolderCreation ? new {
                 ancestorPath = ExistingAncestorPath, ancestorGuid = ExistingAncestorGuid,
-                ancestorIdentity = ExistingAncestorIdentity, paths = MissingFolders
+                paths = MissingFolders
             } : (object)null;
 
             internal object ToPreviewPayload()
@@ -606,13 +594,10 @@ namespace VRCForge.Editor
                         generatedRootPath = GeneratedRoot,
                         generatedRootExists = GeneratedRootExists,
                         generatedRootGuid = GeneratedRootGuid,
-                        generatedRootIdentity = GeneratedRootIdentity,
                         anchorFolderPath = AnchorRoot,
                         anchorFolderGuid = AnchorFolderGuid,
-                        anchorFolderIdentity = AnchorFolderIdentity,
                         parentFolderPath = ParentFolderPath,
                         parentFolderGuid = ParentFolderGuid,
-                        parentFolderIdentity = ParentFolderIdentity,
                         folderCreation = FolderCreationPayload,
                         assetExists = false,
                         metaExists = false,

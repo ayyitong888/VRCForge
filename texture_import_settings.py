@@ -28,13 +28,10 @@ _PRECONDITION_KEYS = (
     "expectedProjectPath",
     "expectedTextureAssetPath",
     "expectedTextureAssetGuid",
-    "expectedSourceFileVersion",
-    "expectedMetaFileVersion",
     "expectedImporterType",
 )
 
 _DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
-_FILE_VERSION_PATTERN = re.compile(r"^[0-9]+(?::[0-9]+){6}$")
 _GUID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 _IMPORTER_TYPES = {
     "Default",
@@ -229,11 +226,6 @@ def bind_authoritative_preview(
         label="sourceFileDigestAfter",
         pattern=_DIGEST_PATTERN,
     )
-    source_version = _lower_hex(
-        result.get("sourceFileVersion"),
-        label="sourceFileVersion",
-        pattern=_FILE_VERSION_PATTERN,
-    )
     meta_digest = _lower_hex(
         result.get("metaFileDigestBefore"),
         label="metaFileDigestBefore",
@@ -243,11 +235,6 @@ def bind_authoritative_preview(
         result.get("metaFileDigestAfter"),
         label="metaFileDigestAfter",
         pattern=_DIGEST_PATTERN,
-    )
-    meta_version = _lower_hex(
-        result.get("metaFileVersion"),
-        label="metaFileVersion",
-        pattern=_FILE_VERSION_PATTERN,
     )
     if source_digest_after != source_digest or meta_digest_after != meta_digest:
         raise TextureImportSettingsError("Texture import preview changed project files.")
@@ -325,8 +312,6 @@ def bind_authoritative_preview(
     canonical_nested["expectedProjectPath"] = project_path
     canonical_nested["expectedTextureAssetPath"] = texture_path
     canonical_nested["expectedTextureAssetGuid"] = texture_guid
-    canonical_nested["expectedSourceFileVersion"] = source_version
-    canonical_nested["expectedMetaFileVersion"] = meta_version
     canonical_nested["expectedImporterType"] = importer_type
 
     canonical_wrapper = deepcopy(wrapper_arguments)
@@ -344,9 +329,7 @@ def bind_authoritative_preview(
             "textureAssetPath": texture_path,
             "textureAssetGuid": texture_guid,
             "sourceFileDigest": source_digest,
-            "sourceFileVersion": source_version,
             "metaFileDigest": meta_digest,
-            "metaFileVersion": meta_version,
             "importerType": importer_type,
         },
         "change": {

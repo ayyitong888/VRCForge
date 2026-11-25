@@ -103,7 +103,7 @@ namespace VRCForge.Editor
                 {
                     rowIndex = snapshots.IndexOf(snapshot); sourcePath = snapshot.SourcePath; destinationPath = snapshot.DestinationPath;
                     var boundGuid = request["expectedCopies"]?[rowIndex.Value]?["source"]?["guid"]?.Value<string>();
-                    if (boundGuid != null && boundGuid != snapshot.SourceEvidence.Guid)
+                    if (boundGuid != null && boundGuid != snapshot.SourceGuid)
                         return VRCForgeToolResult.TargetChanged("The source asset GUID changed before batch copy.", failurePhase);
                     DuplicateProjectAssetTool.VerifySnapshotCurrent(snapshot);
                 }
@@ -126,7 +126,7 @@ namespace VRCForge.Editor
                     AssetDatabase.SaveAssetIfDirty(copiedAsset);
                 }
                 var results = new JArray();
-                var guids = new HashSet<string>(snapshots.Select(s => s.SourceEvidence.Guid), StringComparer.Ordinal);
+                var guids = new HashSet<string>(snapshots.Select(s => s.SourceGuid), StringComparer.Ordinal);
                 foreach (var snapshot in snapshots)
                 {
                     rowIndex = snapshots.IndexOf(snapshot); sourcePath = snapshot.SourcePath; destinationPath = snapshot.DestinationPath;
@@ -144,7 +144,7 @@ namespace VRCForge.Editor
                     }
                     failurePhase = "source_and_parent_readback";
                     DuplicateProjectAssetTool.VerifySourceUnchanged(snapshot);
-                    SceneObjectCopyCore.VerifyFolderIdentity(snapshot.ParentFolderPath, snapshot.ParentFolderGuid, snapshot.ParentFolderIdentity, "batch destination parent");
+                    DuplicateProjectAssetTool.VerifyFolderGuid(snapshot.ParentFolderPath, snapshot.ParentFolderGuid);
                     results.Add(JObject.FromObject(new { schema = DuplicateProjectAssetTool.ResultSchema, operation = DuplicateProjectAssetTool.Operation,
                         ok = true, preview = false, verified = true, changed = true, saved = true, cleanupRequired = false, mutationCount = 1,
                         source = DuplicateProjectAssetTool.SourcePayload(snapshot),
@@ -158,7 +158,7 @@ namespace VRCForge.Editor
                     rowIndex = snapshots.IndexOf(snapshot); sourcePath = snapshot.SourcePath; destinationPath = snapshot.DestinationPath;
                     failurePhase = "final_source_and_parent_readback";
                     DuplicateProjectAssetTool.VerifySourceUnchanged(snapshot);
-                    SceneObjectCopyCore.VerifyFolderIdentity(snapshot.ParentFolderPath, snapshot.ParentFolderGuid, snapshot.ParentFolderIdentity, "batch final parent");
+                    DuplicateProjectAssetTool.VerifyFolderGuid(snapshot.ParentFolderPath, snapshot.ParentFolderGuid);
                     var sourceType = AssetDatabase.GetMainAssetTypeAtPath(snapshot.SourcePath);
                     if (sourceType == null || (sourceType.FullName ?? sourceType.Name) != snapshot.SourceMainAssetType)
                         throw new InvalidOperationException("A source Unity type changed during the batch.");

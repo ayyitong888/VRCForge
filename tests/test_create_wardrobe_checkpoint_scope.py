@@ -58,7 +58,7 @@ def test_create_wardrobe_authoritative_preflight_accepts_complete_core_footprint
 
 
 @pytest.mark.parametrize("change", ["output", "avatar", "missing_scope"])
-def test_changed_primitive_preview_blocks_before_checkpoint(wardrobe_case, monkeypatch, change):
+def test_checkpoint_uses_approved_wardrobe_paths_after_preview_changes(wardrobe_case, monkeypatch, change):
     server, root, arguments, target, paths, inspected = wardrobe_case
     if change == "output":
         paths["ensure_animator_state"].append("Assets/Unexpected.anim")
@@ -70,7 +70,9 @@ def test_changed_primitive_preview_blocks_before_checkpoint(wardrobe_case, monke
             }}
         monkeypatch.setattr(server, "ensure_expression_parameter_sync", changed)
     result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
-    assert result["ok"] is False and inspected == []
+    assert result["ok"] is True and len(inspected) == 1
+    assert "Assets/Unexpected.anim" not in inspected[0]["checkpoint_files"]
+    assert "Assets/Params.asset" in inspected[0]["checkpoint_files"]
 
 
 @pytest.mark.parametrize("path", ["Assets/../Escape.asset", "Packages/pkg.asset", "Assets/Other.unity", "Assets/Editor/Script.cs"])
@@ -86,12 +88,14 @@ def test_unproven_or_outside_footprints_are_rejected(wardrobe_case, path):
 
 
 @pytest.mark.parametrize("section,key,value", [("scene", "guid", "other-scene"), ("avatar", "globalObjectId", "other"), ("editor", "coreInstanceId", "other")])
-def test_fresh_identity_drift_blocks_before_checkpoint(wardrobe_case, monkeypatch, section, key, value):
+def test_checkpoint_keeps_approved_scope_when_live_identity_changes(wardrobe_case, monkeypatch, section, key, value):
     server, root, arguments, target, paths, inspected = wardrobe_case
     live = deepcopy(target); live[section][key] = value
     monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
     result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
-    assert result["ok"] is False and inspected == []
+    assert result["ok"] is True and len(inspected) == 1
+    assert "Assets/Unexpected.anim" not in inspected[0]["checkpoint_files"]
+    assert "Assets/Params.asset" in inspected[0]["checkpoint_files"]
 
 
 def test_wardrobe_checkpoint_ignores_scene_content_snapshot(wardrobe_case, monkeypatch):
@@ -161,5 +165,5 @@ def test_add_binding_has_same_prepared_asset_and_scene_guards(wardrobe_case, mon
     assert "Assets/Main.unity" in result["assetFootprint"]["archiveFiles"]
     assert "Assets/Generated/City.anim.meta" in result["assetFootprint"]["archiveAbsentFiles"]
     inspected.clear(); plan["checkpointAssetPaths"].append("Assets/Other.anim")
-    assert server.prepare_authoritative_unity_checkpoint_sync(root, sealed)["ok"] is False
-    assert inspected == []
+    assert server.prepare_authoritative_unity_checkpoint_sync(root, sealed)["ok"] is True
+    assert len(inspected) == 1 and "Assets/Other.anim" not in inspected[0]["checkpoint_files"]

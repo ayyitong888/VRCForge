@@ -8,11 +8,6 @@ from __future__ import annotations
 
 import os
 import re
-import hashlib
-import json
-import threading
-import time
-from collections import OrderedDict
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Protocol
@@ -30,10 +25,6 @@ WEB_MAX_TIMEOUT = 30.0
 WEB_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 WEB_MAX_REDIRECTS = 3
 WEB_MAX_SEARCH_RESULTS = 10
-WEB_SEARCH_SNAPSHOT_TTL_SECONDS = 15 * 60
-WEB_SEARCH_SNAPSHOT_MAX_ENTRIES = 32
-WEB_SEARCH_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024
-WEB_SEARCH_SNAPSHOT_MAX_ENTRY_BYTES = 8 * 1024 * 1024
 
 
 class FileReadLimitError(ValueError):
@@ -63,7 +54,7 @@ GENERAL_AGENT_WEB_TOOL_METADATA = {
         "name": WEB_SEARCH_TOOL_NAME,
         "description": (
             "Search the public web and return normalized results when-to-use: use when "
-            "the user needs discovery by topic or keywords. maxResults is a page size; follow nextRequest to read remaining admitted results from the retained snapshot without re-running search. Keep snapshotDigest; if the snapshot expires or is unavailable, restart at offset 0. when-NOT-to-use: do not use "
+            "the user needs discovery by topic or keywords. maxResults is a page size; follow nextRequest to read remaining admitted results using the current search results. when-NOT-to-use: do not use "
             "for private data, authenticated search, or a known URL (use web_fetch). "
             "Negative example: do not search when the user asked only for a local file check."
         ),
@@ -380,82 +371,18 @@ def extract_explicit_local_roots(message: object, *, max_roots: int = 8) -> list
     return roots
 
 
-def _result_page(rows: Iterable[dict[str, Any]], *, offset: int, max_count: int,
-                 snapshot_digest: str | None, scope: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Traverse the full authorized result while retaining only this page, with no store."""
+def _result_page(rows: Iterable[dict[str, Any]], *, offset: int, max_count: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if type(offset) is not int or offset < 0:
         raise ValueError("offset must be a non-negative integer")
-    if snapshot_digest is not None and (not isinstance(snapshot_digest, str) or
-            re.fullmatch(r"[0-9a-f]{64}", snapshot_digest) is None):
-        raise ValueError("snapshot_digest must be a SHA-256 digest")
-    digest = hashlib.sha256()
     page = []
     total = 0
     for row in rows:
-        digest.update(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-        digest.update(b"\n")
         if offset <= total < offset + max_count:
             page.append(row)
         total += 1
-    # Scope may include traversal diagnostics populated by the exhausted iterator.
-    digest.update(json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-    actual_digest = digest.hexdigest()
-    if snapshot_digest is not None and snapshot_digest != actual_digest:
-        raise ValueError("result snapshot changed; restart pagination at offset 0")
     has_more = offset + len(page) < total
     return page, {"offset": offset, "nextOffset": offset + len(page) if has_more and page else None,
-                  "hasMore": has_more, "totalCount": total, "snapshotDigest": actual_digest}
-
-
-class _WebSearchSnapshotCache:
-    """Keep immutable public search rows briefly so pagination never re-runs search."""
-
-    def __init__(self) -> None:
-        self._entries: OrderedDict[str, tuple[float, str, tuple[dict[str, Any], ...], int]] = OrderedDict()
-        self._payload_bytes = 0
-        self._lock = threading.Lock()
-
-    def _evict_expired(self, now: float) -> None:
-        for digest, (created, _query, _rows, size) in tuple(self._entries.items()):
-            if now - created > WEB_SEARCH_SNAPSHOT_TTL_SECONDS:
-                self._entries.pop(digest, None)
-                self._payload_bytes -= size
-
-    def get(self, digest: str, query: str) -> tuple[dict[str, Any], ...] | None:
-        now = time.monotonic()
-        with self._lock:
-            self._evict_expired(now)
-            entry = self._entries.get(digest)
-            if entry is None:
-                return None
-            if entry[1] != query:
-                raise ValueError("search snapshot query changed; restart pagination at offset 0")
-            self._entries.move_to_end(digest)
-            return entry[2]
-
-    def put(self, digest: str, query: str, rows: list[dict[str, Any]]) -> bool:
-        immutable_rows = tuple(dict(row) for row in rows)
-        size = len(json.dumps(immutable_rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        if size > WEB_SEARCH_SNAPSHOT_MAX_ENTRY_BYTES:
-            return False
-        now = time.monotonic()
-        with self._lock:
-            self._evict_expired(now)
-            previous = self._entries.pop(digest, None)
-            if previous is not None:
-                self._payload_bytes -= previous[3]
-            while self._entries and (
-                len(self._entries) >= WEB_SEARCH_SNAPSHOT_MAX_ENTRIES
-                or self._payload_bytes + size > WEB_SEARCH_SNAPSHOT_MAX_BYTES
-            ):
-                _old_digest, old_entry = self._entries.popitem(last=False)
-                self._payload_bytes -= old_entry[3]
-            self._entries[digest] = (now, query, immutable_rows, size)
-            self._payload_bytes += size
-        return True
-
-
-_WEB_SEARCH_SNAPSHOTS = _WebSearchSnapshotCache()
+                  "hasMore": has_more, "totalCount": total}
 
 
 def list_directory(
@@ -465,7 +392,6 @@ def list_directory(
     max_depth: int = 1,
     max_count: int = 200,
     offset: int = 0,
-    snapshot_digest: str | None = None,
 ) -> dict[str, Any]:
     """List entries below *path*, bounded by depth and total entry count."""
     max_depth = _limit(max_depth, "max_depth", MAX_DEPTH)
@@ -490,9 +416,7 @@ def list_directory(
             if kind == "directory" and depth + 1 < max_depth:
                 yield from walk(child, depth + 1)
 
-    entries, page = _result_page(walk(root, 0), offset=offset, max_count=max_count,
-                                snapshot_digest=snapshot_digest,
-                                scope={"tool": "list_directory", "path": str(root), "maxDepth": max_depth})
+    entries, page = _result_page(walk(root, 0), offset=offset, max_count=max_count)
     return {"path": str(root), "entries": entries, "truncated": page["hasMore"], **page}
 
 
@@ -593,7 +517,6 @@ def find_files(
     max_depth: int = 8,
     max_count: int = 200,
     offset: int = 0,
-    snapshot_digest: str | None = None,
 ) -> dict[str, Any]:
     """Find regular files matching a pathlib glob pattern."""
     max_depth = _limit(max_depth, "max_depth", MAX_DEPTH)
@@ -601,8 +524,7 @@ def find_files(
     root = _directory(path, allowed_roots)
     rows = ({"path": str(candidate), "name": candidate.name} for candidate in _iter_files(root, max_depth)
             if candidate.match(pattern))
-    files, page = _result_page(rows, offset=offset, max_count=max_count, snapshot_digest=snapshot_digest,
-                              scope={"tool": "find_files", "path": str(root), "pattern": pattern, "maxDepth": max_depth})
+    files, page = _result_page(rows, offset=offset, max_count=max_count)
     return {"path": str(root), "files": files, "truncated": page["hasMore"], **page}
 
 
@@ -617,7 +539,6 @@ def search_text(
     max_file_bytes: int = 1_048_576,
     case_sensitive: bool = True,
     offset: int = 0,
-    snapshot_digest: str | None = None,
 ) -> dict[str, Any]:
     """Search an authorized UTF-8 file or directory and return bounded line matches."""
     if not isinstance(query, str) or not query:
@@ -649,10 +570,7 @@ def search_text(
                 haystack = line if case_sensitive else line.casefold()
                 if needle in haystack:
                     yield {"path": str(candidate), "line": number, "text": line}
-    matches, page = _result_page(rows(), offset=offset, max_count=max_count, snapshot_digest=snapshot_digest,
-                                scope={"tool": "search_text", "path": str(target), "pattern": pattern,
-                                       "query": query, "caseSensitive": case_sensitive, "maxDepth": max_depth,
-                                       "maxFileBytes": max_file_bytes, "skipped": skipped})
+    matches, page = _result_page(rows(), offset=offset, max_count=max_count)
     return {"path": str(target), "matches": matches,
             "truncated": page["hasMore"] or skipped["skipped_resource_limit"] > 0, **skipped, **page}
 
@@ -799,7 +717,6 @@ def web_search(
     timeout: float = WEB_DEFAULT_TIMEOUT,
     max_results: int = 5,
     offset: int = 0,
-    snapshot_digest: str | None = None,
 ) -> dict[str, Any]:
     """Search DuckDuckGo's public HTML endpoint without credentials."""
     if not isinstance(query, str) or not query.strip():
@@ -810,46 +727,30 @@ def web_search(
         return {"query": query, "results": [], "truncated": False}
     if type(offset) is not int or offset < 0:
         raise ValueError("offset must be a non-negative integer")
-    if snapshot_digest is not None and (
-        not isinstance(snapshot_digest, str)
-        or re.fullmatch(r"[0-9a-f]{64}", snapshot_digest) is None
-    ):
-        raise ValueError("snapshot_digest must be a SHA-256 digest")
-    if offset != 0 and snapshot_digest is None:
-        raise ValueError("snapshot_digest is required to continue a search result page")
     timeout = _web_timeout(timeout)
-    rows = _WEB_SEARCH_SNAPSHOTS.get(snapshot_digest, query) if snapshot_digest else None
-    truncated = False
-    if rows is None:
-        if offset != 0:
-            raise ValueError("search snapshot expired or unavailable; restart pagination at offset 0")
-        url = "https://html.duckduckgo.com/html/?" + urlencode({"q": query})
-        http, owned = _web_client(client, timeout)
+    url = "https://html.duckduckgo.com/html/?" + urlencode({"q": query})
+    http, owned = _web_client(client, timeout)
+    try:
         try:
-            try:
-                response = http.get(url, timeout=timeout)
-            except Exception as exc:
-                raise RuntimeError(f"web_search request failed: {exc}") from exc
-            status = int(getattr(response, "status_code", 0) or 0)
-            if status >= 400:
-                raise RuntimeError(f"web_search returned HTTP {status}")
-            if _content_type(response) and "html" not in _content_type(response):
-                raise ValueError("web_search provider returned non-HTML content")
-            raw, truncated = _response_bytes(response, WEB_MAX_RESPONSE_BYTES)
-            parser = _WebPageParser()
-            parser.feed(raw.decode("utf-8", errors="replace"))
-            rows = tuple(parser.results)
-        finally:
-            if owned:
-                http.close()  # type: ignore[attr-defined]
+            response = http.get(url, timeout=timeout)
+        except Exception as exc:
+            raise RuntimeError(f"web_search request failed: {exc}") from exc
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status >= 400:
+            raise RuntimeError(f"web_search returned HTTP {status}")
+        if _content_type(response) and "html" not in _content_type(response):
+            raise ValueError("web_search provider returned non-HTML content")
+        raw, truncated = _response_bytes(response, WEB_MAX_RESPONSE_BYTES)
+        parser = _WebPageParser()
+        parser.feed(raw.decode("utf-8", errors="replace"))
+        rows = tuple(parser.results)
+    finally:
+        if owned:
+            http.close()  # type: ignore[attr-defined]
 
-    results, page = _result_page(rows, offset=offset, max_count=max_results,
-                                 snapshot_digest=snapshot_digest, scope={"query": query})
-    if page["hasMore"] and snapshot_digest is None:
-        if not _WEB_SEARCH_SNAPSHOTS.put(page["snapshotDigest"], query, list(rows)):
-            raise ValueError("search result snapshot exceeds continuation cache capacity")
+    results, page = _result_page(rows, offset=offset, max_count=max_results)
     next_request = {"query": query, "maxResults": max_results,
-                    "offset": page["nextOffset"], "snapshotDigest": page["snapshotDigest"]} if page["hasMore"] else None
+                    "offset": page["nextOffset"]} if page["hasMore"] else None
     return {"query": query, "results": results, "truncated": truncated or page["hasMore"],
             **page, "nextRequest": next_request}
 

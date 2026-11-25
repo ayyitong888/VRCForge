@@ -337,6 +337,91 @@ ENDCG } } }");
             Assert.IsFalse(EditorUtility.IsDirty(source));
         }
 
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator Carbon64_ImportJobKeepsVerifiedInputUntilItFinishes()
+        {
+            var path = _tempAssetDir + "/job-input.txt";
+            var source = Path.Combine(_projectRoot, "Temp", "carbon-original-job.unitypackage");
+            try
+            {
+                File.WriteAllText(path, "native job bytes");
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ExportPackage(path, source, ExportPackageOptions.Default);
+                Assert.IsTrue(AssetDatabase.DeleteAsset(path));
+                var call = (VRCForgeToolResult)UnityPackageImporterTool.HandleCommand(new JObject {
+                    ["projectPath"] = _projectRoot, ["unityPackagePath"] = source,
+                    ["expectedAssetPaths"] = new JArray(path), ["interactive"] = false });
+                Assert.IsNotNull(call.Payload, call.Message);
+                var facts = JObject.FromObject(call.Payload);
+                var id = (string)facts["jobId"];
+                Assert.IsNotEmpty(id, facts.ToString());
+                var staged = Path.Combine(Path.GetTempPath(), "VRCForge-import-" + id, Path.GetFileName(source));
+                File.Delete(source);
+                var deadline = EditorApplication.timeSinceStartup + 30;
+                while (facts.Value<bool>("pending") && EditorApplication.timeSinceStartup < deadline)
+                {
+                    Assert.IsTrue(File.Exists(staged));
+                    yield return null;
+                    call = (VRCForgeToolResult)UnityPackageImporterTool.HandleCommand(new JObject { ["jobId"] = id });
+                    facts = JObject.FromObject(call.Payload);
+                }
+                Assert.IsTrue(facts.Value<bool>("ok"), facts.ToString());
+                Assert.IsFalse(facts.Value<bool>("pending"), facts.ToString());
+                Assert.AreEqual("native job bytes", File.ReadAllText(path));
+                Assert.IsFalse(File.Exists(staged));
+            }
+            finally { File.Delete(source); }
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator Carbon64_PreparesActualExportForNativeImport()
+        {
+            var path = _tempAssetDir + "/package-text.txt";
+            var source = Path.Combine(_projectRoot, "Temp", "carbon-packing-source.unitypackage");
+            var verified = Path.Combine(_projectRoot, "Temp", "carbon-packing-verified.unitypackage");
+            try
+            {
+                File.WriteAllText(path, "current approved file");
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                AssetDatabase.ExportPackage(path, source, ExportPackageOptions.Default);
+                var method = typeof(UnityPackageImporterTool).GetMethod("PrepareImportArchive",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                Assert.IsNotNull(method);
+                method.Invoke(null, new object[] { source, verified, new[] {path} });
+                File.Delete(source);
+                Assert.IsTrue(AssetDatabase.DeleteAsset(path));
+                AssetDatabase.ImportPackage(verified, false);
+                var deadline = EditorApplication.timeSinceStartup + 30;
+                while (!File.Exists(path) && EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.IsTrue(File.Exists(path), "Native package import did not restore the exported asset.");
+                Assert.AreEqual("current approved file", File.ReadAllText(path));
+            }
+            finally
+            {
+                File.Delete(source);
+                File.Delete(verified);
+            }
+        }
+
+        [Test]
+        public void Carbon64_ReimportReadsCurrentFileByGuidAndImporter()
+        {
+            var path = _tempAssetDir + "/current.txt";
+            File.WriteAllText(path, "first");
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            var guid = AssetDatabase.AssetPathToGUID(path);
+            var items = new JArray(new JObject { ["assetPath"] = path, ["guid"] = guid,
+                ["expectedImporterType"] = AssetDatabase.GetDefaultImporter(path).FullName });
+            var prepare = typeof(AssetDatabaseRefreshTool).GetMethod("PrepareReimportAssets",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var approved = (JArray)prepare.Invoke(null, new object[] { items, false });
+            File.WriteAllText(path, "second");
+            prepare.Invoke(null, new object[] { approved, true });
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(path));
+            Assert.AreEqual("second", AssetDatabase.LoadAssetAtPath<TextAsset>(path).text);
+        }
+
         [Test]
         public void Carbon63_LongSubassetNameRemainsReadable()
         {
@@ -350,6 +435,7 @@ ENDCG } } }");
                 ["assetPath"] = path, ["includeObjects"] = true });
             Assert.IsTrue(result.IsSuccessful, result.Message);
             StringAssert.Contains(child.name, JObject.FromObject(result.Payload)["objectListing"].ToString());
+            Assert.IsNull(JObject.FromObject(result.Payload)["objectListing"]["objectLayoutDigest"]);
         }
 
         [TestCase(false)]

@@ -151,7 +151,7 @@ INCOMPLETE_OPERATION_STATES = frozenset(
 PAGE_PROGRESS_FIELDS = (
     "hasMore", "truncated", "nextCursor", "remainingCount", "remainingPages", "nextRequest",
     "offset", "nextOffset", "totalCount", "pageSize", "pageCount", "currentPage",
-    "textOffset", "nextTextOffset", "totalChars", "snapshotDigest",
+    "textOffset", "nextTextOffset", "totalChars",
 )
 OPERATION_PROGRESS_FIELDS = (
     "completionKnown",

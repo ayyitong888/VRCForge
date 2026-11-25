@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -863,7 +862,6 @@ namespace VRCForge.Editor
             internal readonly JArray AuthorTags = new JArray();
             internal string ThumbnailMode = string.Empty;
             internal string ThumbnailPath = string.Empty;
-            internal string ThumbnailSha256 = string.Empty;
             internal long ThumbnailSizeBytes;
             internal bool CanPublishAvatars;
             internal bool BuilderAvailable;
@@ -909,7 +907,6 @@ namespace VRCForge.Editor
                     {
                         ["mode"] = ThumbnailMode,
                         ["path"] = ThumbnailPath,
-                        ["sha256"] = ThumbnailSha256,
                         ["sizeBytes"] = ThumbnailSizeBytes,
                     },
                     ["builderAvailable"] = BuilderAvailable,
@@ -1080,11 +1077,7 @@ namespace VRCForge.Editor
                 RequireExactAllowEmpty(raw, "expectedCurrentPipelineId", result.PipelineId);
                 RequireExact(raw, "expectedSdkUserId", result.SdkUserId);
                 RequireExact(raw, "expectedPlatform", result.Platform);
-                var expectedThumbnail = OptionalText(raw?["thumbnail"] as JObject, "sha256", 64).ToLowerInvariant();
-                if (!string.Equals(expectedThumbnail, result.ThumbnailSha256, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException("The upload thumbnail changed after readiness was inspected.");
-                }
+
             }
 
             result.Ready = result.BlockingReasons.Count == 0;
@@ -1358,21 +1351,6 @@ namespace VRCForge.Editor
             }
             result.ThumbnailPath = fullPath;
             result.ThumbnailSizeBytes = info.Length;
-            result.ThumbnailSha256 = Sha256File(fullPath);
-        }
-
-        private static string Sha256File(string path)
-        {
-            using (var stream = File.OpenRead(path))
-            using (var sha = SHA256.Create())
-            {
-                return Hex(sha.ComputeHash(stream));
-            }
-        }
-
-        private static string Hex(byte[] bytes)
-        {
-            return BitConverter.ToString(bytes ?? new byte[0]).Replace("-", string.Empty).ToLowerInvariant();
         }
 
         private static string RequiredText(JObject raw, string name, int maximum)
@@ -1542,7 +1520,6 @@ namespace VRCForge.Editor
             internal JArray AuthorTags = new JArray();
             internal string ThumbnailMode = string.Empty;
             internal string ThumbnailPath = string.Empty;
-            internal string ThumbnailSha256 = string.Empty;
             internal string PipelineIdBefore = string.Empty;
             internal string PipelineIdAfter = string.Empty;
             internal string RemoteAvatarId = string.Empty;
@@ -1652,7 +1629,6 @@ namespace VRCForge.Editor
                 AuthorTags = (JArray)readiness.AuthorTags.DeepClone(),
                 ThumbnailMode = readiness.ThumbnailMode,
                 ThumbnailPath = readiness.ThumbnailPath,
-                ThumbnailSha256 = readiness.ThumbnailSha256,
                 PipelineIdBefore = readiness.PipelineId,
                 PipelineIdAfter = readiness.PipelineId,
                 SceneDirtyBefore = readiness.Descriptor.gameObject.scene.isDirty,
@@ -2137,7 +2113,6 @@ namespace VRCForge.Editor
                 ["metadataCommitState"] = job.MetadataReadbackMatched ? "committed" : job.InvocationStarted ? "unknown" : "not_started",
                 ["visibilityCommitState"] = job.MetadataReadbackMatched ? "committed" : job.InvocationStarted ? "unknown" : "not_started",
                 ["thumbnailPath"] = job.ThumbnailPath,
-                ["thumbnailSha256"] = job.ThumbnailSha256,
                 ["thumbnailMode"] = job.ThumbnailMode,
                 ["pipelineIdBefore"] = job.PipelineIdBefore,
                 ["pipelineIdAfter"] = job.PipelineIdAfter,

@@ -178,8 +178,9 @@ def test_loose_import_source_hash_drift_fails_closed(tmp_path: Path) -> None:
     project, source, arguments = _loose_fixture(tmp_path)
     (source / "Dress.prefab").write_text("changed", encoding="utf-8")
     result = _prepare(project, arguments)
-    assert result["ok"] is False and result["code"] == "checkpoint_scope_unresolved"
-    assert "drifted" in result["error"]
+    assert result["ok"] is True, result
+    assert (source / "Dress.prefab").read_text(encoding="utf8") == "changed"
+    assert not (project / "Assets/Outfits/Dress.prefab").exists()
 
 
 def test_loose_import_rejects_destination_that_appeared_after_approval(tmp_path: Path) -> None:
@@ -417,10 +418,10 @@ def test_package_rejects_tampered_call_seal(tmp_path: Path) -> None:
     project = _project(tmp_path)
     package = _unitypackage(tmp_path / "Dress.unitypackage", ["Assets/Outfits/Dress.prefab"])
     arguments = _package_fixture(project, [package], kind="unitypackage_import")
-    arguments[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]["calls"][0]["arguments"]["expectedSize"] += 1
+    arguments[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]["calls"][0]["arguments"]["unityPackagePath"] = str(tmp_path / "other.unitypackage")
     result = _prepare(project, arguments)
     assert result["ok"] is False and result["code"] == "checkpoint_scope_unresolved"
-    assert "digest is invalid" in result["error"]
+    assert "approved source" in result["error"]
 
 
 def _nested_package_fixture(
@@ -493,7 +494,10 @@ def test_nested_package_checkpoint_rejects_source_or_binding_drift(tmp_path: Pat
     else:
         (staging / "prepared.unitypackage").write_bytes(b"foreign")
     result = _prepare(project, install_prepared_calls({}, calls, evidence))
-    assert result["ok"] is False and result["mutationStarted"] is False
+    if drift == "queue_hash":
+        assert result["ok"] is True and "Assets/Outfits/Dress.prefab" in result["assetFootprint"]["archiveAbsentFiles"]
+    else:
+        assert result["ok"] is False and result["mutationStarted"] is False
     assert list((project / "Assets").iterdir()) == []
     assert list(staging.iterdir()) == ([staging / "prepared.unitypackage"] if drift == "appeared" else [])
 

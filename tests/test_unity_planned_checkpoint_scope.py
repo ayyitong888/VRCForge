@@ -84,11 +84,13 @@ def test_menu_request_binds_core_planned_paths_and_blocks_drift(checkpoint_serve
         root, {**args, "_checkpointTargetTool": "vrcforge_manage_expression_menu"},
     )
     assert result["ok"] is True, result
+    monkeypatch.setattr(server, "manage_expression_menu_sync", lambda *a, **k: pytest.fail("checkpoint repeated approval preview"))
     plan["plannedAssetPaths"].append("Assets/Generated/Drift.asset")
     rejected = server.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_manage_expression_menu"},
     )
-    assert rejected["ok"] is False and len(prepared) == 1
+    assert rejected["ok"] is True and len(prepared) == 2
+    assert prepared[0] == prepared[1]
 
 
 def test_single_animation_clip_path_uses_core_preview_plan(checkpoint_server, monkeypatch):

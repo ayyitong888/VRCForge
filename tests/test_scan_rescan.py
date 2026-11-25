@@ -109,7 +109,7 @@ def test_every_business_field_and_semantic_order_changes_expire_and_publish_new_
     with bind_tool_result_context("owner", "next", str(project), [], snapshot_lookup=store.lookup):
         reply = read_tool_result({"resultRef": ref}, sanitize=sanitize)
         assert reply["expired"] is True
-        assert reply["status"] == "replaced"
+        assert reply["stale"] is True and reply["items"]
         assert reply["replacementRef"] != ref
         assert reply["replacementSummary"]["detailsOmitted"] is False
         assert reply["replacementSummary"]["inlineComplete"] is True

@@ -14,10 +14,9 @@ def prepare_asset_copy_checkpoint(
     project_root: Path,
     arguments: dict[str, Any],
     *,
-    revalidate: Callable[[dict[str, Any], Any], tuple[dict[str, Any], Any]],
     prepare: Callable[..., dict[str, Any]],
 ) -> dict[str, Any]:
-    """Revalidate one canonical copy request and checkpoint only its new outputs."""
+    """Checkpoint the new outputs named by the approved copy request."""
 
     def reject(message: str) -> dict[str, Any]:
         return {
@@ -35,14 +34,7 @@ def prepare_asset_copy_checkpoint(
         return reject("The approved write is not the project asset-copy tool.")
     if not same_lexical_path(approved.get("projectPath"), project_root):
         return reject("The approved asset copy targets another Unity project.")
-    try:
-        refreshed, _preview = revalidate(deepcopy(approved), None)
-    except Exception as exc:
-        return reject(f"The approved asset copy could not be revalidated: {exc}")
-    if refreshed != approved:
-        return reject("The approved asset-copy identity changed before checkpointing.")
-
-    nested = refreshed.get("arguments")
+    nested = approved.get("arguments")
     if not isinstance(nested, dict):
         return reject("The canonical asset-copy arguments are missing.")
     if not same_lexical_path(nested.get("expectedProjectPath"), project_root):

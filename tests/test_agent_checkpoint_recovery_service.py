@@ -23,6 +23,11 @@ AGENT_GATEWAY_MAX_BYTES = 578_597
 AGENT_GATEWAY_MAX_LF_LINES = 12_340
 
 
+@pytest.fixture(autouse=True)
+def isolate_user_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path / "user-data"))
+
+
 def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
 
@@ -221,7 +226,7 @@ class _TrackingLock:
         self._lock.release()
 
 
-def _preview_local_state_digest(
+def _preview_local_state_changes(
     gateway: AgentGateway,
     checkpoint: dict[str, object],
 ) -> str:
@@ -229,20 +234,18 @@ def _preview_local_state_digest(
         {"checkpointId": str(checkpoint["id"])}
     )
     assert preview["ok"] is True
-    digest = str(preview["currentStateDigest"])
-    assert re.fullmatch(r"[0-9a-f]{64}", digest)
-    return digest
+    assert "currentStateDigest" not in preview
+    return preview["changedFiles"]
 
 
-def _preview_local_state_digest_direct(
+def _preview_local_state_changes_direct(
     gateway: AgentGateway,
     checkpoint: dict[str, object],
 ) -> str:
     preview = gateway.checkpoint_recovery._preview_local_state_checkpoint(checkpoint)
     assert preview["ok"] is True
-    digest = str(preview["currentStateDigest"])
-    assert re.fullmatch(r"[0-9a-f]{64}", digest)
-    return digest
+    assert "currentStateDigest" not in preview
+    return preview["changedFiles"]
 
 
 def _register_checkpoint_restore_handler(gateway: AgentGateway) -> None:
@@ -305,7 +308,7 @@ def test_local_state_checkpoint_uses_package_then_exact_user_lock() -> None:
         events.clear()
         preview = gateway.checkpoint_recovery._preview_local_state_checkpoint(checkpoint)
         assert preview["ok"] is True
-        digest = str(preview["currentStateDigest"])
+        assert "currentStateDigest" not in preview
         assert events == [
             "package:enter",
             "user:enter",
@@ -314,7 +317,7 @@ def test_local_state_checkpoint_uses_package_then_exact_user_lock() -> None:
         ]
 
         events.clear()
-        assert gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, digest)["ok"] is True
+        assert gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)["ok"] is True
         assert events == [
             "package:enter",
             "user:enter",
@@ -433,7 +436,7 @@ def test_local_state_checkpoint_rejects_linked_root_and_nested_path_before_resto
         )
 
         preview = gateway.checkpoint_recovery._preview_local_state_checkpoint(checkpoint)
-        restored = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, "0" * 64)
+        restored = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
         blocked = gateway.checkpoint_recovery._create_local_state_checkpoint({"id": "linked-state"})
 
         assert preview["ok"] is False
@@ -442,8 +445,10 @@ def test_local_state_checkpoint_rejects_linked_root_and_nested_path_before_resto
         assert "regular directory" in restored["error"]
         assert skill_file.read_text(encoding="utf-8") == "after\n"
 
+    monkeypatch.setattr(agent_checkpoint_recovery, "_path_is_link_like", real_link_check)
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
+        monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(root / "user-data"))
         gateway = _gateway(root)
         nested = gateway.skills.user_skills_dir / "linked-child"
         nested.mkdir(parents=True)
@@ -473,7 +478,7 @@ def test_corrupt_local_state_archive_does_not_change_live_roots() -> None:
         archive_bytes = bytearray(archive_path.read_bytes())
         with zipfile.ZipFile(archive_path, "r") as archive:
             member = next(info for info in archive.infolist() if not info.is_dir())
-        digest = _preview_local_state_digest_direct(gateway, checkpoint)
+        _preview_local_state_changes_direct(gateway, checkpoint)
         header_offset = member.header_offset
         name_size = int.from_bytes(archive_bytes[header_offset + 26 : header_offset + 28], "little")
         extra_size = int.from_bytes(archive_bytes[header_offset + 28 : header_offset + 30], "little")
@@ -481,7 +486,7 @@ def test_corrupt_local_state_archive_does_not_change_live_roots() -> None:
         archive_bytes[payload_offset] ^= 0xFF
         archive_path.write_bytes(archive_bytes)
 
-        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, digest)
+        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
 
         assert result["ok"] is False
         assert "restore failed" in str(result["error"]).lower()
@@ -497,9 +502,12 @@ def test_local_state_staging_failure_does_not_change_live_roots(
             Path(temp_dir),
             "stage-failure",
         )
-        digest = _preview_local_state_digest_direct(gateway, checkpoint)
+        _preview_local_state_changes_direct(gateway, checkpoint)
 
-        def fail_stage_copy(source: object, destination: object, **_kwargs: object) -> None:
+        copy_stream = agent_checkpoint_recovery.shutil.copyfileobj
+        def fail_stage_copy(source: object, destination: object, *args, **kwargs: object) -> None:
+            if not isinstance(source, zipfile.ZipExtFile):
+                return copy_stream(source, destination, *args, **kwargs)
             destination.write(source.read(1))
             raise OSError("injected local state staging failure")
 
@@ -509,7 +517,7 @@ def test_local_state_staging_failure_does_not_change_live_roots(
             fail_stage_copy,
         )
 
-        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, digest)
+        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
 
         assert result["ok"] is False
         assert "injected local state staging failure" in str(result["error"])
@@ -523,9 +531,9 @@ def test_local_state_restore_publishes_both_staged_roots_and_cleans_workspaces()
             Path(temp_dir),
             "successful-two-root-restore",
         )
-        digest = _preview_local_state_digest_direct(gateway, checkpoint)
+        _preview_local_state_changes_direct(gateway, checkpoint)
 
-        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, digest)
+        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
 
         assert result["ok"] is True
         assert _tree_bytes(roots["skill-packages"]) == {
@@ -545,7 +553,7 @@ def test_second_local_state_root_publish_failure_rolls_back_both_roots(
             Path(temp_dir),
             "second-publish-failure",
         )
-        digest = _preview_local_state_digest_direct(gateway, checkpoint)
+        _preview_local_state_changes_direct(gateway, checkpoint)
         real_replace = agent_checkpoint_recovery.os.replace
 
         def fail_second_publish(source: os.PathLike[str], destination: os.PathLike[str]) -> None:
@@ -560,7 +568,7 @@ def test_second_local_state_root_publish_failure_rolls_back_both_roots(
 
         monkeypatch.setattr(agent_checkpoint_recovery.os, "replace", fail_second_publish)
 
-        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, digest)
+        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
 
         assert result["ok"] is False
         assert "injected second local state publish failure" in str(result["error"])
@@ -576,7 +584,7 @@ def test_local_state_rollback_failure_preserves_named_backup_recovery_path(
             Path(temp_dir),
             "rollback-failure",
         )
-        digest = _preview_local_state_digest_direct(gateway, checkpoint)
+        _preview_local_state_changes_direct(gateway, checkpoint)
         real_replace = agent_checkpoint_recovery.os.replace
         publish_failed = False
 
@@ -607,7 +615,7 @@ def test_local_state_rollback_failure_preserves_named_backup_recovery_path(
             fail_publish_and_first_rollback,
         )
 
-        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, digest)
+        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
 
         assert result["ok"] is False
         assert "recovery data remains at" in str(result["error"])
@@ -621,46 +629,26 @@ def test_local_state_rollback_failure_preserves_named_backup_recovery_path(
         assert _restore_workspaces(roots) == recovery_paths
 
 
-def test_local_state_preview_digest_is_stable_and_covers_exact_tree_identity() -> None:
-    with tempfile.TemporaryDirectory() as temp_dir:
-        gateway = _gateway(Path(temp_dir))
-        checkpoint = _create_persisted_local_state_checkpoint(
-            gateway,
-            "digest-state-components",
-        )
-        assert checkpoint["ok"] is True
-        roots = gateway.checkpoint_recovery._local_state_checkpoint_roots()
-
-        absent_digest = _preview_local_state_digest(gateway, checkpoint)
-        assert _preview_local_state_digest(gateway, checkpoint) == absent_digest
-
-        package_root = roots["skill-packages"]
-        package_root.mkdir(parents=True)
-        empty_root_digest = _preview_local_state_digest(gateway, checkpoint)
-        (package_root / "empty-directory").mkdir()
-        empty_directory_digest = _preview_local_state_digest(gateway, checkpoint)
-        state_file = package_root / "same-size.bin"
-        state_file.write_bytes(b"aa")
-        first_crc_digest = _preview_local_state_digest(gateway, checkpoint)
-        state_file.write_bytes(b"bb")
-        second_crc_digest = _preview_local_state_digest(gateway, checkpoint)
-        renamed = package_root / "renamed.bin"
-        state_file.rename(renamed)
-        renamed_digest = _preview_local_state_digest(gateway, checkpoint)
-        renamed.write_bytes(b"longer")
-        resized_digest = _preview_local_state_digest(gateway, checkpoint)
-
-        assert len(
-            {
-                absent_digest,
-                empty_root_digest,
-                empty_directory_digest,
-                first_crc_digest,
-                second_crc_digest,
-                renamed_digest,
-                resized_digest,
-            }
-        ) == 7
+def test_local_state_preview_and_backup_cover_live_files_and_empty_directories(tmp_path):
+    gateway = _gateway(tmp_path)
+    checkpoint = _create_persisted_local_state_checkpoint(gateway, "tree-components")
+    service = gateway.checkpoint_recovery
+    root = service._local_state_checkpoint_roots()["skill-packages"]
+    assert not _preview_local_state_changes(gateway, checkpoint)
+    root.mkdir(parents=True)
+    (root / "empty-directory").mkdir()
+    state_file = root / "same-size.bin"
+    state_file.write_bytes(b"aa")
+    assert "A\tskill-packages/same-size.bin" in _preview_local_state_changes(gateway, checkpoint)
+    state_file.write_bytes(b"bb")
+    state_file.rename(root / "renamed.bin")
+    (root / "renamed.bin").write_bytes(b"longer")
+    assert "A\tskill-packages/renamed.bin" in _preview_local_state_changes(gateway, checkpoint)
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert result["ok"], result
+    with zipfile.ZipFile(result["safetyBackup"]["archivePath"]) as archive:
+        assert archive.read("skill-packages/renamed.bin") == b"longer"
+        assert "skill-packages/empty-directory/" in archive.namelist()
 
 
 def test_local_state_checkpoint_restores_empty_directories_exactly() -> None:
@@ -677,12 +665,29 @@ def test_local_state_checkpoint_restores_empty_directories_exactly() -> None:
 
         empty_directory.rmdir()
         empty_directory.parent.rmdir()
-        digest = _preview_local_state_digest_direct(gateway, checkpoint)
-        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint, digest)
+        _preview_local_state_changes_direct(gateway, checkpoint)
+        result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
 
         assert result["ok"] is True
         assert empty_directory.is_dir()
         assert _restore_workspaces(roots) == []
+
+
+def test_manual_local_restore_keeps_recent_files_in_restorable_checkpoint(tmp_path):
+    gateway, checkpoint, roots, _ = _local_state_restore_fixture(tmp_path, "pre-restore-copy")
+    service = gateway.checkpoint_recovery
+    assert service.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})["ok"]
+    for scope, root in roots.items():
+        (root / "recent.txt").write_bytes(scope.encode())
+    before = {scope: _tree_bytes(root) for scope, root in roots.items()}
+    restored = service.restore_checkpoint({"checkpointId": checkpoint["id"]})
+    assert restored["ok"], restored.get("error")
+    backup = restored["safetyBackup"]
+    assert backup["safetyBackupForCheckpointId"] == checkpoint["id"]
+    assert all(not (root / "recent.txt").exists() for root in roots.values())
+    recovered = service.restore_checkpoint({"checkpointId": backup["id"]})
+    assert recovered["ok"], recovered.get("error")
+    assert {scope: _tree_bytes(root) for scope, root in roots.items()} == before
 
 
 @pytest.mark.parametrize(
@@ -690,7 +695,7 @@ def test_local_state_checkpoint_restores_empty_directories_exactly() -> None:
     [None, "0" * 63, "g" * 64],
     ids=["missing", "wrong-length", "non-hex"],
 )
-def test_local_state_restore_rejects_missing_or_malformed_digest_without_writes(
+def test_local_restore_with_missing_or_old_digest_preserves_pre_restore_bytes(
     supplied_digest: str | None,
 ) -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -707,15 +712,16 @@ def test_local_state_restore_rejects_missing_or_malformed_digest_without_writes(
 
         result = gateway.checkpoint_recovery.restore_checkpoint(params)
 
-        assert result["ok"] is False
-        assert "currentStateDigest" in str(result["error"])
-        assert {scope: _tree_bytes(path) for scope, path in roots.items()} == live
+        assert result["ok"] is True, result
+        with zipfile.ZipFile(result["safetyBackup"]["archivePath"]) as backup:
+            assert {name: backup.read(name) for name in backup.namelist() if not name.endswith("/")} == {
+                scope + "/" + name: data for scope, files in live.items() for name, data in files.items()}
         assert _restore_workspaces(roots) == []
 
 
 @pytest.mark.parametrize("changed_scope", ["skill-packages", "skills"])
 @pytest.mark.parametrize("drift", ["add", "replace", "in-place"])
-def test_local_state_approved_restore_rejects_each_root_drift_after_preview(
+def test_local_state_approved_restore_preserves_each_root_change_after_preview(
     changed_scope: str, drift: str, monkeypatch,
 ) -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -724,18 +730,17 @@ def test_local_state_approved_restore_rejects_each_root_drift_after_preview(
             f"approval-drift-{changed_scope}",
         )
         _register_checkpoint_restore_handler(gateway)
-        digest = _preview_local_state_digest(gateway, checkpoint)
+        _preview_local_state_changes(gateway, checkpoint)
         request = gateway.approval_transactions.create_apply_request(
             {
                 "target_tool": "vrcforge_restore_checkpoint",
                 "arguments": {
                     "checkpointId": checkpoint["id"],
                     "preview": False,
-                    "currentStateDigest": digest,
                 },
             }
         )
-        assert request["approval"]["arguments"]["currentStateDigest"] == digest
+        assert "currentStateDigest" not in request["approval"]["arguments"]
         gateway.approval_transactions.approve(request["approval"]["id"])
         if drift == "add":
             drift_file = roots[changed_scope] / "approval-drift.bin"
@@ -749,24 +754,16 @@ def test_local_state_approved_restore_rejects_each_root_drift_after_preview(
             if drift == "replace":
                 edited.replace(drift_file)
         drifted = {scope: _tree_bytes(path) for scope, path in roots.items()}
-        live_reads = []
-        open_path = Path.open
-
-        def track_live_reads(path, mode="r", *args, **kwargs):
-            if mode == "rb" and any(path.is_relative_to(root) for root in roots.values()):
-                live_reads.append(path)
-            return open_path(path, mode, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "open", track_live_reads)
-
         applied = gateway.approval_transactions.apply_approved(
             {"approval_id": request["approval"]["id"]}
         )
 
-        assert applied["ok"] is False
-        assert "currentStateDigest" in str(applied["error"])
-        assert live_reads == [drift_file]
-        assert {scope: _tree_bytes(path) for scope, path in roots.items()} == drifted
+        result = applied["result"]
+        assert result["ok"] is True, result
+        assert result["safetyBackup"]["safetyBackupForCheckpointId"] == checkpoint["id"]
+        with zipfile.ZipFile(result["safetyBackup"]["archivePath"]) as backup:
+            assert {name: backup.read(name) for name in backup.namelist() if not name.endswith("/")} == {
+                scope + "/" + name: data for scope, files in drifted.items() for name, data in files.items()}
         assert _restore_workspaces(roots) == []
 
 
@@ -787,7 +784,7 @@ def test_local_state_restore_with_matching_preview_digest_restores_checkpoint(mo
 
         live_paths = {path for root in roots.values() for path in root.rglob("*") if path.is_file()}
         monkeypatch.setattr(Path, "open", track_live_reads)
-        digest = _preview_local_state_digest(gateway, checkpoint)
+        _preview_local_state_changes(gateway, checkpoint)
         assert live_reads == Counter(dict.fromkeys(live_paths, 1))
         live_reads.clear()
         if restart:
@@ -797,12 +794,12 @@ def test_local_state_restore_with_matching_preview_digest_restores_checkpoint(mo
             {
                 "checkpointId": checkpoint["id"],
                 "preview": False,
-                "currentStateDigest": digest,
             }
         )
 
         assert result["ok"] is True
-        assert live_reads == (Counter(dict.fromkeys(live_paths, 1)) if restart else Counter())
+        assert result["safetyBackup"]["safetyBackupForCheckpointId"] == checkpoint["id"]
+        assert live_reads == Counter()
         assert _tree_bytes(roots["skill-packages"]) == {
             "sample/installed.json": b'{"version": "checkpoint"}\n',
         }
@@ -882,7 +879,7 @@ def test_checkpoint_preview_then_restore_with_approved_arguments(tmp_path, monke
     preview = service.restore_checkpoint({**args, "preview": True})
     assert preview["ok"] is True, preview
     assert {scope: _tree_bytes(path) for scope, path in roots.items()} == initial
-    result = service.restore_checkpoint({**args, "preview": False,
-        "currentStateDigest": _preview_local_state_digest_direct(gateway, point)})
+    _preview_local_state_changes_direct(gateway, point)
+    result = service.restore_checkpoint({**args, "preview": False})
     assert result["ok"] is True, result
     assert {scope: _tree_bytes(path) for scope, path in roots.items()} != initial

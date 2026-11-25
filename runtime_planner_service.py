@@ -476,7 +476,7 @@ _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_apply_patch": ("path:string", "patch:string"),
     "vrcforge_web_fetch": ("url:string", "timeout?:number", "maxBytes?:integer"),
     "vrcforge_browser": ("operation:string", "url?:string", "browser?:string", "offset?:integer", "target?:string"),
-    "vrcforge_web_search": ("query:string", "timeout?:number", "maxResults?:integer", "offset?:integer", "snapshotDigest?:string"),
+    "vrcforge_web_search": ("query:string", "timeout?:number", "maxResults?:integer", "offset?:integer"),
     "vrcforge_get_goal": (),
     "vrcforge_create_goal": ("objective:string", "summary?:string", "acceptanceChecks?:array"),
     "vrcforge_update_goal": ("status:string", "reason?:string", "goalId?:string", "acceptanceChecks?:array"),
@@ -597,7 +597,7 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
     if name in {"vrcforge_create_goal", "vrcforge_update_goal"}:
         schema = _contract_shallow_schema(_HIGH_CONFUSION_TOOL_INPUT_CONTRACTS[name])
         schema["properties"]["acceptanceChecks"] = {
-            "type": "array", "minItems": 1, "maxItems": 16,
+            "type": "array", "minItems": 1,
             "description": ("Register verifiable effects of the user's objective before collecting receipts. "
                             "For readback, name the exact tool, target arguments and expected result fields."),
             "items": {
@@ -1963,7 +1963,7 @@ def planner_read_output_evidence(tool: str, result: dict[str, object]) -> dict[s
             items.append({"url": web_url(row.get("url")), "title": content(row.get("title"), 200),
                           "snippet": content(row.get("snippet"), 500)})
         evidence.update({"results": items, "returnedItems": len(rows), "omittedItems": len(rows) - len(items),
-                         "continuation": "Follow nextRequest with its unchanged snapshotDigest to retrieve the next result page; a changed snapshot requires restarting at offset 0. Use web_fetch on an intact returned URL to inspect the source. Snippets alone may not support the requested conclusion."})
+                         "continuation": "Follow nextRequest for the current result page. Use web_fetch on an intact returned URL to inspect the source. Snippets alone may not support the requested conclusion."})
         for field in ("offset", "nextOffset", "totalCount"):
             if type(result.get(field)) is int and result[field] >= 0:
                 evidence[field] = result[field]
@@ -1971,24 +1971,17 @@ def planner_read_output_evidence(tool: str, result: dict[str, object]) -> dict[s
                 evidence[field] = None
         if isinstance(result.get("hasMore"), bool):
             evidence["hasMore"] = result["hasMore"]
-        digest = result.get("snapshotDigest")
-        if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
-            evidence["snapshotDigest"] = digest
         request = result.get("nextRequest")
         if evidence.get("hasMore") is True and isinstance(request, dict):
             query = request.get("query")
             max_results = request.get("maxResults")
             offset = request.get("offset")
-            request_digest = request.get("snapshotDigest")
             safe_query = sanitize_planner_observation_text(query, None, preserve_urls=True) if isinstance(query, str) else ""
             if (safe_query == query and type(max_results) is int and 1 <= max_results <= 10
-                    and type(offset) is int and offset >= 0
-                    and isinstance(request_digest, str)
-                    and re.fullmatch(r"[0-9a-f]{64}", request_digest)
-                    and request_digest == evidence.get("snapshotDigest")):
+                    and type(offset) is int and offset >= 0):
                 evidence["nextRequest"] = {"tool": tool, "arguments": {
                     "query": safe_query, "maxResults": max_results,
-                    "offset": offset, "snapshotDigest": request_digest}}
+                    "offset": offset}}
     elif tool == "vrcforge_read_text_file" and isinstance(result.get("text"), str):
         evidence.update({"source": source(result.get("path")), "text": content(result["text"]),
                          "continuation": "Follow nextRequest for remaining source text. The current-turn result reader recovers the current page without rerunning its tool. Each page reads the current file at the requested offset. startLine/endLine are original 1-based inclusive line numbers. Do not widen to the parent directory."})
@@ -2025,18 +2018,16 @@ def planner_read_output_evidence(tool: str, result: dict[str, object]) -> dict[s
                          "relativeTo": "exact_tool_call_path",
                          "locatorInstructions": "Use absolute item.source paths unchanged. Resolve a relative item.source against the exact tool call path, never against the display source basename. Empty source means the locator was omitted; do not guess it.",
                          "returnedItems": len(rows), "omittedItems": len(rows) - len(items),
-                         "continuation": "Follow nextRequest to continue source results. Changed results reject the old snapshotDigest; restart from offset 0. Resource-limit skips remain unverified even after the final page."})
+                         "continuation": "Follow nextRequest to continue source results. Resource-limit skips remain unverified even after the final page."})
         for field in ("offset", "nextOffset", "totalCount"):
             if type(result.get(field)) is int or (field == "nextOffset" and field in result and result[field] is None):
                 evidence[field] = result[field]
         if isinstance(result.get("hasMore"), bool):
             evidence["hasMore"] = result["hasMore"]
-        if isinstance(result.get("snapshotDigest"), str):
-            evidence["snapshotDigest"] = result["snapshotDigest"]
         request = result.get("nextRequest")
         if isinstance(request, dict) and request.get("tool") == tool and isinstance(request.get("arguments"), dict):
             allowed = {"path", "projectPath", "pattern", "query", "maxDepth", "max_depth", "maxCount", "max_count",
-                       "maxFileBytes", "max_file_bytes", "caseSensitive", "case_sensitive", "offset", "snapshotDigest"}
+                       "maxFileBytes", "max_file_bytes", "caseSensitive", "case_sensitive", "offset"}
             evidence["nextRequest"] = {"tool": tool, "arguments": {
                 key: value for key, value in request["arguments"].items()
                 if key in allowed and isinstance(value, (str, int, bool))}}

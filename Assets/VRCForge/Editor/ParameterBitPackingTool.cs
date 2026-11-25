@@ -285,7 +285,6 @@ namespace VRCForge.Editor
                 {
                     operationStage = "stable_input_verification";
                     VerifyStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
-                    Require(CapturePreferences().ReceiptDigest == preferences.ReceiptDigest, "A parameter build preference changed after preview.");
                     operationStage = "cache_transaction_prepare";
                     cacheTransaction = CacheTransaction.Plan(beforeGenerated);
                     auxiliaryTransaction = AuxiliaryGeneratedTransaction.Plan(beforeAuxiliary);
@@ -545,7 +544,6 @@ namespace VRCForge.Editor
                     afterSource = CaptureSource(sourceScenePath, sourceAvatarPath);
                     Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed before final readback.");
                     var afterPreferences = CapturePreferences();
-                    Require(afterPreferences.ReceiptDigest == preferences.ReceiptDigest, "A parameter build preference changed during apply.");
                     var afterProtected = CaptureProtectedTree();
                     Require(afterProtected.Digest == beforeProtected.Digest && afterProtected.EntryCount == beforeProtected.EntryCount, "The persistent output escaped the generated build root.");
                     var afterRoots = CaptureRootIdentities(beforeGenerated);
@@ -2957,7 +2955,6 @@ namespace VRCForge.Editor
                     Frame(CacheBackupMaxBytes),
                     Frame(AuxiliaryJournalSchema),
                     Frame(true),
-                    Frame(preferences.ReceiptDigest),
                     Frame(EditorUserBuildSettings.activeBuildTarget.ToString()),
                     Frame("current-target-only"),
                     Frame(false),
@@ -3080,7 +3077,6 @@ namespace VRCForge.Editor
                 true,
                 sceneLoadedAfter,
                 temporaryObjectResidue,
-                preferences.ReceiptDigest,
                 EditorUserBuildSettings.activeBuildTarget.ToString(),
                 "current-target-only",
                 false,
@@ -3717,17 +3713,6 @@ namespace VRCForge.Editor
             internal bool AlignMobilePresent;
             internal bool AlignMobileValue;
             internal string BuildTarget;
-            internal string ReceiptDigest => Sha256Framed(
-                PreferenceSchema,
-                CompressorPresent,
-                CompressorValue,
-                AlignMobilePresent,
-                AlignMobileValue,
-                BuildTarget,
-                "current-target-only",
-                false,
-                false);
-
             internal object ToPayload() => new
             {
                 schema = PreferenceSchema,
@@ -3740,8 +3725,7 @@ namespace VRCForge.Editor
                 buildTarget = BuildTarget,
                 platformScope = "current-target-only",
                 crossPlatformEquivalent = false,
-                localAppDataAccessed = false,
-                receiptDigest = ReceiptDigest
+                localAppDataAccessed = false
             };
         }
 

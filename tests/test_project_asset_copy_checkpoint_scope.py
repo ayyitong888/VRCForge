@@ -48,12 +48,6 @@ def _single(
 def _run(project: Path, arguments: dict, preview: dict, *, refreshed=None, prepared=None):
     calls = []
 
-    def revalidate(request, supplied_preview):
-        calls.append(("revalidate", deepcopy(request), supplied_preview))
-        if refreshed is not None:
-            return deepcopy(refreshed), preview
-        return bind_authoritative_preview(request, deepcopy(preview))
-
     def prepare(root, checkpoint_asset_paths=None, *, checkpoint_files):
         calls.append(("prepare", root, list(checkpoint_files)))
         return deepcopy(prepared) if prepared is not None else {"ok": True, "saved": False}
@@ -61,7 +55,6 @@ def _run(project: Path, arguments: dict, preview: dict, *, refreshed=None, prepa
     result = prepare_asset_copy_checkpoint(
         project,
         arguments,
-        revalidate=revalidate,
         prepare=prepare,
     )
     return result, calls
@@ -176,23 +169,26 @@ def test_batch_collects_every_authoritative_new_destination(tmp_path: Path) -> N
     assert calls[-1][2] == result["assetFootprint"]["archiveAbsentFiles"]
 
 
-def test_authoritative_preview_drift_fails_before_checkpoint(tmp_path: Path) -> None:
+def test_checkpoint_uses_approved_destination_after_source_file_changes(tmp_path: Path) -> None:
     project = _project(tmp_path)
     canonical, preview = _single(project)
-    preview["source"]["fileDigest"] = "f" * 64
+    source = project / canonical["arguments"]["sourceAssetPath"]
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"updated source")
     result, calls = _run(project, canonical, preview)
-    assert result["ok"] is False and result["code"] == "checkpoint_scope_unresolved"
-    assert [call[0] for call in calls] == ["revalidate"]
+    assert result["ok"] is True and calls[-1][2] == result["assetFootprint"]["archiveAbsentFiles"]
+    assert [call[0] for call in calls] == ["prepare"]
 
 
-def test_fresh_canonical_arguments_must_equal_approved_arguments(tmp_path: Path) -> None:
+def test_fresh_preview_cannot_redirect_the_approved_backup(tmp_path: Path) -> None:
     project = _project(tmp_path)
     canonical, preview = _single(project)
     changed = deepcopy(canonical)
-    changed["arguments"]["expectedPreviewDigest"] = "f" * 64
+    changed["arguments"]["destinationAssetPath"] = "Assets/Other.prefab"
     result, calls = _run(project, canonical, preview, refreshed=changed)
-    assert result["ok"] is False and "identity changed" in result["error"]
-    assert [call[0] for call in calls] == ["revalidate"]
+    assert result["ok"] is True and canonical["arguments"]["destinationAssetPath"] in calls[-1][2]
+    assert "Assets/Other.prefab" not in calls[-1][2]
+    assert [call[0] for call in calls] == ["prepare"]
 
 
 def test_destination_appearing_after_preview_fails_before_checkpoint(tmp_path: Path) -> None:
@@ -202,7 +198,7 @@ def test_destination_appearing_after_preview_fails_before_checkpoint(tmp_path: P
     destination.write_text("foreign", encoding="utf-8")
     result, calls = _run(project, canonical, preview)
     assert result["ok"] is False and "appeared" in result["error"]
-    assert [call[0] for call in calls] == ["revalidate"]
+    assert calls == []
 
 
 @pytest.mark.parametrize("mutation", ["tool", "project", "missing_project", "absent", "type"])
@@ -240,7 +236,7 @@ def test_prepare_failure_is_preserved_without_footprint_offer(tmp_path: Path) ->
         prepared={"ok": False, "code": "core_busy", "error": "Core is compiling."},
     )
     assert result == {"ok": False, "code": "core_busy", "error": "Core is compiling."}
-    assert [call[0] for call in calls] == ["revalidate", "prepare"]
+    assert [call[0] for call in calls] == ["prepare"]
 
 
 @pytest.mark.parametrize("source", ["Assets/Avatar/Hat.prefab", f"{GENERATED_ROOT}/Hat.prefab"])

@@ -38,7 +38,7 @@ def canonical_sha256(value: Any) -> str:
 
 def require_exact_evidence(expected: Any, actual: Any, label: str) -> None:
     """Reject a prepared action when a live prerequisite has changed."""
-    if canonical_sha256(expected) != canonical_sha256(actual):
+    if expected != actual:
         raise RuntimeError(f"Prepared shader {label} drifted after approval.")
 
 
@@ -75,7 +75,7 @@ def _effective_execution_target(arguments: dict[str, Any]) -> dict[str, Any] | N
         raise RuntimeError("Shader execution target is invalid.")
     if contextual is not None and not isinstance(contextual, dict):
         raise RuntimeError("Shader operation execution target is invalid.")
-    if explicit is not None and contextual is not None and canonical_sha256(explicit) != canonical_sha256(contextual):
+    if explicit is not None and contextual is not None and explicit != contextual:
         raise RuntimeError("Shader execution target conflicts with the operation context.")
     target = explicit if explicit is not None else contextual
     return dict(target) if isinstance(target, dict) else None

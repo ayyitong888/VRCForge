@@ -55,7 +55,7 @@ def test_nested_source_is_retained_until_verified_completion(tmp_path, monkeypat
     def invoke(_settings, tool, arguments, **kw):
         if tool == "vrc_refresh_asset_database":
             return server.McpResult(0, "", "", {"ok": failure != "refresh", "error": "refresh failed"})
-        if "expectedSha256" in arguments:
+        if "unityPackagePath" in arguments and not arguments.get("jobId"):
             if failure == "start":
                 raise RuntimeError("transport disconnected after dispatch")
             return _pending_import(arguments)
@@ -142,7 +142,7 @@ def test_nested_recovery_revalidates_original_seal_and_releases_only_verified_ow
     elif drift == "job": journal["jobReceipt"]["jobId"] = "b" * 32
     if drift == "missing_journal": path.unlink()
     else: path.write_text(json.dumps(journal), encoding="utf8")
-    if drift and drift != "unresolved":
+    if drift and drift not in {"archive", "unresolved"}:
         with pytest.raises((ValueError, OSError, RuntimeError)):
             verify(receipt)
         assert receipt.package.exists()

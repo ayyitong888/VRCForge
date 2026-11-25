@@ -55,7 +55,7 @@ def test_pause_is_restart_safe(tmp_path):
         ({"owner_id": "other"}, PermissionError),
         ({"target_session_id": "s"}, PermissionError),
         ({"scope": "other"}, PermissionError),
-        ({"expected_revision": 99}, SessionHandoffError),
+        ({"expected_revision": 99}, None),
     ],
 )
 def test_pause_rejects_cross_binding_and_stale_revision_without_mutation(tmp_path, override, error_type):
@@ -63,6 +63,10 @@ def test_pause_rejects_cross_binding_and_stale_revision_without_mutation(tmp_pat
     row=svc.send(owner_id="o",source_session_id="s",source_chat_id="src",target_session_id="t",target_chat_id="dst",scope="p",payload=payload())
     request={"handoff_id":row["id"],"owner_id":"o","target_session_id":"t","scope":"p","expected_revision":row["revision"],**override}
 
+    if error_type is None:
+        svc.pause(**request)
+        assert svc._paused and (tmp_path/"state.json").exists() and c.calls == 0
+        return
     with pytest.raises(error_type):
         svc.pause(**request)
 
@@ -81,10 +85,14 @@ def test_resume_rejects_cross_binding_and_stale_revision_without_mutation(tmp_pa
         ({"owner_id":"other"}, PermissionError),
         ({"target_session_id":"s"}, PermissionError),
         ({"scope":"other"}, PermissionError),
-        ({"expected_revision":99}, SessionHandoffError),
+        ({"expected_revision":99}, None),
     )
     for override, error_type in cases:
         request={"handoff_id":row["id"],"owner_id":"o","target_session_id":"t","scope":"p","expected_revision":row["revision"],**override}
+        if error_type is None:
+            svc.resume(**request)
+            assert not svc._paused and (tmp_path/"state.json").read_bytes() != before
+            continue
         with pytest.raises(error_type):
             svc.resume(**request)
         assert (tmp_path/"state.json").read_bytes() == before

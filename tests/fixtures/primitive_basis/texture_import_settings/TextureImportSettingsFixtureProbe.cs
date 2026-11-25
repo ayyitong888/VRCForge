@@ -143,9 +143,7 @@ public static class TextureImportSettingsFixtureProbe
         request["expectedTextureAssetPath"] = preview["textureAssetPath"];
         request["expectedTextureAssetGuid"] = preview["textureAssetGuid"];
         request["expectedSourceFileDigest"] = preview["sourceFileDigestBefore"];
-        request["expectedSourceFileVersion"] = preview["sourceFileVersion"];
         request["expectedMetaFileDigest"] = preview["metaFileDigestBefore"];
-        request["expectedMetaFileVersion"] = preview["metaFileVersion"];
         request["expectedImporterType"] = preview["importerType"];
         request["expectedImporterSettingsDigest"] = preview["importerSettingsDigestBefore"];
         request["expectedTargetSettingsDigest"] = preview["targetSettingsDigest"];

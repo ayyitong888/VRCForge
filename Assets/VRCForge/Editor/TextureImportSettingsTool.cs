@@ -44,8 +44,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Save and reimport during apply; required for apply.", IsRequired = false)] public bool? saveAndReimport { get; set; } = false;
             [VRCForgeInput("Expected texture asset path from preview.", IsRequired = false)] public string expectedTextureAssetPath { get; set; } = "";
             [VRCForgeInput("Expected texture asset GUID from preview.", IsRequired = false)] public string expectedTextureAssetGuid { get; set; } = "";
-            [VRCForgeInput("Expected texture source-file identity and version.", IsRequired = false)] public string expectedSourceFileVersion { get; set; } = "";
-            [VRCForgeInput("Expected texture metadata-file identity and version.", IsRequired = false)] public string expectedMetaFileVersion { get; set; } = "";
             [VRCForgeInput("Expected importer type from preview.", IsRequired = false)] public string expectedImporterType { get; set; } = "";
         }
 
@@ -226,12 +224,10 @@ namespace VRCForge.Editor
                 var evidence = InspectTextureAsset(textureAssetPath, preview);
                 using var source = OpenSource(evidence.sourceFilePath);
                 evidence.sourceFileIdentity = ReadSingleLinkIdentity(source.SafeFileHandle);
-                evidence.sourceFileVersion = ReadFileVersion(evidence.sourceFileIdentity, PreviewAssetFileVersion.Read(source));
                 evidence.sourceFileDigest = ComputeStreamSha256(source);
 
                 using var meta = new FileStream(evidence.metaFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 evidence.metaFileIdentity = ReadSingleLinkIdentity(meta.SafeFileHandle);
-                evidence.metaFileVersion = ReadFileVersion(evidence.metaFileIdentity, PreviewAssetFileVersion.Read(meta));
                 evidence.metaFileDigest = ComputeStreamSha256(meta);
                 ValidateFormatForImporter(evidence.importer, platformSpec, format);
 
@@ -401,11 +397,9 @@ namespace VRCForge.Editor
                     textureAssetGuid = evidence.assetGuid,
                     sourceFileDigestBefore = evidence.sourceFileDigest,
                     sourceFileDigestAfter,
-                    sourceFileVersion = evidence.sourceFileVersion,
                     sourceFileLinkCount = evidence.sourceFileIdentity.numberOfLinks,
                     metaFileDigestBefore = evidence.metaFileDigest,
                     metaFileDigestAfter,
-                    metaFileVersion = evidence.metaFileVersion,
                     metaFileLinkCount = evidence.metaFileIdentity.numberOfLinks,
                     importerType,
                     beforeSettings,
@@ -887,12 +881,6 @@ namespace VRCForge.Editor
                 && left.numberOfLinks == right.numberOfLinks;
         }
 
-        private static string ReadFileVersion(FileIdentity identity, string version)
-        {
-            return string.IsNullOrEmpty(version) ? string.Empty
-                : FormattableString.Invariant($"{identity.volumeSerialNumber}:{identity.fileIndex}:{identity.numberOfLinks}:{version}");
-        }
-
         private static string ComputeStreamSha256(FileStream stream)
         {
             using (var sha256 = SHA256.Create())
@@ -1036,9 +1024,7 @@ namespace VRCForge.Editor
             public string sourceFileDigest = string.Empty;
             public string metaFileDigest = string.Empty;
             public FileIdentity sourceFileIdentity;
-            public string sourceFileVersion = string.Empty;
             public FileIdentity metaFileIdentity;
-            public string metaFileVersion = string.Empty;
         }
 
         private sealed class FileIdentity

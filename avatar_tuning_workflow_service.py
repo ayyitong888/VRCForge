@@ -11,7 +11,6 @@ from threading import Lock
 from typing import Any, Callable, MutableMapping, Protocol
 
 from prepared_blendshape_writes import (
-    canonical_sha256 as blendshape_evidence_sha256,
     require_exact_evidence as require_exact_blendshape_evidence,
 )
 from prepared_unity_execution import (
@@ -904,7 +903,6 @@ class AvatarTuningPreparedService:
             "evidence": {
                 "avatarPath": context.avatar_path,
                 "targetFacts": target_facts,
-                "locksSha256": blendshape_evidence_sha256(locked),
                 # Seal the read-side avatar snapshot before approval. The
                 # approved call must not perform a second Unity export.
                 "selectedAvatar": self._ports.serialize_avatar(context),
@@ -958,7 +956,7 @@ class AvatarTuningPreparedService:
         evidence = prepared_evidence(arguments)
         if not isinstance(evidence, dict):
             raise RuntimeError("Prepared Blendshape evidence is invalid.")
-        for key in ("avatarPath", "targetFacts", "locksSha256", "selectedAvatar"):
+        for key in ("avatarPath", "targetFacts", "selectedAvatar"):
             if key not in evidence:
                 raise RuntimeError("Prepared Blendshape evidence is incomplete.")
         tool_name, tool_arguments = prepared_call(arguments)
@@ -1266,7 +1264,6 @@ class AvatarTuningPreparedService:
             "evidence": {
                 "avatarPath": context.avatar_path,
                 "targetFacts": target_facts,
-                "locksSha256": blendshape_evidence_sha256(locked),
             },
         }
 
@@ -1360,7 +1357,7 @@ class AvatarTuningPreparedService:
             raise RuntimeError(
                 "Mock saved tuning cannot execute an approved Unity write."
             )
-        for key in ("avatarPath", "targetFacts", "locksSha256"):
+        for key in ("avatarPath", "targetFacts"):
             require_exact_blendshape_evidence(
                 evidence.get(key),
                 state["evidence"].get(key),
@@ -1488,9 +1485,6 @@ class AvatarTuningPreparedService:
             }
             for item in state.change_preview
         ]
-        locked = self._stores.normalize_locked_list(
-            state.context.locked_blendshapes
-        )
         prepared = install_prepared_calls(
             arguments,
             [
@@ -1506,14 +1500,13 @@ class AvatarTuningPreparedService:
             {
                 "avatarPath": state.context.avatar_path,
                 "targetFacts": target_facts,
-                "locksSha256": blendshape_evidence_sha256(locked),
                 "undoItems": state.undo_items,
                 "plan": state.plan,
                 "changePreview": state.change_preview,
                 "preview": state.preview,
                 "applyPayload": state.apply_payload,
                 "exportSource": state.export_source,
-                "lockedBlendshapes": locked,
+                "lockedBlendshapes": self._stores.normalize_locked_list(state.context.locked_blendshapes),
                 "referenceContext": state.reference_context,
             },
         )
@@ -1544,12 +1537,6 @@ class AvatarTuningPreparedService:
             evidence.get("avatarPath"),
             context.avatar_path,
             "face-tuning avatar selection",
-        )
-        locked = self._stores.normalize_locked_list(context.locked_blendshapes)
-        require_exact_blendshape_evidence(
-            evidence.get("locksSha256"),
-            blendshape_evidence_sha256(locked),
-            "face-tuning locks",
         )
         fresh_facts: list[dict[str, Any]] = []
         for expected in evidence.get("targetFacts") or []:

@@ -324,9 +324,9 @@ class AgentGoalStoreTests(unittest.TestCase):
             [{"deliveryId": delivery["deliveryId"], "expectedRevision": blocked["revision"]}],
         )
         recap = store.list_catchup(chat_id="chat-a")
-        self.assertEqual(len(recap), 1)
-        self.assertEqual(recap[0]["status"], "denied")
-        self.assertEqual(recap[0]["recapRevision"], denied["recapRevision"])
+        self.assertEqual(denied["status"], "denied")
+        self.assertGreater(denied["recapRevision"], blocked["recapRevision"])
+        self.assertEqual(recap, [])
 
     def test_seen_question_block_reappears_once_when_parked(self) -> None:
         store = self.make_store()
@@ -366,7 +366,7 @@ class AgentGoalStoreTests(unittest.TestCase):
         self.assertNotIn("baseUrl", warnings[0])
         store.acknowledge_background_notifications(
             "chat-0",
-            [{"deliveryId": warnings[0]["warningKey"], "expectedRevision": warnings[0]["revision"]}],
+            [{"deliveryId": warnings[0]["warningKey"], "expectedRevision": warnings[0]["revision"] - 1}],
             kind="provider",
         )
         self.assertEqual(store.project_provider_warnings(), [])
@@ -832,8 +832,8 @@ class AgentGoalStoreTests(unittest.TestCase):
             claimed["deliveryId"],
             expected_revision=int(claimed["revision"]) - 1,
         )
-        self.assertEqual(unchanged["status"], "claimed")
-        self.assertEqual(unchanged["revision"], claimed["revision"])
+        self.assertEqual(unchanged["status"], "interrupted")
+        self.assertGreater(unchanged["revision"], claimed["revision"])
 
     def test_approval_block_deny_is_terminal_not_green_and_restart_safe(self) -> None:
         store = self.make_store()

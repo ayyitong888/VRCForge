@@ -729,7 +729,6 @@ namespace VRCForge.Editor
             var loaded = AssetDatabase.LoadAllAssetsAtPath(path);
             if (loaded == null)
                 throw new InvalidOperationException("Asset object enumeration unavailable.");
-            // Match ComputeObjectLayoutDigest byte-for-byte, from this one enumeration.
             // Do not filter transient objects or deduplicate: those are the evidence being inspected.
             var entries = loaded.Where(item => item != null).Select(item => new
             {
@@ -743,23 +742,6 @@ namespace VRCForge.Editor
                 }),
             }).OrderBy(row => row.Entry, StringComparer.Ordinal).ThenBy(row => row.Item.GetInstanceID()).ToArray();
             if (entries.Length == 0) throw new InvalidOperationException("The Unity authoring asset has no loadable objects.");
-            var encoded = new System.Text.StringBuilder();
-            var allEncoded = new System.Text.StringBuilder();
-            foreach (var row in entries)
-            {
-                var prefix = row.Entry.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":";
-                allEncoded.Append(prefix); allEncoded.Append(row.Entry);
-                if (row.IncludedInCopyLayout) { encoded.Append(prefix); encoded.Append(row.Entry); }
-            }
-            string digest = null, allDigest;
-            using (var sha = System.Security.Cryptography.SHA256.Create())
-            {
-                if (encoded.Length > 0)
-                    digest = string.Concat(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(encoded.ToString()))
-                        .Select(value => value.ToString("x2", System.Globalization.CultureInfo.InvariantCulture)));
-                allDigest = string.Concat(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(allEncoded.ToString()))
-                    .Select(value => value.ToString("x2", System.Globalization.CultureInfo.InvariantCulture)));
-            }
             var objects = new JArray();
             foreach (var row in entries.Skip(offset).Take(limit))
             {
@@ -785,9 +767,8 @@ namespace VRCForge.Editor
             {
                 ["offset"] = offset, ["count"] = objects.Count, ["total"] = entries.Length,
                 ["nextOffset"] = hasMore ? new JValue(offset + objects.Count) : JValue.CreateNull(),
-                ["truncated"] = hasMore, ["objectLayoutDigest"] = digest, ["objects"] = objects,
+                ["truncated"] = hasMore, ["objects"] = objects,
                 ["objectLayoutScope"] = "authoring_objects_excluding_unity_import_logs",
-                ["allObjectLayoutDigest"] = allDigest,
             };
         }
     }

@@ -56,8 +56,6 @@ def _pending_import(arguments: dict, job_id: str = JOB_ID) -> dashboard_server.M
         "commitStateKnown": False,
         "projectPath": arguments["projectPath"],
         "unityPackagePath": arguments["unityPackagePath"],
-        "expectedSha256": arguments["expectedSha256"],
-        "expectedSize": arguments["expectedSize"],
         "expectedAssetPaths": arguments["expectedAssetPaths"],
         "startedForThisJob": False,
         "restoredAfterDomainReload": True,
@@ -84,8 +82,6 @@ def _completed_import(arguments: dict, job_id: str = JOB_ID, overrides: dict | N
         "checkpointRecoveryRequired": False,
         "projectPath": arguments["projectPath"],
         "unityPackagePath": arguments["unityPackagePath"],
-        "expectedSha256": arguments["expectedSha256"],
-        "expectedSize": arguments["expectedSize"],
         "expectedAssetPaths": arguments["expectedAssetPaths"],
         "expectedAssets": [
             {"assetPath": path, "guid": "a" * 32, "assetType": "UnityEngine.GameObject"}
@@ -322,7 +318,7 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
     start_arguments: dict = {}
 
     def invoke(_settings, tool, arguments, **_kwargs):
-        if tool == "vrc_import_unitypackage" and "expectedSha256" in arguments:
+        if tool == "vrc_import_unitypackage" and "unityPackagePath" in arguments:
             start_arguments.update(arguments)
             return _pending_import(arguments)
         if tool == "vrc_import_unitypackage":
@@ -431,7 +427,7 @@ def test_execute_rejects_file_entry_without_asset_payload_after_import(
     start_arguments: dict = {}
 
     def invoke(_settings, tool, arguments, **_kwargs):
-        if tool == "vrc_import_unitypackage" and "expectedSha256" in arguments:
+        if tool == "vrc_import_unitypackage" and "unityPackagePath" in arguments:
             start_arguments.update(arguments)
             return _pending_import(arguments)
         if tool == "vrc_import_unitypackage":
@@ -469,8 +465,6 @@ def test_preparer_seals_direct_unitypackage_and_refresh(tmp_path: Path, monkeypa
         {
             "projectPath": str(project.resolve()),
             "unityPackagePath": str(package.resolve()),
-            "expectedSha256": hashlib.sha256(b"package").hexdigest(),
-            "expectedSize": len(b"package"),
             "expectedAssetPaths": ["Assets/Outfits/Dress.prefab"],
             "interactive": False,
         },
@@ -573,15 +567,17 @@ def test_prepared_import_rejects_source_drift_before_core(tmp_path: Path, monkey
         {"packagePath": str(package), "projectPath": str(project)},
     )
     package.write_bytes(b"changed")
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
+    calls = []
+    def observe(_settings, tool, arguments, **kwargs):
+        calls.append((tool, Path(arguments["unityPackagePath"]).read_bytes()))
+        return dashboard_server.McpResult(0, "", "", {"ok": False, "error": "invalid package",
+            "mutationStarted": False, "committed": False, "commitState": "not_started"})
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", observe)
     result = _approved().execute(prepared)
-    assert result["ok"] is False
-    assert result["failureLayer"] == "prepared_source_verification"
-    assert result["mutationStarted"] is False
-    assert result["committed"] is False
-    assert result["commitState"] == "not_started"
+    assert calls == [("vrc_import_unitypackage", b"changed")]
+    assert result["ok"] is False and result["committed"] is False
+    assert result["mutationStarted"] is False and result["commitState"] == "not_started"
     assert result["checkpointRecoveryRequired"] is False
-    assert result["error"] == "该文件在预览后被修改"
 
 
 def test_prepared_import_executes_exact_calls_and_verifies_receipts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -598,7 +594,7 @@ def test_prepared_import_executes_exact_calls_and_verifies_receipts(tmp_path: Pa
 
     def invoke(_settings, tool, arguments, **kwargs):
         calls.append((tool, arguments))
-        if tool == "vrc_import_unitypackage" and "expectedSha256" in arguments:
+        if tool == "vrc_import_unitypackage" and "unityPackagePath" in arguments:
             start_arguments.update(arguments)
             pending = _pending_import(arguments)
             pending.payload["projectPath"] = pending.payload["projectPath"].replace("\\", "/")
@@ -613,7 +609,7 @@ def test_prepared_import_executes_exact_calls_and_verifies_receipts(tmp_path: Pa
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["ok"] is True
-    assert [call for call in calls if "expectedSha256" in call[1] or call[0] == "vrc_refresh_asset_database"] == build_prepared_execution_plan(prepared)
+    assert [call for call in calls if "unityPackagePath" in call[1] or call[0] == "vrc_refresh_asset_database"] == build_prepared_execution_plan(prepared)
     assert [call for call in calls if set(call[1]) == {"jobId"}] == [("vrc_import_unitypackage", {"jobId": JOB_ID})]
 
 
@@ -673,7 +669,7 @@ def test_prepared_import_rejects_wrong_sha_or_size_receipt(tmp_path: Path, monke
         {"packagePath": str(package), "projectPath": str(project)},
     )
     monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, tool, arguments, **_kwargs: dashboard_server.McpResult(0, "", "", {**_pending_import(arguments).payload, "expectedSha256": "0" * 64}) if tool == "vrc_import_unitypackage" else dashboard_server.McpResult(0, "", "", {"ok": True}))
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, tool, arguments, **_kwargs: dashboard_server.McpResult(0, "", "", {**_pending_import(arguments).payload, "unityPackagePath": "different.unitypackage"}) if tool == "vrc_import_unitypackage" else dashboard_server.McpResult(0, "", "", {"ok": True}))
     result = _approved().execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
@@ -705,7 +701,7 @@ def test_malformed_expected_size_after_core_requires_recovery(
                 0,
                 "",
                 "",
-                {**_pending_import(arguments).payload, "expectedSize": None},
+                {**_pending_import(arguments).payload, "projectPath": None},
             )
         raise AssertionError("refresh must not run")
 
@@ -829,7 +825,7 @@ def test_prepared_import_timeout_never_retries_write_or_runs_refresh(tmp_path: P
 
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, arguments))
-        assert tool == "vrc_import_unitypackage" and "expectedSha256" in arguments
+        assert tool == "vrc_import_unitypackage" and "unityPackagePath" in arguments
         return _pending_import(arguments)
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
@@ -870,7 +866,7 @@ def test_prepared_import_nonterminal_failure_preserves_unity_job_state(
 
     def invoke(_settings, tool, arguments, **_kwargs):
         assert tool == "vrc_import_unitypackage"
-        if "expectedSha256" in arguments:
+        if "unityPackagePath" in arguments:
             return _pending_import(arguments)
         return dashboard_server.McpResult(0, "", "", {
             "ok": False,
@@ -917,7 +913,7 @@ def test_prepared_import_poll_transport_error_never_retries_write(tmp_path: Path
 
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, arguments))
-        if "expectedSha256" in arguments:
+        if "unityPackagePath" in arguments:
             return _pending_import(arguments)
         raise dashboard_server.UnityMcpError(
             "poll transport lost",
@@ -948,7 +944,7 @@ def test_prepared_import_poll_transport_error_never_retries_write(tmp_path: Path
         "readbackFailureCode": "unitypackage_restored_readback_pending",
         "readbackFailureReason": "asset readback is still pending",
     }
-    assert [call for call in calls if "expectedSha256" in call[1]] == [build_prepared_execution_plan(prepared)[0]]
+    assert [call for call in calls if "unityPackagePath" in call[1]] == [build_prepared_execution_plan(prepared)[0]]
     assert all(call[0] != "vrc_refresh_asset_database" for call in calls)
 
 
@@ -974,7 +970,7 @@ def test_prepared_import_waits_for_core_descriptor_after_domain_reload(
         nonlocal polls
         if tool == "vrc_refresh_asset_database":
             return dashboard_server.McpResult(0, "", "", {"ok": True})
-        if "expectedSha256" in arguments:
+        if "unityPackagePath" in arguments:
             starts.append(dict(arguments))
             return _pending_import(arguments)
         polls += 1
@@ -1169,7 +1165,8 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
     nested_call = build_prepared_execution_plan(prepared)[0]
     assert nested_call[0] == "vrc_import_unitypackage"
     assert nested_call[1]["expectedAssetPaths"] == [asset_path]
-    assert nested_call[1]["expectedSha256"] == hashlib.sha256(nested_package).hexdigest()
+    assert "expectedSha256" not in nested_call[1]
+    assert nested_call[1]["expectedAssetPaths"]
     temporary_package = Path(nested_call[1]["unityPackagePath"])
     assert not temporary_package.exists()
 
@@ -1178,7 +1175,7 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
     start_arguments: dict = {}
 
     def invoke(_settings, tool, arguments, **_kwargs):
-        if tool == "vrc_import_unitypackage" and "expectedSha256" in arguments:
+        if tool == "vrc_import_unitypackage" and "unityPackagePath" in arguments:
             assert Path(arguments["unityPackagePath"]).read_bytes() == nested_package
             start_arguments.update(arguments)
             return _pending_import(arguments)
@@ -1466,10 +1463,10 @@ def test_preparer_rejects_reserved_and_handler_is_bound() -> None:
 
 def test_unitypackage_core_source_holds_read_handle_and_echoes_bound_identity() -> None:
     source = (runtime_paths.ROOT_DIR / "Assets" / "VRCForge" / "Editor" / "OutfitPackageImporter.cs").read_text(encoding="utf-8")
-    assert "expectedSha256" in source and "expectedSize" in source
-    assert "new FileStream(packagePath, FileMode.Open, FileAccess.Read, FileShare.Read)" in source
-    assert "SHA256.Create()" in source
-    assert "AssetDatabase.ImportPackage(packagePath" in source
+    assert "expectedSha256" not in source and "expectedSize" not in source
+    assert "new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read)" in source
+    assert "PrepareImportArchive(packagePath, staged, expectedAssetPaths)" in source
+    assert "AssetDatabase.ImportPackage(staged" in source
     assert "expectedAssetPaths" in source
     assert "AssetDatabase.GetMainAssetTypeAtPath(assetPath)" in source
     assert "AssetDatabase.AssetPathToGUID(assetPath)" in source

@@ -570,7 +570,14 @@ class ScanResultStore:
         if not self._path.is_file():
             return None
         try:
-            return self._rescan.lookup(session_id, turn_id, project, result_ref, self._lookup_scope)
+            result = self._rescan.lookup(session_id, turn_id, project, result_ref, self._lookup_scope)
+            if result and result.get("expired"):
+                with self._lock, self._connection() as connection:
+                    row = connection.execute("SELECT raw FROM snapshots WHERE ref=? AND session=? AND project=?",
+                                             (result_ref, session_id, project)).fetchone()
+                if row is not None:
+                    result["step"] = json.loads(row["raw"])["step"]
+            return result
         except (OSError, sqlite3.Error, ValueError):
             return {"expired": True, "reason": "comparison_store_unavailable", "rescanScope": {}}
 

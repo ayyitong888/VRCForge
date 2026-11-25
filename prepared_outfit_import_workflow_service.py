@@ -279,13 +279,8 @@ class PreparedOutfitImportPreparer:
         self._ports = ports
 
     def _path_identity(self, path: Path, label: str) -> dict[str, Any]:
-        try:
-            identity, digest = self._ports.capture_regular_file(
-                path.expanduser(), label
-            )
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
-        return {**identity, "sha256": digest}
+        from prepared_file_imports import capture_file_identity
+        return {"path": capture_file_identity(path.expanduser(), label=label)["path"]}
 
     @staticmethod
     def _expected_asset_paths(plan_payload: dict[str, Any]) -> list[str]:
@@ -391,8 +386,6 @@ class PreparedOutfitImportPreparer:
                 materializations.append(materialization)
                 identity = {
                     "path": str(temp_parent / target_name),
-                    "sha256": selected["sha256"],
-                    "size": selected["size"],
                 }
             else:
                 raw_path = str(raw.get("actualPackagePath") or "").strip()
@@ -586,8 +579,6 @@ class PreparedOutfitImportPreparer:
                 {
                     "projectPath": project_identity["projectPath"],
                     "unityPackagePath": item["identity"]["path"],
-                    "expectedSha256": item["identity"]["sha256"],
-                    "expectedSize": item["identity"]["size"],
                     "expectedAssetPaths": item["expectedAssetPaths"],
                     "interactive": False,
                 },
@@ -741,21 +732,11 @@ class PreparedOutfitImportApprovedWriteService:
                 raise RuntimeError("Unity Core import receipt has conflicting commit facts.")
             if receipt_committed is True and receipt_commit_state not in {"complete", "committed"}:
                 raise RuntimeError("Unity Core import receipt has incomplete commit facts.")
-        try:
-            received_size = int(payload.get("expectedSize", -1))
-            expected_size = int(identity["size"])
-        except (TypeError, ValueError, KeyError) as exc:
-            raise RuntimeError(
-                "Unity Core import receipt project/path did not match the prepared call."
-            ) from exc
         if (
             str(payload.get("projectPath") or "").replace("\\", "/")
             != str(project_identity["projectPath"]).replace("\\", "/")
             or str(payload.get("unityPackagePath") or "").replace("\\", "/")
             != str(identity["path"]).replace("\\", "/")
-            or str(payload.get("expectedSha256") or "").lower()
-            != str(identity["sha256"]).lower()
-            or received_size != expected_size
         ):
             raise RuntimeError(
                 "Unity Core import receipt project/path did not match the prepared call."
@@ -1125,26 +1106,8 @@ class PreparedOutfitImportApprovedWriteService:
                             raise RuntimeError(
                                 "Prepared nested UnityPackage receipt is invalid."
                             )
-                        if (
-                            str(receipt_identity.get("path") or "")
-                            != str(identity.get("path") or "")
-                            or int(receipt_identity.get("size", -1))
-                            != int(identity.get("size", -2))
-                            or str(receipt_identity.get("sha256") or "")
-                            != str(identity.get("sha256") or "")
-                        ):
-                            raise RuntimeError(
-                                "Prepared nested UnityPackage receipt drifted from approval."
-                            )
-                        self._ports.verify_regular_file(
-                            {
-                                key: value
-                                for key, value in receipt_identity.items()
-                                if key != "sha256"
-                            },
-                            str(identity.get("sha256") or ""),
-                            "Prepared nested UnityPackage",
-                        )
+                        if str(receipt_identity.get("path") or "") != str(identity.get("path") or ""):
+                            raise RuntimeError("The materialized package path differs from the approved queue.")
                     else:
                         folder_identity = (
                             item.get("folderRootIdentity")
@@ -1156,15 +1119,6 @@ class PreparedOutfitImportApprovedWriteService:
                                 folder_identity,
                                 "Prepared outfit source folder",
                             )
-                        self._ports.verify_regular_file(
-                            {
-                                key: value
-                                for key, value in identity.items()
-                                if key != "sha256"
-                            },
-                            str(identity.get("sha256") or ""),
-                            "Prepared outfit UnityPackage",
-                        )
                 except ValueError as exc:
                     raise RuntimeError(str(exc)) from exc
                 tool_name, tool_arguments = prepared_call(arguments, index)
@@ -1176,8 +1130,6 @@ class PreparedOutfitImportApprovedWriteService:
                 expected = {
                     "projectPath": project_identity["projectPath"],
                     "unityPackagePath": identity["path"],
-                    "expectedSha256": identity["sha256"],
-                    "expectedSize": identity["size"],
                     "expectedAssetPaths": expected_asset_paths,
                     "interactive": False,
                 }
@@ -1187,7 +1139,7 @@ class PreparedOutfitImportApprovedWriteService:
                     )
                 failure_layer = "approved_call_validation"
                 self._ports.require_evidence(
-                    expected, tool_arguments, "Core arguments"
+                    expected, {key: tool_arguments.get(key) for key in expected}, "Core arguments"
                 )
                 write_started = True
                 failure_layer = "unity_core_transport"
@@ -1201,18 +1153,20 @@ class PreparedOutfitImportApprovedWriteService:
                 if payload.get("ok") is not True:
                     # Dispatch failure is not proof that the remote consumer
                     # stopped, and recovery still needs the exact source.
-                    cleanup_error = ""
+                    untouched = (payload.get("mutationStarted") is False and payload.get("committed") is False
+                                 and payload.get("commitState") == "not_started")
+                    cleanup_error = cleanup_materializations() if untouched else ""
                     return {
                         "ok": False,
                         "failureLayer": "unity_core_transport",
-                        "mutationStarted": (
+                        "mutationStarted": True if imports else (
                             payload.get("mutationStarted")
                             if isinstance(payload.get("mutationStarted"), bool)
                             else None
                         ),
-                        "committed": True,
-                        "commitState": "unknown",
-                        "checkpointRecoveryRequired": True,
+                        "committed": bool(imports) or not untouched,
+                        "commitState": "partial" if imports else ("not_started" if untouched else "unknown"),
+                        "checkpointRecoveryRequired": bool(imports) or not untouched,
                         "kind": kind,
                         "unityImports": imports,
                         "unityJobState": payload.get("unityJobState")

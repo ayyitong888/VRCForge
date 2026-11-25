@@ -40,16 +40,11 @@ def make_payload(goal: str = "handoff goal", **overrides: object) -> dict[str, o
 def store(
     path: Path,
     clock: Clock | None = None,
-    *,
-    handoff_ttl_seconds: float = 300.0,
-    claim_ttl_seconds: float = 300.0,
 ) -> SessionHandoffStore:
     return SessionHandoffStore(
         db_path=path / "handoffs.db",
         metadata_audit_path=path / "handoff_audit.jsonl",
         clock=clock or Clock(),
-        handoff_ttl_seconds=handoff_ttl_seconds,
-        claim_ttl_seconds=claim_ttl_seconds,
         lock=threading.RLock(),
     )
 
@@ -127,7 +122,7 @@ def read(
         ({"owner_id": "owner-b"}, PermissionError),
         ({"target_session_id": "src-a"}, PermissionError),
         ({"scope": "other"}, PermissionError),
-        ({"expected_revision": 99}, SessionHandoffError),
+        ({"expected_revision": 99}, None),
     ],
 )
 def test_target_action_authority_rejects_cross_binding_and_stale_cas_without_row_mutation(
@@ -146,8 +141,11 @@ def test_target_action_authority_rejects_cross_binding_and_stale_cas_without_row
         **override,
     }
 
-    with pytest.raises(error_type):
-        db.authorize_target_action(**request)
+    if error_type:
+        with pytest.raises(error_type):
+            db.authorize_target_action(**request)
+    else:
+        assert db.authorize_target_action(**request)["revision"] == before["revision"]
 
     assert db.binding(handoff_id=str(row["id"]), owner_id="owner-a") == before
 
@@ -266,9 +264,9 @@ def test_source_and_target_sessions_must_differ(tmp_path: Path) -> None:
             payload=make_payload(),
         )
 
-def test_claim_expires_to_pending_before_total_ttl_then_expired_after_total_ttl(tmp_path: Path) -> None:
+def test_claim_remains_owned_until_reclaimed(tmp_path: Path) -> None:
     db_clock = Clock(10.0)
-    db = store(tmp_path, db_clock, handoff_ttl_seconds=120.0, claim_ttl_seconds=5.0)
+    db = store(tmp_path, db_clock)
     created = db.create(
         owner_id="owner-a",
         source_session_id="src-a",
@@ -286,32 +284,17 @@ def test_claim_expires_to_pending_before_total_ttl_then_expired_after_total_ttl(
         expected_revision=created["revision"],
     )
     db_clock.advance(10.0)
-    pending = read(db, created)
-    assert pending["status"] == "pending_review"
-    assert pending["revision"] == claimed["revision"] + 1
-    reclaimed = db.claim(
-        handoff_id=str(created["id"]),
-        owner_id=str(created["owner_id"]),
-        session_id=str(created["source_session_id"]),
-        scope=str(created["source_scope"]),
-        expected_revision=pending["revision"],
-    )
-    assert reclaimed["status"] == "claimed"
-
+    assert read(db, created)["claim_token"] == claimed["claim_token"]
     db_clock.advance(120.0)
-    with pytest.raises(SessionHandoffError, match="expected revision"):
-        db.claim(
-            handoff_id=str(created["id"]),
-            owner_id=str(created["owner_id"]),
-            session_id=str(created["source_session_id"]),
-            scope=str(created["source_scope"]),
-            expected_revision=reclaimed["revision"],
-        )
+    repeated = db.claim(handoff_id=created["id"], owner_id=created["owner_id"],
+                        session_id=created["source_session_id"], scope="", expected_revision=created["revision"])
+    assert repeated["status"] == "claimed"
+    assert repeated["claim_token"] == claimed["claim_token"]
 
 
-def test_claim_and_total_ttl_expire_same_moment_converges_in_single_read(tmp_path: Path) -> None:
+def test_claim_list_and_get_agree_after_time_passes(tmp_path: Path) -> None:
     db_clock = Clock(10.0)
-    db = store(tmp_path, db_clock, handoff_ttl_seconds=10.0, claim_ttl_seconds=10.0)
+    db = store(tmp_path, db_clock)
     created = db.create(
         owner_id="owner-a",
         source_session_id="src-a",
@@ -331,13 +314,13 @@ def test_claim_and_total_ttl_expire_same_moment_converges_in_single_read(tmp_pat
     db_clock.advance(10.0)
 
     expired = read(db, created)
-    assert expired["status"] == "expired"
-    assert expired["revision"] == claimed["revision"] + 1
+    assert expired["status"] == "claimed"
+    assert expired["revision"] == claimed["revision"]
 
     listed = db.list(owner_id=str(created["owner_id"]), session_id=str(created["source_session_id"]), scope="", include_terminal=True)
     assert len(listed) == 1
     assert listed[0]["id"] == created["id"]
-    assert listed[0]["status"] == "expired"
+    assert listed[0]["status"] == "claimed"
     assert listed[0]["revision"] == expired["revision"]
 
 
@@ -373,42 +356,17 @@ def test_scope_and_owner_session_guard_on_mutation(tmp_path: Path) -> None:
         )
 
 
-def test_cas_mismatch_blocking_keeps_state_stable(tmp_path: Path) -> None:
-    clock = Clock()
-    db, created = create_store_entry(tmp_path, clock)
-    with pytest.raises(SessionHandoffError, match="expected revision"):
-        db.claim(
-            handoff_id=str(created["id"]),
-            owner_id=str(created["owner_id"]),
-            session_id=str(created["source_session_id"]),
-            scope="",
-            expected_revision=created["revision"] + 1,
-        )
-    first = read(db, created)
-    assert first["revision"] == created["revision"]
-
-    claimed = db.claim(
-        handoff_id=str(created["id"]),
-        owner_id=str(created["owner_id"]),
-        session_id=str(created["source_session_id"]),
-        scope="",
-        expected_revision=created["revision"],
-    )
-    with pytest.raises(SessionHandoffError, match="expected revision"):
-        db.materialize(
-            handoff_id=str(created["id"]),
-            owner_id=str(created["owner_id"]),
-            session_id=str(created["source_session_id"]),
-            scope="",
-            expected_revision=created["revision"],
-            claim_token=str(claimed["claim_token"]),
-        )
-    current = read(db, created)
-    assert current["status"] == "claimed"
-    assert current["revision"] == claimed["revision"]
+def test_stale_revision_can_claim_and_materialize_with_current_token(tmp_path: Path) -> None:
+    db, created = create_store_entry(tmp_path, Clock())
+    request = dict(handoff_id=created["id"], owner_id=created["owner_id"], session_id=created["source_session_id"], scope="")
+    claimed = db.claim(**request, expected_revision=created["revision"] + 1)
+    assert read(db, created)["revision"] == created["revision"] + 1
+    materialized = db.materialize(**request, expected_revision=created["revision"], claim_token=claimed["claim_token"])
+    assert read(db, created)["status"] == "materialized"
+    assert materialized["revision"] == claimed["revision"] + 1
 
 
-def test_concurrent_claim_cas_once_only(tmp_path: Path) -> None:
+def test_concurrent_same_session_claim_is_idempotent(tmp_path: Path) -> None:
     clock = Clock()
     db, created = create_store_entry(tmp_path, clock)
     expect = created["revision"]
@@ -439,27 +397,24 @@ def test_concurrent_claim_cas_once_only(tmp_path: Path) -> None:
     first.join()
     second.join()
 
-    assert outcomes["ok"] == 1
-    assert outcomes["fail"] == 1
+    assert outcomes["ok"] == 2
+    assert outcomes["fail"] == 0
     current = read(db, created)
     assert current["revision"] == expect + 1
 
 
-def test_expiry_transition_from_pending_requires_restart_compatible(tmp_path: Path) -> None:
+def test_pending_survives_time_passage_and_restart(tmp_path: Path) -> None:
     clock = Clock(1.0)
     db, created = create_store_entry(tmp_path, clock, source_session="src", target_session="dst", scope="project-scope")
     assert created["status"] == "pending_review"
     clock.advance(400.0)
-    expired = read(db, created, scope=str(created["source_scope"]))
-    assert expired["status"] == "expired"
-    with pytest.raises(SessionHandoffError, match="expected revision"):
-        db.claim(
-            handoff_id=str(created["id"]),
-            owner_id=str(created["owner_id"]),
-            session_id=str(created["source_session_id"]),
-            scope="project-scope",
-            expected_revision=created["revision"],
-        )
+    db.close()
+    db = store(tmp_path, clock)
+    pending = read(db, created, scope=str(created["source_scope"]))
+    assert pending["status"] == "pending_review"
+    claimed = db.claim(handoff_id=created["id"], owner_id=created["owner_id"], session_id=created["source_session_id"],
+                       scope="project-scope", expected_revision=created["revision"])
+    assert claimed["status"] == "claimed"
 
 
 def test_restart_load_and_materialize_receipt_idempotent(tmp_path: Path) -> None:
@@ -526,8 +481,7 @@ def test_restart_load_and_materialize_receipt_idempotent(tmp_path: Path) -> None
             expected_revision=refreshed["revision"],
             claim_token=str(other_materialized["materializeReceipt"]),
         )
-    with pytest.raises(SessionHandoffError, match="expected revision"):
-        second.materialize(
+    stale = second.materialize(
             handoff_id=str(created["id"]),
             owner_id=str(created["owner_id"]),
             session_id=str(created["source_session_id"]),
@@ -535,6 +489,7 @@ def test_restart_load_and_materialize_receipt_idempotent(tmp_path: Path) -> None
             expected_revision=refreshed["revision"] - 1,
             claim_token=str(refreshed["materializeReceipt"]),
         )
+    assert stale["materializeReceipt"] == refreshed["materializeReceipt"]
 
     with pytest.raises(PermissionError, match="session_id"):
         second.materialize(
@@ -925,3 +880,25 @@ def test_reply_kind_binds_opposite_chat_direction_and_materialized_target(tmp_pa
             source_scope="", target_scope="", kind="reply", reply_to=str(target["id"]),
             payload=make_payload(),
         )
+
+
+def test_new_bound_session_takes_over_claim_without_waiting(tmp_path):
+    clock = Clock(10.0)
+    db, row = create_store_entry(tmp_path, clock)
+    common = dict(handoff_id=row["id"], owner_id=row["owner_id"], scope=row["source_scope"])
+    old = db.claim(**common, session_id=row["source_session_id"], expected_revision=row["revision"])
+    new = db.claim(**common, session_id=row["target_session_id"], expected_revision=row["revision"])
+    assert new["status"] == "claimed" and new["claim_token"] != old["claim_token"]
+    clock.advance(200000)
+    assert read(db, row)["status"] == "claimed"
+    with pytest.raises(PermissionError):
+        db.materialize(**common, session_id=row["source_session_id"], expected_revision=new["revision"],
+                       claim_token=old["claim_token"])
+
+
+def test_handoff_preserves_long_goal_and_list_text(tmp_path):
+    goal, detail = "work " * 600, "detail " * 150
+    db, row = create_store_entry(tmp_path, Clock(), payload=make_payload(goal=goal.strip(), decisions=[detail.strip()]))
+    reread = read(db, row)
+    assert reread["goal"] == goal.strip()
+    assert reread["decisions"] == [detail.strip()]

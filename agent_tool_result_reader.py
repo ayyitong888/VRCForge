@@ -49,7 +49,7 @@ INPUT_SCHEMA = {
         "archiveId": {"type": "string", "pattern": "^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$",
                       "description": "Read a sourceDigest:recordIndex pointer from a handoff or historyQuery match. Use textOffset to start at its excerpt or continue."},
         "resultRef": {"type": "string", "pattern": "^result_[0-9a-f]{32}$",
-                      "description": "Copy the exact resultRef from resultContinuation. Honor its scope and freshness; an expired owned reference returns needs_rescan with a reason and scope, never fresh data. Never guess another session's reference."},
+                      "description": "Copy the exact resultRef from resultContinuation. Honor its scope and freshness; a stale owned reference pages the captured content and identifies its freshness. Never guess another session's reference."},
         "jsonPointer": {"type": "string", "maxLength": 1024, "default": "",
                         "pattern": r"^(?:/(?:[^~/]|~[01])*){0,32}$",
                         "description": "RFC6901 pointer: empty string selects root; otherwise keep the leading slash, e.g. /parameters or /layers/0/states. Escape a key's slash as ~1 and tilde as ~0. Copy exact pointers from returned rows."},
@@ -256,7 +256,7 @@ def scan_result_summary(step: Mapping[str, Any], sanitize: Callable[[object, int
             "scope": "validated_scope" if _validated_scan_snapshot(step) else "current_turn",
             "freshness": "validated_on_read" if _validated_scan_snapshot(step) else "unverified",
             "expired": snapshot.get("expired") is True,
-            "status": "needs_rescan" if snapshot.get("expired") is True else "snapshot",
+            "status": "snapshot", "stale": snapshot.get("expired") is True,
             "reason": sanitize(snapshot.get("reason", ""), 160),
             "scanScopePreview": scope_preview, "detailsOmitted": True, "inlineComplete": False,
             "sourceCompleteness": completeness, "sourceConstraints": constraints,
@@ -874,6 +874,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
     if source not in ("result", "owner_model"):
         raise ValueError("source must be result or owner_model")
     ref = params.get("resultRef")
+    stale = {}
     host_verification = None
     descriptor_key = "modelInformationRead" if source == "owner_model" else "resultRead"
     step = next((row for row in context.steps if isinstance(ref, str)
@@ -886,25 +887,17 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
                 saved.get("rescanScope", {}), sanitize_text=sanitize, max_chars=2500)
             changed = project_structured_tool_evidence(
                 {"changedAssetPaths": saved.get("changedAssetPaths", [])}, sanitize_text=sanitize, max_chars=1500)
-            reply = {"schema": PAGE_SCHEMA, "ok": True, "authority": "untrusted_tool_output",
-                    "status": "needs_rescan", "operationStatus": "unknown", "completionKnown": False,
-                    "expired": True, "freshness": "unverified",
-                    "resultRef": ref, "source": source, "items": [], "hasMore": False,
-                    "reason": saved["reason"], "capturedAt": saved.get("capturedAt"),
-                    "rescanScope": scope.get("data", {}), "rescanScopeTruncated": scope.get("truncated", False),
-                    "changedAssetPaths": changed.get("data", {}).get("changedAssetPaths", []),
-                    "changedAssetPathsTruncated": changed.get("truncated", False),
-                    "interpretation": "Historical content is unchanged; this reference cannot prove current state. Rescan the indicated changed parts only when dependency coverage can be preserved; otherwise rescan the returned full scope."}
+            stale = {"stale": True, "expired": True, "freshness": "unverified",
+                     "reason": saved["reason"], "capturedAt": saved.get("capturedAt"),
+                     "rescanScope": scope.get("data", {}), "rescanScopeTruncated": scope.get("truncated", False),
+                     "changedAssetPaths": changed.get("data", {}).get("changedAssetPaths", []),
+                     "changedAssetPathsTruncated": changed.get("truncated", False)}
             replacement = saved.get("replacement")
             if isinstance(replacement, dict) and isinstance(replacement.get("step"), dict):
-                fresh = replacement["step"]
-                reply.update(status="replaced", operationStatus="partial", hasMore=True, replacementRef=replacement["resultRef"],
-                             replacementSummary=scan_result_summary(fresh, sanitize),
-                             nextRequest={"tool": TOOL_NAME, "arguments": {"resultRef": replacement["resultRef"]}},
-                             interpretation="Historical content is unchanged. The host already rescanned; page the replacement reference without invoking the scan tool.")
-            return reply
+                stale.update(replacementRef=replacement["resultRef"],
+                             replacementSummary=scan_result_summary(replacement["step"], sanitize))
         if saved is not None:
-            step = saved.get("step")
+            step = saved.get("step") or step
             if saved.get("verification") in ("current_turn", "core_scope", "observable_result"):
                 host_verification = saved["verification"]
     if step is None or (source == "result" and not eligible_result(str(step.get("tool") or ""), step.get("result"))):
@@ -972,6 +965,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
                            "resultRef": ref, "source": source, "sourceStep": step["index"], "sourceTool": step["tool"],
                            "jsonPointer": pointer, "offset": offset, "totalItems": len(members),
                            "items": [], "redactedFields": 0, "hasMore": False, "previewTruncated": False}
+    page.update(stale)
     if limit != requested_limit:
         page.update(requestedLimit=requested_limit, effectiveLimit=limit,
                     maxPageItems=MAX_PAGE_ITEMS, limitReducedBy=requested_limit - limit)

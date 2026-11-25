@@ -33,10 +33,6 @@ TERMINAL_STATUSES = frozenset(
 )
 
 MAX_ID_CHARS = 180
-MAX_TEXT_CHARS = 2000
-MAX_LIST_ITEM_CHARS = 768
-DEFAULT_HANDOFF_TTL_SECONDS = 60 * 60 * 24
-DEFAULT_CLAIM_TTL_SECONDS = 300.0
 MAX_AUDIT_LINE_BYTES = 4096
 ALLOWED_HANDOFF_KINDS = frozenset({"handoff", "question", "reply"})
 
@@ -167,8 +163,6 @@ def _normalize_text(value: Any, *, field: str, required: bool = True) -> str:
     text = str(value or "").strip().replace("\x00", "")
     if required and not text:
         raise SessionHandoffError(f"{field} is required.")
-    if len(text) > MAX_TEXT_CHARS:
-        raise SessionHandoffError(f"{field} exceeds max length.")
     return text
 
 
@@ -191,7 +185,7 @@ def _normalize_list_field(values: Any, *, field: str) -> list[str]:
         if not isinstance(item, str):
             raise SessionHandoffError(f"{field} items must be strings.")
         text = _normalize_text(item, field=field, required=True)
-        if len(text) > MAX_LIST_ITEM_CHARS or _contains_forbidden_text(text):
+        if _contains_forbidden_text(text):
             raise SessionHandoffError(f"{field} contains forbidden content.")
         normalized.append(text)
     return normalized
@@ -245,10 +239,8 @@ def _as_row(row: sqlite3.Row) -> dict[str, Any]:
         "revision": int(row["revision"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
-        "expires_at": float(row["expires_at"]),
         "claim_owner": row["claim_owner"],
         "claim_token": row["claim_token"],
-        "claim_expires_at": row["claim_expires_at"],
         "payload": json.loads(row["payload_json"]) if row["payload_json"] else None,
         "goal": row["goal"],
         "completed": bool(row["completed"]),
@@ -273,15 +265,11 @@ class SessionHandoffStore:
         metadata_audit_path: str | Path,
         *,
         clock: Callable[[], float] | None = None,
-        handoff_ttl_seconds: float = float(DEFAULT_HANDOFF_TTL_SECONDS),
-        claim_ttl_seconds: float = float(DEFAULT_CLAIM_TTL_SECONDS),
         lock: threading.RLock | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.metadata_audit_path = Path(metadata_audit_path)
         self._clock = clock or (lambda: __import__("time").time())
-        self._handoff_ttl_seconds = float(handoff_ttl_seconds)
-        self._claim_ttl_seconds = float(claim_ttl_seconds)
         self._lock = lock or threading.RLock()
         self._conn: sqlite3.Connection | None = None
         self._open()
@@ -458,11 +446,6 @@ class SessionHandoffStore:
             raise KeyError(handoff_id)
         return row
 
-    @staticmethod
-    def _assert_expected_revision(row: sqlite3.Row, expected_revision: int) -> None:
-        if int(expected_revision) != int(row["revision"]):
-            raise SessionHandoffError("expected revision mismatch.")
-
     def _scope_match(self, row: sqlite3.Row, scope: str) -> str:
         normalized_scope = _normalize_scope(scope)
         source_scope = _normalize_scope(row["source_scope"])
@@ -497,7 +480,7 @@ class SessionHandoffStore:
     ) -> sqlite3.Row:
         row = self._row(_normalize_id(handoff_id, field="handoff_id"))
         self._check_owner_and_session(row, owner_id=owner_id, session_id=session_id, scope=scope)
-        return self._mark_expired_if_needed(row, now=self._now)
+        return row
 
     def binding(self, *, handoff_id: str, owner_id: str) -> dict[str, Any]:
         """Return the authoritative routing binding after an exact owner check."""
@@ -535,41 +518,7 @@ class SessionHandoffStore:
             if _normalize_id(target_session_id, field="target_session_id") != row["target_session_id"]:
                 raise PermissionError("target_session_id does not match handoff target.")
             self._scope_match(row, scope)
-            self._assert_expected_revision(row, expected_revision)
-            row = self._mark_expired_if_needed(row, now=self._now)
-            self._assert_expected_revision(row, expected_revision)
             return _as_row(row)
-
-    def _mark_expired_if_needed(self, row: sqlite3.Row, now: float) -> sqlite3.Row:
-        if row["status"] in TERMINAL_STATUSES:
-            return row
-        if now >= float(row["expires_at"]):
-            updated = self._conn.execute(
-                """
-                UPDATE session_handoffs
-                SET status = ?, revision = revision + 1, updated_at = ?, claim_owner = NULL,
-                    claim_token = NULL, claim_expires_at = NULL
-                WHERE id = ? AND status NOT IN (?, ?, ?, ?)
-                """,
-                (
-                    HANDOFF_STATUS_EXPIRED,
-                    _utc_now_iso(),
-                    row["id"],
-                    HANDOFF_STATUS_DISMISSED,
-                    HANDOFF_STATUS_CANCELLED,
-                    HANDOFF_STATUS_EXPIRED,
-                    HANDOFF_STATUS_REPLIED,
-                ),
-            )
-            if updated.rowcount:
-                self._conn.commit()
-                row = self._row(row["id"])
-                self._append_audit(event="expired", row=row)
-                return row
-            return row
-        if row["status"] == HANDOFF_STATUS_CLAIMED and row["claim_expires_at"] and float(row["claim_expires_at"]) <= now:
-            return self._clear_expired_claim(row=row, now=now)
-        return row
 
     def _mutation_row(
         self,
@@ -586,35 +535,6 @@ class SessionHandoffStore:
             session_id=session_id,
             scope=scope,
         )
-        self._assert_expected_revision(row, expected_revision)
-        return row
-
-    def _clear_expired_claim(self, row: sqlite3.Row, *, now: float) -> sqlite3.Row:
-        if row["status"] != HANDOFF_STATUS_CLAIMED:
-            raise RuntimeError("not claimed.")
-        if not row["claim_expires_at"] or float(row["claim_expires_at"]) > now:
-            return row
-        updated = self._conn.execute(
-            """
-            UPDATE session_handoffs
-            SET status = ?, revision = revision + 1, claim_owner = NULL,
-                claim_token = NULL, claim_expires_at = NULL, updated_at = ?
-            WHERE id = ? AND status = ? AND revision = ? AND (claim_expires_at IS NULL OR claim_expires_at <= ?)
-            """,
-            (
-                HANDOFF_STATUS_PENDING_REVIEW,
-                _utc_now_iso(),
-                row["id"],
-                HANDOFF_STATUS_CLAIMED,
-                row["revision"],
-                now,
-            ),
-        )
-        if updated.rowcount != 1:
-            raise SessionHandoffError("claim has changed during expiry reclaim.")
-        self._conn.commit()
-        row = self._row(row["id"])
-        self._append_audit(event="claim_recovered", row=row)
         return row
 
     def _validate_reply_target(
@@ -632,7 +552,6 @@ class SessionHandoffStore:
             return None
         normalized_reply_to = _normalize_id(reply_to, field="reply_to")
         reply_row = self._row(normalized_reply_to)
-        reply_row = self._mark_expired_if_needed(reply_row, now=self._now)
         if reply_row["status"] != HANDOFF_STATUS_MATERIALIZED:
             raise SessionHandoffError("reply_to target must be materialized.")
         if reply_row["kind"] not in {"handoff", "question"}:
@@ -726,7 +645,7 @@ class SessionHandoffStore:
                     1,
                     now_iso,
                     now_iso,
-                    now + self._handoff_ttl_seconds,
+                    0,
                     normalized_payload["goal"],
                     1 if normalized_payload["completed"] else 0,
                     json.dumps(normalized_payload["decisions"], ensure_ascii=False),
@@ -757,7 +676,8 @@ class SessionHandoffStore:
         scope: str,
         expected_revision: int,
     ) -> dict[str, Any]:
-        with self._lock:
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
             row = self._mutation_row(
                 handoff_id=handoff_id,
                 owner_id=owner_id,
@@ -765,17 +685,9 @@ class SessionHandoffStore:
                 scope=scope,
                 expected_revision=expected_revision,
             )
-            now = self._now
-            if row["status"] == HANDOFF_STATUS_CLAIMED:
-                claim_token_expires = row["claim_expires_at"]
-                claim_owner = row["claim_owner"] or ""
-                if claim_token_expires and float(claim_token_expires) > now:
-                    if claim_owner == owner_id:
-                        return _as_row(row)
-                    raise SessionHandoffError("handoff is currently claimed.")
-                row = self._clear_expired_claim(row=row, now=now)
-
-            if row["status"] != HANDOFF_STATUS_PENDING_REVIEW:
+            if row["status"] == HANDOFF_STATUS_CLAIMED and row["claim_owner"] == session_id:
+                return _as_row(row)
+            if row["status"] not in {HANDOFF_STATUS_PENDING_REVIEW, HANDOFF_STATUS_CLAIMED}:
                 raise SessionHandoffError("handoff is not in pending_review state.")
 
             new_claim_token = self._claim_token()
@@ -788,20 +700,20 @@ class SessionHandoffStore:
                 """,
                 (
                     HANDOFF_STATUS_CLAIMED,
-                    _normalize_id(owner_id, field="owner_id"),
+                    session_id,
                     new_claim_token,
-                    now + self._claim_ttl_seconds,
+                    None,
                     _utc_now_iso(),
                     row["id"],
                     row["owner_id"],
                     row["revision"],
-                    HANDOFF_STATUS_PENDING_REVIEW,
+                    row["status"],
                 ),
             )
             if updated.rowcount != 1:
                 raise SessionHandoffError("claim transition failed.")
-            self._conn.commit()
             row = self._row(row["id"])
+            self._conn.commit()
             self._append_audit(event="claimed", row=row)
             return _as_row(row)
 
@@ -833,12 +745,10 @@ class SessionHandoffStore:
                 return _as_row(row)
             if row["status"] != HANDOFF_STATUS_CLAIMED:
                 raise SessionHandoffError("handoff is not claimed.")
-            if row["claim_owner"] != owner_id:
+            if row["claim_owner"] not in {session_id, owner_id}:
                 raise PermissionError("claim owner does not match.")
             if str(claim_token or "") != str(row["claim_token"]):
                 raise PermissionError("claim token mismatch.")
-            if not row["claim_expires_at"] or float(row["claim_expires_at"]) <= self._now:
-                raise SessionHandoffError("claim has expired.")
 
             existing_receipt = row["materialize_receipt"]
             materialize_receipt = existing_receipt or f"receipt_{secrets.token_hex(12)}"
@@ -858,7 +768,7 @@ class SessionHandoffStore:
                     row["owner_id"],
                     row["revision"],
                     HANDOFF_STATUS_CLAIMED,
-                    owner_id,
+                    row["claim_owner"],
                     row["claim_token"],
                 ),
             )
@@ -987,10 +897,8 @@ class SessionHandoffStore:
             """,
             (normalized_owner, normalized_scope, normalized_session, normalized_session),
         ).fetchall()
-        now = self._now
         values: list[dict[str, Any]] = []
         for row in rows:
-            row = self._mark_expired_if_needed(row=row, now=now)
             self._scope_match(row=row, scope=normalized_scope)
             if not include_terminal and row["status"] in TERMINAL_STATUSES:
                 continue

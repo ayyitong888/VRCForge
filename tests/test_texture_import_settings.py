@@ -100,11 +100,9 @@ def preview_payload(*, would_change: bool = True) -> dict:
         "textureAssetGuid": "a" * 32,
         "sourceFileDigestBefore": "b" * 64,
         "sourceFileDigestAfter": "b" * 64,
-        "sourceFileVersion": "1:123:1:1234567:2345678:3456789:1024",
         "sourceFileLinkCount": 1,
         "metaFileDigestBefore": "c" * 64,
         "metaFileDigestAfter": "c" * 64,
-        "metaFileVersion": "2:123:1:1234567:2345678:3456789:1024",
         "metaFileLinkCount": 1,
         "importerType": "Default",
         "beforeSettings": before,
@@ -279,9 +277,7 @@ def test_preview_arguments_strip_all_caller_preconditions_and_force_zero_write()
             "saveAndReimport": True,
             "expectedTextureAssetGuid": "1" * 32,
             "expectedSourceFileDigest": "2" * 64,
-            "expectedSourceFileVersion": "1:123:1:1234567:2345678:3456789:1024",
             "expectedMetaFileDigest": "3" * 64,
-            "expectedMetaFileVersion": "2:123:1:1234567:2345678:3456789:1024",
             "expectedImporterSettingsDigest": "4" * 64,
             "expectedTargetSettingsDigest": "5" * 64,
             "expectedProjectPath": "D:/OtherProject",
@@ -319,9 +315,7 @@ def test_authoritative_preview_binds_asset_project_and_expected_before_receipts(
         "textureAssetPath": "Assets/Avatar/Textures/Body.png",
         "textureAssetGuid": "a" * 32,
         "sourceFileDigest": "b" * 64,
-        "sourceFileVersion": "1:123:1:1234567:2345678:3456789:1024",
         "metaFileDigest": "c" * 64,
-        "metaFileVersion": "2:123:1:1234567:2345678:3456789:1024",
         "importerType": "Default",
     }
     assert approval["change"]["before"] == before_settings()
@@ -334,8 +328,8 @@ def test_authoritative_preview_binds_asset_project_and_expected_before_receipts(
     assert nested["expectedProjectPath"] == PROJECT_PATH
     assert nested["expectedTextureAssetPath"] == "Assets/Avatar/Textures/Body.png"
     assert nested["expectedTextureAssetGuid"] == "a" * 32
-    assert nested["expectedSourceFileVersion"] == "1:123:1:1234567:2345678:3456789:1024"
-    assert nested["expectedMetaFileVersion"] == "2:123:1:1234567:2345678:3456789:1024"
+    assert "expectedSourceFileVersion" not in nested
+    assert "expectedMetaFileVersion" not in nested
     assert nested["expectedImporterType"] == "Default"
 
 
@@ -353,9 +347,9 @@ def test_authoritative_preview_binds_asset_project_and_expected_before_receipts(
         lambda payload: payload.update({"textureAssetPath": "Packages/Body.png"}),
         lambda payload: payload.update({"textureAssetGuid": "a" * 31}),
         lambda payload: payload.update({"sourceFileDigestAfter": "d" * 64}),
-        lambda payload: payload.update({"sourceFileVersion": "z" * 64}),
+        lambda payload: payload.update({"textureAssetGuid": "wrong-guid"}),
         lambda payload: payload.update({"metaFileDigestAfter": "d" * 64}),
-        lambda payload: payload.update({"metaFileVersion": "z" * 64}),
+        lambda payload: payload.update({"importerType": None}),
         lambda payload: payload.update({"importerSettingsDigestAfter": "d" * 64}),
         lambda payload: payload.update({"importerDirtyBefore": True}),
         lambda payload: payload.update({"importerDirtyAfter": True}),
@@ -407,8 +401,8 @@ def test_csharp_domain_module_keeps_preview_zero_write_and_apply_exact() -> None
     assert "FileAccess.Read, FileShare.Read" in source
     assert "numberOfLinks != 1" not in source
     assert "ReparsePoint" not in source
-    assert "expectedSourceFileVersion" in source
-    assert "expectedMetaFileVersion" in source
+    assert "expectedSourceFileVersion" not in source
+    assert "expectedMetaFileVersion" not in source
     assert "checkpointRestoreRequired" in source
     assert "cleanupRequired" in source
     assert "TryRestoreBeforeSettings" in source

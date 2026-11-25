@@ -104,7 +104,7 @@ def prepare_loose_outfit_import(
     seen_targets: set[str] = set()
     from prepared_file_imports import prepare_project_asset_target  # narrow dependency at plan time
     for path, relative in selected:
-        identity, digest = capture_regular_file(path, label="Loose outfit source")
+        identity = capture_file_identity(path, label="Loose outfit source")
         total_size += int(identity["size"])
         if total_size > max_total_bytes:
             raise ValueError("Loose outfit import exceeds the total-size limit.")
@@ -113,7 +113,7 @@ def prepare_loose_outfit_import(
             raise ValueError("Loose outfit import has duplicate target paths.")
         seen_targets.add(target_relative.lower())
         target = prepare_project_asset_target(project, normalized_folder.as_posix(), relative)
-        files.append({"relativePath": relative, "sourceIdentity": identity, "sourceSha256": digest, "target": target})
+        files.append({"relativePath": relative, "sourceIdentity": identity, "target": target})
     return {
         "schema": "vrcforge.prepared-loose-outfit-import.v1",
         "sourceRoot": source_identity,
@@ -157,9 +157,10 @@ def execute_loose_outfit_import(plan: dict[str, Any]) -> dict[str, Any]:
         for item in files:
             if not isinstance(item, dict):
                 raise ValueError("Prepared loose outfit import item is invalid.")
+            current, content = capture_regular_file(source_root / item["relativePath"], label="Loose outfit source")
             target, digest, ownership = copy_approved_file_create_new(
-                source_identity=item.get("sourceIdentity") or {},
-                source_sha256=str(item.get("sourceSha256") or ""),
+                source_identity=current,
+                source_sha256=content,
                 project_identity=item.get("target", {}).get("project") or {},
                 assets_identity=item.get("target", {}).get("assets") or {},
                 parent_identities=[

@@ -25,6 +25,8 @@ def test_face_owner_seals_one_fake_call_and_defers_visual_proof(tmp_path: Path) 
     prepared, _preview = service.prepare_face_tuning(_arguments(), None)
 
     assert "planSha256" not in prepared[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]["evidence"]
+    live["locks"].append({"rendererPath": "Other", "blendshapeName": "Other"})
+    assert "locksSha256" not in prepared[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]["evidence"]
     result = service.execute_face_tuning(prepared)
 
     assert len(build_prepared_execution_plan(prepared)) == 1

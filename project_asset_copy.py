@@ -199,8 +199,6 @@ def _source(value: Any) -> dict[str, Any]:
     return {
         "assetPath": path,
         "guid": _hex(source.get("guid"), "source.guid", _HEX_32),
-        "fileIdentity": _hex(source.get("fileIdentity"), "source.fileIdentity", _HEX_64),
-        "metaIdentity": _hex(source.get("metaIdentity"), "source.metaIdentity", _HEX_64),
         "mainAssetType": _text(source.get("mainAssetType"), "source.mainAssetType", 512),
         **({"unchanged": source.get("unchanged")} if "unchanged" in source else {}),
     }
@@ -214,22 +212,19 @@ def _target(value: Any) -> dict[str, Any]:
     if not isinstance(exists, bool):
         raise ProjectAssetCopyError("Project asset copy generatedRootExists is invalid.")
     root_guid = str(target.get("generatedRootGuid") or "")
-    root_identity = str(target.get("generatedRootIdentity") or "")
     if exists:
         root_guid = _hex(root_guid, "target.generatedRootGuid", _HEX_32)
-        root_identity = _hex(root_identity, "target.generatedRootIdentity", _HEX_64)
-    elif root_guid or root_identity:
+    elif root_guid:
         raise ProjectAssetCopyError("Absent generated root returned an identity.")
     asset_path = _destination_path(target.get("assetPath"))
     parent_path = _asset_path(target.get("parentFolderPath"), "target.parentFolderPath")
     if str(PurePosixPath(asset_path).parent) != parent_path:
         raise ProjectAssetCopyError("Project asset copy parent folder does not match the destination.")
     parent_guid = str(target.get("parentFolderGuid") or "")
-    parent_identity = str(target.get("parentFolderIdentity") or "")
     creation = target.get("folderCreation")
     if creation is not None:
         creation = _dict(creation, "target.folderCreation")
-        if parent_path == GENERATED_ROOT or parent_guid or parent_identity:
+        if parent_path == GENERATED_ROOT or parent_guid:
             raise ProjectAssetCopyError("Folder creation requires an absent classified destination parent.")
         ancestor = _asset_path(creation.get("ancestorPath"), "folderCreation.ancestorPath")
         if ancestor != ANCHOR_ROOT and ancestor != GENERATED_ROOT and not ancestor.startswith(GENERATED_ROOT + "/"):
@@ -245,22 +240,20 @@ def _target(value: Any) -> dict[str, Any]:
         if not expected_paths or paths != expected_paths:
             raise ProjectAssetCopyError("Folder creation paths are not the exact ordered parent chain.")
         ancestor_guid = _hex(creation.get("ancestorGuid"), "folderCreation.ancestorGuid", _HEX_32)
-        ancestor_identity = _hex(creation.get("ancestorIdentity"), "folderCreation.ancestorIdentity", _HEX_64)
         if exists and (ancestor == ANCHOR_ROOT or GENERATED_ROOT in paths):
             raise ProjectAssetCopyError("Folder creation includes the existing generated root.")
         if not exists and ancestor != ANCHOR_ROOT:
             raise ProjectAssetCopyError("Missing generated root requires the Assets anchor.")
-        if ancestor == GENERATED_ROOT and (ancestor_guid != root_guid or ancestor_identity != root_identity):
+        if ancestor == GENERATED_ROOT and ancestor_guid != root_guid:
             raise ProjectAssetCopyError("Folder creation ancestor identity differs from generated root.")
-        if ancestor == ANCHOR_ROOT and (ancestor_guid != target.get("anchorFolderGuid") or ancestor_identity != target.get("anchorFolderIdentity")):
+        if ancestor == ANCHOR_ROOT and ancestor_guid != target.get("anchorFolderGuid"):
             raise ProjectAssetCopyError("Folder creation ancestor identity differs from Assets anchor.")
-        creation = {"ancestorPath": ancestor, "ancestorGuid": ancestor_guid, "ancestorIdentity": ancestor_identity, "paths": paths}
+        creation = {"ancestorPath": ancestor, "ancestorGuid": ancestor_guid, "paths": paths}
     elif exists:
         parent_guid = _hex(parent_guid, "target.parentFolderGuid", _HEX_32)
-        parent_identity = _hex(parent_identity, "target.parentFolderIdentity", _HEX_64)
-        if parent_path == GENERATED_ROOT and (parent_guid != root_guid or parent_identity != root_identity):
+        if parent_path == GENERATED_ROOT and parent_guid != root_guid:
             raise ProjectAssetCopyError("The destination parent identity differs from the generated root.")
-    elif parent_path != GENERATED_ROOT or parent_guid or parent_identity:
+    elif parent_path != GENERATED_ROOT or parent_guid:
         raise ProjectAssetCopyError("A classified destination parent must already exist.")
     if target.get("assetExists") is not False or target.get("metaExists") is not False or target.get("createNew") is not True:
         raise ProjectAssetCopyError("Project asset copy destination is not create-new.")
@@ -269,13 +262,10 @@ def _target(value: Any) -> dict[str, Any]:
         "generatedRootPath": GENERATED_ROOT,
         "generatedRootExists": exists,
         "generatedRootGuid": root_guid,
-        "generatedRootIdentity": root_identity,
         "anchorFolderPath": ANCHOR_ROOT,
         "anchorFolderGuid": _hex(target.get("anchorFolderGuid"), "target.anchorFolderGuid", _HEX_32),
-        "anchorFolderIdentity": _hex(target.get("anchorFolderIdentity"), "target.anchorFolderIdentity", _HEX_64),
         "parentFolderPath": parent_path,
         "parentFolderGuid": parent_guid,
-        "parentFolderIdentity": parent_identity,
         **({"folderCreation": creation} if creation is not None else {}),
         "assetExists": False,
         "metaExists": False,
