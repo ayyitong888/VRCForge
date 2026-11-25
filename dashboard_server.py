@@ -4869,7 +4869,7 @@ async def app_agent_approve_and_execute(
     approval_id: str,
     request: AgentApprovalScopeRequest | None = None,
 ) -> dict[str, Any]:
-    if approval_id.startswith("mcpop_"):
+    if AGENT_GATEWAY.owns_external_mcp_confirmation(approval_id):
         return await record_external_mcp_app_decision(approval_id, "approve", request)
     AGENT_GATEWAY.desktop.dismiss_unity_desktop_confirmation(approval_id)
     expected_project_root = (request.expected_project_root if request else "") or ""
@@ -4971,7 +4971,7 @@ async def app_agent_reject(
     approval_id: str,
     request: AgentApprovalScopeRequest | None = None,
 ) -> dict[str, Any]:
-    if approval_id.startswith("mcpop_"):
+    if AGENT_GATEWAY.owns_external_mcp_confirmation(approval_id):
         return await record_external_mcp_app_decision(approval_id, "reject", request)
     AGENT_GATEWAY.desktop.dismiss_unity_desktop_confirmation(approval_id)
     def reject_and_resume() -> dict[str, Any]:

@@ -4510,6 +4510,12 @@ class AgentGateway:
                 if not record.get("desktopDecision")
             ] + self.approval_transactions.queued_external_approvals()
 
+    def owns_external_mcp_confirmation(self, operation_id: str) -> bool:
+        with self._lock:
+            return operation_id in self._external_mcp_write_confirmations or any(
+                row["id"] == operation_id for row in self.approval_transactions.queued_external_approvals()
+            )
+
     def decide_external_mcp_confirmation(
         self, operation_id: str, decision: str, *, expected_project_root: str = "", global_only: bool = True,
     ) -> dict[str, Any]:

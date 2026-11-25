@@ -4517,9 +4517,19 @@ class DashboardServerTests(unittest.TestCase):
         legacy_config["allow_write_requests"] = False
         gateway.config_path.write_text(json.dumps(legacy_config), encoding="utf-8")
         name = "vrcforge_external_app_approval_probe"
+        self.addCleanup(gateway._write_handlers.pop, name, None)
+        self.addCleanup(gateway._external_mcp_tool_block_overrides.pop, (name, True), None)
         executed = []
+        target = Path(self.tuning_store_dir.name) / "mcp-confirmed.txt"
+
+        def write_confirmed(args):
+            executed.append(args)
+            target.write_text(str(args["value"]), encoding="utf-8")
+            return {"ok": True, "status": "done", "persistenceState": "persisted",
+                    "readback": {"value": target.read_text(encoding="utf-8")}}
+
         gateway.approval_transactions.register_write_handler(
-            name, "Propose a disposable write.", "medium", lambda args: executed.append(args) or {"ok": True}
+            name, "Propose a disposable write.", "medium", write_confirmed,
         )
         gateway.register_external_mcp_unity_tool(name, "avatar")
         proposal = gateway.call_external_mcp_tool(name, {"value": 1})
@@ -4545,10 +4555,21 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(client.post(route, json={"globalOnly": True}, headers=app_headers).status_code, 409)
             after = client.get("/api/app/bootstrap?deferAgentCatalog=true", headers=app_headers).json()
             self.assertEqual(after["externalMcpConfirmations"], [])
+            declined = gateway.call_external_mcp_tool(name, {"value": 2})["confirmation"]
+            reject_route = f"/api/app/agent/approvals/{declined['operationId']}/reject"
+            decision = client.post(reject_route, json={"globalOnly": True}, headers=app_headers)
+            self.assertEqual(decision.status_code, 200)
+            self.assertEqual(decision.json()["approval"]["status"], "rejected")
         self.assertEqual(executed, [])
         result = gateway.call_external_mcp_tool(name, {"value": 1, "confirmation": confirmation})
-        self.assertEqual(result["status"], "executed")
+        self.assertEqual(result["status"], "done")
+        self.assertEqual(result["outcome"]["readback"], {"value": "1"})
+        self.assertEqual(target.read_bytes(), b"1")
         self.assertEqual(executed, [{"value": 1}])
+        declined_result = gateway.call_external_mcp_tool(name, {"value": 2, "confirmation": declined})
+        self.assertEqual(declined_result["status"], "denied")
+        self.assertEqual(executed, [{"value": 1}])
+        self.assertEqual(target.read_bytes(), b"1")
 
     def test_agent_approval_scope_checks_project_aliases_on_execution(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
