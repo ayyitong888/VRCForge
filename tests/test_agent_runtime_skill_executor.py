@@ -352,8 +352,9 @@ def test_direct_tool_result_contract_rejects_inner_failure_and_unverified_comple
 
     requested = pending_executor.execute(pending.name, {}, "agent")
 
-    assert requested["status"] == "awaiting_approval"
-    assert requested["outcome"]["status"] == "awaiting_approval"
+    assert requested["status"] == "failed"
+    assert requested["outcome"]["status"] == "failed"
+    assert requested["why"] and requested["next"]
     assert requested["approvalId"] == "approval-1"
 
 

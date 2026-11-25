@@ -176,7 +176,8 @@ def test_every_registered_write_tool_exit_path_maps_to_valid_status_without_warn
 
     exit_samples = (
         ("done", {"ok": True, "committed": True, "readbackVerified": True, "changed": True}),
-        ("done", {"ok": True, "committed": False, "mutationStarted": False, "changed": False}),
+        ("done", {"ok": True, "committed": False, "mutationStarted": False, "changed": False, "readback": {"value": False}}),
+        ("pending", {"ok": True, "committed": False, "mutationStarted": False, "changed": False}),
         ("done", {"ok": True, "persistent": False}),
         ("partial", {"ok": True, "partial": True, "committed": False, "error": "Partial batch write"}),
         ("partial", {"ok": True, "readbackVerified": False}),

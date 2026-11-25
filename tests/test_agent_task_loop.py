@@ -116,8 +116,11 @@ def test_running_job_keeps_the_bound_observation_route(after_approval, read_job)
         loop.record_action(kind="write", tool=tool, arguments=arguments, raw_result=receipt, outcome=outcome)
 
     gated = loop.gate_terminal({"nextStep": "done"})
-    assert gated["nextStep"] == "done"
-    assert "completionGate" not in gated
+    assert gated["nextStep"] == "paused"
+    assert gated["completionGate"] == {
+        "status": "pending", "reason": "tool_poll_required",
+        "pollTarget": route if read_job == "job-1" else "job-1",
+    }
     assert loop.snapshot()["actions"][0]["runtimeStatus"] == "polling"
 
 

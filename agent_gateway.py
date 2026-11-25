@@ -95,6 +95,7 @@ from agent_question_service import (
     AgentQuestionPersistencePorts,
     AgentQuestionScopePorts,
     AgentQuestionService,
+    AgentQuestionServiceError,
     GoalQuestionResolutionPort,
     RuntimeQuestionResolutionPort,
 )
@@ -914,6 +915,7 @@ class AgentGateway:
         )
         # One Gateway-owned, call-scoped runtime reference. No network caller
         # can supply it; the binding is reset after each synchronous dispatch.
+        self._selection_recorded = contextvars.ContextVar("project_selection_recorded", default=False)
         self._runtime_skill_scope: contextvars.ContextVar[AgentTaskLoop | None] = contextvars.ContextVar(
             "vrcforge_runtime_skill_scope", default=None,
         )
@@ -1531,6 +1533,7 @@ class AgentGateway:
                 ensure_string_list=ensure_string_list,
                 build_runtime_skill_payload=build_runtime_skill_payload,
                 invoke_tool=invoke_runtime_tool,
+                pending_approval=lambda key: (find_shell_approval(key) or {}).get("status") == "pending",
                 blocked_skills=frozenset(RUNTIME_BLOCKED_SKILLS),
                 direct_categories=frozenset(RUNTIME_DIRECT_SKILL_CATEGORIES),
                 direct_write_tools=frozenset({"vrcforge_shell_process"}) | MEMORY_WRITE_TOOLS,
@@ -1894,6 +1897,8 @@ class AgentGateway:
         if callback is None:
             return {"status": "failed", "errorCode": "project_selection_unavailable", "retryable": False}
         result = callback(scope)
+        if isinstance(result, Mapping) and result.get("ok") is True and result.get("projectSelectionRequested") is True:
+            self._selection_recorded.set(True)
         return dict(result) if isinstance(result, Mapping) else {
             "status": "failed", "errorCode": "project_selection_invalid_response", "retryable": False,
         }
@@ -8992,6 +8997,7 @@ class AgentGateway:
                 legacy_progress_graph = None
                 if not native_binding and (step_tool.startswith("vrcforge_progress_") or step_tool == "vrcforge_update_goal"):
                     legacy_progress_graph = latest_handoff_graph(history)
+                selection_token = self._selection_recorded.set(False)
                 try:
                     with self._bind_runtime_skill_scope(
                         task_loop, subagent_read_roots=scoped_general_roots if step_tool in SUB_AGENT_TASK_TOOLS else (),
@@ -9038,6 +9044,8 @@ class AgentGateway:
                                 dispatched_trace = {**call_trace, "startedAt": started_at, "endedAt": utc_now_iso(),
                                                     "dispatchStarted": step_payload.get("status") != "blocked"}
                 finally:
+                    requested_selection = self._selection_recorded.get()
+                    self._selection_recorded.reset(selection_token)
                     if material_capture_token is not None:
                         self._material_scan_capture_context.reset(material_capture_token)
                 if material_capture_state is not None:
@@ -9046,13 +9054,15 @@ class AgentGateway:
                         private_material_scan_result = candidate
                 tool_result = ensure_dict(step_payload.get("result"))
                 question = ensure_dict(tool_result.get("question"))
-                posted_question = (
-                    step_tool in {"vrcforge_ask_user", "vrcforge_call_user", "vrcforge_browser"}
-                    and question.get("questionId") and question.get("status") == "pending"
-                    and question.get("blocking", True) is not False
-                )
-                requested_selection = step_tool == PROJECT_SELECTION_TOOL and tool_result.get("projectSelectionRequested") is True
+                if question.get("questionId"):
+                    try:
+                        question = self.questions.get_scoped(str(question["questionId"]), session_id=session_id,
+                                                             project_root=project_root)
+                    except AgentQuestionServiceError:
+                        question = {}
+                posted_question = question.get("status") == "pending" and question.get("blocking", True) is not False
                 if tool_result.get("ok") is True and (posted_question or requested_selection):
+                    step_payload["pendingInteraction"] = True
                     session_outcome = normalize_agent_tool_result(
                         {**tool_result, "status": "awaiting_approval"},
                         fallback_summary=str(question.get("question") or tool_result.get("summary") or ""),
@@ -9145,7 +9155,7 @@ class AgentGateway:
                         action_id=occurrence_id,
                     )
                 action_outcome = ensure_dict(step_payload.get("outcome"))
-                if step_tool in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL, "vrcforge_browser"} and str(
+                if step_payload.get("pendingInteraction") and str(
                     action_outcome.get("status") or ""
                 ).strip() in {"needs_user_action", "awaiting_approval"}:
                     question_payload = ensure_dict(step_payload.get("result")).get("question")
@@ -9201,6 +9211,8 @@ class AgentGateway:
                     "actionId": task_action["actionId"],
                 }
             )
+            if step_payload.get("pendingInteraction"):
+                steps[-1]["pendingInteraction"] = True
             retained_result: dict[str, Any] = {}
             if step_payload.get("result") is not None:
                 steps[-1]["result"] = step_payload.get("result")
@@ -9415,33 +9427,19 @@ class AgentGateway:
             step_approval = str(
                 step_payload.get("approval_id") or step_payload.get("approvalId") or ""
             ).strip()
-            step_waits_for_approval = bool(
-                task_action.get("runtimeStatus") != "polling"
-                and step_approval
-                and str(step_payload.get("status") or "").strip().casefold()
-                in {"approval_pending", "pending", "pending_approval", "awaiting_approval"}
-            )
+            with self._lock:
+                approval_record = self._approvals.get(step_approval) if step_approval else None
+                approval_context = ensure_dict((approval_record or {}).get("taskContext"))
+                step_waits_for_approval = bool(
+                    task_action.get("runtimeStatus") != "polling" and approval_record
+                    and approval_record.get("status") == "pending"
+                    and approval_context.get("sessionId", session_id) == session_id
+                    and str(step_payload.get("status") or "").casefold()
+                    in {"approval_pending", "pending", "pending_approval", "awaiting_approval"}
+                )
             if step_approval:
                 approval_id = step_approval if step_waits_for_approval else (approval_id or step_approval)
-            approval_result = ensure_dict(
-                ensure_dict(step_payload.get("result")).get("approval")
-            )
-            approval_is_current = bool(
-                step_waits_for_approval
-                and step_approval
-                and str(approval_result.get("id") or "").strip() == step_approval
-                and str(ensure_dict(step_payload.get("result")).get("status") or "")
-                .strip()
-                .casefold()
-                in {"pending", "awaiting_approval"}
-                and str(approval_result.get("status") or "").strip().casefold()
-                == "pending"
-                and str(approval_result.get("targetTool") or "").strip() == (
-                    "vrcforge_apply_unity_desktop_input"
-                    if action_kind == "skill" and unity_desktop_input else task_record_tool
-                )
-            )
-            if step_waits_for_approval and step_approval and approval_is_current:
+            if step_waits_for_approval:
                 # Preserve the live approval boundary as the current terminal.
                 # Older failures remain in the task ledger and must not replace
                 # a real pending approval merely because they were recorded first.
@@ -9534,7 +9532,7 @@ class AgentGateway:
                     unresolved_completion_action_keys[task_action_id] = action_key
                 requires_direct_user_input = bool(
                     step_waits_for_approval
-                    or step_tool in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL, "vrcforge_browser"}
+                    or step_payload.get("pendingInteraction")
                 )
                 safe_failure_recovery = (
                     not requires_direct_user_input
@@ -9691,8 +9689,8 @@ class AgentGateway:
                 # after their durable terminal event.  Never continue against
                 # a seed that predates later tool calls.
                 break
-            if step_tool in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL, "vrcforge_browser"}:
-                pending = find_current_pending_question(steps, self.questions)
+            if step_payload.get("pendingInteraction"):
+                pending = find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
                 if pending is not None:
                     question = ensure_dict(ensure_dict(pending.get("result")).get("question"))
                     if question.get("blocking", True) is not False:
@@ -9823,7 +9821,7 @@ class AgentGateway:
                 "已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）"
             )
             top_plan["reply"] = f"{base_reply}\n\n{notice}".strip() if base_reply else notice
-        pending_question = find_current_pending_question(steps, self.questions)
+        pending_question = find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
         # An asynchronous decision must not hide a later provider failure.
         pending_question_boundary = bool(pending_question) and not (
             top_plan.get("plannerFailed") is True
@@ -12630,15 +12628,14 @@ def ensure_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def find_current_pending_question(steps: Any, questions: AgentQuestionService | None = None) -> dict[str, Any] | None:
+def find_current_pending_question(steps: Any, questions: AgentQuestionService | None = None, *,
+                                  session_id: str = "", project_root: str = "") -> dict[str, Any] | None:
     """Find a question created by this turn, excluding resumed history."""
 
     if not isinstance(steps, list):
         return None
     for step in reversed(steps):
         if not isinstance(step, dict) or bool(step.get("historical")):
-            continue
-        if str(step.get("tool") or "") not in {"vrcforge_ask_user", "vrcforge_call_user", PROJECT_SELECTION_TOOL, "vrcforge_browser"}:
             continue
         if questions is None and str(ensure_dict(step.get("outcome")).get("status") or "") not in {"needs_user_action", "awaiting_approval"}:
             continue
@@ -12647,10 +12644,16 @@ def find_current_pending_question(steps: Any, questions: AgentQuestionService | 
             or ""
         ).strip()
         if question_id and questions is not None:
-            current = questions._project(include_answered=True).get(question_id, {})
+            if session_id:
+                try:
+                    current = questions.get_scoped(question_id, session_id=session_id, project_root=project_root)
+                except AgentQuestionServiceError:
+                    continue
+            else:
+                current = questions._project(include_answered=True).get(question_id, {})
             if current.get("status") != "pending":
                 continue
-        if question_id or str(step.get("tool") or "") == PROJECT_SELECTION_TOOL:
+        if question_id or step.get("pendingInteraction") is True:
             return step
     return None
 

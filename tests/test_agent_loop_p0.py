@@ -520,6 +520,14 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["plan"]["nextStep"], "done", result["plan"])
         self.assertEqual(result["plan"]["reply"], "Discovery corrected; no write performed.")
 
+    def test_pending_interaction_from_another_tool_uses_real_question(self) -> None:
+        question = self.gateway.questions.create({"sessionId": "waiting-session", "question": "Pick one?"})["question"]
+        step = {"tool": "another_interaction", "result": {"question": question},
+                "outcome": {"status": "awaiting_approval"}}
+        self.assertIs(find_current_pending_question([step], self.gateway.questions), step)
+        step["result"]["question"] = {"questionId": "absent"}
+        self.assertIsNone(find_current_pending_question([step], self.gateway.questions))
+
     def test_historical_question_does_not_override_later_successful_turn(self) -> None:
         historical_question = {
             "tool": "vrcforge_ask_user",

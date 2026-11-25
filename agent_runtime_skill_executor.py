@@ -107,6 +107,7 @@ class AgentRuntimeSkillExecutorPorts:
     blocked_skills: frozenset[str]
     direct_categories: frozenset[str]
     direct_write_tools: frozenset[str]
+    pending_approval: Callable[[str], bool] = lambda _approval_id: False
     request_supervised_write: Callable[[str, dict[str, Any], str], dict[str, Any]] | None = None
 
 
@@ -148,6 +149,22 @@ class AgentRuntimeSkillExecutor:
             payload.update({key: outcome[key] for key in ("what", "why", "next")})
         strip_deleted_status_fields(payload)
         return payload
+
+    def _direct_outcome(self, tool: RuntimeSkillTool, result: Any) -> tuple[dict[str, Any], str, str]:
+        write = tool.effective_effect is ToolEffect.WRITE
+        outcome = normalize_agent_tool_result(result, fallback_summary=tool.description, write=write, tool_name=tool.name)
+        approval_id = _result_approval_id(result)
+        status = str(outcome["status"])
+        if write and approval_id and status == "awaiting_approval":
+            if self._ports.pending_approval(approval_id):
+                return outcome, "approval_pending", approval_id
+            outcome = normalize_agent_tool_result(
+                {"status": "pending", "readbackState": "pending", "summary": "The reported approval is not pending.",
+                 "next": "Read the operation and its approval before continuing."},
+                fallback_summary=tool.description, write=True, tool_name=tool.name,
+            )
+            return outcome, str(outcome["status"]), ""
+        return outcome, "executed" if status in {"ok", "done", "empty", "truncated"} else status, approval_id
 
     def _exception_evidence(self, tool: RuntimeSkillTool, error: Exception) -> dict[str, Any]:
         raw = external_exception_raw_result(external_exception_details(error))
@@ -260,31 +277,8 @@ class AgentRuntimeSkillExecutor:
             )
             if tool.name == "vrcforge_get_asset_info" and restored_absent_paths:
                 result = _interpret_restore_asset_readback(result, tool_params, restored_absent_paths)
-            is_write_tool = tool.write and getattr(tool, "effective_effect", ToolEffect.WRITE) is ToolEffect.WRITE
-            outcome = normalize_agent_tool_result(
-                result,
-                fallback_summary=tool.description,
-                write=is_write_tool,
-                tool_name=tool.name,
-            )
+            outcome, status, approval_id = self._direct_outcome(tool, result)
             outcome_status = str(outcome["status"])
-            approval_id = _result_approval_id(result)
-            status = "executed" if outcome_status in {"ok", "done", "empty", "truncated"} else outcome_status
-            if (
-                tool.name == "vrcforge_agent_desktop_action"
-                and outcome_status in {"awaiting_approval", "needs_user_action"}
-                and approval_id
-            ):
-                approval = result.get("approval")
-                if (
-                    result.get("status") == "pending"
-                    and isinstance(approval, dict)
-                    and approval.get("id") == approval_id
-                    and approval.get("status") == "pending"
-                    and approval.get("targetTool") == "vrcforge_apply_unity_desktop_input"
-                ):
-                    # Keep the native call open until its Unity input approval callback.
-                    status = "approval_pending"
             payload = {
                 "status": status,
                 "tool": tool.name,
@@ -716,15 +710,8 @@ class AgentRuntimeSkillExecutor:
             result = self._ports.redact_runtime_result(
                 self._ports.invoke_tool(tool, tool_params, agent_name, owner_id)
             )
-            is_write_tool = tool.write and getattr(tool, "effective_effect", ToolEffect.WRITE) is ToolEffect.WRITE
-            outcome = normalize_agent_tool_result(
-                result,
-                fallback_summary=tool.description,
-                write=is_write_tool,
-                tool_name=tool.name,
-            )
+            outcome, status, approval_id = self._direct_outcome(tool, result)
             outcome_status = str(outcome["status"])
-            approval_id = _result_approval_id(result)
             self._ports.append_audit(
                 {
                     "event": "runtime_skill_entrypoint_executed",
@@ -736,7 +723,7 @@ class AgentRuntimeSkillExecutor:
                 }
             )
             return {
-                "status": "executed" if outcome_status in {"ok", "done", "empty", "truncated"} else outcome_status,
+                "status": status,
                 "tool": entrypoint,
                 "category": tool.category,
                 "result": result,
