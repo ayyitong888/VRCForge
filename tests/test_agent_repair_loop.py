@@ -124,11 +124,12 @@ def test_internal_wrapper_guard_rejects_wrong_capability_and_other_wrappers(tmp_
         original = gateway._write_handlers[name]
         with patch.dict(gateway._write_handlers, {name: replace(original, external_mcp_capability="wrong")}):
             result = gateway.approval_transactions._execute_write_request(name, {}, "fixture")
-            assert result["status"] == "unavailable", result
+            assert result["status"] == "not_executed", result
             assert "dedicated" in result["error"]
         result = gateway.approval_transactions._execute_write_request("vrcforge_install_vpm_package", {}, "fixture")
-        assert result["status"] == "unavailable", result
+        assert result["status"] == "not_executed", result
         assert "dedicated" in result["error"]
+        assert gateway.approval_transactions.list_approvals() == []
 
 
 def test_configured_loop_recovers_interrupted_apply_after_human_confirmation(tmp_path):

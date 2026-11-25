@@ -1919,7 +1919,8 @@ class AgentApprovalTransactionService:
         if target_tool in WRAPPER_ONLY_WRITE_TARGETS and not internal_wrapper:
             raise AgentGatewayError(
                 f"{target_tool} can only be requested through its dedicated VRCForge request tool.",
-                status_code=403,
+                status_code=403, operation_kind="write", tool=target_tool, tool_routing_started=False,
+                mutation_started=False, committed=False, commit_state="not_started",
             )
 
         write_handler = self._ports.state.write_handlers.get(target_tool)
