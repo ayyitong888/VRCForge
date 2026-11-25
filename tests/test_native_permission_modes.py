@@ -302,7 +302,9 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
     def decide(request):
         tool_messages = [row for row in request["messages"] if row["role"] == "tool"]
         assert any(message in json.dumps(row, ensure_ascii=False) for row in tool_messages)
-        return {"role": "assistant", "content": decision}
+        return call("texture-rejection-final", "vrcforge_runtime_action", {
+            "action": "reply", "reply": decision, "completion_claim": {"satisfied": False},
+        })
 
     project = str(tmp_path / "UnityProject")
     gateway, model, _ = _write_gateway_for_mode(tmp_path, [

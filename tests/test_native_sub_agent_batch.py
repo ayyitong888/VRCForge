@@ -51,7 +51,8 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         call("partial-parent", "vrcforge_runtime_action", {
             "action": "reply", "reply": summary, "completion_claim": {"satisfied": False},
         })
-        if delivery in {"paused", "capacity", "restart_capacity"} else {"role": "assistant", "content": summary}
+        if delivery in {"failed", "paused", "capacity", "restart_capacity"} or same_arguments
+        else {"role": "assistant", "content": summary}
     )
     if delivery == "chain_stop":
         final = call("chain-first", "vrcforge_delegate_subagent", {"role": "llm_readonly", "task": "chain-first"})
@@ -204,12 +205,12 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         if mixed_write:
             assert len(model.requests) == len(delivered) == 1
             assert not writes
-            assert delivered[0]["write"]["status"] == "approval_pending"
+            assert delivered[0]["write"]["status"] == "awaiting_approval"
             approval_id = delivered[0]["approval_id"]
             approval = gateway._approvals[approval_id]
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            assert applied["status"] == "applied"
+            assert applied["status"] == "done"
             assert gateway.resume_runtime_task_after_approval(approval, applied)["plan"]["nextStep"] == "done"
             assert len(writes) == 1 and len(model.requests) == 2
             return

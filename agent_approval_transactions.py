@@ -4567,7 +4567,6 @@ class AgentApprovalTransactionService:
                 pending_summary.get("enterPlayModePending") is True
                 and pending_summary.get("isPlayMode") is False
                 and pending_summary.get("moduleConnected") is False
-                and pending_summary.get("commitState") == "enter_play_mode_requested"
             ):
                 continue
             if isinstance(transition, Mapping):

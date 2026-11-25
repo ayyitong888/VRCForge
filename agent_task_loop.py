@@ -2789,8 +2789,13 @@ class AgentTaskLoop:
 
         gated["nextStep"] = "done"
         claim = gated.get("completionClaim") or gated.get("completion_claim")
-        if isinstance(claim, Mapping) and claim.get("satisfied") is False:
+        reports_failure = isinstance(claim, Mapping) and claim.get("satisfied") is False
+        only_failed_evidence = (
+            any(action.get("status") == "failed" for action in actions)
+            and not self.completed_action_ids()
+        )
+        if reports_failure or only_failed_evidence:
             gated["task"] = self.snapshot("failed")
         else:
-            gated["task"] = self.snapshot("completed" if self._actions else "")
+            gated["task"] = self.snapshot("completed" if actions else "")
         return gated

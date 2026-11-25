@@ -147,8 +147,9 @@ def test_terminal_blocked_final_retains_visible_original_message(tmp_path):
                           "plan/preview", lambda args: {"ok": False, "error": "fixture-read-failed"}, write=False)
     result = run(gateway, tmp_path)
     assert len(model.requests) == 2
-    assert result["plan"]["nextStep"] != "done"
+    assert result["task"]["status"] == "failed"
     public = [event["payload"] for event in result["timeline"] if event["kind"] == "assistant"]
+    assert len(public) == 1
     assert public[0]["status"] == "failed"
     assert public[0]["phase"] == "final_answer"
     assert public[0]["messageId"] == "blocked"

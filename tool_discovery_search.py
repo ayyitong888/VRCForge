@@ -382,11 +382,12 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
             "reuse": not missing,
             "loadCall": {"block": block, "tools": missing} if missing else None,
         })
+    more_matches = len(ordered) > len(results)
     return {
         "ok": True, "schema": "vrcforge.internal_tool_search.v1", "query": query,
         **truncation,
-        "status": "found" if results else "not_found", "matches": results,
-        "hasMore": len(ordered) > 5,
+        "status": "truncated" if more_matches else "ok" if results else "empty", "matches": results,
+        "hasMore": more_matches,
         "fallbackCall": {"tools": []},
         **({"nextAction": "Search again with one operation and one target (for example, inspect material), or use fallbackCall to browse."} if not results else {}),
         "policy": "Copy a loadCall once for the needed leaf bundle; reuse loaded definitions. Loading never authorizes execution or writes.",

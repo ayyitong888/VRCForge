@@ -116,7 +116,10 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == call_id)
                 if decision == "deny":
                     assert "did not approve" in receipt
-                    return {"role": "assistant", "content": "Click denied."}
+                    return call("denied-final", "vrcforge_runtime_action", {
+                        "action": "reply", "reply": "Click denied.",
+                        "completion_claim": {"satisfied": False},
+                    })
                 assert "untrusted_tool_output" in receipt and "Readback token lavender-934" in receipt
                 return {"role": "assistant", "content": "The author instructions say Readback token lavender-934."}
 
@@ -137,7 +140,10 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             def reply_after_denial(request):
                 receipt = next(row["content"] for row in request["messages"] if row.get("tool_call_id") == "open-approved")
                 assert "did not allow opening this page" in receipt
-                return {"role": "assistant", "content": "Site access denied."}
+                return call("denied-open-final", "vrcforge_runtime_action", {
+                    "action": "reply", "reply": "Site access denied.",
+                    "completion_claim": {"satisfied": False},
+                })
 
             model = NativeModel([
                 call("load", "load_internal_tool_block", {"block": "research/web_research", "tools": ["browser"]}),

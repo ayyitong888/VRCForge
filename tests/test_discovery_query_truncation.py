@@ -30,13 +30,26 @@ def _tools():
 def test_actual_overlong_query_searches_leading_whole_keywords_and_marks_truncation():
     assert len(QUERY) == 167
     result = search_tool_leaves(QUERY, _tools(), {})
-    assert result["ok"] and result["status"] == "found"
+    assert result["ok"] and result["status"] == "ok"
     assert result["query"] == QUERY.rsplit(" ", 1)[0]
     assert result["queryTruncated"] is True
     assert result["queryLimit"] == 160
     assert result["originalQueryChars"] == 167
     assert result["effectiveQueryChars"] == len(result["query"]) <= 160
     assert result["matches"][0]["toolNames"] == ["unity_scan_materials"]
+
+
+def test_more_than_five_matching_leaves_reports_truncated():
+    tools = tuple(
+        PlannerTool(f"inspect_material_{i}", "Inspect material properties.", "read",
+                    runtime_name=f"vrcforge_inspect_material_{i}", block=f"material/catalogue_{i}", write=False)
+        for i in range(6)
+    )
+    result = search_tool_leaves("inspect material", tools, {})
+    assert result["ok"] is True
+    assert result["status"] == "truncated"
+    assert result["hasMore"] is True
+    assert len(result["matches"]) == 5
 
 
 def test_native_admission_accepts_overlong_query_before_search_normalization():
@@ -78,7 +91,7 @@ def test_host_overlong_search_remains_read_only_and_returns_original_result_meta
 
 def test_oversized_first_keyword_falls_back_without_splitting_or_loading():
     result = search_tool_leaves("x" * 161 + " scan materials", _tools(), {})
-    assert result["ok"] and result["status"] == "not_found"
+    assert result["ok"] and result["status"] == "empty"
     assert result["query"] == ""
     assert result["queryTruncated"]
     assert result["matches"] == [] and result["fallbackCall"] == {"tools": []}

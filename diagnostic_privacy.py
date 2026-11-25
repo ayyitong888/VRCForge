@@ -76,6 +76,10 @@ _HTTP_USERINFO_RE = re.compile(r"(?i)\b(https?://)[^/\s?#@<>\"']+@")
 _SECRET_QUERY_RE = re.compile(
     r"(?i)([?&]([a-z_][\w.-]*)=)([^&#\s]+)"
 )
+_PEM_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN (?P<label>(?:[A-Z]+ )*PRIVATE KEY)-----[^-]*"
+    r"-----END (?P=label)-----"
+)
 _KNOWN_KEY_RE = re.compile(r"(?<![\w-])(?:sk-(?:proj-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,})\b")
 _CHALLENGE_PATH_RE = re.compile(
     r"(?i)(/api/app/advanced-settings/developer-challenge/)[A-Za-z0-9_-]{24,128}"
@@ -146,7 +150,8 @@ def _basename(value: str) -> str:
 
 def redact_credential_text(value: str) -> str:
     """Remove credential values without rewriting ordinary text or locators."""
-    text = _HTTP_USERINFO_RE.sub(r"\1", str(value))
+    text = _PEM_PRIVATE_KEY_RE.sub("[REDACTED]", str(value))
+    text = _HTTP_USERINFO_RE.sub(r"\1", text)
     text = _CHALLENGE_PATH_RE.sub(lambda match: f"{match.group(1)}[REDACTED]", text)
     text = _SECRET_QUERY_RE.sub(
         lambda match: f"{match.group(1)}[REDACTED]" if _is_secret_key(match.group(2)) else match.group(0), text

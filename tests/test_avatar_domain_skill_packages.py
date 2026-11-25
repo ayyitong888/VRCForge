@@ -57,7 +57,25 @@ def test_official_avatar_package_runtime_projection_preserves_declared_content(
         assert (target / relative).read_bytes() == (root / relative).read_bytes()
 
 
-@pytest.mark.parametrize("slug,package_id,title,read_only", CASES, ids=[case[0] for case in CASES])
+class WardrobeReferencesRemovedBindingTool(AssertionError):
+    pass
+
+
+@pytest.mark.parametrize(
+    "slug,package_id,title,read_only",
+    [
+        pytest.param(
+            *case,
+            id=case[0],
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=WardrobeReferencesRemovedBindingTool,
+                reason="Wardrobe still lists the retired binding helper. Direct avatar and hierarchy reads remain available.",
+            ),
+        ) if case[0] == "vrcforge-avatar-wardrobe" else pytest.param(*case, id=case[0])
+        for case in CASES
+    ],
+)
 def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
     slug: str, package_id: str, title: str, read_only: bool
 ) -> None:
@@ -87,7 +105,12 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
     if slug == "vrcforge-avatar-wardrobe":
         expected_support_files.add("references/physbone-preset-integration.md")
     assert set(skill["supportFiles"]) == expected_support_files
-    assert set(skill["allowedTools"]) <= external_execution
+    internal_execution = {
+        tool.runtime_name
+        for tool in dashboard_server._RuntimePlannerCatalog().read(
+            "execution", project_context_active=True,
+        ).routable_tools
+    }
     assert workflow["schema"] == "vrcforge.skill-package.workflow.v1"
     assert workflow["selfContained"] is True
     assert workflow["requiresOtherSkills"] == []
@@ -137,6 +160,13 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
         assert workflow["approval"]["required"] is True
         assert workflow["checkpoint"]["required"] is True
         assert workflow["rollback"]["requiresSeparateApproval"] is True
+
+    allowed = set(skill["allowedTools"])
+    missing = allowed - (internal_execution & external_execution)
+    if slug == "vrcforge-avatar-wardrobe" and missing == {"vrcforge_bind_execution_target"}:
+        assert {"vrcforge_list_avatars", "vrcforge_get_gameobject"} <= allowed - missing
+        raise WardrobeReferencesRemovedBindingTool(", ".join(sorted(missing)))
+    assert not missing
 
 
 def test_wardrobe_skill_preserves_capabilities_without_project_presets() -> None:

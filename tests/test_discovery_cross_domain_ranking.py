@@ -36,7 +36,7 @@ def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_
     for query, expected_block, expected_tool in cases:
         result = search_tool_leaves(query, catalog.visible_tools, {})
 
-        assert result["status"] == "found", query
+        assert result["status"] == "ok", query
         assert result["matches"][0]["leafPath"] == expected_block, query
         assert expected_tool in result["matches"][0]["toolNames"], query
 

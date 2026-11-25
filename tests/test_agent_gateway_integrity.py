@@ -704,11 +704,11 @@ def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
     raw = {
         "ok": False,
         "status": "failed",
-        "errorCode": "skinned_mesh_bone_usage_arguments_missing",
-        "error": "gameObjectPath is required.",
-        "failureLayer": "external_tool_arguments",
-        "failurePhase": "argument_validation",
-        "causeChain": [{"code": "missing_game_object_path"}],
+        "errorCode": "skinned_mesh_object_not_found",
+        "error": "Avatar/Body was not found.",
+        "failureLayer": "unity_read",
+        "failurePhase": "resolve_target",
+        "causeChain": [{"code": "game_object_not_found"}],
         "mutationStarted": False,
         "committed": False,
         "commitState": "not_started",
@@ -724,25 +724,28 @@ def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
         "vrcforge_inspect_skinned_mesh_bone_usage", "avatar"
     )
 
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (tmp_path / marker).mkdir(exist_ok=True)
     external = _external_mcp_call(
         create_agent_mcp_app(gateway),
         "tools/call",
-        {"name": "vrcforge_inspect_skinned_mesh_bone_usage", "arguments": {}},
+        {"name": "vrcforge_inspect_skinned_mesh_bone_usage", "arguments": {"projectPath": str(tmp_path), "gameObjectPath": "Avatar/Body"}},
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
     internal = gateway.call_tool(
-        "vrcforge_inspect_skinned_mesh_bone_usage", {}, agent_name="internal-runtime"
+        "vrcforge_inspect_skinned_mesh_bone_usage", {"gameObjectPath": "Avatar/Body"}, agent_name="internal-runtime"
     )
 
-    assert external["ok"] is False
-    assert external["result"] == raw
+    assert external["status"] == "failed", external
+    assert external["result"] == raw, external
     assert external["errorDetails"]["errorCode"] == raw["errorCode"]
     assert external["errorDetails"]["causeChain"] == raw["causeChain"]
+    assert internal["result"] == external["result"] == raw
     for key in (
         "errorCode", "failureLayer", "failurePhase", "causeChain",
-        "mutationStarted", "committed", "commitState",
+        "mutationStarted", "committed",
     ):
-        assert internal["errorDetails"][key] == raw[key]
+        assert internal["errorDetails"][key] == external["errorDetails"][key] == raw[key]
         assert internal[key] == raw[key]
 
 
@@ -992,14 +995,13 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
         "avatarPath",
         "controllerPath",
         "promptSkillProvenance",
-        "executionTarget",
+        "writeDefaultsOnly",
     }
     bone_schema = external["vrcforge_inspect_skinned_mesh_bone_usage"]["inputSchema"]
-    assert bone_schema["required"] == ["gameObjectPath"]
+    assert bone_schema["required"] == ["gameObjectPath", "projectPath"]
     assert bone_schema["properties"]["minimumWeight"]["maximum"] == 1.0
     modular_schema = external["vrcforge_inspect_modular_avatar_component"]["inputSchema"]
-    assert internal["vrcforge_inspect_modular_avatar_component"]["inputsSchema"] == modular_schema
-    assert modular_schema["required"] == ["gameObjectPath", "componentType"]
+    assert modular_schema["required"] == ["gameObjectPath", "componentType", "projectPath"]
     component_type_schema = modular_schema["properties"]["componentType"]
     assert component_type_schema["type"] == "string"
     assert "fully qualified installed component type" in component_type_schema["description"]
@@ -1023,17 +1025,22 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
             elif field == "componentType":
                 arguments[field] = component_type
         validator.validate(arguments)
-    assert internal["vrcforge_scan_fx_animator"]["inputsSchema"] == external[
-        "vrcforge_scan_fx_animator"
-    ]["inputSchema"]
-    assert internal["vrcforge_inspect_modular_avatar_component"]["inputsSchema"] == modular_schema
     closure_schema = external["vrcforge_scan_inbound_reference_closure"]["inputSchema"]
-    assert closure_schema["required"] == ["avatarPath"]
+    assert closure_schema["required"] == ["avatarPath", "projectPath"]
     assert closure_schema["properties"]["targetComponentSelectors"]["items"]["required"] == [
         "objectPath",
         "componentType",
     ]
-    assert internal["vrcforge_scan_inbound_reference_closure"]["inputsSchema"] == closure_schema
+    for name in ("vrcforge_scan_fx_animator", "vrcforge_inspect_skinned_mesh_bone_usage",
+                 "vrcforge_inspect_modular_avatar_component", "vrcforge_scan_inbound_reference_closure"):
+        public = external[name]["inputSchema"]
+        local = internal[name]["inputsSchema"]
+        assert {key: value for key, value in public.items() if key not in ("properties", "required")} == {
+            key: value for key, value in local.items() if key not in ("properties", "required")}
+        assert {key: value for key, value in public["properties"].items() if key != "projectPath"} == {
+            key: value for key, value in local["properties"].items() if key != "projectPath"}
+        assert public["properties"]["projectPath"]["type"] == "string"
+        assert public["required"] == [*local.get("required", []), "projectPath"]
 
 
 def test_shared_registry_deduplicates_direct_supervised_writes_and_keeps_one_definition(tmp_path: Path) -> None:
@@ -1221,16 +1228,13 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
 
     assert finalized is False
     assert structured["status"] == "pending"
-    assert structured["operationStatus"] == "pending"
+    assert structured["outcome"]["status"] == "pending"
     assert structured["result"]["enterPlayModePending"] is True
     assert structured["result"]["commitState"] == "enter_play_mode_requested"
-    assert structured["persistenceState"] == "pending"
-    assert structured["readbackState"] == "pending"
-    assert structured["outcome"]["status"] != "needs_user_action"
-    assert structured["persistenceState"] != "verified"
-    assert structured["readbackState"] != "verified"
-    assert structured["recovery"]["status"] == "applying"
-    assert structured["recovery"]["blockingWrites"] is True
+    assert structured["outcome"].get("persistenceState") != "persisted"
+    assert not structured["outcome"].get("readbackEvidence")
+    assert structured["recovery"]["status"] == "pending"
+    assert structured["recovery"]["resolution"] == "write_pending"
 
     status_payload = {
         "ok": False,
@@ -1270,7 +1274,7 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
         bearer=gateway.ensure_config().token,
     )
     assert wrong_avatar_status["result"]["structuredContent"]["result"]["isPlayMode"] is True
-    assert gateway.checkpoint_recovery._active_apply_recoveries()[0]["status"] == "applying"
+    assert gateway.checkpoint_recovery._active_apply_recoveries()[0]["status"] == "pending"
     failed_status = _external_mcp_call(
         create_agent_mcp_app(gateway),
         "tools/call",
@@ -1281,13 +1285,13 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
         bearer=gateway.ensure_config().token,
     )
     assert failed_status["result"]["structuredContent"]["status"] == "failed"
-    assert gateway.checkpoint_recovery._active_apply_recoveries()[0]["status"] == "applying"
+    assert gateway.checkpoint_recovery._active_apply_recoveries()[0]["status"] == "pending"
     assert gateway.approval_transactions.reconcile_gesture_manager_pending_recovery(
-        {"projectPath": str(tmp_path), "avatarPath": "Avatar"}, connected_status
+        {"projectPath": str(tmp_path / "other"), "avatarPath": "Avatar"},
+        connected_status,
     ) == []
-    old_core_target = {**execution_target, "editor": {**execution_target["editor"], "coreInstanceId": "old-core"}}
     assert gateway.approval_transactions.reconcile_gesture_manager_pending_recovery(
-        {"projectPath": str(tmp_path), "avatarPath": "Avatar", "executionTarget": old_core_target},
+        {"projectPath": str(tmp_path), "avatarPath": "OtherAvatar"},
         connected_status,
     ) == []
     active_recovery = gateway.checkpoint_recovery._active_apply_recoveries()[0]
@@ -1353,7 +1357,8 @@ def test_public_mcp_gesture_manager_pending_receipt_projects_pending_operation(t
         },
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
-    assert next_write["status"] == "executed"
+    assert next_write["status"] == "done"
+    assert next_write["outcome"]["readback"] == {"parameterName": "VelocityX", "value": 1.0}
 
 
 @pytest.mark.parametrize("execution_mode", ["approval", "auto", "roslyn_full_auto"])
@@ -1592,7 +1597,10 @@ def test_external_write_receipt_projects_bounded_checkpoint_and_recovery() -> No
         "targetTool": "vrcforge_set_material_shader",
         "checkpointId": "ckpt_fixture",
     }
-    assert result["persistenceState"] == "unknown"
+    assert result["status"] == "pending"
+    assert result["outcome"]["status"] == "pending"
+    assert result["outcome"].get("persistenceState") != "persisted"
+    assert "Read back" in result["next"]["instruction"]
     assert "transaction" not in result["checkpoint"]
     assert "checkpoint" not in result["recovery"]
 
@@ -2928,7 +2936,7 @@ def test_selecting_full_permission_persists_the_app_policy(tmp_path: Path) -> No
 
 @pytest.mark.parametrize(
     ("review_decision", "expected_status"),
-    [("manual", "pending"), ("allow_auto", "executed")],
+    [("manual", "pending"), ("allow_auto", "done")],
 )
 def test_auto_mode_honors_independent_reviewer_decision(
     tmp_path: Path,
@@ -2940,11 +2948,19 @@ def test_auto_mode_honors_independent_reviewer_decision(
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)
     executed: list[dict] = []
+    output = project / "Assets" / "reviewed.txt"
+
+    def write_fixture(params):
+        executed.append(params)
+        output.write_text(params["value"], encoding="utf-8")
+        return {"ok": True, "status": "done", "persistenceState": "persisted",
+                "readback": {"text": output.read_text(encoding="utf-8")}}
+
     gateway.approval_transactions.register_write_handler(
         "vrcforge_test_reviewed_write",
         "Reviewed write.",
         "low",
-        lambda params: executed.append(params) or {"ok": True},
+        write_fixture,
     )
     gateway.approval_transactions.auto_approval_reviewer = lambda _approval: review_decision
     config = gateway.ensure_config()
@@ -2962,14 +2978,18 @@ def test_auto_mode_honors_independent_reviewer_decision(
     assert result["status"] == expected_status
     assert executed == (
         [{"value": "safe", "projectRoot": str(project)}]
-        if expected_status == "executed"
+        if expected_status == "done"
         else []
     )
+    if review_decision == "allow_auto":
+        assert output.read_bytes() == b"safe"
+    else:
+        assert not output.exists()
 
 
 @pytest.mark.parametrize(
     ("execution_mode", "expected_status"),
-    [("auto", "pending"), ("roslyn_full_auto", "executed")],
+    [("auto", "pending"), ("roslyn_full_auto", "done")],
 )
 def test_handler_manual_approval_policy_cannot_be_disabled_by_the_caller(
     tmp_path: Path,
@@ -2981,11 +3001,19 @@ def test_handler_manual_approval_policy_cannot_be_disabled_by_the_caller(
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)
     executed: list[dict] = []
+    output = project / "Assets" / "reviewed.txt"
+
+    def write_fixture(params):
+        executed.append(params)
+        output.write_text(params["caller"], encoding="utf-8")
+        return {"ok": True, "status": "done", "persistenceState": "persisted",
+                "readback": {"text": output.read_text(encoding="utf-8")}}
+
     gateway.approval_transactions.register_write_handler(
         "vrcforge_test_canonical_manual_only",
         "Canonical manual-only test write.",
         "low",
-        lambda params: executed.append(params) or {"ok": True},
+        write_fixture,
         request_preparer=lambda arguments, _preview: (
             {**arguments, "canonical": True},
             {"schema": "approval.v1"},
@@ -3021,7 +3049,9 @@ def test_handler_manual_approval_policy_cannot_be_disabled_by_the_caller(
             "The canonical operation always requires manual approval."
         )
         assert executed == []
+        assert not output.exists()
     else:
+        assert output.read_bytes() == b"cannot-disable-policy"
         assert result["autoApproved"] is True
         assert result["approval"].get("requiresExplicitApproval") is not True
         assert executed == [

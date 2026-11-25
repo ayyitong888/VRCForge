@@ -20,7 +20,7 @@ def test_block_inventory_distinguishes_unavailable_from_empty(monkeypatch, tmp_p
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "vrcforge_list_tool_blocks", "arguments": {"block": "behavior/parameters_menus_layers"}},
     })["result"]["structuredContent"]
-    assert reply["ok"] is True  # Offline local navigation remains usable.
+    assert reply["status"] == "ok"  # Offline local navigation remains usable.
     assert reply["manifestComplete"] is (len(available) == 2)
     assert reply["catalogStatus"] == {0: "unavailable", 1: "partial", 2: "complete"}[len(available)]
     for layer in ("planning", "execution"):
@@ -66,7 +66,7 @@ def test_stdio_search_returns_callable_load_route_in_current_exposure(monkeypatc
 
         def call_tool(self, name, arguments, **_kwargs):
             self.calls.append((name, arguments))
-            return {"ok": True, "status": "previewed"}
+            return {"ok": True, "status": "ok", "materialAssetPath": arguments["materialAssetPath"]}
 
     captured = []
     monkeypatch.setattr(stdio, "run_standard_stdio_loop", captured.append)
@@ -88,9 +88,11 @@ def test_stdio_search_returns_callable_load_route_in_current_exposure(monkeypatc
     assert "query" in control["inputSchema"]["properties"]
     result = request("tools/call", name=control["name"], arguments={
         "query": "preview material scalar propertyChanges",
-    })["result"]
+    })
+    assert "result" in result, str(result.get("error"))
+    result = result["result"]
     search = result["structuredContent"]
-    assert search["status"] == "found"
+    assert search["status"] == "ok"
     match = search["matches"][0]
     assert match["leafPath"] == material_leaf
     assert match["toolNames"] == [material_preview]
@@ -101,9 +103,15 @@ def test_stdio_search_returns_callable_load_route_in_current_exposure(monkeypatc
     load = match["loadCall"]
     activated = call(load["name"], load["arguments"])
     assert [item["name"] for item in activated["selectedTools"]] == [material_preview]
-    assert router.drain_notifications() == [
-        {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"},
-    ]
+    if transport == "standard":
+        assert router.drain_notifications() == [
+            {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"},
+        ]
+        assert material_preview in {item["name"] for item in request()["result"]["tools"]}
+    else:
+        assert router.drain_notifications() == []
+        assert activated["toolListChanged"] is False
+        assert material_preview not in {item["name"] for item in request()["result"]["tools"]}
     assert call(control["name"], {"query": material_preview})["matches"][0]["loadCall"] is None
     assert all(
         material_write not in match["toolNames"]
@@ -117,5 +125,6 @@ def test_stdio_search_returns_callable_load_route_in_current_exposure(monkeypatc
     receipt = call("vrcforge_invoke_loaded_read_tool", {
         "activationHandle": activated["activationHandle"], "toolName": material_preview, "arguments": args,
     })
-    assert receipt["status"] == "previewed"
+    assert receipt["status"] == "ok"
+    assert receipt["materialAssetPath"] == args["materialAssetPath"]
     assert bridge.calls == [(material_preview, args)]

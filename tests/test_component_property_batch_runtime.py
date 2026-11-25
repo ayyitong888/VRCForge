@@ -267,7 +267,7 @@ def test_batch_failures_keep_values_and_reach_internal_and_external_agents(tmp_p
     assert observation["outcome"]["status"] == "failed"
     assert "component_property_batch_incomplete" in receipt["content"]
     assert "component_identity_mismatch" in receipt["content"] and "retry only" in receipt["content"]
-    assert result["plan"]["nextStep"] != "done"
+    assert result["task"]["status"] == "failed"
 
     config = gateway.ensure_config()
     config.enabled = True

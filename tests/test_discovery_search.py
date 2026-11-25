@@ -61,7 +61,7 @@ def _task_tools():
 def test_search_returns_full_leaf_and_target_family_without_unrelated_matches():
     result = search_tool_leaves("FX animator", _fx_tools(), {})
 
-    assert result["status"] == "found"
+    assert result["status"] == "ok"
     match = result["matches"][0]
     assert match["leafPath"] == BLOCK
     assert match["toolNames"] == ["manage_fx_animator", "preview_fx_animator", "scan_fx_animator"]
@@ -99,7 +99,7 @@ def test_search_required_bundle_uses_same_leaf_scope_family():
 def test_search_no_match_returns_root_browse_fallback():
     result = search_tool_leaves("does-not-exist", _fx_tools(), {})
 
-    assert result["status"] == "not_found"
+    assert result["status"] == "empty"
     assert result["matches"] == []
     assert result["fallbackCall"] == {"tools": []}
 
@@ -213,12 +213,12 @@ def test_temporary_is_context_only_and_unknown_change_falls_back():
     inspected = search_tool_leaves(
         "inspect temporary controller", _task_tools(), {}
     )
-    assert inspected["status"] == "found"
+    assert inspected["status"] == "ok"
     assert all(not name.startswith("manage") for name in inspected["matches"][0]["toolNames"])
     assert all(not name.startswith("ensure") for name in inspected["matches"][0]["toolNames"])
 
     unknown = search_tool_leaves("change nonexistent-zorb", _task_tools(), {})
-    assert unknown["status"] == "not_found"
+    assert unknown["status"] == "empty"
     assert unknown["matches"] == []
     assert unknown["fallbackCall"] == {"tools": []}
 
@@ -373,7 +373,7 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
 def test_unknown_modification_does_not_match_unrelated_real_schema_description():
     catalog = dashboard_server._RuntimePlannerCatalog().read("execution", project_context_active=True)
     result = search_tool_leaves("change nonexistent-zorb", catalog.visible_tools, {})
-    assert result["status"] == "not_found"
+    assert result["status"] == "empty"
     assert result["matches"] == []
     assert result["fallbackCall"] == {"tools": []}
 
@@ -409,7 +409,7 @@ def test_wide_read_query_uses_full_keywords_and_prefers_material_scan():
         {},
     )
 
-    assert result["status"] == "found"
+    assert result["status"] == "ok"
     assert result["matches"][0]["leafPath"] == materials_block
     assert result["matches"][0]["toolNames"] == ["scan_materials"]
     assert all(

@@ -8160,7 +8160,8 @@ class AgentGateway:
                 and not (plan.get("skillNeeded") and plan.get("skillTool"))
                 and str(plan.get("planner") or "").strip().casefold() == "llm"
             )
-            completion_gate = ensure_dict(assess_task_terminal(plan).get("completionGate")) if final_candidate else {}
+            terminal_assessment = assess_task_terminal(plan) if final_candidate else {}
+            completion_gate = ensure_dict(terminal_assessment.get("completionGate"))
             poll_target = completion_gate.get("pollTarget") if completion_gate.get("reason") == "tool_poll_required" else None
             if poll_route := owned_poll_route(poll_target):
                 poll_tool, poll_arguments, shell_poll = poll_route
@@ -8257,9 +8258,11 @@ class AgentGateway:
                 and pagination_key
                 and pagination_key not in reminded_pagination_ids
             )
-            honest_failed_final = (
-                ensure_dict(plan.get("completionClaim")).get("satisfied") is False
-                and ensure_dict(assess_task_terminal(plan).get("completionGate")).get("status") == "failed"
+            failed_final = (
+                (ensure_dict(plan.get("completionClaim")).get("satisfied") is False
+                 and completion_gate.get("status") == "failed")
+                or (terminal_assessment.get("nextStep") == "done"
+                    and ensure_dict(terminal_assessment.get("task")).get("status") == "failed")
             )
             if not needs_pagination_reminder:
                 for public_message in public_messages:
@@ -8267,7 +8270,7 @@ class AgentGateway:
                     append_timeline_event(
                         "assistant", label="Assistant", summary=public_message["text"],
                         status=("progress" if message_phase == "commentary" else
-                                "failed" if message_phase == "final_answer" and honest_failed_final else "done"),
+                                "failed" if message_phase == "final_answer" and failed_final else "done"),
                         phase=message_phase, message_id=public_message["id"],
                     )
             if not public_messages and planner_reply and any(
@@ -10031,8 +10034,11 @@ class AgentGateway:
                                 public_msg["text"] = f"{msg_text}\n\n{pagination_footer}".strip() if msg_text else pagination_footer
         final_reply_status = (
             "failed"
-            if ensure_dict(top_plan.get("completionGate")).get("status") == "failed" and (
-                ensure_dict(top_plan.get("completionClaim")).get("satisfied") is False
+            if (
+                (ensure_dict(top_plan.get("completionGate")).get("status") == "failed"
+                 and ensure_dict(top_plan.get("completionClaim")).get("satisfied") is False)
+                or (top_plan.get("nextStep") == "done"
+                    and ensure_dict(top_plan.get("task")).get("status") == "failed")
             )
             else str(top_plan.get("nextStep") or "done")
         )
