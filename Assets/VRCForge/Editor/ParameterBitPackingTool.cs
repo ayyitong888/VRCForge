@@ -801,8 +801,11 @@ namespace VRCForge.Editor
                     try { savedAssets = ReadSurvivingOutputAssets(); }
                     catch (Exception ex) { savedAssetsReadbackError = ex.Message; }
                 }
-                var remainingStagingPaths = !restored && Directory.Exists(StagingRoot)
-                    ? new[] { StagingRoot } : Array.Empty<string>();
+                var remainingStagingPaths = new SortedSet<string>(StringComparer.Ordinal);
+                var stagingReadErrors = new List<string>();
+                CollectRemainingPaths(GeneratedRoot, beforeGenerated, remainingStagingPaths, stagingReadErrors);
+                CollectRemainingPaths(AuxiliaryGeneratedRoot, beforeAuxiliary?.Tree, remainingStagingPaths, stagingReadErrors);
+                restored = restored && remainingStagingPaths.Count == 0 && stagingReadErrors.Count == 0;
                 var reason = " " + exception.GetBaseException().Message;
                 return VRCForgeToolResult.FailedWithException(
                     "parameter_bit_packing_failed_after_mutation",
@@ -817,6 +820,7 @@ namespace VRCForge.Editor
                         savedAssets,
                         savedAssetsReadbackError,
                         remainingStagingPaths,
+                        stagingReadErrors,
                         restored,
                         cleanupVerified = restored,
                         cleanupRequired = !restored,
@@ -1959,6 +1963,41 @@ namespace VRCForge.Editor
                 };
             }
             return CaptureTreeAbsolute(absolute, schema);
+        }
+
+        private static void CollectRemainingPaths(string root, TreeSnapshot before, ISet<string> remaining, List<string> errors)
+        {
+            if (before == null) return;
+            var directories = new Stack<string>();
+            directories.Push(root);
+            while (directories.Count != 0)
+            {
+                var directory = directories.Pop();
+                try
+                {
+                    if (directory == root)
+                    {
+                        if (!before.Exists && File.Exists(root + ".meta")) remaining.Add(root + ".meta");
+                        if (!Directory.Exists(root))
+                        {
+                            if (!before.Exists && File.Exists(root)) remaining.Add(root);
+                            continue;
+                        }
+                        if (!before.Exists) remaining.Add(root);
+                    }
+                    if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+                    {
+                        var relative = RelativePath(root, path);
+                        if (!before.Entries.ContainsKey(relative)) remaining.Add(root + "/" + relative);
+                        if (Directory.Exists(path)) directories.Push(path);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    errors.Add(directory + ": " + ex.Message);
+                }
+            }
         }
 
         private static TreeSnapshot CaptureManagedTree(string assetPath, string schema)

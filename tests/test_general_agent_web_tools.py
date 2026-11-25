@@ -178,6 +178,8 @@ def test_web_image_becomes_validated_native_pixels_without_download(content_type
 
     assert result["ok"] is True
     assert result["sourceMimeType"] == "image/jpeg"
+    assert (result["status"], result["truncated"], result["downscaled"], result["hasMore"]) == ("truncated", True, True, False)
+    assert (result["sourceWidth"], result["sourceHeight"]) == (1536, 768)
     assert result["bytes"] == len(source)
     assert "text" not in result
     assert result["summary"]

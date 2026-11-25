@@ -257,7 +257,7 @@ namespace VRCForge.Editor
                 if (blendShapeNames != null && (blendShapeNames.Count < 1
                     || blendShapeNames.Any(name => name.Type != JTokenType.String || string.IsNullOrWhiteSpace(name.Value<string>()) || name.Value<string>().Length > 128)
                     || blendShapeNames.Values<string>().Distinct(StringComparer.Ordinal).Count() != blendShapeNames.Count))
-                    throw new ArgumentException("rendererProbes blendShapeNames must be 1–8 distinct non-empty names.");
+                    throw new ArgumentException("rendererProbes blendShapeNames must contain distinct non-empty names.");
                 var path = probe.Value<string>("rendererPath");
                 if (path.Length > 2048 || (path != avatarPath && !path.StartsWith(avatarPath + "/", StringComparison.Ordinal))
                     || path.Split('/').Any(part => part == "" || part == "." || part == ".."))
@@ -692,8 +692,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Explicit look target.")] public JObject targetPosition { get; set; }
             [VRCForgeInput("Explicit camera up.")] public JObject upVector { get; set; }
             [VRCForgeInput("Perspective FOV 1–179.")] public float fieldOfView { get; set; }
-            [VRCForgeInput("Optional ordered parameter steps; each has timeSeconds, parameterName, and value (maximum 64).", IsRequired = false)] public JArray parameterSteps { get; set; }
-            [VRCForgeInput("Optional maximum 8 exact Avatar rendererPath/materialIndex probes, each with 1–8 propertyNames and optional rendererComponentIndex; captures shared material and effective property blocks without instantiation.", IsRequired = false)] public JArray rendererProbes { get; set; }
+            [VRCForgeInput("Optional ordered parameter steps; each has timeSeconds, parameterName, and value.", IsRequired = false)] public JArray parameterSteps { get; set; }
+            [VRCForgeInput("Optional exact Avatar rendererPath/materialIndex probes, each with one or more distinct propertyNames and optional rendererComponentIndex; captures shared material and effective property blocks without instantiation.", IsRequired = false)] public JArray rendererProbes { get; set; }
             [VRCForgeInput("App-owned unique job ID.")] public string jobId { get; set; }
             [VRCForgeInput("App-owned create-new artifact directory.")] public string outputDirectory { get; set; }
         }

@@ -169,7 +169,11 @@ def test_runtime_observation_appends_intact_domain_evidence(tool, result, expect
     })
     evidence = json.loads(observation.split("structuredEvidence=", 1)[1])
     assert expected in json.dumps(evidence)
-    assert "outcomeStatus=ok" in observation
+    if tool == "vrcforge_scan_materials":
+        assert "outcomeStatus=truncated" in observation
+        assert evidence["data"]["paging"] == {"nextOffset": 3, "hasMore": True}
+    else:
+        assert "outcomeStatus=ok" in observation
     assert "must-not-cross" not in observation and "privateDump" not in observation
     assert len(json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))) <= 6000
     assert evidence["authority"] == "untrusted_tool_output"

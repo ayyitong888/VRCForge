@@ -149,7 +149,7 @@ INCOMPLETE_OPERATION_STATES = frozenset(
     {"partial", "interrupted", "cancelled", "canceled", "rolled_back", "rollback_failed", "unknown", "not_executed", "denied"}
 )
 PAGE_PROGRESS_FIELDS = (
-    "hasMore", "truncated", "nextCursor", "remainingCount", "remainingPages", "nextRequest",
+    "hasMore", "truncated", "downscaled", "nextCursor", "remainingCount", "remainingPages", "nextRequest",
     "offset", "nextOffset", "totalCount", "pageSize", "pageCount", "currentPage",
     "textOffset", "nextTextOffset", "totalChars",
 )
@@ -203,24 +203,30 @@ def readback_error(view: Mapping[str, Any]) -> Any:
     return None
 
 
-def _nested_read_truncated(receipt: Mapping[str, Any]) -> bool:
-    pending = [receipt]
+def read_page_views(receipt: Mapping[str, Any]):
+    pending = [(receipt, "receipt")]
     seen = set()
     while pending:
-        item = pending.pop()
+        item, kind = pending.pop()
         if id(item) in seen:
             continue
-        if isinstance(item, Mapping):
-            if item.get("truncated") is True:
-                return True
-            children = item.values()
-        elif isinstance(item, (list, tuple)):
-            children = item
-        else:
-            continue
         seen.add(id(item))
-        pending.extend(value for value in children if isinstance(value, (Mapping, list, tuple)))
-    return False
+        yield item
+        envelopes = ("structuredContent", "result", "rawResult", "entrypoint", "toolResult", "payload")
+        keys = ()
+        if kind == "receipt" or kind in envelopes:
+            keys = (*envelopes, "text", "metaText", "preview", "objectListing", "rendererMaterialListing",
+                    "importedTextSearch", "paging", "page", "resultPage", "resultContinuation", "modelInformationRead")
+        elif kind in {"text", "metaText"}:
+            keys = ("meta",)
+        elif kind == "modelInformationRead":
+            keys = ("page",)
+        elif kind == "page":
+            keys = ("detail",)
+        children = [(item[key], key) for key in keys if isinstance(item.get(key), Mapping)]
+        if (kind == "receipt" or kind in envelopes) and isinstance(item.get("pages"), (list, tuple)):
+            children.extend((page, "page") for page in item["pages"] if isinstance(page, Mapping))
+        pending.extend(reversed(children))
 
 
 def classify_receipt_status(
@@ -374,12 +380,11 @@ def classify_receipt_status(
             return "failed", False
         if (
             any(
-                item.get("truncated") is True
-                or item.get("hasMore") is True
-                or _norm_token(item.get("readbackState")) == "partial"
+                _norm_token(item.get("readbackState")) == "partial"
                 for item in candidates
             )
-            or _nested_read_truncated(receipt)
+            or any(page.get(flag) is True for page in read_page_views(receipt)
+                   for flag in ("truncated", "hasMore", "downscaled"))
             or explicit_raw in {"truncated", "partial", "incomplete"}
         ):
             return "truncated", False

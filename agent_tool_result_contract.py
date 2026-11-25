@@ -25,6 +25,7 @@ from external_tool_result_contract import (
     is_gesture_manager_entry_pending,
     prioritize_result_sources,
     no_change_observation,
+    read_page_views,
     readback_error,
     receipt_operation_status,
     strip_deleted_status_fields,
@@ -954,8 +955,10 @@ def normalize_agent_tool_result(
     for key in ("completionKnown", "lastKnownStatus"):
         if key in owner:
             result[key] = _bounded_value(owner[key])
-    page = next((view for view in _views(value, nested_keys=_CARRIER_KEYS) if type(view.get("hasMore")) is bool
-                 or type(view.get("truncated")) is bool), None)
+    pages = list(read_page_views(receipt)) if not write else _views(value, nested_keys=_CARRIER_KEYS)
+    page = next((view for view in pages if any(view.get(flag) is True for flag in ("hasMore", "truncated", "downscaled"))), None)
+    if page is None:
+        page = next((view for view in pages if any(isinstance(view.get(flag), bool) for flag in ("hasMore", "truncated", "downscaled"))), None)
     if page is not None:
         for key in PAGE_PROGRESS_FIELDS:
             if key != "nextRequest" and key in page:
@@ -964,7 +967,13 @@ def normalize_agent_tool_result(
         for key in ("nextCursor", "remainingCount"):
             if key in owner:
                 result[key] = _bounded_value(owner[key])
-    request_owner = page if page is not None and "nextRequest" in page else owner
+    if not write:
+        if status == "truncated":
+            result["truncated"] = True
+        for flag in ("hasMore", "downscaled"):
+            if any(view.get(flag) is True for view in pages):
+                result[flag] = True
+    request_owner = next((view for view in pages if "nextRequest" in view), owner)
     if "nextRequest" in request_owner:
         result["nextRequest"] = deepcopy(request_owner["nextRequest"])
     if job:

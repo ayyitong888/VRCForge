@@ -90,6 +90,7 @@ def test_source_decode_and_size_failures_publish_nothing(preview_env,monkeypatch
         else:
             Image.new("RGB", (5000, 4000)).save(path)
         result = server.get_asset_info_sync({"projectPath": str(project), "assetPath": ASSET, "includePreview": True})
+        assert result["downscaled"] is (kind == "pixel-limit")
         assert result["preview"]["downscaled"] is (kind == "pixel-limit")
         assert registry.generation == 1
         return

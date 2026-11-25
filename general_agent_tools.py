@@ -38,7 +38,7 @@ GENERAL_AGENT_WEB_TOOL_METADATA = {
         "description": (
             "Fetch UTF-8 text, PDF pages or a validated still image from a public URL when-to-use: use when the user needs "
             "content, metadata, or image pixels from a specific public source. Images use the shared in-memory PNG preview "
-            "and native tool-image transport; no file is downloaded to disk. maxBytes is a response resource limit "
+            "and native tool-image transport; no file is downloaded to disk. For non-PDF responses maxBytes is a resource limit "
             "(maximum 2 MiB); oversized responses fail instead of returning a cut document. "
             "HTML results include links and source controls/forms. This is HTTP source, not a rendered browser: "
             "JavaScript and controls are not executed and browser session state is not shared. "
@@ -644,15 +644,19 @@ def web_fetch(
             final_url = str(getattr(response, "url", url))
             return {
                 "ok": True,
-                "status": "ok",
+                "status": "truncated" if image["downscaled"] or truncated else "ok",
                 "url": final_url,
                 "status_code": status,
                 "content_type": content_type,
                 "sourceMimeType": source_mime,
+                "sourceWidth": image["sourceWidth"],
+                "sourceHeight": image["sourceHeight"],
+                "downscaled": image["downscaled"],
+                "hasMore": False,
                 "bytes": len(raw),
                 "previewWidth": width,
                 "previewHeight": height,
-                "truncated": truncated,
+                "truncated": image["downscaled"] or truncated,
                 "summary": f"Read public image from {final_url} ({source_mime}, {len(raw)} source bytes); created image/png preview {width}x{height}.",
                 "content": [image],
             }

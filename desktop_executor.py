@@ -1819,7 +1819,7 @@ class WindowsDesktopController:
             pressed = []
             try:
                 for virtual_key in virtual_keys:
-                    self._require_keyboard_focus(target)
+                    self._require_keyboard_focus(target, index * len(virtual_keys) + len(pressed), "key-down events")
                     self._send_key(virtual_key)
                     pressed.append(virtual_key)
             finally:
@@ -1839,18 +1839,18 @@ class WindowsDesktopController:
         delay = max(0, min(int(params.get("delayMs") or 0), 250)) / 1000
         utf16 = text.encode("utf-16-le")
         units = [int.from_bytes(utf16[index : index + 2], "little") for index in range(0, len(utf16), 2)]
-        for unit in units:
+        for sent, unit in enumerate(units):
             self._raise_if_cancelled(cancel_check)
-            self._require_keyboard_focus(target)
+            self._require_keyboard_focus(target, sent, "UTF-16 units")
             self._send_key(0, scan_code=unit, unicode_input=True)
             self._send_key(0, key_up=True, scan_code=unit, unicode_input=True)
             if delay:
                 time.sleep(delay)
         return {"operation": "type_text", "characterCount": len(text), "summary": f"Typed {len(text)} characters."}
 
-    def _require_keyboard_focus(self, window_handle: int) -> None:
+    def _require_keyboard_focus(self, window_handle: int, sent: int, unit: str) -> None:
         if int(self.user32.GetForegroundWindow() or 0) != window_handle:
-            raise DesktopExecutorError("The keyboard target lost foreground focus before input.")
+            raise DesktopExecutorError(f"The keyboard target lost foreground focus. Already sent: {sent} {unit}. Remaining input stopped.")
 
     def _wait(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         duration_ms = max(0, min(int(params.get("durationMs") or params.get("ms") or 500), 30_000))

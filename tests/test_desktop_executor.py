@@ -238,7 +238,7 @@ class DesktopExecutorTests(unittest.TestCase):
             delivered.append((key, key_up))
             focus[0] = 43
         controller._send_key = record
-        with self.assertRaisesRegex(DesktopExecutorError, "lost foreground focus"):
+        with self.assertRaisesRegex(DesktopExecutorError, "lost foreground focus.*1 key-down"):
             controller._key_press({"key": "ctrl+enter"}, {}, lambda: False)
         self.assertEqual(delivered, [(0x11, False), (0x11, True)])
 
@@ -249,7 +249,7 @@ class DesktopExecutorTests(unittest.TestCase):
         controller.user32 = SimpleNamespace(GetForegroundWindow=lambda: next(focused))
         typed = []
         controller._send_key = lambda _key, *, scan_code, **__: typed.append(scan_code)
-        with self.assertRaisesRegex(DesktopExecutorError, "lost foreground focus"):
+        with self.assertRaisesRegex(DesktopExecutorError, "lost foreground focus.*1 UTF-16"):
             controller._type_text({"text": "ab", "windowHandle": 42}, {}, lambda: False)
         self.assertEqual(typed, [ord("a"), ord("a")])
 

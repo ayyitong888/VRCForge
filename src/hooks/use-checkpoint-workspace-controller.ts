@@ -238,6 +238,9 @@ export function useCheckpointWorkspaceController({
       const payload = await requestRestoreInterruptedApplyRecovery(endpoint, recoveryId);
       if (payload.status === "pending" || payload.status === "pending_approval") {
         setRecoveryMessage("Restore approval is pending.");
+      } else if (payload.partialRestore || payload.status === "partial") {
+        const next = typeof payload.next === "string" ? payload.next : payload.next?.instruction;
+        setRecoveryMessage(["Interrupted write partially restored.", payload.what, payload.why, next].filter(Boolean).join(" "));
       } else if (payload.ok) {
         setRecoveryMessage("Interrupted write restored.");
       } else {

@@ -950,6 +950,28 @@ def test_success_reference_projection_preserves_exact_path_text_and_excludes_pri
     }
 
 
+def test_page_carriers_propagate_progress_without_interpreting_business_fields():
+    from external_tool_result_contract import receipt_operation_status
+    request = {"tool": "vrcforge_get_asset_info", "arguments": {"textOffset": 12}}
+    for payload, status in [
+        ({"properties": {"truncated": True}, "assets": [{"preview": {"hasMore": True}}]}, "ok"),
+        ({"preview": {"downscaled": True, "hasMore": False}}, "truncated"),
+        ({"text": {"hasMore": True, "nextRequest": request}}, "truncated"),
+        ({"paging": {"hasMore": True, "nextRequest": request}}, "truncated"),
+        ({"modelInformationRead": {"page": {"truncated": True, "nextRequest": request}}}, "truncated"),
+    ]:
+        outcome = normalize_agent_tool_result(payload, write=False, fallback_summary="read")
+        assert receipt_operation_status(payload, write=False) == outcome["status"] == status
+        if status == "truncated":
+            assert outcome["truncated"] is True
+        if "text" in payload:
+            assert outcome["nextRequest"] == request and outcome["hasMore"] is True
+        if "paging" in payload or "modelInformationRead" in payload:
+            assert outcome["nextRequest"] == request
+        if "preview" in payload:
+            assert outcome["downscaled"] is True and outcome["hasMore"] is False
+
+
 def test_nested_partial_read_status_in_both_contracts():
     from external_tool_result_contract import receipt_operation_status
     for flag, status in [(True, "truncated"), (False, "ok")]:

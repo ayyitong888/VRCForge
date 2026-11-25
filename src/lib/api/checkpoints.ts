@@ -81,7 +81,7 @@ export async function previewInterruptedApplyRecovery(
 export async function requestRestoreInterruptedApplyRecovery(
   endpoint: string,
   recoveryId: string,
-): Promise<{ ok: boolean; status?: string; approval?: AgentApproval; result?: unknown; error?: string }> {
+): ReturnType<typeof requestRestoreCheckpoint> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("request_restore_interrupted_apply_recovery", {
       request: { recoveryId, timeoutMs: 180000 },

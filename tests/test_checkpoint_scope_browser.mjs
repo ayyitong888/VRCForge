@@ -32,7 +32,8 @@ const bundle = await build({
           activeView: "chat", activeProjectPath: "", setActiveView: noop, startRuntime: async () => null,
           refresh: async () => {}, setError: noop});
         return <><button onClick={() => controller.restoreCheckpoint("partial")}>Test partial restore</button>
-          <output>{controller.checkpointMessage}</output><CheckpointWorkspace checkpoints={checkpoints} selectedProjectPath={projectRoot}
+          <button onClick={() => controller.restoreRecovery("partial")}>Test recovery banner</button>
+          <output>{controller.recoveryMessage}</output><output>{controller.checkpointMessage}</output><CheckpointWorkspace checkpoints={checkpoints} selectedProjectPath={projectRoot}
           interruptedRecoveries={[]} adjustmentCheckpoints={[]} preview={preview} recoveryPreview={null}
           adjustmentPreview={null} loading={false} restoringId="" recoveryBusyId="" adjustmentBusyId=""
           message="" recoveryMessage="" adjustmentMessage="" onRefresh={noop}
@@ -81,6 +82,8 @@ try {
   }}));
   await page.getByRole("button", {name: "Test partial restore"}).click();
   await page.getByText("Checkpoint partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor();
+  await page.getByRole("button", {name: "Test recovery banner"}).click();
+  await page.getByText("Interrupted write partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor({timeout: 3000});
 } finally {
   await browser.close();
 }

@@ -42,6 +42,8 @@ public static class ParameterBitPackingFixtureProbe
         using (var stop = new System.Threading.CancellationTokenSource())
         {
             FileStream held = null;
+            var otherLocks = new List<FileStream>();
+            var otherPaths = new[] { GeneratedBuildRoot + "/.receipt-other.lock", "Packages/nadena.dev.ndmf/__Generated/.receipt-other.lock" };
             System.Threading.Thread watcher = null;
             try
             {
@@ -62,6 +64,11 @@ public static class ParameterBitPackingFixtureProbe
                             {
                                 try
                                 {
+                                    foreach (var other in otherPaths)
+                                    {
+                                        Directory.CreateDirectory(Path.GetDirectoryName(other));
+                                        otherLocks.Add(new FileStream(other, FileMode.CreateNew, FileAccess.Write, FileShare.None));
+                                    }
                                     held = new FileStream(Path.Combine(path, ".receipt-fixture.lock"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
                                     return;
                                 }
@@ -79,7 +86,11 @@ public static class ParameterBitPackingFixtureProbe
                 if (keepStagingOpen)
                 {
                     Require(held != null && Directory.Exists(staging), "staging directory held during actual rollback");
-                    Require(data["remainingStagingPaths"] is JArray paths && paths.Values<string>().Contains(staging), "receipt lists the surviving staging subtree");
+                    var remaining = ((JArray)data["remainingStagingPaths"]).Values<string>().ToArray();
+                    Require(remaining.Contains(staging), "receipt lists the surviving staging subtree");
+                    Require(otherPaths.Concat(new[] { staging + "/.receipt-fixture.lock" }).All(p => File.Exists(p) && remaining.Contains(p)),
+                        "receipt lists surviving additions in each generated root");
+                    Require(!remaining.Contains(GeneratedBuildRoot), "existing generated root excluded");
                 }
                 else Require(!Directory.Exists(staging) && (bool)data["cleanupVerified"], "staging subtree removed");
             }
@@ -88,6 +99,7 @@ public static class ParameterBitPackingFixtureProbe
                 stop.Cancel();
                 watcher?.Join();
                 held?.Dispose();
+                foreach (var stream in otherLocks) { stream.Dispose(); File.Delete(stream.Name); }
                 CleanupBestEffort();
             }
         }

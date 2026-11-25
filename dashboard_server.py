@@ -27608,8 +27608,12 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
         if page.get("nextRequest"):
             payload["hasMore"] = True
             payload.setdefault("nextRequest", page["nextRequest"])
-    if ensure_dict(payload.get("preview")).get("downscaled"):
-        payload.update(truncated=True, status="truncated")
+    preview = ensure_dict(payload.get("preview"))
+    if "downscaled" in preview:
+        payload["downscaled"] = preview["downscaled"]
+        if preview["downscaled"]:
+            payload.update(truncated=True, status="truncated")
+            payload.setdefault("hasMore", False)
     return payload
 
 
@@ -28906,7 +28910,7 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_read_text_file",
-        "when-to-use: read an authorized UTF-8 text file or PDF as local evidence. For PDFs, startPage and maxPages select physical pages (1-based), renderScannedPages includes low-text page images, and maxBytes is the PDF size limit (up to 4 MiB). For UTF-8 text, the complete file is decoded and redacted before optional startLine/endLine selection (1-based, inclusive). maxBytes is the inline threshold (default and maximum 4 MiB), larger files use source pages, and maxOutputChars does not discard source text. Follow nextRequest to continue. when-NOT-to-use: do not use for other binary files, writes, secrets, or Unity project changes. Negative example: do not treat a resource-limit failure as proof of file contents.",
+        "when-to-use: read an authorized UTF-8 text file or PDF as local evidence. For PDFs, startPage and maxPages select physical pages (1-based), renderScannedPages includes low-text page images, and maxBytes applies only to inline UTF-8 text. Uploaded PDF attachments have a 10 MiB limit. For UTF-8 text, the complete file is decoded and redacted before optional startLine/endLine selection (1-based, inclusive). maxBytes is the inline threshold (default and maximum 4 MiB), larger files use source pages, and maxOutputChars does not discard source text. Follow nextRequest to continue. when-NOT-to-use: do not use for other binary files, writes, secrets, or Unity project changes. Negative example: do not treat a resource-limit failure as proof of file contents.",
         "read/debug",
         general_read_text_file_tool,
         write=False,
