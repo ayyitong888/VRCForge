@@ -31,10 +31,11 @@ def test_unpack_public_callback_preserves_identity_guards(preview):
         "emit_log": lambda *args: None}
     exec(compile(ast.Module(body=[callback], type_ignores=[]), "dashboard_server.py", "exec"), env)
     identities = {"expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "prefab-before",
-        "expectedScenePath": "Assets/Before.unity",
-        "approvedObjectReceiptNonce": "a" * 64}
+        "expectedScenePath": "Assets/Before.unity"}
     params = {"projectPath": "D:/Example", "gameObjectPath": "Avatar/Clothing", "preview": preview, **identities}
+    params["approvedObjectReceiptNonce"] = "a" * 64
     result = env["unpack_prefab_sync"](params)
+    assert "approvedObjectReceiptNonce" not in calls[0][1]
     assert result["ok"] is False
     assert calls[0][0] == "vrc_unpack_prefab"
     for key, value in identities.items():

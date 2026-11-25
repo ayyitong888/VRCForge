@@ -15195,8 +15195,9 @@ class DashboardServerTests(unittest.TestCase):
         assert params["expectedPrefabGuid"] == "a" * 32
         assert params["expectedScenePath"] == "Assets/2.unity"
         assert params["expectedResultPath"] == "GestureManager"
-        assert params["approvedObjectReceiptNonce"] == "c" * 64
-        assert params["approvedContinuationTools"] == ["vrc_setup_outfit", "vrc_add_wardrobe_outfit"]
+        assert "approvedObjectReceiptNonce" not in params
+        assert "approvedContinuationTools" not in params
+        assert params["preview"] is True
 
     def test_unpack_prefab_requires_path(self) -> None:
         result = dashboard_server.unpack_prefab_sync({})
