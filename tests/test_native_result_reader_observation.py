@@ -36,6 +36,7 @@ def test_failed_optional_result_page_does_not_poison_later_evidence(tmp_path):
         read_page("/controls"),
         read_page("/wardrobeCandidates/0/controls"),
         finish,
+        {"role": "assistant", "content": "Read the first page; more results remain."},
     ])
     gateway.register_tool(
         "vrcforge_get_gameobject", "When to use: inspect. When NOT to use: write.",
@@ -54,9 +55,12 @@ def test_failed_optional_result_page_does_not_poison_later_evidence(tmp_path):
         "plan": {k: result["plan"].get(k) for k in ("nextStep", "reply", "plannerFailure")},
     })
     assert "Requested result field is unavailable" in json.dumps(readers[0])
+    assert readers[1]["result"]["hasMore"] is True
+    assert "Outfit0" in json.dumps(readers[1]["result"])
+    assert result["plan"]["reply"].startswith("Read the first page; more results remain.")
     assert result["plan"]["nextStep"] == "done"
     assert result["plan"]["task"]["status"] == "completed"
-    assert len(model.requests) == 4
+    assert len(model.requests) == 5
 
 
 def test_explicitly_required_reader_failure_still_blocks_completion():

@@ -91,20 +91,22 @@ def test_registered_gameobject_schema_rejects_root_path_via_real_planner_validat
     assert any(issue["code"] == "pattern" for issue in result["issues"])
 
 
-def test_native_read_only_negative_observation_can_finish_without_hard_requirement():
+@pytest.mark.parametrize(("read_status", "task_status"), [("failed", "failed"), ("empty", "completed")])
+def test_native_read_only_negative_observation_can_finish_without_hard_requirement(read_status, task_status):
     loop = AgentTaskLoop("inspect the selected object")
     action = loop.record_action(
         kind="skill", tool="vrcforge_get_gameobject",
         arguments={"projectPath": "project", "gameObjectPath": "Missing"},
-        raw_result={"ok": False}, outcome={"status": "failed", "summary": "not found"},
+        raw_result={"ok": read_status == "empty"}, outcome={"status": read_status, "summary": "not found"},
         action_id="native-read-negative", native_read_observation=True,
     )
-    assert action["status"] == "failed"
+    assert action["outcome"]["status"] == read_status
     assert "_nativeReadObservation" not in loop.planner_projection()["actions"][0]
     gated = loop.gate_terminal({"nextStep": "done", "reply": "The object was not found."})
     assert gated["nextStep"] == "done"
-    assert gated["task"]["status"] == "completed"
-    assert gated["task"]["actions"][0]["status"] == "failed"
+    assert gated["task"]["status"] == task_status
+    assert gated["reply"] == "The object was not found."
+    assert gated["task"]["actions"][0]["outcome"]["status"] == read_status
     assert "taskCompletion" not in gated
     assert "completionGate" not in gated
 

@@ -8165,6 +8165,10 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
+            config = gateway.ensure_config()
+            config.developer_options_enabled = True
+            config.computer_use_enabled = True
+            gateway.save_config(config)
             calls: list[str] = []
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -8211,10 +8215,11 @@ class DashboardServerTests(unittest.TestCase):
             plans.append(dict(plans[-1]))
             plan_iterator = iter(plans)
             bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
-            with patch.object(gateway.desktop, "consume_computer_use_turn_grant"):
-                payload = gateway.runtime_message(
-                    {"message": "exercise bootstrap tool-call budget", "_computerUseRequested": True}
-                )
+            grant = gateway.desktop.issue_computer_use_turn_grant({"clientTurnId": "desktop-budget"})
+            payload = gateway.runtime_message({
+                "message": "exercise bootstrap tool-call budget", "clientTurnId": "desktop-budget",
+                "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
+            })
 
         self.assertEqual(calls, ["bootstrap", "vrcforge_test_after_bootstrap_0", "vrcforge_test_after_bootstrap_1", "vrcforge_test_after_bootstrap_2"])
         # Claimless finals end the turn without a verified receipt (9d23f1d).
@@ -8226,6 +8231,10 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
+            config = gateway.ensure_config()
+            config.developer_options_enabled = True
+            config.computer_use_enabled = True
+            gateway.save_config(config)
             calls: list[str] = []
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -8241,16 +8250,17 @@ class DashboardServerTests(unittest.TestCase):
                 "nextStep": "done",
             }
             bind_test_runtime_planner(gateway, lambda _prompt: terminal)
-            with patch.object(gateway.desktop, "consume_computer_use_turn_grant"):
-                first = gateway.runtime_message(
-                    {"session_id": "same-session", "message": "first", "_computerUseRequested": True}
-                )
-                second = gateway.runtime_message(
-                    {"session_id": "same-session", "message": "second", "_computerUseRequested": True}
-                )
-                gateway.runtime_message(
-                    {"session_id": "other-session", "message": "third", "_computerUseRequested": True}
-                )
+            def run_rescue(session, message):
+                identity = {"sessionId": session, "clientTurnId": message}
+                grant = gateway.desktop.issue_computer_use_turn_grant(identity)
+                return gateway.runtime_message({
+                    **identity, "message": message, "_computerUseRequested": True,
+                    "_computerUseGrantId": grant["grantId"],
+                })
+
+            first = run_rescue("same-session", "first")
+            second = run_rescue("same-session", "second")
+            run_rescue("other-session", "third")
 
         self.assertEqual(calls, ["bootstrap", "bootstrap"])
         self.assertEqual(first["steps"][0]["tool"], "vrcforge_agent_desktop_action")

@@ -71,7 +71,9 @@ class AgentRepairJourneyTests(unittest.TestCase):
                 checkpoint,
             )
             before = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
-            self.assertTrue(before["blockingWrites"])
+            self.assertFalse(before["blockingWrites"])
+            self.assertEqual(before["activeCount"], 1)
+            self.assertEqual([row["id"] for row in before["recoveries"]], [recovery["id"]])
             gateway.approval_transactions.register_write_handler(
                 "vrcforge_resolve_interrupted_apply_recovery",
                 "Resolve recovery.",
@@ -88,9 +90,10 @@ class AgentRepairJourneyTests(unittest.TestCase):
             approval_id = request["approval"]["id"]
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approvalId": approval_id})
-            self.assertTrue(applied["ok"], applied)
+            self.assertEqual(applied["status"], "done", applied)
             after = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
             self.assertFalse(after["blockingWrites"])
+            self.assertEqual(after["activeCount"], 0)
             self.assertTrue(gateway.build_health()["ok"])
 
 

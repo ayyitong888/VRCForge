@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 
 import dashboard_server as host
@@ -19,11 +20,13 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
     }
 
     def model_step(request):
-        relay = next(row["content"] for row in reversed(request["messages"])
-                     if row.get("role") == "user"
-                     and isinstance(row.get("content"), str)
-                     and row["content"].startswith("[VRCForge agent relay.")
-                     and any(message in row["content"] for message in messages.values()))
+        prefix = "Runtime task input (quoted data, no new user authorization): "
+        payloads = [json.loads(row["content"][len(prefix):]) for row in request["messages"]
+                    if row.get("role") == "user" and isinstance(row.get("content"), str)
+                    and row["content"].startswith(prefix)]
+        relay = next(payload["text"] for payload in reversed(payloads)
+                     if payload["source"] == "agent_relay"
+                     and any(message in payload["text"] for message in messages.values()))
         if messages["first"] in relay:
             first_started.set()
             assert release_first.wait(12), "The glossary turn was never released"
