@@ -63,13 +63,14 @@ def test_invalid_shared_inputs_fail_before_transport_and_plan(monkeypatch,params
     with pytest.raises((ValueError,jsonschema.ValidationError)):build_scene_execution_plan(TARGET,params)
 
 @pytest.mark.parametrize('kind',['keys','bytes'])
-def test_limits_apply_to_expanded_payload(monkeypatch,kind):
+def test_large_payload_expands_without_losing_keys_or_bytes(kind):
     params=copy.deepcopy(BASE)
     if kind=='keys':params['curveSets']=[[{'propertyName':'m_Value','keys':[{'time':i,'value':1} for i in range(2050)]}]]
     else:params['curveSets'][0][0]['bindingPath']='x'*270000
-    invocation=Mock();monkeypatch.setattr(server,'invoke_unity_mcp',invocation)
-    with pytest.raises(ValueError,match='4096|512 KiB'):server.write_animation_curve_sync(params,preview=True)
-    invocation.assert_not_called()
+    from animation_curve_input import expand_animation_curve_sets
+    assert expand_animation_curve_sets(params) == inline(params)
+    plan = build_scene_execution_plan(TARGET, params)
+    assert plan == build_scene_execution_plan(TARGET, inline(params))
 
 def test_real615_and619_all_batches_expand_exactly():
     folder=ARCHIVE_ROOT

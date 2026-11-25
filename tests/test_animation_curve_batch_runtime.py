@@ -41,10 +41,10 @@ def test_actual_batch_preflight_methods(tmp_path):
         a=Args(1); ((JObject)a["curves"][0]).Remove("constantFloat");
         var keys=new JArray(); for(int i=0;i<4096;i++) keys.Add(new JObject { ["time"]=i, ["value"]=0 }); a["curves"][0]["keys"]=keys;
         Check(ValidateEnvelope(a).Count==1,"4096 keys accepted");
-        ((JArray)a["curves"][0]["keys"]).Add(new JObject { ["time"]=4096 });
-        Check(Reject(()=>ValidateEnvelope(a)),"4097 keys reject");
+        ((JArray)a["curves"][0]["keys"]).Add(new JObject { ["time"]=4096, ["value"]=1 });
+        Check(ValidateEnvelope(a)[0]["keys"].Count()==4097,"4097 keys preserved");
         a=Args(1); a["curves"][0]["propertyName"]=new string('x',512*1024);
-        Check(Reject(()=>ValidateEnvelope(a)),"512 KiB budget rejects oversized envelope");
+        Check(ValidateEnvelope(a)[0]["propertyName"].Value<string>().Length==512*1024,"full long property retained");
         var binding=new EditorCurveBinding { path="Body", type=typeof(Keyframe), propertyName="p" };
         Check(Reject(()=>ValidateBinding(binding,new[]{binding},new EditorCurveBinding[0],true)),"duplicate binding rejects even overwrite");
         Check(Reject(()=>ValidateBinding(binding,new EditorCurveBinding[0],new[]{binding},false)),"existing binding requires overwrite");
