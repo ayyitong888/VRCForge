@@ -746,8 +746,9 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
         {"action": "poll", "sessionId": started["sessionId"]},
         agent_name="agent-a",
     )
-    assert forged_control["ok"] is False
-    assert "not found" in forged_control["error"]
+    assert forged_control["status"] == "not_executed", forged_control
+    assert "not found" in forged_control["outcome"]["why"]
+    assert process.writes == []
     controlled = gateway.call_tool(
         "fixture_shell_process",
         {

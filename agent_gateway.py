@@ -1758,7 +1758,15 @@ class AgentGateway:
         ):
             trusted.pop(key, None)
         trusted["_trusted_owner_id"] = owner_id
-        return self.shell.process(trusted, agent_name=agent_name)
+        try:
+            return self.shell.process(trusted, agent_name=agent_name)
+        except AgentGatewayError as exc:
+            if exc.status_code != 404:
+                raise
+            raise AgentGatewayError(
+                str(exc), status_code=exc.status_code, operation_kind="write",
+                mutation_started=False, committed=False, commit_state="not_started",
+            ) from exc
 
     @property
     def skills(self) -> AgentSkillRegistryService:
@@ -13120,6 +13128,8 @@ def summarize_params(value: Any) -> dict[str, Any]:
 
 
 def summarize_value(key: Any, value: Any) -> Any:
+    if str(key).lower() in {"controltoken", "control_token"}:
+        return "<omitted>"
     if isinstance(value, dict):
         return {"type": "object", "keys": sorted(str(item) for item in value.keys())[:20], "keyCount": len(value)}
     if isinstance(value, list):
