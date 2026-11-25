@@ -604,7 +604,7 @@ def test_real_unitypackage_bundles_first_party_core_and_all_product_sources(tmp_
         receipt_lines = [line.strip() for line in receipt_source.splitlines() if line.strip()]
         assert receipt_lines[0] == "#if UNITY_EDITOR"
         assert receipt_lines[-1] == "#endif"
-        assert "EditorUtility" in receipt_source
+        assert receipt_source.encode("utf-8") == (repo_root / receipt_path).read_bytes().removeprefix(b"\xef\xbb\xbf")
         assert "GlobalObjectId" in receipt_source
         for packaged_path, entry in pathname_members.items():
             for entry_file_name in ("asset", "asset.meta"):
