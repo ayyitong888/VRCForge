@@ -9282,6 +9282,10 @@ class DashboardServerTests(unittest.TestCase):
         )
         self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.shell, "_process", original_process_ports)
         self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.shell, "_sessions", original_sessions)
+        transactions = dashboard_server.AGENT_GATEWAY.approval_transactions
+        original_prepare = transactions.checkpoint_prepare_handler
+        self.addCleanup(setattr, transactions, "checkpoint_prepare_handler", original_prepare)
+        transactions.checkpoint_prepare_handler = lambda _project: {"ok": True}
         with tempfile.TemporaryDirectory() as workspace:
             project = Path(workspace) / "UnityProject"
             for directory in ("Assets", "Packages", "ProjectSettings"):
@@ -9371,7 +9375,10 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(approved.status_code, 200, approved.text)
                 approved_payload = approved.json()
                 self.assertTrue(approved_payload["ok"])
-                self.assertEqual(approved_payload["execution"]["status"], "applied")
+                execution = approved_payload["execution"]
+                self.assertEqual(execution["status"], "pending", execution)
+                self.assertEqual(execution["outcome"]["status"], "pending")
+                self.assertTrue(execution["outcome"]["next"])
                 self.assertFalse(target.exists())
                 self.assertEqual(len(shell_processes), 2)
                 self.assertTrue(
@@ -9386,7 +9393,12 @@ class DashboardServerTests(unittest.TestCase):
                     json={"expectedProjectRoot": str(project), "globalOnly": False},
                 )
                 self.assertEqual(replay.status_code, 200)
-                self.assertFalse(replay.json()["ok"])
+                retried = replay.json()
+                self.assertTrue(retried["ok"], retried)
+                self.assertEqual(retried["execution"]["executionId"], execution["executionId"])
+                self.assertEqual(retried["execution"]["status"], "pending")
+                self.assertEqual(len(shell_processes), 2)
+                self.assertFalse(target.exists())
 
     def test_app_approval_revision_supersedes_pending_approval(self) -> None:
         with tempfile.TemporaryDirectory() as workspace:
@@ -9478,6 +9490,10 @@ class DashboardServerTests(unittest.TestCase):
         original_process_ports = dashboard_server.AGENT_GATEWAY.shell._process
         dashboard_server.AGENT_GATEWAY.shell._process = shell_process_ports
         self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.shell, "_process", original_process_ports)
+        transactions = dashboard_server.AGENT_GATEWAY.approval_transactions
+        original_prepare = transactions.checkpoint_prepare_handler
+        self.addCleanup(setattr, transactions, "checkpoint_prepare_handler", original_prepare)
+        transactions.checkpoint_prepare_handler = lambda _project: {"ok": True}
         with tempfile.TemporaryDirectory() as workspace:
             project = Path(workspace) / "UnityProject"
             for directory in ("Assets", "Packages", "ProjectSettings"):
@@ -15719,7 +15735,10 @@ class DashboardServerTests(unittest.TestCase):
                 launch.reset_mock()
                 response = client.post("/api/projects/open", json={"projectPath": str(project)})
                 self.assertEqual(response.status_code, 400)
-                self.assertIn("Unity Hub", response.json()["detail"])
+                failure = response.json()["detail"]
+                self.assertEqual(failure["code"], "workflow_request_failed")
+                self.assertIn("6000.0.67f1", failure["message"])
+                self.assertIn("Unity Hub", failure["message"])
                 launch.assert_not_called()
 
                 response = client.post("/api/projects/install", json=install_args)
