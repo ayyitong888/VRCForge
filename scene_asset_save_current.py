@@ -26,8 +26,9 @@ def build_wrapper_arguments(params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(nested, dict):
         nested = wrapper.get("params")
     if not isinstance(nested, dict):
-        nested = {"scenePath": wrapper.get("scenePath")}
-    wrapper.pop("scenePath", None)
+        nested = {key: wrapper[key] for key in ("scenePath", "targetAssetGuids", "saveProjectAssets") if key in wrapper}
+    for key in ("scenePath", "targetAssetGuids", "saveProjectAssets"):
+        wrapper.pop(key, None)
     wrapper.pop("params", None)
     wrapper.pop("tool_name", None)
     wrapper["toolName"] = TOOL_NAME

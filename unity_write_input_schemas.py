@@ -295,7 +295,6 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "action": {"type": "string", "enum": ["save", "save_as"]},
-            "saveProjectAssets": {"type": "boolean", "default": False, "description": "Both values save only the scene and the session-modified assets listed for saving in the approval preview."},
             "scenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$", "description": "Exact active scene identity; never a hierarchy-path fallback."},
             "destinationScenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$", "description": "Required only for save_as and must not exist."},
         },
@@ -1160,9 +1159,15 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_export_vrm"] = {
         "overwrite": {"type": "boolean", "default": False}, "refreshAssets": {"type": "boolean", "default": True},
     },
 }
+_SCENE_SAVE_ASSETS = {
+    "saveProjectAssets": {"type": "boolean", "default": False, "description": "Include all dirty assets except VPM package assets in the approval."},
+    "targetAssetGuids": {"type": "array", "items": {"type": "string"}, "description": "Include these dirty assets in the approval when saveProjectAssets is false."},
+}
+for _scene_tool in ("vrcforge_scene_save", "vrcforge_save_current_scene"):
+    EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS[_scene_tool]["properties"].update(_SCENE_SAVE_ASSETS)
 _NEW_SCENE_LEAF_SCHEMA = {
     "type": "object", "additionalProperties": True, "required": ["scenePath"],
-    "properties": {"scenePath": {"type": "string", "description": "Exact new Assets/... .unity path; scene and metadata must both be absent."}},
+    "properties": {**_SCENE_SAVE_ASSETS, "scenePath": {"type": "string", "description": "Exact new Assets/... .unity path; scene and metadata must both be absent."}},
 }
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_save_new_scene"] = {
     "type": "object", "additionalProperties": True, "required": ["projectPath"],

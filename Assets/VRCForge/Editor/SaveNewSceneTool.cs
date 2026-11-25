@@ -43,8 +43,7 @@ namespace VRCForge.Editor
             var rows = new JArray();
             foreach (var path in paths)
             {
-                var row = new JObject { ["path"] = path, ["guid"] = AssetDatabase.AssetPathToGUID(path),
-                    ["attribution"] = "未确认" };
+                var row = new JObject { ["path"] = path, ["guid"] = AssetDatabase.AssetPathToGUID(path) };
                 if (path.StartsWith("Packages/", StringComparison.Ordinal))
                 {
                     var package = path.Split('/')[1];

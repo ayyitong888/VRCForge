@@ -37,12 +37,12 @@ def test_explicit_save_preserves_unrelated_assets_unless_requested(tmp_path, kin
     else:
         data["readback"] = {"path": destination, "guid": "c" * 32,
                             "scene": {"isDirty": False, "isLoaded": True}}
-    params = {"toolName": tool, "arguments": args, "targetAssetReceipts": {owned["guid"]: ["owned-write"]}}
+    params = {"toolName": tool, "arguments": args}
     receipt = _scene_save_receipt(params, data)
     observed = receipt["readback"]
     assert observed["scenePath"] == destination
     assert observed["sceneGuid"] == "c" * 32
-    assert observed["savedAssets"] == [{**owned, "receiptIds": ["owned-write"]}]
+    assert observed["savedAssets"] == [owned]
     assert observed["remainingDirtyAssets"] == [user]
     assert normalize_agent_tool_result(receipt, write=True, fallback_summary="save")["status"] == "done"
 

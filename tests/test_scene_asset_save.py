@@ -98,53 +98,29 @@ def test_preview_binds_exact_unsaved_scene_and_create_new_destination(tmp_path: 
     assert approval["overwrite"] is False
 
 
-def test_remaining_assets_identified_only_by_writes_in_current_project_and_session(tmp_path, monkeypatch):
-    from agent_tool_result_contract import normalize_agent_tool_result
+@pytest.mark.parametrize("save_all", [False, True])
+def test_scene_save_uses_approved_dirty_assets_without_audit(tmp_path, monkeypatch, save_all):
     from approved_unity_execution import bind_approved_unity_execution, create_approved_unity_execution_plan
 
     (tmp_path / "Assets").mkdir()
     prepared, _ = prepared_request(tmp_path)
     payload = apply_payload(prepared)
-    guids = {k: str(i) * 32 for i, k in enumerate(
-        ("agent", "otherSession", "otherProject", "replacement", "requested", "unchanged", "dependency"), 1
-    )}
-    payload["remainingDirtyAssets"] = [
-        {"path": f"Assets/{name}.asset", "guid": guid, "attribution": "未确认"} for name, guid in guids.items()
-    ]
-    audit = tmp_path / "approvals.jsonl"
-    rows = []
-    for name, guid in guids.items():
-        observed = {"assetGuid": "a" * 32 if name == "replacement" else guid,
-                    "controllerPath": f"Assets/{name}.asset"}
-        if name == "dependency":
-            observed = {"assetGuid": "a" * 32, "controllerPath": "Assets/Owner.asset", "reference": observed}
-        outcome = normalize_agent_tool_result(
-            {"ok": True, "changed": name != "unchanged", "verified": True, "committed": True,
-             "mutationApplied": name != "unchanged", "readbackVerified": True, "readback": observed},
-            write=True, fallback_summary="Controller edited",
-        )
-        rows.append({"event": "approval_created" if name == "requested" else "approval_applied", "approval": {
-            "projectRoot": str(tmp_path / "elsewhere" if name == "otherProject" else tmp_path),
-            "taskContext": {"sessionId": "elsewhere" if name == "otherSession" else "this-session"},
-            "status": "applied", "executionId": "exec-" + name,
-            "completionOutcome": outcome,
-        }})
-    audit.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "audit_dir", tmp_path)
-    facts = preview_payload(tmp_path)
-    facts["dirtyAssets"] = payload["remainingDirtyAssets"]
+    rows = [{"guid": key * 32, "path": f"Assets/{key}.asset"} for key in ("a", "b")]
+    rows.append({"guid": "c" * 32, "path": "Packages/com.vrchat.test/example.asset", "reason": "VPM"})
+    facts = {**preview_payload(tmp_path), "dirtyAssets": rows}
+    payload["remainingDirtyAssets"] = [rows[-1]]
     monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", lambda *args: facts)
-    wrapper = build_wrapper_arguments({"projectPath": str(tmp_path), "scenePath": facts["scenePath"]})
-    wrapper["arguments"]["targetAssetGuids"] = [guids["otherSession"]]
-    with dashboard_server.AGENT_GATEWAY.resource_context("runtime:this-session"):
-        bound, card = dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
-        assert bound["arguments"]["targetAssetGuids"] == [guids["agent"]]
-        assert card["assetsToSave"][0]["receiptIds"] == ["exec-agent"]
-        assert {row["guid"] for row in card["assetsLeftUnsaved"]} == set(guids.values()) - {guids["agent"]}
-        facts["dirtyAssets"] = []
-        check = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, bound)
-        assert check["ok"] is True
-        assert bound["arguments"]["targetAssetGuids"] == [guids["agent"]]
+    wrapper = build_wrapper_arguments({"projectPath": str(tmp_path), "scenePath": facts["scenePath"],
+                                       "saveProjectAssets": save_all, "targetAssetGuids": [rows[1]["guid"]]})
+    bound, card = dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
+    selected = rows[:2] if save_all else rows[1:2]
+    assert card["assetsToSave"] == selected
+    assert card["assetsLeftUnsaved"] == [row for row in rows if row not in selected]
+    guids = [row["guid"] for row in selected]
+    assert bound["arguments"]["targetAssetGuids"] == guids
+    facts["dirtyAssets"] = []
+    assert dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, bound)["ok"]
+    assert bound["arguments"]["targetAssetGuids"] == guids
     replay = dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: replay)
     plan = create_approved_unity_execution_plan(
@@ -157,10 +133,8 @@ def test_remaining_assets_identified_only_by_writes_in_current_project_and_sessi
     assets = result["remainingDirtyAssets"]
     assert assets == result["readback"]["remainingDirtyAssets"]
     assert assets == result["result"]["payload"]["data"]["remainingDirtyAssets"]
-    assert assets[0] == {**payload["remainingDirtyAssets"][0], "attribution": "本会话 agent 改过", "receiptIds": ["exec-agent"]}
-    assert assets[1:] == payload["remainingDirtyAssets"][1:]
-    assert result["readback"]["agentModifiedRemainingCount"] == 1
-    assert result["readback"]["remainingDirtyAssetCount"] == len(guids)
+    assert assets == payload["remainingDirtyAssets"]
+    assert result["readback"]["remainingDirtyAssetCount"] == 1
     assert "未落盘" in result["summary"]
 
 

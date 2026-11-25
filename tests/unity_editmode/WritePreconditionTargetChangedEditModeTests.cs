@@ -711,7 +711,7 @@ namespace VRCForge.Tests.EditMode
             Assert.NotNull(unsaved);
             var row = System.Linq.Enumerable.Single(unsaved, item => (string)item["path"] == materialPath);
             Assert.AreEqual(AssetDatabase.AssetPathToGUID(materialPath), (string)row["guid"]);
-            Assert.AreEqual("未确认", (string)row["attribution"]);
+            Assert.IsTrue(EditorUtility.IsDirty(material));
             Assert.IsTrue(File.ReadAllText(Path.Combine(_projectRoot, destination)).Contains("AfterPreview"));
             Assert.IsTrue(File.Exists(Path.Combine(_projectRoot, destination + ".meta")));
             AssetDatabase.SaveAssets();
