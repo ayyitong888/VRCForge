@@ -6405,7 +6405,8 @@ class AgentApprovalTransactionService:
                 return {"ok": True, "resumable": True, "approval": clean_approval}
             if approval.get("status") not in {"pending", "approved"} and status == "approved":
                 return {"ok": False, "approval": redact_sensitive(dict(approval)), "message": f"Approval is {approval.get('status')}."}
-            if approval.get("status") not in {"pending", "approved"} and status == "rejected":
+            queued_partial = approval.get("status") == "partial" and any(t["id"] == approval_id for t in self._waiting_writes)
+            if approval.get("status") not in {"pending", "approved"} and status == "rejected" and not queued_partial:
                 return {"ok": False, "approval": redact_sensitive(dict(approval)), "message": f"Approval is {approval.get('status')}."}
             previous = dict(approval)
             approval["status"] = status
@@ -6466,7 +6467,7 @@ class AgentApprovalTransactionService:
             self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
             status = str(approval.get("status") or "")
-            if status != "pending" and not (status == "approved" and any(t["id"] == approval_id for t in self._waiting_writes)):
+            if status != "pending" and not (status in {"approved", "partial"} and any(t["id"] == approval_id for t in self._waiting_writes)):
                 return {"ok": False, "approval": redact_sensitive(dict(approval)), "message": f"Approval is {status}."}
             task_context = ensure_dict(approval.get("taskContext"))
             goal_delivery_id = str(approval.get("goalDeliveryId") or "").strip()

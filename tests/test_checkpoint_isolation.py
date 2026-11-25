@@ -634,6 +634,34 @@ def test_unscoped_desktop_write_can_resolve_busy_project_dialog(tmp_path):
             service._release_project_write(key)
 
 
+def test_partial_resume_can_be_rejected_or_revised_while_queued(tmp_path):
+    from agent_task_loop import TASK_LOOP_SCHEMA
+    project = create_unity_project(tmp_path)
+    gateway = create_gateway(tmp_path)
+    service = gateway.approval_transactions
+    calls = []
+    service.register_write_handler("vrcforge_test_write", "write", "high", lambda args: calls.append(args))
+    for decision in ("reject", "revise"):
+        request = service.create_apply_request({"target_tool": "vrcforge_test_write", "arguments": {"projectRoot": str(project)}},
+                                               task_context={"sessionId": "owner", "schema": TASK_LOOP_SCHEMA, "objective": "write"})
+        aid = request["approval"]["id"]
+        service.approve(aid)
+        service._ports.state.approvals[aid]["status"] = "partial"
+        yielded = threading.Event()
+        assert service.try_acquire_background_project_read("scan", str(project), yielded)
+        with ThreadPoolExecutor(1) as pool:
+            queued = pool.submit(service.apply_approved, {"approvalId": aid})
+            try:
+                assert yielded.wait(3)
+                result = (service.reject(aid) if decision == "reject"
+                          else service.request_approval_revision(aid, reason="change target"))
+                assert result["ok"], result
+                assert queued.result(timeout=.8)["status"] == ("denied" if decision == "reject" else "not_executed")
+                assert not calls
+            finally:
+                service.release_background_project_read("scan", str(project))
+
+
 def test_stop_wakes_queued_session_before_scan_releases(tmp_path):
     from agent_task_loop import TASK_LOOP_SCHEMA
     project = create_unity_project(tmp_path)

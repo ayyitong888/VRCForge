@@ -727,9 +727,13 @@ class DesktopComputerUseService:
         with self._desktop_action_condition:
             if self.pending_application(action_id) != app or choice not in {"once", "always", "deny"}:
                 raise self._error("This application permission request is no longer pending.", 400)
+            if choice == "always":
+                config = self._ports.ensure_config()
+                if app not in config.computer_use_apps:
+                    config.computer_use_apps.append(app)
+                    self._ports.save_config(config)
             self._app_prompts[action_id]["choice"] = choice
             self._desktop_action_condition.notify_all()
-            self._desktop_action_condition.wait_for(lambda: action_id not in self._app_prompts)
 
     def remove_application(self, app: str) -> None:
         with self._lock:
@@ -752,16 +756,13 @@ class DesktopComputerUseService:
             if self._ports.on_actions_changed:
                 self._ports.on_actions_changed()
             with self._desktop_action_condition:
-                while not prompt.get("choice") and not cancelled():
+                while self._app_prompts.get(action_id) is prompt and not prompt.get("choice") and not cancelled():
                     self._desktop_action_condition.wait(0.1)
-                if cancelled():
+                if self._app_prompts.get(action_id) is not prompt or cancelled():
                     raise DesktopActionCancelled("User stopped Computer Use.")
                 if prompt["choice"] == "always":
-                    config = self._ports.ensure_config()
-                    if app not in config.computer_use_apps:
-                        config.computer_use_apps.append(app)
-                        self._ports.save_config(config)
-                elif prompt["choice"] == "once":
+                    return
+                if prompt["choice"] == "once":
                     self._turn_apps.add((action.get("sessionId", ""), action.get("turnId") or action_id, app.casefold()))
                 else:
                     raise DesktopExecutorError("The user declined access to this application.")
@@ -1117,11 +1118,8 @@ class DesktopComputerUseService:
         timeout_ms = max(100, min(int(params.get("waitTimeoutMs") or 60_000), 120_000))
         deadline = time.monotonic() + timeout_ms / 1000
         with self._desktop_action_condition:
+            owner = _ensure_dict(payload.get("event"))
             while time.monotonic() < deadline or self.pending_application(action_id):
-                if self.pending_application(action_id):
-                    self._desktop_action_condition.wait(0.25)
-                    deadline = time.monotonic() + timeout_ms / 1000
-                    continue
                 row = self._desktop_action_rows_by_id().get(action_id)
                 status = str((row or {}).get("status") or "")
                 if status in DESKTOP_ACTION_TERMINAL_STATUSES:
@@ -1137,8 +1135,17 @@ class DesktopComputerUseService:
                         ),
                         "error": str((row or {}).get("error") or ""),
                     }
+                if owner.get("sessionId") and self._ports.runtime_cancel_requested(
+                    session_id=owner["sessionId"], turn_id=owner.get("turnId", ""), client_turn_id=owner.get("clientTurnId", ""),
+                ):
+                    decision = self.request_desktop_action_cancel(action_id, {"reason": "User stopped the Computer Use turn."})
+                    return {**payload, "status": decision["status"], "event": decision["action"], "ok": False}
+                if self.pending_application(action_id):
+                    self._desktop_action_condition.wait(0.25)
+                    deadline = time.monotonic() + timeout_ms / 1000
+                    continue
                 self._desktop_action_condition.wait(
-                    timeout=max(0.0, deadline - time.monotonic())
+                    timeout=min(0.25, max(0.0, deadline - time.monotonic()))
                 )
         row = self._desktop_action_rows_by_id().get(action_id) or {}
         try:
@@ -1711,6 +1718,8 @@ class DesktopComputerUseService:
             if row is None:
                 raise self._error("Unknown desktop action id.", 404)
             current = str(row.get("status") or "")
+            if self._app_prompts.pop(action_id, None) is not None:
+                self._desktop_action_condition.notify_all()
             if current in DESKTOP_ACTION_TERMINAL_STATUSES or current == "cancel_requested":
                 return {
                     "ok": True,

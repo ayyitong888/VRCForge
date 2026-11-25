@@ -46,6 +46,44 @@ def test_desktop_application_consent(tmp_path, choice):
         assert not owner.application_allowed(action, app)
 
 
+def test_decision_returns_before_worker_consumes_prompt(tmp_path):
+    owner = _enabled_gateway(tmp_path).desktop
+    owner._app_prompts["id"] = {"app": "Editor"}
+    with ThreadPoolExecutor(1) as pool:
+        decision = pool.submit(owner.decide_application, "id", "Editor", "always")
+        try:
+            decision.result(timeout=1)
+            assert "Editor" in owner._ports.ensure_config().computer_use_apps
+        finally:
+            with owner._desktop_action_condition:
+                owner._app_prompts.pop("id", None)
+                owner._desktop_action_condition.notify_all()
+
+
+@pytest.mark.parametrize("direct_stop", [True, False])
+def test_stop_ends_wait_and_removes_application_prompt(tmp_path, direct_stop):
+    gateway = _enabled_gateway(tmp_path)
+    owner = gateway.desktop
+    event = {"event": "desktop_action", "actionId": "id", "sessionId": "owner", "turnId": "turn",
+             "clientTurnId": "client", "action": "computer_use", "status": "requested"}
+    owner._append_desktop_action_event(event)
+    owner._app_prompts["id"] = {"app": "Editor"}
+    with ThreadPoolExecutor(1) as pool:
+        wait = pool.submit(owner._wait_for_desktop_action_payload, {**event, "event": event}, {})
+        try:
+            if direct_stop:
+                gateway.runtime_sessions.mark_cancel_requested(session_id="owner")
+            else:
+                owner.request_desktop_action_cancel("id")
+            assert wait.result(timeout=1)["status"] == "cancelled"
+            assert owner.pending_application("id") is None
+        finally:
+            with owner._desktop_action_condition:
+                owner._app_prompts.clear()
+                owner.request_desktop_action_cancel("id")
+                owner._desktop_action_condition.notify_all()
+
+
 def _enabled_gateway(root: Path) -> AgentGateway:
     gateway = AgentGateway(root / "config" / "gateway.json", root / "audit")
     config = gateway.ensure_config()
