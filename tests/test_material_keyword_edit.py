@@ -33,7 +33,6 @@ STUBS = STUBS.replace('public static bool IsDirty(Object o)=>o.Dirty;', 'public 
 STUBS = STUBS.replace('public static class AssetDatabase {', 'public static class AssetDatabase { public static bool IsMainAsset(Object o)=>o==Target;')
 STUBS = STUBS.replace('System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));o.Dirty=false;', 'if(Fault!="save_noop")System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));o.Dirty=Fault=="sticky_dirty" || Fault=="save_noop";')
 STUBS = STUBS.replace('public static bool MatchesCurrentProject', dirty_material_methods() + ' public static bool MatchesCurrentProject')
-STUBS = STUBS.replace('public static object Completed(', 'public static object TargetChanged(string message,string phase)=>Failed(message,new JObject{["mutationStarted"]=false,["reason"]="target_changed"}); public static object Completed(')
 STUBS = STUBS.replace('public void SetKeyword(', 'public bool IsKeywordEnabled(string name)=>shaderKeywords.Contains(name); public void SetKeyword(')
 STUBS = STUBS.replace('public static bool IsMainAsset(', 'public static float DiskValue=.25f; public static bool IsMainAsset(')
 STUBS = STUBS.replace('TargetSaves++;if(Fault', 'TargetSaves++;DiskValue=Target.Value;if(Fault').replace('Target.Value=.25f;Target.renderQueue', 'Target.Value=DiskValue;Target.renderQueue')

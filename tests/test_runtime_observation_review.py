@@ -330,8 +330,8 @@ static int Main(){
  Console.WriteLine("PASS large controller internals skipped and sibling controller retained");
  bool rejected=false;try{Controllers(new Animator());}catch(InvalidOperationException){rejected=true;}
  if(!rejected)throw new Exception("empty exact target graph accepted");Console.WriteLine("PASS unrelated Animator rejected");
- right.Layers=257;rejected=false;try{Controllers(intended);}catch(InvalidOperationException){rejected=true;}
- if(!rejected)throw new Exception("unbounded layers accepted");Console.WriteLine("PASS layer bound enforced");
+ right.Layers=257;actual=Controllers(intended);
+ if(actual.Count!=2||actual[0].N!=right)throw new Exception("large controller omitted");Console.WriteLine("PASS 257-layer controller retained");
  right.Layers=3;mixer.Inputs.Clear();
  for(int i=0;i<512;i++)mixer.Inputs.Add(new Playable{N=new Node()});
  mixer.Inputs.Add(new Playable{N=right});

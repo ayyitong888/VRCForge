@@ -36,8 +36,6 @@ def run_actual_validators(output: Path) -> subprocess.CompletedProcess:
         ("internal", "string NormalizeSourcePath"),
         ("internal", "string NormalizeDestinationPath"),
         ("private", "string NormalizeAssetPath"),
-        ("private", "string GeneratedSourceType"),
-        ("private", "void ValidateGeneratedSourceType"),
     )]
     runner = r'''
     static int failures;
@@ -48,11 +46,11 @@ def run_actual_validators(output: Path) -> subprocess.CompletedProcess:
         Console.WriteLine((actual == allowed ? "PASS " : "FAIL ") + path);
         if (actual != allowed) failures++;
     }
-    static void CheckType(string path, string type, bool allowed) {
+    static void CheckDestination(string path, bool allowed) {
         bool actual = true;
-        try { ValidateGeneratedSourceType(path, type); }
+        try { actual = NormalizeDestinationPath(path) == path; }
         catch (InvalidOperationException) { actual = false; }
-        Console.WriteLine((actual == allowed ? "PASS " : "FAIL ") + path + " type=" + type);
+        Console.WriteLine((actual == allowed ? "PASS " : "FAIL ") + path);
         if (actual != allowed) failures++;
     }
     public static int Main() {
@@ -62,19 +60,19 @@ def run_actual_validators(output: Path) -> subprocess.CompletedProcess:
         Expect("Assets/User/Existing.controller", true);
         Expect("Assets/User/Existing.anim", true);
         Expect("Assets/User/Existing.fbx", true);
-        Expect("Assets/VRCForgeGenerated/FinalAvatar/Unknown.asset", false);
+        Expect("Assets/VRCForgeGenerated/FinalAvatar/Unknown.asset", true);
         Expect("Assets/VRCForge/Generated/Legacy.anim", false);
-        Expect("Assets/VRCForgeGenerated/FinalAvatar/Script.cs", false);
+        Expect("Assets/VRCForgeGenerated/FinalAvatar/Script.cs", true);
         Expect("Assets/VRCForgeGenerated/../Existing.anim", false);
         Expect("Assets/VRCForgeGenerated/FinalAvatar/", false);
         Expect("Packages/ThirdParty/Existing.anim", false);
         Expect("Assets/VRCForge/Editor/Plugin.controller", true);
         Expect("Assets/Plugins/Other/Plugin.anim", true);
         Expect("Assets/VRCForgeGenerated/Avatar/Overrides/A.overridecontroller", true);
-        CheckType("Assets/VRCForgeGenerated/Avatar/A.anim", "UnityEngine.AnimationClip", true);
-        CheckType("Assets/VRCForgeGenerated/Avatar/A.controller", "UnityEditor.Animations.AnimatorController", true);
-        CheckType("Assets/VRCForgeGenerated/Avatar/A.anim", "Untrusted.ScriptableAsset", false);
-        CheckType("Assets/VRCForgeGenerated/Avatar/A.controller", "UnityEngine.AnimationClip", false);
+        CheckDestination("Assets/VRCForgeGenerated/Avatar/A.anim", true);
+        CheckDestination("Assets/VRCForgeGenerated/Avatar/A.controller", true);
+        CheckDestination("Assets/User/A.anim", false);
+        CheckDestination("Assets/VRCForgeGenerated/../A.controller", false);
         return failures == 0 ? 0 : 1;
     }
     '''

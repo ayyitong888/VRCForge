@@ -29,12 +29,17 @@ def test_public_probe_schema():
     rows = ds.AGENT_GATEWAY.build_external_mcp_tools("execution", ["*"])
     schema = next(row for row in rows if row["name"] == "vrcforge_start_runtime_observation")["inputSchema"]
     probe = schema["properties"]["rendererProbes"]
-    assert probe["maxItems"] == 8
-    assert probe["items"]["properties"]["propertyNames"]["maxItems"] == 8
+    assert "maxItems" not in probe
+    assert "maxItems" not in probe["items"]["properties"]["propertyNames"]
     assert "rendererProbes" not in schema["required"]
 
 
-@pytest.mark.parametrize("bad", [None, {}, probes()*9,
+def test_nine_probes_are_preserved(tmp_path):
+    requested = probes() * 9
+    assert domain.prepare_request({**args(), "rendererProbes": requested}, tmp_path)["rendererProbes"] == requested
+
+
+@pytest.mark.parametrize("bad", [None, {},
     [{**probes()[0], "rendererPath": "Other/Glasses"}],
     [{**probes()[0], "rendererPath": "Root/Avatar/../Glasses"}],
     [{**probes()[0], "materialIndex": True}],

@@ -53,6 +53,7 @@ namespace VRCForge.Core.MCP {
  public class VRCForgeInputAttribute:Attribute {public VRCForgeInputAttribute(string s){}public bool IsRequired{get;set;}}
  public class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message,payload);
   public bool Ok;public string Message;public object Payload;
+  public static object TargetChanged(string m,string phase="write_preflight")=>Failed(m,new JObject{["mutationStarted"]=false,["reason"]="target_changed",["phase"]=phase});
   public static object Completed(string m,object p=null)=>new VRCForgeToolResult{Ok=true,Message=m,Payload=p};
   public static object Failed(string m,object p=null)=>new VRCForgeToolResult{Message=m,Payload=p};
  }
@@ -98,6 +99,7 @@ namespace UnityEditor {
  }
 }
 namespace VRCForge.Editor {
+ public class VRCForgeTargetChangedException:System.Exception {public VRCForgeTargetChangedException(string message):base(message){}}
  public class FileEvidence {public string Digest;}public class StableAssetEvidence {public string Guid;public FileEvidence File,Meta;}
  public static class SceneObjectCopyCore {
   public static string ToAbsoluteAssetPath(string p){var full=System.IO.Path.GetFullPath(p);if(!full.StartsWith(System.IO.Directory.GetCurrentDirectory()+System.IO.Path.DirectorySeparatorChar))throw new InvalidOperationException("escape");return full;}
