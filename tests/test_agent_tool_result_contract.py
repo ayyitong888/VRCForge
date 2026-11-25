@@ -875,11 +875,11 @@ def test_failed_check_and_unconfirmed_operation_retain_separate_causes():
             assert outcome["jobId"] == "refresh-id"
 
 
-def test_paged_read_retains_cursor_and_snapshot_across_result_carriers():
+def test_paged_read_retains_cursor_and_request_across_result_carriers():
     from operation_context import public_tool_receipt
 
     page = {"textOffset": 0, "nextTextOffset": 2000, "totalChars": 5111, "hasMore": True,
-            "snapshotDigest": "fixture", "truncated": True}
+            "nextRequest": {"textOffset": 2000}, "truncated": True}
     for raw in (page, {"ok": True, "result": page}):
         outcome = public_tool_receipt(raw, write=False, tool="read")["outcome"]
         bounded = _bounded_outcome(outcome)

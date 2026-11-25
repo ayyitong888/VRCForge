@@ -397,8 +397,9 @@ def test_texture_plan_and_approval_use_one_authoritative_mapping(tmp_path: Path)
     assert plan == {"ok": True, "preview": approval}
     assert prepared["toolName"] == TEXTURE_TOOL_NAME
     assert prepared["projectPath"] == str(project.resolve())
-    assert prepared["arguments"]["expectedSourceFileVersion"] == "1:123:1:1234567:2345678:3456789:1024"
-    assert prepared["arguments"]["expectedMetaFileVersion"] == "2:123:1:1234567:2345678:3456789:1024"
+    assert "expectedSourceFileVersion" not in prepared["arguments"]
+    assert "expectedMetaFileVersion" not in prepared["arguments"]
+    assert prepared["arguments"]["expectedImporterType"] == _texture_payload(project)["importerType"]
     assert prepared["arguments"]["saveAndReimport"] is True
     assert "spoofed" not in approval
     assert [call.args[1] for call in invoke.call_args_list] == [TEXTURE_TOOL_NAME, TEXTURE_TOOL_NAME]
