@@ -107,6 +107,8 @@ pub(crate) struct DesktopPermissionRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopAdvancedSettingsUpdateRequest {
+    desktop_app_choice: Option<serde_json::Value>,
+    remove_desktop_app: Option<String>,
     developer_options_enabled: bool,
     computer_use_enabled: bool,
     background_goal_notifications_enabled: Option<bool>,
@@ -833,12 +835,15 @@ pub async fn update_advanced_settings(
         backend_json_request(
             "POST",
             "/api/app/advanced-settings".to_string(),
-            Some(advanced_settings_update_body(
-                request.developer_options_enabled,
-                request.computer_use_enabled,
-                request.background_goal_notifications_enabled,
-                request.developer_challenge_id,
-            )),
+            Some({
+                let mut body = advanced_settings_update_body(
+                    request.developer_options_enabled, request.computer_use_enabled,
+                    request.background_goal_notifications_enabled, request.developer_challenge_id,
+                );
+                if let Some(choice) = request.desktop_app_choice { body["desktopAppChoice"] = choice; }
+                if let Some(app) = request.remove_desktop_app { body["removeDesktopApp"] = app.into(); }
+                body
+            }),
             request.timeout_ms,
         )
         .map(sanitize_webview_response)

@@ -30,6 +30,7 @@ export type AdvancedSettingsState = {
   developerOptionsEverEnabled: boolean;
   computerUseEnabled: boolean;
   computerUseEverEnabled: boolean;
+  computerUseApps?: string[];
   backgroundGoalNotificationsEnabled: boolean;
   roslynFullAutoEverEnabled: boolean;
 };
@@ -876,6 +877,7 @@ export type DesktopRuntimeSnapshot = {
 };
 
 export type AgentDesktopAction = {
+  appConsent?: string;
   schema?: string;
   id?: string;
   actionId?: string;

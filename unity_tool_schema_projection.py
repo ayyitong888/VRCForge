@@ -45,7 +45,7 @@ _DESKTOP_ACTION_SCHEMA = {
                         "set_element_value", "secondary_action", "perform_secondary_action", "wait",
                         "sleep", "sequence",
                     ],
-                    "description": "Bounded desktop operation. Unity input is approved one action at a time.",
+                    "description": "Foreground desktop operation within the user-authorized application.",
                 },
                 "windowHandle": {"type": "integer", "description": "Exact currently observed window, including popup windows."},
                 "screenshotId": {"type": "string", "description": "Fresh screenshot from the same window for pixel input."},

@@ -39,6 +39,10 @@ class DesktopActionBrokerPort(Protocol):
 
     def desktop_action_cancel_requested(self, action_id: str) -> bool: ...
 
+    def authorize_application(self, action: dict[str, Any], app: str, cancelled: Callable[[], bool]) -> None: ...
+
+    def checkpoint_input(self, action: dict[str, Any]) -> str: ...
+
     def request_desktop_action_cancel(
         self,
         action_id: str,
@@ -228,8 +232,12 @@ class EmbeddedDesktopWorker:
                     theme=visual_theme,
                     accent=visual_accent,
                 )
+            native_action = dict(action)
+            if isinstance(self._controller, WindowsDesktopController):
+                native_action["_authorizeApplication"] = self.broker.authorize_application
+                native_action["_checkpointInput"] = self.broker.checkpoint_input
             result = self._controller.execute(
-                action,
+                native_action,
                 lambda: self._stop_event.is_set() or self.broker.desktop_action_cancel_requested(action_id),
             )
             if self.broker.desktop_action_cancel_requested(action_id):

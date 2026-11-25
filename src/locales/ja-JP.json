@@ -312,6 +312,11 @@
     "statusError": "エラー"
   },
   "computerUse": {
+    "allowApp": "{{app}} の操作を許可しますか？",
+    "once": "今回のみ",
+    "always": "常に許可",
+    "deny": "拒否",
+    "removeApp": "許可を取り消す",
     "starting": "Computer Use を開始しています",
     "running": "VRCForge がコンピューターを操作しています",
     "stopping": "Computer Use を停止しています",

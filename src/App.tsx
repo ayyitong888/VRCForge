@@ -2951,6 +2951,8 @@ export default function App() {
       >
     > & {
       developerChallengeId?: string;
+      desktopAppChoice?: { actionId: string; app: string; choice: string };
+      removeDesktopApp?: string;
     },
   ) {
     const nextDeveloperOptionsEnabled = next.developerOptionsEnabled ?? developerOptionsEnabled;
@@ -2973,6 +2975,8 @@ export default function App() {
         computerUseEnabled: nextComputerUseEnabled,
         backgroundGoalNotificationsEnabled: nextBackgroundGoalNotificationsEnabled,
         developerChallengeId: next.developerChallengeId,
+        desktopAppChoice: next.desktopAppChoice,
+        removeDesktopApp: next.removeDesktopApp,
       });
       const settings = payload.settings;
       setDeveloperOptionsEnabled(settings.developerOptionsEnabled);
@@ -4520,6 +4524,8 @@ export default function App() {
               developerOptionsEverEnabled={developerOptionsEverEnabled}
               computerUseEnabled={computerUseEnabled}
               computerUseEverEnabled={computerUseEverEnabled}
+              computerUseApps={bootstrap?.advancedSettings?.computerUseApps ?? []}
+              onRemoveDesktopApp={(app) => void saveAdvancedSettings({ removeDesktopApp: app })}
               backgroundGoalNotificationsEnabled={backgroundGoalNotificationsEnabled}
               savingAdvancedSettings={savingAdvancedSettings}
               permission={permission ?? null}
@@ -4918,6 +4924,7 @@ export default function App() {
         cancellingActionIds={cancellingDesktopActionIds}
         theme={theme}
         onCancel={stopInteractiveActivity}
+        onChooseApp={(actionId, app, choice) => void saveAdvancedSettings({ desktopAppChoice: { actionId, app, choice } })}
       />
 
       <OnboardingLanguageGate

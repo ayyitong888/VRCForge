@@ -314,6 +314,11 @@
     "statusError": "Error"
   },
   "computerUse": {
+    "allowApp": "Allow control of {{app}}?",
+    "once": "Just this time",
+    "always": "Always allow",
+    "deny": "Deny",
+    "removeApp": "Remove access",
     "starting": "Computer Use is starting",
     "running": "VRCForge is using your computer",
     "stopping": "Stopping Computer Use",

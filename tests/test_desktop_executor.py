@@ -338,7 +338,8 @@ class DesktopExecutorTests(unittest.TestCase):
             "className": "Tauri Window",
         }
 
-        self.assertEqual(controller._resolve_read_window({"windowHandle": 42})["windowHandle"], 42)
+        with self.assertRaisesRegex(DesktopExecutorError, "cannot control or inspect VRCForge"):
+            controller._resolve_read_window({"windowHandle": 42})
         with self.assertRaisesRegex(DesktopExecutorError, "cannot control or inspect VRCForge"):
             controller._resolve_input_window({"windowHandle": 42})
 

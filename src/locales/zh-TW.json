@@ -312,6 +312,11 @@
     "statusError": "錯誤"
   },
   "computerUse": {
+    "allowApp": "允許操作 {{app}}？",
+    "once": "只限這次",
+    "always": "永遠允許",
+    "deny": "拒絕",
+    "removeApp": "移除授權",
     "starting": "Computer Use 正在啟動",
     "running": "VRCForge 正在使用你的電腦",
     "stopping": "正在停止 Computer Use",

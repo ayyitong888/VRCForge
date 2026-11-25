@@ -48,6 +48,8 @@ type SettingsWorkspaceProps = {
   developerOptionsEverEnabled: boolean;
   computerUseEnabled: boolean;
   computerUseEverEnabled: boolean;
+  computerUseApps?: string[];
+  onRemoveDesktopApp?: (app: string) => void;
   backgroundGoalNotificationsEnabled: boolean;
   savingAdvancedSettings: boolean;
   permission: PermissionState | null;
@@ -167,6 +169,7 @@ export function SettingsWorkspace({
   developerOptionsEverEnabled,
   computerUseEnabled,
   computerUseEverEnabled,
+  computerUseApps, onRemoveDesktopApp,
   backgroundGoalNotificationsEnabled,
   savingAdvancedSettings,
   permission,
@@ -753,6 +756,9 @@ export function SettingsWorkspace({
               </Button>
             </div>
           </div>
+          {computerUseApps?.map((app) => <div key={app} className="flex items-center gap-2 break-all">
+            <span>{app}</span><Button variant="outline" onClick={() => onRemoveDesktopApp?.(app)}>{t("computerUse.removeApp")}</Button>
+          </div>)}
           <div className="mt-6" data-settings-panel="identity">
             <DiagnosticIdentityMap status={diagnosticsStatus} />
           </div>

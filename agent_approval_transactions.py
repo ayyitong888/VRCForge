@@ -3695,7 +3695,7 @@ class AgentApprovalTransactionService:
         with self._ports.state.checkpoint_storage_lock:
             return self._create_pre_write_checkpoint_locked(approval, arguments)
 
-    def create_manual_project_checkpoint(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def create_manual_project_checkpoint(self, arguments: dict[str, Any], *, desktop_action_id: str = "") -> dict[str, Any]:
         """Create an explicitly requested full project archive through the existing store."""
 
         values = arguments if isinstance(arguments, dict) else {}
@@ -3715,8 +3715,10 @@ class AgentApprovalTransactionService:
             "targetTool": target_tool,
             "status": "unavailable",
             "projectRoot": str(project_root),
-            "manual": True,
+            "manual": not desktop_action_id,
         }
+        if desktop_action_id:
+            record.update(targetTool="vrcforge_agent_desktop_action", operationId=desktop_action_id)
         with self._ports.state.checkpoint_storage_lock:
             if not self._ports.is_unity_project_root(project_root):
                 record.update(

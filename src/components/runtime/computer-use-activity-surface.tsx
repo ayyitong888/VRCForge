@@ -13,6 +13,7 @@ type ComputerUseActivitySurfaceProps = {
   actions: AgentDesktopAction[];
   cancellingActionIds: string[];
   theme: ThemeMode;
+  onChooseApp?: (actionId: string, app: string, choice: string) => void;
   onCancel: (actionId: string) => void | Promise<void>;
 };
 
@@ -34,7 +35,7 @@ function activeDesktopAction(actions: AgentDesktopAction[]): AgentDesktopAction 
   const eligible = actions.filter((action) =>
     ["computer_use", "desktop_rescue"].includes(action.action || "") &&
     ["requested", "claimed", "cancel_requested"].includes(action.status || "") &&
-    !usesNativeComputerUseOverlay(action),
+    (Boolean(action.appConsent) || !usesNativeComputerUseOverlay(action)),
   );
   return (
     eligible.find((action) => action.status === "cancel_requested") ??
@@ -55,7 +56,7 @@ export function ComputerUseActivitySurface({
   actions,
   cancellingActionIds,
   theme,
-  onCancel,
+  onCancel, onChooseApp,
 }: ComputerUseActivitySurfaceProps) {
   const { t } = useTranslation();
   const action = activeDesktopAction(actions);
@@ -89,6 +90,11 @@ export function ComputerUseActivitySurface({
         className="computer-use-banner absolute left-1/2 top-3 flex w-[min(600px,calc(100vw-32px))] -translate-x-1/2 items-center gap-3 rounded-2xl py-2 pl-2 pr-2 backdrop-blur-xl backdrop-saturate-150"
         data-vrcforge-computer-use-banner
       >
+        {action.appConsent && <div className="min-w-0 break-all">
+          <div>{t("computerUse.allowApp", { app: action.appConsent })}</div>
+          {(["once", "always", "deny"] as const).map((choice) => <button key={choice} type="button" className="pointer-events-auto m-1 underline"
+            onClick={() => onChooseApp?.(actionId, action.appConsent!, choice)}>{t(`computerUse.${choice}`)}</button>)}
+        </div>}
         <div className="computer-use-icon relative grid h-9 w-9 shrink-0 place-items-center rounded-[10px]">
           <MonitorUp className="h-[18px] w-[18px]" strokeWidth={2} />
           <span

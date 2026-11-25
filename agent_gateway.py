@@ -446,6 +446,7 @@ class AgentGatewayConfig:
     developer_options_enabled: bool = False
     developer_options_ever_enabled: bool = False
     computer_use_enabled: bool = False
+    computer_use_apps: list[str] = field(default_factory=list)
     computer_use_ever_enabled: bool = False
     background_goal_notifications_enabled: bool = True
     checkpoint_archive_max_size_mb: int = CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
@@ -1447,6 +1448,9 @@ class AgentGateway:
             audit_dir,
             desktop_capture_dir or audit_dir / "desktop-captures",
             DesktopComputerUsePorts(
+                save_config=self.save_config,
+                create_input_checkpoint=lambda action: self.approval_transactions.create_manual_project_checkpoint(
+                    action, desktop_action_id=action["actionId"]),
                 shared_state_lock=self._lock,
                 ensure_config=self.ensure_config,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
@@ -2755,6 +2759,7 @@ class AgentGateway:
                 developer_options_enabled=bool(raw.get("developer_options_enabled", False)),
                 developer_options_ever_enabled=bool(raw.get("developer_options_ever_enabled", False)),
                 computer_use_enabled=bool(raw.get("computer_use_enabled", False)),
+                computer_use_apps=list(ensure_list(raw.get("computer_use_apps"))),
                 computer_use_ever_enabled=bool(raw.get("computer_use_ever_enabled", False)),
                 background_goal_notifications_enabled=bool(
                     raw.get("background_goal_notifications_enabled", True)
@@ -2802,6 +2807,7 @@ class AgentGateway:
                 "developer_options_enabled": bool(config.developer_options_enabled),
                 "developer_options_ever_enabled": bool(config.developer_options_ever_enabled),
                 "computer_use_enabled": bool(config.computer_use_enabled),
+                "computer_use_apps": list(config.computer_use_apps),
                 "computer_use_ever_enabled": bool(config.computer_use_ever_enabled),
                 "background_goal_notifications_enabled": bool(
                     config.background_goal_notifications_enabled
@@ -10853,6 +10859,7 @@ class AgentGateway:
             "developerOptionsEverEnabled": bool(config.developer_options_ever_enabled),
             "computerUseEnabled": bool(config.computer_use_enabled and config.developer_options_enabled),
             "computerUseEverEnabled": bool(config.computer_use_ever_enabled),
+            "computerUseApps": list(config.computer_use_apps),
             "backgroundGoalNotificationsEnabled": bool(config.background_goal_notifications_enabled),
             "roslynFullAutoEverEnabled": bool(config.roslyn_risk_acknowledged),
             "maxAgenticTurns": freeze_agent_budget_policy(config.agent_budget_policy).max_model_turns,

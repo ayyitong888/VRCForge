@@ -267,6 +267,8 @@ export async function updateAdvancedSettings(
     "developerOptionsEnabled" | "computerUseEnabled" | "backgroundGoalNotificationsEnabled"
   > & {
     developerChallengeId?: string;
+    desktopAppChoice?: { actionId: string; app: string; choice: string };
+    removeDesktopApp?: string;
   },
 ): Promise<{ ok: boolean; schema: string; settings: AdvancedSettingsState }> {
   if (hasTauriInternals()) {

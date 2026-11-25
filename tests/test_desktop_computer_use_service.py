@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +11,39 @@ import pytest
 
 from agent_gateway import AgentGateway, AgentGatewayError
 from desktop_worker import DesktopActionBrokerError
+
+
+@pytest.mark.parametrize("choice", ["once", "always", "deny", "stop"])
+def test_desktop_application_consent(tmp_path, choice):
+    gateway = _enabled_gateway(tmp_path)
+    owner = gateway.desktop
+    action = {"actionId": "click", "sessionId": "chat", "turnId": "turn"}
+    app = r"C:\Fixture\Editor.exe"
+    stop = threading.Event()
+    with ThreadPoolExecutor(1) as worker:
+        result = worker.submit(owner.authorize_application, action, app, stop.is_set)
+        with owner._desktop_action_condition:
+            assert owner._desktop_action_condition.wait_for(
+                lambda: owner.pending_application("click") == app, timeout=3
+            )
+        if choice == "stop":
+            stop.set()
+        else:
+            owner.decide_application("click", app, choice)
+        if choice in {"deny", "stop"}:
+            with pytest.raises(RuntimeError):
+                result.result(timeout=3)
+        else:
+            result.result(timeout=3)
+        assert owner.pending_application("click") is None
+    assert owner.application_allowed(action, app) == (choice in {"once", "always"})
+    assert not owner.application_allowed(action, r"C:\Other\Editor.exe")
+    assert owner.application_allowed({**action, "turnId": "next"}, app) == (choice == "always")
+    reopened = AgentGateway(gateway.config_path, tmp_path / "audit")
+    assert reopened.desktop.application_allowed(action, app) == (choice == "always")
+    if choice == "always":
+        owner.remove_application(app)
+        assert not owner.application_allowed(action, app)
 
 
 def _enabled_gateway(root: Path) -> AgentGateway:

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from agent_browser_service import BrowserService
-from desktop_executor import DesktopController
+from desktop_executor import DesktopActionCancelled, DesktopController, DesktopExecutorError
 from desktop_overlay import DesktopOverlayError, WindowsDesktopActivityOverlay
 from desktop_operations import (
     DESKTOP_INTERACTIVE_OPERATIONS,
@@ -90,6 +90,8 @@ class DesktopComputerUsePorts:
     redact_sensitive: Callable[[Any], Any]
     normalize_filesystem_path: Callable[[str], str]
     normalize_execution_mode: Callable[[Any], str]
+    create_input_checkpoint: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    save_config: Callable[[Any], None] | None = None
     error_factory: Callable[[str, int], Exception] = (
         lambda detail, status: DesktopActionBrokerError(detail, status)
     )
@@ -118,7 +120,9 @@ class DesktopComputerUseService:
         self._runtime_computer_use_context = threading.local()
         self._desktop_action_condition = threading.Condition(self._lock)
         self._computer_use_turn_grants: dict[str, dict[str, str]] = {}
-        self._unity_confirmation: tuple[str, WindowsDesktopActivityOverlay, threading.Timer] | None = None
+        self._unity_confirmation: tuple[str, WindowsDesktopActivityOverlay] | None = None
+        self._app_prompts: dict[str, dict[str, str]] = {}
+        self._turn_apps: set[tuple[str, str, str]] = set()
         self.browser = BrowserService()
         self._worker = EmbeddedDesktopWorker(
             self,
@@ -256,6 +260,8 @@ class DesktopComputerUseService:
         try:
             yield
         finally:
+            with self._lock:
+                self._turn_apps = {key for key in self._turn_apps if key[:2] != (context.session_id, context.turn_id)}
             for key, value in previous.items():
                 setattr(context, key, value)
 
@@ -701,6 +707,69 @@ class DesktopComputerUseService:
             )
         return config
 
+    def checkpoint_input(self, action: dict[str, Any]) -> str:
+        record = self._ports.create_input_checkpoint(action)
+        if not record.get("ok"):
+            raise DesktopExecutorError(record.get("error") or "Could not checkpoint the project before Unity input.")
+        return record["checkpointId"]
+
+    def application_allowed(self, action: dict[str, Any], app: str) -> bool:
+        with self._lock:
+            key = (action.get("sessionId", ""), action.get("turnId") or action["actionId"], app.casefold())
+            return key in self._turn_apps or any(path.casefold() == key[2] for path in self._ports.ensure_config().computer_use_apps)
+
+    def pending_application(self, action_id: str) -> str | None:
+        with self._lock:
+            prompt = self._app_prompts.get(action_id)
+            return prompt["app"] if prompt and not prompt.get("choice") else None
+
+    def decide_application(self, action_id: str, app: str, choice: str) -> None:
+        with self._desktop_action_condition:
+            if self.pending_application(action_id) != app or choice not in {"once", "always", "deny"}:
+                raise self._error("This application permission request is no longer pending.", 400)
+            self._app_prompts[action_id]["choice"] = choice
+            self._desktop_action_condition.notify_all()
+            self._desktop_action_condition.wait_for(lambda: action_id not in self._app_prompts)
+
+    def remove_application(self, app: str) -> None:
+        with self._lock:
+            config = self._ports.ensure_config()
+            config.computer_use_apps = [path for path in config.computer_use_apps if path.casefold() != app.casefold()]
+            self._ports.save_config(config)
+            self._turn_apps = {key for key in self._turn_apps if key[2] != app.casefold()}
+
+    def authorize_application(self, action: dict[str, Any], app: str, cancelled: Callable[[], bool]) -> None:
+        action_id = action["actionId"]
+        with self._desktop_action_condition:
+            if cancelled():
+                raise DesktopActionCancelled("User stopped Computer Use.")
+            if self.application_allowed(action, app):
+                return
+            prompt = {"app": app}
+            self._app_prompts[action_id] = prompt
+            self._desktop_action_condition.notify_all()
+        try:
+            if self._ports.on_actions_changed:
+                self._ports.on_actions_changed()
+            with self._desktop_action_condition:
+                while not prompt.get("choice") and not cancelled():
+                    self._desktop_action_condition.wait(0.1)
+                if cancelled():
+                    raise DesktopActionCancelled("User stopped Computer Use.")
+                if prompt["choice"] == "always":
+                    config = self._ports.ensure_config()
+                    if app not in config.computer_use_apps:
+                        config.computer_use_apps.append(app)
+                        self._ports.save_config(config)
+                elif prompt["choice"] == "once":
+                    self._turn_apps.add((action.get("sessionId", ""), action.get("turnId") or action_id, app.casefold()))
+                else:
+                    raise DesktopExecutorError("The user declined access to this application.")
+        finally:
+            with self._desktop_action_condition:
+                self._app_prompts.pop(action_id, None)
+                self._desktop_action_condition.notify_all()
+
     def issue_computer_use_turn_grant(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self.require_computer_use_enabled()
         params = params or {}
@@ -817,12 +886,10 @@ class DesktopComputerUseService:
             return
         context = self._runtime_computer_use_context
         overlay = WindowsDesktopActivityOverlay()
-        expiry = threading.Timer(120, lambda: self.dismiss_unity_desktop_confirmation(approval_id))
-        expiry.daemon = True
         with self._lock:
             if self._unity_confirmation is not None:
                 return  # The additional request remains in the App's approval list.
-            self._unity_confirmation = (approval_id, overlay, expiry)
+            self._unity_confirmation = (approval_id, overlay)
 
         def choose(approved: bool) -> None:
             if self.dismiss_unity_desktop_confirmation(approval_id):
@@ -834,7 +901,6 @@ class DesktopComputerUseService:
         except (DesktopOverlayError, OSError):
             self.dismiss_unity_desktop_confirmation(approval_id)
             return
-        expiry.start()
 
     def dismiss_unity_desktop_confirmation(self, approval_id: str) -> bool:
         with self._lock:
@@ -842,7 +908,6 @@ class DesktopComputerUseService:
             if pending is None or pending[0] != approval_id:
                 return False
             self._unity_confirmation = None
-        pending[2].cancel()
         pending[1].hide()
         return True
 
@@ -890,11 +955,10 @@ class DesktopComputerUseService:
         if not unity_scope:
             self.require_computer_use_enabled()
         request_params, turn_id = self._turn_desktop_request(params)
+        request_params["action"] = "computer_use"
         if unity_scope:
-            operations = self.desktop_action_operations(request_params["params"])
-            if not operations or any(operation not in UNITY_DESKTOP_OBSERVATIONS for operation in operations):
-                raise self._error("Observe the current Unity window first. Input requires the approved Unity desktop input route.", 403)
-            request_params["action"] = "computer_use"
+            if any(op in {"list_apps", "launch_app", "cursor_position"} for op in self.desktop_action_operations(request_params["params"])):
+                raise self._error("This operation is outside the current Unity project.", 403)
             process_id = self._unity_desktop_process(request_params["projectRoot"])
         else:
             process_id = None
@@ -944,7 +1008,7 @@ class DesktopComputerUseService:
         if params_size > DESKTOP_ACTION_PARAMS_MAX_BYTES:
             raise self._error("Desktop action params exceed the 64 KiB limit.", 413)
         if (action in DESKTOP_BRIDGE_ACTION_TYPES and self.desktop_action_is_interactive(action_params)
-                and not approved_unity_input and not required_unity_process_id):
+                and not runtime_turn_id and not approved_unity_input and not required_unity_process_id):
             config = self._ports.ensure_config()
             if self._ports.normalize_execution_mode(config.execution_mode) not in {
                 "auto",
@@ -967,13 +1031,13 @@ class DesktopComputerUseService:
                 status = "failed"
                 error = str(exc)
         elif action in DESKTOP_BRIDGE_ACTION_TYPES:
-            if required_unity_process_id is not None:
+            if required_unity_process_id is not None or runtime_turn_id:
                 required_bridge_id = str(self._worker.status().get("bridgeId") or "")
             capable = [
                 bridge
                 for bridge in self._live_desktop_bridges()
                 if action in set(bridge.get("capabilities") or [])
-                and (required_unity_process_id is None or bridge.get("bridgeId") == required_bridge_id)
+                and (not (required_unity_process_id or runtime_turn_id) or bridge.get("bridgeId") == required_bridge_id)
             ]
             if capable:
                 action_id = (
@@ -1053,7 +1117,11 @@ class DesktopComputerUseService:
         timeout_ms = max(100, min(int(params.get("waitTimeoutMs") or 60_000), 120_000))
         deadline = time.monotonic() + timeout_ms / 1000
         with self._desktop_action_condition:
-            while time.monotonic() < deadline:
+            while time.monotonic() < deadline or self.pending_application(action_id):
+                if self.pending_application(action_id):
+                    self._desktop_action_condition.wait(0.25)
+                    deadline = time.monotonic() + timeout_ms / 1000
+                    continue
                 row = self._desktop_action_rows_by_id().get(action_id)
                 status = str((row or {}).get("status") or "")
                 if status in DESKTOP_ACTION_TERMINAL_STATUSES:
@@ -1146,6 +1214,9 @@ class DesktopComputerUseService:
         )
         waiting.sort(key=lambda item: str(item.get("createdAt") or item.get("updatedAt") or ""))
         active = (running + waiting)[: max(1, min(limit, 32))]
+        for row in active:
+            if app := self.pending_application(row["actionId"]):
+                row["appConsent"] = app
         return {
             "ok": True,
             "schema": "vrcforge.desktop_active_actions.v1",
@@ -1564,7 +1635,7 @@ class DesktopComputerUseService:
             target = None
             for row in pending:
                 action_type = str(row.get("action") or "")
-                if row.get("requiredUnityProcessId") and row.get("requiredBridgeId") != bridge_id:
+                if row.get("requiredBridgeId") and row["requiredBridgeId"] != bridge_id:
                     continue
                 if requested_types and action_type not in requested_types:
                     continue

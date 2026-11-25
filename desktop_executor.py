@@ -13,7 +13,7 @@ from typing import Any, Callable, Protocol
 
 from desktop_apps import DesktopAppCatalogError, WindowsAppCatalog
 from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture
-from desktop_operations import WINDOWS_DESKTOP_OPERATIONS, canonical_desktop_operation, canonical_desktop_params
+from desktop_operations import DESKTOP_INTERACTIVE_OPERATIONS, WINDOWS_DESKTOP_OPERATIONS, canonical_desktop_operation, canonical_desktop_params
 from desktop_uia import DesktopUiaCancelled, DesktopUiaError, WindowsUiaAdapter
 
 
@@ -188,7 +188,7 @@ class WindowsDesktopController:
         "systemsettingsadminflows.exe",
     } | SECURE_PROMPT_PROCESS_NAMES
     PROTECTED_WINDOW_CLASSES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Credential Dialog Xaml Host"}
-    SELF_PROCESS_NAMES = {"vrcforge.exe", "vrcforge_backend.exe"}
+    SELF_PROCESS_NAMES = {"vrcforge.exe", "vrcforge_backend.exe", "vrcforge-agentic-app.exe"}
 
     KEY_CODES = {
         "backspace": 0x08,
@@ -395,7 +395,10 @@ class WindowsDesktopController:
             raise DesktopExecutorError(
                 "Computer Use requires params.operation: " + ", ".join(sorted(WINDOWS_DESKTOP_OPERATIONS))
             )
-        return self._execute_operation(operation, params, action, cancel_check)
+        result = self._execute_operation(operation, params, action, cancel_check)
+        if action.get("_inputCheckpoint"):
+            result["checkpointId"] = action["_inputCheckpoint"]
+        return result
 
     @staticmethod
     def _normalize_operation(value: Any) -> str:
@@ -457,7 +460,31 @@ class WindowsDesktopController:
                 result = self._execute_operation(step_operation, step_params, action, cancel_check)
                 results.append({"index": index + 1, "operation": step_operation, "result": result})
             return {"operation": operation, "stepCount": len(results), "steps": results, "summary": "Desktop sequence completed."}
+        authorize = action.get("_authorizeApplication")
+        if callable(authorize) and operation not in {"list_apps", "list_windows", "cursor_position", "wait"}:
+            if operation != "launch_app":
+                if operation == "read_snapshot":
+                    snapshot = next((row for row in self._uia_snapshots.values()
+                                     if row["snapshotId"] == params.get("snapshotId")), None)
+                    if snapshot is None:
+                        raise DesktopExecutorError("Snapshot unavailable. Inspect the window again.")
+                    params = {**params, "windowHandle": snapshot["windowHandle"], "processPath": snapshot["processPath"],
+                              "processId": snapshot["processId"], "app": snapshot["processPath"]}
+                window = self._resolve_read_window(params)
+                path = window["processPath"]
+                if not path:
+                    raise DesktopExecutorError("Cannot identify the application that owns this window.")
+                authorize(action, path, cancel_check)
+                params = {**params, "windowHandle": window["windowHandle"], "processId": window["processId"], "app": path}
+                self._resolve_read_window(params)
+                if operation == "click":
+                    self._pixel_observation(params)
+        self._raise_if_cancelled(cancel_check)
         self._validate_operation_params(operation, params)
+        if (callable(authorize) and action.get("requiredUnityProcessId") and operation in DESKTOP_INTERACTIVE_OPERATIONS
+                and operation != "focus_window" and not action.get("_inputCheckpoint")):
+            action["_inputCheckpoint"] = action["_checkpointInput"](action)
+            self._raise_if_cancelled(cancel_check)
         handlers: dict[str, Callable[[dict[str, Any], dict[str, Any], CancelCheck], dict[str, Any]]] = {
             "list_apps": self._list_apps,
             "launch_app": self._launch_app,
@@ -481,7 +508,16 @@ class WindowsDesktopController:
             "secondary_action": self._uia_action,
             "wait": self._wait,
         }
-        return handlers[operation](params, action, cancel_check)
+        result = handlers[operation](params, action, cancel_check)
+        if callable(authorize) and operation in DESKTOP_INTERACTIVE_OPERATIONS and params.get("windowHandle"):
+            hwnd = int(params["windowHandle"])
+            result.update(mutationApplied=True, readbackVerified=True, readback={
+                "inputDelivered": operation, "targetHandle": hwnd, "targetStillOpen": bool(self.user32.IsWindow(hwnd)),
+                "targetInForeground": int(self.user32.GetForegroundWindow() or 0) == hwnd,
+            })
+            for key in [key for key, frame in self._screenshot_snapshots.items() if frame["windowHandle"] == hwnd]:
+                del self._screenshot_snapshots[key]
+        return result
 
     @staticmethod
     def _bind_unity_scope(operation: str, params: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
@@ -747,9 +783,9 @@ class WindowsDesktopController:
                 raise DesktopExecutorError("processId must be an integer.") from exc
             if int(window.get("processId") or 0) != expected_process_id:
                 raise DesktopExecutorError("The window handle no longer belongs to the observed process.")
-        expected_app = str(params.get("app") or params.get("processPath") or "").strip()
+        target_app = str(params.get("app") or params.get("processPath") or "").strip()
         actual_app = str(window.get("processPath") or window.get("app") or "").strip()
-        if expected_app and actual_app and expected_app.casefold() != actual_app.casefold():
+        if target_app and target_app.casefold() != actual_app.casefold():
             raise DesktopExecutorError("The window handle no longer belongs to the observed application.")
         if params.get("_requiredUnityProcessId") is not None and not self._is_unity_window(window):
             raise DesktopExecutorError("The window is outside the authorized Unity window scope.")
@@ -776,7 +812,7 @@ class WindowsDesktopController:
 
     def _resolve_read_window(self, params: dict[str, Any]) -> dict[str, Any]:
         window = self._resolve_window(params)
-        reason = self._protected_target_reason(window)
+        reason = self._protected_target_reason(window) or self._self_target_reason(window)
         if reason:
             raise DesktopExecutorError(reason)
         return window
@@ -869,7 +905,8 @@ class WindowsDesktopController:
             display_name = str(candidate.get("name") or "").strip().casefold()
             if process_name == "unity.exe" or display_name == "unity editor":
                 raise DesktopExecutorError("Use the project's Open Unity tool to launch its matching Editor.")
-            if process_name in self.PROTECTED_PROCESS_NAMES or display_name in {
+            if process_name in self.PROTECTED_PROCESS_NAMES | self.SELF_PROCESS_NAMES or display_name in {
+                "vrcforge",
                 "command prompt",
                 "powershell",
                 "windows powershell",
@@ -883,6 +920,10 @@ class WindowsDesktopController:
                 "keepassxc",
             }:
                 raise DesktopExecutorError(f"Computer Use is blocked from launching protected application {candidate['name']}.")
+            if callable(_action.get("_authorizeApplication")):
+                _action["_authorizeApplication"](_action, candidate["appId"], cancel_check)
+                self._raise_if_cancelled(cancel_check)
+                selector = candidate["appId"]
             app = self.apps.launch_app(selector)
         except DesktopAppCatalogError as exc:
             raise DesktopExecutorError(str(exc)) from exc
@@ -1348,6 +1389,8 @@ class WindowsDesktopController:
             height = int(rect.get("height") or 0)
             if width <= 0 or height <= 0:
                 raise DesktopExecutorError("The editable UI Automation element has no clickable bounds.")
+            if callable(_action.get("_authorizeApplication")):
+                self._pixel_observation(params)
             self._send_pointer_click(
                 window, int(rect["left"]) + width // 2, int(rect["top"]) + height // 2,
                 "left", 1, 0, cancel_check,
@@ -1467,6 +1510,8 @@ class WindowsDesktopController:
         button = str(params.get("button") or "left").strip().lower()
         clicks = max(1, min(int(params.get("clicks") or 1), 3))
         interval = max(0, min(int(params.get("intervalMs") or 80), 1000)) / 1000
+        if params.get("screenshotId"):
+            self._screenshot_snapshots.pop(str(params["screenshotId"]), None)
         self._send_pointer_click(window, x, y, button, clicks, interval, cancel_check)
         return {
             "operation": "click",
@@ -1853,6 +1898,8 @@ class WindowsDesktopController:
         if not isinstance(snapshots, dict):
             snapshots = {}
             self._screenshot_snapshots = snapshots
+        for key in [key for key, row in snapshots.items() if row["windowHandle"] == int(window["windowHandle"])]:
+            del snapshots[key]
         snapshots[screenshot_id] = {
             "capturedAt": time.monotonic(),
             "windowHandle": int(window.get("windowHandle") or 0),

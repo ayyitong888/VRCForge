@@ -866,6 +866,8 @@ class AgentPermissionRequest(BaseModel):
 
 
 class AdvancedSettingsRequest(BaseModel):
+    desktop_app_choice: dict[str, str] | None = Field(default=None, alias="desktopAppChoice")
+    remove_desktop_app: str | None = Field(default=None, alias="removeDesktopApp")
     developer_options_enabled: bool = Field(default=False, alias="developerOptionsEnabled")
     computer_use_enabled: bool = Field(default=False, alias="computerUseEnabled")
     background_goal_notifications_enabled: bool | None = Field(

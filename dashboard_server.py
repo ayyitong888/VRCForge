@@ -3057,6 +3057,12 @@ async def update_agentic_app_advanced_settings(request: AdvancedSettingsRequest)
 
 def update_agentic_app_advanced_settings_guarded(request: AdvancedSettingsRequest) -> dict[str, Any]:
     with ADVANCED_SETTINGS_TRANSITION_LOCK:
+        if request.desktop_app_choice or request.remove_desktop_app:
+            if choice := request.desktop_app_choice:
+                AGENT_GATEWAY.desktop.decide_application(choice.get("actionId", ""), choice.get("app", ""), choice.get("choice", ""))
+            if request.remove_desktop_app:
+                AGENT_GATEWAY.desktop.remove_application(request.remove_desktop_app)
+            return read_agentic_app_advanced_settings()
         current = AGENT_GATEWAY.advanced_settings_state()
         before = advanced_security_state(current)
         enabling_developer_options = bool(request.developer_options_enabled) and not bool(
@@ -29028,35 +29034,6 @@ def register_agent_gateway_tools() -> None:
     )
     def run_desktop_action(params: dict[str, Any]) -> dict[str, Any]:
         desktop = AGENT_GATEWAY.desktop
-        task_context, _ = AGENT_GATEWAY.consume_runtime_task_link(params)
-        if desktop.unity_desktop_turn_active() and desktop.desktop_action_is_interactive(ensure_dict(params.get("params"))):
-            operations = desktop.desktop_action_operations(ensure_dict(params.get("params")))
-            if operations != ["focus_window"]:
-                result = AGENT_GATEWAY.approval_transactions.create_apply_request(
-                    {"targetTool": "vrcforge_apply_unity_desktop_input", "arguments": params,
-                     "reason": params.get("prompt") or "Operate a control in the current Unity window.",
-                     "agentName": ensure_dict(task_context).get("agentName") or "desktop-agent"},
-                    internal_wrapper=True, internal_runtime=True, task_context=task_context,
-                )
-                approval = ensure_dict(result.get("approval"))
-                approval_id = str(approval.get("id") or "")
-                project_root = str(ensure_dict(approval.get("arguments")).get("projectRoot") or "")
-                loop = EVENT_BUS._loop
-                if approval_id and project_root and approval.get("status") == "pending" and loop is not None and loop.is_running():
-                    scope = AgentApprovalScopeRequest(expectedProjectRoot=project_root, globalOnly=False)
-
-                    def decide(approved: bool) -> None:
-                        handler = app_agent_approve_and_execute if approved else app_agent_reject
-                        future = asyncio.run_coroutine_threadsafe(handler(approval_id, scope), loop)
-                        def report(completed: Any) -> None:
-                            if not completed.cancelled() and completed.exception() is not None:
-                                emit_log("error", "desktop", "Could not record the Unity desktop decision.",
-                                         {"approvalId": approval_id}, essential=True)
-                        future.add_done_callback(report)
-
-                    detail = str(ensure_dict(approval.get("preview")).get("summary") or params.get("prompt") or "Unity")
-                    desktop.show_unity_desktop_confirmation(approval_id, detail, decide)
-                return result
         return desktop.request_turn_authorized_desktop_action_and_wait(params)
 
     register_write_handler(
@@ -29076,7 +29053,9 @@ def register_agent_gateway_tools() -> None:
         "start with {action: 'computer_use', params: {operation: 'list_windows'}}, then use window_state with the exact returned windowHandle. "
         "If a menu or popup opens, list windows again and capture the actual new window. For click, drag, scroll, or pointer movement, "
         "use a fresh screenshotId and window-local pixels or a fresh accessibility element where supported. "
-        "For any Unity input give a prompt naming the exact control, the intended effect, and any known other effects. The App requests approval for that input and checkpoints the project. "
+        "Access is granted per app. Reuse the authorized app for menus, input and clipboard shortcuts. Before each click obtain its latest screenshot. "
+        "Decide from the task and its consequences whether to ask before sensitive or destructive actions. "
+        "Hand control to the user for payments, account credentials, admin authentication and system security or privacy prompts. "
         "For a user-started Desktop Rescue task outside Unity: Start with the read-only list_apps example "
         "{action: 'computer_use', params: {operation: 'list_apps'}}. "
         "When NOT to use: planning, unattended work, arbitrary OS settings, terminal or password apps, administrator or authentication dialogs, "

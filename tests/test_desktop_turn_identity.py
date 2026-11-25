@@ -63,7 +63,12 @@ def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confir
             "action": "computer_use", "params": {"operation": "list_windows"}, "waitForCompletion": False,
         })
         assert observed["event"]["requiredUnityProcessId"] == 372
-        for operation in ("click", "list_apps", "launch_app"):
+        input_action = gateway.desktop.request_turn_authorized_desktop_action_and_wait({
+            "params": {"operation": "click", "windowHandle": 101}, "waitForCompletion": False,
+        })
+        assert input_action["event"]["requiredUnityProcessId"] == 372
+        assert input_action["status"] == "unavailable"  # No embedded Windows executor in this fixture.
+        for operation in ("list_apps", "launch_app"):
             with pytest.raises(AgentGatewayError) as denied:
                 gateway.desktop.request_turn_authorized_desktop_action_and_wait({
                     "action": "computer_use", "params": {"operation": operation},
@@ -100,10 +105,11 @@ def test_registered_unity_input_requests_manual_approval_in_full_permission(tmp_
     with gateway.desktop.runtime_turn_context(turn, desktop_foreground=True):
         gateway.desktop.bind_runtime_identity(session_id="owner", turn_id="internal-turn-1", client_turn_id="turn-1")
         result = gateway._tools["vrcforge_agent_desktop_action"].handler(request)
-    assert result["approval"]["status"] == "pending"
-    assert result["approval"]["targetTool"] == "vrcforge_apply_unity_desktop_input"
-    assert result["approval"]["arguments"]["unityProcessId"] == 372
-    assert not gateway.desktop.desktop_action_log_path.exists()
+    assert result["status"] == "unavailable"
+    assert result["event"]["requiredUnityProcessId"] == 372
+    assert result["event"]["turnId"] == "internal-turn-1"
+    assert result["event"]["action"] == "computer_use"
+    assert not gateway._approvals
 
 
 @pytest.mark.parametrize("operation", ["list_windows", "click"])
@@ -125,13 +131,13 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
     observations = []
 
     def dispatch_input(request, **scope):
-        assert scope["approved_unity_input"] is True
         assert scope["required_unity_process_id"] == 372
-        assert request["params"].items() >= params.items()
-        delivered_inputs.append(request["params"]["operation"])
-        return {"status": "completed", "result": {"operation": "click", "windowHandle": 101}}
-
-    def observe_window(request):
+        if request["params"]["operation"] == "click":
+            assert request["params"].items() >= params.items()
+            delivered_inputs.append("click")
+            return {"ok": True, "status": "completed", "result": {"operation": "click", "windowHandle": 101,
+                    "mutationApplied": True, "readbackVerified": True,
+                    "readback": {"inputDelivered": "click", "targetHandle": 101, "targetInForeground": True}}}
         observations.append(request["params"]["operation"])
         if operation == "click":
             assert delivered_inputs == ["click"]
@@ -141,8 +147,10 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
 
     def readback_after_approval(request):
         receipt, = [json.loads(item["content"]) for item in request["messages"] if item.get("tool_call_id") == "desktop-1"]
-        if receipt.get("status") != "completed":
-            return {"role": "assistant", "content": "Waiting for the Unity approval."}
+        observed, = receipt["observations"]
+        assert observed["outcome"]["status"] == "done"
+        assert observed["runtimeTool"] == "vrcforge_agent_desktop_action"
+        assert delivered_inputs == ["click"]
         return call("desktop-readback", "agent_desktop_action", {
             "action": "computer_use", "params": {"operation": "list_windows"}, "prompt": "Verify the Unity menu",
         })
@@ -157,7 +165,6 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
     ))
     monkeypatch.setattr(gateway.desktop, "request_desktop_action", dispatch_input)
     monkeypatch.setattr(gateway.desktop, "_wait_for_desktop_action_payload", lambda payload, _request: payload)
-    monkeypatch.setattr(gateway.desktop, "request_turn_authorized_desktop_action_and_wait", observe_window)
     message = "Use the current Unity window"
     result = gateway.runtime_message({**turn, "message": message, "_humanUserMessageSource": {
         "source": "app_user_message", "sessionId": turn["sessionId"], "clientTurnId": turn["clientTurnId"],
@@ -168,24 +175,9 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
         assert result["plan"]["nextStep"] == "done"
         assert result["task"]["status"] == "completed"
     else:
-        approval_id = result["approval_id"]
-        approval = gateway._approvals[approval_id]
-        assert approval["status"] == "pending"
-        assert approval["targetTool"] == "vrcforge_apply_unity_desktop_input"
-        assert approval["arguments"]["userInstruction"] == message
-        assert approval["taskContext"]["tool"] == "vrcforge_agent_desktop_action"
-        assert approval["taskContext"]["_nativeConversation"]["messages"][-1]["tool_calls"][0]["id"] == "desktop-1"
-        calls_before_approval = len(model.requests)
-        assert not delivered_inputs and not observations
-        gateway.approval_transactions.approve(approval_id)
-        applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        assert applied["status"] == "applied", applied
-        resumed = gateway.resume_runtime_task_after_approval(approval, applied)
-        assert resumed["plan"]["nextStep"] == "done", resumed["steps"]
-        assert calls_before_approval == 1
-        assert result["steps"][0]["status"] == "approval_pending"
-        assert result["steps"][0]["outcome"]["status"] == "needs_user_action"
-        assert gateway.resume_runtime_task_after_approval(approval, applied) is None
+        assert not gateway._approvals
+        assert result["plan"]["nextStep"] == "done", result["steps"]
+        assert result["task"]["status"] == "completed"
         assert len(model.requests) == 3
         assert delivered_inputs == ["click"]
         assert observations == ["list_windows"]
