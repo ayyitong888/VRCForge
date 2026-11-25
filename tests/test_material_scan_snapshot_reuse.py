@@ -187,11 +187,12 @@ def test_material_proof_unavailable_does_not_expose_private_full_index(tmp_path,
     page = next(step for step in response["steps"] if step.get("tool") == "vrcforge_read_tool_result")
     assert len(business_scans) == 1
     assert scan["result"]["paging"]["total"] == 76
-    assert "nextRequest" not in scan["result"]["paging"]
-    assert "Only the returned page is readable" in scan["result"]["readHints"]["discovery"]
-    assert page["result"]["status"] == "needs_rescan"
+    assert scan["result"]["paging"]["nextRequest"]["arguments"]["offset"] == 25
+    assert "retained" in scan["result"]["readHints"]["discovery"]
+    assert page["result"]["stale"] is True and page["result"]["freshness"] == "unverified"
     assert page["result"]["reason"] == "core_scope_unavailable"
-    assert page["result"]["items"] == []
+    assert page["result"]["offset"] == 25 and len(page["result"]["items"]) == 20
+    assert page["outcome"]["status"] == "truncated"
     assert "material-075" not in json.dumps(
         [request["messages"] for request in model.requests], ensure_ascii=False,
     )
@@ -509,4 +510,4 @@ def test_material_full_index_ref_requires_live_core_proof_and_never_rescans(
     expired_same_turn = store.lookup("owner-session", "turn-one", project, reference)
     assert expired_same_turn["expired"] is True
     assert expired_same_turn["reason"] == expected_reason
-    assert "step" not in expired_same_turn
+    assert expired_same_turn["step"] == step

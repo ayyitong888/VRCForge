@@ -64,15 +64,15 @@ def test_summary_keeps_owner_completeness_without_full_owner_text():
 def test_owned_expired_reference_is_business_result_and_leaves_history_untouched():
     step = scan_step()
     old = copy.deepcopy(step)
-    lookup = lambda *args: {"expired": True, "reason": "core_scope_unavailable",
+    lookup = lambda *args: {"step": step, "expired": True, "reason": "core_scope_unavailable",
                            "rescanScope": {"tool": step["tool"], "assetPaths": ["Assets/Example.controller"]}}
     with bind_tool_result_context("session", "later", "project", [], snapshot_lookup=lookup):
-        page = read_tool_result({"resultRef": step["resultRead"]["resultRef"]}, sanitize=sanitize)
-    assert page["ok"] is True and page["status"] == "needs_rescan"
-    assert page["expired"] is True and page["items"] == []
+        page = read_tool_result({"resultRef": step["resultRead"]["resultRef"], "jsonPointer": "/parameters", "limit": 2}, sanitize=sanitize)
+    assert page["ok"] is True and page["stale"] is True
+    assert page["expired"] is True and page["items"]
     assert page["reason"] == "core_scope_unavailable"
     from agent_tool_result_contract import normalize_agent_tool_result
-    assert normalize_agent_tool_result(page, fallback_summary="", write=False)["status"] == "unknown"
+    assert normalize_agent_tool_result(page, fallback_summary="", write=False)["status"] == "truncated"
     assert step == old
 
 
@@ -86,7 +86,7 @@ def test_scan_that_raced_a_write_is_not_presented_as_usable_summary():
     step = scan_step()
     step["scanSnapshot"].update(expired=True, reason="mutation_during_scan")
     text = RuntimePlannerService._llm_loop_step_observation(None, step)
-    assert '"expired":true' in text and '"status":"needs_rescan"' in text
+    assert '"expired":true' in text and '"status":"snapshot"' in text and '"stale":true' in text
     assert "mutation_during_scan" in text
 
 
@@ -122,12 +122,12 @@ def test_expired_page_forwards_bounded_changed_asset_hints_without_rewriting_his
     step = scan_step()
     before = copy.deepcopy(step)
     changed_path = "Assets/" + uuid.uuid4().hex + ".anim"
-    lookup = lambda *args: {"expired": True, "reason": "scope_content_or_revision_changed",
+    lookup = lambda *args: {"step": step, "expired": True, "reason": "scope_content_or_revision_changed",
                            "changedAssetPaths": [changed_path],
                            "rescanScope": {"tool": step["tool"], "assetPaths": [changed_path]}}
     with bind_tool_result_context("session", "later", "project", [], snapshot_lookup=lookup):
         page = read_tool_result({"resultRef": step["resultRead"]["resultRef"]}, sanitize=sanitize)
-    assert page["status"] == "needs_rescan" and page["freshness"] == "unverified"
+    assert page["stale"] is True and page["freshness"] == "unverified"
     assert page["changedAssetPaths"] == [changed_path]
     assert page["changedAssetPathsTruncated"] is False
     assert step == before

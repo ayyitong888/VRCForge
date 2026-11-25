@@ -69,7 +69,7 @@ namespace VRCForge.Editor {
  static class DuplicateProjectAssetTool {
   internal const string ResultSchema="schema",Operation="copy",GeneratedRoot="Assets/VRCForgeGenerated";
   internal class ProjectAssetCopySnapshot {
-   internal string SourcePath,DestinationPath,SourceMainAssetType="System.String",SourceObjectLayoutDigest="layout",PreviewDigest;
+   internal string SourceGuid="source",SourcePath,DestinationPath,SourceMainAssetType="System.String",SourceObjectLayoutDigest="layout",PreviewDigest;
    internal string[] MissingFolders=new string[0];internal string ParentFolderPath="parent",ParentFolderGuid="guid",ParentFolderIdentity="identity";
    internal string ExistingAncestorPath="parent",ExistingAncestorGuid="guid",ExistingAncestorIdentity="identity";
    internal StableAssetEvidence SourceEvidence=new StableAssetEvidence("source");
@@ -78,6 +78,7 @@ namespace VRCForge.Editor {
   internal static string NormalizeSourcePath(string p)=>p;
   internal static string NormalizeDestinationPath(string p)=>p;
   internal static ProjectAssetCopySnapshot BuildSnapshot(string s,string d){if(d=="invalid"||SceneObjectCopyCore.AssetOrMetaExists(d))throw new InvalidOperationException("invalid target");return new ProjectAssetCopySnapshot{SourcePath=s,DestinationPath=d,PreviewDigest=d.PadRight(64,'0'),MissingFolders=d=="missing-parent"?new[]{"parent"}:new string[0]};}
+  internal static void VerifyFolderGuid(string path,string guid){if(path!="parent"||guid!="guid")throw new InvalidOperationException("different parent");}
   internal static void VerifySnapshotCurrent(ProjectAssetCopySnapshot s){BuildSnapshot(s.SourcePath,s.DestinationPath);}
   internal static StableAssetEvidence ReadCreatedEvidenceWithRetry(string p){var e=SceneObjectCopyCore.Files[p];return new StableAssetEvidence(e.Guid){File=new StableFileEvidence{Digest=e.File.Digest,Identity=e.File.Identity,LinkCount=e.File.LinkCount,Length=e.File.Length},Meta=new StableFileEvidence{Digest=e.Meta.Digest,Identity=e.Meta.Identity,LinkCount=e.Meta.LinkCount,Length=e.Meta.Length}};}
   // PRODUCTION_LAYOUT_DIGEST

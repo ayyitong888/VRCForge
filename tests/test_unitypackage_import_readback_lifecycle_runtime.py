@@ -14,7 +14,7 @@ STUBS = r'''
 namespace UnityEditor {
  public class InitializeOnLoadAttribute:System.Attribute {}
  [System.Flags] public enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
- public static class EditorApplication {public static bool isCompiling,isUpdating;}
+ public static class EditorApplication {public static bool isCompiling,isUpdating; public static string applicationContentsPath=>throw new System.InvalidOperationException("Polling must not prepare another native import.");}
  public static class SessionState {
   public static System.Collections.Generic.Dictionary<string,string> Values=new System.Collections.Generic.Dictionary<string,string>();
   public static void SetString(string k,string v)=>Values[k]=v;
@@ -39,6 +39,9 @@ namespace VRCForge.Core.MCP {
 
 }
 namespace VRCForge.Editor {
+ public static class SceneObjectCopyCore {
+  public static string ToAbsoluteAssetPath(string path)=>System.IO.Path.GetFullPath(System.IO.Path.Combine(CheckpointPrepareTool.ProjectRoot(),path));
+ }
  public static class CheckpointPrepareTool {
   public static string ProjectRoot()=>System.Environment.GetEnvironmentVariable("VRCFORGE_TEST_PROJECT_ROOT")??"D:/Fixture";
   public static void ValidateProject(Newtonsoft.Json.Linq.JObject o){}
@@ -119,8 +122,7 @@ class Runner {
   case "empty_inventory_rejected":
    Jobs.Clear();T.GetField("activeJobId",Flags).SetValue(null,"");UnityEditor.SessionState.Values.Clear();
    var packagePath=System.IO.Path.Combine(System.IO.Path.GetTempPath(),System.Guid.NewGuid().ToString("N")+".unitypackage");var packageBytes=new byte[]{1,2,3};System.IO.File.WriteAllBytes(packagePath,packageBytes);
-   string hash;using(var sha=System.Security.Cryptography.SHA256.Create())hash=System.BitConverter.ToString(sha.ComputeHash(packageBytes)).Replace("-","").ToLowerInvariant();
-   try { var request=new Newtonsoft.Json.Linq.JObject{{"unityPackagePath",packagePath},{"projectPath","D:/Fixture"},{"expectedSha256",hash},{"expectedSize",packageBytes.Length},{"expectedAssetPaths",new Newtonsoft.Json.Linq.JArray()}};var rejected=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(request)).ToStructuredContent();Check((string)rejected["code"]=="unitypackage_identity_failed"&&((string)rejected["why"]).Contains("expectedAssetPaths")&&rejected["next"] is JObject,"empty inventory must carry the rejected field and the continuation"); }
+   try { var request=new Newtonsoft.Json.Linq.JObject{{"unityPackagePath",packagePath},{"projectPath","D:/Fixture"},{"expectedAssetPaths",new Newtonsoft.Json.Linq.JArray()}};var rejected=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(request)).ToStructuredContent();Check((string)rejected["code"]=="unitypackage_identity_failed"&&((string)rejected["why"]).Contains("expectedAssetPaths")&&rejected["next"] is JObject,"empty inventory must carry the rejected field and the continuation"); }
    finally {System.IO.File.Delete(packagePath);}
    Check(UnityEditor.AssetDatabase.Imports==0&&Jobs.Count==0&&Active=="","empty inventory must be rejected before dispatch or job mutation");break;
   case "selected_unobserved":

@@ -113,11 +113,13 @@ def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_pat
 
     (source / MODEL).write_bytes(b"source-drift")
     before = len(seen)
-    rejected = service._create_pre_write_checkpoint(
+    current = service._create_pre_write_checkpoint(
         {"id": "fbx-source-drift", "targetTool": production.name}, arguments,
     )
-    assert not rejected["ok"] and "drifted" in rejected["error"]
-    assert len(seen) == before
+    assert current["ok"] and current["archiveAbsentFiles"] == expected
+    assert len(seen) == before + 1 and seen[-1] == expected
+    assert (source / MODEL).read_bytes() == b"source-drift"
+    assert not (project / TARGET).exists()
 
 
 @pytest.mark.parametrize("case", ["empty", "valid", "mesh_on_second_page"])

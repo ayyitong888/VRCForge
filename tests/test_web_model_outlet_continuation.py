@@ -35,14 +35,14 @@ def test_model_outlet_preserves_exact_search_cursor_and_safe_metadata():
     assert evidence["nextOffset"] == 5
     assert evidence["totalCount"] == 13
     assert evidence["hasMore"] is True
-    assert evidence["snapshotDigest"] == result["snapshotDigest"]
+    assert "snapshotDigest" not in result and "snapshotDigest" not in evidence
     assert evidence["nextRequest"] == {
         "tool": "vrcforge_web_search",
         "arguments": result["nextRequest"],
     }
 
 
-def test_model_outlet_cursor_reconstructs_all_pages_from_cached_snapshot():
+def test_model_outlet_cursor_reads_the_current_search_page():
     client = _Client(_search_html())
     result = web_search("sample", client=client, max_results=5)
     titles = []
@@ -53,17 +53,16 @@ def test_model_outlet_cursor_reconstructs_all_pages_from_cached_snapshot():
             break
         args = evidence["nextRequest"]["arguments"]
         result = web_search(client=client, max_results=args["maxResults"],
-                            offset=args["offset"], snapshot_digest=args["snapshotDigest"],
+                            offset=args["offset"],
                             query=args["query"])
     assert titles == [f"Result {i}" for i in range(13)]
     assert "nextRequest" not in evidence
 
-    changed = _Client(_search_html() + b'<a class="result__a" href="https://example.test/new">New</a>')
+    changed = _Client(b'<a class="result__a" href="https://example.test/new">New</a>' + _search_html())
     first_request = web_search("sample", client=client, max_results=5)["nextRequest"]
     continued = web_search(client=changed, query=first_request["query"],
-                           max_results=first_request["maxResults"], offset=first_request["offset"],
-                           snapshot_digest=first_request["snapshotDigest"])
-    assert [row["title"] for row in continued["results"]] == [f"Result {i}" for i in range(5, 10)]
+                           max_results=first_request["maxResults"], offset=first_request["offset"])
+    assert [row["title"] for row in continued["results"]] == [f"Result {i}" for i in range(4, 9)]
 
 
 def test_model_outlet_sanitizes_query_and_rejects_untrusted_cursor_fields():
@@ -75,7 +74,7 @@ def test_model_outlet_sanitizes_query_and_rejects_untrusted_cursor_fields():
     }
     evidence = planner_read_output_evidence("vrcforge_web_search", result)
     assert "SECRET_QUERY" not in json.dumps(evidence)
-    assert evidence["snapshotDigest"] == "a" * 64
+    assert "snapshotDigest" not in evidence and evidence["hasMore"] is False
     forged = dict(result)
     forged["nextRequest"] = {"query": "api_key=SECRET_QUERY", "offset": 0,
                               "snapshotDigest": "not-a-digest", "maxResults": 5}

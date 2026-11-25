@@ -9322,10 +9322,7 @@ class AgentGateway:
                     public_result = ensure_dict(steps[-1].get("result"))
                     paging = ensure_dict(public_result.get("paging"))
                     read_hints = ensure_dict(public_result.get("readHints"))
-                    if (scan_snapshot.get("persisted") is True
-                            and scan_snapshot.get("scope") == "validated_scope"
-                            and scan_snapshot.get("freshness") == "validated"
-                            and scan_snapshot.get("expired") is not True):
+                    if scan_snapshot.get("persisted") is True:
                         offset = paging.get("offset")
                         returned = paging.get("returned")
                         total = paging.get("total")
@@ -9358,7 +9355,8 @@ class AgentGateway:
                         loop_state[-1]["resultRead"] = private_result_read
                         read_hints["discovery"] = (
                             "The full index is retained with this result. Follow the exact nextRequest in "
-                            "resultContinuation; do not call the source scan for later offsets."
+                            "resultContinuation; do not call the source scan for later offsets. "
+                            "A stale page identifies when its contents were captured."
                         )
                     else:
                         paging.pop("nextOffset", None)

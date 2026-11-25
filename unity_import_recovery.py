@@ -268,12 +268,16 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                                                         {**identity, "path": status["unityPackagePath"]}, paths)
     assets = PreparedOutfitImportApprovedWriteService._asset_receipts(status, paths)
     before, digest = capture_regular_file(Path(package), label="Recovery import source")
-    content = verify_unitypackage_asset_content(package, project, paths,
-        lambda path, label: capture_regular_file(path, label=label),
-        lambda path, label: capture_directory(path, label=label))
     # Verify receipt GUIDs against both the package and the persisted metadata.
     source_guids = {}
-    with tarfile.open(package, "r:*") as archive:
+    try:
+        content = verify_unitypackage_asset_content(package, project, paths,
+            lambda path, label: capture_regular_file(path, label=label),
+            lambda path, label: capture_directory(path, label=label))
+        source_archive = tarfile.open(package, "r:*")
+    except tarfile.TarError as exc:
+        raise ValueError(f"Import recovery could not read the UnityPackage: {exc}") from exc
+    with source_archive as archive:
         for member in archive.getmembers():
             if member.isfile() and member.name.endswith("/pathname"):
                 name = archive.extractfile(member).read(32769).decode("utf-8").strip()

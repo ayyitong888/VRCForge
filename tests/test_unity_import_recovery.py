@@ -97,7 +97,7 @@ def test_incomplete_or_conflicting_evidence_keeps_recovery_blocked(receipt, fail
     elif failure == "duplicate": receipt.event["steps"].append(copy.deepcopy(receipt.event["steps"][0]))
     elif failure == "pending": receipt.status["pending"] = True
     elif failure == "commit": receipt.status["commitState"] = "unknown"
-    elif failure == "plan_calls": receipt.approval["approvedUnityExecutionPlan"]["calls"][0]["arguments"]["expectedSha256"] = "b" * 64
+    elif failure == "plan_calls": receipt.approval["approvedUnityExecutionPlan"]["calls"][0]["arguments"]["expectedAssetPaths"] = ["Assets/Other.prefab"]
     elif failure == "multi_import":
         calls = receipt.approval["approvedUnityExecutionPlan"]["calls"]
         receipt.approval["approvedUnityExecutionPlan"] = build_approved_unity_execution_plan([calls[0], *calls])
@@ -125,7 +125,8 @@ def test_production_recovery_finish_keeps_original_approval_failed_and_enforces_
         key, acquired = service._try_acquire_project_write(receipt.project)
         assert acquired
     elif gate == "in_flight":
-        service._ports.state.in_flight_apply_writes["other"] = {"projectRoot": str(receipt.project)}
+        service._ports.state.in_flight_apply_writes["other"] = {"projectRoot": str(receipt.project),
+            "projectLockKey": service._project_lock_key(receipt.project)}
     elif gate == "project_mismatch":
         receipt.status["projectPath"] = str(receipt.root / "OtherProject")
     elif gate == "content_drift":

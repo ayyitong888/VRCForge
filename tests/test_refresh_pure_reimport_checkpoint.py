@@ -42,7 +42,7 @@ def test_registered_project_refresh_creates_checkpoint_before_dispatch(tmp_path,
     assert order == ['prepare_full_project', 'dispatch']
     assert result.get('checkpoint'), result
 def item():
-    return {'assetPath':'Assets/Editor/AnyScript.cs','guid':'a'*32,'expectedSourceSha256':'b'*64,'expectedImporterType':'UnityEditor.MonoImporter'}
+    return {'assetPath':'Assets/Editor/AnyScript.cs','guid':'a'*32,'expectedImporterType':'UnityEditor.MonoImporter'}
 
 @pytest.mark.parametrize('changes,checkpoint', [
     ({},False),({'resolvePackages':False},False),({'resolvePackages':True},True),

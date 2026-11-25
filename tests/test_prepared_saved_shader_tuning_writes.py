@@ -63,23 +63,25 @@ def test_history_preparer_seals_saved_identity_and_exact_call(monkeypatch: pytes
     assert preview["targetTool"] == "vrcforge_reapply_shader_tuning_history"
 
 
-def test_history_source_drift_rejected_before_core(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_history_replay_applies_the_approved_values(monkeypatch: pytest.MonkeyPatch) -> None:
     live = _install_history(monkeypatch)
     prepared, _ = dashboard_server.prepare_reapply_shader_tuning_history_request({"historyId": "hist"}, None)
     live["changes"][0]["after"] = 0.7
-    monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
-    with pytest.raises(Exception, match="source record drifted"):
-        dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
+    applied = []
+    monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda _settings, _avatar, changes: applied.extend(changes) or _core_applied_result())
+    result = dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
+    assert result["verified"] and applied == _state()["validatedChanges"]
 
 
 def test_history_live_validation_drift_rejected_before_core(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_history(monkeypatch)
     prepared, _ = dashboard_server.prepare_reapply_shader_tuning_history_request({"historyId": "hist"}, None)
     changed = _state()
-    changed["coreArguments"] = {**changed["coreArguments"], "changes": [{**changed["coreArguments"]["changes"][0], "after": 0.7}]}
+    changed["validatedChanges"] = [{**changed["validatedChanges"][0], "before": 0.7}]
+    changed["coreArguments"]["changes"] = changed["validatedChanges"]
     monkeypatch.setattr(dashboard_server, "_prepare_saved_shader_tuning_state", lambda _request, _saved, _type: changed)
     monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
-    with pytest.raises(Exception, match="Core arguments drifted"):
+    with pytest.raises(Exception, match="target values drifted"):
         dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
 
 
@@ -117,7 +119,7 @@ def test_preset_success_marks_linked_history_and_preset_after_core(monkeypatch: 
     assert result["undoDepth"] == 1
 
 
-def test_preset_linked_history_drift_blocks_core(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preset_replay_keeps_approved_values_after_linked_history_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     preset = {**_record("preset"), "source_history_id": "hist"}
     history = _record("hist")
     monkeypatch.setattr(dashboard_server, "load_shader_tuning_preset_store", lambda: {"presets": [preset]})
@@ -125,9 +127,10 @@ def test_preset_linked_history_drift_blocks_core(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(dashboard_server, "_prepare_saved_shader_tuning_state", lambda _request, _saved, _type: _state())
     prepared, _ = dashboard_server.prepare_apply_shader_tuning_preset_request({"presetId": "preset"}, None)
     history["changes"][0]["after"] = 0.5
-    monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
-    with pytest.raises(Exception, match="history record drifted"):
-        dashboard_server.apply_shader_tuning_preset_approved_sync(prepared)
+    applied = []
+    monkeypatch.setattr(dashboard_server, "apply_shader_material_tuning_direct", lambda _settings, _avatar, changes: applied.extend(changes) or _core_applied_result())
+    result = dashboard_server.apply_shader_tuning_preset_approved_sync(prepared)
+    assert result["verified"] and applied == _state()["validatedChanges"]
 
 
 def test_metadata_failure_returns_committed_warning(monkeypatch: pytest.MonkeyPatch) -> None:

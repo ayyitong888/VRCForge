@@ -4,8 +4,8 @@ import json
 from agent_tool_result_reader import INPUT_SCHEMA, TOOL_NAME
 
 REQUIRED_GUIDANCE = (
-    "Honor its scope and freshness; an expired owned reference returns needs_rescan "
-    "with a reason and scope, never fresh data."
+    "Honor its scope and freshness; a stale owned reference pages the captured "
+    "content and identifies its freshness."
 )
 
 # Never promise unconditional reuse. Validated-scope reuse remains host-checked.

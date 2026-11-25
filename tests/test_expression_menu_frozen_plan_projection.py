@@ -43,7 +43,7 @@ def test_new_root_scene_scope_remains_sealed_through_preparation_and_checkpoint(
     assert registered.checkpoint_prepare_handler(tmp_path, {**prepared, "_checkpointTargetTool": "vrcforge_manage_expression_menu"})["ok"]
     assert captured == [paths]
     current.remove("Assets/Main.unity")
-    refused = registered.checkpoint_prepare_handler(tmp_path, {**prepared, "_checkpointTargetTool": "vrcforge_manage_expression_menu"})
-    assert refused["ok"] is False and len(captured) == 1
+    checkpoint = registered.checkpoint_prepare_handler(tmp_path, {**prepared, "_checkpointTargetTool": "vrcforge_manage_expression_menu"})
+    assert checkpoint["ok"] is True and captured == [paths, paths]
     with pytest.raises(AgentGatewayError):
         registered.request_preparer({"expectedPlanAssetPaths": paths}, None)

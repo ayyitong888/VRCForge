@@ -11,7 +11,6 @@ from prepared_file_imports import (
     copy_approved_file_create_new,
     prepare_project_asset_target,
     prepared_source_read_scope,
-    verify_regular_file,
 )
 from prepared_loose_outfit_import import execute_loose_outfit_import, prepare_loose_outfit_import
 
@@ -69,10 +68,7 @@ def test_loose_import_allows_timestamp_only_change_and_verifies_target(tmp_path:
         return handle
 
     monkeypatch.setattr(Path, "open", track_source)
-    item = next(item for item in plan["files"] if item["relativePath"] == "Dress.prefab")
     with prepared_source_read_scope():
-        # Checkpoint validation and the Windows copy share the same apply scope.
-        assert verify_regular_file(item["sourceIdentity"], item["sourceSha256"], label="Import source") == path
         result = execute_loose_outfit_import(plan)
     assert result["copiedFileCount"] == 3
     assert read_bytes == 2 * len(b"prefab")
@@ -122,16 +118,16 @@ def test_prepare_and_execute_copies_asmdef_and_companion_meta_with_readback(tmp_
     }
 
 
-def test_source_content_or_manifest_drift_blocks_before_output(tmp_path: Path) -> None:
+def test_copy_persists_current_source_content(tmp_path: Path) -> None:
     project, source = _project(tmp_path), _source(tmp_path)
     plan = prepare_loose_outfit_import(source_root=source, project_root=project, target_folder="Assets/VRCForge/Imported")
     edited = source / "Dress.prefab"
     stamp = edited.stat()
     edited.write_bytes(b"edited")
     os.utime(edited, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 10_000_000_000))
-    with pytest.raises(ValueError, match="^该文件在预览后被修改$"):
-        execute_loose_outfit_import(plan)
-    assert not (project / "Assets/VRCForge/Imported").exists()
+    receipt = execute_loose_outfit_import(plan)
+    assert receipt["readbackVerified"] and receipt["copiedFileCount"] == 3
+    assert (project / "Assets/VRCForge/Imported/Dress.prefab").read_bytes() == b"edited"
 
 
 def test_foreign_target_race_is_not_deleted(tmp_path: Path) -> None:
