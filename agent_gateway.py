@@ -4292,7 +4292,8 @@ class AgentGateway:
             applied = self.approval_transactions.execute_prepared_external_mcp_write(
                 prepared,
                 agent_name=agent_name,
-                external_session_id=self.execution_target_session_context(),
+                **({"external_session_id": self.execution_target_session_context()}
+                   if prepared.get("checkpointUserPolicy") is not None or self._mcp_resource_context.get() else {}),
             )
         except AgentGatewayError as exc:
             return self._external_mcp_no_write_error(name, "transaction_start", exc)
@@ -4449,7 +4450,8 @@ class AgentGateway:
             applied = self.approval_transactions.execute_prepared_external_mcp_write(
                 stored_prepared,
                 agent_name=agent_name,
-                external_session_id=self.execution_target_session_context(),
+                **({"external_session_id": self.execution_target_session_context()}
+                   if stored_prepared.get("checkpointUserPolicy") is not None or self._mcp_resource_context.get() else {}),
             )
         except AgentGatewayError as exc:
             result = self._external_mcp_no_write_error(
