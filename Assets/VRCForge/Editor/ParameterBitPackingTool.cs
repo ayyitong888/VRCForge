@@ -801,9 +801,9 @@ namespace VRCForge.Editor
                     try { savedAssets = ReadSurvivingOutputAssets(); }
                     catch (Exception ex) { savedAssetsReadbackError = ex.Message; }
                 }
-                var reason = exception is ParameterBitPackingException
-                    ? " " + exception.Message
-                    : string.Empty;
+                var remainingStagingPaths = !restored && Directory.Exists(StagingRoot)
+                    ? new[] { StagingRoot } : Array.Empty<string>();
+                var reason = " " + exception.GetBaseException().Message;
                 return VRCForgeToolResult.FailedWithException(
                     "parameter_bit_packing_failed_after_mutation",
                     restored
@@ -816,6 +816,7 @@ namespace VRCForge.Editor
                         mutationStarted = true,
                         savedAssets,
                         savedAssetsReadbackError,
+                        remainingStagingPaths,
                         restored,
                         cleanupVerified = restored,
                         cleanupRequired = !restored,

@@ -35,6 +35,64 @@ public static class ParameterBitPackingFixtureProbe
     private const string OutputPrefabPath = DurableOutputRoot + "/" + OutputCloneName + ".prefab";
     private const int SafeToggleCount = 260;
 
+    public static void VerifyFailureReceipt(bool keepStagingOpen)
+    {
+        const string staging = GeneratedBuildRoot + "/VRCForge Input";
+        Require(!Directory.Exists(staging) && !Directory.Exists(ProbeFolder), "isolated packing fixture is required");
+        using (var stop = new System.Threading.CancellationTokenSource())
+        {
+            FileStream held = null;
+            System.Threading.Thread watcher = null;
+            try
+            {
+                SeedGeneratedCache();
+                CreateSourceFixture(false);
+                var preview = RequireSuccess(Invoke(PreviewRequest()));
+                var request = BuildApprovedRequest(preview);
+                var accepted = (HashSet<string>)typeof(ParameterBitPackingTool)
+                    .GetField("ApplyKeys", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                foreach (var field in request.Properties().Where(p => !accepted.Contains(p.Name)).ToArray()) field.Remove();
+                if (keepStagingOpen)
+                {
+                    var path = AbsoluteProjectPath(staging);
+                    watcher = new System.Threading.Thread(() => {
+                        while (!stop.IsCancellationRequested)
+                        {
+                            if (Directory.Exists(path))
+                            {
+                                try
+                                {
+                                    held = new FileStream(Path.Combine(path, ".receipt-fixture.lock"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                                    return;
+                                }
+                                catch (IOException) { }
+                            }
+                            System.Threading.Thread.Sleep(1);
+                        }
+                    });
+                    watcher.Start();
+                }
+                var receipt = Invoke(request);
+                var data = (JObject)receipt["data"];
+                Require((bool)receipt["success"] == false && !string.IsNullOrWhiteSpace((string)receipt["message"]), "reason for failed compression");
+                Debug.Log("Packing failure receipt: " + receipt.ToString(Newtonsoft.Json.Formatting.None));
+                if (keepStagingOpen)
+                {
+                    Require(held != null && Directory.Exists(staging), "staging directory held during actual rollback");
+                    Require(data["remainingStagingPaths"] is JArray paths && paths.Values<string>().Contains(staging), "receipt lists the surviving staging subtree");
+                }
+                else Require(!Directory.Exists(staging) && (bool)data["cleanupVerified"], "staging subtree removed");
+            }
+            finally
+            {
+                stop.Cancel();
+                watcher?.Join();
+                held?.Dispose();
+                CleanupBestEffort();
+            }
+        }
+    }
+
     public static void Run()
     {
         try
