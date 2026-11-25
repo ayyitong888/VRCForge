@@ -9533,9 +9533,18 @@ class DashboardServerTests(unittest.TestCase):
         (project / "ProjectSettings").mkdir()
         (project / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
+        export = project / "blendshapes.json"
+        export_data = json.dumps({"avatars": [{
+            "avatarPath": "Scene/Avatar",
+            "renderers": [{
+                "rendererPath": "Scene/Avatar/Face",
+                "blendshapes": [{"name": "Smile", "currentWeight": 12}],
+            }],
+        }]})
+        export.write_text(export_data, encoding="utf-8")
         original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
         dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-        self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY, "checkpoint_prepare_handler", original_prepare)
+        self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.approval_transactions, "checkpoint_prepare_handler", original_prepare)
 
         config = dashboard_server.AGENT_GATEWAY.ensure_config()
         config.enabled = True
@@ -9549,6 +9558,9 @@ class DashboardServerTests(unittest.TestCase):
                 json={
                     "agent_name": "codex-test",
                     "params": {
+                        "projectPath": str(project),
+                        "source_mode": "custom_export",
+                        "export_json": str(export),
                         "avatar_path": "Scene/Avatar",
                         "adjustments": [
                             {"rendererPath": "Scene/Avatar/Face", "blendshapeName": "Smile", "targetWeight": 42}
@@ -9556,9 +9568,12 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 },
             )
-            self.assertEqual(preview.status_code, 200)
-            self.assertTrue(preview.json()["ok"])
-            self.assertIn("vrc_apply_blendshapes", preview.json()["result"]["applyPayload"])
+            self.assertEqual(preview.status_code, 200, preview.json())
+            inspected = preview.json()
+            self.assertEqual(inspected["status"], "ok", inspected)
+            self.assertIn("vrc_apply_blendshapes", inspected["result"]["applyPayload"])
+            [change] = inspected["result"]["changePreview"]
+            self.assertEqual((change["previousWeight"], change["targetWeight"]), (12, 42))
 
             request_apply = client.post(
                 "/api/agent/tool/vrcforge_request_apply",
@@ -9573,12 +9588,14 @@ class DashboardServerTests(unittest.TestCase):
                 },
             )
             self.assertEqual(request_apply.status_code, 200)
-            self.assertFalse(request_apply.json()["ok"])
-            self.assertIn("No blendshape adjustments", request_apply.json()["error"])
+            refused = request_apply.json()
+            self.assertEqual(refused["status"], "not_executed", refused)
+            self.assertIn("No blendshape adjustments", refused["outcome"]["why"])
 
             approvals = client.get("/api/agent/approvals", headers=headers)
             self.assertEqual(approvals.status_code, 200)
             self.assertEqual(approvals.json()["count"], 0)
+            self.assertEqual(export.read_text(encoding="utf-8"), export_data)
 
     def test_agent_gateway_manifest_hides_user_activated_computer_use_tool(self) -> None:
         config = dashboard_server.AGENT_GATEWAY.ensure_config()

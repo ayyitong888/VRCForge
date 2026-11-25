@@ -114,7 +114,10 @@ def test_completed_continuations_use_real_ledger_shape_and_strict_scope(tmp_path
                        "continuationEvent": {**valid, "sessionId": "s2", "turnId": "foreign-session", "clientTurnId": "foreign-session-client"}})
         recovery = ChannelRuntimeRecovery(ledger)
         result = await recovery.completed_continuations("s1", "P")
-        assert result == [replacement]
-        assert result[0]["plan"]["reply"] == "replacement"
+        [completion] = result
+        recorded_at = completion.pop("completedAt")
+        assert recorded_at == "2026-08-09T00:00:00+00:00"
+        assert completion == replacement
+        assert completion["plan"]["reply"] == "replacement"
 
     run(case())

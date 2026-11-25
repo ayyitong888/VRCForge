@@ -64,7 +64,6 @@ def test_two_rejected_selectors_remain_corrected_after_approval_continuation():
     assert completion["outcome"]["verification"]["checks"] == [
         {"kind": "persistedReadback", "state": "failed"},
         {"kind": "sceneSaved", "state": "failed"},
-        {"kind": "consoleVerified", "state": "failed"},
     ]
     resumed = AgentTaskLoop.from_approval_context(context, completion)
     actions = resumed.planner_projection()["actions"]

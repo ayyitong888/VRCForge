@@ -118,8 +118,14 @@ def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_pat
     state = gateway.runtime_sessions
     state.begin_native_turn("native-session", binding=binding, turn_id="older-turn", message="Keep this instruction")
     state.append_native_assistant("native-session", binding=binding, message={
-        "role": "assistant", "content": "old context " * 12_000,
+        "role": "assistant", "content": "old context " * 5_000,
     })
+    for index in range(2):
+        state.begin_native_turn("native-session", binding=binding, turn_id=f"settled-{index}",
+                                message=f"Keep prior fixture note {index}")
+        state.append_native_assistant("native-session", binding=binding, message={
+            "role": "assistant", "content": f"Read-only fixture note {index}.",
+        })
     consume = type(state).consume_cancel_reason
 
     def stop_after_tool(owner, **identity):
@@ -130,11 +136,13 @@ def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_pat
     monkeypatch.setattr(type(state), "consume_cancel_reason", stop_after_tool)
     response = run(gateway, tmp_path)
 
-    assert response["task"]["status"] == "cancelled"
+    assert response["task"]["status"] == "cancelled", response.get("contextCompaction")
     assert len(compactor.calls) == len(model.requests) == len(invoked) == 1
+    assert response["contextCompaction"]["applied"] is True, json.dumps(response["contextCompaction"])
     stored = state.native_conversation("native-session", binding=binding)
-    assert compactor.summary in stored["messages"][0]["content"]
-    assert response["contextCompaction"]["applied"] is True
+    assert sum(compactor.summary in str(row.get("content", "")) for row in stored["messages"]) == 1
+    assert sum(row.get("role") == "user" and row.get("content") == "Keep this instruction"
+               for row in stored["messages"]) == 1
     assert response["contextCompaction"].get("failureClass") != "cancelled"
     assert response["contextUsage"]["compactionCount"] == 1
     assert any(event["kind"] == "context_compaction" for event in response["timeline"])

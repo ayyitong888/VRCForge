@@ -542,7 +542,9 @@ def test_native_cas_race_rebuilds_history_before_send_without_replay():
     # Keep this fixture between trigger and hard limit as the real prompt grows;
     # only historical filler changes, never the runtime's context limit.
     snapshot = turn.snapshot()
-    snapshot["messages"][1]["content"] = "old context " * 3900
+    historical_reply = next(row for row in snapshot["messages"] if row.get("role") == "assistant"
+                            and str(row.get("content")).startswith("old context "))
+    historical_reply["content"] = "old context " * 3600
     state._native_conversations["s"] = snapshot
 
     def race_update() -> None:

@@ -44,7 +44,7 @@ def test_registered_refresh_shared_recovery_closes_without_fabricating_commit(tm
         'UNITY_CONSOLE_COMPLETION_VERIFIER',
         UnityConsoleCompletionVerifier(lambda _: snapshot(warnings=[WARNING]), timeout_seconds=2, sleep=lambda _: None),
     )
-    prepared = service.prepare_external_mcp_write(name, {'projectPath': str(project), 'resolvePackages': False})
+    prepared = service.prepare_external_mcp_write(name, {'projectPath': str(project), 'resolvePackages': True})
     monkeypatch.setattr(
         type(service),
         '_create_pre_write_checkpoint',
@@ -53,10 +53,10 @@ def test_registered_refresh_shared_recovery_closes_without_fabricating_commit(tm
     monkeypatch.setattr(
         type(service),
         '_call_external_mcp_write_handler',
-        lambda *_: server.normalize_refresh_asset_database_outcome({
+        lambda *_, recovery=None: server.normalize_refresh_asset_database_outcome({
             'ok': True,
             'status': 'done',
-            'after': {'compile': {
+            'after': {'packageResolve': {'requested': True, 'completed': True}, 'compile': {
                 'captureComplete': True,
                 'isCompiling': False,
                 'errorCount': 0,
@@ -66,9 +66,10 @@ def test_registered_refresh_shared_recovery_closes_without_fabricating_commit(tm
         }),
     )
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result['ok'] is True, result
-    assert result['commitState'] == 'unknown'
+    assert result['status'] == 'done', result
+    assert result['outcome']['committed'] is None
+    assert result['result']['after']['packageResolve']['completed'] is True
     assert result['consoleVerification']['status'] == 'passed'
-    assert result['recovery']['status'] == 'applied'
+    assert result['recovery']['status'] == 'done'
     assert result['recovery']['resolution'] == 'write_completed'
     assert service._ports.checkpoint.active_apply_recoveries() == []

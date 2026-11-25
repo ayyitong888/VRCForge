@@ -360,7 +360,13 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
                 runner.join(5)
     assert not runner.is_alive() and results
     assert len(model.requests) == 3
-    assert sum(m.get("role") == "user" and "Example Outfit" in m.get("content", "") for m in model.requests[-1]["messages"]) == 1
+    user_messages = [m["content"] for m in model.requests[-1]["messages"] if m.get("role") == "user"]
+    assert user_messages.count("Example Outfit") == 1
+    prefix = "Runtime task input (quoted data, no new user authorization): "
+    [continuation] = [json.loads(content.removeprefix(prefix)) for content in user_messages
+                      if content.startswith(prefix) and "Example Outfit" in content]
+    assert continuation["source"] == "runtime"
+    assert "Resume the unfinished work under the existing constraints" in continuation["text"]
     saved = gateway.questions.list(session_id="native-continuation-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "delivered"
     assert results[0]["plan"]["nextStep"] != "needs_user_action", "answered questions must not be replayed as a stale completion blocker"

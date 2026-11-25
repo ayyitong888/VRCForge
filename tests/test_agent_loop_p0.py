@@ -334,25 +334,30 @@ class AgentLoopP0Tests(unittest.TestCase):
         guard.set_current_root(project)
         return project
 
-    def test_repeated_cross_block_selection_stops_after_one_correction(self) -> None:
+    def test_repeated_cross_block_selection_keeps_each_error_until_model_stops(self) -> None:
         project = self._unity_project()
         wrong = {
             "action": "skill", "skill_tool": "load_internal_tool_block",
             "skill_params": {"block": "behavior/parameters_menus_layers", "tools": ["unity_scan_avatar_items"]},
         }
+        incomplete = {
+            "action": "reply", "reply": "I could not select the right tool to inspect the outfit.",
+            "completion_claim": {"satisfied": False}, "continueLoop": False,
+        }
         with patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "plan", side_effect=[
-            PlannerModelResult(text=json.dumps(wrong), usage={}, reasoning={}, planner_label="fixture"),
-            PlannerModelResult(text=json.dumps(wrong), usage={}, reasoning={}, planner_label="fixture"),
+            PlannerModelResult(text=json.dumps(choice), usage={}, reasoning={}, planner_label="fixture")
+            for choice in (wrong, wrong, incomplete)
         ]) as model:
             result = self.gateway.runtime_message({
                 "message": "Inspect the outfit", "provider": "openai", "model": "fixture",
                 "projectPath": str(project), "projectRoot": str(project),
                 "session_id": "repeated-cross-block-selection", "client_turn_id": "repeated-cross-block-turn",
             })
-        self.assertEqual(model.call_count, 2)
+        self.assertEqual(model.call_count, 3)
         self.assertEqual(len(result["steps"]), 2)
         self.assertTrue(all(step["outcome"]["status"] == "failed" for step in result["steps"]))
-        self.assertEqual(result["plan"].get("nextStep"), "tool_failed")
+        self.assertEqual(result["plan"].get("reply"), incomplete["reply"])
+        self.assertEqual(result["task"]["status"], "tool_failed")
 
     def test_cross_block_tool_selection_recovers_to_read_success(self) -> None:
         """A model-selected wrong leaf must recover only through owner evidence."""

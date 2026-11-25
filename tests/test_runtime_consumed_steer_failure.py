@@ -176,10 +176,13 @@ def test_original_unexpected_failure_preserves_exact_confirmed_ids_and_replay(tm
     event = terminal["continuationEvent"]
     assert event["consumedSteerInputIds"] == receipt_ids
     assert event["plan"]["nextStep"] == "failed"
-    assert event["plan"]["reply"] == error_message
+    assert event["plan"]["reply"] == ""
+    assert terminal["error"]["type"] == "AttributeError"
+    assert terminal["error"]["message"] == error_message
     assert published == [event]
     turn = gateway.get_runtime_session("receipt-session")["session"]["turns"][-1]
     assert turn["consumedSteerInputIds"] == receipt_ids
+    assert turn["error"]["message"] == error_message
     assert "late-unconsumed" not in event["consumedSteerInputIds"]
     replay = gateway._runtime_run_ledger.list_runtime_continuations(limit=20)
     assert any(row.get("consumedSteerInputIds") == receipt_ids for row in replay)
