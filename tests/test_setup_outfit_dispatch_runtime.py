@@ -68,7 +68,7 @@ static class SetupOutfitTool {{
     private static void CompleteJob(string jobId, string status, JObject payload) {{ Jobs[jobId].status = status; Jobs[jobId].result = payload; }}
     {schedule}
     {run}
-    public static void AddPending(string id, string expected, string actual) {{ Jobs[id] = new SetupOutfitJob {{ jobId = id, status = "pending", outfitGlobalObjectId = expected, approvedObjectReceiptNonce = "nonce" }}; ActualObjectIds[id] = actual; }}
+    public static void AddPending(string id, string targetId, string actual) {{ Jobs[id] = new SetupOutfitJob {{ jobId = id, status = "pending", outfitGlobalObjectId = targetId }}; ActualObjectIds[id] = actual; }}
     private static readonly Dictionary<string, string> ActualObjectIds = new Dictionary<string, string>();
     public static void Schedule(string id) {{ ScheduleSetupJob(id); }}
     public static string Status(string id) => Jobs[id].status;

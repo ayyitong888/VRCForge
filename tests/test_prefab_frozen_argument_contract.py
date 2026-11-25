@@ -10,7 +10,7 @@ from approved_unity_execution import ApprovedUnityExecutionClaimError, create_ap
 UNPACK_GUARDS = {
     "expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "a" * 32,
     "expectedAssetDependencyHash": "b" * 32, "expectedScenePath": "Assets/Main.unity",
-    "approvedObjectReceiptNonce": "c" * 64,
+    "approvedObjectReceiptNonce": "c" * 64, "targetGlobalObjectId": "instance-from-previous-step",
 }
 INSTANTIATE_GUARDS = {
     "expectedPrefabGuid": "a" * 32, "expectedAssetDependencyHash": "b" * 32,
@@ -50,8 +50,11 @@ def test_registered_unpack_freezes_every_guard_forwarded_by_its_callback(tmp_pat
     guards = UNPACK_GUARDS if guard == "all" else {guard: UNPACK_GUARDS[guard]}
     request = {"gameObjectPath": "Avatar/Clothing", **guards}
     sent = bound_call(tmp_path, monkeypatch, "vrcforge_unpack_prefab", request)
-    assert "expectedAssetDependencyHash" not in sent
-    assert all(sent[key] == value for key, value in guards.items() if key != "expectedAssetDependencyHash")
+    for key, value in guards.items():
+        if key in {"expectedAssetDependencyHash", "approvedObjectReceiptNonce", "approvedContinuationTools"}:
+            assert key not in sent
+        else:
+            assert sent[key] == value
 
 
 @pytest.mark.parametrize("guard", [*INSTANTIATE_GUARDS, "all"])
@@ -59,8 +62,11 @@ def test_registered_instantiation_freezes_every_guard_forwarded_by_its_callback(
     guards = INSTANTIATE_GUARDS if guard == "all" else {guard: INSTANTIATE_GUARDS[guard]}
     request = {"assetPath": "Assets/Clothing.prefab", "parentPath": "Avatar", **guards}
     sent = bound_call(tmp_path, monkeypatch, "vrcforge_instantiate_prefab", request)
-    assert "expectedAssetDependencyHash" not in sent
-    assert all(sent[key] == value for key, value in guards.items() if key != "expectedAssetDependencyHash")
+    for key, value in guards.items():
+        if key in {"expectedAssetDependencyHash", "approvedObjectReceiptNonce", "approvedContinuationTools"}:
+            assert key not in sent
+        else:
+            assert sent[key] == value
 
 
 @pytest.mark.parametrize("target,parameters", [
