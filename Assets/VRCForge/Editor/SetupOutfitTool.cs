@@ -57,8 +57,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("GlobalObjectId returned by the preceding write.", IsRequired = false)]
             public string targetGlobalObjectId { get; set; } = "";
 
-            [VRCForgeInput("Must be true to actually run Setup Outfit. False returns a readiness preview.", IsRequired = false)]
-            public bool? confirmSetup { get; set; } = false;
+            [VRCForgeInput("Return a readiness preview without starting Setup Outfit.", IsRequired = false)]
+            public bool? preview { get; set; } = true;
 
             [VRCForgeInput("Retained for schema compatibility; Setup Outfit updates the scene in memory without auto-saving.", IsRequired = false)]
             public bool? saveScene { get; set; } = false;
@@ -103,7 +103,7 @@ namespace VRCForge.Editor
             }
 
             var payload = BuildPreviewPayload(parameters, mergeArmatureType, out _, out _);
-            if (parameters.confirmSetup != true)
+            if (parameters.preview != false)
             {
                 return payload;
             }
@@ -244,7 +244,7 @@ namespace VRCForge.Editor
             {
                 avatarPath = job.avatarPath,
                 outfitPath = job.outfitPath,
-                confirmSetup = true,
+                preview = false,
                 saveScene = job.saveScene,
             };
 

@@ -35,7 +35,7 @@ def test_zero_disk_diff_needs_exact_asset_reload_receipt(tmp_path, monkeypatch, 
     from agent_tool_result_contract import normalize_agent_tool_result
     registered = server.AGENT_GATEWAY._write_handlers["vrcforge_restore_checkpoint"]
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    result = registered.handler({"checkpointId": "memory", "confirmRestore": True})
+    result = registered.handler({"checkpointId": "memory", "preview": False})
     receipt = _domain_write_receipt({"result": result})
     outcome = normalize_agent_tool_result({"ok": result["ok"], "result": result}, write=True, fallback_summary="Checkpoint restore")
     if mode == "verified":
@@ -90,7 +90,7 @@ def test_archive_restore_without_asset_baseline_reports_its_settlement(tmp_path,
     monkeypatch.setattr(cls, "_cleanup_checkpoint_restore_unity_caches", lambda *_: {})
     service.checkpoint_restore_prepare_handler = lambda _, **kwargs: {"ok": True, "scenes": []}
     service.checkpoint_restore_handler = lambda *_: {"ok": reload_ok}
-    result = service.restore_checkpoint({"checkpointId": "remove-temp", "confirmRestore": True})
+    result = service.restore_checkpoint({"checkpointId": "remove-temp", "preview": False})
     outcome = normalize_agent_tool_result(result, write=True, fallback_summary="Checkpoint restore")
     if reload_ok:
         assert outcome["status"] == "ok"

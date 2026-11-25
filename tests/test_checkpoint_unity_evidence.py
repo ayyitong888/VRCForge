@@ -60,13 +60,13 @@ def test_prepare_failure_registers_refs_and_manual_close_cleans(tmp_path):
     service = gateway.checkpoint_recovery
     service.checkpoint_restore_prepare_handler = lambda _, **kw: {'ok': False, 'error': 'blocked', 'dirtyAssetEvidenceBefore': ref}
     service.checkpoint_restore_handler = lambda *_: {'ok': True}
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'preview': False})
     assert result['status'] == 'restore_prepare_failed'
     current = service._select_apply_recovery({'recoveryId': recovery['id']})
     assert current['unityEvidenceReferences'] == [ref]
     assert path.exists()
     assert current.get('restoreAttemptCount', 0) == 1
-    closed = service.resolve_interrupted_apply_recovery({'recoveryId': recovery['id'], 'confirmResolved': True})
+    closed = service.resolve_interrupted_apply_recovery({'recoveryId': recovery['id'], 'preview': False})
     assert closed['ok'] and not path.exists()
     assert closed['recovery']['unityEvidenceCleanup']['deleted'] == [ref['reference']]
 
@@ -78,7 +78,7 @@ def test_prepare_refs_retained_on_safety_backup_failure(tmp_path, monkeypatch):
     service.checkpoint_restore_prepare_handler = lambda _, **kw: {'ok': True, 'dirtyAssetEvidenceBefore': ref}
     service.checkpoint_restore_handler = lambda *_: {'ok': True}
     monkeypatch.setattr(type(service), '_create_archive_checkpoint', lambda *_a, **_kw: {'ok': False, 'error': 'backup failed'})
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'preview': False})
     assert result['status'] == 'restore_safety_backup_failed'
     assert path.exists()
     assert service._select_apply_recovery({'recoveryId': recovery['id']})['unityEvidenceReferences'] == [ref]
@@ -105,7 +105,7 @@ def test_restore_error_preserves_transport_byte_counts(tmp_path):
     service = gateway.checkpoint_recovery
     service.checkpoint_restore_prepare_handler = prepare
     service.checkpoint_restore_handler = lambda *_: {'ok': True}
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'preview': False})
     details = result['unityRestorePrepare']['details']
     assert details['data']['actualResponseBytes'] == 18_000_000
     assert details['data']['maxResponseBytes'] == 8_388_608
@@ -121,7 +121,7 @@ def test_reload_refs_registered_before_natural_close_or_retained_for_retry(tmp_p
     service = gateway.checkpoint_recovery
     service.checkpoint_restore_prepare_handler = lambda _, **kw: {'ok': True, 'scenes': [], 'dirtyAssetEvidenceBefore': before_ref}
     service.checkpoint_restore_handler = lambda *_: {'ok': reload_ok, 'error': '' if reload_ok else 'retry', 'dirtyAssetEvidenceAfter': after_ref}
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'preview': False})
     assert result['ok'] is reload_ok
     current = service._select_apply_recovery({'recoveryId': recovery['id']}, include_resolved=True)
     assert current['unityEvidenceReferences'] == [before_ref, after_ref]
@@ -145,7 +145,7 @@ def test_invalid_prepare_evidence_blocks_before_attempt_and_preserves_file(tmp_p
     service = gateway.checkpoint_recovery
     service.checkpoint_restore_prepare_handler = lambda _, **kw: {'ok': True, 'dirtyAssetEvidenceBefore': ref}
     service.checkpoint_restore_handler = lambda *_: pytest.fail('Invalid evidence must block restore')
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'preview': False})
     assert result['status'] == 'restore_prepare_failed'
     assert result['unityRestorePrepare']['errorCode'] == 'checkpoint_evidence_invalid'
     current = service._select_apply_recovery({'recoveryId': recovery['id']})
@@ -169,7 +169,7 @@ def test_failed_normalized_core_envelope_registers_before_reference(tmp_path):
         'ok': False, 'result': {'payload': {'structuredContent': {
             'success': False, 'data': {'dirtyAssetEvidenceBefore': ref}}}}}
     service.checkpoint_restore_handler = lambda *_: {'ok': True}
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'recoveryId': recovery['id'], 'preview': False})
     assert not result['ok'] and path.exists()
     assert service._select_apply_recovery({'recoveryId': recovery['id']})['unityEvidenceReferences'] == [ref]
 
@@ -177,11 +177,11 @@ def test_failed_normalized_core_envelope_registers_before_reference(tmp_path):
 def test_manual_restore_without_incident_retains_evidence_until_checkpoint_deleted(tmp_path):
     gateway, project, _, checkpoint, recovery = scoped_incident(tmp_path)
     service = gateway.checkpoint_recovery
-    service.resolve_interrupted_apply_recovery({'recoveryId': recovery['id'], 'confirmResolved': True})
+    service.resolve_interrupted_apply_recovery({'recoveryId': recovery['id'], 'preview': False})
     path, ref = evidence(project)
     service.checkpoint_restore_prepare_handler = lambda _, **kw: {'ok': True, 'scenes': [], 'dirtyAssetEvidenceBefore': ref}
     service.checkpoint_restore_handler = lambda *_: {'ok': True}
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'preview': False})
     assert result['ok'] and path.exists()
     assert service._load_checkpoint(checkpoint['id'])['unityEvidenceReferences'] == [ref]
     deleted = service.delete_checkpoint_archives([checkpoint['id']])

@@ -219,7 +219,7 @@ def test_preview_and_safety_backup_remain_exact_and_user_can_restore_safety_poin
         return {"ok": True, "saved": False, "mutationStarted": False}
     service.checkpoint_restore_prepare_handler = prepare
     service.checkpoint_restore_handler = lambda _project, _context: {"ok": True}
-    result = service.restore_checkpoint({"checkpointId": checkpoint["id"], "recoveryId": "recovery_footprint", "confirmRestore": True})
+    result = service.restore_checkpoint({"checkpointId": checkpoint["id"], "recoveryId": "recovery_footprint", "preview": False})
     assert result["ok"], result
     assert prepared_scopes and all(set(paths) == {"Assets/Existing.mat", "Assets/New/A.txt", "Assets/New/A.txt.meta"} for paths in prepared_scopes)
     recovery = service.list_interrupted_apply_recoveries({"includeResolved": True})["recoveries"][0]

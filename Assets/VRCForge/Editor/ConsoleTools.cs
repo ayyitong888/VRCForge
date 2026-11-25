@@ -150,7 +150,7 @@ namespace VRCForge.Editor
                 warnings = warnings,
                 restore_hints = new List<string>
                 {
-                    "Run vrc_restore_safe_backup once without confirmRestore to preview planned overwrites.",
+                    "Run vrc_restore_safe_backup with preview=true to inspect planned overwrites.",
                     "Restore only copies files listed in this manifest; it does not delete assets created after the backup.",
                     "This local snapshot is a safety net for Unity asset writes and is not a replacement for version control."
                 },

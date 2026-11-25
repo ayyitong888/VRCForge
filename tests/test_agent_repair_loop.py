@@ -140,7 +140,7 @@ def test_configured_loop_recovers_interrupted_apply_after_human_confirmation(tmp
         assert checkpoint["ok"], checkpoint
         recovery = gateway.approval_transactions._start_apply_recovery(approval, {"projectRoot": str(project)}, checkpoint)
         assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["blockingWrites"]
-        params = {"recoveryId": recovery["id"], "confirmResolved": True}
+        params = {"recoveryId": recovery["id"], "preview": False}
         from tests.test_diagnostic_logging import make_manager
         _, diagnostic_logger = make_manager(tmp_path / "diagnostics")
         diagnostic_logger.emit("error", "fixture", "interrupted-apply-fixture-needs-inspection")

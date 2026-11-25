@@ -33,7 +33,7 @@ System.IO.File.WriteAllText(System.IO.Path.Combine(backup,"file.asset"),damaged?
 var manifest=Newtonsoft.Json.Linq.JObject.FromObject(new{type="vrcforge_safe_backup",backup_id="test",project_identity=new{project_root_hash=Hash(System.Text.Encoding.UTF8.GetBytes(root.Replace("\\","/").ToLowerInvariant()))},files=new[]{new{project_relative_path="Assets/file.asset",backup_relative_path="file.asset",sha256=Hash(original)}}});
 System.IO.File.WriteAllText(System.IO.Path.Combine(backup,"backup.json"),manifest.ToString());
 foreach(var confirm in new[]{false,true}){
-var r=(VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,confirmRestore=confirm,refreshAssets=false}));
+var r=(VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,preview=!confirm,refreshAssets=false}));
 if(r.Success==damaged)throw new System.Exception("wrong integrity outcome: "+r.Message);
 if(System.IO.File.ReadAllText(target)!="original")throw new System.Exception("restore corrupted target");
 }
@@ -55,8 +55,8 @@ if(System.IO.File.ReadAllText(target)!="original")throw new System.Exception("re
         stubs = stubs[:start] + 'var backup=args[2];\n' + stubs[end:]
         stubs = stubs.replace('System.IO.File.WriteAllText(target,"mutated-after-backup");', '')
         stubs = stubs.replace(
-            'confirmRestore=confirm,refreshAssets=false',
-            'confirmRestore=confirm,refreshAssets=false,allowOverwriteChanged=true',
+            'preview=!confirm,refreshAssets=false',
+            'preview=!confirm,refreshAssets=false,allowOverwriteChanged=true',
         ).replace('!="original-long-animation"', '!="animation-data"')
         stubs = stubs.replace(
             'System.IO.File.WriteAllText(System.IO.Path.Combine(backup,"file.asset"),damaged?"damaged":"original");',
@@ -84,7 +84,7 @@ System.IO.File.WriteAllText(System.IO.Path.Combine(backup,"backup.json"),manifes
 using var locked=new System.IO.FileStream(second,System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.Read);
 ''')
         stubs = stubs.replace('new[]{false,true}', 'new[]{true}')
-        stubs = stubs.replace('confirmRestore=confirm,refreshAssets=false', 'confirmRestore=confirm,refreshAssets=false,allowOverwriteChanged=true')
+        stubs = stubs.replace('preview=!confirm,refreshAssets=false', 'preview=!confirm,refreshAssets=false,allowOverwriteChanged=true')
         stubs = stubs.replace('if(r.Success==damaged)', 'if(r.Success)')
         stubs = stubs.replace('if(System.IO.File.ReadAllText(target)', 'if(Newtonsoft.Json.Linq.JObject.FromObject(r.Payload).Value<string>("commitState")!="rolled_back")throw new System.Exception("missing verified rollback receipt");\nif(System.IO.File.ReadAllText(target)')
         stubs = stubs.replace('if(System.IO.File.ReadAllText(target)!="original")', 'if(System.IO.Directory.GetDirectories(backup,".restore-*").Length!=0 || System.IO.File.ReadAllText(second)!="second-original" || System.IO.File.ReadAllText(target)!="original")')

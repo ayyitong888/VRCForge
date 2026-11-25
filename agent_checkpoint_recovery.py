@@ -974,7 +974,7 @@ class AgentCheckpointRecoveryService:
                 "arguments": {
                     "checkpointId": checkpoint_id,
                     "recoveryId": str(recovery.get("id") or ""),
-                    "confirmRestore": True,
+                    "preview": False,
                     **(
                         {
                             "currentStateDigest": str(
@@ -988,7 +988,7 @@ class AgentCheckpointRecoveryService:
             },
             "manualResolveRequest": {
                 "targetTool": "vrcforge_resolve_interrupted_apply_recovery",
-                "arguments": {"recoveryId": str(recovery.get("id") or ""), "confirmResolved": True},
+                "arguments": {"recoveryId": str(recovery.get("id") or ""), "preview": False},
             },
         }
         return payload
@@ -1038,11 +1038,11 @@ class AgentCheckpointRecoveryService:
 
     def resolve_interrupted_apply_recovery(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
-        if params.get("confirm_resolved") is not True and params.get("confirmResolved") is not True:
-            return {"ok": False, "schema": APPLY_RECOVERY_SCHEMA, "error": "confirmResolved=true is required to resolve an interrupted apply recovery."}
         recovery = self._select_apply_recovery(params, include_resolved=True)
         if not recovery:
             return {"ok": False, "schema": APPLY_RECOVERY_SCHEMA, "error": "interrupted apply recovery was not found."}
+        if params.get("preview") is True:
+            return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "preview": True, "recovery": recovery}
         if not self._recovery_is_unsettled(recovery):
             return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "already_resolved", "recovery": recovery}
         resolution_note = str(
@@ -1344,6 +1344,8 @@ class AgentCheckpointRecoveryService:
         return payload
 
     def restore_checkpoint(self, params: dict[str, Any]) -> dict[str, Any]:
+        if params.get("preview") is True:
+            return self.preview_restore_checkpoint(params)
         with self._ports.state.checkpoint_storage_lock:
             return self._restore_checkpoint_locked(params)
 
@@ -1536,8 +1538,6 @@ class AgentCheckpointRecoveryService:
         checkpoint = self._load_checkpoint(str(params.get("checkpoint_id") or params.get("checkpointId") or "").strip())
         if not checkpoint:
             return {"ok": False, "error": "checkpoint_id was not found."}
-        if params.get("confirm_restore") is not True and params.get("confirmRestore") is not True:
-            return {"ok": False, "error": "confirmRestore=true is required to restore a checkpoint."}
         project_error = self._checkpoint_requested_project_error(checkpoint, params)
         if project_error:
             return project_error

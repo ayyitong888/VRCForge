@@ -891,13 +891,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_restore_checkpoint"] = {
         **UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_preview_restore_checkpoint"]["properties"],
         "recoveryId": {"type": "string", "minLength": 1, "description": "Optional active interrupted-apply recovery id. In full-permission mode it must identify the selected checkpoint's active incident for autonomous recovery."},
         "recovery_id": {"type": "string", "minLength": 1, "description": "Existing alias of recoveryId."},
-        "confirmRestore": {"type": "boolean", "description": "Must be true, or confirm_restore must be true, to confirm restoring the selected checkpoint. The normal approval flow still applies."},
-        "confirm_restore": {"type": "boolean", "description": "Existing alias of confirmRestore."},
+        "preview": {"type": "boolean"},
     },
-    "allOf": [{"anyOf": [
-        {"required": ["confirmRestore"], "properties": {"confirmRestore": {"const": True}}},
-        {"required": ["confirm_restore"], "properties": {"confirm_restore": {"const": True}}},
-    ]}],
 }
 
 
@@ -978,7 +973,6 @@ _WARDROBE_PUBLIC_PROPERTIES = {
         "deleteObjects": {**_WARDROBE_BOOLEAN_INPUT, "default": False, "description": "Also delete associated scene objects; prefer a JSON boolean. Ordinary approval still applies."},
         "deactivateObjects": {**_WARDROBE_BOOLEAN_INPUT, "description": "Deactivate associated objects. Omission defaults true for remove_outfit and false for other actions."},
         "deleteGeneratedAssets": {**_WARDROBE_BOOLEAN_INPUT, "default": False, "description": "Also delete generated assets in the approved wardrobe plan; prefer a JSON boolean."},
-        "confirmDeleteWardrobe": {**_WARDROBE_BOOLEAN_INPUT, "default": False, "description": "Must resolve to true for delete_wardrobe; prefer a JSON boolean. Does not bypass approval."},
     },
     "ensure_expression_parameter": {
         **_WARDROBE_TARGET_PROPERTIES,
@@ -1040,7 +1034,6 @@ _WARDROBE_PUBLIC_ALIASES = {
             ("newName", "new_name"), ("newOutfitName", "new_outfit_name"), ("assetDir", "asset_dir"), ("clipOutputDir", "clip_output_dir"),
             ("targetValue", "target_value"), ("outfitValue", "outfit_value"), ("orderValues", "order_values"),
             ("deleteObjects", "delete_objects"), ("deactivateObjects", "deactivate_objects"), ("deleteGeneratedAssets", "delete_generated_assets"),
-            ("confirmDeleteWardrobe", "confirm_delete_wardrobe"),
         )},
         "targetValues": ("target_values", "values"),
     },

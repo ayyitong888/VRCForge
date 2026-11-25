@@ -45,7 +45,7 @@ def test_scene_preflight_preserves_files_and_reopens_original_context(tmp_path, 
         return {'ok': mode != 'reopen_failure', 'error': 'Reopen failed' if mode == 'reopen_failure' else ''}
 
     service.checkpoint_restore_handler = reload
-    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'confirmRestore': True})
+    result = service.restore_checkpoint({'checkpointId': checkpoint['id'], 'preview': False})
     blocked = mode in {'missing', 'known_missing', 'reopen_failure'}
     assert result['ok'] is not blocked, result
     assert payload.read_bytes() == (b'current' if blocked else b'checkpoint')

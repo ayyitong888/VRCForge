@@ -700,7 +700,7 @@ def test_local_state_restore_rejects_missing_or_malformed_digest_without_writes(
         )
         params: dict[str, object] = {
             "checkpointId": checkpoint["id"],
-            "confirmRestore": True,
+            "preview": False,
         }
         if supplied_digest is not None:
             params["currentStateDigest"] = supplied_digest
@@ -730,7 +730,7 @@ def test_local_state_approved_restore_rejects_each_root_drift_after_preview(
                 "target_tool": "vrcforge_restore_checkpoint",
                 "arguments": {
                     "checkpointId": checkpoint["id"],
-                    "confirmRestore": True,
+                    "preview": False,
                     "currentStateDigest": digest,
                 },
             }
@@ -796,7 +796,7 @@ def test_local_state_restore_with_matching_preview_digest_restores_checkpoint(mo
         result = gateway.checkpoint_recovery.restore_checkpoint(
             {
                 "checkpointId": checkpoint["id"],
-                "confirmRestore": True,
+                "preview": False,
                 "currentStateDigest": digest,
             }
         )
@@ -872,3 +872,16 @@ def test_agent_gateway_facade_respects_the_monotonic_1_5_size_budget() -> None:
 
     assert len(source) <= AGENT_GATEWAY_MAX_BYTES
     assert source.count(b"\n") <= AGENT_GATEWAY_MAX_LF_LINES
+
+def test_checkpoint_preview_then_restore_with_approved_arguments(tmp_path):
+    gateway, point, roots, before = _local_state_restore_fixture(tmp_path, "no-second-confirm")
+    service = gateway.checkpoint_recovery
+    args = {"checkpointId": point["id"]}
+    initial = {scope: _tree_bytes(path) for scope, path in roots.items()}
+    preview = service.restore_checkpoint({**args, "preview": True})
+    assert preview["ok"] is True, preview
+    assert {scope: _tree_bytes(path) for scope, path in roots.items()} == initial
+    result = service.restore_checkpoint({**args, "preview": False,
+        "currentStateDigest": _preview_local_state_digest_direct(gateway, point)})
+    assert result["ok"] is True, result
+    assert {scope: _tree_bytes(path) for scope, path in roots.items()} != initial

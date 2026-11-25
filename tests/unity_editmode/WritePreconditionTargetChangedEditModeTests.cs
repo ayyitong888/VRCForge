@@ -26,6 +26,30 @@ namespace VRCForge.Tests.EditMode
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
         }
 
+        [Test]
+        public void ApprovalPreview_RestoreBackedUpBytesOnlyOnApply()
+        {
+            var path = _tempAssetDir + "/restore.txt";
+            var disk = Path.Combine(_projectRoot, path);
+            File.WriteAllText(disk, "before");
+            AssetDatabase.ImportAsset(path);
+            var saved = (VRCForgeToolResult)ConsoleTools.HandleCommand(new JObject {
+                ["assetPaths"] = new JArray(path), ["includeOpenScenes"] = false
+            });
+            Assert.IsTrue(saved.IsSuccessful, saved.Message);
+            var args = new JObject { ["backupPath"] = JObject.FromObject(saved.Payload)["backup_path"],
+                ["assetPaths"] = new JArray(path), ["allowOverwriteChanged"] = true, ["refreshAssets"] = false,
+                ["preview"] = true };
+            File.WriteAllText(disk, "after");
+            var preview = (VRCForgeToolResult)PrefabTools.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            Assert.AreEqual("after", File.ReadAllText(disk));
+            args["preview"] = false;
+            var applied = (VRCForgeToolResult)PrefabTools.HandleCommand(args);
+            Assert.IsTrue(applied.IsSuccessful, applied.Message);
+            Assert.AreEqual("before", File.ReadAllText(disk));
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void CurveWrite_PreservesUnrelatedDirtyCurve(bool targetEdited)

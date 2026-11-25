@@ -77,7 +77,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             self.assertTrue(bundle["ok"])
             self.assertTrue(Path(bundle["path"]).is_file())
 
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint_id, "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint_id, "preview": False})
             self.assertTrue(restored["ok"])
             self.assertIn("resolvedApplyRecoveries", restored)
             self.assertFalse((project / "Assets" / "generated-before-fail.txt").exists())
@@ -143,7 +143,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             resolve_request = restarted_gateway.approval_transactions.create_apply_request(
                 {
                     "target_tool": "vrcforge_resolve_interrupted_apply_recovery",
-                    "arguments": {"recoveryId": recovery["id"], "confirmResolved": True},
+                    "arguments": {"recoveryId": recovery["id"], "preview": False},
                 }
             )
             resolve_id = resolve_request["approval"]["id"]
@@ -184,7 +184,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
 
             recoveries = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
             self.assertTrue(recoveries["blockingWrites"])
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "preview": False})
             self.assertTrue(restored["ok"])
             self.assertFalse((project / "Assets" / "generated-after-prepare-warning.txt").exists())
 
@@ -212,7 +212,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                     {
                         "checkpointId": checkpoint["id"],
                         "recoveryId": recovery["id"],
-                        "confirmRestore": True,
+                        "preview": False,
                     }
                 )
                 self.assertFalse(result["ok"])
@@ -240,7 +240,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                 {
                     "checkpointId": checkpoint["id"],
                     "recoveryId": recovery["id"],
-                    "confirmRestore": True,
+                    "preview": False,
                 }
             )
             self.assertFalse(blocked["ok"])
@@ -281,7 +281,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                     {
                         "checkpointId": checkpoint["id"],
                         "recoveryId": recovery["id"],
-                        "confirmRestore": True,
+                        "preview": False,
                     }
                 )
                 self.assertFalse(result["ok"])
@@ -306,7 +306,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                 {
                     "checkpointId": checkpoint["id"],
                     "recoveryId": recovery["id"],
-                    "confirmRestore": True,
+                    "preview": False,
                 }
             )
             self.assertFalse(blocked["ok"])
@@ -335,7 +335,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                 {
                     "checkpointId": checkpoint["id"],
                     "recoveryId": recovery["id"],
-                    "confirmRestore": True,
+                    "preview": False,
                     "_restorePrepareForRecovery": {"ok": True, "scenes": ["forged-scene"]},
                 }
             )
@@ -356,7 +356,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
             result = gateway.checkpoint_recovery.restore_checkpoint(
                 {
                     "checkpointId": checkpoint["id"],
-                    "confirmRestore": True,
+                    "preview": False,
                     "_vrcforge_incident_restore_auto": True,
                 }
             )
@@ -387,7 +387,7 @@ class InterruptedApplyRecoveryTests(unittest.TestCase):
                 result = gateway.checkpoint_recovery.restore_checkpoint(
                     {
                         "checkpointId": checkpoint["id"],
-                        "confirmRestore": True,
+                        "preview": False,
                         "_vrcforge_incident_restore_auto": True,
                     }
                 )

@@ -9,7 +9,7 @@ FIELDS = {
     "create_wardrobe": "projectPath avatarPath parameterName menuName defaultControlName layerName assetDir writeDefaults saved networkSynced",
     "add_wardrobe_outfit": "projectPath avatarPath parameterName outfitName objectPaths offObjectPaths addMenuToggle setObjectsDefaultOff subMenuOverflow subMenuName clipOutputDir value writeDefaults",
     "add_outfit_part": "projectPath avatarPath parameterName partName objectPaths value partParameterName addMenuToggle setObjectsDefaultOff defaultOn subMenuName clipOutputDir writeDefaults",
-    "manage_wardrobe": "projectPath avatarPath action parameterName outfitName targetName stateName controlName newName newOutfitName assetDir clipOutputDir targetValue outfitValue value orderValues targetValues deleteObjects deactivateObjects deleteGeneratedAssets confirmDeleteWardrobe",
+    "manage_wardrobe": "projectPath avatarPath action parameterName outfitName targetName stateName controlName newName newOutfitName assetDir clipOutputDir targetValue outfitValue value orderValues targetValues deleteObjects deactivateObjects deleteGeneratedAssets",
     "ensure_expression_parameter": "projectPath avatarPath parameterName valueType defaultValue saved networkSynced assetDir",
     "ensure_expression_menu_control": "projectPath avatarPath menuPath controlName controlType parameterName controlValue assetDir",
     "ensure_animator_state": "projectPath avatarPath layerName stateName parameterName parameterType conditionMode threshold writeDefaults assetDir",

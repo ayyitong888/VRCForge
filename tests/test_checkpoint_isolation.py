@@ -574,7 +574,7 @@ class CrossProjectCheckpointIsolationTests(unittest.TestCase):
             # 恢复 A 的检查点：A 回到写前状态，B 的写入结果原封不动。
             (project_b / "Assets" / "post-checkpoint.txt").write_text("keep-me", encoding="utf-8")
             restored = gateway.checkpoint_recovery.restore_checkpoint(
-                {"checkpointId": checkpoint_a["id"], "confirmRestore": True}
+                {"checkpointId": checkpoint_a["id"], "preview": False}
             )
             self.assertTrue(restored["ok"])
             self.assertFalse((project_a / "Assets" / "marker.txt").exists())

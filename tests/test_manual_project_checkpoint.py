@@ -85,7 +85,7 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
     preview = service.preview_restore_checkpoint({"checkpointId": result["id"], "projectRoot": str(project)})
     assert preview["ok"] is True
     restored = service.restore_checkpoint({
-        "checkpointId": result["id"], "projectRoot": str(project), "confirmRestore": True,
+        "checkpointId": result["id"], "projectRoot": str(project), "preview": False,
     })
     assert restored["ok"] is True, restored
     assert restored["commitState"] == "committed"

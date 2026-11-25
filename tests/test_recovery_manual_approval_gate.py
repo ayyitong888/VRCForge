@@ -42,7 +42,7 @@ def test_blocked_zero_effect_restore_requires_new_manual_approval_in_full_auto(
     arguments = {
         "checkpointId": recovery["checkpointId"],
         "recoveryId": recovery["id"],
-        "confirmRestore": True,
+        "preview": False,
     }
 
     requested = service.create_apply_request(

@@ -1930,10 +1930,10 @@ namespace VRCForge.Editor
         {
             if (arguments == null
                 || !(HasExactKeys(arguments,
-                        "backupPath", "backupId", "assetPaths", "confirmRestore",
+                        "backupPath", "backupId", "assetPaths", "preview",
                         "allowProjectMismatch", "allowOverwriteChanged", "refreshAssets")
                     || HasExactKeys(arguments,
-                        "backupPath", "backupId", "assetPaths", "confirmRestore",
+                        "backupPath", "backupId", "assetPaths", "preview",
                         "allowProjectMismatch", "allowOverwriteChanged", "refreshAssets", "backupRoot")))
             {
                 return false;
@@ -1942,7 +1942,7 @@ namespace VRCForge.Editor
                 && HasString(arguments, "backupId")
                 && HasStringArray(arguments, "assetPaths")
                 && ((JArray)arguments["assetPaths"]).Count <= 2000
-                && HasFalseBoolean(arguments, "confirmRestore")
+                && HasTrueBoolean(arguments, "preview")
                 && HasFalseBoolean(arguments, "allowProjectMismatch")
                 && HasFalseBoolean(arguments, "allowOverwriteChanged")
                 && HasFalseBoolean(arguments, "refreshAssets")
@@ -1952,10 +1952,10 @@ namespace VRCForge.Editor
         private static bool HasStrictSetupOutfitPreviewRequest(JObject arguments)
         {
             return arguments != null
-                && HasExactKeys(arguments, "avatarPath", "outfitPath", "confirmSetup", "saveScene")
+                && HasExactKeys(arguments, "avatarPath", "outfitPath", "preview", "saveScene")
                 && HasString(arguments, "avatarPath")
                 && HasNonEmptyString(arguments, "outfitPath")
-                && HasFalseBoolean(arguments, "confirmSetup")
+                && HasTrueBoolean(arguments, "preview")
                 && arguments["saveScene"] != null
                 && arguments["saveScene"].Type == JTokenType.Boolean;
         }

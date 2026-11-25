@@ -714,7 +714,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "vrcforge_restore_checkpoint": {
         "title": "Checkpoint Restore",
-        "inputs": ["Checkpoint id and confirmRestore=true."],
+        "inputs": ["Checkpoint id."],
         "outputs": ["Restore result, cleaned files, and checkpoint metadata."],
         "sideEffects": "restores Assets/Packages/ProjectSettings from a pre-write git checkpoint after approval",
         "tags": ["checkpoint", "restore", "write"],
@@ -722,7 +722,7 @@ BUILTIN_SKILL_OVERRIDES: dict[str, dict[str, Any]] = {
     "vrcforge_resolve_interrupted_apply_recovery": {
         "title": "Resolve Interrupted Apply Recovery",
         "permissionMode": "approval_required",
-        "inputs": ["Recovery id and confirmResolved=true."],
+        "inputs": ["Recovery id."],
         "outputs": ["Resolved recovery record."],
         "sideEffects": "marks a persisted interrupted-write recovery as manually resolved after approval",
         "tags": ["checkpoint", "restore", "crash-recovery", "write"],

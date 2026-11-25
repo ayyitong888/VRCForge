@@ -219,7 +219,7 @@ def test_multi_step_add_outfit_binds_all_journal_ids_and_rollback_preserves_disk
         }
 
     rec.scene_precision_rollback_handler = precision_rollback
-    restored = rec.restore_checkpoint({"checkpointId": ckpt["id"], "confirmRestore": True})
+    restored = rec.restore_checkpoint({"checkpointId": ckpt["id"], "preview": False})
     assert restored["ok"] is True, restored
     assert seen == [(root.resolve(), ["smj_step_inst", "smj_step_unpack", "smj_step_setup"], "core-live-1", "core-live-1")]
     assert restored["status"] == "rolled_back_with_skips"
@@ -232,7 +232,7 @@ def test_multi_step_add_outfit_binds_all_journal_ids_and_rollback_preserves_disk
     assert (root / "Assets" / "Main.unity").read_bytes() == b"original-scene-on-disk"
 
     # Second restore fails closed because one-time rollback point was consumed
-    replay = rec.restore_checkpoint({"checkpointId": ckpt["id"], "confirmRestore": True})
+    replay = rec.restore_checkpoint({"checkpointId": ckpt["id"], "preview": False})
     assert replay["ok"] is False
     assert replay["reasonCode"] == "scene_rollback_already_consumed"
 
@@ -284,7 +284,7 @@ def test_no_time_expiry_and_unity_restart_or_snapshot_lost_fails_closed_without_
         }
 
     rec.scene_precision_rollback_handler = aged_rollback
-    aged_res = rec.restore_checkpoint({"checkpointId": "ckpt_aged_1", "confirmRestore": True})
+    aged_res = rec.restore_checkpoint({"checkpointId": "ckpt_aged_1", "preview": False})
     assert aged_res["ok"] is True, aged_res
     assert seen_tokens == ["sess-aged-1"]
 
@@ -319,7 +319,7 @@ def test_no_time_expiry_and_unity_restart_or_snapshot_lost_fails_closed_without_
         "mutationStarted": False,
         "sceneSaved": False,
     }
-    lost_res = rec.restore_checkpoint({"checkpointId": "ckpt_lost_1", "confirmRestore": True})
+    lost_res = rec.restore_checkpoint({"checkpointId": "ckpt_lost_1", "preview": False})
     assert lost_res["ok"] is False
     assert lost_res["status"] == "not_executed"
     assert lost_res["reason"] == "快照已丢失"

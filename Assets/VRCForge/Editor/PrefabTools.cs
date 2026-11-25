@@ -35,8 +35,8 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional subset of asset paths to restore from the manifest.", IsRequired = false)]
             public List<string> assetPaths { get; set; } = new List<string>();
 
-            [VRCForgeInput("Must be true to actually copy files. False returns a restore preview.", IsRequired = false)]
-            public bool? confirmRestore { get; set; } = false;
+            [VRCForgeInput("Return the planned changes without copying files.", IsRequired = false)]
+            public bool? preview { get; set; } = true;
 
             [VRCForgeInput("Allow restore when the project identity does not match the backup manifest.", IsRequired = false)]
             public bool? allowProjectMismatch { get; set; } = false;
@@ -216,7 +216,7 @@ namespace VRCForge.Editor
                 });
             }
 
-            var confirmed = parameters.confirmRestore ?? false;
+            var confirmed = parameters.preview == false;
             if (confirmed)
             {
                 var recoveryPath = Path.Combine(backupPath, ".restore-" + Guid.NewGuid().ToString("N"));
@@ -340,7 +340,7 @@ namespace VRCForge.Editor
             }
             else
             {
-                warnings.Add("Restore preview only. Set confirmRestore=true to copy the planned files.");
+                warnings.Add("Restore preview only. Apply the approved restore with preview=false.");
             }
 
             return BuildPayload(manifest, manifestPath, backupPath, projectMatches, confirmed, planned, restored, skipped, warnings);

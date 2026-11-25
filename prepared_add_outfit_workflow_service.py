@@ -387,7 +387,7 @@ class PreparedAddOutfitStateBuilder:
                 **project_params,
                 "avatarPath": avatar["gameObjectPath"],
                 "outfitPath": outfit_path,
-                "confirmSetup": True,
+                "preview": False,
                 "saveScene": _workflow_bool(
                     normalized, ("save_scene", "saveScene"), False
                 ),

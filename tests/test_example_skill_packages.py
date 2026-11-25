@@ -359,7 +359,7 @@ def test_example_skill_package_trust_import_execute_and_audit(
         assert calls[0]["arguments"] == request_arguments
         assert (project / "Assets" / "example.txt").read_text(encoding="utf-8") == f"changed by {target_tool}"
         restored = gateway.checkpoint_recovery.restore_checkpoint(
-            {"checkpointId": applied["checkpoint"]["id"], "confirmRestore": True}
+            {"checkpointId": applied["checkpoint"]["id"], "preview": False}
         )
         assert restored["ok"] is True
         assert (project / "Assets" / "example.txt").read_text(encoding="utf-8") == "example"

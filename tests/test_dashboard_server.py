@@ -11942,7 +11942,6 @@ class DashboardServerTests(unittest.TestCase):
                 "orderValues": "3, 1, 2",
                 "deleteObjects": "true",
                 "deleteGeneratedAssets": "false",
-                "confirmDeleteWardrobe": "true",
             },
             preview=False,
         )
@@ -11952,7 +11951,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(request["orderValues"], [3, 1, 2])
         self.assertTrue(request["deleteObjects"])
         self.assertFalse(request["deleteGeneratedAssets"])
-        self.assertTrue(request["confirmDeleteWardrobe"])
+        self.assertNotIn("confirmDeleteWardrobe", request)
         self.assertFalse(request["preview"])
 
     @patch("dashboard_server.invoke_unity_mcp")
@@ -12100,7 +12099,7 @@ class DashboardServerTests(unittest.TestCase):
 
                 restored = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.restore_checkpoint({
                     "checkpointId": checkpoint_id,
-                    "confirmRestore": True,
+                    "preview": False,
                 })
                 self.assertTrue(restored["ok"], restored)
                 self.assertFalse((project / "Assets" / "generated.txt").exists())
@@ -12164,7 +12163,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(any("existing.txt" in item for item in preview["changedFiles"]))
             self.assertTrue(any("generated.txt" in item for item in preview["changedFiles"]))
 
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint_id, "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint_id, "preview": False})
             self.assertTrue(restored["ok"])
             self.assertEqual(existing.read_text(encoding="utf-8"), "before")
             self.assertFalse((project / "Assets" / "generated.txt").exists())
@@ -12247,7 +12246,7 @@ class DashboardServerTests(unittest.TestCase):
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
             restored = gateway.checkpoint_recovery.restore_checkpoint(
-                {"checkpointId": applied["checkpoint"]["id"], "confirmRestore": True}
+                {"checkpointId": applied["checkpoint"]["id"], "preview": False}
             )
 
             self.assertTrue(restored["ok"], restored)
@@ -12306,7 +12305,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(created_scene.is_file())
 
             restored = gateway.checkpoint_recovery.restore_checkpoint(
-                {"checkpointId": applied["checkpoint"]["id"], "confirmRestore": True}
+                {"checkpointId": applied["checkpoint"]["id"], "preview": False}
             )
 
             self.assertTrue(restored["ok"], restored)
@@ -12360,7 +12359,7 @@ class DashboardServerTests(unittest.TestCase):
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
             restored = gateway.checkpoint_recovery.restore_checkpoint(
-                {"checkpointId": applied["checkpoint"]["id"], "confirmRestore": True}
+                {"checkpointId": applied["checkpoint"]["id"], "preview": False}
             )
 
             self.assertFalse(restored["ok"])
@@ -12397,7 +12396,7 @@ class DashboardServerTests(unittest.TestCase):
             )
 
             preview = gateway.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "preview": False})
 
             self.assertFalse(preview["ok"])
             self.assertEqual(preview["reasonCode"], "checkpoint_archive_metadata_invalid")
@@ -12430,7 +12429,7 @@ class DashboardServerTests(unittest.TestCase):
             )
 
             preview = gateway.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "preview": False})
 
             self.assertFalse(preview["ok"])
             self.assertEqual(preview["reasonCode"], "checkpoint_archive_metadata_invalid")
@@ -12530,7 +12529,7 @@ class DashboardServerTests(unittest.TestCase):
             preview_frameworks = preview_checks["packages_manifest"]["frameworkPackages"]["packages"]
             self.assertTrue(preview_frameworks["vrcfury"]["detected"])
 
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": applied["checkpoint"]["id"], "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": applied["checkpoint"]["id"], "preview": False})
 
             self.assertTrue(restored["ok"])
             self.assertEqual(scene.read_text(encoding="utf-8"), "before scene with MA component")
@@ -12666,7 +12665,7 @@ class DashboardServerTests(unittest.TestCase):
             restored = gateway.checkpoint_recovery.restore_checkpoint(
                 {
                     "checkpointId": checkpoint["id"],
-                    "confirmRestore": True,
+                    "preview": False,
                     "currentStateDigest": preview["currentStateDigest"],
                 }
             )
@@ -12714,7 +12713,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(applied["checkpoint"]["ok"])
             self.assertEqual(applied["approval"]["checkpoint"]["id"], applied["checkpoint"]["id"])
 
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": applied["checkpoint"]["id"], "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": applied["checkpoint"]["id"], "preview": False})
             self.assertTrue(restored["ok"])
             self.assertFalse((project / "Assets" / "generated-before-fail.txt").exists())
 
@@ -12857,7 +12856,7 @@ class DashboardServerTests(unittest.TestCase):
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
             self.assertTrue(applied["ok"])
-            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": applied["checkpoint"]["id"], "confirmRestore": True})
+            restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": applied["checkpoint"]["id"], "preview": False})
 
             self.assertFalse(restored["ok"])
             self.assertTrue(restored["restored"])
@@ -13390,7 +13389,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         _settings, tool_name, arguments = mock_invoke.call_args.args
         self.assertEqual(tool_name, "vrc_setup_outfit")
-        self.assertFalse(arguments["confirmSetup"])
+        self.assertTrue(arguments["preview"])
         self.assertEqual(mock_invoke.call_args.kwargs.get("execution_context"), {"lane": "app_preview"})
 
     def test_setup_outfit_uses_modular_avatar_public_api(self) -> None:
@@ -13489,7 +13488,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["status"], "completed")
         self.assertEqual([call.args[2] for call in mock_invoke.call_args_list], [
-            {"avatarPath": "Avatar", "outfitPath": "Avatar/Hoodie", "confirmSetup": True, "saveScene": True},
+            {"avatarPath": "Avatar", "outfitPath": "Avatar/Hoodie", "preview": False, "saveScene": True},
             {"jobId": "job-1"},
             {"jobId": "job-1"},
         ])
@@ -18095,7 +18094,7 @@ namespace VRCForge.Editor
         self.assertTrue(result["ok"])
         _settings, tool_name, arguments = mock_invoke_unity_mcp.call_args.args
         self.assertEqual(tool_name, "vrc_restore_safe_backup")
-        self.assertFalse(arguments["confirmRestore"])
+        self.assertTrue(arguments["preview"])
         self.assertEqual(mock_invoke_unity_mcp.call_args.kwargs["execution_context"], {"lane": "app_preview"})
 
     @patch("dashboard_server.invoke_unity_mcp")

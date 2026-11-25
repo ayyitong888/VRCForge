@@ -57,7 +57,7 @@ def test_dashboard_restore_uses_disk_only_after_proving_editor_closed(tmp_path, 
     assert len(preview["changedFiles"]) == 2
 
     result = service.restore_checkpoint({
-        "checkpointId": checkpoint["id"], "confirmRestore": True,
+        "checkpointId": checkpoint["id"], "preview": False,
     })
 
     assert result["ok"] is True, result
@@ -95,7 +95,7 @@ def test_dashboard_restore_does_not_treat_unknown_unity_process_as_offline(tmp_p
     changed.write_text("preserve while editor ownership is unknown", encoding="utf-8")
 
     result = service.restore_checkpoint({
-        "checkpointId": checkpoint["id"], "confirmRestore": True,
+        "checkpointId": checkpoint["id"], "preview": False,
     })
 
     assert result["ok"] is False

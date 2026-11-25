@@ -479,7 +479,7 @@ def test_restore_guard_covers_prepare_restore_cleanup_and_reload(fixture, monkey
     if strategy in {"git", "archive"}:
         owner.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files=None: mutation()
         owner.checkpoint_restore_handler = lambda _root, _ctx: mutation()
-    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "confirmRestore": True})["ok"] is True
+    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False})["ok"] is True
     assert events[-1] == (str(project), "vrcforge_restore_checkpoint:finished")
     assert len([event for _root, event in events if event.endswith(":starting")]) == 1
 
@@ -500,7 +500,7 @@ def test_unknown_git_restore_scope_invalidates_all_projects(fixture, monkeypatch
         return {"ok": False, "stdout": "", "stderr": "", "error": "restore failed"}
 
     owner._ports = replace(owner._ports, run_git=run_git)
-    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "confirmRestore": True})["ok"] is False
+    assert owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False})["ok"] is False
     assert events[-1] == ("", "vrcforge_restore_checkpoint:finished")
 
 
@@ -516,5 +516,5 @@ def test_restore_invalidation_failure_is_not_swallowed_by_prepare(fixture, monke
     owner.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files=None: pytest.fail("prepare executed")
     owner.checkpoint_restore_handler = lambda _root, _ctx: pytest.fail("reload executed")
     with pytest.raises(RuntimeError, match="restore invalidation unavailable"):
-        owner.restore_checkpoint({"checkpointId": "checkpoint", "confirmRestore": True})
+        owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False})
     assert events == [(str(fixture[2]), "vrcforge_restore_checkpoint:starting")]

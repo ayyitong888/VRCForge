@@ -128,8 +128,6 @@ def _legacy_manage_wardrobe_request(
         ("deactivateObjects", "deactivateObjects", True),
         ("delete_generated_assets", "deleteGeneratedAssets", False),
         ("deleteGeneratedAssets", "deleteGeneratedAssets", False),
-        ("confirm_delete_wardrobe", "confirmDeleteWardrobe", False),
-        ("confirmDeleteWardrobe", "confirmDeleteWardrobe", False),
     ):
         if params.get(source_key) is not None:
             request[target_key] = _legacy_manage_bool(
@@ -520,8 +518,6 @@ def test_manage_wardrobe_randomized_legacy_builder_and_plan_parity() -> None:
         "deactivateObjects",
         "delete_generated_assets",
         "deleteGeneratedAssets",
-        "confirm_delete_wardrobe",
-        "confirmDeleteWardrobe",
     )
     int_list_keys = (
         "order_values",
@@ -1038,4 +1034,4 @@ def test_restore_plan_is_confirmation_bound_and_does_not_retain_caller_mutabilit
     paths = ["Assets/A.prefab"]
     plan = build_workflow_execution_plan("vrcforge_restore_safe_backup", {"backupId": "b1", "assetPaths": paths})
     paths.append("Assets/other.prefab")
-    assert plan == [("vrc_restore_safe_backup", {"backupPath": "", "backupId": "b1", "assetPaths": ["Assets/A.prefab"], "confirmRestore": True, "allowProjectMismatch": False, "allowOverwriteChanged": False, "refreshAssets": True})]
+    assert plan == [("vrc_restore_safe_backup", {"backupPath": "", "backupId": "b1", "assetPaths": ["Assets/A.prefab"], "preview": False, "allowProjectMismatch": False, "allowOverwriteChanged": False, "refreshAssets": True})]

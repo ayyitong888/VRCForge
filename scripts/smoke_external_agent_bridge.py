@@ -464,7 +464,7 @@ class ExternalAgentBridgeSmoke:
             "vrcforge_restore_checkpoint",
             {
                 "checkpointId": self.checkpoint_id,
-                "confirmRestore": True,
+                "preview": False,
                 "projectRoot": project_root,
             },
         )
@@ -489,7 +489,7 @@ class ExternalAgentBridgeSmoke:
             "vrcforge_restore_checkpoint",
             {
                 "checkpointId": self.checkpoint_id,
-                "confirmRestore": True,
+                "preview": False,
                 "projectRoot": project_root,
                 "confirmation": rollback_confirmation,
             },
@@ -652,7 +652,7 @@ class ExternalAgentBridgeSmoke:
             project_root = self.live_project_root or self.resolve_project_root()
             request = self.mcp_call_tool(
                 "vrcforge_restore_checkpoint",
-                {"checkpointId": self.checkpoint_id, "confirmRestore": True, "projectRoot": project_root},
+                {"checkpointId": self.checkpoint_id, "preview": False, "projectRoot": project_root},
             )
             confirmation = ensure_dict(request.get("confirmation"))
             if confirmation.get("operationId"):
@@ -660,7 +660,7 @@ class ExternalAgentBridgeSmoke:
                     "vrcforge_restore_checkpoint",
                     {
                         "checkpointId": self.checkpoint_id,
-                        "confirmRestore": True,
+                        "preview": False,
                         "projectRoot": project_root,
                         "confirmation": confirmation,
                     },

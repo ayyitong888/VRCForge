@@ -68,7 +68,7 @@ try {
     const calls = await page.evaluate(c => window.calls.filter(x=>x.command===c),command);
     assert.equal(calls.length,1,command);
     if (command === "update_adjustment_checkpoint") assert.equal(calls[0].request.body.label,"Face B");
-    if (command === "resolve_interrupted_apply_recovery") assert.equal(calls[0].request.confirmResolved,true);
+    if (command === "resolve_interrupted_apply_recovery") assert.equal(calls[0].request.preview,false);
     if (command === "fix_doctor_check") assert.equal(calls[0].request.mode,"force");
   }
   assert.deepEqual(errors, []);

@@ -2173,7 +2173,7 @@ def test_external_restore_requires_external_user_confirmation_then_executes(tmp_
         lambda args: executed.append(args) or {"ok": True, "restored": True},
     )
     app = create_agent_mcp_app(gateway)
-    arguments = {"checkpointId": "ckpt_external", "confirmRestore": True}
+    arguments = {"checkpointId": "ckpt_external", "preview": False}
     first = _external_mcp_call(
         app,
         "tools/call",
@@ -2883,7 +2883,7 @@ def test_full_permission_never_auto_executes_checkpoint_restore(
             "target_tool": "vrcforge_restore_checkpoint",
             "arguments": {
                 "checkpointId": "ckpt_test",
-                "confirmRestore": True,
+                "preview": False,
             },
             "reason": "Agent proposed recovery.",
         }
@@ -3108,7 +3108,7 @@ def test_project_chat_checkpoint_covers_exact_store_and_restores_it(tmp_path: Pa
     quarantine.write_bytes(original)
 
     preview = gateway.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})
-    restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "confirmRestore": True})
+    restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "preview": False})
 
     assert preview["ok"] is True
     assert preview["changedFiles"] == ["D\t.vrcforge/chat-transcripts.json"]
@@ -3134,7 +3134,7 @@ def test_project_chat_checkpoint_restore_recreates_missing_parent(tmp_path: Path
 
     shutil.rmtree(project / ".vrcforge")
     preview = gateway.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})
-    restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "confirmRestore": True})
+    restored = gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "preview": False})
 
     assert preview["ok"] is True
     assert preview["changedFiles"] == ["D\t.vrcforge/chat-transcripts.json"]
@@ -3165,7 +3165,7 @@ def test_project_chat_checkpoint_restore_uses_bound_writer_lock(tmp_path: Path) 
     outcome: dict[str, object] = {}
 
     def restore() -> None:
-        outcome.update(gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "confirmRestore": True}))
+        outcome.update(gateway.checkpoint_recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "preview": False}))
         finished.set()
 
     with writer_lock:

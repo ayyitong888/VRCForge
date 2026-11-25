@@ -826,7 +826,7 @@ def test_restore_backup_preview_is_managed_only_and_requires_the_canonical_no_wr
         "backupPath",
         "backupId",
         "assetPaths",
-        "confirmRestore",
+        "preview",
         "allowProjectMismatch",
         "allowOverwriteChanged",
         "refreshAssets",
@@ -835,7 +835,7 @@ def test_restore_backup_preview_is_managed_only_and_requires_the_canonical_no_wr
         assert f'"{field_name}"' in predicate
     assert "HasStringArray(arguments, \"assetPaths\")" in predicate
     assert "((JArray)arguments[\"assetPaths\"]).Count <= 2000" in predicate
-    assert "HasFalseBoolean(arguments, \"confirmRestore\")" in predicate
+    assert "HasTrueBoolean(arguments, \"preview\")" in predicate
     assert "HasFalseBoolean(arguments, \"allowProjectMismatch\")" in predicate
     assert "HasFalseBoolean(arguments, \"allowOverwriteChanged\")" in predicate
     assert "HasFalseBoolean(arguments, \"refreshAssets\")" in predicate
@@ -846,9 +846,9 @@ def test_setup_outfit_preview_is_managed_only_and_requires_confirm_false() -> No
     predicate_start = SERVER.index("private static bool HasStrictSetupOutfitPreviewRequest")
     predicate_end = SERVER.index("private static bool HasExplicitPreviewRequest", predicate_start)
     predicate = SERVER[predicate_start:predicate_end]
-    assert 'HasExactKeys(arguments, "avatarPath", "outfitPath", "confirmSetup", "saveScene")' in predicate
+    assert 'HasExactKeys(arguments, "avatarPath", "outfitPath", "preview", "saveScene")' in predicate
     assert 'HasNonEmptyString(arguments, "outfitPath")' in predicate
-    assert 'HasFalseBoolean(arguments, "confirmSetup")' in predicate
+    assert 'HasTrueBoolean(arguments, "preview")' in predicate
     assert 'arguments["saveScene"].Type == JTokenType.Boolean' in predicate
     assert "HasAllowedPreviewRequest(pending.ToolName, pending.Arguments)" in SERVER
     assert "IsStrictNoWritePayloadRead(toolName, arguments)" in SERVER

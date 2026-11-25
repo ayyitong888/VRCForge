@@ -44,7 +44,7 @@ def test_restore_prepare_receives_checkpoint_scope(tmp_path, incident, exact, pr
     owner.checkpoint_restore_prepare_handler = prepare
     owner.checkpoint_restore_handler = lambda _root, _context: {"ok": True}
     result = owner.restore_checkpoint({
-        "checkpointId": checkpoint["id"], "confirmRestore": True,
+        "checkpointId": checkpoint["id"], "preview": False,
         # Public JSON must not narrow the trusted footprint or fake preparation.
         "checkpoint_files": [], "archiveFiles": ["Assets/Unrelated.shader"],
         "_restorePrepareForRecovery": {"ok": True},

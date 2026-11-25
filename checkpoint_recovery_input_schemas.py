@@ -51,10 +51,8 @@ INTERRUPTED_APPLY_RESOLVE_INPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         **INTERRUPTED_APPLY_SELECTOR_PROPERTIES,
-        "confirmResolved": {"type": "boolean", "const": True, "description": "Explicit confirmation that the interrupted write was handled."},
-        "confirm_resolved": {"type": "boolean", "const": True, "description": "Compatibility alias for confirmResolved."},
+        "preview": {"type": "boolean"},
         "note": {"type": "string", "maxLength": 2000},
         "reason": {"type": "string", "maxLength": 2000},
     },
-    "anyOf": [{"required": ["confirmResolved"]}, {"required": ["confirm_resolved"]}],
 }

@@ -103,7 +103,7 @@ def _installation(root, *, unpack=False):
             "targetGlobalObjectId":"",
         }))
     calls.append(("vrc_setup_outfit", {"projectPath":str(root), "avatarPath":"Avatar", "outfitPath":"Avatar/Outfit",
-        "confirmSetup":True, "saveScene":True, "targetGlobalObjectId":""}))
+        "preview":False, "saveScene":True, "targetGlobalObjectId":""}))
     evidence = {"schema":"vrcforge.prepared-add-outfit.v1", "projectIdentity":{"projectPath":str(root)},
         "readFacts":{"asset":asset,"avatar":deepcopy(owner),"parent":deepcopy(owner),"outfitPath":"Avatar/Outfit"},
         "manageWardrobe":False, "setupOutfit":True, "unpackPrefab":unpack, "outfitName":"Outfit"}

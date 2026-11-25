@@ -20,7 +20,7 @@ def ports(tmp_path,monkeypatch):
  return records,finish,write,preview
 
 def call(name,args):
- if name==TOOLS[0]:return d.AGENT_GATEWAY._write_handlers[name].handler({'confirmResolved':True,**args})
+ if name==TOOLS[0]:return d.AGENT_GATEWAY._write_handlers[name].handler({'preview':False,**args})
  return d.AGENT_GATEWAY._tools[name].handler(args)
 
 @pytest.mark.parametrize('name',TOOLS)

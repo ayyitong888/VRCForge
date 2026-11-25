@@ -843,8 +843,6 @@ def build_manage_wardrobe_request(
         ("deactivateObjects", "deactivateObjects", True),
         ("delete_generated_assets", "deleteGeneratedAssets", False),
         ("deleteGeneratedAssets", "deleteGeneratedAssets", False),
-        ("confirm_delete_wardrobe", "confirmDeleteWardrobe", False),
-        ("confirmDeleteWardrobe", "confirmDeleteWardrobe", False),
     ):
         if params.get(source_key) is not None:
             request[target_key] = _coerce_wardrobe_gateway_bool(
@@ -2055,7 +2053,7 @@ def build_setup_outfit_request(
         "outfitPath": str(
             params.get("outfit_path") or params.get("outfitPath") or ""
         ).strip(),
-        "confirmSetup": confirm,
+        "preview": not confirm,
         "saveScene": bool(params.get("save_scene", params.get("saveScene", False))),
     }
 

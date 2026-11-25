@@ -19,17 +19,17 @@ def test_restore_checkpoint_registered_schema_exposes_real_arguments(descriptors
     gateway, catalog = descriptors
     name = "vrcforge_restore_checkpoint"
     schema = catalog[name]["inputSchema"]
-    assert {"checkpointId", "checkpoint_id", "confirmRestore", "confirm_restore"} <= schema["properties"].keys()
+    assert {"checkpointId", "checkpoint_id", "preview"} <= schema["properties"].keys()
     assert schema == gateway.shared_agent_tool_descriptor(name, write=True)["inputSchema"]
     validator = Draft202012Validator(schema)
     for payload in [
-        {"checkpointId": "retained-id", "confirmRestore": True},
-        {"checkpoint_id": "retained-id", "confirm_restore": True},
-        {"checkpointId": "retained-id", "confirmRestore": False, "confirm_restore": True},
-        {"checkpointId": "retained-id", "checkpoint_id": "", "confirmRestore": True},
+        {"checkpointId": "retained-id"},
+        {"checkpoint_id": "retained-id", "preview": True},
+        {"checkpointId": "retained-id", "preview": False},
+        {"checkpointId": "retained-id", "checkpoint_id": "", "preview": False},
     ]:
         validator.validate(payload)
-    for payload in [{}, {"checkpointId": "retained-id"}, {"checkpointId": "retained-id", "confirmRestore": False}]:
+    for payload in [{}, {"checkpointId": "retained-id", "preview": "false"}]:
         assert list(validator.iter_errors(payload))
     assert "projectPath" not in schema.get("required", [])
 

@@ -81,7 +81,7 @@ class AgentRepairJourneyTests(unittest.TestCase):
             request = gateway.approval_transactions.create_apply_request(
                 {
                     "target_tool": "vrcforge_resolve_interrupted_apply_recovery",
-                    "arguments": {"recoveryId": recovery["id"], "confirmResolved": True},
+                    "arguments": {"recoveryId": recovery["id"], "preview": False},
                 },
                 internal_wrapper=True,
             )

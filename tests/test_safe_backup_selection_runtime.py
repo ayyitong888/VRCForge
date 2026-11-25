@@ -36,16 +36,16 @@ static void Main(string[] args){
  System.IO.File.WriteAllText(System.IO.Path.Combine(backup,"backup.json"),manifest.ToString());
  foreach(var confirm in new[]{false,true})foreach(var mixed in new[]{false,true}){
   var paths=mixed?new[]{"Assets/file.asset","Assets/missing.asset"}:new[]{"Assets/missing.asset"};
-  var result=(VRCForge.Core.MCP.VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,assetPaths=paths,confirmRestore=confirm,allowOverwriteChanged=true,refreshAssets=false}));
+  var result=(VRCForge.Core.MCP.VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,assetPaths=paths,preview=!confirm,allowOverwriteChanged=true,refreshAssets=false}));
   System.Console.WriteLine("missing "+result.ToStructuredContent().ToString(Newtonsoft.Json.Formatting.None));
   if(System.IO.File.ReadAllText(target)!="original")throw new System.Exception("A rejected selection copied an earlier valid file.");
   if(System.IO.Directory.GetDirectories(backup,".restore-*").Length!=0)throw new System.Exception("A rejected selection created recovery artifacts.");
  }
  foreach(var path in new[]{"Assets/file.asset","Assets"}){
-  var result=(VRCForge.Core.MCP.VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,assetPaths=new[]{path},confirmRestore=false,allowOverwriteChanged=true,refreshAssets=false}));
+  var result=(VRCForge.Core.MCP.VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,assetPaths=new[]{path},preview=true,allowOverwriteChanged=true,refreshAssets=false}));
   System.Console.WriteLine("valid "+result.ToStructuredContent().ToString(Newtonsoft.Json.Formatting.None));
  }
- var all=(VRCForge.Core.MCP.VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,confirmRestore=false,allowOverwriteChanged=true,refreshAssets=false}));
+ var all=(VRCForge.Core.MCP.VRCForgeToolResult)PrefabTools.HandleCommand(Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,preview=true,allowOverwriteChanged=true,refreshAssets=false}));
  System.Console.WriteLine("valid "+all.ToStructuredContent().ToString(Newtonsoft.Json.Formatting.None));
  foreach(Newtonsoft.Json.Linq.JObject request in Newtonsoft.Json.Linq.JArray.Parse(System.IO.File.ReadAllText(args[1]))){
   request["backupPath"]=backup;
@@ -60,7 +60,7 @@ static void Main(string[] args){
  System.IO.File.WriteAllText(System.IO.Path.Combine(backup,"backup.json"),manifest.ToString());
  System.IO.File.Delete(System.IO.Path.Combine(backup,"file.asset"));
  foreach(var confirm in new[]{false,true})foreach(var mode in new[]{"single","mixed","folder","all"}){
-  var request=Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,confirmRestore=confirm,allowOverwriteChanged=true,refreshAssets=false});
+  var request=Newtonsoft.Json.Linq.JObject.FromObject(new{backupPath=backup,preview=!confirm,allowOverwriteChanged=true,refreshAssets=false});
   if(mode=="single")request["assetPaths"]=new Newtonsoft.Json.Linq.JArray("Assets/file.asset");
   if(mode=="mixed")request["assetPaths"]=new Newtonsoft.Json.Linq.JArray("Assets/first.asset","Assets/file.asset");
   if(mode=="folder")request["assetPaths"]=new Newtonsoft.Json.Linq.JArray("Assets");

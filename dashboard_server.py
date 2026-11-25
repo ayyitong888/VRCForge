@@ -4555,7 +4555,7 @@ async def app_request_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
     if not preview.get("ok"):
         raise HTTPException(status_code=400, detail=preview.get("error") or "Checkpoint is not restorable.")
     checkpoint = ensure_dict(preview.get("checkpoint"))
-    arguments = {"checkpointId": checkpoint_id, "confirmRestore": True}
+    arguments = {"checkpointId": checkpoint_id, "preview": False}
     if preview.get("currentStateDigest"):
         arguments["currentStateDigest"] = str(preview["currentStateDigest"])
     if checkpoint.get("projectRoot"):
@@ -4600,7 +4600,7 @@ async def app_request_restore_interrupted_apply_recovery(recovery_id: str) -> di
     checkpoint_id = str(checkpoint.get("id") or "")
     if not checkpoint_id:
         raise HTTPException(status_code=400, detail="Interrupted apply recovery has no restorable checkpoint.")
-    arguments = {"checkpointId": checkpoint_id, "confirmRestore": True}
+    arguments = {"checkpointId": checkpoint_id, "preview": False}
     checkpoint_preview = ensure_dict(preview.get("checkpointPreview"))
     if checkpoint_preview.get("currentStateDigest"):
         arguments["currentStateDigest"] = str(
@@ -4634,8 +4634,6 @@ async def app_request_resolve_interrupted_apply_recovery(
 ) -> dict[str, Any]:
     arguments = request.model_dump(by_alias=True, exclude_none=True)
     arguments["recoveryId"] = recovery_id
-    if arguments.get("confirmResolved") is not True:
-        raise HTTPException(status_code=400, detail="confirmResolved=true is required.")
     try:
         payload = AGENT_GATEWAY.approval_transactions.create_apply_request(
             {
@@ -4765,7 +4763,7 @@ async def app_apply_adjustment_checkpoint(entry_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=preview.get("error") or "Adjustment checkpoint is not restorable.")
     checkpoint = ensure_dict(preview.get("checkpoint"))
     checkpoint_id = str(checkpoint.get("id") or "")
-    arguments = {"checkpointId": checkpoint_id, "confirmRestore": True}
+    arguments = {"checkpointId": checkpoint_id, "preview": False}
     if checkpoint.get("projectRoot"):
         arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
     try:
@@ -4799,7 +4797,7 @@ async def app_request_restore_adjustment_checkpoint(entry_id: str) -> dict[str, 
         raise HTTPException(status_code=400, detail=preview.get("error") or "Adjustment checkpoint is not restorable.")
     checkpoint = ensure_dict(preview.get("checkpoint"))
     checkpoint_id = str(checkpoint.get("id") or "")
-    arguments = {"checkpointId": checkpoint_id, "confirmRestore": True}
+    arguments = {"checkpointId": checkpoint_id, "preview": False}
     if checkpoint.get("projectRoot"):
         arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
     try:
@@ -25074,7 +25072,7 @@ def build_safe_backup_restore_request(params: dict[str, Any], confirm: bool) -> 
         "backupPath": str(params.get("backup_path") or params.get("backupPath") or "").strip(),
         "backupId": str(params.get("backup_id") or params.get("backupId") or "").strip(),
         "assetPaths": list(asset_paths),
-        "confirmRestore": confirm,
+        "preview": not confirm,
         "allowProjectMismatch": bool(params.get("allow_project_mismatch") or params.get("allowProjectMismatch") or False),
         "allowOverwriteChanged": bool(params.get("allow_overwrite_changed") or params.get("allowOverwriteChanged") or False),
         "refreshAssets": confirm,

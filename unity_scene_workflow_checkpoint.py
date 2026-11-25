@@ -93,7 +93,7 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
             not isinstance(calls[-1][1].get("saveScene"), bool)
             or calls[-1][1] != {
                 "projectPath": project, "avatarPath": owner["gameObjectPath"],
-                "outfitPath": facts["outfitPath"], "confirmSetup": True,
+                "outfitPath": facts["outfitPath"], "preview": False,
                 "saveScene": calls[-1][1]["saveScene"],
                 "targetGlobalObjectId": "",
             }

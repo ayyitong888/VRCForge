@@ -273,7 +273,7 @@ export function useCheckpointWorkspaceController({
     setError("");
     try {
       const payload = await resolveInterruptedApplyRecovery(endpoint, recoveryId, {
-        confirmResolved: true,
+        preview: false,
         note: "Resolved from the desktop Checkpoints view.",
       });
       if (payload.status === "pending" || payload.status === "pending_approval") {

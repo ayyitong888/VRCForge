@@ -20,7 +20,7 @@ def test_explicit_conflicting_project_is_rejected_before_checkpoint_io(tmp_path,
     service._append_checkpoint(checkpoint)
     assert service._load_checkpoint(checkpoint["id"]) is not None
     target.write_bytes(b"current")
-    arguments = {"checkpointId": checkpoint["id"], field: str(tmp_path / "different"), "confirmRestore": True}
+    arguments = {"checkpointId": checkpoint["id"], field: str(tmp_path / "different"), "preview": False}
     result = (service.preview_restore_checkpoint(arguments) if operation == "preview"
               else service.restore_checkpoint(arguments))
     assert result["ok"] is False
@@ -37,7 +37,7 @@ def test_checkpoint_project_constraint_does_not_require_a_live_editor_binding():
     write = canonical_unity_write_tool_input_schema("vrcforge_restore_checkpoint")
     for extra in ({}, {"projectPath": "D:/Expected"}):
         Draft202012Validator(read).validate({"checkpointId": "retained", **extra})
-        Draft202012Validator(write).validate({"checkpointId": "retained", "confirmRestore": True, **extra})
+        Draft202012Validator(write).validate({"checkpointId": "retained", "preview": False, **extra})
 
 
 def test_checkpoint_id_remains_unambiguous_after_multiple_project_scopes(tmp_path):

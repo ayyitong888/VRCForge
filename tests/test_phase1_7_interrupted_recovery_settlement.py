@@ -319,7 +319,7 @@ def test_undetermined_probe_and_rollback_failure_flag_attention_without_blocking
     gateway.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, **_kw: {"ok": True, "scenes": []}
     gateway.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _ctx: {"ok": False, "error": "Reload failed"}
     restore_res = gateway.checkpoint_recovery.restore_checkpoint(
-        {"checkpointId": rollback_rec["checkpointId"], "recoveryId": rollback_rec["id"], "confirmRestore": True}
+        {"checkpointId": rollback_rec["checkpointId"], "recoveryId": rollback_rec["id"], "preview": False}
     )
     assert restore_res["ok"] is False
     updated_rec = gateway.checkpoint_recovery._select_apply_recovery({"recoveryId": rollback_rec["id"]})

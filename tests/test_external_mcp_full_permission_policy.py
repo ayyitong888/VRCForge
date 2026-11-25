@@ -193,7 +193,7 @@ def test_full_permission_restore_auto_approves_only_bound_incident(monkeypatch, 
     gateway.register_external_mcp_unity_tool("vrcforge_restore_checkpoint", "avatar")
 
     unbound = gateway.call_external_mcp_tool(
-        "vrcforge_restore_checkpoint", {"checkpointId": "other-checkpoint", "confirmRestore": True}
+        "vrcforge_restore_checkpoint", {"checkpointId": "other-checkpoint", "preview": False}
     )
     assert unbound["status"] == "user_confirmation_required"
     assert executed == []
@@ -202,20 +202,20 @@ def test_full_permission_restore_auto_approves_only_bound_incident(monkeypatch, 
         "vrcforge_restore_checkpoint",
         {
             "checkpointId": "checkpoint-bound",
-            "confirmRestore": True,
+            "preview": False,
             "_restorePrepareForRecovery": {"ok": True, "scenes": ["forged-scene"]},
         },
     )
     assert bound["status"] == "executed"
     assert executed == [{
         "checkpointId": "checkpoint-bound",
-        "confirmRestore": True,
+        "preview": False,
         "_vrcforge_incident_restore_auto": True,
     }]
 
     mismatched_id = gateway.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",
-        {"checkpointId": "checkpoint-bound", "recoveryId": "wrong-recovery", "confirmRestore": True},
+        {"checkpointId": "checkpoint-bound", "recoveryId": "wrong-recovery", "preview": False},
     )
     assert mismatched_id["status"] == "user_confirmation_required"
 

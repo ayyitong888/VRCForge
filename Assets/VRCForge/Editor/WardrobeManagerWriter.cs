@@ -97,8 +97,6 @@ namespace VRCForge.Editor
             public bool? deactivateObjects { get; set; }
             [VRCForgeInput("Delete generated clip assets where safe.", IsRequired = false)]
             public bool? deleteGeneratedAssets { get; set; } = false;
-            [VRCForgeInput("Required acknowledgement for delete_wardrobe.", IsRequired = false)]
-            public bool? confirmDeleteWardrobe { get; set; } = false;
             [VRCForgeInput("Assets-relative output root for newly generated wardrobe menus; defaults to the avatar's generated Wardrobe directory.", IsRequired = false)]
             public string assetDir { get; set; } = "";
         }
@@ -121,7 +119,6 @@ namespace VRCForge.Editor
                 var deleteObjects = @params["deleteObjects"]?.Value<bool?>() ?? false;
                 var deactivateObjects = @params["deactivateObjects"]?.Value<bool?>() ?? action == "remove_outfit";
                 var deleteGeneratedAssets = @params["deleteGeneratedAssets"]?.Value<bool?>() ?? false;
-                var confirmDeleteWardrobe = @params["confirmDeleteWardrobe"]?.Value<bool?>() ?? false;
 
                 if (string.IsNullOrWhiteSpace(action))
                 {
@@ -135,11 +132,6 @@ namespace VRCForge.Editor
                 {
                     return VRCForgeToolResult.Failed("newName is required for rename_outfit.");
                 }
-                if (action == "delete_wardrobe" && !confirmDeleteWardrobe)
-                {
-                    return VRCForgeToolResult.Failed("confirmDeleteWardrobe=true is required for delete_wardrobe.");
-                }
-
                 var descriptor = ResolveAvatarDescriptor(avatarPath);
                 var assetDir = GeneratedAssetPaths.ResolveDirectory(@params["assetDir"]?.ToString() ?? @params["clipOutputDir"]?.ToString(),
                     descriptor.name, GeneratedAssetPaths.Menus, "Wardrobe", categorizeExplicit: true);

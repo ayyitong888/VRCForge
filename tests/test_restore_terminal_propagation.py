@@ -60,7 +60,7 @@ def _approve_restore_failure(gateway, initial):
 def test_single_restore_failure_plan_overrides_first_plan_and_stops(tmp_path):
     gateway, model, invoked = _restore_failure_gateway(tmp_path, [
         call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
-        call("restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "confirmRestore": True}),
+        call("restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "preview": False}),
     ])
     _set_mode(gateway, "roslyn_full_auto")
 
@@ -80,7 +80,7 @@ def test_single_restore_failure_plan_overrides_first_plan_and_stops(tmp_path):
 
 def test_auto_restore_failure_does_not_execute_a_followup_model_choice(tmp_path):
     gateway, model, invoked = _restore_failure_gateway(tmp_path, [
-        call("restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "confirmRestore": True}),
+        call("restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "preview": False}),
         call("after", "vrcforge_read_text_file", {"path": "must-not-run"}),
     ], manual_approval=False)
     gateway.checkpoint_recovery._append_checkpoint({
@@ -104,7 +104,7 @@ def test_auto_restore_failure_does_not_execute_a_followup_model_choice(tmp_path)
 
 def test_restore_failure_cancels_every_remaining_native_call(tmp_path):
     receipt = call(
-        "restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "confirmRestore": True},
+        "restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "preview": False},
     )
     receipt["tool_calls"].append(
         call("later", "vrcforge_read_text_file", {"path": "must-not-run"})[

@@ -899,8 +899,8 @@ def test_setup_outfit_owners_separate_preview_from_single_approved_poll_owner() 
     assert sum(call[0] == "preview" for call in calls) == 1
     assert sum(call[0] == "approved" for call in calls) == 1
     assert sum(call[0] == "poll" for call in calls) == 1
-    assert next(call for call in calls if call[0] == "preview")[2]["confirmSetup"] is False
-    assert next(call for call in calls if call[0] == "approved")[2]["confirmSetup"] is True
+    assert next(call for call in calls if call[0] == "preview")[2]["preview"] is True
+    assert next(call for call in calls if call[0] == "approved")[2]["preview"] is False
 
 
 def test_setup_outfit_owners_missing_target_have_no_settings_or_unity_side_effects() -> None:

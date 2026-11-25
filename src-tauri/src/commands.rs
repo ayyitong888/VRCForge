@@ -285,7 +285,7 @@ pub(crate) struct DesktopRecoveryIdRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopResolveRecoveryRequest {
     recovery_id: String,
-    confirm_resolved: bool,
+    preview: Option<bool>,
     note: Option<String>,
     timeout_ms: Option<u64>,
 }
@@ -1383,7 +1383,7 @@ pub async fn resolve_interrupted_apply_recovery(
                 percent_encode_query_component(&request.recovery_id)
             ),
             Some(serde_json::json!({
-                "confirmResolved": request.confirm_resolved,
+                "preview": request.preview.unwrap_or(false),
                 "note": request.note,
             })),
             request.timeout_ms,

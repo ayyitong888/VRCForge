@@ -42,7 +42,7 @@ def _restore_with_handler(tmp_path, handler):
     result = service.restore_checkpoint({
         "checkpointId": checkpoint["id"],
         "recoveryId": recovery["id"],
-        "confirmRestore": True,
+        "preview": False,
     })
     current = service._select_apply_recovery({"recoveryId": recovery["id"]}, include_resolved=True)
     return service, result, current
@@ -211,7 +211,7 @@ def test_three_consecutive_zero_effect_failures_block_only_auto_launch(tmp_path)
     service.checkpoint_restore_handler = lambda *_: {"ok": False, "error": "reload failed"}
     for expected in (1, 2, 3):
         result = service.restore_checkpoint({
-            "checkpointId": checkpoint["id"], "recoveryId": recovery["id"], "confirmRestore": True,
+            "checkpointId": checkpoint["id"], "recoveryId": recovery["id"], "preview": False,
         })
         assert result["restoreFailurePolicy"]["counted"] is False
         current = service._select_apply_recovery({"recoveryId": recovery["id"]})
@@ -219,7 +219,7 @@ def test_three_consecutive_zero_effect_failures_block_only_auto_launch(tmp_path)
         assert current["zeroEffectConsecutiveFailures"] == expected
     blocked = service.restore_checkpoint({
         "checkpointId": checkpoint["id"], "recoveryId": recovery["id"],
-        "confirmRestore": True, "_vrcforge_incident_restore_auto": True,
+        "preview": False, "_vrcforge_incident_restore_auto": True,
     })
     assert blocked["errorCode"] == "recovery_auto_launch_blocked"
     assert blocked["requiresExplicitUserConfirmation"] is True

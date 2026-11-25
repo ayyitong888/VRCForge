@@ -399,7 +399,7 @@ class AdjustmentCheckpointSelectRequest(BaseModel):
 
 
 class InterruptedApplyRecoveryResolveRequest(BaseModel):
-    confirm_resolved: bool = Field(default=False, alias="confirmResolved")
+    preview: bool = False
     note: str = ""
 
     model_config = {"populate_by_name": True}

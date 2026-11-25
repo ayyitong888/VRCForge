@@ -120,7 +120,7 @@ def _setup_outfit(params: dict[str, Any]) -> WorkflowPlan:
     return [("vrc_setup_outfit", {
         "avatarPath": _text(params, "avatar_path", "avatarPath"),
         "outfitPath": _text(params, "outfit_path", "outfitPath"),
-        "confirmSetup": True,
+        "preview": False,
         "saveScene": bool(params.get("save_scene", params.get("saveScene", False))),
     })]
 
@@ -172,7 +172,7 @@ def _restore_safe_backup(params: dict[str, Any]) -> WorkflowPlan:
         "backupPath": _text(params, "backup_path", "backupPath"),
         "backupId": _text(params, "backup_id", "backupId"),
         "assetPaths": _path_list(params, "asset_paths", "assetPaths"),
-        "confirmRestore": True,
+        "preview": False,
         "allowProjectMismatch": bool(
             params.get("allow_project_mismatch")
             or params.get("allowProjectMismatch")
