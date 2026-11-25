@@ -162,6 +162,18 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 return
             assert initial["plan"]["nextStep"] == "needs_user_action", initial["plan"]
             question = gateway.questions.list(session_id="browser-session")["questions"][0]
+            if decision in ("approve", "deny"):
+                def posted_results(node):
+                    if isinstance(node, dict):
+                        if isinstance(node.get("question"), dict) and node["question"].get("questionId") == question["questionId"] and node.get("code") == "browser_click_confirmation_required":
+                            yield node
+                        for child in node.values():
+                            yield from posted_results(child)
+                    if isinstance(node, list):
+                        for child in node:
+                            yield from posted_results(child)
+                posted = list(posted_results(initial))
+                assert posted and all(item["status"] == "awaiting_approval" for item in posted)
             if natural:
                 assert question["header"] == "Open a website"
                 assert url.rstrip("/") in question["question"]

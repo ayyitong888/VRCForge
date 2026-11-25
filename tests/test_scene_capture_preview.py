@@ -103,13 +103,22 @@ def test_publish_rejects_oversized_or_invalid_capture_without_publishing(tmp_pat
     project.mkdir()
     image_path = tmp_path / "capture.png"
     _source(image_path, size=(32, 24))
-    if failure == "source_limit":
-        monkeypatch.setattr(preview_module, "MAX_SOURCE_BYTES", 1)
-    elif failure == "pixel_limit":
-        monkeypatch.setattr(preview_module, "MAX_SOURCE_PIXELS", 1)
+    if failure == "pixel_limit":
+        _source(image_path, size=(5000, 4000))
+    elif failure == "source_limit":
+        with image_path.open("ab") as file:
+            file.write(bytes(9 * 1024 * 1024))
     else:
         image_path.write_bytes(b"not a PNG")
     registry = McpResourceRegistry(tmp_path / "registry")
+
+    if failure != "not_png":
+        preview = publish_scene_capture_preview(registry, image_path, str(project),
+            {"sessionId": "session-fixture", "approvalId": "approval-fixture"}, "resource-context-fixture")
+        assert preview["downscaled"] is (failure == "pixel_limit")
+        assert (preview["sourceWidth"], preview["sourceHeight"]) == ((5000, 4000) if failure == "pixel_limit" else (32, 24))
+        assert registry.generation == 1
+        return
 
     with pytest.raises(ValueError):
         publish_scene_capture_preview(

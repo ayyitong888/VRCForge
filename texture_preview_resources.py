@@ -17,7 +17,6 @@ from prepared_file_imports import _stat_identity, capture_directory, verify_dire
 
 RESOURCE_TYPE = "texture_asset_preview"
 MAX_SOURCE_BYTES = 32 * 1024 * 1024
-MAX_SOURCE_PIXELS = 16 * 1024 * 1024
 MAX_PREVIEW_BYTES = 1024 * 1024
 INTERPRETATION = "Encoded source image RGBA thumbnail; not Unity importer, GPU, shader or material output."
 
@@ -26,15 +25,15 @@ class SourceByteLimitExceeded(ValueError):
     pass
 
 
-def _read_bounded(path, maximum):
+def _read_bounded(path, maximum=None):
     identity = _stat_identity(path, kind="Texture preview source file")
-    if not 0 < identity["size"] <= maximum:
+    if maximum is not None and not 0 < identity["size"] <= maximum:
         raise SourceByteLimitExceeded("Texture preview source exceeds its byte limit.")
     with path.open("rb") as handle:
         opened = os.fstat(handle.fileno())
         if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (identity["device"], identity["inode"], identity["size"], identity["mtimeNs"]):
             raise ValueError("Texture preview source changed while opening.")
-        content = handle.read(maximum + 1)
+        content = handle.read() if maximum is None else handle.read(maximum + 1)
         closed = os.fstat(handle.fileno())
     if len(content) != identity["size"] or (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (closed.st_dev, closed.st_ino, closed.st_size, closed.st_mtime_ns) or _stat_identity(path, kind="Texture preview source file") != identity:
         raise ValueError("Texture preview source changed while reading.")
@@ -68,34 +67,24 @@ def publish_texture_preview(registry, params, asset_info):
     # Existing directory identity helpers reject links/reparse points. Recheck
     # every ancestor after the bounded reads before publishing any pixel data.
     ancestors = [capture_directory(parent, label="Texture preview ancestor") for parent in source.parents]
-    raw = _read_bounded(source, MAX_SOURCE_BYTES)
+    raw = _read_bounded(source)
     meta = _read_bounded(Path(str(source) + ".meta"), 128 * 1024)
     if re.findall(r"(?m)^guid:\s*([0-9a-fA-F]{32})\s*$", meta.decode("utf-8-sig")) != [guid]:
         raise ValueError("Texture .meta GUID does not match the Core asset identity.")
     for identity in ancestors:
         verify_directory(identity, label="Texture preview ancestor")
-    try:
-        with Image.open(io.BytesIO(raw), formats=["PNG", "BMP", "JPEG"]) as source_image:
-            width, height = source_image.size
-            if width * height > MAX_SOURCE_PIXELS or getattr(source_image, "n_frames", 1) != 1:
-                raise ValueError("Texture preview source exceeds the pixel limit or has multiple frames.")
-            source_image.load()
-            thumbnail = source_image.convert("RGBA")
-        with thumbnail:
-            thumbnail.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
-            output = io.BytesIO()
-            thumbnail.save(output, format="PNG")
-            png = output.getvalue()
-            preview_width, preview_height = thumbnail.size
-    except (OSError, Image.DecompressionBombError) as exc:
-        raise ValueError("Texture preview source is not a supported decodable image.") from exc
-    if len(png) > MAX_PREVIEW_BYTES:
-        raise ValueError("Texture preview exceeds 1 MiB; request a smaller previewMaxSize.")
+    from local_image_reader import make_image_content
+    image, mime, preview_width, preview_height = make_image_content(raw, maximum)
+    if mime not in {"image/png", "image/bmp", "image/jpeg"}:
+        raise ValueError("Texture preview requires PNG, BMP or JPEG image data.")
+    width, height = image["sourceWidth"], image["sourceHeight"]
+    png = base64.b64decode(image["data"])
     source_hash = hashlib.sha256(raw).hexdigest()
     png_hash = hashlib.sha256(png).hexdigest()
     identity = {"projectRoot": str(root), "assetPath": asset_path, "assetGuid": guid}
     data = {"schema": "vrcforge.texture_asset_preview.v1", "assetPath": asset_path, "assetGuid": guid,
             "sourceSha256": source_hash, "dependencyHash": asset_info.get("dependencyHash"),
+            "downscaled": image["downscaled"], "truncated": image["downscaled"],
             "sourceWidth": width, "sourceHeight": height, "width": preview_width, "height": preview_height,
             "mimeType": "image/png", "sha256": png_hash, "interpretation": INTERPRETATION,
             "pngBase64": base64.b64encode(png).decode("ascii")}

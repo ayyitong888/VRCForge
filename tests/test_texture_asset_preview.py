@@ -83,8 +83,16 @@ def test_source_decode_and_size_failures_publish_nothing(preview_env,monkeypatch
     import texture_preview_resources as module
     project,path,core,registry,invoke=preview_env
     if kind=='corrupt':path.write_bytes(b'not an image')
-    elif kind=='byte-limit':monkeypatch.setattr(module,'MAX_SOURCE_BYTES',1)
-    else:monkeypatch.setattr(module,'MAX_SOURCE_PIXELS',1)
+    else:
+        if kind == "byte-limit":
+            with path.open("ab") as file:
+                file.write(bytes(33 * 1024 * 1024))
+        else:
+            Image.new("RGB", (5000, 4000)).save(path)
+        result = server.get_asset_info_sync({"projectPath": str(project), "assetPath": ASSET, "includePreview": True})
+        assert result["preview"]["downscaled"] is (kind == "pixel-limit")
+        assert registry.generation == 1
+        return
     with pytest.raises(ValueError):server.get_asset_info_sync({'projectPath':str(project),'assetPath':ASSET,'includePreview':True})
     assert registry.generation==0
 

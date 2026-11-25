@@ -77,6 +77,8 @@ def test_large_pixel_count_uses_existing_thumbnail(tmp_path):
     result = read_local_image({"path": str(source), "previewMaxSize": 200}, allowed_roots=[str(tmp_path)])
     with Image.open(io.BytesIO(base64.b64decode(result["content"][0]["data"]))) as preview:
         assert preview.size == (200, 160)
+    assert (result["sourceWidth"], result["sourceHeight"], result["downscaled"]) == (5000, 4000, True)
+    assert result["status"] == "truncated"
 
 
 def test_zip_image_member_is_read_in_memory_and_reaches_existing_collector(tmp_path):
@@ -124,13 +126,13 @@ def test_source_over_native_transport_limit_is_previewed_and_bound_to_provider(t
 
 def test_source_limit_is_distinct_from_preview_transport_limit(tmp_path):
     oversized = tmp_path / "oversized-source.png"
-    with oversized.open("wb") as handle:
+    oversized.write_bytes(_png((1, 2, 3, 255)))
+    with oversized.open("ab") as handle:
         handle.truncate(MAX_IMAGE_SOURCE_BYTES + 1)
+    result = read_local_image({"path": str(oversized)}, allowed_roots=[str(tmp_path)])
+    assert result["sourceBytes"] == oversized.stat().st_size
+    assert len(base64.b64decode(result["content"][0]["data"])) <= 1024 * 1024
 
-    with pytest.raises(LocalImageReadError, match="source limit") as error:
-        read_local_image({"path": str(oversized)}, allowed_roots=[str(tmp_path)])
-
-    assert error.value.reason == "image_source_too_large"
 
 
 def test_empty_source_keeps_its_specific_error(tmp_path):

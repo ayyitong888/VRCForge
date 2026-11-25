@@ -21,7 +21,6 @@ from chat_attachment_vault import (
 from texture_preview_resources import (
     MAX_PREVIEW_BYTES,
     MAX_SOURCE_BYTES,
-    SourceByteLimitExceeded,
     _read_bounded,
 )
 
@@ -29,7 +28,7 @@ TOOL_NAME = "vrcforge_read_local_image"
 TOOL_DESCRIPTION = (
     "when-to-use: read a user-authorized local image file, or one image member of an explicitly selected ZIP or "
     "UnityPackage, so its pixels can inform this task. For an archive, provide path and entryPath; for a normal "
-    "image, provide path only. The source is bounded to 32 MiB; the tool creates an in-memory "
+    "image, provide path only. The tool creates an in-memory "
     "PNG preview with a maximum edge of 1024 pixels and a 1 MiB transport limit. Optionally set previewMaxSize "
     "from 16 to 1024 to request a smaller preview. when-NOT-to-use: do not read unrelated files, expand an archive to disk, inspect "
     "Unity assets, or use this for text; use read_text_file for text and Unity texture preview tools for project "
@@ -104,7 +103,7 @@ def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tu
         if entry_path:
             data = _read_archive_member(source, entry_path)
         else:
-            data = _read_file_limited(source, MAX_IMAGE_SOURCE_BYTES)
+            data = _read_file(source)
         image, source_mime, width, height = make_image_content(data, preview_max_size)
     except LocalImageReadError:
         raise
@@ -124,7 +123,11 @@ def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tu
         )
     return {
         "ok": True,
-        "status": "ok",
+        "status": "truncated" if image["downscaled"] else "ok",
+        "truncated": image["downscaled"],
+        "sourceWidth": image["sourceWidth"],
+        "sourceHeight": image["sourceHeight"],
+        "downscaled": image["downscaled"],
         "summary": summary,
         "sourceName": source_name,
         "sourceBytes": len(data),
@@ -136,15 +139,13 @@ def read_local_image(params: Mapping[str, Any], *, allowed_roots: list[str] | tu
     }
 
 
-def _read_file_limited(path: Path, limit: int) -> bytes:
+def _read_file(path: Path) -> bytes:
     try:
         if path.stat().st_size == 0:
             raise LocalImageReadError("Image file is empty.", reason="empty_image")
-        return _read_bounded(path, limit)
+        return _read_bounded(path)
     except LocalImageReadError:
         raise
-    except SourceByteLimitExceeded as exc:
-        raise LocalImageReadError(f"Image source exceeds the {limit}-byte source limit.", reason="image_source_too_large") from exc
     except (OSError, ValueError) as exc:
         raise LocalImageReadError("Image file could not be read.", reason="file_unreadable") from exc
 
@@ -269,4 +270,7 @@ def make_image_content(data: bytes, preview_max_size: int) -> tuple[dict[str, An
         "sha256": hashlib.sha256(preview_bytes).hexdigest(),
         "width": preview_width,
         "height": preview_height,
+        "sourceWidth": width,
+        "sourceHeight": height,
+        "downscaled": (width, height) != (preview_width, preview_height),
     }, mime, preview_width, preview_height

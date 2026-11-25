@@ -574,3 +574,26 @@ def test_meta_only_handles_binary_main_asset_and_rejects_duplicate_guid(tmp_path
     sidecar.write_text(one_guid * 2, encoding="utf-8")
     with pytest.raises(ValueError, match="meta GUID"):
         publish_asset_meta(McpResourceRegistry(tmp_path / "r2"), {"projectPath": str(root)}, info)
+
+
+@pytest.mark.parametrize("meta", [False, True])
+def test_tool_cursor_finishes_long_multibyte_asset_line(tmp_path, meta):
+    from asset_text_resources import publish_asset_meta
+    root, info = _project(tmp_path, "界" * 30)
+    raw = "guid: " + info["guid"] + "\nkey: " + "界" * 30 if meta else "界" * 30
+    if meta:
+        Path(str(root / info["assetPath"]) + ".meta").write_bytes(raw.encode())
+    params = {"projectPath": str(root), "assetPath": info["assetPath"],
+              "includeMetaText" if meta else "includeText": True, "textMaxBytes": 16}
+    registry = McpResourceRegistry(tmp_path / "resources")
+    parts = []
+    for _ in range(len(raw)):
+        data = (publish_asset_meta if meta else publish_asset_text)(registry, params, info)
+        page = data["meta"] if meta else data
+        parts.append(page["text"])
+        if not page["hasMore"]:
+            break
+        continuation = page["nextRequest"]
+        assert continuation["tool"] == "vrcforge_get_asset_info"
+        params = continuation["arguments"]
+    assert "".join(parts) == raw

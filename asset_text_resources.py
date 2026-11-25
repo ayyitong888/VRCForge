@@ -222,6 +222,14 @@ def _read_source(path: Path) -> tuple[bytes, str]:
     return raw, text
 
 
+def _asset_page_request(params, key, offset):
+    args = {name: params[name] for name in ("projectPath", "assetPath", "guid", "textMaxBytes") if name in params}
+    args.update({key: True, "textByteOffset": offset})
+    if key == "includeText" and "textEndLine" in params:
+        args["textEndLine"] = params["textEndLine"]
+    return {"tool": "vrcforge_get_asset_info", "arguments": args}
+
+
 def _publish_meta_text(registry, root: Path, target: Path, asset_path: str, guid: str,
                        asset_info: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     if not asset_path.startswith("Assets/"):
@@ -241,8 +249,8 @@ def _publish_meta_text(registry, root: Path, target: Path, asset_path: str, guid
     max_bytes = params.get("textMaxBytes", MAX_TEXT_BYTES)
     if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_TEXT_BYTES:
         raise ValueError("textMaxBytes must be an integer from 1 to 65536.")
-    preview_bytes = encoded[:max_bytes]
-    preview = preview_bytes.decode("utf-8", errors="ignore")
+    start_byte = params.get("textByteOffset", 0)
+    preview = encoded[start_byte:start_byte + max_bytes].decode("utf-8", errors="ignore")
     returned_bytes = len(preview.encode("utf-8"))
     reconstruction = {
         "bomPresent": raw.startswith(b"\xef\xbb\xbf"),
@@ -279,18 +287,23 @@ def _publish_meta_text(registry, root: Path, target: Path, asset_path: str, guid
             "rawBytes": len(raw), "textBytes": len(encoded), "encoding": "utf-8",
             **reconstruction,
             "reconstructedRawSha256": hashlib.sha256((b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"") + text.encode("utf-8")).hexdigest(),
-            "truncated": returned_bytes < len(encoded), "returnedBytes": returned_bytes,
-            "complete": returned_bytes == len(encoded), "resourceSourceComplete": True,
+            "truncated": start_byte + returned_bytes < len(encoded), "returnedBytes": returned_bytes,
+            "hasMore": start_byte + returned_bytes < len(encoded),
+            "complete": start_byte == 0 and returned_bytes == len(encoded), "resourceSourceComplete": True,
             "text": preview, "resourceUri": record["uri"], "revision": record["revision"],
             "contentHash": record["contentHash"]}
     if payload["truncated"]:
-        index = next(i for i, chunk in enumerate(chunks) if chunk["endByte"] > returned_bytes)
+        resume = start_byte + returned_bytes
+        payload["nextRequest"] = _asset_page_request(params, "includeMetaText", resume)
+        if not returned_bytes:
+            payload["nextRequest"]["arguments"]["textMaxBytes"] = 4
+        index = next(i for i, chunk in enumerate(chunks) if chunk["endByte"] > resume)
         payload["continuation"] = {
             "method": "resources/read",
             "params": {"uri": record["uri"], "_meta": {"io.vrcforge/resourceSelection": {
                 "pointer": "/data/chunks", "offset": index, "limit": 1,
             }}},
-            "resumeTextByteOffset": returned_bytes,
+            "resumeTextByteOffset": resume,
         }
     return payload
 
@@ -327,6 +340,15 @@ def publish_asset_text(registry, params: dict[str, Any], asset_info: dict[str, A
     lines = text.splitlines(keepends=True)
     total_lines = len(lines)
     selected = lines[start - 1:end] if end is not None else lines[start - 1:]
+    prefix_bytes = len("".join(lines[: start - 1]).encode("utf-8"))
+    if "textByteOffset" in params:
+        prefix_bytes = params["textByteOffset"]
+        before, remaining = text.encode("utf-8")[:prefix_bytes], text.encode("utf-8")[prefix_bytes:]
+        before_text = before.decode("utf-8")
+        start = len(before_text.splitlines()) + int(not before_text or before_text.endswith(("\r", "\n")))
+        selected = remaining.decode("utf-8").splitlines(keepends=True)
+        if end is not None:
+            selected = selected[:max(0, end - start + 1)]
     selected_text = "".join(selected)
     encoded = selected_text.encode("utf-8")
     truncated = len(encoded) > max_bytes
@@ -335,11 +357,10 @@ def publish_asset_text(registry, params: dict[str, Any], asset_info: dict[str, A
         preview = ""
         truncated = bool(encoded)
     range_complete = not truncated
-    source_complete = range_complete and start == 1 and (end is None or end >= total_lines)
+    source_complete = range_complete and prefix_bytes == 0 and start == 1 and (end is None or end >= total_lines)
     full_encoded = text.encode("utf-8")
     source_text_sha = hashlib.sha256(full_encoded).hexdigest()
     selected_line_end = min(total_lines, end if end is not None else total_lines)
-    prefix_bytes = len("".join(lines[: start - 1]).encode("utf-8"))
     returned_bytes = len(preview.encode("utf-8"))
     whole_lines = whole_line_bytes = 0
     for line in selected:
@@ -370,6 +391,10 @@ def publish_asset_text(registry, params: dict[str, Any], asset_info: dict[str, A
         "lineInterrupted": line_interrupted, "text": preview,
         "interpretation": "Persistent Unity project text source; not compiled shader or GPU/runtime evidence.",
     }
+    if truncated and next_byte_offset is not None and params.get("includeText") is True:
+        payload["nextRequest"] = _asset_page_request(params, "includeText", next_byte_offset)
+        if not returned_bytes:
+            payload["nextRequest"]["arguments"]["textMaxBytes"] = 4
     if "textSearch" in params:
         payload["textSearch"] = _literal_text_search(text, full_encoded, params, source_text_sha)
     chunks = []

@@ -98,9 +98,8 @@ namespace VRCForge.Editor
         }
         internal static JObject ClipSnapshot(AnimatorClipInfo[] infos)
         {
-            const int limit = 16;
             var clips = new JArray();
-            for (int i = 0; i < Math.Min(infos.Length, limit); i++)
+            for (int i = 0; i < infos.Length; i++)
             {
                 var clip = infos[i].clip;
                 var path = clip ? AssetDatabase.GetAssetPath(clip) : "";
@@ -108,8 +107,36 @@ namespace VRCForge.Editor
                     ["assetPath"] = path, ["assetGuid"] = string.IsNullOrEmpty(path) ? "" : AssetDatabase.AssetPathToGUID(path),
                     ["assetIdentity"] = !clip ? "missing_clip" : string.IsNullOrEmpty(path) ? "runtime_no_asset" : "asset" });
             }
-            return new JObject { ["clips"] = clips, ["totalCount"] = infos.Length, ["limit"] = limit, ["truncated"] = infos.Length > limit };
+            return new JObject { ["clips"] = clips, ["totalCount"] = infos.Length };
         }
+        internal static void PageDetails(JObject result, int page)
+        {
+            bool more = false;
+            foreach (var field in ((JArray)result["frames"]).Descendants().OfType<JProperty>().ToArray())
+            {
+                if (!(field.Value is JArray entries)) continue;
+                int size;
+                switch (field.Name)
+                {
+                    case "clips": size = 16; break;
+                    case "messages": size = 8; break;
+                    case "keywords": size = 128; break;
+                    case "passes": size = 32; break;
+                    default: continue;
+                }
+                var offset = (int)Math.Min(entries.Count, (long)page * size);
+                var remaining = entries.Count - offset > size;
+                var owner = (JObject)field.Parent;
+                field.Value = new JArray(entries.Skip(offset).Take(size));
+                owner[field.Name == "clips" ? "truncated" : field.Name + "Truncated"] = remaining;
+                more |= remaining;
+            }
+            result["truncated"] = result["hasMore"] = more;
+            if (more) result["nextRequest"] = new JObject { ["tool"] = "vrcforge_get_runtime_observation",
+                ["arguments"] = new JObject { ["jobId"] = result["jobId"], ["avatarPath"] = result["avatarPath"],
+                    ["detailPage"] = page + 1, ["stateDetail"] = "inline" } };
+        }
+
         internal static object Start(JObject args)
         {
             Job job = null;
@@ -334,7 +361,7 @@ namespace VRCForge.Editor
             var blendShapes = ReadRendererBlendShapes(renderer, probe.Path, probe.BlendShapeNames);
             var keywords = material.shaderKeywords;
             var passes = new JArray();
-            for (int i = 0; i < Math.Min(material.passCount, 32); i++)
+            for (int i = 0; i < material.passCount; i++)
             {
                 var name = material.GetPassName(i);
                 passes.Add(new JObject { ["index"] = i, ["name"] = name, ["enabled"] = material.GetShaderPassEnabled(name) });
@@ -342,15 +369,14 @@ namespace VRCForge.Editor
             var messages = ShaderUtil.GetShaderMessages(shader);
             var shaderInfo = ProbeObject(shader);
             shaderInfo["isSupported"] = shader.isSupported;
-            shaderInfo["messages"] = new JArray(messages.Take(8).Select(message => new JObject {
-                ["severity"] = message.severity.ToString(), ["message"] = message.message.Length > 1024 ? message.message.Substring(0, 1024) : message.message,
-                ["messageTruncated"] = message.message.Length > 1024, ["line"] = message.line }));
-            shaderInfo["messageCount"] = messages.Length; shaderInfo["messagesTruncated"] = messages.Length > 8;
+            shaderInfo["messages"] = new JArray(messages.Select(message => new JObject {
+                ["severity"] = message.severity.ToString(), ["message"] = message.message, ["line"] = message.line }));
+            shaderInfo["messageCount"] = messages.Length;
             var result = new JObject { ["rendererPath"] = probe.Path, ["rendererComponentIndex"] = probe.ComponentIndex, ["rendererInstanceId"] = renderer.GetInstanceID(),
                 ["rendererEnabled"] = renderer.enabled, ["activeInHierarchy"] = renderer.gameObject.activeInHierarchy, ["materialIndex"] = probe.MaterialIndex,
-                ["sharedMaterial"] = ProbeObject(material), ["shader"] = shaderInfo, ["keywords"] = new JArray(keywords.Take(128)),
-                ["keywordCount"] = keywords.Length, ["keywordsTruncated"] = keywords.Length > 128,
-                ["passes"] = passes, ["passCount"] = material.passCount, ["passesTruncated"] = material.passCount > 32,
+                ["sharedMaterial"] = ProbeObject(material), ["shader"] = shaderInfo, ["keywords"] = new JArray(keywords),
+                ["keywordCount"] = keywords.Length,
+                ["passes"] = passes, ["passCount"] = material.passCount,
                 ["rendererBlockEmpty"] = probe.RendererBlock.isEmpty, ["materialBlockEmpty"] = probe.IndexedBlock.isEmpty,
                 ["selectedBlock"] = indexed ? "material_property_block" : "renderer_property_block", ["properties"] = properties };
             if (blendShapes != null) result["blendShapes"] = blendShapes;
@@ -614,7 +640,7 @@ namespace VRCForge.Editor
                     if (active == this) active = null;
                 }
             }
-            internal JObject Result()
+            internal JObject Result(int detailPage = 0)
             {
                 var sampled = Frames.OfType<JObject>().Count(frame => frame.Value<int>("sampleIndex") >= 0);
                 var complete = Done && string.IsNullOrEmpty(Error) && Started;
@@ -648,6 +674,7 @@ namespace VRCForge.Editor
                     ["frameCount"] = Done ? DiagnosticFrame : Time.frameCount
                 };
                 if (Probes.Count > 0) result["rendererProbes"] = new JArray(Probes.Select(probe => probe.Request.DeepClone()));
+                PageDetails(result, detailPage);
                 return result;
             }
         }
@@ -682,6 +709,7 @@ namespace VRCForge.Editor
         public class Parameters
         {
             [VRCForgeInput("Exact observation job ID.")] public string jobId { get; set; }
+            [VRCForgeInput("Detail page from the previous status read.")] public int detailPage { get; set; }
             [VRCForgeInput("Exact observation Avatar.")] public string avatarPath { get; set; }
         }
         public static object HandleCommand(JObject args)
@@ -689,7 +717,7 @@ namespace VRCForge.Editor
             var id = args.Value<string>("jobId") ?? "";
             if (!RuntimeObservation.Jobs.TryGetValue(id, out var job)) return VRCForgeToolResult.Failed("Observation job unavailable in this Editor lifetime.");
             if (args.Value<string>("avatarPath") != job.Manager.AvatarPath) return VRCForgeToolResult.Failed("Observation Avatar identity mismatch.");
-            return VRCForgeToolResult.Completed("Observation status read.", job.Result());
+            return VRCForgeToolResult.Completed("Observation status read.", job.Result(Math.Max(0, args.Value<int>("detailPage"))));
         }
     }
 }

@@ -1921,17 +1921,25 @@ class CreateWardrobeApprovedWriteService:
         }
 
 
+def _carry_setup_progress(result: dict[str, Any], progress: dict[str, Any]) -> None:
+    steps = progress.get("steps") or []
+    written = any(isinstance(step, dict) and isinstance(step.get("result"), dict)
+                  and (step["result"].get("committed") is True or step["result"].get("changed") is True)
+                  for step in steps)
+    for field in ("steps", "mutationStarted", "committed"):
+        if field in progress:
+            result.setdefault(field, progress[field])
+    if written or progress.get("committed") is True:
+        result.update(commitState="partial", checkpointRecoveryRequired=True)
+    elif progress.get("mutationStarted") is True:
+        result.update(commitState="unknown", checkpointRecoveryRequired=True)
+
+
 def normalize_setup_outfit_terminal_payload(payload: dict[str, Any]) -> dict[str, Any]:
     status = str(payload.get("status") or "").lower()
     if status in {"error", "timeout", "unavailable"}:
         payload["ok"] = False
-        if any(
-            payload.get(field) is True
-            for field in ("mutationStarted", "continuationConsumed", "committed")
-        ):
-            payload["committed"] = True
-            payload["commitState"] = "unknown"
-            payload["checkpointRecoveryRequired"] = True
+        _carry_setup_progress(payload, payload)
     elif status in {"completed", ""}:
         payload.setdefault("ok", True)
     return payload
@@ -1959,21 +1967,10 @@ def preserve_setup_outfit_terminal_authority(
         status = "error"
     if status not in {"error", "timeout", "unavailable"}:
         return result
-    previous_requires_recovery = any(
-        previous.get(field) is True
-        for field in ("mutationStarted", "continuationConsumed", "committed")
-    )
-    if not previous_requires_recovery:
-        return result
     for field in ("avatarPath", "outfitPath", "outfitGlobalObjectId"):
         if not result.get(field) and previous.get(field):
             result[field] = previous[field]
-    for field in ("continuationConsumed", "mutationStarted"):
-        if previous.get(field) is True:
-            result[field] = True
-    result["committed"] = True
-    result["commitState"] = "unknown"
-    result["checkpointRecoveryRequired"] = True
+    _carry_setup_progress(result, previous)
     return result
 
 
@@ -2004,18 +2001,11 @@ def setup_outfit_timeout_payload(
         "avatarPath",
         "outfitPath",
         "outfitGlobalObjectId",
-        "continuationConsumed",
         "mutationStarted",
     ):
         if field in last_payload:
             result[field] = last_payload[field]
-    if any(
-        last_payload.get(field) is True
-        for field in ("mutationStarted", "continuationConsumed", "committed")
-    ):
-        result["committed"] = True
-        result["commitState"] = "unknown"
-        result["checkpointRecoveryRequired"] = True
+    _carry_setup_progress(result, last_payload)
     return result
 
 

@@ -112,7 +112,7 @@ def read_pdf_document(
                             text_page, FPDFText_GetUnicode, 0, char_count, _PDF_VISUAL_SAMPLE_CHARS, visible,
                         )
                     needs_visual = len(sample.strip()) < _PDF_VISUAL_TEXT_THRESHOLD
-                    should_render = needs_visual and render_scanned_pages and offset == 0
+                    should_render = needs_visual and render_scanned_pages
                     if should_render and len(images) == _PDF_VISUAL_PAGE_LIMIT:
                         break
                     row = {"page": number, "text": text, "needsVisual": needs_visual}
@@ -149,7 +149,8 @@ def read_pdf_document(
         "pageCount": page_count,
         "pages": pages,
         "hasMore": has_more,
-        "truncated": has_more,
+        "truncated": has_more or any(row.get("visualUnavailable") for row in pages),
+        "missingVisualPages": [row["page"] for row in pages if row.get("visualUnavailable")],
         "summary": f"Read PDF pages {pages[0]['page']}–{pages[-1]['page']} of {page_count} from {source}.",
     }
     if has_more:

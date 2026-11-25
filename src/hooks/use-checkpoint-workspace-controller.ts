@@ -194,6 +194,9 @@ export function useCheckpointWorkspaceController({
       const payload = await requestRestoreCheckpoint(endpoint, checkpointId);
       if (payload.status === "pending" || payload.status === "pending_approval") {
         setCheckpointMessage("Restore approval is pending.");
+      } else if (payload.partialRestore || payload.status === "partial") {
+        const next = typeof payload.next === "string" ? payload.next : payload.next?.instruction;
+        setCheckpointMessage(["Checkpoint partially restored.", payload.what, payload.why, next].filter(Boolean).join(" "));
       } else if (payload.ok) {
         setCheckpointMessage("Checkpoint restored.");
       } else {

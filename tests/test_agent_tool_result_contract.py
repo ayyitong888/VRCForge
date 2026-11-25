@@ -948,3 +948,11 @@ def test_success_reference_projection_preserves_exact_path_text_and_excludes_pri
         "data": {"AssetIDs": ["one", "two"], "folder_path": "Assets/Exact  Folder"},
         "candidatePaths": ["Assets/A", "Assets/B"],
     }
+
+
+def test_nested_partial_read_status_in_both_contracts():
+    from external_tool_result_contract import receipt_operation_status
+    for flag, status in [(True, "truncated"), (False, "ok")]:
+        payload = {"ok": True, "pages": [{"detail": {"truncated": flag}}]}
+        assert receipt_operation_status(payload, write=False) == status
+        assert normalize_agent_tool_result(payload, write=False, fallback_summary="read")["status"] == status

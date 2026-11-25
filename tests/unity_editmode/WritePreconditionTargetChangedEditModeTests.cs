@@ -120,19 +120,68 @@ namespace VRCForge.Tests.EditMode
             }
             finally { UnityEngine.Object.DestroyImmediate(obj); }
             var args = new JObject { ["assetPath"] = path, ["includeRendererMaterials"] = true };
-            var text = new System.Text.StringBuilder();
+            var count = 0;
             do
             {
                 var result = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(args);
                 Assert.IsTrue(result.IsSuccessful, result.Message);
                 var page = JObject.FromObject(result.Payload);
-                Assert.AreEqual(text.Length, page.Value<int>("responseOffset"));
-                text.Append((string)page["text"]);
+                Assert.AreEqual("UnityEngine.GameObject", (string)page["assetType"]);
+                Assert.IsNotNull(page["isOpenInEditor"]);
+                var slots = (JArray)page["rendererMaterialListing"]["renderers"][0]["materials"];
+                Assert.IsNotEmpty(slots);
+                foreach (var slot in slots) Assert.AreEqual(count++, (int)slot["slotIndex"]);
+                args = page["nextRequest"]?["arguments"] as JObject;
+                Assert.AreEqual(args != null, page.Value<bool>("hasMore"));
+                Assert.AreEqual(args != null, page.Value<bool>("truncated"));
+            } while (args != null);
+            Assert.AreEqual(12000, count);
+        }
+
+        [Test]
+        public void LargePage_ObservationContinuesCapturedClips()
+        {
+            var runtime = typeof(RuntimeObservationStatusTool).Assembly.GetType("VRCForge.Editor.RuntimeObservation");
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var clipInfo = new AnimatorClipInfo[18];
+            var capture = (JObject)runtime.GetMethod("ClipSnapshot", flags).Invoke(null, new object[] {clipInfo});
+            Assert.AreEqual(18, ((JArray)capture["clips"]).Count);
+            var project = runtime.GetMethod("PageDetails", flags);
+            for (int page = 0; page < 2; page++)
+            {
+                var receipt = new JObject { ["jobId"] = "job", ["avatarPath"] = "Avatar",
+                    ["frames"] = new JArray(new JObject { ["currentClips"] = capture.DeepClone() }) };
+                project.Invoke(null, new object[] { receipt, page });
+                Assert.AreEqual(page == 0 ? 16 : 2, ((JArray)receipt["frames"][0]["currentClips"]["clips"]).Count);
+                Assert.AreEqual(page == 0, receipt.Value<bool>("hasMore"));
+                if (page == 0) Assert.AreEqual(1, (int)receipt["nextRequest"]["arguments"]["detailPage"]);
+            }
+        }
+
+        [Test]
+        public void LargePage_ImportedTextMatchesContinueAfterThirtyTwo()
+        {
+            var path = _tempAssetDir + "/children.asset";
+            var main = new AnimationClip();
+            AssetDatabase.CreateAsset(main, path);
+            var text = new TextAsset(new string('x', 4 * 1024 * 1024) + new string('y', 38));
+            AssetDatabase.AddObjectToAsset(text, main);
+            AssetDatabase.SaveAssetIfDirty(main);
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(text, out string guid, out long id));
+            var args = new JObject { ["assetPath"] = path, ["localFileId"] = id.ToString(),
+                ["importedTextSearch"] = new JObject { ["literal"] = "y", ["maxMatches"] = 32 } };
+            int count = 0;
+            do
+            {
+                var output = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(args);
+                Assert.IsTrue(output.IsSuccessful, output.Message);
+                var page = JObject.FromObject(output.Payload);
+                foreach (var row in (JArray)page["importedTextSearch"]["matches"])
+                    Assert.AreEqual(4 * 1024 * 1024 + count++, (int)row["matchStartCharacter"]);
                 args = page["nextRequest"]?["arguments"] as JObject;
                 Assert.AreEqual(args != null, page.Value<bool>("hasMore"));
             } while (args != null);
-            var row = JObject.Parse(text.ToString())["rendererMaterialListing"]["renderers"][0];
-            Assert.AreEqual(12000, ((JArray)row["materials"]).Count);
+            Assert.AreEqual(38, count);
         }
 
         [TestCase(false)]

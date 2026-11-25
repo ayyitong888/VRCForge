@@ -17,8 +17,6 @@ from texture_preview_resources import MAX_PREVIEW_BYTES, _read_bounded
 
 RESOURCE_TYPE = "scene_capture_preview"
 SCHEMA = "vrcforge.scene_capture_preview.v1"
-MAX_SOURCE_BYTES = 8 * 1024 * 1024
-MAX_SOURCE_PIXELS = 16 * 1024 * 1024
 MAX_PREVIEW_EDGE = 1024
 
 
@@ -38,35 +36,14 @@ def publish_scene_capture_preview(registry, image_path, project_path, binding, c
         raise ValueError("Scene capture preview requires session, approval, and Resource context identity.")
 
     ancestors = [capture_directory(parent, label="Approved scene capture ancestor") for parent in source.parents]
-    raw = _read_bounded(source, MAX_SOURCE_BYTES)
+    raw = _read_bounded(source)
     for identity in ancestors:
         verify_directory(identity, label="Approved scene capture ancestor")
-    try:
-        with Image.open(io.BytesIO(raw), formats=["PNG"]) as original:
-            width, height = original.size
-            if width < 1 or height < 1 or width * height > MAX_SOURCE_PIXELS or getattr(original, "n_frames", 1) != 1:
-                raise ValueError("Approved scene capture exceeds the pixel limit or is animated.")
-            original.load()
-            rgba = original.convert("RGBA")
-        with rgba:
-            with rgba.copy() as thumbnail:
-                thumbnail.thumbnail((MAX_PREVIEW_EDGE, MAX_PREVIEW_EDGE), Image.Resampling.LANCZOS)
-                output = io.BytesIO()
-                thumbnail.save(output, format="PNG")
-                png = output.getvalue()
-                preview_width, preview_height = thumbnail.size
-            while len(png) > MAX_PREVIEW_BYTES and (preview_width, preview_height) != (1, 1):
-                preview_width = max(1, int(preview_width * 0.75))
-                preview_height = max(1, int(preview_height * 0.75))
-                # Resize each candidate from the source to avoid accumulating blur.
-                with rgba.resize((preview_width, preview_height), Image.Resampling.LANCZOS) as thumbnail:
-                    output = io.BytesIO()
-                    thumbnail.save(output, format="PNG")
-                    png = output.getvalue()
-    except (OSError, Image.DecompressionBombError) as exc:
-        raise ValueError("Approved scene capture is not a supported PNG image.") from exc
-    if not 0 < len(png) <= MAX_PREVIEW_BYTES:
-        raise ValueError("Scene capture PNG preview exceeds 1 MiB.")
+    from local_image_reader import make_image_content
+    image, mime, preview_width, preview_height = make_image_content(raw, MAX_PREVIEW_EDGE)
+    if mime != "image/png":
+        raise ValueError("Approved scene capture requires PNG image data.")
+    png = base64.b64decode(image["data"])
 
     capture_id = str(uuid.uuid4())
     project_root = os.path.abspath(project_path)
@@ -86,6 +63,8 @@ def publish_scene_capture_preview(registry, image_path, project_path, binding, c
         "height": preview_height,
         "mimeType": "image/png",
         "captureId": capture_id,
+        "sourceWidth": image["sourceWidth"], "sourceHeight": image["sourceHeight"],
+        "downscaled": image["downscaled"], "truncated": image["downscaled"],
         "pngBase64": base64.b64encode(png).decode("ascii"),
     }
     record = registry.publish(
@@ -150,7 +129,6 @@ def read_scene_capture_preview(envelope, *, include_verified_image=False):
                 or width != data.get("width")
                 or height != data.get("height")
                 or not 1 <= max(width, height) <= MAX_PREVIEW_EDGE
-                or width * height > MAX_SOURCE_PIXELS
                 or getattr(image, "n_frames", 1) != 1
             ):
                 raise ValueError("Stored scene capture preview dimensions are invalid or the PNG is animated.")

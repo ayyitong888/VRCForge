@@ -1836,6 +1836,8 @@ class AgentCheckpointRecoveryService:
                     capture_core_observation(post_restore_probe, project_root=Path(str(checkpoint.get("projectRoot") or ""))),
                 ),
             )
+        elif result.get("partialRestore") or result.get("status") == "partial":
+            result.update(status="partial", partialRestore=True, committed=False, commitState="partial")
         else:
             # Both disk-only and Editor-backed restores have passed their existing completion path.
             result.update(

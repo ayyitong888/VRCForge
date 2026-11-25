@@ -32,7 +32,8 @@ export async function previewRestoreCheckpoint(endpoint: string, checkpointId: s
 export async function requestRestoreCheckpoint(
   endpoint: string,
   checkpointId: string,
-): Promise<{ ok: boolean; status?: string; approval?: AgentApproval; result?: unknown; error?: string }> {
+): Promise<{ ok: boolean; status?: string; partialRestore?: boolean; what?: string; why?: string;
+  next?: string | { instruction?: string }; approval?: AgentApproval; result?: unknown; error?: string }> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort("request_restore_checkpoint", {
       request: { checkpointId, timeoutMs: 180000 },

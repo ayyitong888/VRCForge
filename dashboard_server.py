@@ -26656,6 +26656,8 @@ def runtime_observation_status_sync(arguments):
     frames = result.get("frames")
     if result.get("ok") is False and (not isinstance(frames, list) or not frames):
         return result
+    if isinstance(result.get("nextRequest"), dict):
+        result["nextRequest"]["arguments"].update({key: arguments[key] for key in ("projectPath", "executionTarget", "stateSelection") if key in arguments})
     return project_receipt(AGENT_GATEWAY._mcp_resources, result, arguments.get("executionTarget"), state_detail=detail, state_selection=selection)
 
 
@@ -26663,7 +26665,7 @@ def runtime_observation_status_raw(arguments):
     from runtime_observation import core_artifact_root, publish_artifact_copies
     settings = load_dashboard_settings(build_agent_connection_request(arguments))
     with bound_editor_readback(arguments):
-        result = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_runtime_observation", {"jobId": arguments["jobId"], "avatarPath": arguments["avatarPath"]}, preserve_tool_error=True)), "runtime observation status")
+        result = ensure_dict_payload(extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_runtime_observation", {key: arguments[key] for key in ("jobId", "avatarPath", "detailPage") if key in arguments}, preserve_tool_error=True)), "runtime observation status")
     if result.get("status") == "completed":
         from runtime_observation import validate_result
         result = validate_result(result, {"jobId": arguments["jobId"], "avatarPath": arguments["avatarPath"],
@@ -27600,7 +27602,7 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
     if not asset_path and not guid:
         return {"ok": False, "error": "assetPath or guid is required."}
     request: dict[str, Any] = {"assetPath": asset_path, "guid": guid}
-    for key in ("includeObjects", "objectOffset", "objectLimit", "responseOffset", "includeRendererMaterials", "rendererOffset", "rendererLimit", "localFileId", "importedTextSearch", "includeLiveInspection"):
+    for key in ("includeObjects", "objectOffset", "objectLimit", "materialSlotOffset", "includeRendererMaterials", "rendererOffset", "rendererLimit", "localFileId", "importedTextSearch", "includeLiveInspection"):
         if key in params:
             request[key] = params[key]
     if asset_path.casefold().endswith((".unity", ".prefab")):
@@ -27626,6 +27628,9 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
         or str(result_summary_status or "").casefold() in {"failed", "error"}
     ):
         return payload
+    if isinstance(payload.get("nextRequest"), dict):
+        if params.get("projectPath"):
+            payload["nextRequest"]["arguments"]["projectPath"] = params["projectPath"]
     resolved_asset_path = str(payload.get("assetPath") or asset_path or "")
     if payload.get("isOpenInEditor") is True and resolved_asset_path.casefold().endswith((".unity", ".prefab")):
         if not isinstance(payload.get("liveInspection"), Mapping):
@@ -27650,6 +27655,16 @@ def get_asset_info_sync(params: dict[str, Any]) -> dict[str, Any]:
     if params.get("includePreview") is True:
         from texture_preview_resources import publish_texture_preview
         payload["preview"] = publish_texture_preview(AGENT_GATEWAY._mcp_resources, params, payload)
+    text = ensure_dict(payload.get("text"))
+    meta = text.get("meta") or ensure_dict(payload.get("metaText")).get("meta")
+    for page in (text, ensure_dict(meta)):
+        if page.get("truncated"):
+            payload.update(truncated=True, status="truncated")
+        if page.get("nextRequest"):
+            payload["hasMore"] = True
+            payload.setdefault("nextRequest", page["nextRequest"])
+    if ensure_dict(payload.get("preview")).get("downscaled"):
+        payload.update(truncated=True, status="truncated")
     return payload
 
 

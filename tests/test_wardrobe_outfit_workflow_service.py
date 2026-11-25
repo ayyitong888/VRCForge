@@ -1649,3 +1649,13 @@ def test_clothing_write_routes_keep_the_supervised_controller_boundary() -> None
     assert writes[0][4] is None and writes[0][5] is False
     assert writes[1][4]["name"] == "preview-clothing-fx"
     assert writes[1][5] is False
+
+
+def test_timeout_retains_completed_step_without_promoting_start_to_commit():
+    from wardrobe_outfit_workflow_service import setup_outfit_timeout_payload
+    steps = [{"tool": "setup", "result": {"committed": True, "changed": True}}]
+    timeout = setup_outfit_timeout_payload("active", {"steps": steps}, None)
+    assert timeout["steps"] == steps
+    assert timeout["commitState"] == "partial"
+    started = setup_outfit_timeout_payload("other", {"mutationStarted": True}, None)
+    assert started["checkpointRecoveryRequired"] and started.get("committed") is not True

@@ -1837,7 +1837,7 @@ class AgentGateway:
             "_runtimeSessionId": runtime_session_id,
             "_taskSeed": seed,
         })
-        return {**result, "ok": True, "question": question["question"]}
+        return {**result, "ok": True, "status": "awaiting_approval", "question": question["question"]}
 
     def call_user(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Create a scope-bound user checkpoint through the existing Question service.

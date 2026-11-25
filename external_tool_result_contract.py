@@ -203,6 +203,26 @@ def readback_error(view: Mapping[str, Any]) -> Any:
     return None
 
 
+def _nested_read_truncated(receipt: Mapping[str, Any]) -> bool:
+    pending = [receipt]
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        if isinstance(item, Mapping):
+            if item.get("truncated") is True:
+                return True
+            children = item.values()
+        elif isinstance(item, (list, tuple)):
+            children = item
+        else:
+            continue
+        seen.add(id(item))
+        pending.extend(value for value in children if isinstance(value, (Mapping, list, tuple)))
+    return False
+
+
 def classify_receipt_status(
     receipt: Mapping[str, Any],
     *,
@@ -359,6 +379,7 @@ def classify_receipt_status(
                 or _norm_token(item.get("readbackState")) == "partial"
                 for item in candidates
             )
+            or _nested_read_truncated(receipt)
             or explicit_raw in {"truncated", "partial", "incomplete"}
         ):
             return "truncated", False

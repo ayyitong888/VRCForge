@@ -270,10 +270,11 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "assetPath": {"type": "string", "description": "Exact project-relative Unity asset path."},
             "guid": {"type": "string", "description": "Exact Unity asset GUID; used when assetPath is omitted."},
             "includePreview": {"type": "boolean", "default": False, "description": "When-to-use: visually inspect an existing PNG/BMP/JPEG Texture2D source after Core identity lookup. Returns a bounded image Resource URI; resources/read retrieves it. When-NOT-to-use: GPU/imported texels, generated images, unsupported formats or texture edits. Requires explicit projectPath; no importer changes."},
-            "previewMaxSize": {"type": "integer", "minimum": 16, "maximum": 1024, "default": 256, "description": "Maximum thumbnail edge, retaining aspect ratio; source <=32MiB/16M pixels and preview <=1MiB."},
+            "previewMaxSize": {"type": "integer", "minimum": 16, "maximum": 1024, "default": 256, "description": "Maximum thumbnail edge, retaining aspect ratio; preview <=1MiB; returns source dimensions and downscaled."},
             "includeText": {"type": "boolean", "default": False, "description": "When-to-use: read an exact UTF-8 text asset after Core identity lookup. Returns a bounded preview plus an immutable complete-text Resource exposed as bounded UTF-8 chunks with continuation metadata for resources/read. When-NOT-to-use: binary assets, GPU/imported shader state, or writes. Requires explicit projectPath and exact assetPath/GUID."},
             "includeMetaText": {"type": "boolean", "default": False, "description": "When-to-use: read only the exact same asset's adjacent .meta UTF-8 source after Core identity and GUID verification, preserving importer metadata for review or transport. Returns raw/text hashes and an immutable Resource without reading the main asset unless includeText is also true. When-NOT-to-use: arbitrary sidecar paths, importer mutation, or GPU/runtime state. Requires explicit projectPath and exact assetPath/GUID."},
             "textMaxBytes": {"type": "integer", "minimum": 1, "maximum": 65536, "default": 65536, "description": "Maximum returned UTF-8 preview bytes."},
+            "textByteOffset": {"type": "integer", "minimum": 0, "description": "Resume asset or metadata text at the returned UTF-8 byte offset."},
             "textStartLine": {"type": "integer", "minimum": 1, "default": 1, "description": "One-based first line to return."},
             "textEndLine": {"type": "integer", "minimum": 1, "description": "Optional one-based inclusive last line."},
             "textSearch": {
@@ -293,12 +294,13 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "description": "When-to-use: bounded read-only literal search over the exact imported TextAsset child selected by localFileId. When-NOT-to-use: disk source, arbitrary files, binary assets, or GPU/runtime evidence. Hash is imported TextAsset.text UTF-8.",
                 "properties": {
                     "literal": {"type": "string", "minLength": 1, "maxLength": 512},
+                    "matchOffset": {"type": "integer", "minimum": 0},
                     "maxMatches": {"type": "integer", "minimum": 1, "maximum": 32, "default": 8},
                     "contextCharacters": {"type": "integer", "minimum": 0, "maximum": 2048, "default": 128},
                 },
             },
             "includeObjects": {"type": "boolean", "default": False, "description": "Include a read-only page of loaded asset objects and exact copy-layout entries/digest; no import, refresh, or save."},
-            "responseOffset": {"type": "integer", "minimum": 0, "description": "Continue a large inspection JSON response at the returned character offset."},
+            "materialSlotOffset": {"type": "integer", "minimum": 0, "description": "Resume the first renderer at this material slot."},
             "objectOffset": {"type": "integer", "minimum": 0, "default": 0},
             "objectLimit": {"type": "integer", "minimum": 1, "maximum": 128, "default": 64},
             "includeRendererMaterials": {"type": "boolean", "default": False, "description": "When-to-use: inspect a prefab asset's descendant renderer mesh and shared-material slot identities, including inactive objects. When-NOT-to-use: scene objects or non-prefab assets. Read-only, without instantiation, import, or save."},
@@ -798,7 +800,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_get_runtime_observation"] = {
-    "type": "object", "properties": {"stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."}, "stateSelection": {"type": "object", "additionalProperties": False, "required": ["layerName"], "properties": {"layerName": {"type": "string", "minLength": 1, "maxLength": 128}}, "description": "Optional Gateway-only inline projection; raw observation validation still covers every state row."}, "projectPath": {"type": "string"}, "avatarPath": {"type": "string", "minLength": 1}, "jobId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+    "type": "object", "properties": {"detailPage": {"type": "integer", "minimum": 0}, "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."}, "stateSelection": {"type": "object", "additionalProperties": False, "required": ["layerName"], "properties": {"layerName": {"type": "string", "minLength": 1, "maxLength": 128}}, "description": "Optional Gateway-only inline projection; raw observation validation still covers every state row."}, "projectPath": {"type": "string"}, "avatarPath": {"type": "string", "minLength": 1}, "jobId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
     "required": ["projectPath", "avatarPath", "jobId"],
 }
 

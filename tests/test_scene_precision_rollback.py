@@ -458,3 +458,22 @@ def test_old_component_order_reports_partial_at_checkpoint_exit(tmp_path):
          "sceneMutationJournalId": "old-entry"})
     assert result["status"] == "partial" and result["partialRestore"] is True
     assert result["why"] == core["why"] and result["next"] == core["next"]
+
+
+def test_partial_core_restore_retains_actual_commit_state(tmp_path):
+    root = _make_project(tmp_path)
+    recovery = _gateway(tmp_path / "app").checkpoint_recovery
+    checkpoint = recovery._create_scene_precision_checkpoint(root, {
+        "schema": "vrcforge.checkpoint.v1", "id": "ckpt_partial", "status": "ready",
+        "createdAt": "2026-11-25T00:00:00Z", "targetTool": "vrcforge_delete_component", "scenePath": "Assets/Main.unity",
+        "sceneGuid": "a" * 32, "coreInstanceId": "core", "sessionToken": "scene",
+        "sceneMutationJournalId": "old", "sceneMutationJournalIds": ["old"]})
+    recovery._append_checkpoint({**checkpoint, "status": "ready", "journalBound": True})
+    recovery.scene_precision_rollback_handler = lambda *_: {
+        "ok": True, "status": "partial", "partialRestore": True, "revertedCount": 1,
+        "what": "Component restored", "why": "Original order unavailable",
+        "next": {"instruction": "Inspect component order"}}
+    receipt = recovery.restore_checkpoint({"checkpointId": checkpoint["id"], "preview": False})
+    assert receipt["partialRestore"] and receipt["commitState"] == "partial"
+    assert receipt["what"] == "Component restored" and receipt["why"] == "Original order unavailable"
+    assert receipt["next"]["instruction"] == "Inspect component order"

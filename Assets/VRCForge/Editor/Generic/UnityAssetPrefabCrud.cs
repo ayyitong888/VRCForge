@@ -205,7 +205,7 @@ namespace VRCForge.Editor
             public bool includeObjects { get; set; } = false;
 
             [VRCForgeInput("Character offset for a large inspection response. Follow nextRequest to read the remaining JSON.", IsRequired = false)]
-            public int responseOffset { get; set; }
+            public int materialSlotOffset { get; set; }
 
             [VRCForgeInput("Zero-based object page offset.", IsRequired = false)]
             public int objectOffset { get; set; } = 0;
@@ -234,6 +234,7 @@ namespace VRCForge.Editor
             public class ImportedTextSearchParameters
             {
                 public string literal { get; set; } = "";
+                public int matchOffset { get; set; }
                 public int maxMatches { get; set; } = 8;
                 public int contextCharacters { get; set; } = 128;
             }
@@ -260,7 +261,7 @@ namespace VRCForge.Editor
                 if (importedSearchToken != null)
                 {
                     var searchObject = (JObject)importedSearchToken;
-                    var allowedSearchFields = new[] { "literal", "maxMatches", "contextCharacters" };
+                    var allowedSearchFields = new[] { "literal", "maxMatches", "contextCharacters", "matchOffset" };
                     if (searchObject.Properties().Any(item => !allowedSearchFields.Contains(item.Name, StringComparer.Ordinal)))
                         throw new InvalidOperationException("importedTextSearch received an unknown field.");
                     if (searchObject["literal"] != null && searchObject["literal"].Type != JTokenType.String)
@@ -356,24 +357,28 @@ namespace VRCForge.Editor
                     {
                         if (!isPrefab) throw new InvalidOperationException("Renderer material inspection requires a prefab GameObject asset.");
                         var rendererRoot = openPrefabRoot != null ? openPrefabRoot : (GameObject)asset;
-                        expanded["rendererMaterialListing"] = ReadRendererMaterialListing(rendererRoot, p.rendererOffset, p.rendererLimit);
+                        expanded["rendererMaterialListing"] = ReadRendererMaterialListing(rendererRoot, p.rendererOffset, p.rendererLimit, p.materialSlotOffset);
                     }
                     if (p.importedTextSearch != null)
                         expanded["importedTextSearch"] = ReadImportedTextSearch(path, resolvedGuid, p.localFileId, p.importedTextSearch);
-                    var json = expanded.ToString(Newtonsoft.Json.Formatting.None);
-                    if (p.responseOffset > 0 || System.Text.Encoding.UTF8.GetByteCount(json) > 256 * 1024)
+                    var next = (JObject)request.DeepClone();
+                    var objects = expanded["objectListing"];
+                    var renderers = expanded["rendererMaterialListing"];
+                    var matches = expanded["importedTextSearch"];
+                    if (objects != null)
+                        next["objectOffset"] = p.objectOffset + objects.Value<int>("count");
+                    if (renderers != null)
                     {
-                        var start = Math.Min(Math.Max(0, p.responseOffset), json.Length);
-                        var length = Math.Min(32768, json.Length - start);
-                        if (length > 0 && char.IsHighSurrogate(json[start + length - 1])) length--;
-                        var end = start + length;
-                        var more = end < json.Length;
-                        var next = (JObject)request.DeepClone();
-                        next["responseOffset"] = end;
-                        expanded = new JObject { ["assetPath"] = path, ["guid"] = resolvedGuid,
-                            ["responseOffset"] = start, ["text"] = json.Substring(start, length),
-                            ["format"] = "json", ["hasMore"] = more, ["truncated"] = more };
-                        if (more) expanded["nextRequest"] = new JObject { ["tool"] = "vrcforge_get_asset_info", ["arguments"] = next };
+                        next["rendererOffset"] = renderers["nextOffset"]?.Type == JTokenType.Integer
+                            ? renderers.Value<int>("nextOffset") : p.rendererOffset + renderers.Value<int>("count");
+                        next["materialSlotOffset"] = renderers.Value<int>("nextSlotOffset");
+                    }
+                    if (matches != null)
+                        next["importedTextSearch"]["matchOffset"] = p.importedTextSearch.matchOffset + matches.Value<int>("returnedMatches");
+                    if (new[] { objects, renderers, matches }.Any(page => page?.Value<bool>("truncated") == true))
+                    {
+                        expanded["truncated"] = expanded["hasMore"] = true;
+                        expanded["nextRequest"] = new JObject { ["tool"] = "vrcforge_get_asset_info", ["arguments"] = next };
                     }
                     return VRCForgeToolResult.Completed(
                         isOpenInEditor && liveInspection != null
@@ -591,8 +596,6 @@ namespace VRCForge.Editor
                 throw new InvalidOperationException("The exact localFileId is not a child TextAsset at the requested asset path.");
             var text = textAsset.text ?? string.Empty;
             var textByteCount = System.Text.Encoding.UTF8.GetByteCount(text);
-            if (textByteCount > 4 * 1024 * 1024)
-                throw new InvalidOperationException("Imported TextAsset text exceeds the 4 MiB diagnostic bound.");
             var textBytes = System.Text.Encoding.UTF8.GetBytes(text);
             var literal = search.literal;
             var rows = new JArray();
@@ -603,7 +606,7 @@ namespace VRCForge.Editor
                 var index = text.IndexOf(literal, start, StringComparison.Ordinal);
                 if (index < 0) break;
                 totalMatches++;
-                if (rows.Count < search.maxMatches)
+                if (totalMatches > search.matchOffset && rows.Count < search.maxMatches)
                 {
                     var contextStart = Math.Max(0, index - search.contextCharacters);
                     var contextEnd = Math.Min(text.Length, index + literal.Length + search.contextCharacters);
@@ -636,7 +639,7 @@ namespace VRCForge.Editor
                     ["literal"] = literal,
                     ["totalMatches"] = totalMatches,
                     ["returnedMatches"] = rows.Count,
-                    ["truncated"] = totalMatches > rows.Count,
+                    ["truncated"] = totalMatches - search.matchOffset > rows.Count,
                     ["contextCharacters"] = search.contextCharacters,
                     ["matches"] = rows,
                 };
@@ -644,11 +647,12 @@ namespace VRCForge.Editor
             }
         }
 
-        internal static JObject ReadRendererMaterialListing(GameObject root, int offset, int limit)
+        internal static JObject ReadRendererMaterialListing(GameObject root, int offset, int limit, int slotOffset = 0)
         {
             // Read the persistent prefab itself: no instantiated materials or scene objects.
             var renderers = root.GetComponentsInChildren<Renderer>(true);
             var rows = new JArray();
+            int nextRenderer = offset, nextSlot = 0, slotsLeft = 256;
             foreach (var renderer in renderers.Skip(offset).Take(limit))
             {
                 var names = new Stack<string>();
@@ -661,7 +665,9 @@ namespace VRCForge.Editor
                 }
                 var materialSlots = new JArray();
                 var materials = renderer.sharedMaterials;
-                for (var slot = 0; slot < materials.Length; slot++)
+                var firstSlot = rows.Count == 0 ? slotOffset : 0;
+                int endSlot = firstSlot + Math.Min(slotsLeft, Math.Max(0, materials.Length - firstSlot));
+                for (var slot = firstSlot; slot < endSlot; slot++)
                 {
                     var material = materials[slot];
                     materialSlots.Add(new JObject
@@ -686,15 +692,20 @@ namespace VRCForge.Editor
                     ["materialSlotCount"] = materials.Length,
                     ["materials"] = materialSlots,
                 });
+                slotsLeft -= materialSlots.Count;
+                if (endSlot < materials.Length) { nextSlot = endSlot; break; }
+                nextRenderer++;
+                if (slotsLeft == 0) break;
             }
-            var hasMore = offset + rows.Count < renderers.Length;
+            var hasMore = nextRenderer < renderers.Length;
             return new JObject
             {
                 ["scope"] = "prefab_asset_descendants_including_inactive",
                 ["pathRoot"] = root.name, ["rootRelativePath"] = "",
                 ["componentIndexScope"] = "same_renderer_type_on_same_gameobject",
                 ["offset"] = offset, ["count"] = rows.Count, ["total"] = renderers.Length,
-                ["nextOffset"] = hasMore ? new JValue(offset + rows.Count) : JValue.CreateNull(),
+                ["nextSlotOffset"] = nextSlot,
+                ["nextOffset"] = hasMore ? new JValue(nextRenderer) : JValue.CreateNull(),
                 ["truncated"] = hasMore, ["renderers"] = rows,
             };
         }

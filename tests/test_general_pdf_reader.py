@@ -239,3 +239,16 @@ def test_pdf_options_are_available_in_both_planner_catalogs(project_context_acti
     exposed_tools = {tool.runtime_name: tool for tool in catalog.visible_tools}
     for name in ("vrcforge_read_text_file", "vrcforge_web_fetch", "vrcforge_inspect_chat_attachment"):
         assert {"startPage", "maxPages", "renderScannedPages"} <= exposed_tools[name].input_schema["properties"].keys()
+
+
+def test_failed_pdf_page_render_is_reported_in_document(tmp_path, monkeypatch):
+    path = tmp_path / "scan.pdf"
+    Image.new("RGB", (32, 16), "blue").save(path)
+    def renderer_error(*args, **kwargs):
+        raise OSError("Page bitmap unavailable")
+    monkeypatch.setattr(pypdfium2.PdfPage, "render", renderer_error)
+    result = dashboard.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler(
+        {"path": str(path), "_generalAllowedRoots": [str(tmp_path)], "renderScannedPages": True})
+    assert result["pages"][0]["visualUnavailable"]
+    assert result["truncated"] and result["missingVisualPages"] == [1]
+    assert not result["hasMore"]

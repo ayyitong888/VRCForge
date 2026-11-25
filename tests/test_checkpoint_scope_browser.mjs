@@ -13,6 +13,7 @@ const bundle = await build({
       import { useState } from "react";
       import { createRoot } from "react-dom/client";
       import { initializeI18n } from "./src/i18n";
+      import { useCheckpointWorkspaceController } from "./src/hooks/use-checkpoint-workspace-controller";
       import { CheckpointWorkspace } from "./src/components/checkpoints/checkpoint-workspace";
       const projectRoot = "E:/projects/Avatar Demo";
       const checkpoints = ["Face", "Body"].map((part) => ({
@@ -27,7 +28,11 @@ const bundle = await build({
       const noop = () => {};
       function Fixture() {
         const [preview, setPreview] = useState(null);
-        return <CheckpointWorkspace checkpoints={checkpoints} selectedProjectPath={projectRoot}
+        const controller = useCheckpointWorkspaceController({endpoint: "http://checkpoint.test", runtimeConnected: false,
+          activeView: "chat", activeProjectPath: "", setActiveView: noop, startRuntime: async () => null,
+          refresh: async () => {}, setError: noop});
+        return <><button onClick={() => controller.restoreCheckpoint("partial")}>Test partial restore</button>
+          <output>{controller.checkpointMessage}</output><CheckpointWorkspace checkpoints={checkpoints} selectedProjectPath={projectRoot}
           interruptedRecoveries={[]} adjustmentCheckpoints={[]} preview={preview} recoveryPreview={null}
           adjustmentPreview={null} loading={false} restoringId="" recoveryBusyId="" adjustmentBusyId=""
           message="" recoveryMessage="" adjustmentMessage="" onRefresh={noop}
@@ -39,7 +44,7 @@ const bundle = await build({
           onRestore={(id) => { window.restored = id; }} onPreviewRecovery={noop} onRestoreRecovery={noop}
           onExportRecoveryBundle={noop} onResolveRecovery={noop} onCreateAdjustment={noop} onPreviewAdjustment={noop}
           onSelectAdjustment={noop} onApplyAdjustment={noop} onOverwriteAdjustment={noop}
-          onRenameAdjustment={noop} onDeleteAdjustment={noop} />;
+          onRenameAdjustment={noop} onDeleteAdjustment={noop} /></>;
       }
       void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
     `,
@@ -70,6 +75,12 @@ try {
   assert.equal(await page.evaluate(() => window.restored), "checkpoint-Body");
   await list.getByRole("button", { name: /Manage storage|checkpoint\.manageStorage/ }).click();
   assert.equal(await page.evaluate(() => window.managingStorage), true);
+  await page.route("http://checkpoint.test/**", route => route.fulfill({json: {
+    ok: true, status: "partial", partialRestore: true, what: "Fields restored.", why: "Order unknown.",
+    next: {instruction: "Read the component list."}
+  }}));
+  await page.getByRole("button", {name: "Test partial restore"}).click();
+  await page.getByText("Checkpoint partially restored. Fields restored. Order unknown. Read the component list.", {exact: true}).waitFor();
 } finally {
   await browser.close();
 }
