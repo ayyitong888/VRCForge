@@ -452,7 +452,6 @@ RECURSIVE_SENSITIVE_FIELDS = frozenset(
         "_nativeconversation",
     }
 )
-_PLANNER_TOOL_SCHEMA_MAX_PROPERTIES = 24
 _PLANNER_SCHEMA_ANNOTATION_KEYS = frozenset({"description", "title", "examples"})
 
 _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
@@ -521,7 +520,7 @@ def planner_tool_input_contract(name: str) -> tuple[str, ...]:
 def _contract_shallow_schema(input_contract: tuple[str, ...]) -> dict[str, object]:
     properties: dict[str, dict[str, object]] = {}
     required: list[str] = []
-    for declaration in input_contract[:_PLANNER_TOOL_SCHEMA_MAX_PROPERTIES]:
+    for declaration in input_contract:
         match = re.fullmatch(
             r"([A-Za-z_][A-Za-z0-9_]*)(\?)?:(string|integer|number|boolean|object|array)",
             str(declaration or "").strip(),
@@ -866,9 +865,7 @@ class PlannerTool:
         capabilities = tuple(
             dict.fromkeys(str(item).strip() for item in self.capabilities if str(item).strip())
         )
-        contract = tuple(self.input_contract or planner_tool_input_contract(runtime_name))[
-            :_PLANNER_TOOL_SCHEMA_MAX_PROPERTIES
-        ]
+        contract = tuple(self.input_contract or planner_tool_input_contract(runtime_name))
         schema = bounded_planner_tool_schema(
             self.input_schema or _contract_shallow_schema(contract)
         )
@@ -1181,8 +1178,6 @@ def parse_native_planner_tool_call(raw_response: str) -> dict[str, object] | Non
     parameters: dict[str, object] = {}
     spans: list[tuple[int, int]] = []
     for parameter_match in _PLANNER_NATIVE_TOOL_PARAMETER_PATTERN.finditer(body):
-        if len(parameters) >= _PLANNER_TOOL_SCHEMA_MAX_PROPERTIES:
-            return None
         name = parameter_match.group("name")
         if name in parameters:
             return None

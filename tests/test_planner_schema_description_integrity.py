@@ -11,6 +11,26 @@ from tests.native_planner_fixture import NativePlannerFixture
 from tests.test_runtime_planner_service import FakeCatalog, FakeModel, NativeModel, service
 
 
+def test_long_input_contract_reaches_planner_and_decodes_call() -> None:
+    from runtime_planner_service import parse_native_planner_tool_call
+
+    fields = {f"field{i:02d}": i for i in range(32)}
+    contract = tuple(name + ":integer" for name in fields)
+    tool = PlannerTool("long_contract", "Read the supplied fields.", "read", input_contract=contract, write=False)
+    snapshot = PlannerCatalogSnapshot(visible_tools=(tool,), routable_tools=(tool,))
+    planner = service(catalog=FakeCatalog(planning=snapshot, execution=snapshot),
+                      model=FakeModel(PlannerModelResult('{"action":"reply","reply":"done"}')))
+    prompt = planner._build_llm_plan_prompt("inspect", [], exposure_layer="planning")
+    schema_text = next(line.split(" schema=", 1)[1] for line in prompt.splitlines() if line.startswith("- long_contract "))
+    parameters, _ = json.JSONDecoder().raw_decode(schema_text)
+    assert list(parameters["properties"]) == list(fields)
+    assert parameters["required"] == list(fields)
+    assert tool.input_contract == contract
+    body = "".join(f"<parameter={key}>{value}</parameter>" for key, value in fields.items())
+    result = parse_native_planner_tool_call(f"<tool_call><function=long_contract>{body}</function></tool_call>")
+    assert result == {"action": "skill", "skill_tool": "long_contract", "skill_params": fields}
+
+
 def _schema_with_all_description_positions() -> dict[str, object]:
     long_tail = "parameter-tail-" * 40
     properties = {
