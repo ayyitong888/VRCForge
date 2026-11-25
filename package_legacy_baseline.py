@@ -12,8 +12,6 @@ from typing import Any
 
 from prepared_file_imports import capture_regular_file
 
-_MAX_MEMBERS = 5000
-_MAX_UNCOMPRESSED = 64 * 1024 * 1024
 _SNAPSHOT_SCHEMA = "vrcforge.legacy_package_snapshot.v1"
 
 
@@ -54,10 +52,7 @@ def verify_legacy_baseline(archive_path: str | Path, assets_root: str | Path) ->
     expected: dict[str, str] = {}
     archive_id = _archive_identity(archive)
     with tarfile.open(archive, mode="r:*") as bundle:
-        if len(bundle.getmembers()) > _MAX_MEMBERS:
-            raise ValueError("Legacy baseline archive contains too many members.")
         members = {member.name: member for member in bundle.getmembers()}
-        total_size = 0
         for member in bundle.getmembers():
             if not member.isfile() or not member.name.endswith("/pathname"):
                 continue
@@ -82,14 +77,11 @@ def verify_legacy_baseline(archive_path: str | Path, assets_root: str | Path) ->
                     raise ValueError(f"Baseline entry missing {suffix}: {name}")
                 if not payload.isfile():
                     raise ValueError(f"Baseline entry is not a file: {name}")
-                content = bundle.extractfile(payload).read()
-                total_size += len(content)
-                if total_size > _MAX_UNCOMPRESSED:
-                    raise ValueError("Legacy baseline archive content exceeds the fixed limit.")
                 target = (f"../{root.name}.meta" if is_root_dir else relative + ".meta") if suffix == "/asset.meta" else relative
                 if target in expected:
                     raise ValueError(f"Duplicate baseline pathname: {target}")
-                expected[target] = hashlib.sha256(content).hexdigest()
+                with bundle.extractfile(payload) as stream:
+                    expected[target] = hashlib.file_digest(stream, "sha256").hexdigest()
     rows = [{"path": path, "sha256": expected[path]} for path in sorted(expected)]
     actual: dict[str, str] = {}
     for candidate in root.rglob("*"):
@@ -97,7 +89,8 @@ def verify_legacy_baseline(archive_path: str | Path, assets_root: str | Path) ->
             raise ValueError(f"Legacy Assets root contains a link: {candidate}")
         if candidate.is_file():
             relative = candidate.relative_to(root).as_posix()
-            actual[relative] = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            with candidate.open("rb") as stream:
+                actual[relative] = hashlib.file_digest(stream, "sha256").hexdigest()
     root_meta = root.with_name(root.name + ".meta")
     if root_meta.is_file() and not root_meta.is_symlink():
         actual[f"../{root.name}.meta"] = hashlib.sha256(root_meta.read_bytes()).hexdigest()
@@ -118,7 +111,7 @@ def verify_legacy_baseline(archive_path: str | Path, assets_root: str | Path) ->
 
 
 def _snapshot_source_rows(root: Path) -> tuple[list[dict[str, Any]], int]:
-    """Read a bounded, link-free tree manifest and its byte total."""
+    """Read a link-free tree manifest and its byte total."""
     rows: list[dict[str, Any]] = []
     total = 0
     for candidate in sorted(root.rglob("*")):
@@ -131,8 +124,6 @@ def _snapshot_source_rows(root: Path) -> tuple[list[dict[str, Any]], int]:
         relative = candidate.relative_to(root).as_posix()
         identity, digest = capture_regular_file(candidate, label="Legacy Assets file")
         total += int(identity["size"])
-        if len(rows) >= _MAX_MEMBERS or total > _MAX_UNCOMPRESSED:
-            raise ValueError("Legacy Assets tree exceeds the fixed snapshot limit.")
         rows.append({"path": relative, "sha256": digest, "size": int(identity["size"])})
     root_meta = root.with_name(root.name + ".meta")
     if root_meta.exists():
@@ -140,8 +131,6 @@ def _snapshot_source_rows(root: Path) -> tuple[list[dict[str, Any]], int]:
             raise ValueError("Legacy Assets root meta must be a regular file.")
         identity, digest = capture_regular_file(root_meta, label="Legacy Assets root meta")
         total += int(identity["size"])
-        if len(rows) >= _MAX_MEMBERS or total > _MAX_UNCOMPRESSED:
-            raise ValueError("Legacy Assets tree exceeds the fixed snapshot limit.")
         rows.append({"path": f"../{root.name}.meta", "sha256": digest, "size": int(identity["size"])})
     rows.sort(key=lambda row: row["path"])
     return rows, total
@@ -224,29 +213,29 @@ def verify_legacy_preservation_snapshot(snapshot_path: str | Path) -> dict[str, 
         raise ValueError("Legacy snapshot must be a regular archive file.")
     try:
         with zipfile.ZipFile(snapshot) as bundle:
-            payloads = {name: bundle.read(name) for name in bundle.namelist()}
-            manifest = json.loads(payloads["manifest.json"].decode("utf-8"))
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+            names = set(bundle.namelist())
+            manifest = json.loads(bundle.read("manifest.json").decode("utf-8"))
+            if manifest.get("schema") != _SNAPSHOT_SCHEMA:
+                raise ValueError("Unsupported legacy snapshot schema.")
+            root_name = _safe_name(str(manifest.get("sourceRootName") or ""))
+            rows = manifest.get("entries")
+            if not isinstance(rows, list):
+                raise ValueError("Legacy snapshot manifest is invalid.")
+            actual: list[dict[str, Any]] = []
+            total = 0
+            for row in rows:
+                relative = _safe_name(str(row.get("path") or "")) if not str(row.get("path") or "").startswith("../") else str(row["path"])
+                if relative.startswith("../") and relative != f"../{root_name}.meta":
+                    raise ValueError("Legacy snapshot contains an unsafe path.")
+                archive_name = f"tree/{root_name}.meta" if relative.startswith("../") else f"tree/{root_name}/{PurePosixPath(relative).as_posix()}"
+                if archive_name not in names:
+                    return {"ok": False, "snapshot": str(snapshot).replace("\\", "/"), "reason": "missing_entry", "path": relative}
+                with bundle.open(archive_name) as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                total += bundle.getinfo(archive_name).file_size
+                actual.append({"path": relative, "sha256": digest})
+    except (OSError, KeyError, zipfile.BadZipFile) as exc:
         raise ValueError("Legacy snapshot manifest is unreadable.") from exc
-    if manifest.get("schema") != _SNAPSHOT_SCHEMA:
-        raise ValueError("Unsupported legacy snapshot schema.")
-    root_name = _safe_name(str(manifest.get("sourceRootName") or ""))
-    rows = manifest.get("entries")
-    if not isinstance(rows, list) or len(rows) > _MAX_MEMBERS:
-        raise ValueError("Legacy snapshot manifest is invalid.")
-    actual: list[dict[str, Any]] = []
-    total = 0
-    for row in rows:
-        relative = _safe_name(str(row.get("path") or "")) if not str(row.get("path") or "").startswith("../") else str(row["path"])
-        if relative.startswith("../") and relative != f"../{root_name}.meta":
-            raise ValueError("Legacy snapshot contains an unsafe path.")
-        archive_name = f"tree/{root_name}.meta" if relative.startswith("../") else f"tree/{root_name}/{PurePosixPath(relative).as_posix()}"
-        if archive_name not in payloads:
-            return {"ok": False, "snapshot": str(snapshot).replace("\\", "/"), "reason": "missing_entry", "path": relative}
-        content = payloads[archive_name]
-        digest = hashlib.sha256(content).hexdigest()
-        total += len(content)
-        actual.append({"path": relative, "sha256": digest})
     expected = [{"path": str(r.get("path")), "sha256": str(r.get("sha256"))} for r in rows]
     digest = _digest_rows(actual)
     expected_names = {"manifest.json"} | {
@@ -255,7 +244,7 @@ def verify_legacy_preservation_snapshot(snapshot_path: str | Path) -> dict[str, 
     }
     ok = (
         actual == expected
-        and set(payloads) == expected_names
+        and names == expected_names
         and digest == str(manifest.get("treeDigest"))
         and total == int(manifest.get("bytes", -1))
     )

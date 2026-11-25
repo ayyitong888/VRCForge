@@ -444,3 +444,17 @@ def test_mixed_and_project_scope_tools_still_use_archive_strategy(tmp_path):
         required_scope="component",
     )
     assert blend_preflight["checkpointStrategy"] == "scene_precision"
+
+
+def test_old_component_order_reports_partial_at_checkpoint_exit(tmp_path):
+    service = _gateway(tmp_path / "app").checkpoint_recovery
+    root = _make_project(tmp_path)
+    core = {"ok": True, "status": "partial", "partialRestore": True, "revertedCount": 1,
+            "what": "组件及字段已恢复。", "why": "旧删除日志未记录原组件位置，顺序无法验证。",
+            "next": {"action": "follow_instruction", "instruction": "请读回当前组件顺序。"}}
+    service.scene_precision_rollback_handler = lambda *_: core
+    result = service._restore_scene_precision_checkpoint(
+        {"id": "component-order", "projectRoot": str(root), "strategy": "scene_precision",
+         "sceneMutationJournalId": "old-entry"})
+    assert result["status"] == "partial" and result["partialRestore"] is True
+    assert result["why"] == core["why"] and result["next"] == core["next"]

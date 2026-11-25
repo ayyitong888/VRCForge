@@ -141,6 +141,11 @@ def test_continued_skip_rebinds_to_new_write_and_rejects_other_scope(tmp_path):
         arguments=next_arguments,
     )
 
+    retried = {**write_context, "actionId": "retry-after-readback"}
+    assert checkpoint_skip_matches(approved_policy, retried, tool=next_tool, arguments=next_arguments)
+    assert not checkpoint_skip_matches(approved_policy, {**retried, "operationId": "other"},
+                                       tool=next_tool, arguments=next_arguments)
+
     for field, value in (
         ("taskId", "other-task"),
         ("sessionId", "other-session"),

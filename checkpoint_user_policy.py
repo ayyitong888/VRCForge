@@ -420,7 +420,6 @@ def checkpoint_skip_matches(policy: object, task_context: object, *, tool: str,
         and str(policy.get("targetTool") or "") == tool
         and bool(policy.get("operationId"))
         and policy["operationId"] == task_context.get("operationId")
-        and str(policy.get("actionId") or "") == str(task_context.get("actionId") or "")
         and all(str(policy.get(key) or "") == str(task_context.get(key) or "")
                 for key in ("sessionId", "turnId", "clientTurnId", "projectRoot"))
     )

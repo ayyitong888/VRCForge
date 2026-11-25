@@ -135,3 +135,28 @@ def test_legacy_snapshot_supports_pre_1980_imported_files(tmp_path):
     assert receipt['ok']
     assert verify_legacy_preservation_snapshot(tmp_path/'backup.zip')['ok']
     assert f.read_bytes()==b'original'
+
+
+def test_large_legacy_tree_keeps_path_and_content_verification(tmp_path):
+    root = tmp_path / "Assets" / "Example"
+    root.mkdir(parents=True)
+    asset = root / "sample.bin"
+    with asset.open("wb") as target:
+        target.truncate(64 * 1024 * 1024 + 1)
+    archive = tmp_path / "large.unitypackage"
+    with tarfile.open(archive, "w") as bundle:
+        for i in range(5000):
+            bundle.addfile(tarfile.TarInfo(f"unused/{i}"))
+        name = b"Assets/Example/sample.bin"
+        info = tarfile.TarInfo("abc/pathname")
+        info.size = len(name)
+        bundle.addfile(info, io.BytesIO(name))
+        bundle.add(asset, arcname="abc/asset")
+        asset.with_suffix(".bin.meta").touch()
+        bundle.add(asset.with_suffix(".bin.meta"), arcname="abc/asset.meta")
+    assert verify_legacy_baseline(archive, root)["ok"]
+    snapshot = create_legacy_preservation_snapshot(root, tmp_path / "backup.zip")
+    assert snapshot["ok"] and snapshot["bytes"] == asset.stat().st_size
+    with asset.open("r+b") as changed:
+        changed.write(b"X")
+    assert verify_legacy_baseline(archive, root)["modified"] == ["sample.bin"]
