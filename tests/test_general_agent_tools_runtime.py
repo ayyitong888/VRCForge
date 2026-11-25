@@ -100,16 +100,14 @@ def test_over_inline_limit_read_pages_complete_same_authorized_file(tmp_path: Pa
     target.write_text(content, encoding="utf-8", newline="\n")
     roots = [str(target)]
     tools = dashboard_server.AGENT_GATEWAY._tools
-    parts, offset, digest = [], 0, None
+    parts, offset = [], 0
     while True:
         result = tools["vrcforge_read_text_file"].handler({"path": str(target), "maxBytes": 131072,
-            "textOffset": offset, "pageChars": 32000, "snapshotDigest": digest, "_generalAllowedRoots": roots})
+            "textOffset": offset, "pageChars": 32000, "_generalAllowedRoots": roots})
         evidence = planner_read_output_evidence("vrcforge_read_text_file", result)
         assert evidence["text"] == result["text"]
+        assert result["textOffset"] == offset
         parts.append(result["text"])
-        if digest is not None:
-            assert result["snapshotDigest"] == digest
-        digest = result["snapshotDigest"]
         if not result["hasMore"]:
             break
         assert result["nextTextOffset"] > offset

@@ -254,7 +254,7 @@ def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
     def next_page(call_id):
         def action(_request):
             assert gateway.list_agent_progress(session_id="native-session")["items"][0]["status"] != "completed"
-            return call(call_id, tool, {**arguments, "textOffset": page["nextTextOffset"], "snapshotDigest": page["snapshotDigest"]})
+            return call(call_id, tool, {**arguments, "textOffset": page["nextTextOffset"]})
         return action
 
     gateway, _, _ = setup_gateway(tmp_path, [
@@ -265,8 +265,7 @@ def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
     ])
     def read(params):
         page.update(read_text_file(params["path"], allowed_roots=[tmp_path], enable_source_paging=True,
-                                   text_offset=params["textOffset"], page_chars=params["pageChars"],
-                                   snapshot_digest=params.get("snapshotDigest")))
+                                   text_offset=params["textOffset"], page_chars=params["pageChars"]))
         return dict(page)
 
     gateway.register_tool(tool, "When to use: read. When NOT to use: write.", "read/debug", read, write=False)

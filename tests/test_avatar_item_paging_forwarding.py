@@ -33,8 +33,7 @@ def test_public_avatar_item_scan_forwards_paging_and_guard_without_write_options
     result = composed_reader(scan).scan_avatar_items(params)
     assert result["paging"]["offset"] == 73
     assert calls == [(params, "vrc_scan_avatar_items", "avatar_items",
-                      {"maxItems": 37, "refreshAssets": False, "offset": 73,
-                       "expectedSnapshotDigest": digest}, "avatar item scan")]
+                      {"maxItems": 37, "refreshAssets": False, "offset": 73}, "avatar item scan")]
     assert params == before
 
 

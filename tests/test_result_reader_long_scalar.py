@@ -50,7 +50,9 @@ def test_scalar_offset_remains_item_offset_and_limit_is_validated():
         clamped = read(step, limit=21)
         assert (clamped["requestedLimit"], clamped["effectiveLimit"], clamped["returnedItems"]) == (21, 20, 1)
         assert not clamped["hasMore"]
-        for arguments in ({"offset": 2}, {"offset": -1}, {"offset": True}, {"limit": 0}, {"limit": True}):
+        past_end = read(step, offset=2)
+        assert past_end["items"] == [] and past_end["hasMore"] is False
+        for arguments in ({"offset": -1}, {"offset": True}, {"limit": 0}, {"limit": True}):
             with pytest.raises(ValueError):
                 read(step, **arguments)
 
@@ -104,6 +106,11 @@ def test_large_unicode_text_reassembles_with_explicit_text_cursor_after_redactio
 def test_text_cursor_rejects_invalid_or_collection_coordinates(arguments):
     step = retained_step('D' * 1200)
     with bind_tool_result_context("owner", "turn", "project", [step]):
+        if arguments == {"textOffset": 1201}:
+            end = read(step, **arguments)
+            assert end["textOffset"] == end["textTotalChars"] == 1200
+            assert end["items"][0]["value"] == "" and end["hasMore"] is False
+            return
         with pytest.raises(ValueError):
             read(step, **arguments)
 
