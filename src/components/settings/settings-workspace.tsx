@@ -554,6 +554,10 @@ export function SettingsWorkspace({
               );
             })}
           </div>
+          {Boolean(computerUseApps?.length) && <h2 className="mt-6 text-base font-semibold">{t("settings.computerUse")}</h2>}
+          {computerUseApps?.map((app) => <div key={app} className="flex items-center gap-2 break-all">
+            <span>{app}</span><Button variant="outline" onClick={() => onRemoveDesktopApp?.(app)}>{t("computerUse.removeApp")}</Button>
+          </div>)}
         </section>
         ) : null}
 
@@ -756,9 +760,6 @@ export function SettingsWorkspace({
               </Button>
             </div>
           </div>
-          {computerUseApps?.map((app) => <div key={app} className="flex items-center gap-2 break-all">
-            <span>{app}</span><Button variant="outline" onClick={() => onRemoveDesktopApp?.(app)}>{t("computerUse.removeApp")}</Button>
-          </div>)}
           <div className="mt-6" data-settings-panel="identity">
             <DiagnosticIdentityMap status={diagnosticsStatus} />
           </div>

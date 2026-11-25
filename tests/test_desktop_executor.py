@@ -44,6 +44,16 @@ class FakeDesktopController:
 
 
 class DesktopExecutorTests(unittest.TestCase):
+    def test_host_window_permission_binds_the_packaged_application(self) -> None:
+        with tempfile.TemporaryDirectory() as capture_dir:
+            controller = WindowsDesktopController(Path(capture_dir))
+            observed = {"windowHandle": 42, "processId": 12, "processPath": r"C:\Windows\System32\ApplicationFrameHost.exe",
+                        "applicationId": "ExamplePublisher_abc!Editor"}
+            binding = {"processId": 12, "app": observed["processPath"], "_applicationId": observed["applicationId"]}
+            self.assertEqual(controller._validate_window_identity(observed, binding), observed)
+            with self.assertRaisesRegex(DesktopExecutorError, "application"):
+                controller._validate_window_identity({**observed, "applicationId": "ExamplePublisher_abc!Viewer"}, binding)
+
     def test_launch_app_breaks_away_from_backend_job(self) -> None:
         catalog = WindowsAppCatalog()
         catalog.resolve_app = lambda _selector: {

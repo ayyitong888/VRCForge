@@ -2399,6 +2399,7 @@ class DashboardServerTests(unittest.TestCase):
                     "developerOptionsEverEnabled": False,
                     "computerUseEnabled": False,
                     "computerUseEverEnabled": False,
+                    "computerUseApps": [],
                     "backgroundGoalNotificationsEnabled": True,
                     "roslynFullAutoEverEnabled": False,
                     "maxAgenticTurns": None,

@@ -376,6 +376,9 @@ class WindowsDesktopController:
         self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
         self.kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         self.kernel32.OpenProcess.restype = wintypes.HANDLE
+        for read_id in (self.kernel32.GetApplicationUserModelId, self.kernel32.GetPackageFamilyName):
+            read_id.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR]
+            read_id.restype = wintypes.LONG
         self.kernel32.QueryFullProcessImageNameW.argtypes = [
             wintypes.HANDLE,
             wintypes.DWORD,
@@ -461,24 +464,25 @@ class WindowsDesktopController:
                 results.append({"index": index + 1, "operation": step_operation, "result": result})
             return {"operation": operation, "stepCount": len(results), "steps": results, "summary": "Desktop sequence completed."}
         authorize = action.get("_authorizeApplication")
-        if callable(authorize) and operation not in {"list_apps", "list_windows", "cursor_position", "wait"}:
-            if operation != "launch_app":
-                if operation == "read_snapshot":
-                    snapshot = next((row for row in self._uia_snapshots.values()
-                                     if row["snapshotId"] == params.get("snapshotId")), None)
-                    if snapshot is None:
-                        raise DesktopExecutorError("Snapshot unavailable. Inspect the window again.")
-                    params = {**params, "windowHandle": snapshot["windowHandle"], "processPath": snapshot["processPath"],
-                              "processId": snapshot["processId"], "app": snapshot["processPath"]}
-                window = self._resolve_read_window(params)
-                path = window["processPath"]
-                if not path:
-                    raise DesktopExecutorError("Cannot identify the application that owns this window.")
-                authorize(action, path, cancel_check)
-                params = {**params, "windowHandle": window["windowHandle"], "processId": window["processId"], "app": path}
-                self._resolve_read_window(params)
-                if operation == "click":
-                    self._pixel_observation(params)
+        if callable(authorize) and operation not in {"list_apps", "launch_app", "list_windows", "cursor_position", "wait"}:
+            if operation == "read_snapshot":
+                snapshot = next((row for row in self._uia_snapshots.values()
+                                 if row["snapshotId"] == params.get("snapshotId")), None)
+                if snapshot is None:
+                    raise DesktopExecutorError("Snapshot unavailable. Inspect the window again.")
+                params = {**params, "windowHandle": snapshot["windowHandle"], "processPath": snapshot["processPath"],
+                          "processId": snapshot["processId"], "app": snapshot["processPath"], "_applicationId": snapshot.get("applicationId")}
+            window = self._resolve_read_window(params)
+            path = window["processPath"]
+            app_id = window.get("applicationId", path)
+            if not path or not app_id:
+                raise DesktopExecutorError("Cannot identify the application that owns this window. Hand control to the user.")
+            authorize(action, app_id, cancel_check)
+            params = {**params, "windowHandle": window["windowHandle"], "processId": window["processId"],
+                      "app": path, "_applicationId": app_id}
+            self._resolve_read_window(params)
+            if operation == "click":
+                self._pixel_observation(params)
         self._raise_if_cancelled(cancel_check)
         self._validate_operation_params(operation, params)
         if (callable(authorize) and action.get("requiredUnityProcessId") and operation in DESKTOP_INTERACTIVE_OPERATIONS
@@ -658,18 +662,32 @@ class WindowsDesktopController:
         return buffer.value
 
     def _process_path(self, process_id: int) -> str:
+        return self._process_application(process_id)[0]
+
+    def _process_application(self, process_id: int) -> tuple[str, str]:
         if process_id <= 0:
-            return ""
+            return "", ""
         handle = self.kernel32.OpenProcess(self.PROCESS_QUERY_LIMITED_INFORMATION, False, process_id)
         if not handle:
-            return ""
+            return "", ""
         try:
             capacity = 32768
             size = wintypes.DWORD(capacity)
             buffer = ctypes.create_unicode_buffer(capacity)
             if not self.kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
-                return ""
-            return buffer.value[: int(size.value)]
+                return "", ""
+            path = buffer.value
+            package_ids = []
+            for read_id in (self.kernel32.GetPackageFamilyName, self.kernel32.GetApplicationUserModelId):
+                length = wintypes.UINT()
+                if read_id(handle, ctypes.byref(length), None) != 122:  # ERROR_INSUFFICIENT_BUFFER
+                    return path, path
+                value = ctypes.create_unicode_buffer(length.value)
+                if read_id(handle, ctypes.byref(length), value) != 0:
+                    return path, path
+                package_ids.append(value.value)
+            family, app = package_ids
+            return path, app if app.partition("!")[0].casefold() == family.casefold() else path
         finally:
             self.kernel32.CloseHandle(handle)
 
@@ -688,8 +706,25 @@ class WindowsDesktopController:
             if self.user32.GetGUIThreadInfo(thread_id, ctypes.byref(thread_info)):
                 owner = int(thread_info.hwndMenuOwner or 0)
         root_owner = int(self.user32.GetAncestor(owner or hwnd, self.GA_ROOTOWNER) or owner or hwnd)
-        process_path = self._process_path(int(process_id.value))
+        process_path, application_id = self._process_application(int(process_id.value))
+        content_path = process_path
+        if Path(process_path).name.casefold() == "applicationframehost.exe":
+            children = set()
+            @_ENUMWINDOWSPROC
+            def collect_child(child, _data):
+                name = ctypes.create_unicode_buffer(256)
+                self.user32.GetClassNameW(child, name, len(name))
+                if name.value == "Windows.UI.Core.CoreWindow":
+                    pid = wintypes.DWORD()
+                    self.user32.GetWindowThreadProcessId(child, ctypes.byref(pid))
+                    if pid.value != process_id.value:
+                        children.add(self._process_application(pid.value))
+                return True
+            self.user32.EnumChildWindows(hwnd, collect_child, 0)
+            content_path, application_id = next(iter(children)) if len(children) == 1 else ("", "")
         return {
+            "applicationId": application_id,
+            "applicationProcessPath": content_path,
             "windowHandle": int(hwnd),
             "id": int(hwnd),
             "title": self._window_title(hwnd),
@@ -787,6 +822,8 @@ class WindowsDesktopController:
         actual_app = str(window.get("processPath") or window.get("app") or "").strip()
         if target_app and target_app.casefold() != actual_app.casefold():
             raise DesktopExecutorError("The window handle no longer belongs to the observed application.")
+        if params.get("_applicationId") and window.get("applicationId") != params["_applicationId"]:
+            raise DesktopExecutorError("The window now belongs to a different application.")
         if params.get("_requiredUnityProcessId") is not None and not self._is_unity_window(window):
             raise DesktopExecutorError("The window is outside the authorized Unity window scope.")
         return window
@@ -798,15 +835,16 @@ class WindowsDesktopController:
     def _protected_target_reason(self, window: dict[str, Any]) -> str:
         process_name = Path(str(window.get("processPath") or "")).name.casefold()
         class_name = str(window.get("className") or "")
-        if process_name in self.PROTECTED_PROCESS_NAMES:
-            return f"Computer Use is blocked for protected application {process_name}."
+        content_app = Path(str(window.get("applicationProcessPath") or "")).name.casefold()
+        if process_name in self.PROTECTED_PROCESS_NAMES or content_app in self.PROTECTED_PROCESS_NAMES:
+            return f"Computer Use is blocked for protected application {content_app or process_name}."
         if class_name in self.PROTECTED_WINDOW_CLASSES:
             return f"Computer Use is blocked for protected window class {class_name}."
         return ""
 
     def _self_target_reason(self, window: dict[str, Any]) -> str:
         process_name = Path(str(window.get("processPath") or "")).name.casefold()
-        if process_name in self.SELF_PROCESS_NAMES:
+        if process_name in self.SELF_PROCESS_NAMES or Path(str(window.get("applicationProcessPath") or "")).name.casefold() in self.SELF_PROCESS_NAMES:
             return "Computer Use cannot control or inspect VRCForge's own window; target another application."
         return ""
 
@@ -861,7 +899,7 @@ class WindowsDesktopController:
         ]
         running: dict[str, dict[str, Any]] = {}
         for window in self._enumerate_windows():
-            app_id = str(window.get("processPath") or window.get("app") or f"pid:{window.get('processId')}")
+            app_id = str(window.get("applicationId") or window.get("processPath") or window.get("app") or f"pid:{window.get('processId')}")
             key = app_id.casefold()
             app = running.get(key)
             if app is None:
@@ -901,7 +939,8 @@ class WindowsDesktopController:
         before = {int(item["windowHandle"]) for item in self._enumerate_windows(include_untitled=True)}
         try:
             candidate = self.apps.resolve_app(selector)
-            process_name = Path(str(candidate.get("appId") or "")).name.casefold()
+            app_id = candidate.get("executablePath") or candidate["appId"]
+            process_name = Path(app_id).name.casefold()
             display_name = str(candidate.get("name") or "").strip().casefold()
             if process_name == "unity.exe" or display_name == "unity editor":
                 raise DesktopExecutorError("Use the project's Open Unity tool to launch its matching Editor.")
@@ -921,7 +960,7 @@ class WindowsDesktopController:
             }:
                 raise DesktopExecutorError(f"Computer Use is blocked from launching protected application {candidate['name']}.")
             if callable(_action.get("_authorizeApplication")):
-                _action["_authorizeApplication"](_action, candidate["appId"], cancel_check)
+                _action["_authorizeApplication"](_action, app_id, cancel_check)
                 self._raise_if_cancelled(cancel_check)
                 selector = candidate["appId"]
             app = self.apps.launch_app(selector)
@@ -1166,6 +1205,7 @@ class WindowsDesktopController:
         snapshots[hwnd] = {
             "snapshotId": snapshot_id,
             "windowHandle": hwnd,
+            "applicationId": window.get("applicationId"),
             "observedAt": observed_at,
             "observedWallClock": datetime.now().astimezone().isoformat(timespec="seconds"),
             "processId": int(window.get("processId") or 0),
@@ -1328,8 +1368,9 @@ class WindowsDesktopController:
                 "The element index has no fresh accessibility observation "
                 f"({age}); call window_state or inspect_window with text first, then retry with the new elementIndex."
             )
-        if int(snapshot.get("processId") or 0) != int(window.get("processId") or 0):
-            raise DesktopExecutorError("The element index belongs to a stale window process.")
+        if (int(snapshot.get("processId") or 0) != int(window.get("processId") or 0)
+                or snapshot.get("applicationId") != window.get("applicationId")):
+            raise DesktopExecutorError("The element index belongs to a stale window process or application.")
         try:
             index = int(params["elementIndex"])
         except (TypeError, ValueError) as exc:
@@ -1902,6 +1943,7 @@ class WindowsDesktopController:
             del snapshots[key]
         snapshots[screenshot_id] = {
             "capturedAt": time.monotonic(),
+            "applicationId": window.get("applicationId"),
             "windowHandle": int(window.get("windowHandle") or 0),
             "processId": int(window.get("processId") or 0),
             "processPath": str(window.get("processPath") or ""),
@@ -1921,7 +1963,8 @@ class WindowsDesktopController:
             raise DesktopExecutorError("The screenshot id is missing or stale; refresh window_state before using its coordinates.")
         window = self._resolve_input_window(params)
         if (
-            int(snapshot.get("windowHandle") or 0) != int(window.get("windowHandle") or 0)
+            snapshot.get("applicationId") != window.get("applicationId")
+            or int(snapshot.get("windowHandle") or 0) != int(window.get("windowHandle") or 0)
             or int(snapshot.get("processId") or 0) != int(window.get("processId") or 0)
             or str(snapshot.get("processPath") or "").casefold() != str(window.get("processPath") or "").casefold()
         ):

@@ -16,8 +16,15 @@ class DesktopAppCatalogError(RuntimeError):
 _START_APPS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$folder = (New-Object -ComObject Shell.Application).Namespace('shell:AppsFolder')
 $items = @(Get-StartApps | ForEach-Object {
-    [ordered]@{ name = [string]$_.Name; appId = [string]$_.AppID }
+    $id = [string]$_.AppID
+    $entry = [ordered]@{ name = [string]$_.Name; appId = $id }
+    if ($folder -and $id -notlike '*!*') {
+        $item = $folder.ParseName($id)
+        if ($item) { $entry.executablePath = [string]$item.ExtendedProperty('System.Link.TargetParsingPath') }
+    }
+    $entry
 })
 $items | ConvertTo-Json -Compress
 """
@@ -139,6 +146,10 @@ class WindowsAppCatalog:
             if not name or not app_id or key in seen:
                 continue
             seen.add(key)
-            apps.append({"name": name[:300], "appId": app_id[:512]})
+            app = {"name": name[:300], "appId": app_id[:512]}
+            target = Path(str(row.get("executablePath") or ""))
+            if target.is_absolute() and target.suffix.casefold() == ".exe":
+                app["executablePath"] = str(target)
+            apps.append(app)
         apps.sort(key=lambda item: (item["name"].casefold(), item["appId"].casefold()))
         return apps
