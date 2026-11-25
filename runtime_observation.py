@@ -86,8 +86,8 @@ def state_selection(arguments):
 
 
 def validate_renderer_probes(probes, avatar_path):
-    if not isinstance(probes, list) or len(probes) > 8:
-        raise ValueError("rendererProbes must be an array of at most 8 probes.")
+    if not isinstance(probes, list):
+        raise ValueError("rendererProbes must be an array of probes.")
     for probe in probes:
         required = {"rendererPath", "materialIndex", "propertyNames"}
         if not isinstance(probe, dict) or not required <= set(probe) or set(probe) - required - {"rendererComponentIndex", "blendShapeNames"}:
@@ -100,11 +100,11 @@ def validate_renderer_probes(probes, avatar_path):
             if type(value) is not int or value < 0:
                 raise ValueError("rendererProbes indices must be nonnegative integers.")
         names = probe["propertyNames"]
-        if not isinstance(names, list) or not 1 <= len(names) <= 8 or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name) for name in names) or len(set(names)) != len(names):
+        if not isinstance(names, list) or not names or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name) for name in names) or len(set(names)) != len(names):
             raise ValueError("rendererProbes require 1–8 distinct shader property names.")
         blend_names = probe.get("blendShapeNames", [])
-        if "blendShapeNames" in probe and (not isinstance(blend_names, list) or not 1 <= len(blend_names) <= 8 or any(not isinstance(name, str) or not name.strip() or len(name) > 128 for name in blend_names) or len(set(blend_names)) != len(blend_names)):
-            raise ValueError("rendererProbes blendShapeNames must contain at most 8 distinct non-empty names.")
+        if "blendShapeNames" in probe and (not isinstance(blend_names, list) or not blend_names or any(not isinstance(name, str) or not name.strip() or len(name) > 128 for name in blend_names) or len(set(blend_names)) != len(blend_names)):
+            raise ValueError("rendererProbes blendShapeNames must contain distinct non-empty names.")
     return probes
 
 
@@ -211,8 +211,8 @@ def prepare_request(arguments, artifact_root):
     steps = values.get("parameterSteps", [])
     if steps is None:
         steps = []
-    if not isinstance(steps, list) or len(steps) > 64:
-        raise ValueError("parameterSteps must contain at most 64 steps.")
+    if not isinstance(steps, list):
+        raise ValueError("parameterSteps must be an array of steps.")
     previous_time = -1.0
     normalized_steps = []
     for step in steps:

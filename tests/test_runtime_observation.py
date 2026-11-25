@@ -111,7 +111,9 @@ def test_public_catalog_has_both_bounded_tools():
         assert by_name[name]["inputSchema"]["properties"]["avatarPath"]["type"]=="string"
     assert by_name["vrcforge_start_runtime_observation"]["inputSchema"]["properties"]["durationSeconds"]["maximum"]==10
     steps = by_name["vrcforge_start_runtime_observation"]["inputSchema"]["properties"]["parameterSteps"]
-    assert steps["maxItems"] == 64 and set(steps["items"]["required"]) == {"timeSeconds", "parameterName", "value"}
+    from jsonschema import Draft202012Validator
+    Draft202012Validator(steps).validate([{"timeSeconds": i / 150, "parameterName": "Test", "value": i} for i in range(65)])
+    assert set(steps["items"]["required"]) == {"timeSeconds", "parameterName", "value"}
 
 def test_prepared_handler_keeps_parameter_steps(monkeypatch):
     import dashboard_server as ds
@@ -149,3 +151,14 @@ def test_receipt_contradictions_rejected(tmp_path,case):
         from pathlib import Path
         Path(receipt["frames"][0]["imagePath"]).write_bytes(b"changed")
     with pytest.raises(ValueError):domain.validate_result(receipt,request)
+
+
+def test_long_observation_probe_and_step_lists(tmp_path):
+    names = [f"_Value{i}" for i in range(9)]
+    probes = [{"rendererPath": f"Root/Avatar/Part{i}", "materialIndex": 0,
+               "propertyNames": names, "blendShapeNames": names} for i in range(9)]
+    steps = [{"timeSeconds": i / 150, "parameterName": "Test", "value": i} for i in range(1, 66)]
+    result = domain.prepare_request({**args(), "parameterSteps": steps, "rendererProbes": probes}, tmp_path)
+    assert result["parameterSteps"] == steps
+    assert len(result["rendererProbes"]) == 9
+    assert all(probe["propertyNames"] == names and probe["blendShapeNames"] == names for probe in result["rendererProbes"])

@@ -51,13 +51,8 @@ public static class ParameterBitPackingFixtureProbe
             var sourceParamsDigest = Sha256(AbsoluteProjectPath(ParamsPath));
             var sourceMenuDigest = Sha256(AbsoluteProjectPath(MenuRootPath));
 
-            VerifyDirtyRegisteredAssetBlocksPreview(
-                cacheBaseline,
-                sourceSceneDigest,
-                sourceParamsDigest,
-                sourceMenuDigest
-            );
-            var previewResponse = JObject.FromObject(ParameterBitPackingTool.HandleCommand(PreviewRequest()));
+            var previewResponse = InvokeWithUnrelatedDirtyAsset(() => Invoke(PreviewRequest()));
+            VerifyDirtyGuardNoResidue(cacheBaseline, sourceSceneDigest, sourceParamsDigest, sourceMenuDigest, "dirty preview");
             var preview = RequireSuccess(previewResponse);
             Require((bool)preview["preview"], "preview flag");
             Require(!(bool)preview["changed"], "preview changed");
@@ -73,19 +68,13 @@ public static class ParameterBitPackingFixtureProbe
             RequireAuxiliaryEquals(auxiliaryBaseline, "preview auxiliary tree changed");
             Require(!IsSceneLoaded(OutputSceneName), "preview output scene");
 
-            VerifyDirtyRegisteredAssetBlocksApprovedApply(
-                preview,
-                cacheBaseline,
-                sourceSceneDigest,
-                sourceParamsDigest,
-                sourceMenuDigest
-            );
-            var applyResponse = JObject.FromObject(
-                ParameterBitPackingTool.HandleCommand(BuildApprovedRequest(preview))
-            );
+            var applyResponse = InvokeWithUnrelatedDirtyAsset(() => Invoke(BuildApprovedRequest(preview)));
             var apply = RequireSuccess(applyResponse);
             Require(!(bool)apply["preview"], "apply preview flag");
             Require((bool)apply["verified"], "apply verified");
+            var saved = ((JArray)apply["savedAssets"]).Values<string>().ToList();
+            Require(saved.Contains(OutputPrefabPath) && !saved.Contains(DirtyGuardAssetPath)
+                && saved.All(path => File.Exists(AbsoluteProjectPath(path))), "verified saved output paths");
             Require((bool)apply["callbacksInvoked"], "apply callbacks");
             Require((int)apply["costAfterBits"] < (int)apply["costBeforeBits"], "apply cost reduction");
             Require((int)apply["costAfterBits"] <= 256, "apply parameter budget");
@@ -437,48 +426,23 @@ public static class ParameterBitPackingFixtureProbe
             ["saveScene"] = false,
             ["expectedProjectPath"] = (string)preview["projectPath"],
             ["expectedSourceSceneGuid"] = source["sceneGuid"],
-            ["expectedSourceSceneFileDigest"] = source["sceneFileDigest"],
-            ["expectedSourceSceneMetaDigest"] = source["sceneMetaDigest"],
             ["expectedSourceGlobalObjectId"] = source["globalObjectId"],
-            ["expectedSourceHierarchyDigest"] = source["hierarchyDigest"],
-            ["expectedSourceStateDigest"] = source["sourceStateDigest"],
-            ["expectedSourceAssetSetDigest"] = source["sourceAssetSetDigest"],
             ["expectedSourceAssetCount"] = source["sourceAssetCount"],
-            ["expectedParameterStateDigest"] = source["parameterStateDigest"],
-            ["expectedControllerStateDigest"] = source["controllerStateDigest"],
-            ["expectedMenuStateDigest"] = source["menuStateDigest"],
-            ["expectedSourceBehaviorEvidenceDigest"] = source["behaviorEvidence"]["receiptDigest"],
             ["expectedSourceCostBits"] = source["sourceCostBits"],
             ["expectedParameterCount"] = source["parameterCount"],
-            ["expectedSafeCandidateDigest"] = source["safeCandidateDigest"],
             ["expectedSafeCandidateCount"] = source["safeCandidateNames"].Count(),
-            ["expectedExcludedDigest"] = source["excludedDigest"],
             ["expectedExcludedCount"] = source["excludedParameters"].Count(),
-            ["expectedCapabilityDigest"] = capability["capabilityDigest"],
-            ["expectedPackageRootIdentityDigest"] = capability["packageRootIdentityDigest"],
-            ["expectedRootIdentityDigest"] = generated["rootIdentityDigestBefore"],
             ["expectedRootIdentityCount"] = generated["rootIdentityCountBefore"],
-            ["expectedGeneratedTreeDigestBefore"] = generated["treeDigestBefore"],
             ["expectedGeneratedEntryCountBefore"] = generated["entryCountBefore"],
-            ["expectedGeneratedContentDigestBefore"] = generated["contentDigestBefore"],
             ["expectedGeneratedByteCountBefore"] = generated["byteCountBefore"],
-            ["expectedAuxiliaryPackageRootIdentityDigest"] = auxiliary["packageRootIdentityDigestBefore"],
-            ["expectedAuxiliaryPackageManifestDigest"] = auxiliary["packageManifestDigestBefore"],
-            ["expectedAuxiliaryPackageManifestIdentityDigest"] = auxiliary["packageManifestIdentityDigestBefore"],
             ["expectedAuxiliaryRootExistsBefore"] = auxiliary["rootExistsBefore"],
-            ["expectedAuxiliaryTreeDigestBefore"] = auxiliary["treeDigestBefore"],
-            ["expectedAuxiliaryContentDigestBefore"] = auxiliary["contentDigestBefore"],
             ["expectedAuxiliaryEntryCountBefore"] = auxiliary["entryCountBefore"],
             ["expectedAuxiliaryByteCountBefore"] = auxiliary["byteCountBefore"],
-            ["expectedPreferenceDigest"] = preview["preferences"]["receiptDigest"],
-            ["expectedProtectedTreeDigestBefore"] = generated["protectedTreeDigestBefore"],
             ["expectedProtectedEntryCountBefore"] = generated["protectedEntryCountBefore"],
             ["expectedOutputSceneName"] = output["sceneName"],
             ["expectedOutputPrefabPath"] = output["prefabPath"],
-            ["expectedOutputTreeDigestBefore"] = output["treeDigestBefore"],
             ["expectedOutputEntryCountBefore"] = output["entryCountBefore"],
             ["expectedOutputRootExistsBefore"] = output["rootExistsBefore"],
-            ["expectedPreviewDigest"] = preview["previewDigest"]
         };
     }
 
@@ -518,29 +482,11 @@ public static class ParameterBitPackingFixtureProbe
         }
     }
 
-    private static void VerifyDirtyRegisteredAssetBlocksPreview(
-        CacheReceipt cacheBaseline,
-        string sceneDigest,
-        string paramsDigest,
-        string menuDigest)
+    private static JObject Invoke(JObject args)
     {
-        var response = InvokeWithUnrelatedDirtyAsset(() =>
-            JObject.FromObject(ParameterBitPackingTool.HandleCommand(PreviewRequest())));
-        Require(!(bool)response["success"], "dirty registered asset preview unexpectedly succeeded");
-        VerifyDirtyGuardNoResidue(cacheBaseline, sceneDigest, paramsDigest, menuDigest, "dirty preview");
-    }
-
-    private static void VerifyDirtyRegisteredAssetBlocksApprovedApply(
-        JObject preview,
-        CacheReceipt cacheBaseline,
-        string sceneDigest,
-        string paramsDigest,
-        string menuDigest)
-    {
-        var response = InvokeWithUnrelatedDirtyAsset(() =>
-            JObject.FromObject(ParameterBitPackingTool.HandleCommand(BuildApprovedRequest(preview))));
-        Require(!(bool)response["success"], "post-preview dirty registered asset apply unexpectedly succeeded");
-        VerifyDirtyGuardNoResidue(cacheBaseline, sceneDigest, paramsDigest, menuDigest, "dirty apply");
+        var result = (VRCForge.Core.MCP.VRCForgeToolResult)ParameterBitPackingTool.HandleCommand(args);
+        return new JObject { ["success"] = result.IsSuccessful, ["message"] = result.Message,
+            ["data"] = result.Payload == null ? null : JObject.FromObject(result.Payload) };
     }
 
     private static JObject InvokeWithUnrelatedDirtyAsset(Func<JObject> invoke)
@@ -556,6 +502,7 @@ public static class ParameterBitPackingFixtureProbe
             Require(EditorUtility.IsDirty(asset), "dirty guard asset mutation");
             var response = invoke();
             Require(Sha256(AbsoluteProjectPath(DirtyGuardAssetPath)) == diskDigest, "dirty guard disk bytes changed");
+            Require(EditorUtility.IsDirty(asset) && asset.frameRate == originalFrameRate + 17f, "original dirty value lost");
             return response;
         }
         finally
@@ -651,8 +598,8 @@ public static class ParameterBitPackingFixtureProbe
         CleanupBestEffort();
         RequireCacheEquals(cacheBaseline, "failure precondition cache");
         CreateSourceFixture(includeInvalidBuildFeature: true);
-        var preview = RequireSuccess(JObject.FromObject(ParameterBitPackingTool.HandleCommand(PreviewRequest())));
-        var response = JObject.FromObject(ParameterBitPackingTool.HandleCommand(BuildApprovedRequest(preview)));
+        var preview = RequireSuccess(Invoke(PreviewRequest()));
+        var response = Invoke(BuildApprovedRequest(preview));
         Require(!(bool)response["success"], "invalid public build unexpectedly succeeded");
         var details = response["data"] as JObject;
         Require(details != null && (bool)details["mutationStarted"], "failure mutation state");

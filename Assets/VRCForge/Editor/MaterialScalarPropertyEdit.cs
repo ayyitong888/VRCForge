@@ -115,7 +115,7 @@ namespace VRCForge.Editor
         internal static JArray ValidateChanges(JObject args, Shader shader)
         {
             var rows = args["propertyChanges"] as JArray;
-            if (rows == null || rows.Count < 1 || rows.Count > 32) throw new InvalidOperationException("propertyChanges requires 1..32 edits.");
+            if (rows == null || rows.Count < 1) throw new InvalidOperationException("propertyChanges requires at least one edit.");
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var token in rows)
             {

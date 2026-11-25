@@ -91,9 +91,6 @@ namespace VRCForge.Editor
             }
             if (found.Count == 0)
                 throw new InvalidOperationException("No running AnimatorControllerPlayable layers target the GM AvatarAnimator: controllerCount=0, visitedNodeCount=" + visited.Count + ".");
-            var layerCount = found.Sum(item => item.GetLayerCount());
-            if (layerCount > 256)
-                throw new InvalidOperationException("Animator controller layers exceed bounded observation size: actualCount=" + layerCount + ", limit=256, controllerCount=" + found.Count + ".");
             return found;
         }
         internal static JObject ClipSnapshot(AnimatorClipInfo[] infos)
@@ -165,7 +162,6 @@ namespace VRCForge.Editor
                 if (float.IsNaN(requested) || float.IsInfinity(requested)) throw new ArgumentException("Parameter value must be finite.");
                 if (args["parameterSteps"] != null && !(args["parameterSteps"] is JArray)) throw new ArgumentException("parameterSteps must be an array.");
                 var stepTokens = args["parameterSteps"] as JArray ?? new JArray();
-                if (stepTokens.Count > 64) throw new ArgumentException("parameterSteps must contain at most 64 steps.");
                 var steps = new List<ParameterStep>(); double previousStepTime = -1;
                 foreach (var token in stepTokens)
                 {
@@ -243,14 +239,14 @@ namespace VRCForge.Editor
         {
             var result = new List<RendererProbe>();
             if (token == null) return result;
-            if (!(token is JArray rows) || rows.Count > 8) throw new ArgumentException("rendererProbes must contain at most 8 probes.");
+            if (!(token is JArray rows)) throw new ArgumentException("rendererProbes must be an array.");
             foreach (var row in rows)
             {
                 var probe = row as JObject;
                 if (probe == null || probe.Properties().Any(p => !new[] { "rendererPath", "materialIndex", "rendererComponentIndex", "propertyNames", "blendShapeNames" }.Contains(p.Name))
                     || probe["rendererPath"]?.Type != JTokenType.String || probe["materialIndex"]?.Type != JTokenType.Integer
                     || (probe["rendererComponentIndex"] != null && probe["rendererComponentIndex"].Type != JTokenType.Integer)
-                    || !(probe["propertyNames"] is JArray names) || names.Count < 1 || names.Count > 8
+                    || !(probe["propertyNames"] is JArray names) || names.Count < 1
                     || names.Any(name => name.Type != JTokenType.String || !System.Text.RegularExpressions.Regex.IsMatch(name.Value<string>(), @"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z"))
                     || names.Values<string>().Distinct(StringComparer.Ordinal).Count() != names.Count)
                     throw new ArgumentException("Invalid rendererProbes fields or property names.");
@@ -258,7 +254,7 @@ namespace VRCForge.Editor
                 if (blendShapeNamesToken != null && !(blendShapeNamesToken is JArray))
                     throw new ArgumentException("rendererProbes blendShapeNames must be an array.");
                 var blendShapeNames = blendShapeNamesToken as JArray;
-                if (blendShapeNames != null && (blendShapeNames.Count < 1 || blendShapeNames.Count > 8
+                if (blendShapeNames != null && (blendShapeNames.Count < 1
                     || blendShapeNames.Any(name => name.Type != JTokenType.String || string.IsNullOrWhiteSpace(name.Value<string>()) || name.Value<string>().Length > 128)
                     || blendShapeNames.Values<string>().Distinct(StringComparer.Ordinal).Count() != blendShapeNames.Count))
                     throw new ArgumentException("rendererProbes blendShapeNames must be 1–8 distinct non-empty names.");

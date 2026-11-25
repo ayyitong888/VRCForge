@@ -10,9 +10,6 @@ from execution_target import is_lexical_path_within, same_lexical_path
 from project_asset_copy import GENERATED_ROOT, TOOL_NAME
 
 
-_ALLOWED_EXTENSIONS = {".controller", ".asset", ".anim", ".overridecontroller", ".mat"}
-
-
 def prepare_asset_copy_checkpoint(
     project_root: Path,
     arguments: dict[str, Any],
@@ -92,7 +89,6 @@ def _asset_path(value: Any, *, destination: bool) -> str:
         or "\\" in name
         or name != PurePosixPath(name).as_posix()
         or any(part in {"", ".", ".."} for part in name.split("/"))
-        or PurePosixPath(name).suffix.casefold() not in _ALLOWED_EXTENSIONS
         or (destination and not name.startswith(GENERATED_ROOT + "/"))
     ):
         raise ValueError("The canonical asset-copy path or file type is unsupported.")

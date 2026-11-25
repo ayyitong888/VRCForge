@@ -303,7 +303,7 @@ ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
                     "componentType": {"type": "string", "default": "GameObject"},
                     "propertyName": {"type": "string", "minLength": 1, "description": "Exact binding property. For shader Color/Vector components, include explicit curves for all components whose values must be preserved; an alpha-only curve can leave RGB zero at runtime."},
                     "overwriteExisting": {"type": "boolean", "default": False},
-                    "keys": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"type": "object"}, "description": "Same key-object format as single mode: explicit time in seconds and value (or curveValue), unique times, optional tangents/weights/weightedMode. Not frame numbers or normalized motion time."},
+                    "keys": {"type": "array", "minItems": 1, "items": {"type": "object"}, "description": "Same key-object format as single mode: explicit time in seconds and value (or curveValue), unique times, optional tangents/weights/weightedMode. Not frame numbers or normalized motion time."},
                     "constantFloat": {"type": "number"},
                 },
                 "oneOf": [
@@ -381,21 +381,21 @@ MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA["properties"]["assignments"]["it
 
 # Existing-clips and request-local sets reuse the same curve entry contract.
 ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["clips"] = {
-    "type": "array", "minItems": 1, "maxItems": 32,
+    "type": "array", "minItems": 1,
     "description": "Atomically edit existing clips; <=4096 total keys, <=512 KiB. No new clips; one checkpoint.",
     "items": {"type": "object", "additionalProperties": False, "required": ["clipPath"],
               "properties": {"clipPath": {"type": "string", "pattern": "^Assets/.*\\.anim$"},
                              "curves": ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["curves"],
-                             "curveSet": {"type": "integer", "minimum": 0, "maximum": 31,
+                             "curveSet": {"type": "integer", "minimum": 0,
                                           "description": "Zero-based index into this request's curveSets; mutually exclusive with curves."}},
               "oneOf": [{"required": ["curves"], "not": {"required": ["curveSet"]}},
                         {"required": ["curveSet"], "not": {"required": ["curves"]}}],
               "x-validation-hint": "Keep curves for inline rows or curveSet for a reusable set. Supply one and remove the other."},
 }
 ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["curveSets"] = {
-    "type": "array", "minItems": 1, "maxItems": 32,
+    "type": "array", "minItems": 1,
     "items": ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["curves"],
-    "description": "When to use: reuse identical curve arrays across clips via curveSet indices. When NOT to use: persistent preview-plan references or per-clip overrides. The expanded batch retains all existing key/size limits, approval and atomic verification.",
+    "description": "When to use: reuse identical curve arrays across clips via curveSet indices. When NOT to use: persistent preview-plan references or per-clip overrides. The expanded batch uses the same approval and atomic verification.",
 }
 ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["allOf"] = [{
     "if": {"required": ["curveSets"]},
@@ -601,7 +601,7 @@ MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
             {"required": ["materialAssetPath", "shaderName"], "not": {"anyOf": [{"required": ["assignments"]}, {"required": ["rendererPath"]}, {"required": ["rendererComponentId"]}, {"required": ["slotIndex"]}, {"required": ["keywordChanges"]}]}},
         ],
         "properties": {
-            "keywordChanges": {"type": "array", "minItems": 1, "maxItems": 128, "description": "Keyword-only mode for one independent, saved material. No shaderName required; cannot combine with shader assignment or renderer selectors. Names must exist in the current shader keyword space.", "items": {"type": "object", "additionalProperties": False, "required": ["keyword", "enabled"], "properties": {"keyword": {"type": "string", "minLength": 1, "maxLength": 256}, "enabled": {"type": "boolean"}}}},
+            "keywordChanges": {"type": "array", "minItems": 1, "description": "Keyword-only mode for one independent, saved material. No shaderName required; cannot combine with shader assignment or renderer selectors. Names must exist in the current shader keyword space.", "items": {"type": "object", "additionalProperties": False, "required": ["keyword", "enabled"], "properties": {"keyword": {"type": "string", "minLength": 1, "maxLength": 256}, "enabled": {"type": "boolean"}}}},
             "assignments": {"type": "array", "minItems": 1, "maxItems": 128, "description": "Pure existing material asset shader assignments, one checkpoint; maximum 512 KiB including sealed evidence. No renderer selectors.", "items": {
                 "type": "object", "additionalProperties": False, "required": ["materialAssetPath", "shaderName"], "properties": {
                     "materialAssetPath": {"type": "string", "pattern": "^Assets/.+\\.mat$"}, "shaderName": {"type": "string", "minLength": 1}, "shaderAssetPath": {"type": "string"}}}},
@@ -623,7 +623,7 @@ MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA["oneOf"].append({
     "not": {"anyOf": [{"required": [key]} for key in ("assignments", "keywordChanges", "shaderName", "shaderAssetPath", "rendererPath", "rendererComponentId", "slotIndex")]},
 })
 MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA["properties"].update({
-    "propertyChanges": {"type": "array", "minItems": 1, "maxItems": 32,
+    "propertyChanges": {"type": "array", "minItems": 1,
         "description": "When-to-use: edit exact declared scalar properties on one saved independent material. Float/Range require finite float32 values within declared Range; Int requires integral int32. When-NOT-to-use: texture/color/vector edits, unknown properties, or mixed shader/keyword/renderer modes. No rendering mode is inferred.",
         "items": {"type": "object", "additionalProperties": False, "required": ["propertyName", "value"], "properties": {
             "propertyName": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},

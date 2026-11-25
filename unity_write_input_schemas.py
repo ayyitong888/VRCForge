@@ -815,14 +815,14 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
         "frameCount": {"type": "integer", "minimum": 2, "maximum": 32},
         "width": {"type": "integer", "minimum": 128, "maximum": 512}, "height": {"type": "integer", "minimum": 128, "maximum": 512},
         "fieldOfView": {"type": "number", "minimum": 1, "maximum": 179},
-        "parameterSteps": {"type": "array", "maxItems": 64, "items": {"type": "object", "additionalProperties": False, "required": ["timeSeconds", "parameterName", "value"], "properties": {"timeSeconds": {"type": "number", "minimum": 0}, "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
-        "rendererProbes": {"type": "array", "maxItems": 8, "description": "Optional exact Avatar descendant renderer/material probes captured with each frame; read-only shared material and effective property block values. A SkinnedMeshRenderer may also request exact blendShapeNames for per-frame weights. *_ST may refer to a declared texture's scale/offset.", "items": {
+        "parameterSteps": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["timeSeconds", "parameterName", "value"], "properties": {"timeSeconds": {"type": "number", "minimum": 0}, "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
+        "rendererProbes": {"type": "array", "description": "Optional exact Avatar descendant renderer/material probes captured with each frame; read-only shared material and effective property block values. A SkinnedMeshRenderer may also request exact blendShapeNames for per-frame weights. *_ST may refer to a declared texture's scale/offset.", "items": {
             "type": "object", "additionalProperties": False, "required": ["rendererPath", "materialIndex", "propertyNames"], "properties": {
                 "rendererPath": {"type": "string", "minLength": 1, "maxLength": 2048},
                 "materialIndex": {"type": "integer", "minimum": 0},
                 "rendererComponentIndex": {"type": "integer", "minimum": 0, "description": "Required if multiple Renderer components exist on the exact object."},
-                "propertyNames": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": True, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}},
-                "blendShapeNames": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
+                "propertyNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}},
+                "blendShapeNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
             }}},
         **{key: {"type": "object", "properties": {axis: {"type": "number"} for axis in ("x", "y", "z")}, "required": ["x", "y", "z"], "additionalProperties": False} for key in ("cameraPosition", "targetPosition", "upVector")},
     },

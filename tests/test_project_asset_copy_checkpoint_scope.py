@@ -241,3 +241,13 @@ def test_prepare_failure_is_preserved_without_footprint_offer(tmp_path: Path) ->
     )
     assert result == {"ok": False, "code": "core_busy", "error": "Core is compiling."}
     assert [call[0] for call in calls] == ["revalidate", "prepare"]
+
+
+@pytest.mark.parametrize("source", ["Assets/Avatar/Hat.prefab", f"{GENERATED_ROOT}/Hat.prefab"])
+def test_prefab_has_create_new_checkpoint_including_metadata(tmp_path, source):
+    project = _project(tmp_path)
+    destination = f"{GENERATED_ROOT}/Copied.prefab"
+    canonical, preview = _single(project, source=source, destination=destination)
+    result, _ = _run(project, canonical, preview)
+    assert result["ok"], result
+    assert result["assetFootprint"]["archiveAbsentFiles"] == [destination, destination + ".meta"]

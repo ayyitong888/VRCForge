@@ -18,6 +18,25 @@ namespace VRCForge.Editor
     {
         [ThreadStatic] private static string targetPath;
 
+        [ThreadStatic] private static Predicate<string> allowedOutput;
+
+        internal static IDisposable RestrictSaves(Predicate<string> allow)
+        {
+            return new OutputSaveScope(allow);
+        }
+
+        private sealed class OutputSaveScope : IDisposable
+        {
+            private readonly Predicate<string> previous = allowedOutput;
+
+            internal OutputSaveScope(Predicate<string> allow)
+            {
+                allowedOutput = path => allow(path) && (previous == null || previous(path));
+            }
+
+            public void Dispose() { allowedOutput = previous; }
+        }
+
         internal static bool Save(string path, Func<bool> save)
         {
             var previous = targetPath;
@@ -28,7 +47,9 @@ namespace VRCForge.Editor
 
         private static string[] OnWillSaveAssets(string[] paths)
         {
-            return targetPath == null ? paths : Array.FindAll(paths, path => path == targetPath);
+            if (targetPath == null && allowedOutput == null) return paths;
+            return Array.FindAll(paths, path => (targetPath == null || path == targetPath)
+                && (allowedOutput == null || allowedOutput(path)));
         }
 
         internal static JArray RemainingDirtyAssets()

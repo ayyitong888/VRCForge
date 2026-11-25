@@ -98,9 +98,6 @@ namespace VRCForge.Editor
         private const string AlignMobilePreferenceKey = "com.vrcfury.alignMobile";
         private const int CacheBackupMaxEntries = 100000;
         private const long CacheBackupMaxBytes = 536870912;
-        private const int RegisteredAssetPathScanLimit = 100000;
-        private const int RegisteredAssetObjectScanLimit = 500000;
-        private const int OpenProjectSceneScanLimit = 128;
         private const int TransactionIoRetryAttempts = 8;
         private const int TransactionIoRetryBaseDelayMilliseconds = 25;
         private const uint NativeOpenExisting = 3;
@@ -177,6 +174,27 @@ namespace VRCForge.Editor
             AssetTreeManifest outputManifest = null;
             var createdOutputFolders = new List<CreatedAssetFolder>();
             string outputCloneName = null;
+            IDisposable outputSaves = null;
+            string[] scopedRoots = null;
+            bool IsOutput(string path)
+            {
+                if (path.StartsWith(AuxiliaryGeneratedRoot + "/", StringComparison.Ordinal))
+                    return path.StartsWith(AuxiliaryGeneratedRoot + "/" + outputCloneName + "/", StringComparison.Ordinal)
+                        && !beforeAuxiliary.Tree.Entries.ContainsKey(path.Substring(AuxiliaryGeneratedRoot.Length + 1));
+                return scopedRoots.Any(root => path.StartsWith(root + "/", StringComparison.Ordinal));
+            }
+
+            string[] ReadSurvivingOutputAssets()
+            {
+                return scopedRoots.Concat(new[] { AuxiliaryGeneratedRoot + "/" + outputCloneName }).Where(Directory.Exists)
+                    .SelectMany(root => Directory.EnumerateFiles(root, "*", new EnumerationOptions {
+                        RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false }))
+                    .Select(path => path.Replace('\\', '/'))
+                    .Where(path => IsOutput(path) && !path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(path)))
+                    .OrderBy(path => path, StringComparer.Ordinal).ToArray();
+            }
+
             try
             {
                 Require(Application.platform == RuntimePlatform.WindowsEditor, "Parameter bit-packing requires the Windows editor.");
@@ -197,7 +215,6 @@ namespace VRCForge.Editor
                 Require(!IsSceneNameLoaded(outputSceneName), "The parameter bit-packing output scene already exists.");
                 var preferences = CapturePreferences();
                 Require(!preferences.CompressorPresent || preferences.CompressorValue == 0, "The package compressor preference must be absent or explicitly automatic for a non-interactive build.");
-                RequireNoDirtyProjectAssets();
 
                 operationStage = "source_capture";
                 beforeSource = CaptureSource(sourceScenePath, sourceAvatarPath);
@@ -262,13 +279,13 @@ namespace VRCForge.Editor
                     previewDigest
                 );
 
+                scopedRoots = new[] { StagingRoot, GeneratedRoot + "/" + outputCloneName, OutputKindRoot + "/" + outputCloneName };
+                outputSaves = NewSceneSaveAssets.RestrictSaves(IsOutput);
                 stableInputLeases = HoldStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
                 {
                     operationStage = "stable_input_verification";
                     VerifyStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
                     Require(CapturePreferences().ReceiptDigest == preferences.ReceiptDigest, "A parameter build preference changed after preview.");
-                    operationStage = "project_cleanliness_recheck";
-                    RequireNoDirtyProjectAssets();
                     operationStage = "cache_transaction_prepare";
                     cacheTransaction = CacheTransaction.Plan(beforeGenerated);
                     auxiliaryTransaction = AuxiliaryGeneratedTransaction.Plan(beforeAuxiliary);
@@ -301,7 +318,6 @@ namespace VRCForge.Editor
                         auxiliaryTransaction.ObserveMutation();
                     }
                     Require(callbacksOk, "The public avatar preprocess pipeline rejected the clone.");
-                    RequireNoDirtyProjectAssets(outputScene, GeneratedRoot, AuxiliaryGeneratedRoot);
                     AssetDatabase.SaveAssets();
                     AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                     auxiliaryTransaction.ObserveMutation();
@@ -310,7 +326,7 @@ namespace VRCForge.Editor
                     var afterSource = CaptureSource(sourceScenePath, sourceAvatarPath);
                     Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed during clone preprocessing.");
                     Require(afterSource.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest, "The source asset set changed during clone preprocessing.");
-                    Require(!afterSource.SourceDirty && !afterSource.ReferencedAssetsDirty, "The source avatar became dirty during clone preprocessing.");
+                    Require(afterSource.SourceDirty == beforeSource.SourceDirty && afterSource.ReferencedAssetsDirty == beforeSource.ReferencedAssetsDirty, "The source avatar became dirty during clone preprocessing.");
 
                     operationStage = "protected_tree_verification";
                     var callbackProtected = CaptureProtectedTree();
@@ -335,7 +351,6 @@ namespace VRCForge.Editor
                     if (restoredNullLayerMasks > 0)
                     {
                         operationStage = "output_null_layer_mask_restore_dirty_scope";
-                        RequireNoDirtyProjectAssets(outputScene, GeneratedRoot, AuxiliaryGeneratedRoot);
                         AssetDatabase.SaveAssets();
                         AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                         auxiliaryTransaction.ObserveMutation();
@@ -344,8 +359,8 @@ namespace VRCForge.Editor
                         Require(
                             normalizedSource.SourceStateDigest == beforeSource.SourceStateDigest
                                 && normalizedSource.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest
-                                && !normalizedSource.SourceDirty
-                                && !normalizedSource.ReferencedAssetsDirty,
+                                && normalizedSource.SourceDirty == beforeSource.SourceDirty
+                                && normalizedSource.ReferencedAssetsDirty == beforeSource.ReferencedAssetsDirty,
                             "The source avatar changed during output layer-mask restoration.");
                         operationStage = "output_null_layer_mask_restore_stable_input";
                         VerifyStableInputs(
@@ -389,7 +404,6 @@ namespace VRCForge.Editor
                     operationStage = "temporary_output_prefab_save_flag";
                     Require(stagedPrefabSaved, "The processed clone prefab save did not report success.");
                     auxiliaryTransaction.ObserveMutation();
-                    RequireNoDirtyProjectAssets(outputScene, GeneratedRoot, AuxiliaryGeneratedRoot);
                     AssetDatabase.SaveAssets();
                     AssetDatabase.ImportAsset(
                         temporaryPrefabPath,
@@ -434,7 +448,6 @@ namespace VRCForge.Editor
                     var moveError = AssetDatabase.MoveAsset(temporaryOutputRoot, durableOutputRoot);
                     Require(string.IsNullOrWhiteSpace(moveError), "The processed output subtree could not be moved into managed project assets.");
                     auxiliaryTransaction.ObserveMutation();
-                    RequireNoDirtyProjectAssets(outputScene, GeneratedRoot, AuxiliaryGeneratedRoot, durableOutputRoot);
                     AssetDatabase.SaveAssets();
                     AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                     auxiliaryTransaction.ObserveMutation();
@@ -502,14 +515,13 @@ namespace VRCForge.Editor
                     Require(finalManifest.ReceiptDigest == movedManifest.ReceiptDigest, "The durable output manifest changed before receipt construction.");
 
                     operationStage = "auxiliary_generated_restore";
-                    Require(auxiliaryTransaction.Restore(allowGeneratedRootDirty: true), "The auxiliary generated root could not be restored exactly.");
+                    Require(auxiliaryTransaction.Restore(), "The auxiliary generated root could not be restored exactly.");
                     var afterAuxiliary = CaptureAuxiliaryGenerated();
                     Require(AuxiliaryContentEquals(beforeAuxiliary, afterAuxiliary),
                         "The auxiliary generated root differs from its approved baseline.");
 
                     operationStage = "cache_restore";
-                    Require(cacheTransaction.Restore(allowAuxiliaryRootDirty: true), "The dependency cache could not be restored exactly.");
-                    RequireNoDirtyProjectAssets();
+                    Require(cacheTransaction.Restore(), "The dependency cache could not be restored exactly.");
                     var restoredGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: beforeGenerated.Exists);
                     Require(restoredGenerated.Exists == beforeGenerated.Exists
                         && restoredGenerated.ContentDigest == beforeGenerated.ContentDigest
@@ -625,7 +637,10 @@ namespace VRCForge.Editor
                             approvedSafeCandidateNames = beforeSource.ParameterState.SafeCandidateNames,
                             excludedParameters = beforeSource.ParameterState.Excluded.Select(item => item.ToPayload()).ToArray(),
                             sourceUnchanged = true,
-                            sourceSceneDirtyAfter = false,
+                            sourceSceneDirtyAfter = SceneManager.GetSceneByPath(sourceScenePath).isDirty,
+                            savedAssets = outputDelta.Added.Where(entry => entry.Kind == "F"
+                                && !entry.RelativePath.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                                .Select(entry => OutputRoot + "/" + entry.RelativePath).ToArray(),
                             sourceStateDigestAfter = afterSource.SourceStateDigest,
                             sourceAssetSetDigestAfter = afterSource.SourceAssetSetDigest,
                             source = new
@@ -648,7 +663,7 @@ namespace VRCForge.Editor
                                 menuStateDigest = beforeSource.MenuStateDigest,
                                 behaviorEvidence = beforeSource.BehaviorEvidence.ToPayload(),
                                 sourceUnchanged = true,
-                                sceneDirtyAfter = false
+                                sceneDirtyAfter = SceneManager.GetSceneByPath(sourceScenePath).isDirty
                             },
                             output = new
                             {
@@ -781,6 +796,13 @@ namespace VRCForge.Editor
                     stagedOutputManifest,
                     outputManifest,
                     createdOutputFolders);
+                string savedAssetsReadbackError = null;
+                var savedAssets = Array.Empty<string>();
+                if (!restored)
+                {
+                    try { savedAssets = ReadSurvivingOutputAssets(); }
+                    catch (Exception ex) { savedAssetsReadbackError = ex.Message; }
+                }
                 var reason = exception is ParameterBitPackingException
                     ? " " + exception.Message
                     : string.Empty;
@@ -794,6 +816,8 @@ namespace VRCForge.Editor
                     {
                         schema = ResultSchema,
                         mutationStarted = true,
+                        savedAssets,
+                        savedAssetsReadbackError,
                         restored,
                         cleanupVerified = restored,
                         cleanupRequired = !restored,
@@ -820,8 +844,12 @@ namespace VRCForge.Editor
             }
             finally
             {
-                stableOutputLeases?.Dispose();
-                stableInputLeases?.Dispose();
+                try { stableOutputLeases?.Dispose(); }
+                finally
+                {
+                    try { stableInputLeases?.Dispose(); }
+                    finally { outputSaves?.Dispose(); }
+                }
             }
         }
 
@@ -982,7 +1010,6 @@ namespace VRCForge.Editor
         {
             var scene = SceneManager.GetSceneByPath(scenePath);
             Require(scene.IsValid() && scene.isLoaded, "The source scene is not loaded.");
-            Require(!scene.isDirty, "The source scene must be saved and clean.");
             var sceneGuid = AssetDatabase.AssetPathToGUID(scenePath).ToLowerInvariant();
             Require(IsGuid(sceneGuid), "The source scene GUID is invalid.");
             var sceneFilePath = AbsoluteProjectPath(scenePath);
@@ -1006,8 +1033,6 @@ namespace VRCForge.Editor
             var primaryAssets = CollectPrimaryAssets(descriptor);
             var assetReceipts = CaptureAssetReceipts(primaryAssets);
             var referencedDirty = primaryAssets.Any(IsAssetDirty);
-            Require(!EditorUtility.IsDirty(avatar) && !EditorUtility.IsDirty(descriptor), "The source avatar must be clean.");
-            Require(!referencedDirty, "The source referenced assets must be clean.");
             var hierarchyDigest = ComputeHierarchyDigest(avatar);
             var controllerDigest = ComputeControllerDigest(descriptor);
             var menuDigest = ComputeMenuDigest(descriptor.expressionsMenu);
@@ -1048,8 +1073,8 @@ namespace VRCForge.Editor
                 MenuStateDigest = menuDigest,
                 BehaviorEvidence = behaviorEvidence,
                 SourceStateDigest = sourceStateDigest,
-                SourceDirty = false,
-                ReferencedAssetsDirty = false,
+                SourceDirty = scene.isDirty || EditorUtility.IsDirty(avatar) || EditorUtility.IsDirty(descriptor),
+                ReferencedAssetsDirty = referencedDirty,
                 MenuUsage = menuUsage
             };
         }
@@ -1120,7 +1145,6 @@ namespace VRCForge.Editor
             }
             EnsureStagingAnchor(descriptor);
             EditorUtility.SetDirty(descriptor);
-            RequireNoDirtyProjectAssets(outputScene, StagingRoot);
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             Require(IsStagedAsset(descriptor.expressionParameters), "The clone expression parameters escaped the generated input staging root.");
@@ -2623,11 +2647,7 @@ namespace VRCForge.Editor
                     cloneName,
                     stagedOutputManifest,
                     outputManifest,
-                    createdOutputFolders,
-                    cacheTransaction != null && cacheTransaction.Prepared
-                        && !cacheTransaction.Restored && !cacheTransaction.Completed,
-                    auxiliaryTransaction != null && auxiliaryTransaction.Prepared
-                        && !auxiliaryTransaction.Restored && !auxiliaryTransaction.Completed);
+                    createdOutputFolders);
             });
 
             RunCleanupStep(() =>
@@ -2650,10 +2670,7 @@ namespace VRCForge.Editor
                 }
                 else if (beforeAuxiliary != null && auxiliaryTransaction != null)
                 {
-                    Require(auxiliaryTransaction.Restore(
-                            allowGeneratedRootDirty: cacheTransaction != null
-                                && cacheTransaction.Prepared && !cacheTransaction.Restored
-                                && !cacheTransaction.Completed),
+                    Require(auxiliaryTransaction.Restore(),
                         "The auxiliary generated root could not be restored.");
                 }
                 else if (beforeAuxiliary != null)
@@ -2683,10 +2700,7 @@ namespace VRCForge.Editor
                 }
                 else if (beforeGenerated != null && cacheTransaction != null)
                 {
-                    Require(cacheTransaction.Restore(
-                            allowAuxiliaryRootDirty: auxiliaryTransaction != null
-                                && auxiliaryTransaction.Prepared && !auxiliaryTransaction.Restored
-                                && !auxiliaryTransaction.Completed),
+                    Require(cacheTransaction.Restore(),
                         "The generated cache could not be restored.");
                 }
                 else if (beforeGenerated != null)
@@ -2708,7 +2722,6 @@ namespace VRCForge.Editor
                                 "The generated cache delta is not safely removable.");
                             AssetDatabase.DeleteAsset(GeneratedRoot + "/" + first);
                         }
-                        RequireNoDirtyProjectAssets(GeneratedRoot);
                         AssetDatabase.SaveAssets();
                         AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                         var restoredGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
@@ -2721,7 +2734,6 @@ namespace VRCForge.Editor
 
             RunCleanupStep(() =>
             {
-                RequireNoDirtyProjectAssets();
                 if (beforeAuxiliary != null)
                 {
                     Require(AuxiliaryContentEquals(beforeAuxiliary, CaptureAuxiliaryGenerated()),
@@ -2785,9 +2797,7 @@ namespace VRCForge.Editor
             string cloneName,
             AssetTreeManifest stagedOutputManifest,
             AssetTreeManifest outputManifest,
-            IReadOnlyCollection<CreatedAssetFolder> createdOutputFolders,
-            bool allowGeneratedRootDirty,
-            bool allowAuxiliaryRootDirty)
+            IReadOnlyCollection<CreatedAssetFolder> createdOutputFolders)
         {
             Require(beforeOutput != null && !string.IsNullOrWhiteSpace(cloneName),
                 "The managed output cleanup baseline is unavailable.");
@@ -2856,10 +2866,6 @@ namespace VRCForge.Editor
 
             if (outputMutated)
             {
-                var allowedDirtyRoots = new List<string>();
-                if (allowGeneratedRootDirty) allowedDirtyRoots.Add(GeneratedRoot);
-                if (allowAuxiliaryRootDirty) allowedDirtyRoots.Add(AuxiliaryGeneratedRoot);
-                RequireNoDirtyProjectAssets(allowedDirtyRoots.ToArray());
                 AssetDatabase.SaveAssets();
                 AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
             }
@@ -2875,160 +2881,6 @@ namespace VRCForge.Editor
         private static bool EditorSceneManagerClose(Scene scene)
         {
             return UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
-        }
-
-        private static void RequireNoDirtyProjectAssets(params string[] allowedDirtyRoots)
-        {
-            RequireNoDirtyProjectAssets(default(Scene), allowedDirtyRoots);
-        }
-
-        private static void RequireNoDirtyProjectAssets(Scene allowedTransientScene, params string[] allowedDirtyRoots)
-        {
-            var allowedRoots = (allowedDirtyRoots ?? Array.Empty<string>())
-                .Select(root => (root ?? string.Empty).Replace('\\', '/').TrimEnd('/'))
-                .ToArray();
-            Require(
-                allowedRoots.Distinct(StringComparer.Ordinal).Count() == allowedRoots.Length
-                    && allowedRoots.All(root =>
-                        root == GeneratedRoot
-                        || root.StartsWith(GeneratedRoot + "/", StringComparison.Ordinal)
-                        || root == OutputRoot
-                        || root.StartsWith(OutputRoot + "/", StringComparison.Ordinal)
-                        || root == AuxiliaryGeneratedRoot),
-                "The dirty-asset save scope is invalid."
-            );
-            Require(
-                SceneManager.sceneCount <= OpenProjectSceneScanLimit,
-                "The open project scene set exceeds the bounded cleanliness scan."
-            );
-            var hasAllowedTransientScene = allowedTransientScene.IsValid();
-            var allowedTransientSceneMatches = 0;
-            for (var index = 0; index < SceneManager.sceneCount; index++)
-            {
-                var scene = SceneManager.GetSceneAt(index);
-                Require(scene.IsValid() && scene.isLoaded, "An open project scene is incomplete.");
-                if (hasAllowedTransientScene && scene.handle == allowedTransientScene.handle)
-                {
-                    Require(
-                        string.IsNullOrWhiteSpace(scene.path) && !scene.isSubScene,
-                        "The allowed transient scene acquired persistent or subscene state."
-                    );
-                    allowedTransientSceneMatches++;
-                    continue;
-                }
-                Require(!string.IsNullOrWhiteSpace(scene.path), "An open project scene has no persistent project asset.");
-                var scenePath = scene.path.Replace('\\', '/');
-                var pathPartsAreCanonical = !scenePath.Split('/')
-                    .Any(part => string.IsNullOrWhiteSpace(part) || part == "." || part == "..");
-                var isProjectScene = !scene.isSubScene
-                    && scenePath.StartsWith("Assets/", StringComparison.Ordinal);
-                var isReadOnlyPackageSubScene = scene.isSubScene
-                    && scenePath.StartsWith("Packages/", StringComparison.Ordinal);
-                Require(
-                    scenePath == scene.path
-                        && scenePath.EndsWith(".unity", StringComparison.Ordinal)
-                        && pathPartsAreCanonical
-                        && (isProjectScene || isReadOnlyPackageSubScene),
-                    "An open project scene has an invalid persistent path."
-                );
-                var sceneAsset = AssetDatabase.LoadAssetAtPath<SceneAsset>(scenePath);
-                Require(
-                    sceneAsset != null
-                        && EditorUtility.IsPersistent(sceneAsset)
-                        && AssetDatabase.GetAssetPath(sceneAsset) == scenePath,
-                    "An open project scene has incomplete persistent state."
-                );
-                Require(!scene.isDirty, "All open project scenes must be saved before parameter bit-packing.");
-            }
-            Require(
-                !hasAllowedTransientScene || allowedTransientSceneMatches == 1,
-                "The allowed transient scene is not uniquely loaded."
-            );
-
-            var registeredPaths = AssetDatabase.GetAllAssetPaths();
-            Require(
-                registeredPaths != null && registeredPaths.Length <= RegisteredAssetPathScanLimit,
-                "The registered asset set exceeds the bounded cleanliness scan."
-            );
-            var projectPaths = registeredPaths
-                .Where(path => !string.IsNullOrWhiteSpace(path) && IsProjectOwnedAssetPath(path))
-                .OrderBy(path => path, StringComparer.Ordinal)
-                .ToArray();
-            Require(
-                projectPaths.Length <= RegisteredAssetPathScanLimit
-                    && projectPaths.Distinct(StringComparer.Ordinal).Count() == projectPaths.Length,
-                "The registered project asset set is incomplete."
-            );
-            var projectPathSet = new HashSet<string>(projectPaths, StringComparer.Ordinal);
-
-            var objectCount = 0;
-            foreach (var path in projectPaths)
-            {
-                Require(
-                    path == path.Replace('\\', '/')
-                        && !path.Split('/').Any(part => string.IsNullOrWhiteSpace(part) || part == "." || part == ".."),
-                    "A registered project asset path is invalid."
-                );
-                var absolute = AbsoluteProjectPath(path);
-                var isDirectory = Directory.Exists(absolute);
-                Require(isDirectory || File.Exists(absolute), "A registered project asset is missing from disk.");
-
-                var importer = AssetImporter.GetAtPath(path);
-                Require(
-                    importer != null
-                        && !string.IsNullOrWhiteSpace(importer.assetPath)
-                        && importer.assetPath.Replace('\\', '/') == path,
-                    "A registered project asset importer is incomplete."
-                );
-                objectCount++;
-                Require(objectCount <= RegisteredAssetObjectScanLimit, "The registered asset object set exceeds the bounded cleanliness scan.");
-                Require(
-                    !EditorUtility.IsDirty(importer) || IsAllowedDirtyAssetPath(path, allowedRoots),
-                    "An unrelated project asset importer is dirty: " + path
-                );
-            }
-
-            var loadedObjects = Resources.FindObjectsOfTypeAll<Object>();
-            Require(
-                loadedObjects != null && loadedObjects.Length <= RegisteredAssetObjectScanLimit,
-                "The loaded asset object set exceeds the bounded cleanliness scan."
-            );
-            foreach (var asset in loadedObjects)
-            {
-                if (asset == null) continue;
-                var path = AssetDatabase.GetAssetPath(asset);
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                path = path.Replace('\\', '/');
-                if (!IsProjectOwnedAssetPath(path)) continue;
-                Require(
-                    projectPathSet.Contains(path)
-                        && AssetDatabase.Contains(asset)
-                        && EditorUtility.IsPersistent(asset),
-                    "A loaded project asset has incomplete persistent registration."
-                );
-                if (!AssetDatabase.IsNativeAsset(asset)) continue;
-                Require(
-                    !EditorUtility.IsDirty(asset) || IsAllowedDirtyAssetPath(path, allowedRoots),
-                    "An unrelated project asset is dirty: " + path
-                );
-            }
-        }
-
-        private static bool IsAllowedDirtyAssetPath(string path, IReadOnlyCollection<string> allowedRoots)
-        {
-            return allowedRoots.Any(root =>
-                path == root || path.StartsWith(root + "/", StringComparison.Ordinal));
-        }
-
-        private static bool IsProjectOwnedAssetPath(string path)
-        {
-            if (path.StartsWith("Assets/", StringComparison.Ordinal)) return true;
-            if (!path.StartsWith("Packages/", StringComparison.Ordinal)) return false;
-            var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path);
-            if (packageInfo == null || string.IsNullOrWhiteSpace(packageInfo.resolvedPath)) return false;
-            var projectPackages = Path.GetFullPath(Path.Combine(CurrentProjectPath(), "Packages"));
-            var resolved = Path.GetFullPath(packageInfo.resolvedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            return resolved.StartsWith(projectPackages + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsAssetDirty(Object asset)
@@ -4312,7 +4164,7 @@ namespace VRCForge.Editor
                 WriteJournal("observed", false);
             }
 
-            internal bool Restore(bool allowGeneratedRootDirty)
+            internal bool Restore()
             {
                 if (!prepared || completed) return false;
                 if (restored)
@@ -4328,11 +4180,6 @@ namespace VRCForge.Editor
                 }
                 try
                 {
-                    if (allowGeneratedRootDirty)
-                    {
-                        RequireNoDirtyProjectAssets(AuxiliaryGeneratedRoot, GeneratedRoot);
-                    }
-                    else RequireNoDirtyProjectAssets(AuxiliaryGeneratedRoot);
                     if (observed == null) ObserveMutation();
                     WriteJournal("restoring", false);
                     var current = CaptureAuxiliaryGenerated();
@@ -4359,11 +4206,6 @@ namespace VRCForge.Editor
                             "The absent auxiliary baseline has inconsistent ownership evidence.");
                         restorationMode = "no_auxiliary_root";
                     }
-                    if (allowGeneratedRootDirty)
-                    {
-                        RequireNoDirtyProjectAssets(AuxiliaryGeneratedRoot, GeneratedRoot);
-                    }
-                    else RequireNoDirtyProjectAssets(AuxiliaryGeneratedRoot);
                     AssetDatabase.SaveAssets();
                     AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                     var final = CaptureAuxiliaryGenerated();
@@ -4819,17 +4661,12 @@ namespace VRCForge.Editor
                 prepared = true;
             }
 
-            internal bool Restore(bool allowAuxiliaryRootDirty)
+            internal bool Restore()
             {
                 if (!prepared || completed) return false;
                 if (restored) return VerifyRestoredBaseline();
                 try
                 {
-                    if (allowAuxiliaryRootDirty)
-                    {
-                        RequireNoDirtyProjectAssets(GeneratedRoot, AuxiliaryGeneratedRoot);
-                    }
-                    else RequireNoDirtyProjectAssets(GeneratedRoot);
                     WriteJournal("restoring", false);
                     var cacheRoot = AbsoluteProjectPath(GeneratedRoot);
                     Require(Directory.Exists(cacheRoot), "The generated cache root is missing during restore.");
@@ -4875,11 +4712,6 @@ namespace VRCForge.Editor
                         "The generated cache could not be emptied for exact restore.");
                     CopyTree(backupRoot, cacheRoot);
                     if (!baseline.Exists) DeleteCreatedCacheRoot(cacheRoot);
-                    if (allowAuxiliaryRootDirty)
-                    {
-                        RequireNoDirtyProjectAssets(GeneratedRoot, AuxiliaryGeneratedRoot);
-                    }
-                    else RequireNoDirtyProjectAssets(GeneratedRoot);
                     AssetDatabase.SaveAssets();
                     AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                     var finalSnapshot = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: baseline.Exists);

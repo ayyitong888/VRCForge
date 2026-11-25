@@ -184,6 +184,174 @@ namespace VRCForge.Tests.EditMode
             Assert.AreEqual(38, count);
         }
 
+        [Test]
+        public void Carbon63_SetupPreviewAcceptsTargetIdentity()
+        {
+            var method = typeof(VRCForgeMcpCoreServer).GetMethod("HasStrictSetupOutfitPreviewRequest",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var args = new JObject { ["avatarPath"] = "Avatar", ["outfitPath"] = "Avatar/Coat",
+                ["preview"] = true, ["saveScene"] = false, ["targetGlobalObjectId"] = "the-bound-id" };
+            Assert.IsTrue((bool)method.Invoke(null, new object[]{args}));
+            args["preview"] = false;
+            Assert.IsFalse((bool)method.Invoke(null, new object[]{args}));
+        }
+
+        private Shader ImportKeywordTestShader()
+        {
+            var path = _tempAssetDir + "/Scoped.shader";
+            File.WriteAllText(path, @"Shader ""Hidden/VRCForge/ScopedKeyword"" {
+Properties { _MainTex (""Texture"", 2D) = ""white"" {} }
+SubShader { Pass { CGPROGRAM
+#pragma vertex vert
+#pragma fragment frag
+#pragma shader_feature_local _EMISSION
+float4 vert(float4 pos : POSITION) : SV_POSITION { return pos; }
+float4 frag() : SV_Target { return 1; }
+ENDCG } } }");
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            return AssetDatabase.LoadAssetAtPath<Shader>(path);
+        }
+
+        [Test]
+        public void Carbon63_DirtyMaterialTexturePreviewPreservesUnsavedQueue()
+        {
+            var material = new Material(ImportKeywordTestShader());
+            var path = _tempAssetDir + "/dirty.mat";
+            var texturePath = _tempAssetDir + "/tex.asset";
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.CreateAsset(new Texture2D(2, 2), texturePath);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            material.renderQueue = 2987;
+            EditorUtility.SetDirty(material);
+            Assert.AreEqual(2987, material.renderQueue, "dirty queue before preview");
+            var args = new JObject { ["materialAssetPath"] = path, ["propertyName"] = "_MainTex",
+                ["textureAssetPath"] = texturePath, ["preview"] = true };
+            var result = (VRCForgeToolResult)MaterialTextureTool.HandleCommand(args);
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            Assert.AreEqual(2987, material.renderQueue);
+            Assert.IsTrue(EditorUtility.IsDirty(material));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Carbon63_KeywordChecksOnlyTheEditedKeyword(bool editKeyword)
+        {
+            var shader = ImportKeywordTestShader();
+            var material = new Material(shader);
+            var path = _tempAssetDir + "/keyword.mat";
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            var args = new JObject { ["preview"] = true, ["materialAssetPath"] = path, ["expectedProjectPath"] = _projectRoot,
+                ["keywordChanges"] = new JArray(new JObject { ["keyword"] = "_EMISSION", ["enabled"] = true }) };
+            var preview = (VRCForgeToolResult)UnityMaterialKeywordEdit.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            args["expectedKeywordEvidence"] = JObject.FromObject(preview.Payload)["before"];
+            args["preview"] = false;
+            material.renderQueue = 2981;
+            if (editKeyword) material.EnableKeyword("_EMISSION");
+            EditorUtility.SetDirty(material);
+            var result = (VRCForgeToolResult)UnityMaterialKeywordEdit.HandleCommand(args);
+            if (editKeyword)
+            {
+                Assert.IsFalse(result.IsSuccessful);
+                StringAssert.Contains("target_changed", JObject.FromObject(result.Payload).ToString());
+            }
+            else
+            {
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                material = AssetDatabase.LoadAssetAtPath<Material>(path);
+                Assert.IsTrue(material.IsKeywordEnabled("_EMISSION"), "enabled in independently reloaded material");
+            }
+            Assert.AreEqual(2981, material.renderQueue);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Carbon63_UnchangedMaterialFieldKeepsOtherUnsavedEdits(bool keyword)
+        {
+            var path = _tempAssetDir + "/unchanged.mat";
+            var texturePath = _tempAssetDir + "/source.asset";
+            var texture = new Texture2D(2, 2);
+            AssetDatabase.CreateAsset(texture, texturePath);
+            var material = new Material(ImportKeywordTestShader());
+            material.SetTexture("_MainTex", texture);
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            var bytes = File.ReadAllBytes(path);
+            material.renderQueue = 2993;
+            EditorUtility.SetDirty(material);
+            var args = new JObject { ["preview"] = true, ["materialAssetPath"] = path, ["expectedProjectPath"] = _projectRoot };
+            if (keyword) args["keywordChanges"] = new JArray(new JObject { ["keyword"] = "_EMISSION", ["enabled"] = false });
+            else { args["propertyName"] = "_MainTex"; args["textureAssetPath"] = texturePath; }
+            var preview = (VRCForgeToolResult)(keyword ? UnityMaterialKeywordEdit.HandleCommand(args) : MaterialTextureTool.HandleCommand(args));
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            if (keyword) args["expectedKeywordEvidence"] = JObject.FromObject(preview.Payload)["before"];
+            args["preview"] = false;
+            var result = (VRCForgeToolResult)(keyword ? UnityMaterialKeywordEdit.HandleCommand(args) : MaterialTextureTool.HandleCommand(args));
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+            Assert.AreEqual(2993, material.renderQueue);
+            Assert.IsTrue(EditorUtility.IsDirty(material));
+            Assert.AreEqual(true, (bool)JObject.FromObject(result.Payload)["persistedReadback"]);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Carbon63_PackingSaveScopePreservesDirtyOriginal(bool fail)
+        {
+            var sourcePath = _tempAssetDir + "/original.anim";
+            var outputPath = _tempAssetDir + "/built.anim";
+            var source = new AnimationClip { frameRate = 24 };
+            var output = new AnimationClip { frameRate = 24 };
+            AssetDatabase.CreateAsset(source, sourcePath);
+            AssetDatabase.CreateAsset(output, outputPath);
+            var before = File.ReadAllBytes(sourcePath);
+            var beforeOutput = File.ReadAllBytes(outputPath);
+            source.frameRate = 43;
+            output.frameRate = 53;
+            EditorUtility.SetDirty(source);
+            EditorUtility.SetDirty(output);
+            var type = typeof(SaveNewSceneTool).Assembly.GetType("VRCForge.Editor.NewSceneSaveAssets");
+            var restrict = type.GetMethod("RestrictSaves", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(restrict, "packing save filter");
+            Predicate<string> allowed = path => path == outputPath;
+            try
+            {
+                using (new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using ((IDisposable)restrict.Invoke(null, new object[] { allowed }))
+                {
+                    AssetDatabase.SaveAssets();
+                    if (fail) throw new OperationCanceledException();
+                }
+            }
+            catch (OperationCanceledException) when (fail) { }
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(sourcePath));
+            Assert.IsTrue(EditorUtility.IsDirty(source));
+            Assert.AreEqual(43, source.frameRate);
+            CollectionAssert.AreNotEqual(beforeOutput, File.ReadAllBytes(outputPath));
+            AssetDatabase.SaveAssets();
+            CollectionAssert.AreNotEqual(before, File.ReadAllBytes(sourcePath));
+            Assert.IsFalse(EditorUtility.IsDirty(source));
+        }
+
+        [Test]
+        public void Carbon63_LongSubassetNameRemainsReadable()
+        {
+            var path = _tempAssetDir + "/objects.asset";
+            var main = new AnimationClip();
+            var child = new TextAsset("x") { name = new string('q', 8300) };
+            AssetDatabase.CreateAsset(main, path);
+            AssetDatabase.AddObjectToAsset(child, main);
+            AssetDatabase.SaveAssetIfDirty(main);
+            var result = (VRCForgeToolResult)GetAssetInfoTool.HandleCommand(new JObject {
+                ["assetPath"] = path, ["includeObjects"] = true });
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            StringAssert.Contains(child.name, JObject.FromObject(result.Payload)["objectListing"].ToString());
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void CurveWrite_PreservesUnrelatedDirtyCurve(bool targetEdited)

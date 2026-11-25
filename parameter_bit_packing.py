@@ -401,7 +401,7 @@ def validate_apply_result(
     payload: Any,
 ) -> dict[str, Any]:
     args = _dict(approved_arguments, "approved arguments")
-    result = _exact_dict(payload, "apply result", _APPLY_RESULT_KEYS)
+    result = _exact_dict(payload, "apply result", _APPLY_RESULT_KEYS | ({"savedAssets"} if isinstance(payload, dict) and "savedAssets" in payload else set()))
     for key, expected in (
         ("schema", RESULT_SCHEMA),
         ("ok", True),
@@ -483,13 +483,13 @@ def validate_apply_result(
     for key, expected in source_expected.items():
         if source.get(key) != expected:
             raise ParameterBitPackingError(f"Parameter bit-packing source receipt {key} changed.")
-    if source.get("sourceUnchanged") is not True or source.get("sceneDirtyAfter") is not False:
+    if source.get("sourceUnchanged") is not True or not isinstance(source.get("sceneDirtyAfter"), bool):
         raise ParameterBitPackingError("Parameter bit-packing source receipt is not clean.")
     if source_behavior["parameterCount"] != _strict_int(
         args.get("expectedParameterCount"), "expectedParameterCount", 1, 2048
     ):
         raise ParameterBitPackingError("Parameter bit-packing source behavior parameter count changed.")
-    if result.get("sourceUnchanged") is not True or result.get("sourceSceneDirtyAfter") is not False:
+    if result.get("sourceUnchanged") is not True or result.get("sourceSceneDirtyAfter") is not source["sceneDirtyAfter"]:
         raise ParameterBitPackingError("Parameter bit-packing changed the source avatar.")
     if _hex(result.get("sourceStateDigestAfter"), "sourceStateDigestAfter") != source_state_before:
         raise ParameterBitPackingError("Parameter bit-packing source state digest changed.")
@@ -1215,8 +1215,8 @@ def _source(value: Any) -> dict[str, Any]:
         "excludedParameters": _excluded(source.get("excludedParameters")),
         "excludedDigest": _hex(source.get("excludedDigest"), "excludedDigest"),
     }
-    if source.get("sourceDirty") is not False or source.get("referencedAssetsDirty") is not False:
-        raise ParameterBitPackingError("Parameter bit-packing source must be saved and clean.")
+    if not isinstance(source.get("sourceDirty"), bool) or not isinstance(source.get("referencedAssetsDirty"), bool):
+        raise ParameterBitPackingError("Parameter bit-packing source dirty state is missing.")
     if not result["safeCandidateNames"]:
         raise ParameterBitPackingError("Parameter bit-packing requires safe boolean toggle candidates.")
     if _name_digest(result["safeCandidateNames"], "vrcforge.safe_parameter_names.v1") != result["safeCandidateDigest"]:

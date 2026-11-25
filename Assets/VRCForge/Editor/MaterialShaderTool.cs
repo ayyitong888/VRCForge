@@ -199,7 +199,7 @@ namespace VRCForge.Editor
                     return RejectBeforeMutation("Material target could not be resolved.");
                 }
 
-                var materialEvidence = InspectWritableMaterialAsset(target.material, allowDirty: true);
+                var materialEvidence = InspectWritableMaterialAsset(target.material);
                 var beforeRenderState = CaptureMaterialRenderState(target.material);
                 var capabilityFailure = PreflightShaderAssignment(target.material, shader);
                 if (capabilityFailure != null)
@@ -660,7 +660,7 @@ namespace VRCForge.Editor
             };
         }
 
-        internal static MaterialAssetEvidence InspectWritableMaterialAsset(Material material, bool includeFileDigest = true, bool allowDirty = false)
+        internal static MaterialAssetEvidence InspectWritableMaterialAsset(Material material, bool includeFileDigest = true)
         {
             var normalizedPath = (AssetDatabase.GetAssetPath(material) ?? string.Empty).Replace("\\", "/").Trim();
             if (!AssetDatabase.Contains(material)
@@ -674,10 +674,6 @@ namespace VRCForge.Editor
             if (!AssetDatabase.IsOpenForEdit(material, StatusQueryOptions.UseCachedIfPossible))
             {
                 throw new InvalidOperationException("Material target is not writable.");
-            }
-            if (!allowDirty && EditorUtility.IsDirty(material))
-            {
-                throw new InvalidOperationException("Material target has unsaved changes and cannot be safely previewed.");
             }
 
             var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
@@ -750,7 +746,7 @@ namespace VRCForge.Editor
                 var path = NormalizeOptionalAssetPath(row["materialAssetPath"].Value<string>(), false);
                 var material = AssetDatabase.LoadAssetAtPath<Material>(path);
                 if (material == null) throw new InvalidOperationException("Batch impact target material is missing.");
-                var evidence = InspectWritableMaterialAsset(material, allowDirty: true);
+                var evidence = InspectWritableMaterialAsset(material);
                 if (context.Materials.ContainsKey(evidence.assetPath) || !guids.Add(evidence.assetGuid))
                     throw new InvalidOperationException("Batch impact requires distinct persistent material identities.");
                 context.Materials.Add(evidence.assetPath, material);
@@ -1047,6 +1043,7 @@ namespace VRCForge.Editor
             Texture beforeTexture = null;
             var propertyName = string.Empty;
             byte[] beforeBytes = null;
+            string dirtyMaterial = null;
             var undoGroup = -1;
             var mutationStarted = false;
             var failurePhase = "pre_mutation_validation";
@@ -1126,10 +1123,12 @@ namespace VRCForge.Editor
                 var changed = false;
                 var persistedReadback = false;
                 var materialFileDigestAfter = evidence.fileDigest;
-                if (!preview && wouldChange)
+                if (!preview && (wouldChange || !UnityMaterialKeywordEdit.ReadPersistedMaterial(
+                    material, disk => disk.GetTexture(propertyName) == texture)))
                 {
                     failurePhase = "capture_pre_mutation_state";
                     beforeBytes = File.ReadAllBytes(evidence.filePath);
+                    dirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(material);
                     undoGroup = Undo.GetCurrentGroup();
                     Undo.RegisterCompleteObjectUndo(material, "Assign VRCForge material texture");
                     mutationStarted = true;
@@ -1215,6 +1214,7 @@ namespace VRCForge.Editor
                     propertyName,
                     beforeTexture,
                     beforeBytes,
+                    dirtyMaterial,
                     undoGroup);
                 return VRCForgeToolResult.FailedWithException("material_texture_failed_after_mutation",
                     exception.Message,
@@ -1272,6 +1272,7 @@ namespace VRCForge.Editor
             string propertyName,
             Texture expectedBeforeTexture,
             byte[] originalBytes,
+            string dirtyMaterial,
             int undoGroup)
         {
             try
@@ -1295,7 +1296,7 @@ namespace VRCForge.Editor
                     evidence.assetPath,
                     ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var restored = AssetDatabase.LoadAssetAtPath<Material>(evidence.assetPath);
-                return restored != null
+                return restored != null && MaterialShaderTool.RestoreDirtyMaterial(restored, dirtyMaterial)
                     && restored.HasProperty(propertyName)
                     && restored.GetTexture(propertyName) == expectedBeforeTexture
                     && string.Equals(

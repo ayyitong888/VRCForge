@@ -1946,7 +1946,8 @@ namespace VRCForge.Editor
         private static bool HasStrictSetupOutfitPreviewRequest(JObject arguments)
         {
             return arguments != null
-                && HasExactKeys(arguments, "avatarPath", "outfitPath", "preview", "saveScene")
+                && (HasExactKeys(arguments, "avatarPath", "outfitPath", "preview", "saveScene")
+                    || HasExactKeys(arguments, "avatarPath", "outfitPath", "preview", "saveScene", "targetGlobalObjectId"))
                 && HasString(arguments, "avatarPath")
                 && HasNonEmptyString(arguments, "outfitPath")
                 && HasTrueBoolean(arguments, "preview")

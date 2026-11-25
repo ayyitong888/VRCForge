@@ -180,7 +180,7 @@ namespace VRCForge.Editor
                 if (names == null || names.Count < 1
                     || names.Any(name => name.Type != JTokenType.String || !Regex.IsMatch((string)name, "^[A-Za-z_][A-Za-z0-9_]*$"))
                     || names.Select(name => (string)name).Distinct(StringComparer.Ordinal).Count() != names.Count)
-                    throw new ArgumentException("propertyNames must contain 1–16 distinct simple names.");
+                    throw new ArgumentException("propertyNames must contain at least one distinct simple name.");
                 if (!ids.Add((string)query["componentGlobalObjectId"])) throw new ArgumentException("Duplicate component query.");
                 count += names.Count;
                 if (count > 512) throw new ArgumentException("A batch may read at most 512 properties.");

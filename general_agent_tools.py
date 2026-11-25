@@ -529,7 +529,7 @@ def read_text_file(
 
         if any(value is not None for value in (start_line, end_line, text_offset)):
             raise ValueError("Use startPage, maxPages and pageTextOffset for PDFs.")
-        return read_pdf_path(file_path, source=str(file_path), max_bytes=max_bytes, **pdf_read)
+        return read_pdf_path(file_path, source=str(file_path), **pdf_read)
     if enable_source_paging:
         if type(page_chars) is not int or not 1 <= page_chars <= MAX_OUTPUT_CHARS:
             raise ValueError("page_chars must be between 1 and 1000000")
@@ -745,7 +745,9 @@ def web_fetch(
             }
         ):
             raise ValueError(f"web_fetch does not support content type: {content_type}")
-        raw, truncated = _response_bytes(response, max_bytes)
+        content = getattr(response, "content", b"")
+        is_pdf = content_type == "application/pdf" or (content_type in {"application/octet-stream", ""} and content.startswith(b"%PDF-"))
+        raw, truncated = (bytes(content), False) if is_pdf else _response_bytes(response, max_bytes)
         if content_type in {"application/pdf", "application/octet-stream", ""}:
             from pdf_document_reader import PDF_MAGIC, read_pdf_document
 

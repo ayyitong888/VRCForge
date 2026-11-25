@@ -716,6 +716,14 @@ def test_wrapper_and_authoritative_binding_strip_caller_private_and_forged_field
     assert "expectedSourceStateDigest" not in canonical["arguments"]
 
 
+def test_dirty_source_facts_still_bind_the_approved_packing_operation() -> None:
+    preview = preview_payload()
+    preview["source"].update(sourceDirty=True, referencedAssetsDirty=True)
+    canonical, approval = bind_authoritative_preview(wrapper(), preview)
+    assert canonical["arguments"]["runBuildCallbacks"] is True
+    assert approval["sourceMustRemainUnchanged"] is True
+
+
 def test_authoritative_preview_binds_source_capability_cache_preferences_and_empty_output() -> None:
     canonical, approval = bind_authoritative_preview(wrapper(), preview_payload())
     args = canonical["arguments"]
@@ -832,8 +840,8 @@ def test_preview_reports_specific_incompatible_api(field, value):
         lambda p: p.update({"projectPath": "D:/OtherProject"}),
         lambda p: p["source"].update({"scenePath": "Packages/Bad.unity"}),
         lambda p: p["source"].update({"objectPath": "../Avatar"}),
-        lambda p: p["source"].update({"sourceDirty": True}),
-        lambda p: p["source"].update({"referencedAssetsDirty": True}),
+        lambda p: p["source"].update({"sourceDirty": None}),
+        lambda p: p["source"].update({"referencedAssetsDirty": "unknown"}),
         lambda p: p["source"].update({"sourceCostBits": 256}),
         lambda p: p["source"].update({"safeCandidateNames": []}),
         lambda p: p["source"].update({"safeCandidateDigest": "0" * 64}),
@@ -1384,7 +1392,7 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
     )
     assert "transactionLock.Flush(true);" in prepare_body
     assert "ReleaseLock();" in source
-    assert "cacheTransaction.Restore(\n                            allowAuxiliaryRootDirty:" in source
+    assert "cacheTransaction.Restore()" in source
     assert "File.Replace(nextPath, journalPath" in source
     complete = source[
         source.index("internal void Complete()", cache_transaction) : source.index(
@@ -1586,13 +1594,8 @@ def test_csharp_tool_owns_only_the_fixed_auxiliary_generated_root_transactionall
     assert 'relative.Equals(AuxiliaryGeneratedRoot + ".meta"' in source
     assert 'relative.Equals(AuxiliaryGeneratedRoot,' in source
 
-    guard_start = source.index(
-        "private static void RequireNoDirtyProjectAssets(params string[] allowedDirtyRoots)"
-    )
-    guard_end = source.index("private static bool IsProjectOwnedAssetPath", guard_start)
-    guard = source[guard_start:guard_end]
-    assert "root == AuxiliaryGeneratedRoot" in guard
-    assert "root.StartsWith(AuxiliaryGeneratedRoot" not in guard
+    assert 'path.StartsWith(AuxiliaryGeneratedRoot + "/"' in source
+    assert "!beforeAuxiliary.Tree.Entries.ContainsKey" in source
 
     transaction_start = source.index("private sealed class AuxiliaryGeneratedTransaction")
     transaction = source[transaction_start:]
@@ -1616,11 +1619,11 @@ def test_csharp_tool_owns_only_the_fixed_auxiliary_generated_root_transactionall
     callback = source.index("VRCBuildPipelineCallbacks.OnPreprocessAvatar(clone)")
     observed = source.index("auxiliaryTransaction.ObserveMutation();", callback)
     allowed = source.index(
-        "RequireNoDirtyProjectAssets(outputScene, GeneratedRoot, AuxiliaryGeneratedRoot)",
+        "AssetDatabase.SaveAssets();",
         callback,
     )
     assert callback < observed < allowed
-    assert "auxiliaryTransaction.Restore(\n                            allowGeneratedRootDirty:" in source
+    assert "auxiliaryTransaction.Restore()" in source
     assert "auxiliaryTransaction.AbortPreparation()" in source
     assert "checkpoint_restore_required" in source
 
@@ -1642,12 +1645,12 @@ def test_failure_cleanup_breaks_owned_dirty_scope_cycles_and_fails_closed_on_unk
     output_cleanup = cleanup.index("RestoreManagedOutputAfterFailure(")
     auxiliary_restore = cleanup.index("auxiliaryTransaction.Restore(")
     cache_restore = cleanup.index("cacheTransaction.Restore(")
-    global_clean = cleanup.index("RequireNoDirtyProjectAssets();", cache_restore)
-    assert output_cleanup < auxiliary_restore < cache_restore < global_clean
-    assert "allowGeneratedRootDirty: cacheTransaction != null" in cleanup
-    assert "&& cacheTransaction.Prepared && !cacheTransaction.Restored" in cleanup
-    assert "allowAuxiliaryRootDirty: auxiliaryTransaction != null" in cleanup
-    assert "&& auxiliaryTransaction.Prepared && !auxiliaryTransaction.Restored" in cleanup
+    assert output_cleanup < auxiliary_restore < cache_restore
+    assert "savedAssetsReadbackError" in source
+    assert "auxiliaryTransaction.AbortPreparation()" in cleanup
+    assert "cacheTransaction.AbortPreparation()" in cleanup
+    assert "auxiliaryTransaction.Restore()" in cleanup
+    assert "cacheTransaction.Restore()" in cleanup
 
     helper_start = source.index("private static void RestoreManagedOutputAfterFailure(")
     helper = source[helper_start:cleanup_end]
@@ -1660,20 +1663,18 @@ def test_failure_cleanup_breaks_owned_dirty_scope_cycles_and_fails_closed_on_unk
     assert "VerifyCreatedAssetFolder(folder);" in helper
     assert "SearchOption.TopDirectoryOnly).Any()" in helper
     assert "RequireNoDirtyProjectAssets(OutputRoot)" not in helper
-    assert "allowedDirtyRoots.Add(GeneratedRoot)" in helper
-    assert "allowedDirtyRoots.Add(AuxiliaryGeneratedRoot)" in helper
-    assert 'allowedDirtyRoots.Add("Packages' not in helper
+    assert "outputSaves = NewSceneSaveAssets.RestrictSaves(IsOutput)" in source
+    assert "OutputKindRoot + \"/\" + outputCloneName" in source
+    assert "!beforeAuxiliary.Tree.Entries.ContainsKey(" in source
 
     auxiliary_start = source.index("private sealed class AuxiliaryGeneratedTransaction")
     cache_start = source.index("private sealed class CacheTransaction", auxiliary_start)
     auxiliary = source[auxiliary_start:cache_start]
     cache = source[cache_start:]
-    assert "internal bool Restore(bool allowGeneratedRootDirty)" in auxiliary
-    assert "RequireNoDirtyProjectAssets(AuxiliaryGeneratedRoot, GeneratedRoot)" in auxiliary
-    assert "internal bool Restore(bool allowAuxiliaryRootDirty)" in cache
-    assert "RequireNoDirtyProjectAssets(GeneratedRoot, AuxiliaryGeneratedRoot)" in cache
-    assert "RequireNoDirtyProjectAssets(Packages" not in auxiliary
-    assert "RequireNoDirtyProjectAssets(Packages" not in cache
+    assert "internal bool Restore()" in auxiliary
+    assert "outputSaves = NewSceneSaveAssets.RestrictSaves(IsOutput)" in source
+    assert "finally { outputSaves?.Dispose(); }" in source
+    assert "AssetDatabase.SaveAssets();" in auxiliary and "AssetDatabase.SaveAssets();" in cache
 
     assert '"unsupported asset staging failure stage"' in fixture
     assert '"failure cache restore"' in fixture
@@ -1770,62 +1771,13 @@ def test_transaction_close_is_idempotent_and_receipts_follow_verified_terminal_s
     assert 'journalClosed = transaction.Completed' in source
 
 
-def test_csharp_tool_rejects_dirty_registered_assets_and_open_project_scenes_before_mutation() -> None:
+def test_parameter_saves_cover_callback_and_cleanup_and_read_back_outputs() -> None:
     source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
-    fixture = Path(
-        "tests/fixtures/primitive_basis/parameter_bit_packing/ParameterBitPackingFixtureProbe.cs"
-    ).read_text(encoding="utf-8")
-    guard_start = source.index(
-        "private static void RequireNoDirtyProjectAssets(params string[] allowedDirtyRoots)"
-    )
-    guard_end = source.index("private static bool IsProjectOwnedAssetPath", guard_start)
-    guard = source[guard_start:guard_end]
-
-    assert "RegisteredAssetPathScanLimit" in guard
-    assert "RegisteredAssetObjectScanLimit" in guard
-    assert "OpenProjectSceneScanLimit" in guard
-    assert "AssetDatabase.GetAllAssetPaths()" in guard
-    assert "Resources.FindObjectsOfTypeAll<Object>()" in guard
-    assert "AssetDatabase.LoadAllAssetsAtPath(path)" not in guard
-    assert "AssetImporter.GetAtPath(path)" in guard
-    assert "AssetDatabase.Contains(asset)" in guard
-    assert "AssetDatabase.IsNativeAsset(asset)" in guard
-    assert "EditorUtility.IsPersistent" in guard
-    assert "EditorUtility.IsDirty" in guard
-    assert '"An unrelated project asset importer is dirty: " + path' in guard
-    assert '"An unrelated project asset is dirty: " + path' in guard
-    assert guard.index("AssetDatabase.IsNativeAsset(asset)") < guard.index(
-        '"An unrelated project asset is dirty: " + path'
-    )
-    assert "SceneManager.sceneCount" in guard
-    assert "scene.isDirty" in guard
-    assert "scene.handle == allowedTransientScene.handle" in guard
-    assert "allowedTransientSceneMatches == 1" in guard
-    assert 'string.IsNullOrWhiteSpace(scene.path) && !scene.isSubScene' in guard
-    assert "!scene.isSubScene" in guard
-    assert "scene.isSubScene" in guard
-    assert 'scenePath.StartsWith("Assets/", StringComparison.Ordinal)' in guard
-    assert 'scenePath.StartsWith("Packages/", StringComparison.Ordinal)' in guard
-    assert "isProjectScene || isReadOnlyPackageSubScene" in guard
-    assert "LoadAssetAtPath<SceneAsset>" in guard
-    assert "AssetDatabase.SaveAssets" not in guard
-
-    calls = [match.start() for match in re.finditer(r"RequireNoDirtyProjectAssets\(\);", source)]
-    assert len(calls) >= 4
-    assert calls[0] < source.index("if (preview)")
-    assert source.index("ValidateApplyPreconditions") < calls[1]
-    planned = source.index("cacheTransaction = CacheTransaction.Plan")
-    mutation_started = source.index("mutationStarted = true;", planned)
-    prepared = source.index("cacheTransaction.Prepare();", mutation_started)
-    assert calls[1] < planned < mutation_started < prepared
-    assert calls[1] < source.index("EditorSceneManager.NewScene")
-    assert calls[1] < source.index("AssetDatabase.SaveAssets")
-    for save in re.finditer(r"AssetDatabase\.SaveAssets\(\);", source):
-        assert "RequireNoDirtyProjectAssets(" in source[max(0, save.start() - 180) : save.start()]
-
-    assert "dirty registered asset preview unexpectedly succeeded" in fixture
-    assert "post-preview dirty registered asset apply unexpectedly succeeded" in fixture
-    assert "dirty guard disk bytes changed" in fixture
+    fixture = Path("tests/fixtures/primitive_basis/parameter_bit_packing/ParameterBitPackingFixtureProbe.cs").read_text(encoding="utf-8")
+    assert source.index("NewSceneSaveAssets.RestrictSaves") < source.index("VRCBuildPipelineCallbacks.OnPreprocessAvatar")
+    assert source.index("var restored = TryCleanupFailure") < source.index("finally { outputSaves?.Dispose(); }")
+    assert "original dirty value lost" in fixture
+    assert "dirty guard disk bytes changed" in fixture and "verified saved output paths" in fixture
     assert "cache journal residue" in fixture
 
 

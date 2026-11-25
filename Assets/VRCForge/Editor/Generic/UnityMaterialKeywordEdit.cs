@@ -18,6 +18,7 @@ namespace VRCForge.Editor
             string path = null, restorePath = null;
             JObject before = null;
             byte[] original = null;
+            string dirtyMaterial = null;
             StableAssetEvidence owned = null;
             var started = false;
             var group = -1;
@@ -35,12 +36,12 @@ namespace VRCForge.Editor
                 if (target == null || AssetDatabase.GetAssetPath(target) != path) throw new InvalidOperationException("Persistent material target was not found.");
                 var visited = new HashSet<Material>();
                 for (var chain = target; chain != null; chain = chain.parent)
-                    if (!visited.Add(chain) || HasUnsavedChanges(chain) || (chain.isVariant && chain.parent == null))
-                        throw new InvalidOperationException("Material or ancestor is dirty or has an unresolved Variant chain.");
+                    if (!visited.Add(chain) || (chain.isVariant && chain.parent == null))
+                        throw new InvalidOperationException("Material has an unresolved Variant chain.");
                 if (target.isVariant || target.parent != null) throw new InvalidOperationException("Flatten the Material Variant before editing keywords.");
                 if (target.shader == null) throw new InvalidOperationException("Material has no shader.");
                 var rows = args["keywordChanges"] as JArray;
-                if (rows == null || rows.Count < 1 || rows.Count > 128) throw new InvalidOperationException("keywordChanges requires 1..128 edits.");
+                if (rows == null || rows.Count < 1) throw new InvalidOperationException("keywordChanges requires at least one edit.");
                 var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var token in rows)
                 {
@@ -50,24 +51,27 @@ namespace VRCForge.Editor
                         throw new InvalidOperationException("Each keyword must have a unique exact name and boolean enabled value.");
                     if (!target.shader.keywordSpace.FindKeyword(name).isValid) throw new InvalidOperationException("Keyword is not declared by the current shader: " + name);
                 }
-                before = Evidence(path, target);
+                before = Evidence(path, target, true);
                 var expectedState = (JObject)before["state"].DeepClone();
                 var keywords = new HashSet<string>(target.shaderKeywords, StringComparer.Ordinal);
                 foreach (var row in rows) { var name = row["keyword"].ToString(); if ((bool)row["enabled"]) keywords.Add(name); else keywords.Remove(name); }
                 expectedState["keywords"] = new JArray(keywords.OrderBy(k => k, StringComparer.Ordinal));
                 var changed = !JToken.DeepEquals(before["state"], expectedState);
                 var preview = (bool?)args["preview"] ?? false;
-                if (!preview && ((bool?)args["saveAssets"] == false || !JToken.DeepEquals(args["expectedKeywordEvidence"], before)))
-                    throw new InvalidOperationException("Apply requires matching sealed material and shader evidence and persistent saving.");
+                if (!preview && (bool?)args["saveAssets"] == false)
+                    throw new InvalidOperationException("Keyword apply requires persistent saving.");
+                if (!preview && !MatchesTarget(args["expectedKeywordEvidence"], before, names))
+                    return VRCForgeToolResult.TargetChanged("Material, shader or selected keyword changed since preview.", "write_preflight");
                 var payload = new JObject { ["schema"] = "vrcforge.material_keyword_edit.v1", ["ok"] = true, ["preview"] = preview,
                     ["verified"] = true, ["before"] = before.DeepClone(), ["after"] = expectedState, ["keywordChanges"] = rows.DeepClone(),
                     ["wouldChange"] = changed, ["mutationStarted"] = false, ["committed"] = false, ["commitState"] = "not_started", ["persistedReadback"] = false };
                 if (preview) return VRCForgeToolResult.Completed("Keyword edit preview verified; no files changed.", payload);
-                if (changed)
+                bool ReadSelectedKeywords(Material value) => rows.All(row =>
+                    value.IsKeywordEnabled((string)row["keyword"]) == (bool)row["enabled"]);
+                if (changed || !ReadPersistedMaterial(target, ReadSelectedKeywords))
                 {
                     original = File.ReadAllBytes(absolute);
-                    // Seal the bytes actually backed up, before any mutation.
-                    if (!JToken.DeepEquals(before, Evidence(path, target))) throw new InvalidOperationException("Material changed while preparing the write.");
+                    dirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(target);
                     Undo.IncrementCurrentGroup(); group = Undo.GetCurrentGroup();
                     Undo.SetCurrentGroupName("Edit VRCForge material keywords"); Undo.RegisterCompleteObjectUndo(target, "Edit VRCForge material keywords");
                     started = true;
@@ -77,12 +81,16 @@ namespace VRCForge.Editor
                     owned = SceneObjectCopyCore.ReadStableAssetEvidence(path, "saved keyword ownership");
                     RequirePersistedMaterial(target);
                 }
-                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
-                var readback = Evidence(path, AssetDatabase.LoadAssetAtPath<Material>(path));
+                if (started) AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                target = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (!ReadSelectedKeywords(target) || !ReadPersistedMaterial(target, ReadSelectedKeywords))
+                    throw new InvalidOperationException("Selected keyword state did not survive material readback.");
+                var readback = Evidence(path, target, true);
                 if (!JToken.DeepEquals(readback["state"], expectedState) || readback["guid"].ToString() != before["guid"].ToString() || readback["metaDigest"].ToString() != before["metaDigest"].ToString())
                     throw new InvalidOperationException("Saved material keyword, property, or asset identity readback differs.");
                 if (started) Undo.CollapseUndoOperations(group);
                 payload["readback"] = readback; payload["persistedReadback"] = true; payload["mutationStarted"] = started;
+                payload["savedPreviouslyDirtyTarget"] = !changed && started;
                 payload["committed"] = true; payload["commitState"] = "committed";
                 return VRCForgeToolResult.Completed(changed ? "Material keywords saved and independently verified." : "Material keywords already match; readback verified.", payload);
             }
@@ -100,7 +108,9 @@ namespace VRCForge.Editor
                         restorePath = absolute + ".vrcforge-restore-" + Guid.NewGuid().ToString("N") + ".tmp";
                         File.WriteAllBytes(restorePath, original); File.Replace(restorePath, absolute, null);
                         AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
-                        restored = JToken.DeepEquals(before, Evidence(path, AssetDatabase.LoadAssetAtPath<Material>(path)));
+                        var restoredMaterial = AssetDatabase.LoadAssetAtPath<Material>(path);
+                        restored = MaterialShaderTool.RestoreDirtyMaterial(restoredMaterial, dirtyMaterial)
+                            && JToken.DeepEquals(before, Evidence(path, restoredMaterial, true));
                     }
                     catch { restored = false; }
                     finally { if (restorePath != null && File.Exists(restorePath)) { try { File.Delete(restorePath); } catch { restored = false; } } }
@@ -115,6 +125,19 @@ namespace VRCForge.Editor
             }
         }
 
+        private static bool MatchesTarget(JToken preview, JObject current, IEnumerable<string> names)
+        {
+            if (!(preview?["state"]?["keywords"] is JArray prior)
+                || !(current["state"]["keywords"] is JArray live)) return false;
+            var shader = current["state"]["shader"];
+            var boundShader = preview["state"]["shader"];
+            return (string)preview["guid"] == (string)current["guid"]
+                && (string)preview["materialAssetPath"] == (string)current["materialAssetPath"]
+                && JToken.DeepEquals(boundShader?["guid"], shader["guid"])
+                && JToken.DeepEquals(boundShader?["localId"], shader["localId"])
+                && names.All(name => prior.Values<string>().Contains(name) == live.Values<string>().Contains(name));
+        }
+
         // Unity may retain a material dirty flag after a successful targeted save.
         // Compare an independent disk deserialization; never clear dirty flags or
         // accept an unsaved value merely because the save API returned.
@@ -127,6 +150,20 @@ namespace VRCForge.Editor
 
         internal static void RequirePersistedMaterial(Material material)
         {
+            ReadPersistedMaterial(material, disk =>
+            {
+                var memory = JObject.Parse(EditorJsonUtility.ToJson(material));
+                var persisted = JObject.Parse(EditorJsonUtility.ToJson(disk));
+                if (!JToken.DeepEquals(memory, persisted))
+                    throw new InvalidOperationException(
+                        "Material disk contents differ from memory after saving: "
+                        + DescribeDifferences(memory, persisted));
+                return true;
+            });
+        }
+
+        internal static T ReadPersistedMaterial<T>(Material material, Func<Material, T> read)
+        {
             var path = AssetDatabase.GetAssetPath(material);
             if (string.IsNullOrEmpty(path) || !AssetDatabase.IsMainAsset(material))
                 throw new InvalidOperationException("Persistent main material required for disk readback.");
@@ -138,12 +175,7 @@ namespace VRCForge.Editor
                 if (objects == null || objects.Length != 1 || !(objects[0] is Material disk)
                     || EditorUtility.IsPersistent(disk))
                     throw new InvalidOperationException("Independent material disk readback is unavailable.");
-                var memory = JObject.Parse(EditorJsonUtility.ToJson(material));
-                var persisted = JObject.Parse(EditorJsonUtility.ToJson(disk));
-                if (!JToken.DeepEquals(memory, persisted))
-                    throw new InvalidOperationException(
-                        "Material disk contents differ from memory after saving: "
-                        + DescribeDifferences(memory, persisted));
+                return read(disk);
             }
             finally
             {

@@ -15,8 +15,8 @@ def request(arguments):
     if not isinstance(path, str) or not path.startswith("Assets/") or not path.endswith(".mat") or any(p in ("", ".", "..") for p in path.split("/")) or "\\" in path or ":" in path:
         raise ValueError("Keyword editing requires one exact Assets/... .mat path.")
     rows = arguments.get("keywordChanges")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 128:
-        raise ValueError("keywordChanges requires 1..128 explicit keyword edits.")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("keywordChanges requires at least one explicit keyword edit.")
     seen = set()
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"keyword", "enabled"} or not isinstance(row["keyword"], str) or not row["keyword"] or row["keyword"] != row["keyword"].strip() or len(row["keyword"]) > 256 or type(row["enabled"]) is not bool or row["keyword"] in seen:
@@ -70,10 +70,8 @@ def bind(wrapper, payload):
     expected = _expected_state(before, args["keywordChanges"])
     if payload.get("keywordChanges") != args["keywordChanges"] or payload.get("after") != expected or payload.get("wouldChange") is not (expected != before["state"]):
         raise ValueError("Keyword preview differs from requested edits.")
-    existing = wrapper["arguments"].get("expectedKeywordEvidence")
-    if existing is not None and existing != before:
-        raise ValueError("Keyword precondition differs from preview.")
-    args.update(expectedProjectPath=expected_project, expectedKeywordEvidence=before, preview=False, saveAssets=True)
+    bound = wrapper["arguments"].get("expectedKeywordEvidence", before)
+    args.update(expectedProjectPath=expected_project, expectedKeywordEvidence=bound, preview=False, saveAssets=True)
     result = deepcopy(wrapper)
     result["arguments"] = args
     return result, {"schema": SCHEMA + ".approval", "toolName": "vrc_set_material_shader", "preview": deepcopy(payload), "rollbackRequired": True}
@@ -81,12 +79,18 @@ def bind(wrapper, payload):
 
 def validate(arguments, payload):
     args = request(arguments)
-    before = _evidence(arguments.get("expectedKeywordEvidence"), args["materialAssetPath"])
+    bound = _evidence(arguments.get("expectedKeywordEvidence"), args["materialAssetPath"])
+    before = _evidence(payload.get("before"), args["materialAssetPath"])
+    live_shader, bound_shader = before["state"]["shader"], bound["state"]["shader"]
+    if (bound["guid"] != before["guid"] or any(live_shader[key] != bound_shader[key] for key in ("guid", "localId"))
+            or any((row["keyword"] in bound["state"]["keywords"]) != (row["keyword"] in before["state"]["keywords"])
+                   for row in args["keywordChanges"])):
+        raise ValueError("Keyword readback refers to a different target or prior keyword state.")
     expected = _expected_state(before, args["keywordChanges"])
     changed = expected != before["state"]
-    if not isinstance(payload, dict) or payload.get("schema") != SCHEMA or any(payload.get(k) is not v for k, v in {"ok": True, "preview": False, "verified": True, "persistedReadback": True, "committed": True, "wouldChange": changed, "mutationStarted": changed}.items()):
+    if not isinstance(payload, dict) or payload.get("schema") != SCHEMA or any(payload.get(k) is not v for k, v in {"ok": True, "preview": False, "verified": True, "persistedReadback": True, "committed": True, "wouldChange": changed, "mutationStarted": changed or payload.get("savedPreviouslyDirtyTarget") is True}.items()):
         raise ValueError("Keyword apply lacks verified persistent readback.")
     readback = _evidence(payload.get("readback"), args["materialAssetPath"])
-    if payload.get("before") != before or payload.get("after") != expected or payload.get("keywordChanges") != args["keywordChanges"] or readback["state"] != expected or any(readback[k] != before[k] for k in ("guid", "metaDigest")) or payload.get("commitState") != "committed":
+    if payload.get("after") != expected or payload.get("keywordChanges") != args["keywordChanges"] or readback["state"] != expected or any(readback[k] != before[k] for k in ("guid", "metaDigest")) or payload.get("commitState") != "committed":
         raise ValueError("Keyword readback differs from approved state or identity.")
     return deepcopy(payload)

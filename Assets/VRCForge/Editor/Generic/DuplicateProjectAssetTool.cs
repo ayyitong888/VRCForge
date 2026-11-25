@@ -107,7 +107,7 @@ namespace VRCForge.Editor
             {
                 throw new ProjectAssetCopyException("The source Unity authoring asset is unavailable.");
             }
-            ValidateGeneratedSourceType(sourcePath, sourceType.FullName ?? sourceType.Name);
+
             var source = SceneObjectCopyCore.ReadStableAssetEvidence(sourcePath, "project asset copy source", includeContentDigests: false);
 
             var anchorGuid = SceneObjectCopyCore.ReadAssetGuid(AnchorRoot, "generated asset anchor");
@@ -457,29 +457,7 @@ namespace VRCForge.Editor
                     || path.Substring(legacyPrefix.Length).Contains("/"))
                     throw new ProjectAssetCopyException("Only an existing root-level legacy generated material may be copied.");
             }
-            if (path.StartsWith(GeneratedRoot + "/", StringComparison.OrdinalIgnoreCase)
-                && GeneratedSourceType(path) == null)
-                throw new ProjectAssetCopyException("Only native material, animation, controller, and override-controller generated assets may be copied.");
             return path;
-        }
-
-        private static string GeneratedSourceType(string path)
-        {
-            switch (Path.GetExtension(path).ToLowerInvariant())
-            {
-                case ".mat": return "UnityEngine.Material";
-                case ".anim": return "UnityEngine.AnimationClip";
-                case ".controller": return "UnityEditor.Animations.AnimatorController";
-                case ".overridecontroller": return "UnityEngine.AnimatorOverrideController";
-                default: return null;
-            }
-        }
-
-        private static void ValidateGeneratedSourceType(string path, string typeName)
-        {
-            if (path.StartsWith(GeneratedRoot + "/", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(GeneratedSourceType(path), typeName, StringComparison.Ordinal))
-                throw new ProjectAssetCopyException("Generated source asset type does not match its supported native extension.");
         }
 
         internal static string NormalizeDestinationPath(string value)

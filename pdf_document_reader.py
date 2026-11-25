@@ -49,11 +49,8 @@ def set_pdf_next_request(result: dict[str, Any], tool: str, params: dict[str, An
     result["nextRequest"] = {"tool": tool, "arguments": arguments}
 
 
-def read_pdf_path(path: Path, *, source: str, max_bytes: int = PDF_MAX_BYTES, **options: Any) -> dict[str, Any]:
-    with path.open("rb") as handle:
-        data = handle.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError(f"PDF exceeds the {max_bytes}-byte read limit.")
+def read_pdf_path(path: Path, *, source: str, **options: Any) -> dict[str, Any]:
+    data = path.read_bytes()
     return read_pdf_document(data, source=source, **options)
 
 

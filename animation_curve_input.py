@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 import re
 from pathlib import PurePosixPath
 from typing import Any
@@ -34,7 +33,6 @@ def expand_animation_curve_sets(params: dict[str, Any]) -> dict[str, Any]:
     result = dict(params)
     result.pop("curveSets", None)
     clips = []
-    key_count = 0
     for clip in params.get("clips", [params]):
         if "curveSet" in clip:
             index = clip["curveSet"]
@@ -47,10 +45,6 @@ def expand_animation_curve_sets(params: dict[str, Any]) -> dict[str, Any]:
         for row in curves:
             paths = row.get("bindingPaths")
             properties = row["properties"] if paths is not None else [row]
-            count = len(paths) if paths is not None else 1
-            key_count += count * sum(len(prop["keys"]) if "keys" in prop else 1 for prop in properties)
-            if key_count > 4096:
-                raise ValueError("Expanded curves exceed 4096 total keys.")
             if paths is None:
                 expanded.append(deepcopy(row))
             else:
@@ -60,15 +54,6 @@ def expand_animation_curve_sets(params: dict[str, Any]) -> dict[str, Any]:
                         common["overwriteExisting"] = row["overwriteExisting"]
                     expanded.extend({**common, **deepcopy(prop)} for prop in properties)
         clips.append({"clipPath": clip["clipPath"], "curves": expanded})
-    # The Core receives these fields, not project/approval metadata. Preserve its
-    # expanded-size ceiling; a small template cannot authorize an oversized batch.
-    envelope = {"clips": clips} if "clips" in params else dict(clips[0])
-    envelope.update({key: params[key] for key in ("animatorRootPath", "assetOnly") if key in params})
-    envelope["preview"] = False
-    if "action" in params:
-        envelope["action"] = params["action"]
-    if len(json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")) > 512 * 1024:
-        raise ValueError("Expanded curves exceed 512 KiB.")
     if "clips" in params:
         result["clips"] = clips
     else:
@@ -85,7 +70,7 @@ def approved_clip_files(arguments: dict[str, Any], evidence: Any) -> list[dict[s
             raise ValueError("The approved curve request has an invalid clip list.")
     else:
         requested = [arguments.get("clipPath") or arguments.get("clip_path")]
-    if not isinstance(evidence, list) or not 1 <= len(evidence) <= 32 or len(evidence) != len(requested):
+    if not isinstance(evidence, list) or not evidence or len(evidence) != len(requested):
         raise ValueError("The approved curve preview did not identify an exact clip set.")
     paths: set[str] = set()
     guids: set[str] = set()

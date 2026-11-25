@@ -32,8 +32,8 @@ def request(arguments):
     if not isinstance(path, str) or not path.startswith("Assets/") or not path.endswith(".mat") or any(p in ("", ".", "..") for p in path.split("/")) or "\\" in path or ":" in path:
         raise ValueError("Property editing requires one exact Assets/... .mat path.")
     rows = arguments.get("propertyChanges")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 32:
-        raise ValueError("propertyChanges requires 1..32 explicit scalar edits.")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("propertyChanges requires at least one explicit scalar edit.")
     seen = set()
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"propertyName", "value"} or not isinstance(row["propertyName"], str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", row["propertyName"]) or row["propertyName"] in seen:

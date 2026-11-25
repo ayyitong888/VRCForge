@@ -23,14 +23,12 @@ namespace VRCForge.Editor
         // Multi-clip writes accept existing assets only: no destination/folder cleanup ownership is inferred.
         internal static JArray ValidateClips(JObject arguments)
         {
-            if (Encoding.UTF8.GetByteCount(arguments.ToString(Formatting.None)) > 512 * 1024
-                || arguments.Properties().Any(p => !new[] { "clips", "preview", "action", "animatorRootPath", "assetOnly", "previewClips" }.Contains(p.Name))
+            if (arguments.Properties().Any(p => !new[] { "clips", "preview", "action", "animatorRootPath", "assetOnly", "previewClips" }.Contains(p.Name))
                 || (arguments["action"]?.ToString() ?? "set_curve") != "set_curve")
                 throw new InvalidOperationException("clips accepts only set_curve, preview, animatorRootPath or assetOnly, and a bounded clips array.");
             var clips = arguments["clips"] as JArray;
-            if (clips == null || clips.Count < 1 || clips.Count > 32) throw new InvalidOperationException("clips requires 1..32 existing clips.");
+            if (clips == null || clips.Count < 1) throw new InvalidOperationException("clips requires at least one existing clip.");
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var keys = 0;
             foreach (var token in clips)
             {
                 var row = token as JObject ?? throw new InvalidOperationException("Each clip must be an object.");
@@ -39,8 +37,7 @@ namespace VRCForge.Editor
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !path.EndsWith(".anim", StringComparison.OrdinalIgnoreCase)
                     || path.Contains("\\") || path.Split('/').Any(part => part == ".." || part == "." || part.Length == 0)
                     || !paths.Add(path)) throw new InvalidOperationException("Clip paths must be exact, unique existing .anim assets.");
-                foreach (JObject curve in ValidateEnvelope(row)) keys += (curve["keys"] as JArray)?.Count ?? 1;
-                if (keys > 4096) throw new InvalidOperationException("Multi-clip batch exceeds 4096 total keys.");
+                ValidateEnvelope(row);
             }
             return clips;
         }
@@ -233,8 +230,6 @@ namespace VRCForge.Editor
 
         internal static JArray ValidateEnvelope(JObject arguments)
         {
-            if (Encoding.UTF8.GetByteCount(arguments.ToString(Formatting.None)) > 512 * 1024)
-                throw new InvalidOperationException("Curve batch exceeds 512 KiB.");
             if (arguments.Properties().Any(property => !new[] { "clipPath", "preview", "action", "curves", "animatorRootPath", "assetOnly", "previewClips" }.Contains(property.Name)))
                 throw new InvalidOperationException("curves is mutually exclusive with single-curve fields.");
             if ((arguments["action"]?.ToString() ?? "set_curve") != "set_curve")
@@ -242,7 +237,6 @@ namespace VRCForge.Editor
             var curves = arguments["curves"] as JArray;
             if (curves == null || curves.Count < 1)
                 throw new InvalidOperationException("curves requires at least one entry.");
-            var keyCount = 0;
             foreach (var token in curves)
             {
                 var row = token as JObject ?? throw new InvalidOperationException("Every curve must be an object.");
@@ -252,8 +246,6 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Every curve requires exactly one of keys or constantFloat.");
                 if (row["keys"] != null && !(row["keys"] is JArray))
                     throw new InvalidOperationException("keys must be an array.");
-                keyCount += (row["keys"] as JArray)?.Count ?? 1;
-                if (keyCount > 4096) throw new InvalidOperationException("Curve batch exceeds 4096 keys.");
             }
             return curves;
         }

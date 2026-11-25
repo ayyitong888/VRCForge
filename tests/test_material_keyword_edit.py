@@ -15,7 +15,7 @@ def test_existing_public_wrapper_retains_keyword_only_request():
 import os
 import shutil
 import subprocess
-from test_material_variant_flatten_contract import STUBS as BASE_STUBS
+from test_material_variant_flatten_contract import STUBS as BASE_STUBS, dirty_material_methods
 SOURCE = 'using System.Security.Cryptography;\n' + (ROOT / 'Assets/VRCForge/Editor/Generic/UnityMaterialKeywordEdit.cs').read_text(encoding='utf-8')
 STUBS = BASE_STUBS[:BASE_STUBS.index('public static class Probe')]
 STUBS = STUBS.replace('public enum ShaderPropertyType', 'public struct LocalKeyword { public string name; public bool isValid; } public struct LocalKeywordSpace { public LocalKeyword FindKeyword(string n)=>new LocalKeyword{name=n,isValid=n=="NEW" || n=="ACTIVE"}; } public enum ShaderPropertyType')
@@ -32,9 +32,14 @@ STUBS = STUBS.replace('public string name;public bool Dirty;', 'public string na
 STUBS = STUBS.replace('public static bool IsDirty(Object o)=>o.Dirty;', 'public static bool IsPersistent(Object o)=>o.Persistent;public static bool IsDirty(Object o)=>o.Dirty;')
 STUBS = STUBS.replace('public static class AssetDatabase {', 'public static class AssetDatabase { public static bool IsMainAsset(Object o)=>o==Target;')
 STUBS = STUBS.replace('System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));o.Dirty=false;', 'if(Fault!="save_noop")System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));o.Dirty=Fault=="sticky_dirty" || Fault=="save_noop";')
+STUBS = STUBS.replace('public static bool MatchesCurrentProject', dirty_material_methods() + ' public static bool MatchesCurrentProject')
+STUBS = STUBS.replace('public static object Completed(', 'public static object TargetChanged(string message,string phase)=>Failed(message,new JObject{["mutationStarted"]=false,["reason"]="target_changed"}); public static object Completed(')
+STUBS = STUBS.replace('public void SetKeyword(', 'public bool IsKeywordEnabled(string name)=>shaderKeywords.Contains(name); public void SetKeyword(')
+STUBS = STUBS.replace('public static bool IsMainAsset(', 'public static float DiskValue=.25f; public static bool IsMainAsset(')
+STUBS = STUBS.replace('TargetSaves++;if(Fault', 'TargetSaves++;DiskValue=Target.Value;if(Fault').replace('Target.Value=.25f;Target.renderQueue', 'Target.Value=DiskValue;Target.renderQueue')
 STUBS += r'''
-namespace UnityEditor { public static class EditorJsonUtility {public static string ToJson(UnityEngine.Material m)=>new JObject{["keywords"]=new JArray(m.shaderKeywords),["value"]=m.Value,["queue"]=m.renderQueue}.ToString();} }
-namespace UnityEditorInternal { public static class InternalEditorUtility { public static UnityEngine.Object[] LoadSerializedFileAndForget(string path)=>new UnityEngine.Object[]{new UnityEngine.Material {shader=UnityEditor.AssetDatabase.Shader,shaderKeywords=System.IO.File.ReadAllText(path).Split((char)44)}}; } }
+namespace UnityEditor { public static class EditorJsonUtility {public static void FromJsonOverwrite(string json,UnityEngine.Material m){var s=JObject.Parse(json);m.Value=(float)s["value"];m.renderQueue=(int)s["queue"];m.shaderKeywords=s["keywords"].ToObject<string[]>();} public static string ToJson(UnityEngine.Material m)=>new JObject{["keywords"]=new JArray(m.shaderKeywords),["value"]=m.Value,["queue"]=m.renderQueue}.ToString();} }
+namespace UnityEditorInternal { public static class InternalEditorUtility { public static UnityEngine.Object[] LoadSerializedFileAndForget(string path)=>new UnityEngine.Object[]{new UnityEngine.Material {Value=UnityEditor.AssetDatabase.DiskValue,shader=UnityEditor.AssetDatabase.Shader,shaderKeywords=System.IO.File.ReadAllText(path).Split((char)44)}}; } }
 '''
 STUBS += r'''public static class Probe {
  public static int Main(string[] argv){
@@ -48,7 +53,7 @@ STUBS += r'''public static class Probe {
   var p=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialKeywordEdit.HandleCommand(args);var preview=(JObject)p.Payload;
   args["expectedKeywordEvidence"]=preview["before"].DeepClone();args["preview"]=false;
   UnityEditor.AssetDatabase.Fault=argv[0];
-  if(argv[0]=="stale"){args["expectedKeywordEvidence"]["fileDigest"]="stale";args["keywordChanges"][0]["keyword"]="ACTIVE";}
+  if(argv[0]=="stale")UnityEditor.AssetDatabase.Target.shaderKeywords=new[]{"ACTIVE","NEW"};
   if(argv[0]=="invalid")args["keywordChanges"][0]["keyword"]="UNDECLARED";
   if(argv[0]=="dirty"){UnityEditor.AssetDatabase.Target.Dirty=true;UnityEditor.AssetDatabase.Target.Value=.75f;}
   if(argv[0]=="variant")UnityEditor.AssetDatabase.Target.parent=UnityEditor.AssetDatabase.Parent;
@@ -102,11 +107,13 @@ def test_actual_csharp_command(compiled_keyword, tmp_path, case):
     p = result['payload']
     assert result['globalSaves'] == 0 and result['unrelatedDirty'] is True
     assert result['tempCount'] == 0
-    if case in ('success', 'sticky_dirty', 'nochange'):
+    if case in ('success', 'sticky_dirty', 'nochange', 'shaderstale', 'dirty'):
         assert result['ok'] is True, result
         assert p['persistedReadback'] is True and p['committed'] is True
-        assert result['targetSaves'] == (case in ('success', 'sticky_dirty'))
-        assert p['readback']['state']['keywords'] == (['ACTIVE', 'NEW'] if case in ('success', 'sticky_dirty') else ['ACTIVE'])
+        assert result['targetSaves'] == (case != 'nochange')
+        assert p['readback']['state']['keywords'] == (['ACTIVE', 'NEW'] if case != 'nochange' else ['ACTIVE'])
+        if case == 'dirty':
+            assert p['readback']['state']['properties'][0]['value'] == .75
     elif case in ('guid', 'meta', 'save'):
         assert result['ok'] is False and p['commitState'] == 'unknown'
         assert p['checkpointRecoveryRequired'] is True

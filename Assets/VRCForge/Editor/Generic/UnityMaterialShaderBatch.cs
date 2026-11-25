@@ -186,7 +186,7 @@ namespace VRCForge.Editor
             {
                 var path = MaterialShaderTool.NormalizeOptionalAssetPath(row["materialAssetPath"].Value<string>(), false);
                 var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-                MaterialShaderTool.InspectWritableMaterialAsset(material, allowDirty: true);
+                MaterialShaderTool.InspectWritableMaterialAsset(material);
                 var shader = MaterialShaderTool.ResolveShader(row["shaderName"].Value<string>(), row["shaderAssetPath"]?.Value<string>() ?? "");
                 if (material == null || shader == null) throw new InvalidOperationException("Shader capability preflight target could not be resolved.");
                 materials.Add(material); shaders.Add(shader); assignments.Add(material, shader);
@@ -231,7 +231,7 @@ namespace VRCForge.Editor
                     var preview = (JObject)previews[i];
                     var path = preview["materialAssetPath"].Value<string>();
                     var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-                    MaterialShaderTool.InspectWritableMaterialAsset(material, allowDirty: true);
+                    MaterialShaderTool.InspectWritableMaterialAsset(material);
                     var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "shader batch pre-state");
                     if (expectedAssignments != null && i < expectedAssignments.Count && expectedAssignments[i] is JObject expectedRow)
                     {

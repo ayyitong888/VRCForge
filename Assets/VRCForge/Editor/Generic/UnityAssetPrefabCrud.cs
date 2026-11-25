@@ -743,8 +743,6 @@ namespace VRCForge.Editor
                 }),
             }).OrderBy(row => row.Entry, StringComparer.Ordinal).ThenBy(row => row.Item.GetInstanceID()).ToArray();
             if (entries.Length == 0) throw new InvalidOperationException("The Unity authoring asset has no loadable objects.");
-            if (entries.Any(row => row.Entry.Length > 8192))
-                throw new InvalidOperationException("An asset layout entry exceeds 8192 characters; exact evidence was not truncated.");
             var encoded = new System.Text.StringBuilder();
             var allEncoded = new System.Text.StringBuilder();
             foreach (var row in entries)

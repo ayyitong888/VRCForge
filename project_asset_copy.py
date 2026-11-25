@@ -17,12 +17,6 @@ _LEGACY_GENERATED_ROOT = "Assets/VRCForge/Generated"
 
 _HEX_32 = re.compile(r"^[0-9a-f]{32}$")
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
-_GENERATED_SOURCE_TYPES = {
-    ".mat": "UnityEngine.Material",
-    ".anim": "UnityEngine.AnimationClip",
-    ".controller": "UnityEditor.Animations.AnimatorController",
-    ".overridecontroller": "UnityEngine.AnimatorOverrideController",
-}
 _REQUEST_KEYS = ("sourceAssetPath", "destinationAssetPath", "copies")
 
 
@@ -202,8 +196,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
 def _source(value: Any) -> dict[str, Any]:
     source = _dict(value, "project asset copy source")
     path = _source_path(source.get("assetPath"))
-    if path.lower().startswith(f"{GENERATED_ROOT}/".lower()) and source.get("mainAssetType") != _GENERATED_SOURCE_TYPES[_extension(path)]:
-        raise ProjectAssetCopyError("Generated source asset type does not match its supported native extension.")
     return {
         "assetPath": path,
         "guid": _hex(source.get("guid"), "source.guid", _HEX_32),
@@ -301,8 +293,6 @@ def _source_path(value: Any) -> str:
     if legacy_generated:
         if extension != ".mat" or "/" in path[len(legacy_prefix) :]:
             raise ProjectAssetCopyError("Only an existing root-level legacy generated material may be copied.")
-    if path.lower().startswith(f"{GENERATED_ROOT}/".lower()) and extension not in _GENERATED_SOURCE_TYPES:
-        raise ProjectAssetCopyError("Only native material, animation, controller, and override-controller generated assets may be copied.")
     return path
 
 

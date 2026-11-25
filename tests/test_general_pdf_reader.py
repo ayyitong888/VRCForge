@@ -209,8 +209,7 @@ def test_invalid_pdfs_and_pdf_parameters_fail_explicitly(tmp_path, mixed_pdf):
     pdf.write_bytes(mixed_pdf)
     with pytest.raises(ValueError, match="PDF page count"):
         local({**arguments, "startPage": 3})
-    with pytest.raises(ValueError, match="byte read limit"):
-        local({**arguments, "maxBytes": 128})
+    assert local({**arguments, "maxBytes": 128})["pageCount"] == 2
     with pytest.raises(ValueError, match="Use startPage"):
         local({**arguments, "startLine": 1})
 
@@ -252,3 +251,20 @@ def test_failed_pdf_page_render_is_reported_in_document(tmp_path, monkeypatch):
     assert result["pages"][0]["visualUnavailable"]
     assert result["truncated"] and result["missingVisualPages"] == [1]
     assert not result["hasMore"]
+
+
+def test_pdf_source_size_independent_of_page_budget(tmp_path, mixed_pdf):
+    data = mixed_pdf + bytes(5 * 1024 * 1024)
+    path = tmp_path / "large.pdf"
+    path.write_bytes(data)
+    tools = dashboard.AGENT_GATEWAY._tools
+    with serve_pdf(data, "application/octet-stream") as url:
+        for name, params in [("vrcforge_read_text_file", {"path": str(path), "_generalAllowedRoots": [str(tmp_path)]}),
+                             ("vrcforge_web_fetch", {"url": url})]:
+            page = tools[name].handler({**params, "maxPages": 1})
+            assert page["pageCount"] == 2 and page["hasMore"] and page["nextRequest"]["arguments"]["startPage"] == 2
+
+
+def test_planner_file_read_contract_includes_cursor():
+    from runtime_planner_service import planner_tool_input_contract
+    assert {"textOffset?:integer", "pageChars?:integer"} <= set(planner_tool_input_contract("vrcforge_read_text_file"))

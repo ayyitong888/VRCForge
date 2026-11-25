@@ -140,7 +140,7 @@ def project_receipt(registry, receipt, execution_target, *, state_detail="resour
     sealed = []
     for index, frame in enumerate(frames):
         states = frame.get("states")
-        if not isinstance(states, list) or not 1 <= len(states) <= 256 or any(not isinstance(row, dict) for row in states):
+        if not isinstance(states, list) or not states or any(not isinstance(row, dict) for row in states):
             raise ValueError("Captured state rows missing or outside observation bound.")
         state_hash = _hash(states)
         first_uri = registry.revision_uri(_uri(job, index, 0), 1)

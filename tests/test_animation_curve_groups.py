@@ -130,13 +130,14 @@ def test_expanded_budgets_apply_before_transport(monkeypatch, limit):
         group["properties"] = [{"propertyName": "x", "keys": [{"time": i, "value": 1} for i in range(2050)]}]
     else:
         group["bindingPaths"] = ["x" * 140000, "y" * 140000]
-    invocation = Mock()
+    invocation = Mock(return_value={"ok": True})
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: object())
     monkeypatch.setattr(server, "invoke_unity_mcp", invocation)
-    with pytest.raises(ValueError, match=limit):
-        server.write_animation_curve_sync(value, preview=True)
-    invocation.assert_not_called()
-    with pytest.raises(ValueError, match=limit):
-        build_scene_execution_plan(TOOL, value)
+    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result)
+    assert server.write_animation_curve_sync(value, preview=True)["ok"]
+    assert invocation.call_args.args[2]["curves"] == flatten(value)["curves"]
+    assert build_scene_execution_plan(TOOL, value) == build_scene_execution_plan(TOOL, flatten(value))
+
 
 
 def test_group_can_mix_with_flat_rows_and_preserves_root_path_and_defaults():
