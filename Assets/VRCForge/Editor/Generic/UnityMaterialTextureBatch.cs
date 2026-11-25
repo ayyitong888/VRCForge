@@ -33,16 +33,15 @@ namespace VRCForge.Editor
             internal string TextureGuid = string.Empty;
             internal bool MutationOwned;
             internal StableAssetEvidence Stable, Owned;
-            internal string BeforeJson, OwnedDirtyJson;
+            internal string BeforeJson, OwnedDirtyJson, DirtyMaterial;
             internal long TextureLocalId;
-            internal string ShaderDependency;
             internal bool HasTransform, HasScale, HasOffset;
             internal Vector2 BeforeScale, BeforeOffset, AfterScale, AfterOffset;
         }
 
         internal static JArray ValidateEnvelope(JObject request)
         {
-            var allowed = new HashSet<string>(new[] { "assignments", "expectedProjectPath", "preview", "expectedBatchPlan" }, StringComparer.Ordinal);
+            var allowed = new HashSet<string>(new[] { "assignments", "expectedProjectPath", "preview", "previewAssignments" }, StringComparer.Ordinal);
             if (request.Properties().Any(p => !allowed.Contains(p.Name))) throw new InvalidOperationException("assignments cannot be combined with single-slot or unknown fields.");
             if (Encoding.UTF8.GetByteCount(request.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Texture assignments exceed 512 KiB.");
             var rows = request["assignments"] as JArray;
@@ -92,7 +91,7 @@ namespace VRCForge.Editor
         {
             if (request.Property("assignments") != null) return request;
             var rowKeys = new[] { "materialAssetPath", "propertyName", "textureAssetPath", "textureScale", "textureOffset" };
-            var allowed = rowKeys.Concat(new[] { "expectedProjectPath", "preview", "saveAssets", "expectedBatchPlan" }).ToArray();
+            var allowed = rowKeys.Concat(new[] { "expectedProjectPath", "preview", "saveAssets", "previewAssignments" }).ToArray();
             if (request.Properties().Any(p => !allowed.Contains(p.Name))) throw new InvalidOperationException("Single texture transform contains unknown or legacy preconditions; use its sealed batch preview plan.");
             if (request["preview"]?.Value<bool>() != true && request["saveAssets"]?.Value<bool>() == false)
                 throw new InvalidOperationException("Texture transforms must be saved and independently read back.");
@@ -128,9 +127,9 @@ namespace VRCForge.Editor
             if (!item.Material.HasProperty(item.PropertyName) || !item.Material.GetTexturePropertyNames().Contains(item.PropertyName, StringComparer.Ordinal)) throw new InvalidOperationException("The material does not expose the requested texture property.");
             if (item.Material.isVariant || item.Material.parent != null) throw new InvalidOperationException("Batch targets must be independent materials; flatten variants first.");
             item.BeforeJson = EditorJsonUtility.ToJson(item.Material);
+            item.DirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(item.Material);
             item.Shader = item.Material.shader;
             if (item.Shader == null) throw new InvalidOperationException("Material shader is missing.");
-            item.ShaderDependency = AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(item.Shader)).ToString();
             item.BeforeTexture = item.Material.GetTexture(item.PropertyName);
             item.HasScale = row.Property("textureScale") != null;
             item.HasOffset = row.Property("textureOffset") != null;
@@ -158,12 +157,10 @@ namespace VRCForge.Editor
             return item;
         }
 
-        private static string Hash(string text) { using (var h = System.Security.Cryptography.SHA256.Create()) return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant(); }
 
-        private static JObject Evidence(Item item, bool includeFileVersion)
+        private static JObject Evidence(Item item)
         {
-            var result = JObject.FromObject(new { materialAssetPath = item.MaterialPath, materialAssetGuid = item.Stable.Guid, materialFileDigestBefore = item.Stable.File.Digest, materialMetaDigest = item.Stable.Meta.Digest, materialStateDigest = Hash(item.BeforeJson), shaderDependencyHash = item.ShaderDependency, textureLocalId = item.TextureLocalId, propertyName = item.PropertyName, beforeTextureAssetPath = item.BeforeTexturePath, beforeTextureAssetGuid = item.BeforeTextureGuid, textureAssetPath = item.TexturePath, textureAssetGuid = item.TextureGuid, afterTextureAssetPath = item.TexturePath, afterTextureAssetGuid = item.TextureGuid });
-            if (includeFileVersion) result["materialFileVersion"] = item.Stable.FileVersion;
+            var result = JObject.FromObject(new { materialAssetPath = item.MaterialPath, materialAssetGuid = item.Stable.Guid, textureLocalId = item.TextureLocalId, propertyName = item.PropertyName, beforeTextureAssetPath = item.BeforeTexturePath, beforeTextureAssetGuid = item.BeforeTextureGuid, textureAssetPath = item.TexturePath, textureAssetGuid = item.TextureGuid, afterTextureAssetPath = item.TexturePath, afterTextureAssetGuid = item.TextureGuid });
             if (item.HasTransform)
             {
                 if (item.HasScale) result["textureScale"] = VectorValue(item.AfterScale);
@@ -189,8 +186,8 @@ namespace VRCForge.Editor
                 var approved = approvedRows?.OfType<JObject>()
                     .FirstOrDefault(row => row["materialAssetPath"]?.Value<string>() == group.Key);
                 if (approvedRows != null && approved == null)
-                    throw new InvalidOperationException("A sealed expectedBatchPlan from preview is required.");
-                var writable = MaterialShaderTool.InspectWritableMaterialAsset(group.First().Material, includeFileDigest: false);
+                    throw new InvalidOperationException("The material property is missing from the approved assignments.");
+                var writable = MaterialShaderTool.InspectWritableMaterialAsset(group.First().Material, includeFileDigest: false, allowDirty: true);
                 if (writable.assetPath != group.Key)
                     throw new InvalidOperationException("The resolved material asset does not match the requested path.");
                 byte[] beforeBytes = null;
@@ -198,8 +195,7 @@ namespace VRCForge.Editor
                 if (approved != null && group.Any(WouldChange))
                     capture = bytes => beforeBytes = bytes;
                 var stable = SceneObjectCopyCore.ReadStableAssetEvidence(group.Key, "texture batch target",
-                    maxFileBytes: capture == null ? (int?)null : int.MaxValue, captureFileBytes: capture,
-                    captureFileVersion: true);
+                    maxFileBytes: capture == null ? (int?)null : int.MaxValue, captureFileBytes: capture);
                 if (approved != null)
                 {
                     foreach (var item in group)
@@ -207,17 +203,16 @@ namespace VRCForge.Editor
                         var approvedItem = approvedRows?.OfType<JObject>().FirstOrDefault(row =>
                             row["materialAssetPath"]?.Value<string>() == item.MaterialPath
                             && row["propertyName"]?.Value<string>() == item.PropertyName);
-                        if (approvedItem != null && approvedItem["beforeTextureAssetPath"] != null)
+                        if (approvedItem == null || approvedItem.Value<string>("materialAssetGuid") != stable.Guid
+                            || approvedItem.Value<string>("beforeTextureAssetGuid") != item.BeforeTextureGuid
+                            || approvedItem.Value<string>("textureAssetGuid") != item.TextureGuid
+                            || approvedItem.Value<long>("textureLocalId") != item.TextureLocalId)
+                            throw new VRCForgeTargetChangedException("The material or texture property changed before execution.");
+                        if (item.HasTransform)
                         {
-                            var beforePath = item.BeforeTexture != null ? AssetDatabase.GetAssetPath(item.BeforeTexture) ?? "" : "";
-                            if (!string.Equals(approvedItem["beforeTextureAssetPath"].ToString(), beforePath, StringComparison.Ordinal))
-                                throw new VRCForgeTargetChangedException("Material texture property changed before execution.");
-                        }
-                        if (approvedItem != null && item.HasTransform)
-                        {
-                            if (approvedItem["beforeTextureScale"] != null && !SameVector(item.BeforeScale, ReadVector(approvedItem["beforeTextureScale"], "beforeTextureScale")))
+                            if (item.HasScale && !SameVector(item.BeforeScale, ReadVector(approvedItem["beforeTextureScale"], "beforeTextureScale")))
                                 throw new VRCForgeTargetChangedException("Material texture scale changed before execution.");
-                            if (approvedItem["beforeTextureOffset"] != null && !SameVector(item.BeforeOffset, ReadVector(approvedItem["beforeTextureOffset"], "beforeTextureOffset")))
+                            if (item.HasOffset && !SameVector(item.BeforeOffset, ReadVector(approvedItem["beforeTextureOffset"], "beforeTextureOffset")))
                                 throw new VRCForgeTargetChangedException("Material texture offset changed before execution.");
                         }
                     }
@@ -243,16 +238,11 @@ namespace VRCForge.Editor
                 var textures = new Dictionary<string, (Texture2D texture, string guid, long localId)>(StringComparer.Ordinal);
                 items = rows.OfType<JObject>().Select(row => BuildItem(row, textures)).ToList();
                 var preview = request["preview"]?.Value<bool>() == true;
-                var approvedPlan = request["expectedBatchPlan"] as JObject;
-                var approvedRows = approvedPlan?["assignments"] as JArray;
-                if (!preview && approvedRows == null) throw new InvalidOperationException("A sealed expectedBatchPlan from preview is required.");
+                var approvedRows = request["previewAssignments"] as JArray;
+                if (!preview && approvedRows == null) throw new InvalidOperationException("The material property is missing from the approved assignments.");
                 var groups = items.GroupBy(i => i.MaterialPath, StringComparer.Ordinal).ToList();
                 InspectTargets(groups, preview ? null : approvedRows);
-                var planRows = new JArray(items.Select((item, index) => Evidence(item, preview
-                    || (approvedRows.ElementAtOrDefault(index) as JObject)?.Property("materialFileVersion") != null)));
-                var plan = new JObject { ["assignments"] = planRows };
-                var sealedRequest = (JObject)request.DeepClone(); sealedRequest["expectedBatchPlan"] = plan;
-                if (Encoding.UTF8.GetByteCount(sealedRequest.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Sealed texture assignments exceed 512 KiB; split the batch.");
+                var planRows = new JArray(items.Select(Evidence));
                 if (preview) return VRCForgeToolResult.Completed("Material texture assignments fully preflighted; no mutation.", new { schema = Schema, batch = true, ok = true, preview = true, verified = true, changed = false, saved = false, persistedReadback = false, mutationStarted = false, committed = false, commitState = "not_started", projectPath = Path.GetFullPath(Path.Combine(Application.dataPath, "..")), assignments = planRows });
                 var changed = false;
                 foreach (var group in groups)
@@ -296,7 +286,6 @@ namespace VRCForge.Editor
                     AssetDatabase.ImportAsset(group.Key, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var persistedFiles = writtenGroups.ToDictionary(group => group.Key,
                     group => SceneObjectCopyCore.ReadStableAssetEvidence(group.Key, "texture batch readback"), StringComparer.Ordinal);
-                var stateDigests = new Dictionary<string, string>(StringComparer.Ordinal);
                 var readback = new JArray();
                 foreach (var item in items)
                 {
@@ -306,15 +295,9 @@ namespace VRCForge.Editor
                     if (persisted == null || EditorUtility.IsDirty(persisted) || stable.Guid != item.Stable.Guid || stable.Meta.Digest != item.Stable.Meta.Digest)
                         throw new InvalidOperationException("Material persisted identity differs from approved texture edit.");
                     var actual = persisted.GetTexture(item.PropertyName);
-                    if (actual == null || AssetDatabase.GetAssetPath(actual) != item.TexturePath || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(actual, out string guid, out long localId) || guid != item.TextureGuid || localId != item.TextureLocalId || persisted.shader != item.Shader
-                        || AssetDatabase.GetAssetDependencyHash(AssetDatabase.GetAssetPath(persisted.shader)).ToString() != item.ShaderDependency)
+                    if (actual == null || AssetDatabase.GetAssetPath(actual) != item.TexturePath || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(actual, out string guid, out long localId) || guid != item.TextureGuid || localId != item.TextureLocalId || persisted.shader != item.Shader)
                         throw new InvalidOperationException("Texture or shader changed during material assignment.");
-                    if (!stateDigests.TryGetValue(item.MaterialPath, out var stateDigest))
-                    {
-                        stateDigest = Hash(written ? EditorJsonUtility.ToJson(persisted) : item.BeforeJson);
-                        stateDigests.Add(item.MaterialPath, stateDigest);
-                    }
-                    var resultRow = JObject.FromObject(new { materialAssetPath = item.MaterialPath, materialAssetGuid = stable.Guid, materialMetaDigest = stable.Meta.Digest, propertyName = item.PropertyName, afterTextureAssetPath = item.TexturePath, afterTextureAssetGuid = guid, textureLocalId = localId, materialFileDigestAfter = stable.File.Digest, materialStateDigest = stateDigest });
+                    var resultRow = JObject.FromObject(new { materialAssetPath = item.MaterialPath, materialAssetGuid = stable.Guid, materialMetaDigest = stable.Meta.Digest, propertyName = item.PropertyName, afterTextureAssetPath = item.TexturePath, afterTextureAssetGuid = guid, textureLocalId = localId, materialFileDigestAfter = stable.File.Digest });
                     if (item.HasTransform)
                     {
                         var scale = persisted.GetTextureScale(item.PropertyName); var offset = persisted.GetTextureOffset(item.PropertyName);
@@ -351,7 +334,7 @@ namespace VRCForge.Editor
                         AssetDatabase.ImportAsset(item.MaterialPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                         var final = SceneObjectCopyCore.ReadStableAssetEvidence(item.MaterialPath, "restored texture batch");
                         var reloaded = AssetDatabase.LoadAssetAtPath<Material>(item.MaterialPath);
-                        if (reloaded == null || EditorUtility.IsDirty(reloaded) || EditorJsonUtility.ToJson(reloaded) != item.BeforeJson || final.Guid != item.Stable.Guid || final.Meta.Digest != item.Stable.Meta.Digest || final.File.Digest != item.Stable.File.Digest) restored = false;
+                        if (reloaded == null || !MaterialShaderTool.RestoreDirtyMaterial(reloaded, item.DirtyMaterial) || EditorUtility.IsDirty(reloaded) != (item.DirtyMaterial != null) || EditorJsonUtility.ToJson(reloaded) != item.BeforeJson || final.Guid != item.Stable.Guid || final.Meta.Digest != item.Stable.Meta.Digest || final.File.Digest != item.Stable.File.Digest) restored = false;
                     }
                     catch { restored = false; }
                 }

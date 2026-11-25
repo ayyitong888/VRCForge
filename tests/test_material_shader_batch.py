@@ -11,7 +11,7 @@ def test_dispatch_exists():
 
 from copy import deepcopy
 import pytest
-from material_shader_assignment import bind_authoritative_preview,validate_apply_result,_batch_digest,MaterialShaderAssignmentError
+from material_shader_assignment import bind_authoritative_preview,validate_apply_result,MaterialShaderAssignmentError
 from test_material_shader_assignment import preview_payload
 
 def batch():
@@ -19,7 +19,7 @@ def batch():
  for i in range(2):
   p=preview_payload();p.update(rendererPath="",rendererScenePath="",rendererSceneGuid="",rendererSceneHandle=-1,rendererComponentId="",rendererComponentType="",rendererComponentIndex=-1,slotIndex=-1,materialAssetPath=f"Assets/A{i}.mat",materialAssetGuid=str(i+1)*32)
   previews.append(p);rows.append({"materialAssetPath":p["materialAssetPath"],"shaderName":p["requestedShader"]})
- return build_wrapper_arguments({"projectPath":"D:/Unity","assignments":rows}),{"schema":previews[0]["schema"],"batch":True,"ok":True,"preview":True,"verified":True,"saved":False,"changed":False,"assignments":previews,"previewDigest":_batch_digest(previews)}
+ return build_wrapper_arguments({"projectPath":"D:/FixtureProjects/AvatarProject","assignments":rows}),{"schema":previews[0]["schema"],"batch":True,"ok":True,"preview":True,"verified":True,"saved":False,"changed":False,"assignments":previews}
 
 def result(preview):
  out=deepcopy(preview);out.update(preview=False,changed=True,saved=True,persistedReadback=True,committed=True,commitState="committed")
@@ -62,7 +62,7 @@ def test_public_shader_batch_schema_and_project_scope():
  from unity_shared_input_schemas import MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA
  from mcp_tool_descriptor import identity_scope
  import jsonschema
- args={"projectPath":"D:/Unity","assignments":[{"materialAssetPath":"Assets/A.mat","shaderName":"Toon"}]}
+ args={"projectPath":"D:/FixtureProjects/AvatarProject","assignments":[{"materialAssetPath":"Assets/A.mat","shaderName":"Toon"}]}
  jsonschema.validate(args,MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA)
  assert identity_scope("vrcforge_set_material_shader",arguments=args)=="project"
  assert identity_scope("vrcforge_set_material_shader",arguments={"arguments":args})=="project"

@@ -64,6 +64,19 @@ def test_saved_owner_freezes_identity_and_exact_fake_call(
     assert _preview["targetTool"] == target
 
 
+def test_saved_history_metadata_can_change_after_approval(tmp_path: Path) -> None:
+    service, stores, undo, live = _prepared_service(tmp_path)
+    stores.save_history_record(_saved("history-1"))
+    prepared, _ = service.prepare_reapply_history({"historyId": "history-1"}, None)
+    history = tmp_path / "state" / "tuning_history.json"
+    contents = json.loads(history.read_text(encoding="utf8"))
+    contents["records"][0]["notes"] = "Updated after approval"
+    history.write_text(json.dumps(contents), encoding="utf8")
+    service.execute_reapply_history(prepared)
+    assert len(live["unity_calls"]) == 1
+    assert undo.depth("Avatar/Path") == 1
+
+
 def test_saved_history_drift_blocks_fake_unity(tmp_path: Path) -> None:
     service, stores, undo, live = _prepared_service(tmp_path)
     stores.save_history_record(_saved("history-1"))
@@ -76,7 +89,7 @@ def test_saved_history_drift_blocks_fake_unity(tmp_path: Path) -> None:
     payload["records"][0]["changes"] = []
     history_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="record drifted"):
+    with pytest.raises(RuntimeError, match="No valid saved history changes remain after target/lock validation"):
         service.execute_reapply_history(prepared)
     assert live["unity_calls"] == []
     assert undo.depth("Avatar/Path") == 0

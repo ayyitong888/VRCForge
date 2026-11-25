@@ -339,8 +339,8 @@ def build_scene_execution_plan(target_name: str, arguments: dict[str, Any]) -> l
         if target_name == "vrcforge_write_animation_curve":
             params = expand_animation_curve_sets(params)
             request = _avatar_primitive(params)
-            if "expectedClipFiles" in params:
-                request["expectedClipFiles"] = params["expectedClipFiles"]
+            if "previewClips" in params:
+                request["previewClips"] = params["previewClips"]
             return [(primitive_tools[target_name], request)]
         return [(primitive_tools[target_name], _avatar_primitive(params))]
     raise ValueError(f"Unsupported scene execution-plan target: {target_name}")

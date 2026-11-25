@@ -57,6 +57,20 @@ namespace VRCForge.Editor
             VerifyMaterialRenderState(material, expected);
         }
 
+        internal static string CaptureDirtyMaterial(Material material)
+        {
+            return EditorUtility.IsDirty(material) ? EditorJsonUtility.ToJson(material) : null;
+        }
+
+        internal static bool RestoreDirtyMaterial(Material material, string snapshot)
+        {
+            if (snapshot == null) return true;
+            if (material == null) return false;
+            EditorJsonUtility.FromJsonOverwrite(snapshot, material);
+            EditorUtility.SetDirty(material);
+            return EditorUtility.IsDirty(material) && EditorJsonUtility.ToJson(material) == snapshot;
+        }
+
         internal static void VerifyMaterialRenderState(Material material, JObject expected)
         {
             if (!JToken.DeepEquals(CaptureMaterialRenderState(material), expected))
@@ -108,6 +122,7 @@ namespace VRCForge.Editor
         {
             Material mutatedMaterial = null;
             Shader beforeShaderForRestore = null;
+            string dirtyMaterial = null;
             MaterialAssetEvidence evidenceForRestore = null;
             byte[] beforeBytes = null;
             var undoGroup = -1;
@@ -184,7 +199,7 @@ namespace VRCForge.Editor
                     return RejectBeforeMutation("Material target could not be resolved.");
                 }
 
-                var materialEvidence = InspectWritableMaterialAsset(target.material);
+                var materialEvidence = InspectWritableMaterialAsset(target.material, allowDirty: true);
                 var beforeRenderState = CaptureMaterialRenderState(target.material);
                 var capabilityFailure = PreflightShaderAssignment(target.material, shader);
                 if (capabilityFailure != null)
@@ -226,9 +241,6 @@ namespace VRCForge.Editor
 
                 var sharedImpactResult = ResolveSharedMaterialImpact(target.material, materialEvidence, context);
                 var sharedImpact = sharedImpactResult.impact;
-                var sharedImpactDigest = sharedImpactResult.digest;
-                var sharedImpactDisplayDigest = sharedImpactResult.displayDigest;
-                var sharedImpactTailDigest = sharedImpactResult.tailDigest;
                 var wouldChange = beforeShaderObject != shader;
                 var changed = false;
                 var materialFileDigestAfter = materialEvidence.fileDigest;
@@ -236,6 +248,7 @@ namespace VRCForge.Editor
                 {
                     mutatedMaterial = target.material;
                     beforeShaderForRestore = beforeShaderObject;
+                    dirtyMaterial = CaptureDirtyMaterial(target.material);
                     evidenceForRestore = materialEvidence;
                     beforeBytes = File.ReadAllBytes(materialEvidence.filePath);
                     Undo.IncrementCurrentGroup();
@@ -345,10 +358,6 @@ namespace VRCForge.Editor
                         shaderAssetPath = resolvedShaderAssetPath,
                         shaderAssetGuid = resolvedShaderAssetGuid,
                         sharedImpact,
-                        sharedImpactDigestSchema = "vrcforge.material_shader_impact.v2",
-                        sharedImpactDigest,
-                        sharedImpactDisplayDigest,
-                        sharedImpactTailDigest,
                         before = beforePayload,
                         after = afterPayload,
                         affected = new
@@ -374,6 +383,7 @@ namespace VRCForge.Editor
                 var restored = RestoreMaterialPreState(
                     mutatedMaterial,
                     beforeShaderForRestore,
+                    dirtyMaterial,
                     evidenceForRestore,
                     beforeBytes,
                     undoGroup);
@@ -454,6 +464,7 @@ namespace VRCForge.Editor
         private static bool RestoreMaterialPreState(
             Material material,
             Shader beforeShader,
+            string dirtyMaterial,
             MaterialAssetEvidence evidence,
             byte[] originalBytes,
             int undoGroup)
@@ -480,6 +491,7 @@ namespace VRCForge.Editor
                     evidence.assetPath,
                     ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var restored = AssetDatabase.LoadAssetAtPath<Material>(evidence.assetPath);
+                if (!RestoreDirtyMaterial(restored, dirtyMaterial)) return false;
                 var restoredShader = restored != null ? restored.shader : null;
                 return restored != null
                     && restoredShader == beforeShader
@@ -648,7 +660,7 @@ namespace VRCForge.Editor
             };
         }
 
-        internal static MaterialAssetEvidence InspectWritableMaterialAsset(Material material, bool includeFileDigest = true)
+        internal static MaterialAssetEvidence InspectWritableMaterialAsset(Material material, bool includeFileDigest = true, bool allowDirty = false)
         {
             var normalizedPath = (AssetDatabase.GetAssetPath(material) ?? string.Empty).Replace("\\", "/").Trim();
             if (!AssetDatabase.Contains(material)
@@ -663,7 +675,7 @@ namespace VRCForge.Editor
             {
                 throw new InvalidOperationException("Material target is not writable.");
             }
-            if (EditorUtility.IsDirty(material))
+            if (!allowDirty && EditorUtility.IsDirty(material))
             {
                 throw new InvalidOperationException("Material target has unsaved changes and cannot be safely previewed.");
             }
@@ -738,7 +750,7 @@ namespace VRCForge.Editor
                 var path = NormalizeOptionalAssetPath(row["materialAssetPath"].Value<string>(), false);
                 var material = AssetDatabase.LoadAssetAtPath<Material>(path);
                 if (material == null) throw new InvalidOperationException("Batch impact target material is missing.");
-                var evidence = InspectWritableMaterialAsset(material);
+                var evidence = InspectWritableMaterialAsset(material, allowDirty: true);
                 if (context.Materials.ContainsKey(evidence.assetPath) || !guids.Add(evidence.assetGuid))
                     throw new InvalidOperationException("Batch impact requires distinct persistent material identities.");
                 context.Materials.Add(evidence.assetPath, material);
@@ -760,7 +772,7 @@ namespace VRCForge.Editor
             return context.Impacts[evidence.assetPath];
         }
 
-        private static SharedMaterialImpactResult BuildSharedMaterialImpact(Material material, string materialAssetPath)
+        internal static SharedMaterialImpactResult BuildSharedMaterialImpact(Material material, string materialAssetPath)
         {
             return CollectSharedMaterialImpacts(new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase)
                 { [materialAssetPath] = material })[materialAssetPath];
@@ -839,114 +851,7 @@ namespace VRCForge.Editor
                 dependentAssets = dependentAssets.Take(MaxImpactItems).ToArray(),
                 listsTruncated = listsTruncated
             };
-            var displayDigest = ComputeImpactPartitionDigest(
-                "display",
-                impact.scope,
-                impact.dependencyCandidateCount,
-                impact.loadedRendererSlotCount,
-                impact.loadedRendererSlots,
-                impact.dependentAssetCount,
-                impact.dependentAssets,
-                listsTruncated
-            );
-            var tailDigest = ComputeImpactPartitionDigest(
-                "tail",
-                impact.scope,
-                impact.dependencyCandidateCount,
-                impact.loadedRendererSlotCount,
-                loadedRendererSlots.Skip(MaxImpactItems).ToArray(),
-                impact.dependentAssetCount,
-                dependentAssets.Skip(MaxImpactItems).ToArray(),
-                listsTruncated
-            );
-            return new SharedMaterialImpactResult
-            {
-                impact = impact,
-                digest = ComputeImpactCommitment(
-                    impact.scope,
-                    impact.dependencyCandidateCount,
-                    impact.loadedRendererSlotCount,
-                    impact.dependentAssetCount,
-                    listsTruncated,
-                    displayDigest,
-                    tailDigest
-                ),
-                displayDigest = displayDigest,
-                tailDigest = tailDigest
-            };
-        }
-
-        private static string ComputeImpactPartitionDigest(
-            string partition,
-            string scope,
-            int dependencyCandidateCount,
-            int loadedRendererSlotCount,
-            IReadOnlyList<RendererSlotImpact> loadedRendererSlots,
-            int dependentAssetCount,
-            IReadOnlyList<string> dependentAssets,
-            bool listsTruncated)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.material_shader_impact.v2");
-            AppendDigestField(value, partition);
-            AppendDigestField(value, scope);
-            AppendDigestField(value, dependencyCandidateCount.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, loadedRendererSlotCount.ToString(CultureInfo.InvariantCulture));
-            foreach (var slot in loadedRendererSlots)
-            {
-                AppendDigestField(value, slot.scenePath);
-                AppendDigestField(value, slot.sceneGuid);
-                AppendDigestField(value, slot.sceneHandle.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(value, slot.rendererPath);
-                AppendDigestField(value, slot.rendererComponentId);
-                AppendDigestField(value, slot.rendererComponentType);
-                AppendDigestField(value, slot.rendererComponentIndex.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(value, slot.slotIndex.ToString(CultureInfo.InvariantCulture));
-            }
-            AppendDigestField(value, dependentAssetCount.ToString(CultureInfo.InvariantCulture));
-            foreach (var path in dependentAssets)
-            {
-                AppendDigestField(value, path);
-            }
-            AppendDigestField(value, listsTruncated ? "true" : "false");
-
-            using (var sha256 = SHA256.Create())
-            {
-                var digest = sha256.ComputeHash(Encoding.UTF8.GetBytes(value.ToString()));
-                return BitConverter.ToString(digest).Replace("-", string.Empty).ToLowerInvariant();
-            }
-        }
-
-        private static string ComputeImpactCommitment(
-            string scope,
-            int dependencyCandidateCount,
-            int loadedRendererSlotCount,
-            int dependentAssetCount,
-            bool listsTruncated,
-            string displayDigest,
-            string tailDigest)
-        {
-            var value = new StringBuilder();
-            AppendDigestField(value, "vrcforge.material_shader_impact.v2");
-            AppendDigestField(value, "full");
-            AppendDigestField(value, scope);
-            AppendDigestField(value, dependencyCandidateCount.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, loadedRendererSlotCount.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, dependentAssetCount.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(value, listsTruncated ? "true" : "false");
-            AppendDigestField(value, displayDigest);
-            AppendDigestField(value, tailDigest);
-            using (var sha256 = SHA256.Create())
-            {
-                var digest = sha256.ComputeHash(Encoding.UTF8.GetBytes(value.ToString()));
-                return BitConverter.ToString(digest).Replace("-", string.Empty).ToLowerInvariant();
-            }
-        }
-
-        private static void AppendDigestField(StringBuilder target, string value)
-        {
-            var safeValue = value ?? string.Empty;
-            target.Append(safeValue.Length).Append(':').Append(safeValue);
+            return new SharedMaterialImpactResult { impact = impact };
         }
 
         internal static string NormalizeHex(string value, int expectedLength, bool allowEmpty)
@@ -1091,9 +996,6 @@ namespace VRCForge.Editor
         internal sealed class SharedMaterialImpactResult
         {
             public SharedMaterialImpact impact = new SharedMaterialImpact();
-            public string digest = string.Empty;
-            public string displayDigest = string.Empty;
-            public string tailDigest = string.Empty;
         }
     }
 
@@ -1108,16 +1010,16 @@ namespace VRCForge.Editor
         public sealed class Parameters
         {
             [VRCForgeInput("Optional 1..128 asset texture assignments, exclusive with single fields; maximum sealed payload 512 KiB.", IsRequired = false)] public object[] assignments { get; set; }
-            [VRCForgeInput("Full sealed batch preview plan.", IsRequired = false)] public object expectedBatchPlan { get; set; }
+            [VRCForgeInput("Material identities and selected texture values from preview.", IsRequired = false)] public object previewAssignments { get; set; }
             [VRCForgeInput("Exact persistent Assets/... .mat material asset.", IsRequired = false)]
             public string materialAssetPath { get; set; } = string.Empty;
             [VRCForgeInput("Exact Texture property exposed by the installed shader on this material.", IsRequired = false)]
             public string propertyName { get; set; } = string.Empty;
             [VRCForgeInput("Exact existing Assets/... Texture2D source asset.", IsRequired = false)]
             public string textureAssetPath { get; set; } = string.Empty;
-            [VRCForgeInput("Optional texture tiling object with exactly finite float32 x/y. Omitted preserves scale. Single transform requests use a one-row batch receipt and expectedBatchPlan.", IsRequired = false)]
+            [VRCForgeInput("Optional texture tiling object with exactly finite float32 x/y. Omitted preserves scale. Single transform requests use a one-row batch receipt and previewAssignments.", IsRequired = false)]
             public object textureScale { get; set; }
-            [VRCForgeInput("Optional texture offset object with exactly finite float32 x/y. Omitted preserves offset. Single transform requests use a one-row batch receipt and expectedBatchPlan.", IsRequired = false)]
+            [VRCForgeInput("Optional texture offset object with exactly finite float32 x/y. Omitted preserves offset. Single transform requests use a one-row batch receipt and previewAssignments.", IsRequired = false)]
             public object textureOffset { get; set; }
             [VRCForgeInput("Exact active Unity project root.", IsRequired = false)]
             public string expectedProjectPath { get; set; } = string.Empty;

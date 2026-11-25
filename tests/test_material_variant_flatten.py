@@ -14,10 +14,10 @@ def test_flatten_preview_and_write_share_exact_core_arguments():
     args = {"projectPath": "D:/Project", "assetPath": "Assets/Clothes.mat", "preview": True}
     jsonschema.validate(args, UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_preview_material_variant_flatten"])
     jsonschema.validate(args, EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_flatten_material_variant"])
-    wrapper = build_wrapper_arguments({**args, "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32, "expectedDependencyHash": "hash"})
+    wrapper = build_wrapper_arguments({**args, "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32, "previewParentGuid": "d" * 32})
     assert wrapper == {"toolName": TOOL_NAME, "projectPath": "D:/Project", "preview": True, "executionTarget": {"scope": "project"}, "arguments": {
         "assetPath": "Assets/Clothes.mat", "preview": True, "expectedGuid": "a" * 32,
-        "expectedDependencyHash": "hash",
+        "previewParentGuid": "d" * 32,
     }}
 
 
@@ -40,11 +40,11 @@ def test_approved_plan_carries_exact_preview_identity_and_false_preview():
     wrapper = build_wrapper_arguments({
         "projectPath": "D:/Project", "assetPath": "Assets/Clothes.mat", "preview": False,
         "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32,
-        "expectedDependencyHash": "hash",
+        "previewParentGuid": "d" * 32,
     })
     plan = dashboard_server.build_unity_mcp_write_execution_plan(wrapper)
     assert plan == [(TOOL_NAME, {"assetPath": "Assets/Clothes.mat", "preview": False,
-                                  "expectedGuid": "a" * 32, "expectedDependencyHash": "hash"})]
+                                  "expectedGuid": "a" * 32, "previewParentGuid": "d" * 32})]
 
 
 def test_flatten_is_explicitly_registered_in_preview_and_approved_write_lanes():
@@ -62,7 +62,7 @@ def test_authoritative_prepare_calls_core_preview_and_binds_asset_receipt(tmp_pa
         "schema": "vrcforge.material_variant_flatten.v1", "ok": True, "preview": True,
         "verified": False, "persistedReadback": False, "readback": None,
         "committed": False, "mutationStarted": False, "pending": False,
-        "assetPath": "Assets/Clothes.mat", "guid": guid, "dependencyHash": dependency,
+        "assetPath": "Assets/Clothes.mat", "guid": guid, "previewParentGuid": "d" * 32,
         "fileDigest": digest, "state": "preview", "isVariant": True,
         "commitState": "not_started", "persistenceState": "not_applicable", "readbackState": "not_required",
         "before": {"shader": "Standard", "properties": {}},
@@ -71,6 +71,7 @@ def test_authoritative_prepare_calls_core_preview_and_binds_asset_receipt(tmp_pa
     canonical, preview = prepare_authoritative_unity_write(request, None, lambda name, args: calls.append((name, args)) or payload)
     assert calls == [("vrc_flatten_material_variant", {"assetPath": "Assets/Clothes.mat", "preview": True, "expectedProjectPath": str(tmp_path)})]
     assert canonical["arguments"]["expectedGuid"] == guid
+    assert canonical["arguments"]["previewParentGuid"] == "d" * 32
     assert preview["effectiveSnapshot"] == payload["before"]
 
 

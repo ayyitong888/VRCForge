@@ -28,13 +28,13 @@ class SnapshotProbe {
   if(args[0]=="source_preview"){
    Hook(1,()=>File.WriteAllBytes("Assets/source.png",other));var result=Run(p);
    Check(result.Value<bool>("success"),"preview succeeds");
-   Check((string)result["data"]["sourceFileHash"]==Hash(approved),"preview hash describes decoded source snapshot");return;
+   Check((int)result["data"]["changedPixelCount"]==1 && (string)result["data"]["applyBinding"]["previewSourceGuid"]==(string)result["data"]["sourceTextureGuid"],"preview reports the selected pixels and original source identity");return;
   }
   if(args[0]=="mask_preview"){
    p["maskTexturePath"]="Assets/mask.png";File.WriteAllBytes("Assets/mask.png",Encode(255,255));var captured=File.ReadAllBytes("Assets/mask.png");
    Hook(2,()=>File.WriteAllBytes("Assets/mask.png",Encode(0,255)));var result=Run(p);
    Check(result.Value<bool>("success"),"masked preview succeeds");
-   Check((string)result["data"]["maskFileHash"]==Hash(captured),"mask hash describes decoded mask snapshot");return;
+   Check((int)result["data"]["changedPixelCount"]==1 && (string)result["data"]["applyBinding"]["previewMaskGuid"]==(string)result["data"]["maskTextureGuid"],"preview uses the decoded mask and its identity");return;
   }
   var preview=Run(p);p["preview"]=false;foreach(var pair in (JObject)preview["data"]["applyBinding"])p[pair.Key]=pair.Value.DeepClone();
   if(args[0]=="source_apply"){

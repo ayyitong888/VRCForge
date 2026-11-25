@@ -108,14 +108,12 @@ def approved_clip_files(arguments: dict[str, Any], evidence: Any) -> list[dict[s
         record = {"clipPath": path, "exists": exists}
         if exists:
             guid = item.get("assetGuid")
-            digest = item.get("fileDigest")
-            version = item.get("fileVersion")
-            if (not isinstance(guid, str) or not re.fullmatch(r"[0-9a-f]{32}", guid) or guid in guids
-                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                    or not isinstance(version, str) or (version and not re.fullmatch(r"[0-9]+(?::[0-9]+){3}", version))):
-                raise ValueError("The approved curve preview returned invalid clip file evidence.")
+            if not isinstance(guid, str) or not re.fullmatch(r"[0-9a-f]{32}", guid) or guid in guids:
+                raise ValueError("The approved curve preview returned an invalid clip identity.")
             guids.add(guid)
-            record.update(assetGuid=guid, fileDigest=digest, fileVersion=version)
+            record["assetGuid"] = guid
+            if "previewCurves" in item:
+                record["previewCurves"] = deepcopy(item["previewCurves"])
         approved.append(record)
     return approved
 
@@ -134,4 +132,4 @@ def bind_authoritative_preview(wrapper: dict[str, Any], payload: Any) -> tuple[d
         raise ValueError("The Core did not return saved clip evidence for approval.")
     arguments = build_preview_arguments(wrapper["arguments"])
     files = approved_clip_files(arguments, payload.get("clipFiles"))
-    return {**wrapper, "arguments": {**arguments, "expectedClipFiles": files, "preview": False}}, payload
+    return {**wrapper, "arguments": {**arguments, "previewClips": files, "preview": False}}, payload

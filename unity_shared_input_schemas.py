@@ -545,7 +545,7 @@ MATERIAL_VARIANT_FLATTEN_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "projectPath": {"type": "string", "description": "Exact Unity project root."},
         "assetPath": {"type": "string", "pattern": "^Assets/.+\\.mat$", "description": "Exact persistent Material asset to flatten."},
-        "expectedGuid": {"type": "string"}, "expectedDependencyHash": {"type": "string"},
+        "expectedGuid": {"type": "string"}, "previewParentGuid": {"type": "string"},
         "preview": {"type": "boolean", "default": True},
     },
 }

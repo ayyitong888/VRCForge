@@ -21,8 +21,6 @@ def _row(name: str = "Generated.asset") -> dict[str, str]:
         "sourceAssetPath": f"Assets/VRCForge/Generated/{name}",
         "destinationAssetPath": f"Assets/VRCForgeGenerated/{name}",
         "expectedGuid": "a" * 32,
-        "expectedAssetSha256": "b" * 64,
-        "expectedMetaSha256": "c" * 64,
     }
 
 

@@ -51,8 +51,10 @@ namespace VRCForge.Editor
             public int featherPixels { get; set; } = 0;
             [VRCForgeInput("Optional active Unity project path.", IsRequired = false)]
             public string expectedProjectPath { get; set; } = "";
-            [VRCForgeInput("Source SHA-256 hash.", IsRequired = false)]
-            public string expectedSourceHash { get; set; } = "";
+            [VRCForgeInput("Source texture GUID from preview.", IsRequired = false)]
+            public string previewSourceGuid { get; set; } = "";
+            [VRCForgeInput("Mask texture GUID from preview.", IsRequired = false)]
+            public string previewMaskGuid { get; set; } = "";
             [VRCForgeInput("Optional source width.", IsRequired = false)]
             public int? expectedSourceWidth { get; set; }
             [VRCForgeInput("Source height from preview; required for apply.", IsRequired = false)]
@@ -93,7 +95,6 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The selected Unity project does not match the active editor instance.");
                 }
 
-                // Pixel evidence and approval hashes must describe one file snapshot.
                 var sourceBytes = File.ReadAllBytes(sourceFilePath);
                 var sourcePixels = ReadPngPixels(sourceBytes, out var sourceWidth, out var sourceHeight);
                 if (sourceWidth <= 0 || sourceHeight <= 0)
@@ -101,20 +102,18 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("The source PNG has invalid dimensions.");
                 }
 
-                var sourceHash = ComputeSha256(sourceBytes);
                 var maskTexturePath = string.Empty;
-                var maskFileHash = string.Empty;
+                var maskGuid = string.Empty;
                 Color32[] maskPixels = null;
                 if (parameters["maskTexturePath"] != null)
                 {
                     maskTexturePath = ReadRequiredAssetPath(parameters, "maskTexturePath", false);
                     var maskFilePath = ResolveAssetAbsolutePath(maskTexturePath);
                     EnsureExistingSourcePng(maskTexturePath, maskFilePath);
-                    // Decode and hash one captured byte array, never two potentially different reads.
                     var maskBytes = File.ReadAllBytes(maskFilePath);
                     maskPixels = ReadPngPixels(maskBytes, out var maskWidth, out var maskHeight);
                     ValidateMask(maskPixels, maskWidth, maskHeight, sourceWidth, sourceHeight);
-                    maskFileHash = ComputeSha256(maskBytes);
+                    maskGuid = AssetDatabase.AssetPathToGUID(maskTexturePath);
                 }
                 var sourceGuid = AssetDatabase.AssetPathToGUID(sourceTexturePath) ?? string.Empty;
                 if (sourceGuid.Length != 0)
@@ -142,7 +141,6 @@ namespace VRCForge.Editor
                 {
                     SourceTexturePath = sourceTexturePath,
                     SourceFilePath = sourceFilePath,
-                    SourceFileHash = sourceHash,
                     SourceWidth = sourceWidth,
                     SourceHeight = sourceHeight,
                     SourceGuid = sourceGuid,
@@ -156,11 +154,10 @@ namespace VRCForge.Editor
                     ProjectPath = CurrentProjectPath(),
                     SourcePixels = sourcePixels,
                     MaskTexturePath = maskTexturePath,
-                    MaskFileHash = maskFileHash,
+                    MaskGuid = maskGuid,
                     MaskPixels = maskPixels
                 };
 
-                request.PreviewDigest = ComputePreviewDigest(request);
 
                 var patchedPixelsForPreview = ApplyPatchToSource(
                     sourcePixels,
@@ -185,7 +182,8 @@ namespace VRCForge.Editor
                 if (!preview)
                 {
                     var expectedProjectPath = parameters["expectedProjectPath"]?.ToString() ?? string.Empty;
-                    var expectedSourceHash = parameters["expectedSourceHash"]?.ToString() ?? string.Empty;
+                    var sourceBinding = parameters["previewSourceGuid"]?.ToString();
+                    var maskBinding = parameters["previewMaskGuid"]?.ToString();
                     var expectedSourceWidth = parameters["expectedSourceWidth"]?.Type == JTokenType.Integer ? parameters["expectedSourceWidth"].Value<int?>() : null;
                     var expectedSourceHeight = parameters["expectedSourceHeight"]?.Type == JTokenType.Integer ? parameters["expectedSourceHeight"].Value<int?>() : null;
                     var expectedTargetPath = parameters["expectedTargetTexturePath"]?.ToString() ?? string.Empty;
@@ -193,9 +191,9 @@ namespace VRCForge.Editor
                     {
                         throw new VRCForgeTargetChangedException("expectedProjectPath does not match the active Unity project.");
                     }
-                    if (!string.IsNullOrWhiteSpace(expectedSourceHash) && !string.Equals(expectedSourceHash, request.SourceFileHash, StringComparison.OrdinalIgnoreCase))
+                    if ((sourceBinding != null && sourceBinding != request.SourceGuid) || (maskBinding != null && maskBinding != request.MaskGuid))
                     {
-                        throw new VRCForgeTargetChangedException("The source texture changed before execution.");
+                        throw new VRCForgeTargetChangedException("The source or mask texture GUID changed before execution.");
                     }
                     if (expectedSourceWidth.HasValue && expectedSourceWidth.Value != request.SourceWidth)
                     {
@@ -275,9 +273,8 @@ namespace VRCForge.Editor
                             projectPath = request.ProjectPath,
                             sourceTexturePath = request.SourceTexturePath,
                             sourceTextureGuid = request.SourceGuid,
-                            sourceFileHash = request.SourceFileHash,
                             maskTexturePath = request.MaskTexturePath,
-                            maskFileHash = request.MaskFileHash,
+                            maskTextureGuid = request.MaskGuid,
                             sourceWidth = request.SourceWidth,
                             sourceHeight = request.SourceHeight,
                             targetTexturePath = request.TargetTexturePath,
@@ -289,7 +286,6 @@ namespace VRCForge.Editor
                             alpha = request.Patch.A,
                             opacity = request.Opacity,
                             featherPixels = request.FeatherPixels,
-                            previewDigest = request.PreviewDigest,
                             mutationStarted = true,
                             committed = true,
                             commitState = "committed",
@@ -299,7 +295,6 @@ namespace VRCForge.Editor
                                 path = request.TargetTexturePath,
                                 width = reloadedWidth,
                                 height = reloadedHeight,
-                                sourceHash = request.SourceFileHash,
                                 outsideAndProtectedPixelsUnchanged = outsideAndProtectedPixelsUnchanged,
                                 alphaUnchanged = alphaUnchanged
                             }
@@ -365,9 +360,8 @@ namespace VRCForge.Editor
                 projectPath = request.ProjectPath,
                 sourceTexturePath = request.SourceTexturePath,
                 sourceTextureGuid = request.SourceGuid,
-                sourceFileHash = request.SourceFileHash,
                 maskTexturePath = request.MaskTexturePath,
-                maskFileHash = request.MaskFileHash,
+                maskTextureGuid = request.MaskGuid,
                 sourceWidth = request.SourceWidth,
                 sourceHeight = request.SourceHeight,
                 targetTexturePath = request.TargetTexturePath,
@@ -379,11 +373,11 @@ namespace VRCForge.Editor
                 alpha = request.Patch.A,
                 opacity = request.Opacity,
                 featherPixels = request.FeatherPixels,
-                previewDigest = request.PreviewDigest,
                 applyBinding = new
                 {
                     expectedProjectPath = request.ProjectPath,
-                    expectedSourceHash = request.SourceFileHash,
+                    previewSourceGuid = request.SourceGuid,
+                    previewMaskGuid = request.MaskGuid,
                     expectedSourceWidth = request.SourceWidth,
                     expectedSourceHeight = request.SourceHeight,
                     expectedTargetTexturePath = request.TargetTexturePath,
@@ -396,7 +390,6 @@ namespace VRCForge.Editor
                 ,readback = new
                 {
                     path = request.TargetTexturePath,
-                    sourceHash = request.SourceFileHash,
                     width = request.SourceWidth,
                     height = request.SourceHeight,
                     targetAbsent = true
@@ -710,45 +703,6 @@ namespace VRCForge.Editor
         {
             return !string.IsNullOrEmpty(expectedHash) && File.Exists(path)
                 && string.Equals(ComputeSha256(path), expectedHash, StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static string ComputePreviewDigest(PatchRequest request)
-        {
-            var frame = new StringBuilder();
-            AppendDigestField(frame, ResultSchema);
-            AppendDigestField(frame, request.SourceTexturePath);
-            AppendDigestField(frame, request.SourceFileHash);
-            AppendDigestField(frame, request.SourceWidth.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.SourceHeight.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.TargetTexturePath);
-            AppendDigestField(frame, request.Region.X.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.Region.Y.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.Region.Width.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.Region.Height.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.ProtectedRegions.Length.ToString(CultureInfo.InvariantCulture));
-            foreach (var protectedRegion in request.ProtectedRegions)
-            {
-                AppendDigestField(frame, protectedRegion.X.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(frame, protectedRegion.Y.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(frame, protectedRegion.Width.ToString(CultureInfo.InvariantCulture));
-                AppendDigestField(frame, protectedRegion.Height.ToString(CultureInfo.InvariantCulture));
-            }
-            AppendDigestField(frame, request.Patch.R.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.Patch.G.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.Patch.B.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.Patch.A.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.Opacity.ToString("R", CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.FeatherPixels.ToString(CultureInfo.InvariantCulture));
-            AppendDigestField(frame, request.ProjectPath);
-            if (request.MaskPixels != null)
-            {
-                AppendDigestField(frame, request.MaskTexturePath);
-                AppendDigestField(frame, request.MaskFileHash);
-            }
-            using (var sha256 = SHA256.Create())
-            {
-                return Hex(sha256.ComputeHash(Encoding.UTF8.GetBytes(frame.ToString())));
-            }
         }
 
         private static void ValidateInsideSource(string label, Rectangle rect, int width, int height)
@@ -1116,14 +1070,6 @@ namespace VRCForge.Editor
             return normalized;
         }
 
-        private static string ComputeSha256(byte[] bytes)
-        {
-            using (var sha256 = SHA256.Create())
-            {
-                return Hex(sha256.ComputeHash(bytes));
-            }
-        }
-
         private static string ComputeSha256(string filePath)
         {
             using (var stream = File.OpenRead(filePath))
@@ -1149,17 +1095,10 @@ namespace VRCForge.Editor
             };
         }
 
-        private static void AppendDigestField(StringBuilder target, string value)
-        {
-            var safe = value ?? string.Empty;
-            target.Append(safe.Length).Append(':').Append(safe);
-        }
-
         private sealed class PatchRequest
         {
             internal string SourceTexturePath = string.Empty;
             internal string SourceFilePath = string.Empty;
-            internal string SourceFileHash = string.Empty;
             internal int SourceWidth;
             internal int SourceHeight;
             internal string SourceGuid = string.Empty;
@@ -1170,11 +1109,10 @@ namespace VRCForge.Editor
             internal PatchColor Patch;
             internal float Opacity;
             internal int FeatherPixels;
-            internal string PreviewDigest = string.Empty;
             internal string ProjectPath = string.Empty;
             internal Color32[] SourcePixels;
             internal string MaskTexturePath = string.Empty;
-            internal string MaskFileHash = string.Empty;
+            internal string MaskGuid = string.Empty;
             internal Color32[] MaskPixels;
             internal int ChangedPixelCount;
             internal int[] ChangedBounds;

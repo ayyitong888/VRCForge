@@ -24,11 +24,22 @@ def readiness_payload(
         "builderBuildState": "Idle" if builder_available else "",
         "builderUploadState": "Idle" if builder_available else "",
         "blockingReasons": blockers,
-        "readinessDigest": "a" * 64,
         "mutationStarted": False,
         "committed": False,
         "commitState": "not_started",
     }
+
+
+def test_upload_schema_binds_account_and_pipeline_without_aggregate_digest() -> None:
+    from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
+
+    schema = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_build_and_upload_avatar"]
+    assert "readinessDigest" not in schema["required"] and "readinessDigest" not in schema["properties"]
+    keys = {"expectedSdkUserId": "usr_owner", "expectedCurrentPipelineId": "avtr_original"}
+    assert keys.keys() <= set(schema["required"])
+    assert dashboard_server._avatar_upload_core_request(keys) == keys
+    assert "SDK user" in dashboard_server._with_avatar_upload_readiness_cause(
+        readiness_payload(ready=True, blockers=[]))["nextAction"]
 
 
 def test_blocked_readiness_gives_agents_exact_causes_and_recovery() -> None:
@@ -60,7 +71,7 @@ def test_blocked_readiness_gives_agents_exact_causes_and_recovery() -> None:
     assert outcome["expected"]["blockingReasons"] == []
     assert outcome["delta"]["blockingReasonCount"] == 2
     assert outcome["recovery"]["required"] is False
-    assert outcome["evidence"][0]["sha256"] == "a" * 64
+    assert raw["observed"]["sdkUserAuthenticated"] is False
     assert outcome["nextAction"] == [
         "Stop Unity Play Mode, then rerun upload readiness.",
         "Authenticate the intended avatar owner in the VRChat SDK, then rerun upload readiness.",
@@ -86,7 +97,7 @@ def test_ready_result_keeps_success_facts_without_inventing_failure() -> None:
     assert "rootCause" not in outcome
     assert outcome["observed"]["ready"] is True
     assert outcome["delta"]["blockingReasonCount"] == 0
-    assert "Bind this exact readinessDigest" in outcome["nextAction"]
+    assert "SDK user" in raw["nextAction"] and "pipeline ID" in raw["nextAction"]
 
 
 def test_platform_mismatch_preserves_original_request_and_exact_delta() -> None:

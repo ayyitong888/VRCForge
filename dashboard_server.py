@@ -21891,15 +21891,6 @@ def _with_avatar_upload_readiness_cause(
         "actualRequestedPlatforms": requested_platforms,
         "expectedRequestedPlatforms": [platform] if platform else [],
     }
-    digest = str(result.get("readinessDigest") or "").strip().lower()
-    if len(digest) == 64 and all(character in "0123456789abcdef" for character in digest):
-        result["evidence"] = [
-            {
-                "ref": f"avatar-upload-readiness:{digest}",
-                "kind": "vrchat_avatar_upload_readiness",
-                "sha256": digest,
-            }
-        ]
     result["recovery"] = {
         "required": False,
         "reason": "Readiness inspection is read-only; no build or upload mutation started.",
@@ -21907,7 +21898,7 @@ def _with_avatar_upload_readiness_cause(
 
     if ready:
         result["nextAction"] = (
-            "Bind this exact readinessDigest, avatar identity, SDK user, and platform "
+            "Bind the avatar identity, current pipeline ID, SDK user, and platform "
             "into the separately approved build-and-upload call."
         )
         return result
@@ -22024,7 +22015,6 @@ def _avatar_upload_core_request(params: dict[str, Any]) -> dict[str, Any]:
         "expected_current_pipeline_id": "expectedCurrentPipelineId",
         "expected_sdk_user_id": "expectedSdkUserId",
         "expected_platform": "expectedPlatform",
-        "readiness_digest": "readinessDigest",
     }
     for alias, canonical in aliases.items():
         if canonical not in source and alias in source:
@@ -22041,7 +22031,6 @@ def _avatar_upload_core_request(params: dict[str, Any]) -> dict[str, Any]:
         "expectedCurrentPipelineId",
         "expectedSdkUserId",
         "expectedPlatform",
-        "readinessDigest",
     ):
         if key in source:
             request[key] = source[key]
@@ -23461,7 +23450,7 @@ def prepare_authoritative_unity_checkpoint_sync(
 
         request = ensure_dict(arguments.get("arguments")) if nested_tool else arguments
         try:
-            clips = approved_clip_files(request, request.get("expectedClipFiles"))
+            clips = approved_clip_files(request, request.get("previewClips"))
         except ValueError as exc:
             return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
                     "error": str(exc), "mutationStarted": False, "saved": False}
@@ -23606,7 +23595,7 @@ def prepare_authoritative_unity_checkpoint_sync(
         target_scene = ensure_dict(execution_target.get("scene"))
         target_editor = ensure_dict(execution_target.get("editor"))
         if "assignments" in request:
-            scene = ensure_dict(ensure_dict(request.get("expectedBatchPlan")).get("scene"))
+            scene = ensure_dict(request.get("previewScene"))
             scene_path = scene.get("scenePath")
             scene_guid = str(scene.get("sceneGuid") or target_scene.get("guid") or "")
         else:
@@ -25005,12 +24994,12 @@ def prepare_animation_curve_request(arguments: dict[str, Any], _caller_preview: 
     from animation_curve_input import approved_clip_files
 
     prepared = copy.deepcopy(arguments or {})
-    prepared.pop("expectedClipFiles", None)
+    prepared.pop("previewClips", None)
     preview = ensure_dict(write_animation_curve_sync(prepared, preview=True))
     if preview.get("ok") is not True or preview.get("preview") is not True:
         raise AgentGatewayError("The Core did not return saved clip evidence for approval.", status_code=409)
     try:
-        prepared["expectedClipFiles"] = approved_clip_files(prepared, preview.get("clipFiles"))
+        prepared["previewClips"] = approved_clip_files(prepared, preview.get("clipFiles"))
     except ValueError as exc:
         raise AgentGatewayError(str(exc), status_code=409) from exc
     return prepared, preview
@@ -25021,8 +25010,8 @@ def write_animation_curve_sync(params: dict[str, Any], preview: bool = False) ->
 
     params = expand_animation_curve_sets(params or {})
     request = _avatar_primitive_request(params, preview=preview)
-    if not preview and "expectedClipFiles" in params:
-        request["expectedClipFiles"] = params["expectedClipFiles"]
+    if not preview and "previewClips" in params:
+        request["previewClips"] = params["previewClips"]
     if "clips" not in request and not request.get("clipPath"):
         return {"ok": False, "error": "clipPath is required."}
     if "clips" not in request and "curves" not in request and not request.get("propertyName"):

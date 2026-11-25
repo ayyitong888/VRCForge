@@ -10,10 +10,8 @@ from project_asset_copy import (
     GENERATED_ROOT,
     RESULT_SCHEMA,
     OPERATION,
-    _batch_digest,
     bind_authoritative_preview,
     build_wrapper_arguments,
-    compute_preview_digest,
 )
 from test_project_asset_copy import missing_folder_preview, preview_payload
 from unity_asset_copy_checkpoint import prepare_asset_copy_checkpoint
@@ -38,7 +36,6 @@ def _single(
     preview["source"].update(assetPath=source, mainAssetType="UnityEngine.Material")
     preview["target"]["assetPath"] = destination
     preview["target"]["parentFolderPath"] = str(Path(destination).parent).replace("\\", "/")
-    preview["previewDigest"] = compute_preview_digest(preview)
     wrapper = build_wrapper_arguments({
         "projectPath": str(project),
         "sourceAssetPath": source,
@@ -150,7 +147,6 @@ def test_batch_collects_every_authoritative_new_destination(tmp_path: Path) -> N
         one = preview_payload()
         one["source"].update(assetPath=source, mainAssetType="UnityEngine.Material")
         one["target"]["assetPath"] = destination
-        one["previewDigest"] = compute_preview_digest(one)
         previews.append(one)
         rows.append({"sourceAssetPath": source, "destinationAssetPath": destination})
     payload = {
@@ -165,7 +161,6 @@ def test_batch_collects_every_authoritative_new_destination(tmp_path: Path) -> N
         "cleanupRequired": False,
         "mutationCount": 0,
         "copies": previews,
-        "previewDigest": _batch_digest(previews),
     }
     wrapper = build_wrapper_arguments({"projectPath": str(project), "copies": rows})
     canonical, _approval = bind_authoritative_preview(wrapper, payload)
@@ -185,7 +180,6 @@ def test_authoritative_preview_drift_fails_before_checkpoint(tmp_path: Path) -> 
     project = _project(tmp_path)
     canonical, preview = _single(project)
     preview["source"]["fileDigest"] = "f" * 64
-    preview["previewDigest"] = compute_preview_digest(preview)
     result, calls = _run(project, canonical, preview)
     assert result["ok"] is False and result["code"] == "checkpoint_scope_unresolved"
     assert [call[0] for call in calls] == ["revalidate"]

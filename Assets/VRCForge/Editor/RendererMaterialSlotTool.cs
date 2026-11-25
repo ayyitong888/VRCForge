@@ -21,7 +21,8 @@ namespace VRCForge.Editor
         public class Parameters
         {
             [VRCForgeInput("Optional 1..256 exact slot assignments in one saved scene; mutually exclusive with single-slot fields.", IsRequired = false)] public object[] assignments { get; set; }
-            [VRCForgeInput("Exact batch evidence returned by preview.", IsRequired = false)] public object expectedBatchPlan { get; set; }
+            [VRCForgeInput("Renderer and material identities of the selected slots.", IsRequired = false)] public object previewAssignments { get; set; }
+            [VRCForgeInput("Scene identity from preview.", IsRequired = false)] public object previewScene { get; set; }
 
             [VRCForgeInput("Exact loaded-scene renderer hierarchy path; required when assignments is absent.", IsRequired = false)] public string rendererPath { get; set; } = "";
             [VRCForgeInput("Required stable RendererComponentIdentity id.", IsRequired = false)] public string rendererComponentId { get; set; } = "";

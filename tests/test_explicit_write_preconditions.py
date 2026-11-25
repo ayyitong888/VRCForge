@@ -2,7 +2,7 @@ from copy import deepcopy
 import pytest
 from agent_gateway import AgentGateway, AgentGatewayError
 from test_project_asset_copy import wrapper, preview_payload, missing_folder_preview
-from project_asset_copy import bind_authoritative_preview, compute_preview_digest, ProjectAssetCopyError
+from project_asset_copy import bind_authoritative_preview, ProjectAssetCopyError
 
 
 @pytest.mark.parametrize("location", ["top", "arguments"])
@@ -19,7 +19,6 @@ def test_copy_old_absent_parent_lock_rejects_after_another_copy_created_parent()
  locked,_=bind_authoritative_preview(request,before)
  fresh=deepcopy(before);fresh["target"].pop("folderCreation")
  fresh["target"].update(parentFolderGuid="a"*32,parentFolderIdentity="b"*64)
- fresh["previewDigest"]=compute_preview_digest(fresh)
  with pytest.raises(ProjectAssetCopyError): bind_authoritative_preview(locked,fresh)
 
 
@@ -69,7 +68,7 @@ def test_copy_explicit_lock_types_unknown_fields_and_identity_must_match(key,val
 
 
 def test_copy_matching_partial_lock_and_auto_preview_unchanged():
- request=wrapper();payload=preview_payload();request["expectedPreviewDigest"]=payload["previewDigest"]
+ request=wrapper();payload=preview_payload();request["expectedSourceMainAssetType"]=payload["source"]["mainAssetType"]
  canonical,_=bind_authoritative_preview(request,payload)
- assert canonical["arguments"]["expectedPreviewDigest"]==payload["previewDigest"]
+ assert canonical["arguments"]["expectedSourceMainAssetType"]==payload["source"]["mainAssetType"]
  assert canonical["arguments"]["expectedSourceGuid"]==payload["source"]["guid"]

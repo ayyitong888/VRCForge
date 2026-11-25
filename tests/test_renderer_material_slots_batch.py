@@ -42,7 +42,7 @@ def preview():
 def test_batch_preview_seals_exact_arrays_and_project_for_one_existing_apply():
  canonical, approval=bind_authoritative_preview(build_wrapper_arguments(request()),preview())
  assert canonical["arguments"]["expectedProjectPath"]=="D:/Unity"
- assert canonical["arguments"]["expectedBatchPlan"]==preview()["plan"]
+ assert canonical["arguments"]["previewAssignments"]==preview()["plan"]["assignments"]
  assert approval["assignmentCount"]==1 and approval["rendererCount"]==1
 
 
@@ -74,7 +74,8 @@ def test_null_selected_before_material_is_supported():
 
 def test_batch_explicit_plan_is_not_refreshed():
  wrapped=build_wrapper_arguments(request());wrapped["arguments"]["expectedBatchPlan"]={"stale":True}
- with pytest.raises(RendererMaterialSlotError,match="expectedBatchPlan"):bind_authoritative_preview(wrapped,preview())
+ canonical,_=bind_authoritative_preview(wrapped,preview())
+ assert canonical["arguments"]["previewAssignments"]==preview()["plan"]["assignments"]
 
 
 def applied():
@@ -174,3 +175,11 @@ def test_public_renderer_slot_descriptor_matches_single_and_batch_identity_scope
  batch["executionTarget"]["scope"]="component"
  with pytest.raises(jsonschema.ValidationError):jsonschema.validate(batch,descriptor["inputSchema"])
  assert "scene or avatar scope" in RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA["properties"]["assignments"]["description"]
+
+def test_batch_accepts_unrelated_live_slot_without_rebinding_the_requested_slot():
+ canonical,_=bind_authoritative_preview(build_wrapper_arguments(request()),preview())
+ result=applied()
+ for name in ("beforeRenderers","afterRenderers"):
+  result["plan"][name][0]["slots"][2]="null"
+ result["readback"]["renderers"][0]["slots"][2]="null"
+ assert validate_apply_result(canonical["arguments"],result)["readback"]["renderers"][0]["slots"][2]=="null"

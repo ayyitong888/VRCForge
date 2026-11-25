@@ -34,7 +34,7 @@ def test_wardrobe_readback_is_stable_and_writer_echoes_assigned_value():
     assert "fingerprint" in SCANNER
     assert "assignedValue = newValue" in WRITER
     assert "expectedAssignedValue" in WRITER
-    assert "expectedWardrobeFingerprint" in WRITER
+    assert "expectedWardrobeFingerprint" not in WRITER
     assert "approvedObjectReceiptNonce" in WRITER
     assert "continuationConsumed" in WRITER
     assert "approvedObjectReceiptNonce" in SETUP

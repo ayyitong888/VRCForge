@@ -13,14 +13,11 @@ RESULT_SCHEMA = "vrcforge.generated_asset_relocation.v1"
 OPERATION = "relocate_generated_assets"
 _SOURCE_ROOT = "Assets/VRCForge/Generated/"
 _DESTINATION_ROOT = "Assets/VRCForgeGenerated/"
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _GUID = re.compile(r"^[0-9a-f]{32}$")
 _ENTRY_KEYS = {
     "sourceAssetPath",
     "destinationAssetPath",
     "expectedGuid",
-    "expectedAssetSha256",
-    "expectedMetaSha256",
 }
 
 
@@ -146,7 +143,7 @@ def normalize_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     seen_destinations: set[str] = set()
     for raw in entries:
         if not isinstance(raw, dict) or set(raw) != _ENTRY_KEYS:
-            raise GeneratedAssetRelocationError("Each relocation row must contain the exact five fields.")
+            raise GeneratedAssetRelocationError("Each relocation row must contain the source path, destination path and GUID.")
         source = _asset_path(raw["sourceAssetPath"], _SOURCE_ROOT, "sourceAssetPath")
         destination = _asset_path(raw["destinationAssetPath"], _DESTINATION_ROOT, "destinationAssetPath")
         if PurePosixPath(source).name != PurePosixPath(destination).name:
@@ -162,8 +159,6 @@ def normalize_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
                 "sourceAssetPath": source,
                 "destinationAssetPath": destination,
                 "expectedGuid": _match(raw["expectedGuid"], _GUID, "expectedGuid"),
-                "expectedAssetSha256": _match(raw["expectedAssetSha256"], _DIGEST, "expectedAssetSha256"),
-                "expectedMetaSha256": _match(raw["expectedMetaSha256"], _DIGEST, "expectedMetaSha256"),
             }
         )
     project = arguments.get("expectedProjectPath")

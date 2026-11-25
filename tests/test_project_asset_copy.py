@@ -24,7 +24,6 @@ from project_asset_copy import (
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_preview_digest,
     validate_apply_result,
 )
 
@@ -68,7 +67,6 @@ def preview_payload(*, generated_root_exists: bool = True) -> dict:
         },
         "cleanupRequired": False,
     }
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -168,10 +166,8 @@ def test_copy_accepts_flat_preview_project_path_and_keeps_other_projects_rejecte
     row = wrapper()["arguments"]
     payload = preview_payload()
     if batch:
-        from project_asset_copy import _batch_digest
 
-        payload = {**payload, "batch": True, "copies": [payload],
-                   "previewDigest": _batch_digest([payload])}
+        payload = {**payload, "batch": True, "copies": [payload]}
         row = {"copies": [row]}
     request = build_wrapper_arguments({
         "projectPath": str(project),
@@ -214,7 +210,6 @@ def test_material_copy_preserves_create_new_identity_and_rollback(source_path: s
     payload["source"]["assetPath"] = source_path
     payload["source"]["mainAssetType"] = "UnityEngine.Material"
     payload["target"]["assetPath"] = destination
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     canonical, approval = bind_authoritative_preview(request, payload)
     result = apply_payload(canonical)
@@ -267,14 +262,14 @@ def test_apply_receipt_requires_new_guid_verified_layout_and_source_unchanged() 
     assert validated == result
 
 
-@pytest.mark.parametrize("mutation", ["same_guid", "changed_layout", "source_changed"])
+@pytest.mark.parametrize("mutation", ["same_guid", "changed_type", "source_changed"])
 def test_invalid_apply_receipts_fail_closed(mutation: str) -> None:
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
     result = apply_payload(canonical)
     if mutation == "same_guid":
         result["target"]["guid"] = result["source"]["guid"]
-    elif mutation == "changed_layout":
-        result["target"]["objectLayoutDigest"] = "e" * 64
+    elif mutation == "changed_type":
+        result["target"]["mainAssetType"] = "UnityEngine.Texture2D"
     else:
         result["source"]["unchanged"] = False
 
@@ -463,7 +458,6 @@ def test_classified_destination_binds_parent_identity_without_renaming() -> None
         parentFolderGuid="a" * 32,
         parentFolderIdentity="b" * 64,
     )
-    payload["previewDigest"] = compute_preview_digest(payload)
     request = wrapper()
     request["arguments"]["destinationAssetPath"] = destination
 
@@ -485,7 +479,6 @@ def test_classified_destination_binds_parent_identity_without_renaming() -> None
 def test_generated_copy_preview_rejects_unbound_destination_parent(field: str, value: str) -> None:
     payload = preview_payload()
     payload["target"][field] = value
-    payload["previewDigest"] = compute_preview_digest(payload)
 
     with pytest.raises(ProjectAssetCopyError):
         bind_authoritative_preview(wrapper(), payload)
@@ -500,7 +493,6 @@ def test_absent_root_cannot_claim_an_existing_classified_parent() -> None:
         parentFolderGuid="a" * 32,
         parentFolderIdentity="b" * 64,
     )
-    payload["previewDigest"] = compute_preview_digest(payload)
     request = wrapper()
     request["arguments"]["destinationAssetPath"] = destination
 
@@ -537,7 +529,6 @@ def test_generated_animation_copy_binds_and_verifies_exact_identity(extension, t
     payload = preview_payload()
     payload["source"].update(assetPath=source, mainAssetType=type_name)
     payload["target"]["assetPath"] = destination
-    payload["previewDigest"] = compute_preview_digest(payload)
     canonical, approval = bind_authoritative_preview(request, payload)
     assert canonical["arguments"]["expectedSourceMainAssetType"] == type_name
     assert canonical["arguments"]["expectedDestinationAbsent"] is True
@@ -561,7 +552,6 @@ def test_source_policy_rejects_unsupported_generated_assets(path):
 def test_generated_source_type_cannot_be_spoofed_by_extension():
     payload = preview_payload()
     payload["source"].update(assetPath=f"{GENERATED_ROOT}/Avatar/Fake.anim", mainAssetType="Untrusted.ScriptableAsset")
-    payload["previewDigest"] = compute_preview_digest(payload)
     request = wrapper()
     request["arguments"]["sourceAssetPath"] = payload["source"]["assetPath"]
     with pytest.raises(ProjectAssetCopyError, match="type does not match"):
@@ -580,7 +570,6 @@ def missing_folder_preview():
     payload = preview_payload()
     target = payload["target"]
     target.update(assetPath=GENERATED_ROOT + "/Avatar/Materials/Copy.controller", parentFolderPath=GENERATED_ROOT + "/Avatar/Materials", parentFolderGuid="", parentFolderIdentity="", folderCreation={"ancestorPath": GENERATED_ROOT, "ancestorGuid": target["generatedRootGuid"], "ancestorIdentity": target["generatedRootIdentity"], "paths": [GENERATED_ROOT + "/Avatar", GENERATED_ROOT + "/Avatar/Materials"]})
-    payload["previewDigest"] = compute_preview_digest(payload)
     return payload
 
 
@@ -594,11 +583,15 @@ def test_missing_classified_parents_are_bound_and_visible_before_copy():
     assert approval["mutationCount"] == 3
 
 
-def test_missing_parent_plan_participates_in_preview_digest():
+def test_copy_preview_binds_folder_plan_without_source_layout():
     payload = missing_folder_preview()
-    digest = compute_preview_digest(payload)
-    payload["target"]["folderCreation"]["ancestorIdentity"] = "a" * 64
-    assert compute_preview_digest(payload) != digest
+    for field in ("fileDigest", "metaDigest", "objectLayoutDigest"):
+        payload["source"].pop(field, None)
+    request = wrapper()
+    request["arguments"]["destinationAssetPath"] = payload["target"]["assetPath"]
+    canonical, _ = bind_authoritative_preview(request, payload)
+    assert canonical["arguments"]["expectedCreatedFolders"] == payload["target"]["folderCreation"]["paths"]
+    assert canonical["arguments"]["expectedSourceGuid"] == payload["source"]["guid"]
 
 
 @pytest.mark.parametrize("mutate", [
@@ -615,7 +608,6 @@ def test_classified_folder_plan_rejects_unbound_or_occupied_targets(mutate):
     request = wrapper()
     request["arguments"]["destinationAssetPath"] = payload["target"]["assetPath"]
     mutate(payload["target"])
-    payload["previewDigest"] = compute_preview_digest(payload)
     with pytest.raises(ProjectAssetCopyError): bind_authoritative_preview(request, payload)
 
 

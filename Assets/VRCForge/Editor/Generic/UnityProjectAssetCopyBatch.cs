@@ -45,11 +45,7 @@ namespace VRCForge.Editor
             }
         }
 
-        internal static string Digest(JArray previews)
-        {
-            var text = "vrcforge.project_asset_copy_batch.v1:" + string.Join("", previews.Select(p => p["previewDigest"].Value<string>()));
-            using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(text)).Select(b => b.ToString("x2")));
-        }
+
 
         private static void CheckSize(JToken value)
         {
@@ -95,10 +91,9 @@ namespace VRCForge.Editor
                 rowIndex = null; sourcePath = null; destinationPath = null;
                 if (snapshots.Any(s => s.MissingFolders.Length != 0)) throw new InvalidOperationException("Every batch destination parent must already exist.");
                 var previews = new JArray(snapshots.Select(s => JObject.FromObject(s.ToPreviewPayload())));
-                var digest = Digest(previews);
                 var preview = new JObject { ["schema"] = DuplicateProjectAssetTool.ResultSchema, ["operation"] = DuplicateProjectAssetTool.Operation,
                     ["batch"] = true, ["ok"] = true, ["preview"] = true, ["verified"] = true, ["changed"] = false, ["saved"] = false,
-                    ["cleanupRequired"] = false, ["mutationCount"] = 0, ["copies"] = previews, ["previewDigest"] = digest };
+                    ["cleanupRequired"] = false, ["mutationCount"] = 0, ["copies"] = previews };
                 CheckSize(preview);
                 if (request["preview"]?.Value<bool>() == true) return VRCForgeToolResult.Completed("Preview: bounded independent asset copies; all parents exist.", preview);
                 var expectedProject = request["expectedProjectPath"]?.Value<string>() ?? "";
@@ -107,6 +102,9 @@ namespace VRCForge.Editor
                 foreach (var snapshot in snapshots)
                 {
                     rowIndex = snapshots.IndexOf(snapshot); sourcePath = snapshot.SourcePath; destinationPath = snapshot.DestinationPath;
+                    var boundGuid = request["expectedCopies"]?[rowIndex.Value]?["source"]?["guid"]?.Value<string>();
+                    if (boundGuid != null && boundGuid != snapshot.SourceEvidence.Guid)
+                        return VRCForgeToolResult.TargetChanged("The source asset GUID changed before batch copy.", failurePhase);
                     DuplicateProjectAssetTool.VerifySnapshotCurrent(snapshot);
                 }
                 foreach (var snapshot in snapshots)
@@ -136,24 +134,23 @@ namespace VRCForge.Editor
                     AssetDatabase.ImportAsset(snapshot.DestinationPath, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                     var current = DuplicateProjectAssetTool.ReadCreatedEvidenceWithRetry(snapshot.DestinationPath);
                     var type = AssetDatabase.GetMainAssetTypeAtPath(snapshot.DestinationPath);
-                    var layout = DuplicateProjectAssetTool.ComputeObjectLayoutDigest(snapshot.DestinationPath);
                     var guidAvailable = !guids.Contains(current.Guid);
                     if (!SceneObjectCopyCore.StableAssetEvidenceMatches(owned[snapshot.DestinationPath], current, true) || !guids.Add(current.Guid)
-                        || type == null || (type.FullName ?? type.Name) != snapshot.SourceMainAssetType || layout != snapshot.SourceObjectLayoutDigest)
+                        || type == null || (type.FullName ?? type.Name) != snapshot.SourceMainAssetType)
                     {
                         failureDetails = DescribeReadbackFailure(owned[snapshot.DestinationPath], current, guidAvailable,
-                            snapshot.SourceMainAssetType, type == null ? null : (type.FullName ?? type.Name), snapshot.SourceObjectLayoutDigest, layout);
-                        throw new InvalidOperationException("Copied asset failed independent persisted identity/type/layout readback.");
+                            snapshot.SourceMainAssetType, type == null ? null : (type.FullName ?? type.Name));
+                        throw new InvalidOperationException("Copied asset failed independent persisted identity/type readback.");
                     }
                     failurePhase = "source_and_parent_readback";
                     DuplicateProjectAssetTool.VerifySourceUnchanged(snapshot);
                     SceneObjectCopyCore.VerifyFolderIdentity(snapshot.ParentFolderPath, snapshot.ParentFolderGuid, snapshot.ParentFolderIdentity, "batch destination parent");
                     results.Add(JObject.FromObject(new { schema = DuplicateProjectAssetTool.ResultSchema, operation = DuplicateProjectAssetTool.Operation,
                         ok = true, preview = false, verified = true, changed = true, saved = true, cleanupRequired = false, mutationCount = 1,
-                        previewDigest = snapshot.PreviewDigest, source = DuplicateProjectAssetTool.SourcePayload(snapshot),
+                        source = DuplicateProjectAssetTool.SourcePayload(snapshot),
                         target = new { assetPath = snapshot.DestinationPath, guid = current.Guid, fileDigest = current.File.Digest, fileIdentity = current.File.Identity,
-                            metaDigest = current.Meta.Digest, metaIdentity = current.Meta.Identity, mainAssetType = snapshot.SourceMainAssetType, objectLayoutDigest = layout,
-                            bytesIdenticalToSource = current.File.Digest == snapshot.SourceEvidence.File.Digest, generatedRootPath = DuplicateProjectAssetTool.GeneratedRoot,
+                            metaDigest = current.Meta.Digest, metaIdentity = current.Meta.Identity, mainAssetType = snapshot.SourceMainAssetType,
+                            generatedRootPath = DuplicateProjectAssetTool.GeneratedRoot,
                             generatedRootCreated = false, createdFolders = Array.Empty<string>(), createNew = true, readbackVerified = true } }));
                 }
                 foreach (var snapshot in snapshots)
@@ -163,9 +160,8 @@ namespace VRCForge.Editor
                     DuplicateProjectAssetTool.VerifySourceUnchanged(snapshot);
                     SceneObjectCopyCore.VerifyFolderIdentity(snapshot.ParentFolderPath, snapshot.ParentFolderGuid, snapshot.ParentFolderIdentity, "batch final parent");
                     var sourceType = AssetDatabase.GetMainAssetTypeAtPath(snapshot.SourcePath);
-                    if (sourceType == null || (sourceType.FullName ?? sourceType.Name) != snapshot.SourceMainAssetType
-                        || DuplicateProjectAssetTool.ComputeObjectLayoutDigest(snapshot.SourcePath) != snapshot.SourceObjectLayoutDigest)
-                        throw new InvalidOperationException("A source Unity type/layout changed during the batch.");
+                    if (sourceType == null || (sourceType.FullName ?? sourceType.Name) != snapshot.SourceMainAssetType)
+                        throw new InvalidOperationException("A source Unity type changed during the batch.");
                     failurePhase = "final_destination_readback";
                     var finalEvidence = DuplicateProjectAssetTool.ReadCreatedEvidenceWithRetry(snapshot.DestinationPath);
                     if (!SceneObjectCopyCore.StableAssetEvidenceMatches(owned[snapshot.DestinationPath], finalEvidence, true))
@@ -178,7 +174,7 @@ namespace VRCForge.Editor
                 rowIndex = null; sourcePath = null; destinationPath = null;
                 var result = new JObject { ["schema"] = DuplicateProjectAssetTool.ResultSchema, ["operation"] = DuplicateProjectAssetTool.Operation, ["batch"] = true,
                     ["ok"] = true, ["preview"] = false, ["verified"] = true, ["changed"] = true, ["saved"] = true, ["cleanupRequired"] = false,
-                    ["mutationCount"] = snapshots.Count, ["copies"] = results, ["previewDigest"] = digest };
+                    ["mutationCount"] = snapshots.Count, ["copies"] = results };
                 CheckSize(result);
                 return VRCForgeToolResult.Completed("Created and independently verified every asset copy.", result);
             }
@@ -202,8 +198,7 @@ namespace VRCForge.Editor
 
         // Diagnostic projection only: the original rejection and ownership checks remain authoritative.
         internal static JObject DescribeReadbackFailure(StableAssetEvidence expected, StableAssetEvidence actual,
-            bool? guidAvailable = null, string expectedType = null, string actualType = null,
-            string expectedLayout = null, string actualLayout = null)
+            bool? guidAvailable = null, string expectedType = null, string actualType = null)
         {
             var before = EvidencePayload(expected);
             var after = EvidencePayload(actual);
@@ -220,9 +215,7 @@ namespace VRCForge.Editor
                 after["guidUniqueAgainstSourcesAndPriorCopies"] = guidAvailable.Value;
                 if (!guidAvailable.Value) failed.Add("guidUniqueAgainstSourcesAndPriorCopies");
                 before["mainAssetType"] = expectedType; after["mainAssetType"] = actualType;
-                before["objectLayoutDigest"] = expectedLayout; after["objectLayoutDigest"] = actualLayout;
                 if (actualType == null || actualType != expectedType) failed.Add("mainAssetType");
-                if (actualLayout != expectedLayout) failed.Add("objectLayoutDigest");
             }
             return new JObject { ["failedPredicates"] = failed, ["expected"] = before, ["actual"] = after };
         }

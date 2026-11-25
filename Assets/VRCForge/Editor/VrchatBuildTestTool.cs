@@ -871,7 +871,6 @@ namespace VRCForge.Editor
             internal string BuilderUploadState = string.Empty;
             internal bool Ready;
             internal readonly JArray BlockingReasons = new JArray();
-            internal string Digest = string.Empty;
 
             internal JObject ToPayload()
             {
@@ -939,7 +938,6 @@ namespace VRCForge.Editor
                             ["reasonCode"] = "sdk_public_api_unavailable",
                         },
                     },
-                    ["readinessDigest"] = Digest,
                     ["remoteRollbackAvailable"] = false,
                     ["mutationStarted"] = false,
                     ["writeOccurred"] = false,
@@ -1076,14 +1074,12 @@ namespace VRCForge.Editor
                 ResolveThumbnail(raw, result, false);
             }
 
-            result.Digest = ComputeDigest(result);
             if (requireExpectedBindings)
             {
                 RequireExact(raw, "expectedAvatarGlobalObjectId", result.AvatarGlobalObjectId);
                 RequireExactAllowEmpty(raw, "expectedCurrentPipelineId", result.PipelineId);
                 RequireExact(raw, "expectedSdkUserId", result.SdkUserId);
                 RequireExact(raw, "expectedPlatform", result.Platform);
-                RequireExact(raw, "readinessDigest", result.Digest);
                 var expectedThumbnail = OptionalText(raw?["thumbnail"] as JObject, "sha256", 64).ToLowerInvariant();
                 if (!string.Equals(expectedThumbnail, result.ThumbnailSha256, StringComparison.Ordinal))
                 {
@@ -1365,35 +1361,6 @@ namespace VRCForge.Editor
             result.ThumbnailSha256 = Sha256File(fullPath);
         }
 
-        private static string ComputeDigest(Readiness value)
-        {
-            var fields = new[]
-            {
-                value.ProjectPath, value.AvatarPath, value.AvatarGlobalObjectId, value.ScenePath,
-                value.PipelineId, value.SdkUserId, value.Platform, value.SdkVersion, value.UploadMode,
-                value.BuildType, value.MetadataMode, value.ReleaseStatus, value.AvatarName, value.Description,
-                value.PrimaryStyleId, value.PrimaryStyleName, value.SecondaryStyleId, value.SecondaryStyleName,
-                value.ContentWarnings.ToString(Newtonsoft.Json.Formatting.None),
-                value.AuthorTags.ToString(Newtonsoft.Json.Formatting.None), value.ThumbnailMode,
-                value.ThumbnailPath, value.ThumbnailSha256, value.ThumbnailSizeBytes.ToString(),
-            };
-            return Sha256Text(string.Join("\n", fields.Select(Field)));
-        }
-
-        private static string Field(string value)
-        {
-            var text = value ?? string.Empty;
-            return Encoding.UTF8.GetByteCount(text) + ":" + text;
-        }
-
-        private static string Sha256Text(string value)
-        {
-            using (var sha = SHA256.Create())
-            {
-                return Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(value ?? string.Empty)));
-            }
-        }
-
         private static string Sha256File(string path)
         {
             using (var stream = File.OpenRead(path))
@@ -1537,7 +1504,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected current pipeline id from readiness.", IsRequired = true)] public string expectedCurrentPipelineId { get; set; } = string.Empty;
             [VRCForgeInput("Expected SDK user id from readiness.", IsRequired = true)] public string expectedSdkUserId { get; set; } = string.Empty;
             [VRCForgeInput("Expected platform from readiness.", IsRequired = true)] public string expectedPlatform { get; set; } = string.Empty;
-            [VRCForgeInput("Readiness digest from the preceding readiness call.", IsRequired = true)] public string readinessDigest { get; set; } = string.Empty;
             [VRCForgeInput("Existing upload job id to poll.", IsRequired = false)] public string jobId { get; set; } = string.Empty;
         }
 

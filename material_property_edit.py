@@ -9,7 +9,6 @@ import struct
 SCHEMA = "vrcforge.material_property_edit.v1"
 KEYS = ("materialAssetPath", "propertyChanges", "renderQueue", "expectedProjectPath")
 FORBIDDEN = ("assignments", "keywordChanges", "shaderName", "shaderAssetPath", "rendererPath", "rendererComponentId", "slotIndex", "targetShader")
-IMPACT_KEYS = ("sharedImpact", "sharedImpactDigestSchema", "sharedImpactDigest", "sharedImpactDisplayDigest", "sharedImpactTailDigest")
 
 
 def _float32(value):
@@ -55,24 +54,12 @@ def preview(arguments):
 def _evidence(value, path):
     # Reuse the established persistent material/shader and impact contracts.
     from material_keyword_edit import _evidence as material_evidence
-    from material_shader_assignment import (_canonical_shared_impact, compute_shared_impact_digest,
-        compute_shared_impact_tail_digest, compute_shared_impact_commitment, IMPACT_DIGEST_SCHEMA)
     result = material_evidence(value, path)
     state = result["state"]
     if any(type(state.get(key)) is not int for key in ("renderQueue", "rawRenderQueue")) or type(state["shader"].get("renderQueue")) is not int:
         raise ValueError("Material evidence lacks raw/effective/shader queue identity.")
     if not -1 <= state["rawRenderQueue"] <= 5000 or state["renderQueue"] != (state["shader"]["renderQueue"] if state["rawRenderQueue"] == -1 else state["rawRenderQueue"]):
         raise ValueError("Material queue evidence is inconsistent.")
-    impact = _canonical_shared_impact(result.get("sharedImpact"))
-    if result.get("sharedImpactDigestSchema") != IMPACT_DIGEST_SCHEMA or compute_shared_impact_digest(impact) != result.get("sharedImpactDisplayDigest"):
-        raise ValueError("Property shared impact display differs.")
-    tail = result.get("sharedImpactTailDigest")
-    if not isinstance(tail, str) or not re.fullmatch("[0-9a-f]{64}", tail):
-        raise ValueError("Property shared impact tail is invalid.")
-    if not impact["listsTruncated"] and compute_shared_impact_tail_digest(impact, slots=[], assets=[]) != tail:
-        raise ValueError("Property shared impact tail differs.")
-    if compute_shared_impact_commitment(impact, display_digest=result["sharedImpactDisplayDigest"], tail_digest=tail) != result.get("sharedImpactDigest"):
-        raise ValueError("Property shared impact commitment differs.")
     return result
 
 
@@ -110,6 +97,14 @@ def _expected_state(before, args):
         state["rawRenderQueue"] = args["renderQueue"]
         state["renderQueue"] = state["shader"]["renderQueue"] if args["renderQueue"] == -1 else args["renderQueue"]
     return state
+
+
+def _written_fields(state, args):
+    names = {row["propertyName"] for row in args["propertyChanges"]}
+    result = {"properties": [row for row in state["properties"] if row["name"] in names]}
+    if "renderQueue" in args:
+        result["rawRenderQueue"] = state["rawRenderQueue"]
+    return result
 
 
 def _same_state(actual, expected):
@@ -152,7 +147,8 @@ def bind(wrapper, payload):
     if not _same_state(payload.get("after"), expected) or payload.get("wouldChange") is not (not _same_state(before["state"], expected)):
         raise ValueError("Property preview differs from the requested final state.")
     existing = wrapper["arguments"].get("expectedPropertyEvidence")
-    if existing is not None and existing != before:
+    if existing is not None and (existing.get("guid") != before["guid"] or not _same_state(
+            _written_fields(existing["state"], args), _written_fields(before["state"], args))):
         raise ValueError("Property precondition differs from preview.")
     args.update(expectedProjectPath=expected_project, expectedPropertyEvidence=before, preview=False, saveAssets=True)
     result = deepcopy(wrapper); result["arguments"] = args
@@ -168,8 +164,11 @@ def validate(arguments, payload):
         raise ValueError("Property apply lacks verified persistent readback.")
     _check_edits(payload, args)
     readback = _evidence(payload.get("readback"), args["materialAssetPath"])
-    if (readback["fileDigest"] != before["fileDigest"]) is not changed:
-        raise ValueError("Property file digest change differs from the approved mutation state.")
-    if payload.get("before") != before or not _same_state(payload.get("after"), expected) or not _same_state(readback["state"], expected) or any(readback[k] != before[k] for k in ("guid", "metaDigest", *IMPACT_KEYS)) or payload.get("commitState") != "committed":
-        raise ValueError("Property readback differs from approved state, shared impact, or identity.")
+    actual_before = _evidence(payload.get("before"), args["materialAssetPath"])
+    if (actual_before["guid"] != before["guid"] or readback["guid"] != before["guid"]
+            or not _same_state(_written_fields(actual_before["state"], args), _written_fields(before["state"], args))
+            or not _same_state(_written_fields(readback["state"], args), _written_fields(expected, args))
+            or not _same_state(payload.get("after"), _expected_state(actual_before, args))
+            or payload.get("commitState") != "committed"):
+        raise ValueError("Property readback differs from approved property values or material identity.")
     return deepcopy(payload)

@@ -538,7 +538,6 @@ class PreparedOutfitImportPreparer:
             calls: list[PreparedImportCall] = [("vrc_refresh_asset_database", refresh)]
             evidence = {
                 "kind": kind,
-                "planSha256": self._ports.digest(plan_payload),
                 "plan": plan_payload,
                 "projectIdentity": project_identity,
                 "loosePlan": loose_plan,
@@ -607,7 +606,6 @@ class PreparedOutfitImportPreparer:
         )
         evidence = {
             "kind": kind,
-            "planSha256": self._ports.digest(plan_payload),
             "plan": plan_payload,
             "projectIdentity": project_identity,
             "queue": queue,
@@ -941,10 +939,7 @@ class PreparedOutfitImportApprovedWriteService:
             }:
                 raise RuntimeError("Prepared outfit import branch is invalid.")
             plan_payload = evidence.get("plan")
-            if (
-                not isinstance(plan_payload, dict)
-                or self._ports.digest(plan_payload) != evidence.get("planSha256")
-            ):
+            if not isinstance(plan_payload, dict):
                 raise RuntimeError("Prepared outfit import plan evidence is invalid.")
             project_identity = evidence.get("projectIdentity")
             if kind == "loose_prefab_copy":

@@ -676,14 +676,12 @@ class AvatarTuningUndoStore:
             return undo_items, {
                 "avatarPath": avatar_path,
                 "undoDepth": len(stack),
-                "undoSha256": blendshape_evidence_sha256(undo_items),
             }
 
     def consume_exact(
         self,
         avatar_path: str,
-        expected_depth: Any,
-        expected_sha256: Any,
+        adjustments: list[dict[str, Any]],
         apply: Callable[[list[dict[str, Any]]], Any],
     ) -> tuple[Any, list[dict[str, Any]], int]:
         with self._lock:
@@ -693,17 +691,12 @@ class AvatarTuningUndoStore:
                     "There is no manual blendshape action to undo for the selected "
                     "avatar."
                 )
-            if expected_depth != len(stack):
-                raise RuntimeError(
-                    "Prepared Blendshape undo stack depth drifted after approval."
-                )
-            undo_items = copy.deepcopy(stack[-1])
-            if expected_sha256 != blendshape_evidence_sha256(undo_items):
-                raise RuntimeError(
-                    "Prepared Blendshape undo stack drifted after approval."
-                )
+            index = next((i for i in reversed(range(len(stack))) if stack[i] == adjustments), None)
+            if index is None:
+                raise RuntimeError("The approved blendshape undo action is no longer in the stack.")
+            undo_items = copy.deepcopy(stack[index])
             result = apply(undo_items)
-            stack.pop()
+            stack.pop(index)
             return result, undo_items, len(stack)
 
 
@@ -1151,8 +1144,7 @@ class AvatarTuningPreparedService:
 
         result, undo_items, undo_depth = self._undo.consume_exact(
             avatar_path,
-            evidence.get("undoDepth"),
-            evidence.get("undoSha256"),
+            tool_arguments.get("adjustments"),
             apply,
         )
         return {
@@ -1315,7 +1307,6 @@ class AvatarTuningPreparedService:
                 **state["evidence"],
                 "sourceType": source_type,
                 id_key: item_id,
-                "savedSha256": blendshape_evidence_sha256(saved),
                 "undoItems": state["undoItems"],
                 "skipped": state["skipped"],
             },
@@ -1363,10 +1354,6 @@ class AvatarTuningPreparedService:
                 "Prepared saved tuning identity drifted after approval."
             )
         saved = self._saved_item(item_id, source_type)
-        if evidence.get("savedSha256") != blendshape_evidence_sha256(saved):
-            raise RuntimeError(
-                "Prepared saved tuning record drifted after approval."
-            )
         state = self._saved_state(saved, arguments, source_type)
         context = state["context"]
         if context.using_mock_execute:
@@ -1520,7 +1507,6 @@ class AvatarTuningPreparedService:
                 "avatarPath": state.context.avatar_path,
                 "targetFacts": target_facts,
                 "locksSha256": blendshape_evidence_sha256(locked),
-                "planSha256": blendshape_evidence_sha256(state.plan),
                 "undoItems": state.undo_items,
                 "plan": state.plan,
                 "changePreview": state.change_preview,
@@ -1595,12 +1581,6 @@ class AvatarTuningPreparedService:
         normalized_plan, adjustments = self._ports.face_adjustments_from_plan(
             evidence["plan"]
         )
-        if evidence.get("planSha256") != blendshape_evidence_sha256(
-            normalized_plan
-        ):
-            raise RuntimeError(
-                "Prepared face-tuning plan evidence drifted after approval."
-            )
         tool_name, tool_arguments = prepared_call(arguments)
         expected_arguments = {
             "avatarPath": context.avatar_path,

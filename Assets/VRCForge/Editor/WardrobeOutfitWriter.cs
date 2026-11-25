@@ -60,8 +60,6 @@ namespace VRCForge.Editor
             public string subMenuName { get; set; } = "Wardrobe";
             [VRCForgeInput("Assets-relative directory for the generated animation clip.", IsRequired = false)]
             public string clipOutputDir { get; set; } = "";
-            [VRCForgeInput("Optional fingerprint from the approved wardrobe scan; rejects drift when supplied.", IsRequired = false)]
-            public string expectedWardrobeFingerprint { get; set; } = "";
             [VRCForgeInput("Optional approved object receipt nonce required by the continuation lane.", IsRequired = false)]
             public string approvedObjectReceiptNonce { get; set; } = "";
             [VRCForgeInput("Optional explicit unused Int value for the new outfit.", IsRequired = false)]
@@ -94,7 +92,6 @@ namespace VRCForge.Editor
                 var setObjectsDefaultOff = @params["setObjectsDefaultOff"] == null || @params["setObjectsDefaultOff"].ToObject<bool>();
                 var subMenuOverflow = @params["subMenuOverflow"] == null || @params["subMenuOverflow"].ToObject<bool>();
                 var subMenuName = (@params["subMenuName"]?.ToString() ?? "Wardrobe").Trim();
-                var expectedWardrobeFingerprint = (@params["expectedWardrobeFingerprint"]?.ToString() ?? string.Empty).Trim();
                 var approvedObjectReceiptNonce = (@params["approvedObjectReceiptNonce"]?.ToString() ?? string.Empty).Trim();
                 var expectedCheckpointAssetPaths = @params["expectedCheckpointAssetPaths"]?.ToObject<string[]>();
 
@@ -121,15 +118,6 @@ namespace VRCForge.Editor
                 var avatarRootPath = GetTransformPath(avatarRoot);
                 recoveryAvatarPath = avatarRootPath;
                 recoveryParameterName = parameterName;
-                if (!string.IsNullOrEmpty(expectedWardrobeFingerprint))
-                {
-                    var liveFingerprint = WardrobeScanner.ComputeStableFingerprintForAvatar(avatarRootPath);
-                    if (!string.Equals(liveFingerprint, expectedWardrobeFingerprint, StringComparison.Ordinal))
-                    {
-                        return VRCForgeToolResult.Failed("Wardrobe state drifted from the approved fingerprint.");
-                    }
-                }
-
                 // 1. Validate the parameter is an existing Int expression parameter.
                 var parametersAsset = descriptor.expressionParameters;
                 if (parametersAsset == null || parametersAsset.parameters == null)
@@ -569,12 +557,6 @@ namespace VRCForge.Editor
                 sceneSaveScope.Save();
                 AssetDatabase.Refresh();
                 Undo.CollapseUndoOperations(undoGroup);
-                var postWardrobeFingerprint = WardrobeScanner.ComputeStableFingerprintForAvatar(avatarRootPath);
-                if (string.IsNullOrWhiteSpace(postWardrobeFingerprint)
-                    || string.Equals(postWardrobeFingerprint, expectedWardrobeFingerprint, StringComparison.Ordinal))
-                {
-                    throw new InvalidOperationException("Wardrobe write readback fingerprint did not advance.");
-                }
                 var readbackClip = VerifyClipReadback(createdClipPath, onObjects, offObjects);
                 clipReceipt.After = DescribeAsset(readbackClip);
                 clipReceipt.Status = "succeeded";
@@ -614,8 +596,6 @@ namespace VRCForge.Editor
                         parameterName,
                         outfitName,
                         assignedValue = newValue,
-                        previousWardrobeFingerprint = expectedWardrobeFingerprint,
-                        wardrobeFingerprint = postWardrobeFingerprint,
                         fxControllerPath,
                         fxLayerName = wardrobeLayer.name,
                         fxStateName = stateName,

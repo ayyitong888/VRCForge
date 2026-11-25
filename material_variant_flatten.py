@@ -10,7 +10,6 @@ SCHEMA = "vrcforge.material_variant_flatten.v1"
 APPROVAL_SCHEMA = "vrcforge.material_variant_flatten_approval.v1"
 _GUID = re.compile(r"^[0-9a-f]{32}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
-_HASH128 = re.compile(r"^[0-9a-f]{32}$")
 
 class MaterialVariantFlattenError(ValueError):
     pass
@@ -19,8 +18,8 @@ def build_wrapper_arguments(params: dict[str, Any]) -> dict[str, Any]:
     raw = deepcopy(params or {})
     nested = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else raw.get("params")
     if not isinstance(nested, dict):
-        nested = {key: raw[key] for key in ("assetPath", "expectedGuid", "expectedDependencyHash", "preview") if key in raw}
-    for key in ("assetPath", "expectedGuid", "expectedDependencyHash", "params", "arguments", "toolName", "tool_name"):
+        nested = {key: raw[key] for key in ("assetPath", "expectedGuid", "previewParentGuid", "preview") if key in raw}
+    for key in ("assetPath", "expectedGuid", "previewParentGuid", "params", "arguments", "toolName", "tool_name"):
         raw.pop(key, None)
     raw["toolName"] = TOOL_NAME
     raw["arguments"] = deepcopy(nested)
@@ -45,7 +44,7 @@ def bind_authoritative_preview(wrapper_arguments: dict[str, Any], payload: Any) 
     _require(result.get("persistedReadback") is False and result.get("readback") is None, "Material Variant preview reported a persisted write.")
     _require(result.get("assetPath") == asset, "Material Variant preview changed the asset path.")
     guid = _hex(result.get("guid"), _GUID, "guid")
-    dependency = _hex(result.get("dependencyHash"), _HASH128, "dependencyHash")
+    parent_guid = str(result.get("previewParentGuid") or "")
     file_digest = _hex(result.get("fileDigest"), _DIGEST, "fileDigest")
     _require(result.get("isVariant") is (not no_change), "Material Variant preview target state is invalid.")
     if no_change:
@@ -55,8 +54,8 @@ def bind_authoritative_preview(wrapper_arguments: dict[str, Any], payload: Any) 
     canonical = deepcopy(wrapper)
     canonical["projectPath"] = project
     canonical["toolName"] = TOOL_NAME
-    canonical["arguments"] = {"assetPath": asset, "expectedGuid": guid, "expectedDependencyHash": dependency, "preview": False}
-    return canonical, {"schema": APPROVAL_SCHEMA, "projectPath": project, "assetPath": asset, "guid": guid, "dependencyHash": dependency, "fileDigest": file_digest, "variant": bool(result.get("isVariant")), "effectiveSnapshot": deepcopy(effective)}
+    canonical["arguments"] = {"assetPath": asset, "expectedGuid": guid, "previewParentGuid": parent_guid, "preview": False}
+    return canonical, {"schema": APPROVAL_SCHEMA, "projectPath": project, "assetPath": asset, "guid": guid, "fileDigest": file_digest, "variant": bool(result.get("isVariant")), "effectiveSnapshot": deepcopy(effective)}
 
 def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:
     expected = _mapping(arguments, "approved material variant arguments")
@@ -65,11 +64,9 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     _require(result.get("ok", True) is True, "Material Variant apply failed.")
     _require(result.get("assetPath") == _asset_path(expected.get("assetPath")), "Material Variant apply changed the asset path.")
     _require(str(result.get("guid") or "").lower() == _hex(expected.get("expectedGuid"), _GUID, "expectedGuid"), "Material Variant apply changed the GUID.")
-    _hex(result.get("dependencyHash"), _HASH128, "dependencyHash")
     _hex(result.get("fileDigest"), _DIGEST, "fileDigest")
     if result.get("state") == "no_change":
         _require(result.get("preview") is False and result.get("committed") is False and result.get("commitState") == "not_started" and result.get("mutationStarted") is False and result.get("pending") is False, "Material Variant no-change receipt is invalid.")
-        _require(result.get("dependencyHash") == expected.get("expectedDependencyHash"), "Independent Material changed after preview.")
         _require(result.get("parent") == "" and result.get("isVariant") is False and result.get("after") == result.get("before"), "Material Variant no-change state is invalid.")
         _require(result.get("persistenceState") == "not_applicable" and result.get("readbackState") == "not_required" and result.get("persistedReadback") is False and result.get("readback") is None, "Material Variant no-change persistence is invalid.")
         return dict(result)
@@ -83,7 +80,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     _require(after == before, "Material Variant apply changed effective Material values.")
     _require(result.get("parent") in ("", None) and result.get("isVariant") is False, "Material Variant apply did not remove the parent.")
     readback = _mapping(result.get("readback"), "Material Variant persisted readback")
-    _require(readback.get("schema") == "vrcforge.material_variant_flatten.readback.v1" and all(readback.get(key) == result.get(key) for key in ("assetPath", "guid", "dependencyHash", "fileDigest")), "Material Variant readback identity is invalid.")
+    _require(readback.get("schema") == "vrcforge.material_variant_flatten.readback.v1" and all(readback.get(key) == result.get(key) for key in ("assetPath", "guid", "fileDigest")), "Material Variant readback identity is invalid.")
     _require(readback.get("verified") is True and readback.get("parent") in ("", None) and readback.get("isVariant") is False, "Material Variant persisted readback is invalid.")
     _require(readback.get("effectiveState") == before, "Material Variant persisted effective state changed.")
     return dict(result)

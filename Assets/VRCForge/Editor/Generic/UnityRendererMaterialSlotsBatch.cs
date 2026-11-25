@@ -18,7 +18,7 @@ namespace VRCForge.Editor
 
         internal static JArray ValidateEnvelope(JObject request)
         {
-            var allowed = new HashSet<string>(new[] { "assignments", "expectedProjectPath", "preview", "expectedBatchPlan" }, StringComparer.Ordinal);
+            var allowed = new HashSet<string>(new[] { "assignments", "expectedProjectPath", "preview", "previewScene", "previewAssignments" }, StringComparer.Ordinal);
             if (request.Properties().Any(p => !allowed.Contains(p.Name))) throw new InvalidOperationException("assignments cannot be combined with single-slot or unknown fields.");
             if (Encoding.UTF8.GetByteCount(request.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Renderer assignments exceed 512 KiB.");
             var rows = request["assignments"] as JArray;
@@ -67,6 +67,12 @@ namespace VRCForge.Editor
         internal static void Verify(JToken expected, JToken actual)
         {
             if (!JToken.DeepEquals(expected, actual)) throw new InvalidOperationException("Renderer batch state differs from the sealed plan.");
+        }
+
+        private static bool SameMaterial(JToken left, JToken right)
+        {
+            return (string)(left as JObject)?["assetGuid"] == (string)(right as JObject)?["assetGuid"]
+                && (long?)(left as JObject)?["assetLocalId"] == (long?)(right as JObject)?["assetLocalId"];
         }
 
         private sealed class Plan
@@ -140,15 +146,23 @@ namespace VRCForge.Editor
             {
                 var rows = ValidateEnvelope(request);
                 RendererMaterialSlotTool.RequireProject(request);
-                var approvedScene = request["preview"]?.Value<bool>() == true ? null : request["expectedBatchPlan"]?["scene"] as JObject;
+                var approvedScene = request["preview"]?.Value<bool>() == true ? null : request["previewScene"] as JObject;
                 plan = Build(rows, approvedScene);
-                var sealedRequest = (JObject)request.DeepClone(); sealedRequest["expectedBatchPlan"] = plan.Evidence;
-                if (Encoding.UTF8.GetByteCount(sealedRequest.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Sealed renderer batch exceeds 512 KiB; split the batch.");
                 if (request["preview"]?.Value<bool>() == true)
                     return VRCForgeToolResult.Completed("Renderer assignments fully preflighted; no mutation.", new { schema = Schema, batch = true, preview = true, verified = true,
                         mutationStarted = false, applied = false, committed = false, saved = false, sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, persistenceState = "preview", plan = plan.Evidence });
-                if (!(request["expectedBatchPlan"] is JObject)) throw new InvalidOperationException("A sealed expectedBatchPlan from preview is required.");
-                Verify(request["expectedBatchPlan"], plan.Evidence);
+                var bindings = request["previewAssignments"] as JArray;
+                var current = (JArray)plan.Evidence["assignments"];
+                for (var i = 0; i < current.Count; i++)
+                {
+                    var bound = bindings?.ElementAtOrDefault(i);
+                    var row = current[i];
+                    if (bound == null || (string)bound["rendererComponentId"] != (string)row["rendererComponentId"]
+                        || (int?)bound["slotIndex"] != (int?)row["slotIndex"]
+                        || !SameMaterial(bound["beforeMaterial"], row["beforeMaterial"])
+                        || !SameMaterial(bound["newMaterial"], row["newMaterial"]))
+                        return VRCForgeToolResult.TargetChanged("The renderer slot or its material changed before execution.");
+                }
                 Undo.IncrementCurrentGroup(); undoGroup = Undo.GetCurrentGroup(); Undo.SetCurrentGroupName("VRCForge: Set Renderer Material Slots");
                 foreach (var target in plan.Targets) Undo.RegisterCompleteObjectUndo(target.Renderer, "VRCForge: Set Renderer Material Slots");
                 var journalChanges = new List<SceneMutationJournal.MaterialSlotChange>();
@@ -196,6 +210,8 @@ namespace VRCForge.Editor
             }
             catch (Exception exception)
             {
+                if (!started && exception is VRCForgeTargetChangedException)
+                    return VRCForgeToolResult.TargetChanged(exception.Message);
                 if (!started)
                     return VRCForgeToolResult.RejectedBeforeMutation("renderer_material_slots_batch_rejected", exception.Message,
                         "unity_core_tool", "pre_mutation_validation", exception: exception);

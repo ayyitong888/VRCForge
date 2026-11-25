@@ -278,13 +278,11 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "array", "minItems": 1, "maxItems": 500,
                 "items": {
                     "type": "object", "additionalProperties": False,
-                    "required": ["sourceAssetPath", "destinationAssetPath", "expectedGuid", "expectedAssetSha256", "expectedMetaSha256"],
+                    "required": ["sourceAssetPath", "destinationAssetPath", "expectedGuid"],
                     "properties": {
                         "sourceAssetPath": {"type": "string", "pattern": "^Assets/VRCForge/Generated/.+"},
                         "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+"},
                         "expectedGuid": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-                        "expectedAssetSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                        "expectedMetaSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                     },
                 },
             },
@@ -639,7 +637,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         **UNITY_READ_TOOL_INPUT_SCHEMAS.get("vrcforge_avatar_upload_readiness", {}),
         "required": [
             "projectPath", "avatarPath", "uploadMode", "buildType", "platforms", "metadata", "thumbnail",
-            "expectedAvatarGlobalObjectId", "expectedCurrentPipelineId", "expectedSdkUserId", "expectedPlatform", "readinessDigest",
+            "expectedAvatarGlobalObjectId", "expectedCurrentPipelineId", "expectedSdkUserId", "expectedPlatform",
         ],
         "properties": {
             **UNITY_READ_TOOL_INPUT_SCHEMAS.get("vrcforge_avatar_upload_readiness", {}).get("properties", {}),
@@ -647,7 +645,6 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "expectedCurrentPipelineId": {"type": "string"},
             "expectedSdkUserId": {"type": "string"},
             "expectedPlatform": {"type": "string"},
-            "readinessDigest": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
         },
     },
     "vrcforge_convert_unity_constraint": {

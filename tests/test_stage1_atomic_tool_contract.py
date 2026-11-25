@@ -194,7 +194,7 @@ def test_stage1_core_sources_keep_preview_nonmutating_and_identity_fail_closed()
     assert "overwrite is unsupported" in scene
 
     assert texture.index("if (preview)") < texture.index("FileMode.CreateNew")
-    assert "expectedSourceHash" in texture
+    assert "previewSourceGuid" in texture and "previewMaskGuid" in texture
     assert "outsideAndProtectedPixelsUnchanged = true" in texture
     assert "alphaUnchanged = true" in texture
     assert "inpaint" not in texture.casefold()

@@ -18,8 +18,7 @@ def curve_checkpoint_server(tmp_path, monkeypatch):
 
 
 def _clip(path, guid="a" * 32, **overrides):
-    return {"clipPath": path, "exists": True, "assetGuid": guid, "fileDigest": "d" * 64,
-            "fileVersion": "123:456:789:1024", **overrides}
+    return {"clipPath": path, "exists": True, "assetGuid": guid, "previewCurves": [None], **overrides}
 
 
 @pytest.mark.parametrize("shape", ["single", "one_clip_batch", "multi_clip"])
@@ -39,7 +38,7 @@ def test_checkpoint_and_apply_keep_first_preview_for_every_shape(curve_checkpoin
     preview_calls = []
 
     def first_preview(request, *, preview):
-        assert preview and "expectedClipFiles" not in request
+        assert preview and "previewClips" not in request
         preview_calls.append(request)
         return {"ok": True, "preview": True, "clipFiles": evidence}
 
@@ -47,7 +46,7 @@ def test_checkpoint_and_apply_keep_first_preview_for_every_shape(curve_checkpoin
 
     prepared, approval = server.prepare_animation_curve_request(arguments, None)
     assert approval["clipFiles"] == evidence
-    assert prepared["expectedClipFiles"] == evidence
+    assert prepared["previewClips"] == evidence
     result = server.prepare_authoritative_unity_checkpoint_sync(
         project, {**prepared, "_checkpointTargetTool": "vrcforge_write_animation_curve"},
     )
@@ -56,7 +55,7 @@ def test_checkpoint_and_apply_keep_first_preview_for_every_shape(curve_checkpoin
     assert len(calls) == 1
     assert set(calls[0][1]) == {f"{path}{suffix}" for path in paths for suffix in ("", ".meta")} | {"Assets/Outfits.meta"}
     plan = build_scene_execution_plan("vrcforge_write_animation_curve", prepared)
-    assert plan[0][1]["expectedClipFiles"] == evidence
+    assert plan[0][1]["previewClips"] == evidence
 
 
 def test_owned_missing_clip_keeps_create_checkpoint(curve_checkpoint_server):
@@ -64,7 +63,7 @@ def test_owned_missing_clip_keeps_create_checkpoint(curve_checkpoint_server):
     path = "Assets/New.anim"
     result = server.prepare_authoritative_unity_checkpoint_sync(
         project, {"_checkpointTargetTool": "vrcforge_write_animation_curve", "clipPath": path,
-                  "expectedClipFiles": [{"clipPath": path, "exists": False}]},
+                  "previewClips": [{"clipPath": path, "exists": False}]},
     )
     assert result["ok"] is True, result
     assert set(result["assetFootprint"]["archiveAbsentFiles"]) == {path, path + ".meta"}
@@ -76,7 +75,7 @@ def test_owned_missing_clip_keeps_create_checkpoint(curve_checkpoint_server):
     [_clip("Assets/A.anim"), _clip("Assets/A.anim", "b" * 32)],
     [_clip("Assets/A.anim"), _clip("Assets/B.anim")],
     [_clip("Assets/../outside.anim")],
-    [{"clipPath": "Assets/A.anim", "exists": True, "assetGuid": "a" * 32, "fileVersion": ""}],
+    [{"clipPath": "Assets/A.anim", "exists": True, "assetGuid": ""}],
 ])
 def test_missing_or_invalid_clip_evidence_never_repreviews(curve_checkpoint_server, monkeypatch, evidence):
     server, project, calls = curve_checkpoint_server
@@ -88,7 +87,7 @@ def test_missing_or_invalid_clip_evidence_never_repreviews(curve_checkpoint_serv
     result = server.prepare_authoritative_unity_checkpoint_sync(
         project, {"_checkpointTargetTool": "vrcforge_write_animation_curve",
                   "clips": [{"clipPath": row["clipPath"]} for row in evidence],
-                  "expectedClipFiles": evidence},
+                  "previewClips": evidence},
     )
     assert result["ok"] is False and result["blocking"] is True
     assert result["code"] == "checkpoint_scope_unresolved"
@@ -121,4 +120,4 @@ def test_raw_wrapper_keeps_same_clip_evidence_without_checkpoint_preview(curve_c
     )
     assert outcome["ok"]
     assert len(preview_calls) == len(calls) == 1
-    assert server.build_unity_mcp_write_execution_plan(prepared)[0][1]["expectedClipFiles"] == evidence
+    assert server.build_unity_mcp_write_execution_plan(prepared)[0][1]["previewClips"] == evidence

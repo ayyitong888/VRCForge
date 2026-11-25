@@ -17,16 +17,13 @@ STUBS=STUBS.replace('GetInteger(string n)=>7', 'GetInteger(string n)=>IntValue')
 STUBS=STUBS.replace('System.IO.File.WriteAllText(TargetPath,string.Join(",",Target.shaderKeywords));', 'System.IO.File.WriteAllText(TargetPath,string.Join("|",Target.Value.ToString("R",System.Globalization.CultureInfo.InvariantCulture),Target.RangeValue.ToString("R",System.Globalization.CultureInfo.InvariantCulture),Target.IntValue.ToString(),Target.rawRenderQueue.ToString()));')
 STUBS=STUBS.replace('Target.shaderKeywords=System.IO.File.ReadAllText(p).Split((char)44);Target.Value=.25f;Target.renderQueue=2000;', 'var data=System.IO.File.ReadAllText(p).Split((char)124);Target.Value=float.Parse(data[0],System.Globalization.CultureInfo.InvariantCulture);Target.RangeValue=float.Parse(data[1],System.Globalization.CultureInfo.InvariantCulture);Target.IntValue=int.Parse(data[2]);Target.renderQueue=int.Parse(data[3]);Target.shaderKeywords=new[]{"ACTIVE"};')
 STUBS=STUBS.replace('if(Fault=="effective")Target.renderQueue=2222;', 'if(Fault=="effective")Target.renderQueue=2222;if(Fault=="keyworddrift")Target.shaderKeywords=new[]{"BAD"};')
-STUBS=STUBS.replace('public static bool MatchesCurrentProject(string p)=>p=="Project";', 'public static bool MatchesCurrentProject(string p)=>p=="Project";public static object InspectWritableMaterialAsset(UnityEngine.Material m)=>new object();public class Impact {public object impact=new {scope="test"};public string digest=UnityEditor.AssetDatabase.Fault=="impactstale"?"changed":"sealed",displayDigest="display",tailDigest="tail";}public static Impact ResolveSharedMaterialImpact(UnityEngine.Material m,object e,object c)=>new Impact();')
+STUBS=STUBS.replace('public static bool MatchesCurrentProject(string p)=>p=="Project";', 'public static bool MatchesCurrentProject(string p)=>p=="Project";public static object InspectWritableMaterialAsset(UnityEngine.Material m)=>new object();public class Impact {public object impact=new {scope="test"};public string digest=UnityEditor.AssetDatabase.Fault=="impactstale"?"changed":"sealed",displayDigest="display",tailDigest="tail";}public static Impact BuildSharedMaterialImpact(UnityEngine.Material m, string path)=>new Impact();public static string CaptureDirtyMaterial(UnityEngine.Material m)=>null;public static bool RestoreDirtyMaterial(UnityEngine.Material m,string state)=>true;public static Impact ResolveSharedMaterialImpact(UnityEngine.Material m,object e,object c)=>new Impact();')
 # The dependency-query seam supplies a valid empty result; production receipts remain untouched.
 SCALAR_IMPACT={"scope":"loaded_scene_renderers_and_project_scene_prefab_dependencies","dependencyCandidateCount":0,
                "loadedRendererSlotCount":0,"loadedRendererSlots":[],"dependentAssetCount":0,"dependentAssets":[],"listsTruncated":False}
-SCALAR_DISPLAY=assignment.compute_shared_impact_digest(SCALAR_IMPACT)
-SCALAR_TAIL=assignment.compute_shared_impact_tail_digest(SCALAR_IMPACT,slots=[],assets=[])
-SCALAR_DIGEST=assignment.compute_shared_impact_commitment(SCALAR_IMPACT,display_digest=SCALAR_DISPLAY,tail_digest=SCALAR_TAIL)
 STUBS=STUBS.replace('new {scope="test"}', 'JObject.Parse(@"'+json.dumps(SCALAR_IMPACT).replace('"','""')+'")')
-STUBS=STUBS.replace('"sealed"','"'+SCALAR_DIGEST+'"').replace('displayDigest="display"','displayDigest="'+SCALAR_DISPLAY+'"').replace('tailDigest="tail"','tailDigest="'+SCALAR_TAIL+'"')
 STUBS=STUBS.replace('public static class EditorUtility', 'public enum SerializedPropertyType{Integer}public class SerializedProperty:IDisposable{public SerializedPropertyType propertyType=>SerializedPropertyType.Integer;public int intValue;public void Dispose(){}} public class SerializedObject:IDisposable{Material target;public SerializedObject(Material m){target=m;}public SerializedProperty FindProperty(string n)=>new SerializedProperty{intValue=target.rawRenderQueue};public void Dispose(){}} public static class EditorUtility')
+STUBS=STUBS.replace('class VRCForgeToolResult {', 'class VRCForgeToolResult { public static object TargetChanged(string m)=>Failed(m,new {mutationStarted=false,commitState="not_started"});')
 RUNNER=r'''
 public static class Probe {
  public static int Main(string[] argv){
@@ -39,7 +36,7 @@ public static class Probe {
   var p=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.MaterialScalarPropertyEdit.HandleCommand(args);var preview=JObject.FromObject(p.Payload);
   if(!p.Ok){Console.WriteLine(new JObject{["ok"]=false,["stage"]="preview",["message"]=p.Message}.ToString());return 0;}
   args["expectedPropertyEvidence"]=preview["before"].DeepClone();args["preview"]=false;UnityEditor.AssetDatabase.Fault=argv[0];
-  if(argv[0]=="stale")args["expectedPropertyEvidence"]["fileDigest"]="stale";
+  if(argv[0]=="stale")args["expectedPropertyEvidence"]["guid"]="other";
   if(argv[0]=="invalid")rows[0]["propertyName"]="_Missing";
   if(argv[0]=="duplicate")rows[1]["propertyName"]="_Value";
   if(argv[0]=="range")rows[1]["value"]=1.01;
@@ -93,15 +90,15 @@ def test_actual_scalar_edit(compiled_scalar,tmp_path,case):
     result=run_scalar(compiled_scalar,tmp_path,case);p=result.get('payload',{})
     assert result.get('stage')!='preview',result
     assert result['globalSaves']==0 and result['unrelatedDirty'] is True and result['tempCount']==0
-    if case in ('success','nochange'):
+    if case in ('success','nochange','dirty','shaderstale','impactstale'):
         assert result['ok'] is True,result
         assert p['persistedReadback'] is True and p['committed'] is True
         state=p['readback']['state'];assert state['keywords']==['ACTIVE']
-        assert state['rawRenderQueue']==(-1 if case=='success' else 2000)
-        assert state['renderQueue']==(2450 if case=='success' else 2000)
-        assert state['properties'][2]['value']==(10 if case=='success' else 7)
+        assert state['rawRenderQueue']==(-1 if case!='nochange' else 2000)
+        assert state['renderQueue']==(2450 if case!='nochange' else 2000)
+        assert state['properties'][2]['value']==(10 if case!='nochange' else 7)
         assert state['properties'][1]['range']==[0,1]
-        assert result['targetSaves']==(case=='success')
+        assert result['targetSaves']==(case!='nochange')
     elif case in ('set','effective','keyworddrift'):
         assert result['ok'] is False and p['commitState']=='rolled_back',result
         assert result['file']=='0.25|0.5|7|2000'
@@ -129,7 +126,7 @@ namespace VRCForge.Editor {
  public static class MaterialShaderTool {
  public static bool MatchesCurrentProject(string p)=>true;public static object InspectWritableMaterialAsset(UnityEngine.Material m)=>null;
  public class Impact {public object impact;public string digest,displayDigest,tailDigest;}
- public static Impact ResolveSharedMaterialImpact(UnityEngine.Material m,object e,object c)=>null;
+ public static Impact BuildSharedMaterialImpact(UnityEngine.Material m, string path)=>new Impact();public static string CaptureDirtyMaterial(UnityEngine.Material m)=>null;public static bool RestoreDirtyMaterial(UnityEngine.Material m,string state)=>true;public static Impact ResolveSharedMaterialImpact(UnityEngine.Material m,object e,object c)=>null;
  }
 }
 '''

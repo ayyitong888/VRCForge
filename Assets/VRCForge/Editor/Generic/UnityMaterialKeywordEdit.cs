@@ -214,9 +214,9 @@ namespace VRCForge.Editor
             return result;
         }
 
-        internal static JObject Evidence(string path, Material material)
+        internal static JObject Evidence(string path, Material material, bool allowDirty = false)
         {
-            if (material == null || material.shader == null || HasUnsavedChanges(material)) throw new InvalidOperationException("Material readback is unavailable or dirty.");
+            if (material == null || material.shader == null || (!allowDirty && HasUnsavedChanges(material))) throw new InvalidOperationException("Material readback is unavailable or dirty.");
             var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "material keyword evidence");
             var state = new JObject { ["shader"] = Identity(material.shader, true), ["isVariant"] = material.isVariant,
                 ["parent"] = material.parent == null ? "" : AssetDatabase.GetAssetPath(material.parent), ["renderQueue"] = material.renderQueue,

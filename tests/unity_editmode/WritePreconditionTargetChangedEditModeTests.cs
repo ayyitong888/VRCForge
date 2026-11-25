@@ -26,6 +26,301 @@ namespace VRCForge.Tests.EditMode
             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void CurveWrite_PreservesUnrelatedDirtyCurve(bool targetEdited)
+        {
+            var path = _tempAssetDir + "/Dirty.anim";
+            var clip = new AnimationClip();
+            AssetDatabase.CreateAsset(clip, path);
+            var other = EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalPosition.y");
+            AnimationUtility.SetEditorCurve(clip, other, AnimationCurve.Constant(0, 1, 7));
+            EditorUtility.SetDirty(clip);
+            var request = new JObject { ["assetOnly"] = true, ["clipPath"] = path,
+                ["componentType"] = "Transform", ["propertyName"] = "m_LocalPosition.x",
+                ["constantFloat"] = 3, ["preview"] = true };
+            var preview = (VRCForgeToolResult)WriteAnimationCurveTool.HandleCommand(request);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            request["previewClips"] = JObject.FromObject(preview.Payload)["clipFiles"];
+            request["preview"] = false;
+            var target = EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalPosition.x");
+            if (targetEdited) AnimationUtility.SetEditorCurve(clip, target, AnimationCurve.Constant(0, 1, 9));
+            var applied = (VRCForgeToolResult)WriteAnimationCurveTool.HandleCommand(request);
+            if (targetEdited)
+            {
+                Assert.AreEqual("target_changed", JObject.FromObject(applied.Payload).Value<string>("reason"));
+                Assert.AreEqual(9, AnimationUtility.GetEditorCurve(clip, target).Evaluate(0));
+                return;
+            }
+            Assert.IsTrue(applied.IsSuccessful, applied.Message);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            var saved = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+            Assert.AreEqual(3, AnimationUtility.GetEditorCurve(saved, target).Evaluate(0));
+            Assert.AreEqual(7, AnimationUtility.GetEditorCurve(saved, other).Evaluate(0));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ScalarWrite_UsesOnlyPreviewedProperty(bool changeTarget)
+        {
+            var path = _tempAssetDir + "/scalar.mat";
+            var material = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(material, path);
+            var args = new JObject { ["materialAssetPath"] = path, ["expectedProjectPath"] = _projectRoot, ["preview"] = true,
+                ["propertyChanges"] = new JArray(new JObject { ["propertyName"] = "_Glossiness", ["value"] = 0.25 }) };
+            var preview = (VRCForgeToolResult)MaterialShaderTool.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            args["expectedPropertyEvidence"] = JObject.FromObject(preview.Payload)["before"];
+            args["preview"] = false;
+            material.SetFloat(changeTarget ? "_Glossiness" : "_Metallic", 0.75f);
+            EditorUtility.SetDirty(material);
+            var result = (VRCForgeToolResult)MaterialShaderTool.HandleCommand(args);
+            if (changeTarget)
+            {
+                Assert.AreEqual("target_changed", JObject.FromObject(result.Payload).Value<string>("reason"));
+                Assert.AreEqual(0.75f, material.GetFloat("_Glossiness"));
+                return;
+            }
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            var saved = AssetDatabase.LoadAssetAtPath<Material>(path);
+            Assert.AreEqual(0.25f, saved.GetFloat("_Glossiness"));
+            Assert.AreEqual(0.75f, saved.GetFloat("_Metallic"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Flatten_BindsParentIdentity(bool replaceParent)
+        {
+            var path = _tempAssetDir + "/variant.mat";
+            var parent = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(parent, _tempAssetDir + "/parent.mat");
+            var variant = new Material(parent) { parent = parent };
+            AssetDatabase.CreateAsset(variant, path);
+            var args = new JObject { ["assetPath"] = path, ["preview"] = true };
+            var preview = (VRCForgeToolResult)UnityMaterialVariantFlattenTool.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            args["previewParentGuid"] = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(parent));
+            args["expectedGuid"] = AssetDatabase.AssetPathToGUID(path);
+            if (replaceParent)
+            {
+                var other = new Material(parent.shader);
+                AssetDatabase.CreateAsset(other, _tempAssetDir + "/other.mat");
+                variant.parent = other;
+                EditorUtility.SetDirty(variant);
+            }
+            else
+            {
+                parent.SetFloat("_Metallic", 0.75f);
+                EditorUtility.SetDirty(parent);
+            }
+            args["preview"] = false;
+            var result = (VRCForgeToolResult)UnityMaterialVariantFlattenTool.HandleCommand(args);
+            if (replaceParent)
+            {
+                Assert.AreEqual("target_changed", JObject.FromObject(result.Payload).Value<string>("reason"));
+                Assert.AreEqual("other", variant.parent.name);
+                return;
+            }
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            Assert.IsNull(variant.parent);
+            Assert.AreEqual(0.75f, variant.GetFloat("_Metallic"));
+            Assert.IsTrue(EditorUtility.IsDirty(parent));
+        }
+
+        [Test]
+        public void Relocate_UsesSourceGuidAfterMaterialEdit()
+        {
+            const string from = "Assets/VRCForge/Generated";
+            const string to = "Assets/VRCForgeGenerated";
+            if (!AssetDatabase.IsValidFolder(from)) AssetDatabase.CreateFolder("Assets/VRCForge", "Generated");
+            var name = Guid.NewGuid().ToString("N") + ".mat";
+            var source = from + "/" + name;
+            var destination = to + "/" + name;
+            try
+            {
+                var material = new Material(Shader.Find("Standard"));
+                AssetDatabase.CreateAsset(material, source);
+                var guid = AssetDatabase.AssetPathToGUID(source);
+                var request = new JObject { ["expectedProjectPath"] = _projectRoot, ["preview"] = true,
+                    ["entries"] = new JArray(new JObject { ["sourceAssetPath"] = source,
+                        ["destinationAssetPath"] = destination, ["expectedGuid"] = guid }) };
+                var preview = (VRCForgeToolResult)RelocateGeneratedAssetsTool.HandleCommand(request);
+                Assert.IsTrue(preview.IsSuccessful, preview.Message);
+                material.SetFloat("_Metallic", 0.63f);
+                EditorUtility.SetDirty(material);
+                AssetDatabase.SaveAssetIfDirty(material);
+                request["preview"] = false;
+                var result = (VRCForgeToolResult)RelocateGeneratedAssetsTool.HandleCommand(request);
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                Assert.AreEqual(destination, AssetDatabase.GUIDToAssetPath(guid));
+                Assert.AreEqual(0.63f, AssetDatabase.LoadAssetAtPath<Material>(destination).GetFloat("_Metallic"));
+            }
+            finally { AssetDatabase.DeleteAsset(source); AssetDatabase.DeleteAsset(destination); }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BatchTexture_UsesOnlyTargetedValues(bool changeTarget)
+        {
+            var material = new Material(Shader.Find("Standard"));
+            var path = _tempAssetDir + "/M.mat";
+            var image = _tempAssetDir + "/T.asset";
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.CreateAsset(new Texture2D(2, 2), image);
+            var args = new JObject { ["expectedProjectPath"] = _projectRoot, ["preview"] = true, ["assignments"] = new JArray(
+                new JObject { ["materialAssetPath"] = path, ["propertyName"] = "_MainTex", ["textureAssetPath"] = image,
+                    ["textureScale"] = new JObject { ["x"] = 2f, ["y"] = 3f } }) };
+            var preview = (VRCForgeToolResult)MaterialTextureTool.HandleCommand(args);
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            args["previewAssignments"] = JObject.FromObject(preview.Payload)["assignments"];
+            args["preview"] = false;
+            material.SetTextureOffset("_MainTex", new Vector2(0.3f, 0.5f));
+            if (changeTarget) material.SetTextureScale("_MainTex", Vector2.zero);
+            EditorUtility.SetDirty(material);
+            var result = (VRCForgeToolResult)MaterialTextureTool.HandleCommand(args);
+            if (changeTarget)
+            {
+                Assert.IsFalse(result.IsSuccessful);
+                StringAssert.Contains("target_changed", JObject.FromObject(result).ToString());
+                Assert.AreEqual(Vector2.zero, material.GetTextureScale("_MainTex"));
+                Assert.IsNull(material.GetTexture("_MainTex"));
+            }
+            else
+            {
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                Assert.AreEqual(new Vector2(2f, 3f), material.GetTextureScale("_MainTex"));
+                Assert.AreEqual(image, AssetDatabase.GetAssetPath(material.GetTexture("_MainTex")));
+            }
+            Assert.AreEqual(new Vector2(0.3f, 0.5f), material.GetTextureOffset("_MainTex"));
+        }
+
+        [Test]
+        public void MaterialRecovery_RestoresUnsavedQueueWithoutResaving()
+        {
+            var path = _tempAssetDir + "/Dirty.mat";
+            var material = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(material, path);
+            var disk = File.ReadAllBytes(path);
+            material.renderQueue = 2401;
+            EditorUtility.SetDirty(material);
+            var before = MaterialShaderTool.CaptureDirtyMaterial(material);
+            material.renderQueue = 2650;
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            Assert.IsTrue(MaterialShaderTool.RestoreDirtyMaterial(material, before));
+            Assert.AreEqual(2401, material.renderQueue);
+            Assert.IsTrue(EditorUtility.IsDirty(material));
+            CollectionAssert.AreEqual(disk, File.ReadAllBytes(path));
+        }
+
+        [Test]
+        public void CurveRecovery_RestoresUserDirtyCurveAndOriginalDisk()
+        {
+            var path = _tempAssetDir + "/Rollback.anim";
+            var clip = new AnimationClip();
+            AssetDatabase.CreateAsset(clip, path);
+            var binding = EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalPosition.x");
+            AnimationUtility.SetEditorCurve(clip, binding, AnimationCurve.Constant(0, 1, 1));
+            AssetDatabase.SaveAssetIfDirty(clip);
+            var originalDisk = File.ReadAllBytes(path);
+            AnimationUtility.SetEditorCurve(clip, binding, AnimationCurve.Constant(0, 1, 5));
+            EditorUtility.SetDirty(clip);
+            var recovery = new WriteAnimationCurveTool.AssetEditRecovery();
+            recovery.Capture(path);
+            recovery.Begin();
+            Undo.RegisterCompleteObjectUndo(clip, "Test curve write");
+            AnimationUtility.SetEditorCurve(clip, binding, AnimationCurve.Constant(0, 1, 3));
+            AssetDatabase.SaveAssetIfDirty(clip);
+            Assert.IsTrue(recovery.Restore());
+            CollectionAssert.AreEqual(originalDisk, File.ReadAllBytes(path));
+            var restored = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
+            Assert.AreEqual(5, AnimationUtility.GetEditorCurve(restored, binding).Evaluate(0));
+            Assert.IsTrue(EditorUtility.IsDirty(restored));
+        }
+
+        [Test]
+        public void CarbonFx_UsesLiveDirtyController()
+        {
+            var path = _tempAssetDir + "/Fx.controller";
+            var controller = UnityEditor.Animations.AnimatorController.CreateAnimatorControllerAtPath(path);
+            var machine = controller.layers[0].stateMachine;
+            machine.AddState("Idle");
+            AssetDatabase.SaveAssets();
+            machine.AddState("UserEdit");
+            EditorUtility.SetDirty(machine);
+            var args = new JObject { ["controllerPath"] = path, ["edits"] = new JArray(new JObject {
+                ["action"] = "update_state", ["layerName"] = controller.layers[0].name,
+                ["stateName"] = "Idle", ["speed"] = 2f }) };
+            var result = (VRCForgeToolResult)UnityFxAnimatorBatch.HandleCommand(args);
+            Assert.IsTrue(result.IsSuccessful, result.Message);
+            var states = AssetDatabase.LoadAssetAtPath<UnityEditor.Animations.AnimatorController>(path).layers[0].stateMachine.states;
+            Assert.IsTrue(Array.Exists(states, row => row.state.name == "UserEdit"));
+            Assert.IsTrue(Array.Exists(states, row => row.state.name == "Idle" && row.state.speed == 2f));
+        }
+
+        [Test]
+        public void CarbonTexture_UsesPreviewGuidAndCurrentPixels()
+        {
+            var source = _tempAssetDir + "/Source.png";
+            var output = _tempAssetDir + "/Output.png";
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                tex.SetPixels(new[] { Color.white, Color.white, Color.white, Color.white });
+                tex.Apply();
+                File.WriteAllBytes(source, tex.EncodeToPNG());
+                AssetDatabase.ImportAsset(source);
+                var args = new JObject { ["sourceTexturePath"] = source, ["targetTexturePath"] = output,
+                    ["preview"] = true, ["region"] = new JArray(0, 0, 1, 1), ["red"] = 255, ["green"] = 0,
+                    ["blue"] = 0, ["alpha"] = 255, ["opacity"] = 1, ["featherPixels"] = 0 };
+                var preview = (VRCForgeToolResult)TexturePatchTool.HandleCommand(args);
+                Assert.IsTrue(preview.IsSuccessful, preview.Message);
+                var data = JObject.FromObject(preview.Payload);
+                Assert.IsNull(data["sourceFileHash"]);
+                args["previewSourceGuid"] = data["sourceTextureGuid"];
+                tex.SetPixel(1, 1, Color.green);
+                tex.Apply();
+                File.WriteAllBytes(source, tex.EncodeToPNG());
+                AssetDatabase.ImportAsset(source);
+                args["preview"] = false;
+                var result = (VRCForgeToolResult)TexturePatchTool.HandleCommand(args);
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                tex.LoadImage(File.ReadAllBytes(output));
+                Assert.AreEqual((Color32)Color.green, (Color32)tex.GetPixel(1, 1));
+                Assert.AreEqual((Color32)Color.red, (Color32)tex.GetPixel(0, 0));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(tex); }
+        }
+
+        [Test]
+        public void ProjectCopy_ReadsCurrentSourceByGuid()
+        {
+            var path = _tempAssetDir + "/source.anim";
+            var clip = new AnimationClip();
+            AssetDatabase.CreateAsset(clip, path);
+            var destination = "Assets/VRCForgeGenerated/" + Guid.NewGuid().ToString("N") + ".anim";
+            try
+            {
+                var args = new JObject { ["sourceAssetPath"] = path, ["destinationAssetPath"] = destination, ["preview"] = true };
+                var preview = (VRCForgeToolResult)DuplicateProjectAssetTool.HandleCommand(args);
+                Assert.IsTrue(preview.IsSuccessful, preview.Message);
+                var source = JObject.FromObject(preview.Payload)["source"];
+                Assert.IsNull(source["objectLayoutDigest"]);
+                Assert.IsNull(source["fileDigest"]);
+                args["expectedSourceGuid"] = source["guid"];
+                args["preview"] = false;
+                var binding = EditorCurveBinding.FloatCurve("", typeof(Transform), "m_LocalPosition.x");
+                AnimationUtility.SetEditorCurve(clip, binding, AnimationCurve.Constant(0, 1, 6));
+                AssetDatabase.SaveAssetIfDirty(clip);
+                var result = (VRCForgeToolResult)DuplicateProjectAssetTool.HandleCommand(args);
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                var copied = AssetDatabase.LoadAssetAtPath<AnimationClip>(destination);
+                Assert.AreEqual(6, AnimationUtility.GetEditorCurve(copied, binding).Evaluate(0));
+                Assert.AreNotEqual(AssetDatabase.AssetPathToGUID(path), AssetDatabase.AssetPathToGUID(destination));
+            }
+            finally { AssetDatabase.DeleteAsset(destination); }
+        }
+
         [TestCase("source")]
         [TestCase("weight")]
         [TestCase("unrelated")]

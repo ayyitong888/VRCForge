@@ -476,6 +476,7 @@ def test_preparer_seals_direct_unitypackage_and_refresh(tmp_path: Path, monkeypa
         },
     )
     assert calls[1][0] == "vrc_refresh_asset_database"
+    assert "planSha256" not in prepared[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY]["evidence"]
 
 
 def test_prepared_outfit_risk_uses_frozen_effects_not_script_presence(tmp_path: Path) -> None:

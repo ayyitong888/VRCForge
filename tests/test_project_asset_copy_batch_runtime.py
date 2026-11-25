@@ -48,7 +48,7 @@ namespace UnityEditor {
   internal static Type GetMainAssetTypeAtPath(string p)=>p=="dest2"&&Drift=="type"?typeof(int):typeof(string);
  }
 }
-namespace VRCForge.Core.MCP {static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload);
+namespace VRCForge.Core.MCP {static class VRCForgeToolResult { public static object TargetChanged(string message,string phase)=>new JObject{["mutationStarted"]=false,["verified"]=false,["phase"]=phase}; public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>FailedWithCode(code,message,payload); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>FailedWithCode(message,message,payload);
  internal static object Completed(string s,object p)=>JObject.FromObject(p);
  internal static object FailedWithCode(string c,string s,object p)=>JObject.FromObject(p);
 }}
@@ -77,7 +77,7 @@ namespace VRCForge.Editor {
   }
   internal static string NormalizeSourcePath(string p)=>p;
   internal static string NormalizeDestinationPath(string p)=>p;
-  internal static ProjectAssetCopySnapshot BuildSnapshot(string s,string d){if(d=="invalid"||SceneObjectCopyCore.AssetOrMetaExists(d))throw new InvalidOperationException("invalid target");return new ProjectAssetCopySnapshot{SourcePath=s,DestinationPath=d,SourceObjectLayoutDigest=ComputeObjectLayoutDigest(s),PreviewDigest=d.PadRight(64,'0'),MissingFolders=d=="missing-parent"?new[]{"parent"}:new string[0]};}
+  internal static ProjectAssetCopySnapshot BuildSnapshot(string s,string d){if(d=="invalid"||SceneObjectCopyCore.AssetOrMetaExists(d))throw new InvalidOperationException("invalid target");return new ProjectAssetCopySnapshot{SourcePath=s,DestinationPath=d,PreviewDigest=d.PadRight(64,'0'),MissingFolders=d=="missing-parent"?new[]{"parent"}:new string[0]};}
   internal static void VerifySnapshotCurrent(ProjectAssetCopySnapshot s){BuildSnapshot(s.SourcePath,s.DestinationPath);}
   internal static StableAssetEvidence ReadCreatedEvidenceWithRetry(string p){var e=SceneObjectCopyCore.Files[p];return new StableAssetEvidence(e.Guid){File=new StableFileEvidence{Digest=e.File.Digest,Identity=e.File.Identity,LinkCount=e.File.LinkCount,Length=e.File.Length},Meta=new StableFileEvidence{Digest=e.Meta.Digest,Identity=e.Meta.Identity,LinkCount=e.Meta.LinkCount,Length=e.Meta.Length}};}
   // PRODUCTION_LAYOUT_DIGEST
@@ -97,7 +97,7 @@ namespace VRCForge.Editor {
   static void Check(bool b,string name){Console.WriteLine((b?"PASS ":"FAIL ")+name);if(!b)failures++;}
   static void Reset(){SceneObjectCopyCore.Files.Clear();UnityEditor.AssetDatabase.Count=0;UnityEditor.AssetDatabase.FailAt=0;UnityEditor.AssetDatabase.Saves=0;UnityEditor.AssetDatabase.GlobalSaves=0;UnityEditor.AssetDatabase.UnrelatedDirty=true;System.IO.File.WriteAllText(UnityEditor.AssetDatabase.UnrelatedPath,"original disk material");UnityEditor.AssetDatabase.SaveFails=false;UnityEditor.AssetDatabase.UnknownOnFailure=false;UnityEditor.AssetDatabase.Drift="";UnityEditor.AssetDatabase.LayoutMode="";}
   static JObject Request(string last="dest2")=>new JObject{["copies"]=new JArray(new JObject{["sourceAssetPath"]="source",["destinationAssetPath"]="dest1"},new JObject{["sourceAssetPath"]="source",["destinationAssetPath"]=last}),["preview"]=true};
-  static JObject Seal(JObject q){var p=(JObject)UnityProjectAssetCopyBatch.HandleCommand(q);q["preview"]=false;q["expectedProjectPath"]="project";q["expectedPreviewDigest"]=p["previewDigest"];q["expectedCopies"]=p["copies"];return q;}
+  static JObject Seal(JObject q){var p=(JObject)UnityProjectAssetCopyBatch.HandleCommand(q);q["preview"]=false;q["expectedProjectPath"]="project";q["expectedCopies"]=p["copies"];return q;}
   static JObject Run(JObject q)=>(JObject)UnityProjectAssetCopyBatch.HandleCommand(q);
   public static int Main(string[] args){
    UnityEditor.AssetDatabase.UnrelatedPath=System.IO.Path.Combine(args[0],"unrelated.mat");
@@ -107,13 +107,17 @@ namespace VRCForge.Editor {
    Check(UnityEditor.AssetDatabase.GlobalSaves==0&&UnityEditor.AssetDatabase.Saves==1&&UnityEditor.AssetDatabase.UnrelatedDirty&&System.IO.File.ReadAllText(UnityEditor.AssetDatabase.UnrelatedPath)=="original disk material","single saves only copied target and preserves unrelated dirty material");
    Reset();result=Run(Request("invalid"));Check(!result["mutationStarted"].Value<bool>()&&UnityEditor.AssetDatabase.Count==0,"invalid final preflight zero copy");
    Reset();result=Run(Request("missing-parent"));Check(!result["mutationStarted"].Value<bool>(),"missing parent rejected");
-   Reset();var q=Seal(Request());q["expectedPreviewDigest"]="stale";result=Run(q);Check(!result["mutationStarted"].Value<bool>(),"stale preview zero mutation");
+   Reset();var q=Seal(Request());q["expectedCopies"][0]["source"]=new JObject{["guid"]="other"};result=Run(q);Check(!result["mutationStarted"].Value<bool>(),"stale preview zero mutation");
    Reset();q=Seal(Request());SceneObjectCopyCore.Files["dest2"]=new StableAssetEvidence("user");result=Run(q);Check(!result["mutationStarted"].Value<bool>()&&SceneObjectCopyCore.Files.Count==1,"occupied final target preserved");
    Reset();q=Seal(Request());UnityEditor.AssetDatabase.FailAt=2;result=Run(q);Check(result["restored"].Value<bool>()&&SceneObjectCopyCore.Files.Count==0,"second native copy fails restores first");
    Reset();q=Seal(Request());UnityEditor.AssetDatabase.SaveFails=true;result=Run(q);Check(result["restored"].Value<bool>()&&SceneObjectCopyCore.Files.Count==0,"save failure restores all copies");
    Reset();q=Seal(Request());UnityEditor.AssetDatabase.FailAt=2;UnityEditor.AssetDatabase.UnknownOnFailure=true;result=Run(q);Check(result["checkpointRecoveryRequired"].Value<bool>()&&SceneObjectCopyCore.Files.Count==1&&SceneObjectCopyCore.Files.ContainsKey("dest2"),"unknown partial copy preserved prior owned cleaned");
    Reset();var evidence=new StableAssetEvidence("own");SceneObjectCopyCore.Files["first"]=evidence;SceneObjectCopyCore.Files["last"]=new StableAssetEvidence("user");Check(!UnityProjectAssetCopyBatch.CleanupOwned(new[]{"first","last"},new Dictionary<string,StableAssetEvidence>{{"first",evidence},{"last",new StableAssetEvidence("old")}})&&SceneObjectCopyCore.Files.Count==1,"changed final does not stop prior cleanup");
-   foreach(var drift in new[]{"layout","type","file","meta","guid"}){
+   Reset();q=Seal(Request());UnityEditor.AssetDatabase.Drift="layout";result=Run(q);
+   Check(result["verified"].Value<bool>(),"layout change permits copy");
+   Check(SceneObjectCopyCore.Files.Count==2,"both destinations still exist");
+   Check(SceneObjectCopyCore.Files["dest1"].Guid!=SceneObjectCopyCore.Files["dest2"].Guid,"both destination identities are independent");
+   foreach(var drift in new[]{"type","file","meta","guid"}){
     Reset();q=Seal(Request());UnityEditor.AssetDatabase.Drift=drift;result=Run(q);
     var d=result["failureDetails"] as JObject;
     Check(d!=null&&d["rowIndex"].Value<int>()==1&&d["sourceAssetPath"].Value<string>()=="source"&&d["destinationAssetPath"].Value<string>()=="dest2"&&d["failedPredicates"] is JArray&&d["expected"] is JObject&&d["actual"] is JObject,"diagnostic row and evidence "+drift);
@@ -124,7 +128,7 @@ namespace VRCForge.Editor {
     Check(result["restored"].Value<bool>()==!changed&&result["checkpointRecoveryRequired"].Value<bool>()==changed&&result["attemptedPaths"].Count()==2&&SceneObjectCopyCore.Files.Count==(changed?1:0),"ownership cleanup unchanged "+drift);
    }
    Reset();UnityEditor.AssetDatabase.LayoutMode="importlog";result=Run(Seal(Request()));Check(result["verified"].Value<bool>()&&SceneObjectCopyCore.Files.Count==2,"importer diagnostic absence does not reject authoring copy");
-   foreach(var mode in new[]{"missing-real","same-name-user"}){Reset();UnityEditor.AssetDatabase.LayoutMode=mode;result=Run(Seal(Request()));Check(!result["verified"].Value<bool>()&&result["restored"].Value<bool>()&&SceneObjectCopyCore.Files.Count==0,"missing authoring object rejected and zero artifacts "+mode);}
+   foreach(var mode in new[]{"missing-real","same-name-user"}){Reset();UnityEditor.AssetDatabase.LayoutMode=mode;result=Run(Seal(Request()));Check(result["verified"].Value<bool>()&&SceneObjectCopyCore.Files.Count==2,"independent copies survive source layout changes "+mode);}
    Reset();UnityEditor.AssetDatabase.LayoutMode="multisub";result=Run(Seal(Request()));Check(result["verified"].Value<bool>()&&SceneObjectCopyCore.Files.Count==2,"multiple real subassets retain order-independent layout");
    return failures==0?0:1;
   }
@@ -134,10 +138,6 @@ namespace VRCForge.Editor {
     core=(ROOT/"Assets/VRCForge/Editor/SceneObjectCopyCore.cs").read_text(encoding="utf-8")
     seam=seam.replace("// PRODUCTION_EVIDENCE_MATCHERS",method(core,"internal static bool StableAssetEvidenceMatches(")+method(core,"private static bool StableFileEvidenceMatches("))
     copy=(ROOT/"Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs").read_text(encoding="utf-8")
-    layout=method(copy,"internal static string ComputeObjectLayoutDigest(")
-    if "internal static bool IsCopyLayoutObject(" in copy:
-        layout+=method(copy,"internal static bool IsCopyLayoutObject(")
-    seam=seam.replace("// PRODUCTION_LAYOUT_DIGEST",layout)
     seam=seam.replace("// PRODUCTION_SINGLE_APPLY",method(copy,"private static object Apply("))
     program="using System.Globalization;\nusing System.IO;\n"+source+seam
     cs=tmp_path/"Probe.cs";cs.write_text(program,encoding="utf-8");dll=tmp_path/"Probe.dll"

@@ -280,10 +280,7 @@ def _plan_rows(rows, plan):
         _require(isinstance(evidence,dict) and all(evidence.get(k) == v for k,v in row.items()), 'Texture plan changed an ordered request.')
         for key in ('materialAssetGuid','textureAssetGuid','afterTextureAssetGuid'):
             _hex(evidence.get(key), _GUID, key)
-        for key in ('materialFileDigestBefore','materialMetaDigest','materialStateDigest'):
-            _hex(evidence.get(key), _DIGEST, key)
         _local_id(evidence.get('textureLocalId'))
-        _require(bool(evidence.get('shaderDependencyHash')), 'Shader identity missing.')
         _require(evidence.get('afterTextureAssetGuid') == evidence['textureAssetGuid'] and evidence.get('afterTextureAssetPath') == row['textureAssetPath'], 'Texture plan destination differs.')
         before = _optional_asset_path(evidence.get('beforeTextureAssetPath'), 'beforeTextureAssetPath')
         if before: _hex(evidence.get('beforeTextureAssetGuid'), _GUID, 'beforeTextureAssetGuid')
@@ -309,17 +306,14 @@ def _bind_batch(wrapper, args, payload):
     project = _project_path(wrapper.get('projectPath'))
     _require(os.path.normcase(project) == os.path.normcase(_project_path(result.get('projectPath'))), 'Texture batch project differs.')
     plan = {'assignments':_plan_rows(rows, result.get('assignments'))}
-    _require(args.get('expectedBatchPlan', plan) == plan, 'Explicit texture plan differs.')
-    canonical = deepcopy(wrapper); canonical['arguments'] = {'assignments':rows,'expectedBatchPlan':plan,'expectedProjectPath':project,'preview':False}
+    canonical = deepcopy(wrapper); canonical['arguments'] = {'assignments':rows,'previewAssignments':plan['assignments'],'expectedProjectPath':project,'preview':False}
     _batch_rows(canonical['arguments'])
     return canonical, {'schema':APPROVAL_PREVIEW_SCHEMA,'batch':True,'projectPath':project,'assignments':deepcopy(plan['assignments']),'rollbackRequired':True}
 
 
 def _validate_batch(args, payload):
     rows = _batch_rows(args); result = _mapping(payload, 'texture batch result'); _batch_flags(result,False)
-    plan = _mapping(args.get('expectedBatchPlan'), 'sealed texture plan')
-    expected = _plan_rows(rows,plan.get('assignments'))
-    _require(result.get('assignments') == expected, 'Texture apply differs from sealed plan.')
+    expected = _plan_rows(rows, args.get('previewAssignments'))
     _require(os.path.normcase(_project_path(result.get('projectPath'))) == os.path.normcase(_project_path(args.get('expectedProjectPath'))), 'Texture batch project differs.')
     actual = result.get('readback')
     _require(isinstance(actual,list) and len(actual) == len(expected), 'Texture readback count differs.')
@@ -328,12 +322,13 @@ def _validate_batch(args, payload):
     _require(result.get('changed') is changed and result.get('saved') is changed and result.get('mutationStarted') is changed and result.get('commitState') == ('committed' if changed else 'no_change'), 'Texture commit state differs.')
     for before, after in zip(expected, actual):
         _require(isinstance(after,dict), 'Texture readback missing.')
-        for key in ('materialAssetPath','materialAssetGuid','materialMetaDigest','propertyName','afterTextureAssetPath','afterTextureAssetGuid','textureLocalId'):
+        for key in ('materialAssetPath','materialAssetGuid','propertyName','afterTextureAssetPath','afterTextureAssetGuid','textureLocalId'):
             _require(after.get(key) == before[key], 'Texture persisted identity differs: '+key)
         if any(key in before for key in _TRANSFORMS):
             for name in ('Scale', 'Offset'):
+                if 'texture' + name not in before:
+                    continue
                 key = 'afterTexture' + name
                 _require(_vector2(after.get(key), key) == _vector2(before.get(key), key), 'Texture persisted transform differs: ' + key)
         _hex(after.get('materialFileDigestAfter'), _DIGEST, 'materialFileDigestAfter')
-        _hex(after.get('materialStateDigest'), _DIGEST, 'materialStateDigest')
     return deepcopy(result)

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from copy import deepcopy
@@ -15,7 +14,6 @@ OPERATION = "duplicate_project_asset"
 GENERATED_ROOT = "Assets/VRCForgeGenerated"
 ANCHOR_ROOT = "Assets"
 _LEGACY_GENERATED_ROOT = "Assets/VRCForge/Generated"
-PREVIEW_DIGEST_SCHEMA = "vrcforge.project_asset_copy_preview.v2"
 
 _HEX_32 = re.compile(r"^[0-9a-f]{32}$")
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
@@ -100,7 +98,6 @@ def bind_authoritative_preview(
     if PurePosixPath(requested_source).suffix.lower() != PurePosixPath(requested_destination).suffix.lower():
         raise ProjectAssetCopyError("Source and destination extensions must match.")
 
-    preview_digest = str(result.get("previewDigest") or "")
 
     canonical_arguments = {
         "sourceAssetPath": source["assetPath"],
@@ -143,7 +140,6 @@ def bind_authoritative_preview(
         "createNew": True,
         "overwrite": False,
         "rollbackRequired": True,
-        "previewDigest": preview_digest,
     }
     return canonical, approval
 
@@ -190,10 +186,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         raise ProjectAssetCopyError("Project asset copy apply main asset type changed.")
     if target.get("generatedRootPath") != GENERATED_ROOT:
         raise ProjectAssetCopyError("Project asset copy apply generated root changed.")
-    if target.get("objectLayoutDigest") != source["objectLayoutDigest"]:
-        raise ProjectAssetCopyError("Project asset copy apply Unity object layout changed.")
-    if not isinstance(target.get("bytesIdenticalToSource"), bool):
-        raise ProjectAssetCopyError("Project asset copy apply byte-identity evidence is invalid.")
     if target.get("createNew") is not True or target.get("readbackVerified") is not True:
         raise ProjectAssetCopyError("Project asset copy apply readback is invalid.")
     created_root = target.get("generatedRootCreated")
@@ -208,42 +200,6 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
     return deepcopy(result)
 
 
-def compute_preview_digest(payload: dict[str, Any]) -> str:
-    value = _dict(payload, "project asset copy preview")
-    source = _dict(value.get("source"), "project asset copy preview source")
-    target = _dict(value.get("target"), "project asset copy preview target")
-    fields = (
-        PREVIEW_DIGEST_SCHEMA,
-        value.get("schema"),
-        value.get("operation"),
-        source.get("assetPath"),
-        source.get("guid"),
-        source.get("fileDigest"),
-        source.get("fileIdentity"),
-        source.get("metaDigest"),
-        source.get("metaIdentity"),
-        source.get("mainAssetType"),
-        source.get("objectLayoutDigest"),
-        target.get("assetPath"),
-        target.get("generatedRootPath"),
-        "true" if target.get("generatedRootExists") is True else "false",
-        target.get("generatedRootGuid"),
-        target.get("generatedRootIdentity"),
-        target.get("anchorFolderPath"),
-        target.get("anchorFolderGuid"),
-        target.get("anchorFolderIdentity"),
-        target.get("parentFolderPath"),
-        target.get("parentFolderGuid"),
-        target.get("parentFolderIdentity"),
-        "destination_absent",
-    )
-    creation = target.get("folderCreation")
-    if creation:
-        fields += ("folder_creation", creation.get("ancestorPath"), creation.get("ancestorGuid"), creation.get("ancestorIdentity"), *creation.get("paths", []))
-    framed = "".join(f"{len(str(item or ''))}:{str(item or '')}" for item in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
-
-
 def _source(value: Any) -> dict[str, Any]:
     source = _dict(value, "project asset copy source")
     path = _source_path(source.get("assetPath"))
@@ -252,16 +208,9 @@ def _source(value: Any) -> dict[str, Any]:
     return {
         "assetPath": path,
         "guid": _hex(source.get("guid"), "source.guid", _HEX_32),
-        "fileDigest": _hex(source.get("fileDigest"), "source.fileDigest", _HEX_64),
         "fileIdentity": _hex(source.get("fileIdentity"), "source.fileIdentity", _HEX_64),
-        "metaDigest": _hex(source.get("metaDigest"), "source.metaDigest", _HEX_64),
         "metaIdentity": _hex(source.get("metaIdentity"), "source.metaIdentity", _HEX_64),
         "mainAssetType": _text(source.get("mainAssetType"), "source.mainAssetType", 512),
-        "objectLayoutDigest": _hex(
-            source.get("objectLayoutDigest"),
-            "source.objectLayoutDigest",
-            _HEX_64,
-        ),
         **({"unchanged": source.get("unchanged")} if "unchanged" in source else {}),
     }
 
@@ -460,10 +409,6 @@ def _batch_size(value: Any) -> None:
         raise ProjectAssetCopyError("Sealed copy batch exceeds 512 KiB.")
 
 
-def _batch_digest(previews: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(("vrcforge.project_asset_copy_batch.v1:" + "".join(_hex(row.get("previewDigest"), "row previewDigest", _HEX_64) for row in previews)).encode("utf-8")).hexdigest()
-
-
 def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     rows = _batch_rows(nested)
     result = _dict(payload, "batch copy preview")
@@ -478,7 +423,6 @@ def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -
         _, approval = bind_authoritative_preview({"toolName": TOOL_NAME, "projectPath": project, "arguments": row}, preview)
         if not approval["target"]["generatedRootExists"] or approval["target"].get("folderCreation"):
             raise ProjectAssetCopyError("Every batch destination parent must already exist.")
-    digest = _batch_digest(previews)
     arguments = {"copies": rows, "preview": False, "overwrite": False, "expectedProjectPath": project, "expectedCopies": deepcopy(previews)}
     for envelope in (wrapper, nested, wrapper.get("params")):
         if isinstance(envelope, dict):
@@ -488,7 +432,7 @@ def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -
     _batch_size(arguments)
     _batch_size(result)
     canonical = deepcopy(wrapper); canonical.pop("params", None); canonical["arguments"] = arguments
-    return canonical, {"schema": APPROVAL_SCHEMA, "toolName": TOOL_NAME, "operation": OPERATION, "batch": True, "copies": deepcopy(previews), "previewDigest": digest, "mutationCount": len(rows), "overwrite": False, "createNew": True, "rollbackRequired": True}
+    return canonical, {"schema": APPROVAL_SCHEMA, "toolName": TOOL_NAME, "operation": OPERATION, "batch": True, "copies": deepcopy(previews), "mutationCount": len(rows), "overwrite": False, "createNew": True, "rollbackRequired": True}
 
 
 def _validate_batch_apply(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:

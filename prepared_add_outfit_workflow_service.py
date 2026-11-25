@@ -144,16 +144,11 @@ def _wardrobe_candidate_parameter_names(scan_payload: dict[str, Any]) -> list[st
 
 def select_add_outfit_wardrobe(
     scan: dict[str, Any], parameter_name: str, explicit: bool
-) -> tuple[dict[str, Any], str, int]:
+) -> tuple[dict[str, Any], int]:
     if scan.get("ok") is not True:
         raise RuntimeError(
             scan.get("error") or "Wardrobe scan failed during Add Outfit preparation."
         )
-    fingerprint = str(scan.get("fingerprint") or "").strip().lower()
-    if len(fingerprint) != 64 or any(
-        character not in "0123456789abcdef" for character in fingerprint
-    ):
-        raise RuntimeError("Wardrobe scan fingerprint is invalid.")
     wardrobes = [
         item for item in (scan.get("wardrobes") or []) if isinstance(item, dict)
     ]
@@ -199,7 +194,7 @@ def select_add_outfit_wardrobe(
         if isinstance(item, dict) and item.get("value") is not None
     ]
     assigned_value = (max(values) if values else 0) + 1
-    return copy.deepcopy(selected), fingerprint, assigned_value
+    return copy.deepcopy(selected), assigned_value
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,13 +340,12 @@ class PreparedAddOutfitStateBuilder:
         )
         parameter_name, parameter_explicit = _workflow_parameter_name(normalized)
         selected_wardrobe: dict[str, Any] | None = None
-        wardrobe_fingerprint = ""
         assigned_value: int | None = None
         if manage_wardrobe:
             scan = self._ports.scan_wardrobe(
                 {**project_params, "avatarPath": avatar["gameObjectPath"]}
             )
-            selected_wardrobe, wardrobe_fingerprint, assigned_value = (
+            selected_wardrobe, assigned_value = (
                 select_add_outfit_wardrobe(
                     scan, parameter_name, parameter_explicit
                 )
@@ -478,7 +472,6 @@ class PreparedAddOutfitStateBuilder:
                 {
                     **project_params,
                     "expectedAssignedValue": assigned_value,
-                    "expectedWardrobeFingerprint": wardrobe_fingerprint,
                 }
             )
             if continuation_nonce:
@@ -492,7 +485,6 @@ class PreparedAddOutfitStateBuilder:
             "avatar": avatar,
             "parent": parent,
             "outfitPath": outfit_path,
-            "wardrobeFingerprint": wardrobe_fingerprint,
             "selectedWardrobe": selected_wardrobe,
             "assignedValue": assigned_value,
         }
@@ -520,7 +512,6 @@ class PreparedAddOutfitStateBuilder:
                 "manageWardrobe": manage_wardrobe,
                 "parameterName": parameter_name if manage_wardrobe else None,
                 "assignedValue": assigned_value,
-                "wardrobeFingerprint": wardrobe_fingerprint or None,
                 "steps": [
                     {"tool": tool, "write": True} for tool, _arguments in calls
                 ],
@@ -645,7 +636,6 @@ class PreparedAddOutfitApprovedWriteService:
                 int(settings.unity_mcp_timeout_seconds or 30), 300
             )
             instantiate_global_id = ""
-            wardrobe_receipt_fingerprint = ""
             writers = {
                 "vrc_instantiate_prefab": self._ports.instantiate,
                 "vrc_unpack_prefab": self._ports.unpack,
@@ -761,25 +751,6 @@ class PreparedAddOutfitApprovedWriteService:
                         payload,
                         "wardrobe",
                     )
-                    wardrobe_receipt_fingerprint = str(
-                        payload.get("wardrobeFingerprint") or ""
-                    ).strip().lower()
-                    if (
-                        len(wardrobe_receipt_fingerprint) != 64
-                        or any(
-                            character not in "0123456789abcdef"
-                            for character in wardrobe_receipt_fingerprint
-                        )
-                        or wardrobe_receipt_fingerprint
-                        == str(
-                            expected_arguments.get("expectedWardrobeFingerprint")
-                            or ""
-                        ).lower()
-                    ):
-                        raise RuntimeError(
-                            "Add Outfit wardrobe receipt fingerprint is not a valid "
-                            "post-write readback."
-                        )
                 steps.append(
                     {"tool": tool_name, "ok": True, "receipt": payload}
                 )
@@ -815,14 +786,6 @@ class PreparedAddOutfitApprovedWriteService:
                         "avatarPath": read_facts["avatar"]["gameObjectPath"],
                     }
                 )
-                if (
-                    str(scan.get("fingerprint") or "").strip().lower()
-                    != wardrobe_receipt_fingerprint
-                ):
-                    raise RuntimeError(
-                        "Add Outfit final wardrobe fingerprint did not match the Core "
-                        "write receipt."
-                    )
                 selected = next(
                     (
                         item

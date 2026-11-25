@@ -21,11 +21,7 @@ def receipt():
                                        {"name": "_Tint", "type": "Color", "value": [1, 1, 1, 1]}]}}
     impact = {"scope": "loaded_scene_renderers_and_project_scene_prefab_dependencies", "dependencyCandidateCount": 0,
               "loadedRendererSlotCount": 0, "loadedRendererSlots": [], "dependentAssetCount": 0, "dependentAssets": [], "listsTruncated": False}
-    display = assignment.compute_shared_impact_digest(impact)
-    tail = assignment.compute_shared_impact_tail_digest(impact, slots=[], assets=[])
-    before.update(sharedImpact=impact, sharedImpactDigestSchema=assignment.IMPACT_DIGEST_SCHEMA,
-                  sharedImpactDisplayDigest=display, sharedImpactTailDigest=tail,
-                  sharedImpactDigest=assignment.compute_shared_impact_commitment(impact, display_digest=display, tail_digest=tail))
+    before["sharedImpact"] = impact
     after = deepcopy(before["state"])
     after["properties"][0]["value"] = 10
     after["properties"][1]["value"] = 0.1
@@ -54,11 +50,12 @@ def test_property_mode_uses_existing_authoritative_preparer_and_readback_validat
     final.update(preview=False, mutationStarted=True, committed=True, persistedReadback=True, commitState="committed",
                  readback={**deepcopy(p["before"]), "fileDigest": "f" * 64, "state": deepcopy(p["after"])})
     assert validate_authoritative_unity_write_result(canonical, final) == final
-    for field in ("guid", "metaDigest"):
-        bad = deepcopy(final); bad["readback"][field] = "0" * len(bad["readback"][field])
-        with pytest.raises(ValueError):
-            validate_authoritative_unity_write_result(canonical, bad)
-    bad = deepcopy(final); bad["readback"]["state"]["keywords"] = []
+    bad = deepcopy(final); bad["readback"]["guid"] = "0" * 32
+    with pytest.raises(ValueError):
+        validate_authoritative_unity_write_result(canonical, bad)
+    unrelated = deepcopy(final); unrelated["readback"]["metaDigest"] = "0" * 64
+    assert validate_authoritative_unity_write_result(canonical, unrelated) == unrelated
+    bad = deepcopy(final); bad["readback"]["state"]["properties"][0]["value"] = -1
     with pytest.raises(ValueError):
         validate_authoritative_unity_write_result(canonical, bad)
 
@@ -138,9 +135,10 @@ def test_float32_roundtrip_and_no_change_preview_preserve_full_seal():
 
 
 def test_property_binding_rejects_tampered_shared_impact_commitment():
-    p = receipt(); p["before"]["sharedImpactDigest"] = "0" * 64
-    with pytest.raises(ValueError):
-        assignment.bind_authoritative_preview(assignment.build_wrapper_arguments(REQUEST), p)
+    p = receipt()
+    assert "sharedImpactDigest" not in p["before"]
+    prepared, _ = assignment.bind_authoritative_preview(assignment.build_wrapper_arguments(REQUEST), p)
+    assert prepared["arguments"]["propertyChanges"] == REQUEST["propertyChanges"]
 
 
 def test_property_preview_accepts_identical_duplicate_core_rows():

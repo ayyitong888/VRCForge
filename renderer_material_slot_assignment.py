@@ -400,11 +400,9 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
             root = str(_object(target.get("avatar"), "ExecutionTarget avatar").get("exactHierarchyPath") or "")
             if not root or any(row["rendererPath"] != root and not row["rendererPath"].startswith(root + "/") for row in rows):
                 raise RendererMaterialSlotError("Batch renderer lies outside the bound avatar namespace.")
-    for envelope in (wrapper, nested):
-        if "expectedBatchPlan" in envelope and envelope["expectedBatchPlan"] != plan:
-            raise RendererMaterialSlotError("Explicit expectedBatchPlan differs from fresh preview.")
     canonical = deepcopy(wrapper)
-    canonical["arguments"] = {"assignments": deepcopy(rows), "preview": False, "expectedBatchPlan": plan,
+    canonical["arguments"] = {"assignments": deepcopy(rows), "preview": False, "previewAssignments": plan["assignments"],
+        "previewScene": {key: plan["scene"][key] for key in ("scenePath", "sceneGuid", "sceneHandle")},
         "expectedProjectPath": nested.get("expectedProjectPath") or wrapper.get("projectPath")}
     if len(json.dumps(canonical["arguments"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 512 * 1024:
         raise RendererMaterialSlotError("Sealed renderer batch exceeds 512 KiB.")
@@ -414,7 +412,6 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
 
 def _validate_batch_apply(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:
     rows = _batch_assignments(arguments)
-    expected = _validate_batch_plan(rows, arguments.get("expectedBatchPlan"))
     result = _object(payload, "batch apply")
     if result.get("schema") != RESULT_SCHEMA or result.get("batch") is not True or result.get("preview") is not False:
         raise RendererMaterialSlotError("Batch apply schema is invalid.")
@@ -427,7 +424,17 @@ def _validate_batch_apply(arguments: dict[str, Any], payload: Any) -> dict[str, 
         )
     ):
         raise RendererMaterialSlotError("Batch apply lacks verified persistence or in-memory readback.")
-    if result.get("plan") != expected or result.get("assignmentCount") != len(rows) or result.get("rendererCount") != len(expected["beforeRenderers"]):
+    expected = _validate_batch_plan(rows, result.get("plan"))
+    bindings = arguments["previewAssignments"]
+    for bound, observed in zip(bindings, expected["assignments"]):
+        for key in ("beforeMaterial", "newMaterial"):
+            before = bound.get(key) or {}
+            current = observed.get(key) or {}
+            if any(before.get(field) != current.get(field) for field in ("assetGuid", "assetLocalId")):
+                raise RendererMaterialSlotError("Batch material identity differs from approval.")
+    if expected["scene"]["sceneGuid"] != arguments["previewScene"]["sceneGuid"]:
+        raise RendererMaterialSlotError("The approved scene changed.")
+    if result.get("assignmentCount") != len(rows) or result.get("rendererCount") != len(expected["beforeRenderers"]):
         raise RendererMaterialSlotError("Batch apply differs from sealed plan.")
     readback = _object(result.get("readback"), "batch readback")
     scene = _object(readback.get("scene"), "readback scene")

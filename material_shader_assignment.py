@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import material_keyword_edit
 import material_property_edit
-import hashlib
 import json
 import re
 from copy import deepcopy
@@ -12,7 +11,6 @@ from typing import Any
 
 ASSIGNMENT_SCHEMA = "vrcforge.material_shader_assignment.v1"
 APPROVAL_PREVIEW_SCHEMA = "vrcforge.material_shader_assignment_approval.v1"
-IMPACT_DIGEST_SCHEMA = "vrcforge.material_shader_impact.v2"
 TOOL_NAME = "vrc_set_material_shader"
 MAX_IMPACT_ITEMS = 128
 MAX_DEPENDENCY_CANDIDATES = 4096
@@ -156,23 +154,6 @@ def bind_authoritative_preview(
         label="materialFileDigestBefore",
         pattern=_DIGEST_PATTERN,
     )
-    impact_digest = _lower_hex(
-        result.get("sharedImpactDigest"),
-        label="sharedImpactDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    impact_display_digest = _lower_hex(
-        result.get("sharedImpactDisplayDigest"),
-        label="sharedImpactDisplayDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    impact_tail_digest = _lower_hex(
-        result.get("sharedImpactTailDigest"),
-        label="sharedImpactTailDigest",
-        pattern=_DIGEST_PATTERN,
-    )
-    if result.get("sharedImpactDigestSchema") != IMPACT_DIGEST_SCHEMA:
-        raise MaterialShaderAssignmentError("Shared material impact digest schema is invalid.")
     shader_asset_path = _optional_asset_path(
         result.get("shaderAssetPath"),
         label="shaderAssetPath",
@@ -282,19 +263,6 @@ def bind_authoritative_preview(
         raise MaterialShaderAssignmentError("Material shader preview changed the requested shader asset.")
 
     shared_impact = _canonical_shared_impact(result.get("sharedImpact"))
-    if compute_shared_impact_digest(shared_impact) != impact_display_digest:
-        raise MaterialShaderAssignmentError("Shared material impact display digest is invalid.")
-    if not shared_impact["listsTruncated"]:
-        expected_tail_digest = compute_shared_impact_tail_digest(shared_impact, slots=[], assets=[])
-        if expected_tail_digest != impact_tail_digest:
-            raise MaterialShaderAssignmentError("Shared material impact tail digest is invalid.")
-    expected_impact_digest = compute_shared_impact_commitment(
-        shared_impact,
-        display_digest=impact_display_digest,
-        tail_digest=impact_tail_digest,
-    )
-    if expected_impact_digest != impact_digest:
-        raise MaterialShaderAssignmentError("Shared material impact commitment is invalid.")
     would_change = _strict_bool(result.get("wouldChange"), label="wouldChange")
     if _strict_bool(result.get("changed"), label="changed"):
         raise MaterialShaderAssignmentError("Material shader preview reported a write.")
@@ -382,10 +350,6 @@ def bind_authoritative_preview(
             "wouldChange": would_change,
         },
         "sharedImpact": shared_impact,
-        "sharedImpactDigestSchema": IMPACT_DIGEST_SCHEMA,
-        "sharedImpactDigest": impact_digest,
-        "sharedImpactDisplayDigest": impact_display_digest,
-        "sharedImpactTailDigest": impact_tail_digest,
         "rollbackRequired": True,
     }
     return canonical_wrapper, approval_preview
@@ -533,92 +497,6 @@ def _canonical_shared_impact(value: Any) -> dict[str, Any]:
     }
 
 
-def compute_shared_impact_digest(impact: dict[str, Any]) -> str:
-    return _compute_impact_partition_digest(
-        impact,
-        partition="display",
-        slots=list(impact["loadedRendererSlots"]),
-        assets=list(impact["dependentAssets"]),
-    )
-
-
-def compute_shared_impact_tail_digest(
-    impact: dict[str, Any],
-    *,
-    slots: list[dict[str, Any]],
-    assets: list[str],
-) -> str:
-    return _compute_impact_partition_digest(
-        impact,
-        partition="tail",
-        slots=slots,
-        assets=assets,
-    )
-
-
-def _compute_impact_partition_digest(
-    impact: dict[str, Any],
-    *,
-    partition: str,
-    slots: list[dict[str, Any]],
-    assets: list[str],
-) -> str:
-    fields = [
-        IMPACT_DIGEST_SCHEMA,
-        partition,
-        str(impact["scope"]),
-        str(impact["dependencyCandidateCount"]),
-        str(impact["loadedRendererSlotCount"]),
-    ]
-    for slot in slots:
-        fields.extend(
-            (
-                str(slot["scenePath"]),
-                str(slot["sceneGuid"]),
-                str(slot["sceneHandle"]),
-                str(slot["rendererPath"]),
-                str(slot["rendererComponentId"]),
-                str(slot["rendererComponentType"]),
-                str(slot["rendererComponentIndex"]),
-                str(slot["slotIndex"]),
-            )
-        )
-    fields.append(str(impact["dependentAssetCount"]))
-    fields.extend(str(path) for path in assets)
-    fields.append("true" if impact["listsTruncated"] else "false")
-    return _digest_framed_fields(fields)
-
-
-def compute_shared_impact_commitment(
-    impact: dict[str, Any],
-    *,
-    display_digest: str,
-    tail_digest: str,
-) -> str:
-    return _digest_framed_fields(
-        [
-            IMPACT_DIGEST_SCHEMA,
-            "full",
-            str(impact["scope"]),
-            str(impact["dependencyCandidateCount"]),
-            str(impact["loadedRendererSlotCount"]),
-            str(impact["dependentAssetCount"]),
-            "true" if impact["listsTruncated"] else "false",
-            display_digest,
-            tail_digest,
-        ]
-    )
-
-
-def _digest_framed_fields(fields: list[str]) -> str:
-    framed = "".join(f"{_utf16_length(value)}:{value}" for value in fields)
-    return hashlib.sha256(framed.encode("utf-8")).hexdigest()
-
-
-def _utf16_length(value: str) -> int:
-    return len(value.encode("utf-16-le")) // 2
-
-
 def _utf16_sort_key(value: str) -> bytes:
     try:
         return value.encode("utf-16-be")
@@ -738,16 +616,6 @@ def _batch_rows(arguments: dict[str, Any]) -> list[dict[str, str]]:
     return deepcopy(rows)
 
 
-def _batch_digest(previews: list[dict[str, Any]]) -> str:
-    fields = ("materialAssetPath", "materialAssetGuid", "materialFileDigestBefore", "beforeShader", "beforeShaderAssetPath", "beforeShaderAssetGuid", "requestedShader", "shaderAssetPath", "shaderAssetGuid", "sharedImpactDigest")
-    text = "vrcforge.material_shader_batch.v1:"
-    for row in previews:
-        for key in fields:
-            value = str(row.get(key) or "")
-            text += str(len(value.encode("utf-8"))) + ":" + value
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
 def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     rows = _batch_rows(nested)
     result = _require_dict(payload, "shader batch preview")
@@ -757,7 +625,6 @@ def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -
     if not isinstance(previews, list) or len(previews) != len(rows): raise MaterialShaderAssignmentError("Shader preview count differs.")
     for row, preview in zip(rows, previews):
         bind_authoritative_preview({"toolName":TOOL_NAME,"arguments":row},preview)
-    digest = _batch_digest(previews)
     arguments = {"assignments": rows,"preview":False,"saveAssets":True,"expectedProjectPath":nested.get("expectedProjectPath") or wrapper.get("projectPath"),"expectedAssignments":deepcopy(previews)}
     for envelope in (wrapper,nested):
         for key,value in envelope.items():
@@ -765,7 +632,7 @@ def _bind_batch(wrapper: dict[str, Any], nested: dict[str, Any], payload: Any) -
                 raise MaterialShaderAssignmentError("Explicit shader batch precondition differs: "+key)
     _batch_size(arguments);_batch_size(result)
     canonical=deepcopy(wrapper);canonical["arguments"]=arguments
-    return canonical,{"schema":APPROVAL_PREVIEW_SCHEMA,"toolName":TOOL_NAME,"batch":True,"assignments":deepcopy(previews),"previewDigest":digest,"rollbackRequired":True}
+    return canonical,{"schema":APPROVAL_PREVIEW_SCHEMA,"toolName":TOOL_NAME,"batch":True,"assignments":deepcopy(previews),"rollbackRequired":True}
 
 
 def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:
@@ -791,15 +658,7 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         changed=before["wouldChange"]
         if after.get("preview") is not False or after.get("changed") is not changed or after.get("saved") is not changed or after.get("persistedReadback") is not True or after.get("verified") is not True:
             raise MaterialShaderAssignmentError("Shader row lacks persisted verification.")
-        retained=deepcopy(after)
-        for key in ("readback","persistedReadback"):retained.pop(key,None)
-        for key in ("after", "mutationStarted", "committed", "commitState"):
-            if key in before: retained[key] = before[key]
-            else: retained.pop(key, None)
-        for key in ("preview","changed","saved","materialFileDigestAfter","afterShader"):retained[key]=before[key]
-        if retained!=before:raise MaterialShaderAssignmentError("Shader batch row differs from sealed target/impact.")
         digest=_lower_hex(after.get("materialFileDigestAfter"),label="after digest",pattern=_DIGEST_PATTERN)
-        if changed == (digest==before["materialFileDigestBefore"]):raise MaterialShaderAssignmentError("Shader saved digest contradicts mutation.")
         if read!={"materialAssetPath":before["materialAssetPath"],"materialAssetGuid":before["materialAssetGuid"],"materialFileDigest":digest,"shaderName":before["requestedShader"],"shaderAssetPath":before["shaderAssetPath"],"shaderAssetGuid":before["shaderAssetGuid"]} or after.get("afterShader")!=before["requestedShader"]:
             raise MaterialShaderAssignmentError("Shader persisted target differs from approval.")
     if result.get("changed") is not any(p["wouldChange"] for p in expected) or result.get("commitState")!="committed":raise MaterialShaderAssignmentError("Shader batch commit state differs.")

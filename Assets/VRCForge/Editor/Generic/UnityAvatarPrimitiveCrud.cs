@@ -901,6 +901,7 @@ namespace VRCForge.Editor
         {
             private readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             private readonly Dictionary<string, string> metaDigests = new Dictionary<string, string>(StringComparer.Ordinal);
+            private readonly Dictionary<string, Dictionary<long, string>> dirtyObjects = new Dictionary<string, Dictionary<long, string>>(StringComparer.Ordinal);
             private readonly List<string> newFolders = new List<string>();
             private int undoGroup = -1;
 
@@ -915,8 +916,12 @@ namespace VRCForge.Editor
                     if (expectedClip?["exists"]?.Value<bool?>() == false)
                         throw new InvalidOperationException(SceneObjectCopyCore.SceneChangedAfterPreview);
                     var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "authoring pre-state",
-                        maxFileBytes: 64 * 1024 * 1024, captureFileBytes: bytes => files.Add(path, bytes),
-                        captureFileVersion: expectedClip != null);
+                        maxFileBytes: 64 * 1024 * 1024, captureFileBytes: bytes => files.Add(path, bytes));
+                    var dirty = new Dictionary<long, string>();
+                    foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(path))
+                        if (asset != null && EditorUtility.IsDirty(asset) && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string _, out long id))
+                            dirty.Add(id, EditorJsonUtility.ToJson(asset));
+                    if (dirty.Count > 0) dirtyObjects.Add(path, dirty);
                     metaDigests.Add(path, evidence.Meta.Digest);
                 }
                 else
@@ -973,6 +978,27 @@ namespace VRCForge.Editor
                         }
                         finally { if (File.Exists(temp)) File.Delete(temp); }
                         AssetDatabase.ImportAsset(entry.Key, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                        if (dirtyObjects.TryGetValue(entry.Key, out var dirty))
+                        {
+                            var reapplied = 0;
+                            foreach (var asset in AssetDatabase.LoadAllAssetsAtPath(entry.Key))
+                            {
+                                if (asset == null || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string _, out long id)
+                                    || !dirty.TryGetValue(id, out var json)) continue;
+                                EditorJsonUtility.FromJsonOverwrite(json, asset);
+                                EditorUtility.SetDirty(asset);
+                                var observed = JObject.Parse(EditorJsonUtility.ToJson(asset));
+                                var original = JObject.Parse(json);
+                                if (asset is AnimationClip)
+                                {
+                                    // Unity rebuilds this derived binding table when the clip is imported.
+                                    (observed["AnimationClip"] as JObject)?.Remove("m_ClipBindingConstant");
+                                    (original["AnimationClip"] as JObject)?.Remove("m_ClipBindingConstant");
+                                }
+                                if (JToken.DeepEquals(observed, original) && EditorUtility.IsDirty(asset)) reapplied++;
+                            }
+                            restored &= reapplied == dirty.Count;
+                        }
                         var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(entry.Key, "authoring compensation");
                         restored &= File.ReadAllBytes(absolute).SequenceEqual(entry.Value)
                             && evidence.Meta.Digest == metaDigests[entry.Key];
@@ -999,6 +1025,8 @@ namespace VRCForge.Editor
         internal static VRCForgeToolResult EditFailure(string code, Exception exception, bool mutationStarted,
             string phase, AssetEditRecovery recovery)
         {
+            if (!mutationStarted && exception.Message == SceneObjectCopyCore.SceneChangedAfterPreview)
+                return VRCForgeToolResult.TargetChanged(exception.Message);
             if (!mutationStarted)
                 return VRCForgeToolResult.RejectedBeforeMutation(code, exception.Message, "unity_core_tool", phase,
                     exception: exception);
@@ -1013,34 +1041,44 @@ namespace VRCForge.Editor
         }
 
         internal static JObject ObserveClipFile(JObject arguments, string path, AnimationClip clip, bool preview,
-            StableAssetEvidence previewEvidence = null)
+            JObject clipRequest = null)
         {
-            const string changedMessage = SceneObjectCopyCore.SceneChangedAfterPreview;
-            var expectedFiles = arguments["expectedClipFiles"] as JArray;
-            var expected = expectedFiles?.OfType<JObject>().SingleOrDefault(row => row["clipPath"]?.Value<string>() == path);
-            if (!preview && expectedFiles != null && expected == null)
-                throw new InvalidOperationException(changedMessage);
-            if (clip != null && EditorUtility.IsDirty(clip))
-                throw new InvalidOperationException(preview ? "Save or discard existing clip edits before preview." : changedMessage);
-            var exists = clip != null;
-            if (!preview && expected == null) return null;
-            if (expected != null && expected["exists"]?.Value<bool?>() != exists)
-                throw new InvalidOperationException(changedMessage);
-            if (!exists)
+            var targets = arguments["previewClips"] as JArray;
+            if (!preview && targets == null) return null;
+            var current = new JObject { ["clipPath"] = path, ["exists"] = clip != null };
+            if (clip != null)
             {
-                if (SceneObjectCopyCore.AssetOrMetaExists(path))
-                    throw new InvalidOperationException(preview ? "The clip destination or metadata is occupied." : changedMessage);
-                return new JObject { ["clipPath"] = path, ["exists"] = false };
+                current["assetGuid"] = AssetDatabase.AssetPathToGUID(path);
+                var curves = new JArray();
+                var row = clipRequest ?? arguments;
+                foreach (var field in row["curves"] as JArray ?? new JArray(row.DeepClone()))
+                {
+                    var type = AvatarPrimitiveCrudCore.FindType((string)field["componentType"] ?? "GameObject");
+                    var binding = new EditorCurveBinding { type = type,
+                        path = ComponentCrudCore.NormalizePath((string)(field["bindingPath"] ?? field["objectPath"]) ?? ""),
+                        propertyName = ((string)field["propertyName"] ?? "").Trim() };
+                    curves.Add(JToken.FromObject(new { curve = DescribeCurve(AnimationUtility.GetEditorCurve(clip, binding)) })["curve"]);
+                    if (arguments.Value<string>("action") == "retarget_curve")
+                    {
+                        binding.path = ComponentCrudCore.NormalizePath((string)field["sourceBindingPath"] ?? binding.path);
+                        binding.type = AvatarPrimitiveCrudCore.FindType((string)field["sourceComponentType"] ?? type.FullName);
+                        binding.propertyName = ((string)field["sourcePropertyName"] ?? "").Trim();
+                        curves.Add(JToken.FromObject(new { curve = DescribeCurve(AnimationUtility.GetEditorCurve(clip, binding)) })["curve"]);
+                    }
+                }
+                current["previewCurves"] = curves;
             }
-
-            var guid = AssetDatabase.AssetPathToGUID(path);
-            if (expected != null && expected["assetGuid"]?.Value<string>() != guid)
-                throw new InvalidOperationException(changedMessage);
-            if (!preview) return expected;
-            var observed = previewEvidence ?? SceneObjectCopyCore.ReadStableAssetEvidence(path, "animation clip preview",
-                maxFileBytes: 64 * 1024 * 1024, captureFileVersion: true);
-            return new JObject { ["clipPath"] = path, ["exists"] = true, ["assetGuid"] = guid,
-                ["fileVersion"] = observed.FileVersion, ["fileDigest"] = observed.File.Digest };
+            else if (SceneObjectCopyCore.AssetOrMetaExists(path))
+                throw new InvalidOperationException(preview ? "The clip destination or metadata is occupied." : SceneObjectCopyCore.SceneChangedAfterPreview);
+            if (!preview)
+            {
+                var target = targets.OfType<JObject>().SingleOrDefault(item => (string)item["clipPath"] == path);
+                if (target == null || target.Value<bool>("exists") != (clip != null)
+                    || (string)target["assetGuid"] != (string)current["assetGuid"]
+                    || (target["previewCurves"] != null && !JToken.DeepEquals(target["previewCurves"], current["previewCurves"])))
+                    throw new InvalidOperationException(SceneObjectCopyCore.SceneChangedAfterPreview);
+            }
+            return current;
         }
 
         public class Parameters
@@ -1062,7 +1100,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional animation keyframe array.", IsRequired = false)] public object[] keys { get; set; }
             [VRCForgeInput("Optional batch of up to 256 curves on this clip; mutually exclusive with single-curve fields. Supports at most 4096 keys and 512 KiB.", IsRequired = false)] public object[] curves { get; set; }
             [VRCForgeInput("Optional atomic batch of 1..32 existing clips, each clipPath and curves; total 4096 keys/512 KiB. Mutually exclusive with single clip fields.", IsRequired = false)] public object[] clips { get; set; }
-            [VRCForgeInput("Exact clip file states returned by the approved preview.", IsRequired = false)] public object[] expectedClipFiles { get; set; }
+            [VRCForgeInput("Target clip identities and curve values observed in the preview.", IsRequired = false)] public object[] previewClips { get; set; }
             [VRCForgeInput("Optional constant curve value.", IsRequired = false)] public float? constantFloat { get; set; }
         }
 

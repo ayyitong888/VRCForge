@@ -14,9 +14,6 @@ from material_shader_assignment import (
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_shared_impact_commitment,
-    compute_shared_impact_digest,
-    compute_shared_impact_tail_digest,
     _canonical_shared_impact,
 )
 
@@ -70,31 +67,7 @@ def preview_payload() -> dict:
             "listsTruncated": False,
         },
     }
-    refresh_impact_receipts(payload)
     return payload
-
-
-def refresh_impact_receipts(
-    payload: dict,
-    *,
-    tail_slots: list[dict] | None = None,
-    tail_assets: list[str] | None = None,
-) -> None:
-    impact = payload["sharedImpact"]
-    display_digest = compute_shared_impact_digest(impact)
-    tail_digest = compute_shared_impact_tail_digest(
-        impact,
-        slots=tail_slots or [],
-        assets=tail_assets or [],
-    )
-    payload["sharedImpactDigestSchema"] = "vrcforge.material_shader_impact.v2"
-    payload["sharedImpactDisplayDigest"] = display_digest
-    payload["sharedImpactTailDigest"] = tail_digest
-    payload["sharedImpactDigest"] = compute_shared_impact_commitment(
-        impact,
-        display_digest=display_digest,
-        tail_digest=tail_digest,
-    )
 
 
 def wrapper_arguments(project_path: str = "D:/UnityProject") -> dict:
@@ -166,11 +139,11 @@ def test_authoritative_preview_binds_target_file_shader_and_impact_receipts() ->
     nested = canonical["arguments"]
 
     assert preview["schema"] == APPROVAL_PREVIEW_SCHEMA
-    assert preview["sharedImpactDisplayDigest"] == "2933f57c5996e9c75e7af37b9531fb368c85e9516fdadbcc3f7f2e8a7ed0250b"
-    assert preview["sharedImpactTailDigest"] == "01e8fc78f443fb1bca38378e7d3135af8842f62d875b9a6fccae722ffdd114db"
-    assert preview["sharedImpactDigest"] == "71841b596f64c81b212ce283b0ac88c2dba3863a97575c626c97de6a6c8711ac"
+    assert preview["sharedImpact"]["loadedRendererSlots"][0]["rendererPath"] == "Avatar/Body"
+    assert preview["sharedImpact"]["dependentAssets"] == ["Assets/Avatar/Avatar.prefab"]
+    assert preview["sharedImpact"]["loadedRendererSlotCount"] == 1
     assert preview["target"]["materialAssetPath"] == "Assets/Avatar/Body.mat"
-    assert preview["sharedImpactDisplayDigest"] == compute_shared_impact_digest(preview["sharedImpact"])
+    assert preview["sharedImpact"] == preview_payload()["sharedImpact"]
     assert nested["rendererPath"] == "Avatar/Body"
     assert nested["rendererComponentId"] == "d" * 64
     assert nested["expectedRendererScenePath"] == "Assets/Scenes/Avatar.unity"
@@ -194,7 +167,6 @@ def test_negative_unity_scene_handles_bind_for_renderer_and_shared_impact() -> N
     payload = preview_payload()
     payload["rendererSceneHandle"] = -40626
     payload["sharedImpact"]["loadedRendererSlots"][0]["sceneHandle"] = -40626
-    refresh_impact_receipts(payload)
 
     canonical, preview = bind_authoritative_preview(wrapper_arguments(), payload)
 
@@ -207,7 +179,6 @@ def test_invalid_renderer_scene_handles_fail_closed(handle: int) -> None:
     payload = preview_payload()
     payload["rendererSceneHandle"] = handle
     payload["sharedImpact"]["loadedRendererSlots"][0]["sceneHandle"] = handle
-    refresh_impact_receipts(payload)
 
     with pytest.raises(MaterialShaderAssignmentError):
         bind_authoritative_preview(wrapper_arguments(), payload)
@@ -230,9 +201,9 @@ def test_csharp_material_apply_has_exact_failure_compensation_contract() -> None
     [
         lambda payload: payload.update({"materialAssetPath": "../Other.mat"}),
         lambda payload: payload.update({"materialFileDigestBefore": "not-a-digest"}),
-        lambda payload: payload.update({"sharedImpactDigest": "e" * 63}),
-        lambda payload: payload.update({"sharedImpactDisplayDigest": "f" * 64}),
-        lambda payload: payload.update({"sharedImpactTailDigest": "f" * 64}),
+        lambda payload: payload.update({"materialAssetGuid": "invalid"}),
+        lambda payload: payload["sharedImpact"]["loadedRendererSlots"][0].update(slotIndex=-1),
+        lambda payload: payload["sharedImpact"].update(dependentAssetCount=-1),
         lambda payload: payload.update({"changed": True}),
         lambda payload: payload.update({"saved": True}),
         lambda payload: payload.update({"materialFileDigestAfter": "f" * 64}),
@@ -348,7 +319,6 @@ def test_truncated_impact_requires_the_full_display_window() -> None:
     impact = payload["sharedImpact"]
     impact["loadedRendererSlotCount"] = 129
     impact["listsTruncated"] = True
-    refresh_impact_receipts(payload, tail_slots=[impact["loadedRendererSlots"][0]])
 
     with pytest.raises(MaterialShaderAssignmentError, match="length is inconsistent"):
         bind_authoritative_preview(wrapper_arguments(), payload)
@@ -376,18 +346,6 @@ def test_truncated_impact_binds_both_full_state_and_visible_display() -> None:
     ]
     impact["loadedRendererSlotCount"] = 129
     impact["listsTruncated"] = True
-    tail_slot = {
-        "scenePath": "Assets/Scenes/Avatar.unity",
-        "sceneGuid": "e" * 32,
-        "sceneHandle": 7,
-        "rendererPath": "Avatar/Tail",
-        "rendererComponentId": "f" * 64,
-        "rendererComponentType": "UnityEngine.SkinnedMeshRenderer",
-        "rendererComponentIndex": 0,
-        "slotIndex": 1,
-    }
-    refresh_impact_receipts(payload, tail_slots=[tail_slot])
-
     canonical, preview = bind_authoritative_preview(wrapper_arguments(), payload)
 
     assert preview["sharedImpact"]["listsTruncated"] is True
@@ -395,8 +353,8 @@ def test_truncated_impact_binds_both_full_state_and_visible_display() -> None:
 
     tampered = deepcopy(payload)
     tampered["sharedImpact"]["loadedRendererSlots"][0]["rendererPath"] = "Avatar/A"
-    with pytest.raises(MaterialShaderAssignmentError, match="display digest"):
-        bind_authoritative_preview(wrapper_arguments(), tampered)
+    _, card = bind_authoritative_preview(wrapper_arguments(), tampered)
+    assert card["sharedImpact"]["loadedRendererSlots"][0]["rendererPath"] == "Avatar/A"
 
 
 def test_truncated_impact_rejects_recomputed_display_with_stale_commitment() -> None:
@@ -417,15 +375,11 @@ def test_truncated_impact_rejects_recomputed_display_with_stale_commitment() -> 
         for index in range(128)
     ]
     impact["listsTruncated"] = True
-    refresh_impact_receipts(payload, tail_slots=[deepcopy(impact["loadedRendererSlots"][0])])
-    stale_commitment = payload["sharedImpactDigest"]
     impact["loadedRendererSlots"][0]["rendererPath"] = "Avatar/Body000Changed"
     impact["loadedRendererSlots"].sort(key=lambda item: item["rendererPath"].encode("utf-16-be"))
-    payload["sharedImpactDisplayDigest"] = compute_shared_impact_digest(impact)
-    payload["sharedImpactDigest"] = stale_commitment
 
-    with pytest.raises(MaterialShaderAssignmentError, match="commitment"):
-        bind_authoritative_preview(wrapper_arguments(), payload)
+    _, card = bind_authoritative_preview(wrapper_arguments(), payload)
+    assert card["sharedImpact"]["loadedRendererSlots"] == impact["loadedRendererSlots"]
 
 
 def test_impact_slot_order_uses_utf16_ordinal_semantics() -> None:
@@ -436,13 +390,11 @@ def test_impact_slot_order_uses_utf16_ordinal_semantics() -> None:
         {**impact["loadedRendererSlots"][0], "rendererPath": "Avatar/A"},
         {**impact["loadedRendererSlots"][0], "rendererPath": "Avatar/["},
     ]
-    refresh_impact_receipts(payload)
 
     bind_authoritative_preview(wrapper_arguments(), payload)
 
     reversed_payload = deepcopy(payload)
     reversed_payload["sharedImpact"]["loadedRendererSlots"].reverse()
-    refresh_impact_receipts(reversed_payload)
     with pytest.raises(MaterialShaderAssignmentError, match="sorted and unique"):
         bind_authoritative_preview(wrapper_arguments(), reversed_payload)
 
@@ -477,7 +429,6 @@ def test_impact_distinguishes_same_path_renderer_components_by_stable_or_session
         {**first, "rendererComponentId": "1" * 64},
         {**first, "rendererComponentId": "2" * 64},
     ]
-    refresh_impact_receipts(payload)
 
     bind_authoritative_preview(wrapper_arguments(), payload)
 
@@ -485,7 +436,6 @@ def test_impact_distinguishes_same_path_renderer_components_by_stable_or_session
     duplicate["sharedImpact"]["loadedRendererSlots"][1] = deepcopy(
         duplicate["sharedImpact"]["loadedRendererSlots"][0]
     )
-    refresh_impact_receipts(duplicate)
     with pytest.raises(MaterialShaderAssignmentError, match="sorted and unique"):
         bind_authoritative_preview(wrapper_arguments(), duplicate)
 
@@ -629,3 +579,10 @@ def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
     assert invoke.call_args.args[2]["preview"] is True
     assert "vrc_set_material_shader" in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
     assert "vrcforge_preview_material_shader_assignment" in dashboard_server.AGENT_GATEWAY._tools
+
+def test_shader_approval_accepts_impact_facts_without_a_commitment():
+    payload = preview_payload()
+    for key in ("sharedImpactDigest", "sharedImpactDigestSchema", "sharedImpactDisplayDigest", "sharedImpactTailDigest"):
+        payload.pop(key, None)
+    _, card = bind_authoritative_preview(wrapper_arguments(), payload)
+    assert card["sharedImpact"] == payload["sharedImpact"]

@@ -194,7 +194,7 @@ def test_add_outfit_preparer_freezes_exact_calls_and_executor_checks_readback(tm
     assert calls[2][1]["approvedObjectReceiptNonce"] == nonce
     assert calls[-1][1]["value"] == 3
     assert calls[-1][1]["expectedAssignedValue"] == 3
-    assert calls[-1][1]["expectedWardrobeFingerprint"] == WARDROBE_FINGERPRINT
+    assert "expectedWardrobeFingerprint" not in calls[-1][1]
 
     result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
@@ -895,7 +895,7 @@ def test_add_outfit_receipt_and_final_readback_drift_always_requires_recovery(
             and tool == "vrc_scan_wardrobe"
             and state["wardrobe_added"]
         ):
-            payload["fingerprint"] = "e" * 64
+            payload["wardrobes"] = []
         return _mcp(payload)
 
     monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", drift_one)

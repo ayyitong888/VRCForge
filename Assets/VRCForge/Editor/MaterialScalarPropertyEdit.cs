@@ -17,6 +17,7 @@ namespace VRCForge.Editor
         internal static object HandleCommand(JObject args)
         {
             string path = null, restorePath = null;
+            string dirtyMaterial = null;
             JObject before = null;
             byte[] original = null;
             StableAssetEvidence owned = null;
@@ -32,15 +33,17 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("One exact Assets/... .mat path is required.");
                 var absolute = SceneObjectCopyCore.ToAbsoluteAssetPath(path);
                 var target = AssetDatabase.LoadAssetAtPath<Material>(path);
-                if (target == null || AssetDatabase.GetAssetPath(target) != path || target.shader == null || EditorUtility.IsDirty(target)) throw new InvalidOperationException("A saved persistent material with an available shader is required.");
+                if (target == null || AssetDatabase.GetAssetPath(target) != path || target.shader == null) throw new InvalidOperationException("A saved persistent material with an available shader is required.");
                 if (target.isVariant || target.parent != null) throw new InvalidOperationException("Flatten the Material Variant before editing scalar properties.");
                 var rows = ValidateChanges(args, target.shader);
                 before = Evidence(path, target);
                 var expectedState = ExpectedState(before, rows, args["renderQueue"]);
                 var changed = !JToken.DeepEquals(before["state"], expectedState);
                 var preview = (bool?)args["preview"] ?? false;
-                if (!preview && ((bool?)args["saveAssets"] == false || !JToken.DeepEquals(args["expectedPropertyEvidence"], before)))
-                    throw new InvalidOperationException("Apply requires matching sealed material, shader, property and shared-impact evidence and persistent saving.");
+                if (!preview && (bool?)args["saveAssets"] == false)
+                    throw new InvalidOperationException("Apply requires persistent saving.");
+                if (!preview && !MatchesTarget(args["expectedPropertyEvidence"] as JObject, before, rows, args["renderQueue"]))
+                    return VRCForgeToolResult.TargetChanged("The material or the selected property value changed after preview.");
                 var payload = new JObject { ["schema"] = "vrcforge.material_property_edit.v1", ["ok"] = true, ["preview"] = preview,
                     ["materialAssetPath"] = path, ["verified"] = true, ["before"] = before.DeepClone(), ["after"] = expectedState,
                     ["propertyChanges"] = rows.DeepClone(), ["wouldChange"] = changed, ["mutationStarted"] = false,
@@ -49,8 +52,8 @@ namespace VRCForge.Editor
                 if (preview) return VRCForgeToolResult.Completed("Scalar material edit preview verified; no files changed.", payload);
                 if (changed)
                 {
+                    dirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(target);
                     original = File.ReadAllBytes(absolute);
-                    if (!JToken.DeepEquals(before, Evidence(path, target))) throw new InvalidOperationException("Material or shared impact changed while preparing the write.");
                     Undo.IncrementCurrentGroup(); group = Undo.GetCurrentGroup();
                     Undo.SetCurrentGroupName("Edit VRCForge material scalar properties"); Undo.RegisterCompleteObjectUndo(target, "Edit VRCForge material scalar properties");
                     started = true;
@@ -65,12 +68,12 @@ namespace VRCForge.Editor
                     owned = SceneObjectCopyCore.ReadStableAssetEvidence(path, "saved scalar ownership");
                     if (EditorUtility.IsDirty(target)) throw new InvalidOperationException("Material remained dirty after saving.");
                 }
+                if (!changed && EditorUtility.IsDirty(target)) AssetDatabase.SaveAssetIfDirty(target);
                 AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                 var readback = Evidence(path, AssetDatabase.LoadAssetAtPath<Material>(path));
                 if (!JToken.DeepEquals(readback["state"], expectedState) || readback["guid"].ToString() != before["guid"].ToString()
-                    || readback["metaDigest"].ToString() != before["metaDigest"].ToString() || !JToken.DeepEquals(readback["sharedImpact"], before["sharedImpact"])
-                    || readback["sharedImpactDigest"].ToString() != before["sharedImpactDigest"].ToString())
-                    throw new InvalidOperationException("Saved material scalar, untouched property, shader, keyword or shared-impact readback differs.");
+                    || readback["metaDigest"].ToString() != before["metaDigest"].ToString())
+                    throw new InvalidOperationException("Material properties or asset identity changed during the save.");
                 if (started) Undo.CollapseUndoOperations(group);
                 payload["readback"] = readback; payload["persistedReadback"] = true; payload["mutationStarted"] = started;
                 payload["committed"] = true; payload["commitState"] = "committed";
@@ -93,7 +96,8 @@ namespace VRCForge.Editor
                         { stream.Write(original, 0, original.Length); stream.Flush(true); }
                         File.Replace(restorePath, absolute, null);
                         AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
-                        restored = JToken.DeepEquals(before, Evidence(path, AssetDatabase.LoadAssetAtPath<Material>(path)));
+                        var material = AssetDatabase.LoadAssetAtPath<Material>(path);
+                        restored = MaterialShaderTool.RestoreDirtyMaterial(material, dirtyMaterial) && JToken.DeepEquals(before, Evidence(path, material));
                     }
                     catch { restored = false; }
                     finally { if (restorePath != null && File.Exists(restorePath)) { try { File.Delete(restorePath); } catch { restored = false; } } }
@@ -144,6 +148,23 @@ namespace VRCForge.Editor
             return (JArray)rows.DeepClone();
         }
 
+        private static bool MatchesTarget(JObject preview, JObject live, JArray edits, JToken queue)
+        {
+            if (preview == null || (string)preview["guid"] != (string)live["guid"]) return false;
+            var previous = preview["state"]?["properties"] as JArray;
+            var current = (JArray)live["state"]["properties"];
+            if (previous == null) return false;
+            foreach (var edit in edits)
+            {
+                var name = (string)edit["propertyName"];
+                var before = previous.OfType<JObject>().FirstOrDefault(row => (string)row["name"] == name);
+                var now = current.OfType<JObject>().FirstOrDefault(row => (string)row["name"] == name);
+                if (before == null || now == null || (string)before["type"] != (string)now["type"]
+                    || !JToken.DeepEquals(before["value"], now["value"])) return false;
+            }
+            return queue == null || JToken.DeepEquals(preview["state"]["rawRenderQueue"], live["state"]["rawRenderQueue"]);
+        }
+
         internal static JObject ExpectedState(JObject before, JArray rows, JToken queue)
         {
             var state = (JObject)before["state"].DeepClone();
@@ -162,7 +183,7 @@ namespace VRCForge.Editor
 
         internal static JObject Evidence(string path, Material material)
         {
-            var evidence = UnityMaterialKeywordEdit.Evidence(path, material);
+            var evidence = UnityMaterialKeywordEdit.Evidence(path, material, true);
             // Unity 2022.3 exposes only effective renderQueue publicly; its public
             // serialized inspection API retains -1 without changing the material.
             using (var serialized = new SerializedObject(material))
@@ -181,12 +202,8 @@ namespace VRCForge.Editor
                     var limits = material.shader.GetPropertyRangeLimits(i); properties[i]["range"] = new JArray(limits.x, limits.y);
                 }
             }
-            var impact = MaterialShaderTool.ResolveSharedMaterialImpact(material, MaterialShaderTool.InspectWritableMaterialAsset(material), null);
+            var impact = MaterialShaderTool.BuildSharedMaterialImpact(material, path);
             evidence["sharedImpact"] = JObject.FromObject(impact.impact);
-            evidence["sharedImpactDigestSchema"] = "vrcforge.material_shader_impact.v2";
-            evidence["sharedImpactDigest"] = impact.digest;
-            evidence["sharedImpactDisplayDigest"] = impact.displayDigest;
-            evidence["sharedImpactTailDigest"] = impact.tailDigest;
             return JObject.Parse(evidence.ToString(Newtonsoft.Json.Formatting.None));
         }
     }

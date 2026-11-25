@@ -14,7 +14,7 @@ def test_copy_batch_dispatch_is_separate():
  assert "UnityProjectAssetCopyBatch.HandleCommand" in Path("Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs").read_text(encoding="utf-8")
 
 from copy import deepcopy
-from project_asset_copy import bind_authoritative_preview, validate_apply_result, compute_preview_digest, _batch_digest, ProjectAssetCopyError
+from project_asset_copy import bind_authoritative_preview, validate_apply_result, ProjectAssetCopyError
 from test_project_asset_copy import preview_payload, apply_payload
 import jsonschema
 
@@ -22,10 +22,10 @@ import jsonschema
 def batch():
  previews=[];rows=[]
  for i in range(2):
-  preview=preview_payload();preview["target"]["assetPath"]=f"Assets/VRCForgeGenerated/Copy{i}.controller";preview["previewDigest"]=compute_preview_digest(preview)
+  preview=preview_payload();preview["target"]["assetPath"]=f"Assets/VRCForgeGenerated/Copy{i}.controller"
   previews.append(preview);rows.append({"sourceAssetPath":preview["source"]["assetPath"],"destinationAssetPath":preview["target"]["assetPath"]})
  wrapper=build_wrapper_arguments({"projectPath":"D:/Unity","copies":rows})
- payload={"schema":previews[0]["schema"],"operation":previews[0]["operation"],"batch":True,"ok":True,"preview":True,"verified":True,"changed":False,"saved":False,"cleanupRequired":False,"mutationCount":0,"copies":previews,"previewDigest":_batch_digest(previews)}
+ payload={"schema":previews[0]["schema"],"operation":previews[0]["operation"],"batch":True,"ok":True,"preview":True,"verified":True,"changed":False,"saved":False,"cleanupRequired":False,"mutationCount":0,"copies":previews}
  return wrapper,payload
 
 
@@ -38,7 +38,7 @@ def test_batch_seals_all_rows_and_validates_each_saved_result():
   single,_=bind_authoritative_preview({"toolName":wrapper["toolName"],"projectPath":"D:/Unity","arguments":row},one)
   actual=apply_payload(single);actual["target"]["guid"]=str(i+8)*32;result["copies"].append(actual)
  assert validate_apply_result(canonical["arguments"],result)["verified"] is True
- result["copies"][1]["target"]["objectLayoutDigest"]="f"*64
+ result["copies"][1]["target"]["mainAssetType"]="UnityEngine.Texture2D"
  with pytest.raises(ProjectAssetCopyError):validate_apply_result(canonical["arguments"],result)
 
 

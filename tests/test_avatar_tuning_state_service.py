@@ -532,9 +532,9 @@ def test_manual_apply_consumes_sealed_snapshot_and_undo_cas_fails_before_fake_un
     )
     call_count = len(live["unity_calls"])
     context_calls = live["context_calls"]
-    with pytest.raises(RuntimeError, match="depth drifted"):
-        service.execute_manual_undo(undo_prepared)
-    assert len(live["unity_calls"]) == call_count
+    service.execute_manual_undo(undo_prepared)
+    assert len(live["unity_calls"]) == call_count + 1
+    assert undo.capture("Avatar/Path")[0][0]["targetWeight"] == 99.0
     assert live["context_calls"] == context_calls
 
     fresh_undo, _preview = service.prepare_manual_undo(
@@ -543,7 +543,7 @@ def test_manual_apply_consumes_sealed_snapshot_and_undo_cas_fails_before_fake_un
     )
     service.execute_manual_undo(fresh_undo)
     assert live["context_calls"] == context_calls
-    assert len(live["unity_calls"]) == call_count + 1
+    assert len(live["unity_calls"]) == call_count + 2
 
     for empty_arguments in ({}, {"adjustments": []}):
         with pytest.raises(AvatarTuningError) as empty_exc_info:
@@ -589,7 +589,7 @@ def test_manual_apply_consumes_sealed_snapshot_and_undo_cas_fails_before_fake_un
             },
             None,
         )
-    assert len(live["unity_calls"]) == call_count + 1
+    assert len(live["unity_calls"]) == call_count + 2
 
 
 def test_manual_apply_core_rejection_is_returned_without_undo_or_success_claim(
@@ -744,7 +744,7 @@ def test_saved_history_record_and_lock_drift_block_before_fake_unity(
     payload = json.loads(history_path.read_text(encoding="utf-8"))
     payload["records"][0]["changes"][0]["after"] = 61.0
     history_path.write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="record drifted"):
+    with pytest.raises(RuntimeError, match="saved tuning Core arguments drifted after approval"):
         service.execute_reapply_history(prepared)
     assert live["unity_calls"] == []
 

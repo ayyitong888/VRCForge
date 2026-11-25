@@ -26,7 +26,6 @@ namespace VRCForge.Editor
         internal const string GeneratedRoot = "Assets/VRCForgeGenerated";
         private const string AnchorRoot = "Assets";
         private const string LegacyGeneratedRoot = "Assets/VRCForge/Generated";
-        private const string PreviewDigestSchema = "vrcforge.project_asset_copy_preview.v2";
         private const int StableReadAttempts = 3;
         private const int StableReadRetryDelayMilliseconds = 75;
 
@@ -116,7 +115,7 @@ namespace VRCForge.Editor
                 throw new ProjectAssetCopyException("The source Unity authoring asset is unavailable.");
             }
             ValidateGeneratedSourceType(sourcePath, sourceType.FullName ?? sourceType.Name);
-            var source = SceneObjectCopyCore.ReadStableAssetEvidence(sourcePath, "project asset copy source");
+            var source = SceneObjectCopyCore.ReadStableAssetEvidence(sourcePath, "project asset copy source", includeContentDigests: false);
 
             var anchorGuid = SceneObjectCopyCore.ReadAssetGuid(AnchorRoot, "generated asset anchor");
             var anchorIdentity = SceneObjectCopyCore.ReadDirectoryIdentity(AnchorRoot, "generated asset anchor");
@@ -156,7 +155,6 @@ namespace VRCForge.Editor
                 DestinationPath = destinationPath,
                 SourceEvidence = source,
                 SourceMainAssetType = sourceType.FullName ?? sourceType.Name,
-                SourceObjectLayoutDigest = ComputeObjectLayoutDigest(sourcePath),
                 GeneratedRootExists = generatedRootExists,
                 GeneratedRootGuid = generatedRootGuid,
                 GeneratedRootIdentity = generatedRootIdentity,
@@ -170,7 +168,6 @@ namespace VRCForge.Editor
                 ExistingAncestorGuid = ancestorGuid,
                 ExistingAncestorIdentity = ancestorIdentity,
             };
-            snapshot.PreviewDigest = ComputePreviewDigest(snapshot);
             return snapshot;
         }
 
@@ -241,14 +238,12 @@ namespace VRCForge.Editor
                 failurePhase = "created_asset_readback";
                 createdEvidence = ReadCreatedEvidenceWithRetry(snapshot.DestinationPath);
                 var destinationType = AssetDatabase.GetMainAssetTypeAtPath(snapshot.DestinationPath);
-                var destinationObjectLayoutDigest = ComputeObjectLayoutDigest(snapshot.DestinationPath);
                 if (createdEvidence.Guid == snapshot.SourceEvidence.Guid
                     || destinationType == null
                     || !string.Equals(
                         destinationType.FullName ?? destinationType.Name,
                         snapshot.SourceMainAssetType,
-                        StringComparison.Ordinal)
-                    || destinationObjectLayoutDigest != snapshot.SourceObjectLayoutDigest)
+                        StringComparison.Ordinal))
                 {
                     throw new ProjectAssetCopyException("The created project asset copy failed independent Unity-object readback verification.");
                 }
@@ -274,8 +269,6 @@ namespace VRCForge.Editor
                     metaDigest = createdEvidence.Meta.Digest,
                     metaIdentity = createdEvidence.Meta.Identity,
                     mainAssetType = snapshot.SourceMainAssetType,
-                    objectLayoutDigest = destinationObjectLayoutDigest,
-                    bytesIdenticalToSource = createdEvidence.File.Digest == snapshot.SourceEvidence.File.Digest,
                     generatedRootPath = GeneratedRoot,
                     generatedRootCreated,
                     createdFolders = createdFolders.Select(item => item.Lease.FolderPath).ToArray(),
@@ -306,7 +299,6 @@ namespace VRCForge.Editor
                             items = affectedItems.Take(20).ToArray(),
                             handle = createdEvidence.Guid
                         },
-                        previewDigest = snapshot.PreviewDigest,
                         cleanupRequired = false,
                     });
             }
@@ -438,15 +430,9 @@ namespace VRCForge.Editor
 
         internal static void VerifySourceUnchanged(ProjectAssetCopySnapshot snapshot)
         {
-            var current = SceneObjectCopyCore.ReadStableAssetEvidence(
-                snapshot.SourcePath,
-                "project asset copy source readback");
-            if (!SceneObjectCopyCore.StableAssetEvidenceMatches(
-                snapshot.SourceEvidence,
-                current,
-                true))
+            if (AssetDatabase.AssetPathToGUID(snapshot.SourcePath) != snapshot.SourceEvidence.Guid)
             {
-                throw new ProjectAssetCopyException("The source asset changed during the copy.");
+                throw new ProjectAssetCopyException("The source asset identity changed during the copy.");
             }
         }
 
@@ -456,12 +442,9 @@ namespace VRCForge.Editor
             {
                 assetPath = snapshot.SourcePath,
                 guid = snapshot.SourceEvidence.Guid,
-                fileDigest = snapshot.SourceEvidence.File.Digest,
                 fileIdentity = snapshot.SourceEvidence.File.Identity,
-                metaDigest = snapshot.SourceEvidence.Meta.Digest,
                 metaIdentity = snapshot.SourceEvidence.Meta.Identity,
                 mainAssetType = snapshot.SourceMainAssetType,
-                objectLayoutDigest = snapshot.SourceObjectLayoutDigest,
                 unchanged = true,
             };
         }
@@ -552,57 +535,6 @@ namespace VRCForge.Editor
             }
         }
 
-        private static string ComputePreviewDigest(ProjectAssetCopySnapshot snapshot)
-        {
-            var value = new StringBuilder();
-            foreach (var field in new[]
-            {
-                PreviewDigestSchema,
-                ResultSchema,
-                Operation,
-                snapshot.SourcePath,
-                snapshot.SourceEvidence.Guid,
-                snapshot.SourceEvidence.File.Digest,
-                snapshot.SourceEvidence.File.Identity,
-                snapshot.SourceEvidence.Meta.Digest,
-                snapshot.SourceEvidence.Meta.Identity,
-                snapshot.SourceMainAssetType,
-                snapshot.SourceObjectLayoutDigest,
-                snapshot.DestinationPath,
-                GeneratedRoot,
-                snapshot.GeneratedRootExists ? "true" : "false",
-                snapshot.GeneratedRootGuid,
-                snapshot.GeneratedRootIdentity,
-                AnchorRoot,
-                snapshot.AnchorFolderGuid,
-                snapshot.AnchorFolderIdentity,
-                snapshot.ParentFolderPath,
-                snapshot.ParentFolderGuid,
-                snapshot.ParentFolderIdentity,
-                "destination_absent",
-            })
-            {
-                var text = field ?? string.Empty;
-                value.Append(text.Length.ToString(CultureInfo.InvariantCulture));
-                value.Append(':');
-                value.Append(text);
-            }
-            if (snapshot.HasClassifiedFolderCreation)
-            {
-                foreach (var field in new[] { "folder_creation", snapshot.ExistingAncestorPath, snapshot.ExistingAncestorGuid, snapshot.ExistingAncestorIdentity }.Concat(snapshot.MissingFolders))
-                {
-                    value.Append(field.Length.ToString(CultureInfo.InvariantCulture));
-                    value.Append(':');
-                    value.Append(field);
-                }
-            }
-            using (var sha = SHA256.Create())
-            {
-                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value.ToString()))
-                    .Select(item => item.ToString("x2", CultureInfo.InvariantCulture)));
-            }
-        }
-
         private static string Required(JObject parameters, string name)
         {
             var token = parameters[name];
@@ -631,36 +563,6 @@ namespace VRCForge.Editor
                 throw new ProjectAssetCopyException(label + " is invalid.");
             }
             return normalized;
-        }
-
-        internal static string ComputeObjectLayoutDigest(string assetPath)
-        {
-            var entries = AssetDatabase.LoadAllAssetsAtPath(assetPath)
-                .Where(IsCopyLayoutObject)
-                .Select(item => string.Join("\n", new[]
-                {
-                    item.GetType().AssemblyQualifiedName ?? item.GetType().FullName ?? item.GetType().Name,
-                    AssetDatabase.IsMainAsset(item) ? "<main>" : (item.name ?? string.Empty),
-                    ((int)item.hideFlags).ToString(CultureInfo.InvariantCulture),
-                }))
-                .OrderBy(item => item, StringComparer.Ordinal)
-                .ToArray();
-            if (entries.Length == 0)
-            {
-                throw new ProjectAssetCopyException("The Unity authoring asset has no loadable objects.");
-            }
-            var value = new StringBuilder();
-            foreach (var entry in entries)
-            {
-                value.Append(entry.Length.ToString(CultureInfo.InvariantCulture));
-                value.Append(':');
-                value.Append(entry);
-            }
-            using (var sha = SHA256.Create())
-            {
-                return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(value.ToString()))
-                    .Select(item => item.ToString("x2", CultureInfo.InvariantCulture)));
-            }
         }
 
         internal static bool IsCopyLayoutObject(UnityEngine.Object item)
@@ -707,7 +609,6 @@ namespace VRCForge.Editor
             internal string DestinationPath = string.Empty;
             internal StableAssetEvidence SourceEvidence;
             internal string SourceMainAssetType = string.Empty;
-            internal string SourceObjectLayoutDigest = string.Empty;
             internal bool GeneratedRootExists;
             internal string GeneratedRootGuid = string.Empty;
             internal string GeneratedRootIdentity = string.Empty;
@@ -725,7 +626,6 @@ namespace VRCForge.Editor
                 ancestorPath = ExistingAncestorPath, ancestorGuid = ExistingAncestorGuid,
                 ancestorIdentity = ExistingAncestorIdentity, paths = MissingFolders
             } : (object)null;
-            internal string PreviewDigest = string.Empty;
 
             internal object ToPreviewPayload()
             {
@@ -758,7 +658,6 @@ namespace VRCForge.Editor
                         metaExists = false,
                         createNew = true,
                     },
-                    previewDigest = PreviewDigest,
                     cleanupRequired = false,
                 };
             }

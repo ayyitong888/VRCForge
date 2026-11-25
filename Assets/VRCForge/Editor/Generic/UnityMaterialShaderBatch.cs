@@ -42,17 +42,7 @@ namespace VRCForge.Editor
             if (Encoding.UTF8.GetByteCount(value.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Sealed shader batch exceeds 512 KiB.");
         }
 
-        internal static string Digest(JArray previews)
-        {
-            var fields = new[] { "materialAssetPath", "materialAssetGuid", "materialFileDigestBefore", "beforeShader", "beforeShaderAssetPath", "beforeShaderAssetGuid", "requestedShader", "shaderAssetPath", "shaderAssetGuid", "sharedImpactDigest" };
-            var text = new StringBuilder("vrcforge.material_shader_batch.v1:");
-            foreach (var row in previews) foreach (var field in fields)
-            {
-                var value = row[field]?.Value<string>() ?? "";
-                text.Append(Encoding.UTF8.GetByteCount(value)).Append(':').Append(value);
-            }
-            using (var sha = SHA256.Create()) return string.Concat(sha.ComputeHash(Encoding.UTF8.GetBytes(text.ToString())).Select(b => b.ToString("x2")));
-        }
+
 
         private static JObject Preview(JObject row, string project, MaterialShaderTool.BatchSharedMaterialImpact context)
         {
@@ -66,7 +56,7 @@ namespace VRCForge.Editor
 
         private sealed class Edit
         {
-            internal string Path, BeforeJson, ExpectedJson;
+            internal string Path, BeforeJson, ExpectedJson, DirtyMaterial;
             internal JObject BeforeRenderState;
             internal int RowIndex;
             internal byte[] Bytes;
@@ -96,7 +86,7 @@ namespace VRCForge.Editor
                 AssetDatabase.ImportAsset(edit.Path, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
                 var restored = AssetDatabase.LoadAssetAtPath<Material>(edit.Path);
                 var restoredEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(edit.Path, "restored shader batch material");
-                return restored != null && EditorJsonUtility.ToJson(restored) == edit.BeforeJson
+                return restored != null && MaterialShaderTool.RestoreDirtyMaterial(restored, edit.DirtyMaterial) && EditorJsonUtility.ToJson(restored) == edit.BeforeJson
                     && restoredEvidence.Guid == edit.Before.Guid && restoredEvidence.Meta.Digest == edit.Before.Meta.Digest
                     && restoredEvidence.File.Digest == edit.Before.File.Digest;
             }
@@ -196,7 +186,7 @@ namespace VRCForge.Editor
             {
                 var path = MaterialShaderTool.NormalizeOptionalAssetPath(row["materialAssetPath"].Value<string>(), false);
                 var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-                MaterialShaderTool.InspectWritableMaterialAsset(material);
+                MaterialShaderTool.InspectWritableMaterialAsset(material, allowDirty: true);
                 var shader = MaterialShaderTool.ResolveShader(row["shaderName"].Value<string>(), row["shaderAssetPath"]?.Value<string>() ?? "");
                 if (material == null || shader == null) throw new InvalidOperationException("Shader capability preflight target could not be resolved.");
                 materials.Add(material); shaders.Add(shader); assignments.Add(material, shader);
@@ -230,9 +220,8 @@ namespace VRCForge.Editor
                 if (failureDetails != null) throw new InvalidOperationException("One or more materials cannot independently accept the requested shader; no materials were changed.");
                 var sharedImpact = MaterialShaderTool.BuildBatchSharedMaterialImpact(rows);
                 var previews = new JArray(rows.Select(row => Preview((JObject)row, string.IsNullOrWhiteSpace(expectedProject) ? Directory.GetParent(Application.dataPath).FullName : expectedProject, sharedImpact)));
-                var digest = Digest(previews);
                 var envelope = new JObject { ["schema"] = Schema, ["batch"] = true, ["ok"] = true, ["preview"] = true,
-                    ["verified"] = true, ["saved"] = false, ["changed"] = false, ["assignments"] = previews, ["previewDigest"] = digest };
+                    ["verified"] = true, ["saved"] = false, ["changed"] = false, ["assignments"] = previews };
                 CheckSize(envelope);
                 if (request["preview"]?.Value<bool>() == true) return VRCForgeToolResult.Completed("Shader asset batch preview.", envelope);
                 var expectedAssignments = request["expectedAssignments"] as JArray;
@@ -242,20 +231,22 @@ namespace VRCForge.Editor
                     var preview = (JObject)previews[i];
                     var path = preview["materialAssetPath"].Value<string>();
                     var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-                    MaterialShaderTool.InspectWritableMaterialAsset(material);
+                    MaterialShaderTool.InspectWritableMaterialAsset(material, allowDirty: true);
                     var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "shader batch pre-state");
                     if (expectedAssignments != null && i < expectedAssignments.Count && expectedAssignments[i] is JObject expectedRow)
                     {
                         var expGuid = expectedRow["materialAssetGuid"]?.Value<string>();
                         var expBeforeShader = expectedRow["beforeShader"]?.Value<string>();
-                        if ((!string.IsNullOrWhiteSpace(expGuid) && !string.Equals(expGuid, evidence.Guid, StringComparison.OrdinalIgnoreCase))
+                        if ((string)expectedRow["beforeShaderAssetGuid"] != (string)preview["beforeShaderAssetGuid"]
+                            || (string)expectedRow["shaderAssetGuid"] != (string)preview["shaderAssetGuid"]
+                            || (!string.IsNullOrWhiteSpace(expGuid) && !string.Equals(expGuid, evidence.Guid, StringComparison.OrdinalIgnoreCase))
                             || (!string.IsNullOrWhiteSpace(expBeforeShader) && !string.Equals(expBeforeShader, material.shader != null ? material.shader.name : string.Empty, StringComparison.Ordinal)))
                             throw new VRCForgeTargetChangedException("Shader batch target material changed before execution.");
                     }
                     totalBytes += new FileInfo(SceneObjectCopyCore.ToAbsoluteAssetPath(path)).Length;
                     if (totalBytes > 64L * 1024 * 1024) throw new InvalidOperationException("Shader batch rollback snapshots exceed 64 MiB.");
                     edits.Add(new Edit { RowIndex = edits.Count, Path = path, Material = material, Shader = MaterialShaderTool.ResolveShader(preview["requestedShader"].Value<string>(), preview["shaderAssetPath"].Value<string>()),
-                        Before = evidence, Bytes = File.ReadAllBytes(SceneObjectCopyCore.ToAbsoluteAssetPath(path)), BeforeJson = EditorJsonUtility.ToJson(material),
+                        Before = evidence, Bytes = File.ReadAllBytes(SceneObjectCopyCore.ToAbsoluteAssetPath(path)), BeforeJson = EditorJsonUtility.ToJson(material), DirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(material),
                         BeforeRenderState = MaterialShaderTool.CaptureMaterialRenderState(material) });
                 }
                 foreach (var edit in edits)

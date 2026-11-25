@@ -72,10 +72,12 @@ namespace VRCForge.Editor {
   }
  }
  public static class MaterialShaderTool{
+  public static string CaptureDirtyMaterial(UnityEngine.Material m)=>m.Dirty?UnityEditor.EditorJsonUtility.ToJson(m):null;
+  public static bool RestoreDirtyMaterial(UnityEngine.Material m,string s)=>s==null || UnityEditor.EditorJsonUtility.ToJson(m)==s;
   public class MaterialAssetEvidence{public string assetPath,assetGuid,fileDigest,filePath;}
   public static bool MatchesCurrentProject(string p)=>p==Directory.GetCurrentDirectory();public static void EnsureNoReparseBoundary(string r,string p){}
   public static string ComputeFileSha256(string p){using(var h=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(h.ComputeHash(File.ReadAllBytes(p))).Replace("-","").ToLowerInvariant();}
-  public static MaterialAssetEvidence InspectWritableMaterialAsset(UnityEngine.Material m,bool includeFileDigest=true){if(m.Dirty)throw new Exception("dirty");return new MaterialAssetEvidence{assetPath=m.Path,assetGuid=UnityEditor.AssetDatabase.AssetPathToGUID(m.Path),fileDigest=includeFileDigest?ComputeFileSha256(m.Path):"",filePath=Path.GetFullPath(m.Path)};}
+  public static MaterialAssetEvidence InspectWritableMaterialAsset(UnityEngine.Material m,bool includeFileDigest=true,bool allowDirty=false){if(!allowDirty&&m.Dirty)throw new Exception("dirty");return new MaterialAssetEvidence{assetPath=m.Path,assetGuid=UnityEditor.AssetDatabase.AssetPathToGUID(m.Path),fileDigest=includeFileDigest?ComputeFileSha256(m.Path):"",filePath=Path.GetFullPath(m.Path)};}
  }
 }
 public static class Probe{
@@ -97,8 +99,8 @@ public static class Probe{
   }
   var pre=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialTextureBatch.HandleCommand(args);var pp=JObject.FromObject(pre.Payload);
   if(argv[0]=="preview_only"){Console.WriteLine(new JObject{{"previewPayload",pp},{"snapshotReads",VRCForge.Editor.File.SnapshotReads}}.ToString(Formatting.None));return 0;}
-  args["preview"]=false;args["expectedBatchPlan"]=new JObject{["assignments"]=pp["assignments"]?.DeepClone()};
-  if(argv[0]=="legacy_preview")foreach(JObject row in (JArray)args["expectedBatchPlan"]["assignments"])row.Remove("materialFileVersion");
+  args["preview"]=false;args["previewAssignments"]=pp["assignments"]?.DeepClone();
+  if(argv[0]=="legacy_preview")foreach(JObject row in (JArray)args["previewAssignments"])row.Remove("materialFileVersion");
   if(argv[0]=="stale")UnityEditor.AssetDatabase.Mats["Assets/B.mat"].Props.Remove("_Mask");
   if(argv[0]=="transform_stale")UnityEditor.AssetDatabase.Mats["Assets/B.mat"].Scale=new UnityEngine.Vector2(2,2);
   UnityEditor.AssetDatabase.Fault=argv[0];
@@ -182,7 +184,7 @@ def test_actual_payload_crosses_authoritative_preflight_and_apply(compiled_textu
     result=run_batch(compiled_texture,tmp_path,'success')
     request=m.build_wrapper_arguments({'projectPath':str(tmp_path),'assignments':ROWS})
     canonical,preview=prepare_authoritative_unity_write(request,None,lambda name,args:result['previewPayload'])
-    assert canonical['arguments']['expectedBatchPlan']['assignments']==result['previewPayload']['assignments']
+    assert canonical['arguments']['previewAssignments']==result['previewPayload']['assignments']
     assert validate_authoritative_unity_write_result(canonical,result['payload'])['committed'] is True
     for mutate in ('count','guid','order'):
         bad=deepcopy(result['payload'])

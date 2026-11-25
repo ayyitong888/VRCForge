@@ -24,7 +24,7 @@ namespace VRCForge.Editor
         {
             [VRCForgeInput("Exact project-relative Material asset path.", IsRequired = true)] public string assetPath { get; set; } = "";
             [VRCForgeInput("Optional current Material GUID.", IsRequired = false)] public string expectedGuid { get; set; } = "";
-            [VRCForgeInput("Optional current Material dependency hash.", IsRequired = false)] public string expectedDependencyHash { get; set; } = "";
+            [VRCForgeInput("Parent Material GUID at preview.", IsRequired = false)] public string previewParentGuid { get; set; }
             [VRCForgeInput("Return the verified plan without mutation.", IsRequired = false)] public bool? preview { get; set; } = true;
         }
 
@@ -40,6 +40,7 @@ namespace VRCForge.Editor
             byte[] originalBytes = null;
             var mutationStarted = false;
             var undoGroup = -1;
+            string dirtyMaterial = null;
             MaterialSnapshot before = null;
             try
             {
@@ -49,15 +50,12 @@ namespace VRCForge.Editor
                 target = AssetDatabase.LoadAssetAtPath<Material>(path);
                 if (target == null) throw new InvalidOperationException("No persistent Material exists at assetPath.");
                 var guid = AssetDatabase.AssetPathToGUID(path);
-                var dependencyHash = AssetDatabase.GetAssetDependencyHash(path).ToString();
                 evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "material variant flatten");
                 originalBytes = System.IO.File.ReadAllBytes(SceneObjectCopyCore.ToAbsoluteAssetPath(path));
                 before = Snapshot(target);
                 var parent = target.parent;
                 for (var chain = target; chain != null; chain = chain.parent)
                 {
-                    if (EditorUtility.IsDirty(chain))
-                        throw new InvalidOperationException("Material or an ancestor Variant is dirty; save it before preview or apply.");
                     if (chain.isVariant && chain.parent == null)
                         throw new InvalidOperationException("Material Variant ancestor has no resolvable parent; refusing to flatten.");
                 }
@@ -66,13 +64,16 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Material Variant has no resolvable parent; refusing to flatten.");
                 if (!string.IsNullOrWhiteSpace(p.expectedGuid) && !string.Equals(guid, p.expectedGuid.Trim(), StringComparison.OrdinalIgnoreCase))
                     throw new VRCForgeTargetChangedException("Material GUID changed before execution.");
+                if (!preview && p.previewParentGuid != null && p.previewParentGuid != before.ParentGuid)
+                    return VRCForgeToolResult.TargetChanged("The parent material changed after preview.");
                 if (!isVariant && parent == null)
                     return VRCForgeToolResult.Completed("Material is already independent; no change was required.",
-                        Payload(path, guid, dependencyHash, evidence.File.Digest, before, false, false, "not_started", "not_applicable", "not_required", "no_change"));
+                        Payload(path, guid, evidence.File.Digest, before, false, false, "not_started", "not_applicable", "not_required", "no_change"));
                 if (preview)
                     return VRCForgeToolResult.Completed("Material Variant flatten preview verified; no files were changed.",
-                        Payload(path, guid, dependencyHash, evidence.File.Digest, before, true, false, "not_started", "not_applicable", "not_required", "preview"));
+                        Payload(path, guid, evidence.File.Digest, before, true, false, "not_started", "not_applicable", "not_required", "preview"));
 
+                dirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(target);
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
                 Undo.SetCurrentGroupName("Flatten VRCForge material variant");
@@ -87,7 +88,6 @@ namespace VRCForge.Editor
                 var after = Snapshot(readback);
                 if (readback == null || readback.parent != null || readback.isVariant || !EquivalentEffectiveState(before, after))
                     throw new InvalidOperationException("Flatten persisted readback did not preserve effective Material state.");
-                if (!ParentChainUnchanged(before.ParentChain)) throw new InvalidOperationException("A Material Variant parent chain changed during flatten.");
                 var readbackGuid = AssetDatabase.AssetPathToGUID(path);
                 if (!string.Equals(readbackGuid, guid, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Material GUID changed during flatten.");
@@ -97,7 +97,7 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("Material identity or meta changed during flatten.");
                 Undo.CollapseUndoOperations(undoGroup);
                 return VRCForgeToolResult.Completed("Material Variant flattened and verified.",
-                    Payload(path, readbackGuid, ComputeDependencyHash(path), savedEvidence.File.Digest, before, after, false, true, "committed", "persisted", "verified", "flattened"));
+                    Payload(path, readbackGuid, savedEvidence.File.Digest, before, after, false, true, "committed", "persisted", "verified", "flattened"));
             }
             catch (Exception ex)
             {
@@ -118,13 +118,13 @@ namespace VRCForge.Editor
                     System.IO.File.Replace(tempPath, absolutePath, null);
                     AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
                     var readback = AssetDatabase.LoadAssetAtPath<Material>(path);
+                    var memoryRestored = MaterialShaderTool.RestoreDirtyMaterial(readback, dirtyMaterial);
                     var restoredSnapshot = readback == null ? null : Snapshot(readback);
                     var restoredEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "material flatten restore");
-                    restored = readback != null && EquivalentEffectiveState(before, restoredSnapshot)
+                    restored = memoryRestored && readback != null && EquivalentEffectiveState(before, restoredSnapshot)
                         && readback.isVariant == before.IsVariant
                         && string.Equals(restoredSnapshot.Parent, before.Parent, StringComparison.Ordinal)
                         && string.Equals(restoredSnapshot.ParentGuid, before.ParentGuid, StringComparison.OrdinalIgnoreCase)
-                        && ParentChainUnchanged(before.ParentChain)
                         && string.Equals(AssetDatabase.AssetPathToGUID(path), evidence.Guid, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(restoredEvidence.Guid, evidence.Guid, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(restoredEvidence.Meta.Digest, evidence.Meta.Digest, StringComparison.OrdinalIgnoreCase)
@@ -143,19 +143,18 @@ namespace VRCForge.Editor
             }
         }
 
-        private static string ComputeDependencyHash(string path) { return AssetDatabase.GetAssetDependencyHash(path).ToString(); }
 
-        private static JObject Payload(string path, string guid, string dependencyHash, string fileDigest, MaterialSnapshot before, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state)
-        { return Payload(path, guid, dependencyHash, fileDigest, before, before, preview, committed, commitState, persistenceState, readbackState, state); }
+        private static JObject Payload(string path, string guid, string fileDigest, MaterialSnapshot before, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state)
+        { return Payload(path, guid, fileDigest, before, before, preview, committed, commitState, persistenceState, readbackState, state); }
 
-        private static JObject Payload(string path, string guid, string dependencyHash, string fileDigest, MaterialSnapshot before, MaterialSnapshot after, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state)
+        private static JObject Payload(string path, string guid, string fileDigest, MaterialSnapshot before, MaterialSnapshot after, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state)
         {
-            return new JObject { ["schema"] = "vrcforge.material_variant_flatten.v1", ["assetPath"] = path, ["guid"] = guid, ["dependencyHash"] = dependencyHash, ["fileDigest"] = fileDigest,
+            return new JObject { ["schema"] = "vrcforge.material_variant_flatten.v1", ["assetPath"] = path, ["guid"] = guid, ["fileDigest"] = fileDigest,
                 ["state"] = state, ["preview"] = preview, ["before"] = before.Data, ["after"] = after.Data,
-                ["beforeParent"] = before.Parent, ["parent"] = after.Parent, ["isVariant"] = after.IsVariant,
+                ["beforeParent"] = before.Parent, ["previewParentGuid"] = before.ParentGuid, ["parent"] = after.Parent, ["isVariant"] = after.IsVariant,
                 ["readback"] = readbackState == "verified" ? new JObject {
                     ["schema"] = "vrcforge.material_variant_flatten.readback.v1", ["verified"] = true,
-                    ["assetPath"] = path, ["guid"] = guid, ["dependencyHash"] = dependencyHash, ["fileDigest"] = fileDigest,
+                    ["assetPath"] = path, ["guid"] = guid, ["fileDigest"] = fileDigest,
                     ["parent"] = after.Parent, ["isVariant"] = after.IsVariant, ["effectiveState"] = after.Data.DeepClone() } : null,
                 ["mutationStarted"] = !preview && committed, ["committed"] = committed, ["commitState"] = commitState,
                 ["persistenceState"] = persistenceState, ["readbackState"] = readbackState, ["persistedReadback"] = readbackState == "verified", ["verified"] = readbackState == "verified", ["pending"] = false };
@@ -167,7 +166,6 @@ namespace VRCForge.Editor
             internal string Parent;
             internal string ParentGuid;
             internal bool IsVariant;
-            internal JArray ParentChain;
         }
 
         private static MaterialSnapshot Snapshot(Material material)
@@ -200,21 +198,8 @@ namespace VRCForge.Editor
                     props.Add(row);
                 }
             data["properties"] = props;
-            var chain = new JArray();
-            for (var parent = material.parent; parent != null; parent = parent.parent)
-            {
-                var parentPath = AssetDatabase.GetAssetPath(parent);
-                if (!string.IsNullOrEmpty(parentPath) && System.IO.File.Exists(SceneObjectCopyCore.ToAbsoluteAssetPath(parentPath)))
-                {
-                    var parentEvidence = SceneObjectCopyCore.ReadStableAssetEvidence(parentPath, "material variant parent chain");
-                    chain.Add(new JObject { ["path"] = parentPath, ["guid"] = AssetDatabase.AssetPathToGUID(parentPath), ["dependencyHash"] = AssetDatabase.GetAssetDependencyHash(parentPath).ToString(), ["fileDigest"] = parentEvidence.File.Digest, ["metaDigest"] = parentEvidence.Meta.Digest });
-                }
-            }
-            return new MaterialSnapshot { Data = data, Parent = material.parent == null ? "" : AssetDatabase.GetAssetPath(material.parent), ParentGuid = material.parent == null ? "" : AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(material.parent)), IsVariant = material.isVariant, ParentChain = chain };
+            return new MaterialSnapshot { Data = data, Parent = material.parent == null ? "" : AssetDatabase.GetAssetPath(material.parent), ParentGuid = material.parent == null ? "" : AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(material.parent)), IsVariant = material.isVariant };
         }
-
-        private static bool ParentChainUnchanged(JArray chain)
-        { foreach (var item in chain ?? new JArray()) { var path = item["path"]?.ToString(); if (string.IsNullOrEmpty(path)) return false; var e = SceneObjectCopyCore.ReadStableAssetEvidence(path, "material variant parent readback"); if (e.Guid != item["guid"]?.ToString() || e.File.Digest != item["fileDigest"]?.ToString() || e.Meta.Digest != item["metaDigest"]?.ToString() || AssetDatabase.GetAssetDependencyHash(path).ToString() != item["dependencyHash"]?.ToString()) return false; } return true; }
 
         private static bool EquivalentEffectiveState(MaterialSnapshot left, MaterialSnapshot right)
         { return left != null && right != null && JToken.DeepEquals(left.Data, right.Data); }

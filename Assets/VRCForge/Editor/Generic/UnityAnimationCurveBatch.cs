@@ -24,7 +24,7 @@ namespace VRCForge.Editor
         internal static JArray ValidateClips(JObject arguments)
         {
             if (Encoding.UTF8.GetByteCount(arguments.ToString(Formatting.None)) > 512 * 1024
-                || arguments.Properties().Any(p => !new[] { "clips", "preview", "action", "animatorRootPath", "assetOnly", "expectedClipFiles" }.Contains(p.Name))
+                || arguments.Properties().Any(p => !new[] { "clips", "preview", "action", "animatorRootPath", "assetOnly", "previewClips" }.Contains(p.Name))
                 || (arguments["action"]?.ToString() ?? "set_curve") != "set_curve")
                 throw new InvalidOperationException("clips accepts only set_curve, preview, animatorRootPath or assetOnly, and a bounded clips array.");
             var clips = arguments["clips"] as JArray;
@@ -143,7 +143,7 @@ namespace VRCForge.Editor
             {
                 var rows = ValidateClips(arguments);
                 var preview = arguments["preview"]?.Value<bool>() == true;
-                if (preview || arguments["expectedClipFiles"] == null) CheckSnapshotBudget(rows);
+                if (preview || arguments["previewClips"] == null) CheckSnapshotBudget(rows);
                 var remaining = MaxSnapshotBytes;
                 var bindingRoot = WriteAnimationCurveTool.ResolveBindingRoot(arguments);
                 var guids = new HashSet<string>(StringComparer.Ordinal);
@@ -151,15 +151,14 @@ namespace VRCForge.Editor
                 {
                     var path = row["clipPath"].Value<string>();
                     var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(path);
-                    var file = preview ? null : WriteAnimationCurveTool.ObserveClipFile(arguments, path, clip, false);
+                    var file = preview ? null : WriteAnimationCurveTool.ObserveClipFile(arguments, path, clip, false, row);
                     if (clip == null || AssetDatabase.GetAssetPath(clip) != path)
                         throw new InvalidOperationException("An exact saved existing clip is required: " + path);
                     var edit = new PreparedClip { Path = path, Clip = clip };
                     edit.Before = SceneObjectCopyCore.ReadStableAssetEvidence(path, "multi-clip preflight",
-                        maxFileBytes: remaining, captureFileBytes: preview ? (Action<byte[]>)null : bytes => edit.Bytes = bytes,
-                        captureFileVersion: preview || file != null);
+                        maxFileBytes: remaining, captureFileBytes: preview ? (Action<byte[]>)null : bytes => edit.Bytes = bytes);
                     edit.PreviewFile = preview
-                        ? WriteAnimationCurveTool.ObserveClipFile(arguments, path, clip, true, edit.Before)
+                        ? WriteAnimationCurveTool.ObserveClipFile(arguments, path, clip, true, row)
                         : file;
                     remaining -= checked((int)edit.Before.File.Length);
                     if (!guids.Add(edit.Before.Guid)) throw new InvalidOperationException("Duplicate clip asset identity.");
@@ -191,7 +190,6 @@ namespace VRCForge.Editor
                         clips = prepared.Select(e => new { clipPath = e.Path, assetGuid = e.Before.Guid, fileDigest = e.Before.File.Digest, curveCount = e.Edits.Length }).ToArray() });
                 foreach (var edit in prepared)
                 {
-                    if (EditorUtility.IsDirty(edit.Clip)) throw new InvalidOperationException("该文件在预览后被修改");
                     phase = "asset_mutation"; started = edit.Started = true;
                     AnimationUtility.SetEditorCurves(edit.Clip, edit.Edits.Select(c => c.binding).ToArray(), edit.Edits.Select(c => c.curve).ToArray());
                     EditorUtility.SetDirty(edit.Clip); phase = "asset_save";
@@ -218,6 +216,8 @@ namespace VRCForge.Editor
             }
             catch (Exception exception)
             {
+                if (!started && exception.Message == SceneObjectCopyCore.SceneChangedAfterPreview)
+                    return VRCForgeToolResult.TargetChanged(exception.Message);
                 if (!started) return VRCForgeToolResult.RejectedBeforeMutation("animation_clips_batch_failed", exception.Message, "unity_core_tool", phase, exception: exception);
                 var restored = RestorePreparedClips(prepared);
                 return VRCForgeToolResult.FailedWithException("animation_clips_batch_failed",
@@ -235,7 +235,7 @@ namespace VRCForge.Editor
         {
             if (Encoding.UTF8.GetByteCount(arguments.ToString(Formatting.None)) > 512 * 1024)
                 throw new InvalidOperationException("Curve batch exceeds 512 KiB.");
-            if (arguments.Properties().Any(property => !new[] { "clipPath", "preview", "action", "curves", "animatorRootPath", "assetOnly", "expectedClipFiles" }.Contains(property.Name)))
+            if (arguments.Properties().Any(property => !new[] { "clipPath", "preview", "action", "curves", "animatorRootPath", "assetOnly", "previewClips" }.Contains(property.Name)))
                 throw new InvalidOperationException("curves is mutually exclusive with single-curve fields.");
             if ((arguments["action"]?.ToString() ?? "set_curve") != "set_curve")
                 throw new InvalidOperationException("Curve batches only support set_curve.");

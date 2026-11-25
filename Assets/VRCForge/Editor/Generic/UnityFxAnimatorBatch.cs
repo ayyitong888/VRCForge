@@ -240,9 +240,6 @@ namespace VRCForge.Editor
                 if (!path.StartsWith("Assets/", StringComparison.Ordinal)) throw new InvalidOperationException("Controller must be an existing Assets controller.");
                 var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(path)
                     ?? throw new InvalidOperationException("Controller not found.");
-                var persistenceObjects = LoadPersistenceObjects(path, controller);
-                if (persistenceObjects.Any(EditorUtility.IsDirty))
-                    throw new InvalidOperationException("Save or discard existing controller edits before a batch.");
                 var guid = AssetDatabase.AssetPathToGUID(path);
                 var motions = new HashSet<string>(StringComparer.Ordinal);
                 var emptyMotions = new HashSet<string>(StringComparer.Ordinal);
@@ -268,7 +265,7 @@ namespace VRCForge.Editor
                         ok = true, preview = true, batch = true, controllerPath = path, editCount = edits.Count,
                         plan = Projection(expected) });
                 ProbeWritableAssetFiles(path);
-                persistenceObjects = LoadPersistenceObjects(path, controller);
+                var persistenceObjects = LoadPersistenceObjects(path, controller);
                 recovery.Capture(path); recovery.Begin();
                 Undo.RegisterCompleteObjectUndo(persistenceObjects, "FX animator batch");
                 phase = "asset_mutation"; mutated = true;
