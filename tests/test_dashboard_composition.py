@@ -4,8 +4,11 @@ import ast
 import copy
 import hashlib
 import json
+import os
 from collections import Counter
 from pathlib import Path
+
+import pytest
 
 import dashboard_server
 
@@ -248,6 +251,33 @@ def test_event_envelope_contract_keeps_exact_public_keys() -> None:
     assert message["payload"] == {"value": 1}
     assert isinstance(message["timestamp"], str)
     assert _observed_literal_event_types() == contract["events"]["observedTypes"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows readers can hold an open file without sharing deletion")
+def test_atomic_chat_write_recovers_when_a_live_reader_releases_the_file(tmp_path, monkeypatch):
+    store = tmp_path / "app-chats.json"
+    store.write_bytes(b'{"chats":[]}')
+    replace_file = os.replace
+    failures = []
+
+    with store.open("rb") as reader:
+        assert reader.read() == b'{"chats":[]}'
+        def release_after_replace_attempt(source, target, *args, **kwargs):
+            try:
+                return replace_file(source, target, *args, **kwargs)
+            except PermissionError as error:
+                if Path(target) == store:
+                    failures.append(error.winerror)
+                    reader.close()
+                raise
+
+        monkeypatch.setattr(os, "replace", release_after_replace_attempt)
+        dashboard_server.atomic_write_bytes(store, b'{"chats":[{"id":"fixture"}]}')
+
+    assert len(failures) == 1
+    assert failures[0] in {5, 32, 33}
+    assert store.read_bytes() == b'{"chats":[{"id":"fixture"}]}'
+    assert list(tmp_path.iterdir()) == [store]
 
 
 def test_atomic_disk_and_chat_rollback_contract_preserves_exact_bytes(tmp_path: Path) -> None:

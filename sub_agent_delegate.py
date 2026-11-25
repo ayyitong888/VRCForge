@@ -109,7 +109,7 @@ def _dispatch(
 
 def _dispatched_result(envelope: dict[str, Any], tool_name: str) -> dict[str, Any]:
     status = str(envelope.get("status") or "")
-    if status == "blocked" or not envelope.get("ok"):
+    if status != "executed":
         raise RuntimeError(str(envelope.get("error") or f"Skill was not executable: {tool_name}"))
     result = envelope.get("result")
     return result if isinstance(result, dict) else {"value": result}

@@ -1742,12 +1742,20 @@ class AgentLoopP0Tests(unittest.TestCase):
         ) as scan:
             result = self.gateway.runtime_message({"message": "Use the guide then inspect FinalAvatar's wardrobe", "session_id": "real-guide-exit"})
         self.assertEqual(scan.call_count, 1)
+        loaded = result["steps"][0]
+        self.assertEqual(loaded["status"], "loaded")
+        self.assertEqual(loaded["outcome"]["status"], "ok")
         self.assertTrue(any(item.get("tool") == "vrcforge_scan_wardrobe" and item.get("status") == "blocked" for item in result["steps"]))
         exit_step = next(item for item in result["steps"] if item.get("tool") == "vrcforge_exit_skill")
         self.assertFalse(exit_step.get("actionId"), "Leaving instruction scope is not original-task completion evidence")
         self.assertFalse(exit_step["result"]["completionVerified"])
-        self.assertEqual(result["plan"]["nextStep"], "done")
-        self.assertEqual(result["plan"]["taskCompletion"]["evidenceActionIds"], [action_id])
+        self.assertEqual(result["plan"]["nextStep"], "done", result["plan"])
+        self.assertEqual(result["plan"]["completionClaim"]["evidenceActionIds"], [action_id])
+        [action] = result["task"]["actions"]
+        self.assertEqual(action["actionId"], action_id)
+        self.assertEqual(action["tool"], "vrcforge_scan_wardrobe")
+        self.assertEqual(action["status"], "completed")
+        self.assertEqual(action["outcome"]["status"], "ok")
 
     def test_repeated_skill_policy_denial_stops_without_executing_forbidden_tool(self) -> None:
         calls = []

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 import sub_agent_delegate
 from agent_gateway import AgentGateway
 from general_agent_tools import read_text_file
+from project_memory_index import scan_project_memory
 from sub_agent_delegate import (
     build_sub_agent_role_handlers,
     build_sub_agent_roles,
@@ -384,18 +387,31 @@ def test_fixed_project_index_role_can_refresh_its_cache_but_generic_delegate_can
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     calls = []
     tool = "vrcforge_scan_project_index"
+    cache = tmp_path / "cache"
+
+    def scan(args):
+        calls.append(args)
+        return scan_project_memory(args["projectPath"], cache, max_files=args["maxFiles"])
+
     gateway.register_tool(
-        tool, "Refresh the App-owned project index.", "read/debug",
-        lambda args: calls.append(args) or {"ok": True, "summary": {"changed": False}},
+        tool, "Refresh the App-owned project index.", "read/debug", scan,
         write=False, effect="write",
     )
-    owned = str(tmp_path / "parent-project")
+    project = tmp_path / "parent-project"
+    (project / "Assets").mkdir(parents=True)
+    (project / "Assets" / "fixture.txt").write_text("owned project", encoding="utf-8")
+    owned = str(project)
     unrelated = str(tmp_path / "outside")
     payload = {"projectPath": owned, "skillParams": {"projectPath": unrelated}}
 
     result = run_project_index_review(gateway.runtime_skills, payload, _idle_event())
     assert result["ok"] is True
     assert calls == [{"projectPath": owned, "maxFiles": 100000}]
+    index_path = Path(result["projectIndex"]["indexPath"])
+    assert index_path.is_relative_to(cache)
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    assert index["projectRoot"] == owned
+    assert set(index["files"]) == {"Assets/fixture.txt"}
 
     with pytest.raises(RuntimeError, match="cannot run directly"):
         run_skill_delegate(gateway.runtime_skills, {

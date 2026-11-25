@@ -130,6 +130,12 @@ class AgentRuntimeSkillExecutor:
         restored_absent_paths: frozenset[str] = frozenset(),
     ) -> dict[str, Any]:
         payload = self._execute(tool_name, params, agent_name, owner_id, read_scope, restored_absent_paths)
+        if payload.get("status") == "loaded" and not payload.get("entrypointTool"):
+            payload["outcome"] = normalize_agent_tool_result(
+                {"status": "ok", "summary": payload.get("summary")},
+                fallback_summary=f"{tool_name} loaded.",
+                write=False,
+            )
         if not isinstance(payload.get("outcome"), dict):
             outcome = normalize_agent_tool_result(
                 payload,

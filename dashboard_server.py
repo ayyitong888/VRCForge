@@ -260,6 +260,7 @@ from renderer_material_slot_assignment import (
     TOOL_NAME as RENDERER_MATERIAL_SLOT_TOOL,
     build_wrapper_arguments as build_renderer_material_slot_wrapper_arguments,
 )
+from atomic_file_replace import replace_with_retry
 from atomic_reference_rename import (
     TOOL_NAME as ATOMIC_REFERENCE_RENAME_TOOL,
     build_wrapper_arguments as build_atomic_reference_rename_wrapper_arguments,
@@ -5183,7 +5184,7 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        temp_path.replace(path)
+        replace_with_retry(temp_path, path)
         try:
             directory_fd = os.open(str(path.parent), os.O_RDONLY)
         except OSError:

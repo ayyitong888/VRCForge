@@ -28,6 +28,12 @@ def test_configured_loop_reads_real_chat_diagnostic_before_approved_repair(tmp_p
     store.write_bytes(original)
     records: list[dict[str, object]] = []
     responses = [{
+        "action": "load",
+        "arguments": {
+            "block": "project_environment/assets_packages",
+            "tools": ["unity_inspect_project_chat_store"],
+        },
+    }, {
         "action": "skill",
         "skill_tool": "unity_inspect_project_chat_store",
         "skill_params": {"projectPath": str(project)},
@@ -47,13 +53,15 @@ def test_configured_loop_reads_real_chat_diagnostic_before_approved_repair(tmp_p
         configured = _configured_service(tmp_path / "provider.json", base_url, "responses")
         with _isolated_gateway(tmp_path) as gateway:
             with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured):
-                result = gateway.runtime_message({"message": "Inspect the selected project chat store.", "provider": "custom", "model": "loop-model", "session_id": "repair-loop", "client_turn_id": "repair-loop-turn", "maxAgenticTurns": 3})
+                result = gateway.runtime_message({"message": "Inspect the selected project chat store.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-loop", "client_turn_id": "repair-loop-turn", "maxAgenticTurns": 3})
     assert result["plan"]["nextStep"] == "done", result
-    assert result["steps"][0]["tool"] == "vrcforge_inspect_project_chat_store"
-    assert result["steps"][0]["result"]["status"] == "needs_repair"
-    assert result["steps"][0]["result"]["digest"] == hashlib.sha256(original).hexdigest()
+    assert result["steps"][0]["tool"] == "vrcforge_load_internal_tool_block"
+    assert result["steps"][1]["tool"] == "vrcforge_inspect_project_chat_store"
+    assert result["steps"][1]["outcome"]["status"] == "ok"
+    assert result["steps"][1]["result"]["status"] == "needs_repair"
+    assert result["steps"][1]["result"]["digest"] == hashlib.sha256(original).hexdigest()
     assert store.read_bytes() == original
-    assert len(records) == 2
+    assert len(records) == 3
     assert all(record["body"]["model"] == "loop-model" for record in records)
 
 

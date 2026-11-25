@@ -255,6 +255,10 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     assert target_runtime["_projectContextActive"] is False
     assert target_runtime["planMode"] is target_plan
     if not target_plan:
+        [delivery] = [receipt for name, receipt in calls if name == "send_message"]
+        assert delivery["status"] == "delivered_to_active_turn"
+        assert delivery["accepted"] is True
+        assert delivery["completed"] is False
         note = host._load_handoff_chat(source_id, workspace)["items"][-1]
         assert note["forwardedFrom"]["sourceChatId"] == target_id
         assert note["forwardedByAgent"] is True

@@ -183,6 +183,9 @@ def _provider_protocol_loopback(api_type: str, responses: list[dict[str, object]
                 arguments = {key: planner_result[key] for key in (
                     "action", "reply", "summary", "completion_claim",
                 ) if key in planner_result}
+            elif action == "load":
+                function_name = "load_internal_tool_block"
+                arguments = planner_result["arguments"]
             else:
                 function_name = "call_tool"
                 arguments = {"tool": planner_result.get("skill_tool"), "arguments": planner_result.get("skill_params") or {}}
