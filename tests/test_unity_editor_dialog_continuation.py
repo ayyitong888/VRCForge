@@ -59,7 +59,13 @@ def pending_writer(tmp_path: Path, monkeypatch, request):
             import ctypes
             native_result = ctypes.windll.user32.MessageBoxW(None, "Confirm the fixture's original approved import.", native_title, 1)
         assert release.wait(10), "The test must release its original writer."
-        return {"ok": True, "saved": True, "nativeDialogResult": native_result}
+        scene_path = project / "Assets/Scene.unity"
+        with scene_path.open("a", encoding="utf-8") as stream:
+            stream.write("# approved fixture import completed\n")
+        observed = scene_path.read_text(encoding="utf-8").splitlines()[-1]
+        return {"ok": True, "saved": True, "nativeDialogResult": native_result,
+                "committed": True, "readbackVerified": observed == "# approved fixture import completed",
+                "readback": {"lastLine": observed}}
 
     service.register_write_handler(
         "vrcforge_fixture_native_import", "Import fixture requiring confirmation.", "high", writer,
@@ -192,7 +198,8 @@ def test_dialog_cannot_reuse_source_after_original_operation_finishes(pending_wr
     thread.join(5)
     assert service.get_native_dialog_source_approval(parent_id) is None
     result = service.apply_approved({"approvalId": child_id})
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
+    assert result["writeFailure"]["mutationStarted"] is False
     click.assert_not_called()
 
 
@@ -201,7 +208,7 @@ def test_child_dispatch_failure_does_not_unlock_pending_parent(pending_writer):
     child_id = _approve(service, "vrcforge_handle_unity_editor_dialog", _dialog_args(project, parent_id))
     click.side_effect = OSError("Native button dispatch failed")
     result = service.apply_approved({"approvalId": child_id})
-    assert result["ok"] is False
+    assert result["status"] == "unknown" and result["why"] == "Native button dispatch failed"
     click.assert_called_once()
     assert gateway._approvals[parent_id]["status"] == "applying"
     assert parent_id in gateway._in_flight_apply_writes
@@ -256,7 +263,7 @@ def test_real_windows_confirmation_continues_approved_parent(pending_writer):
         "buttonHandle": button["buttonHandle"], "buttonText": button["text"], "sourceApprovalId": parent_id,
     })
     result = service.apply_approved({"approvalId": child_id})
-    assert result["ok"], result
+    assert result["status"] == "done", result
     assert result["result"]["dialogClosed"] is True
     assert result["result"]["checkpointId"] == checkpoint_id
     assert parent["status"] == "applying"
@@ -265,6 +272,7 @@ def test_real_windows_confirmation_continues_approved_parent(pending_writer):
     release.set()
     thread.join(5)
     assert not thread.is_alive()
-    assert parent_results[0]["ok"], parent_results
+    assert parent_results[0]["status"] == "done", parent_results
+    assert (project / "Assets/Scene.unity").read_text(encoding="utf-8").splitlines()[-1] == "# approved fixture import completed"
     assert parent_results[0]["result"]["nativeDialogResult"] == 1
     assert not lock.locked()

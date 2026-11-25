@@ -90,7 +90,7 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
     assert len(attempts) == 1, (response["plan"], response["steps"])
     step, = attempts
     if mode == "approval":
-        assert step["status"] == "approval_pending", step
+        assert step["status"] == "awaiting_approval", step
         assert not installed
         assert gateway.approval_transactions.list_approvals()
     else:
@@ -135,8 +135,10 @@ def _write_gateway_for_mode(
         target = project / "after.txt"
         value = str(arguments.get("value", ""))
         target.write_text(value, encoding="utf-8")
-        verified = target.read_text(encoding="utf-8") == value
-        return {"ok": verified, "status": "written", "commitState": "complete", "committed": True, "persistedReadback": verified}
+        stored_value = target.read_text(encoding="utf-8")
+        verified = stored_value == value
+        return {"ok": verified, "status": "written", "commitState": "complete", "committed": True, "persistedReadback": verified,
+                "readback": {"value": stored_value}}
 
     gateway.register_tool(
         "fixture_write",
@@ -219,17 +221,18 @@ def test_native_runtime_write_uses_real_approval_owner_for_each_permission_mode(
 
     initial = _run(gateway, tmp_path, clientTurnId=f"write-{mode}")
     if mode == "approval":
-        assert initial["write"]["status"] == "approval_pending"
+        assert initial["write"]["status"] == "awaiting_approval"
         approval_id = initial["approval_id"]
         approval = gateway._approvals[approval_id]
         assert approval["permissionMode"] == "approval"
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        assert applied["status"] == "applied"
+        assert applied["status"] == "done"
         resumed = gateway.resume_runtime_task_after_approval(approval, applied)
         assert resumed["plan"]["nextStep"] == "done"
     else:
-        assert initial["write"]["status"] in {"executed", "completed"}
+        assert initial["write"]["status"] == "done"
+        assert (tmp_path / "UnityProject" / "after.txt").read_text(encoding="utf-8") == mode
         assert initial["plan"]["nextStep"] == "done"
 
     assert invoked == [{"projectRoot": str(tmp_path / "UnityProject"), "value": mode}]
@@ -250,12 +253,12 @@ def test_native_approved_prewrite_failure_resumes_planner_without_replaying_writ
     _set_mode(gateway, "approval")
 
     initial = _run(gateway, tmp_path, clientTurnId="write-approval-recoverable")
-    assert initial["write"]["status"] == "approval_pending"
+    assert initial["write"]["status"] == "awaiting_approval"
     approval_id = initial["approval_id"]
     approval = gateway._approvals[approval_id]
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert applied["status"] == "failed"
+    assert applied["status"] == "not_executed"
     assert applied["error"] == failure["error"]
     assert applied["writeFailure"]["safeToRetry"] is True
     assert applied["writeFailure"]["checkpointRecoveryRequired"] is False
@@ -354,7 +357,7 @@ def test_native_auto_unavailable_reviewer_cannot_publish_or_execute(
 
     result = _run(gateway, tmp_path, clientTurnId=f"write-auto-{reviewer_setup}")
 
-    assert result["write"]["status"] == "failed"
+    assert result["write"]["status"] == "not_executed"
     assert "reviewer did not return a decision" in result["write"]["outcome"]["summary"]
     assert gateway.approval_transactions.list_approvals() == []
     assert invoked == []
@@ -374,7 +377,7 @@ def test_native_auto_reviewer_manual_keeps_low_risk_write_pending(tmp_path: Path
 
     initial = _run(gateway, tmp_path, clientTurnId="write-auto-review")
 
-    assert initial["write"]["status"] == "approval_pending"
+    assert initial["write"]["status"] == "awaiting_approval"
     assert gateway._approvals[next(iter(gateway._approvals))]["permissionMode"] == "auto"
     assert invoked == []
 
@@ -391,7 +394,7 @@ def test_native_auto_still_honors_handler_manual_policy(tmp_path: Path) -> None:
 
     initial = _run(gateway, tmp_path, clientTurnId="write-full-manual")
 
-    assert initial["write"]["status"] == "approval_pending"
+    assert initial["write"]["status"] == "awaiting_approval"
     approval = gateway._approvals[next(iter(gateway._approvals))]
     assert approval["explicitApprovalReason"] == "This fixture always requires manual approval."
     assert invoked == []

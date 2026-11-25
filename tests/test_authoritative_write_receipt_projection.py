@@ -59,3 +59,20 @@ def test_verified_saved_no_change_does_not_claim_a_mutation():
     assert projected["commitState"] == "no_change"
     assert projected["mutationStarted"] is False
     assert projected["mutationApplied"] is False
+
+
+def test_unchanged_unsaved_value_does_not_gain_disk_readback():
+    payload = receipt() | {"changed": False, "saved": False}
+    result = validated_unity_write_receipt_fields(payload)
+    assert result["committed"] and not result["mutationApplied"]
+    assert result["persistedReadback"] is False
+    assert result["readback"]["persisted"] is False
+    assert result["readback"]["data"]["after"] == payload["after"]
+
+
+def test_unchanged_without_observed_value_does_not_gain_readback():
+    payload = receipt() | {"changed": False, "saved": False}
+    del payload["after"]
+    result = validated_unity_write_receipt_fields(payload)
+    assert not result.get("readback")
+    assert not result.get("persistedReadback")

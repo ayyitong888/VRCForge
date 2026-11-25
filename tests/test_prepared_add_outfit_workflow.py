@@ -93,7 +93,9 @@ def _read_mock(project: Path, state: dict[str, bool], write_calls: list[tuple[st
                 "ok": True,
                 "status": "completed",
                 "outfitGlobalObjectId": "gid-outfit",
-                "continuationConsumed": True,
+                "inMemoryReadback": not scene_saved,
+                "readbackVerified": state["created"],
+                "persistedReadback": scene_saved,
                 "committed": True,
                 "commitState": "complete",
                 "checkpointRecoveryRequired": False,
@@ -104,7 +106,8 @@ def _read_mock(project: Path, state: dict[str, bool], write_calls: list[tuple[st
         write_calls.append((tool, arguments))
         if tool == "vrc_instantiate_prefab":
             if state.get("instantiate_failure"):
-                return _mcp({"ok": False, "error": "synthetic instantiate failure"})
+                return _mcp({"ok": False, "status": "not_executed", "mutationStarted": False,
+                             "committed": False, "error": "synthetic instantiate failure"})
             state["created"] = True
             return _mcp({
                 "ok": True,
@@ -204,7 +207,7 @@ def test_add_outfit_preparer_freezes_exact_calls_and_executor_checks_readback(tm
     assert result["persistedReadback"] is False
     from agent_tool_result_contract import normalize_agent_tool_result
     outcome = normalize_agent_tool_result(result,write=True,fallback_summary="Add Outfit did not complete")
-    assert outcome["commitState"] == "complete"
+    assert outcome["committed"] is True
     assert outcome["recovery"] is False
     assert [tool for tool, _arguments in write_calls] == [tool for tool, _arguments in calls]
 
@@ -285,7 +288,7 @@ def test_add_outfit_receipt_completes_internal_and_external_transactions(
         external_mcp_capability="fixture_add_outfit_v1",
         pre_write_checkpoint_required=True,
     )
-    arguments = {"projectPath": str(project)}
+    arguments = {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"}
 
     if external:
         gateway.register_external_mcp_unity_tool(
@@ -306,7 +309,8 @@ def test_add_outfit_receipt_completes_internal_and_external_transactions(
         service.approve(request["approval"]["id"])
         result = service.apply_approved({"approval_id": request["approval"]["id"]})
 
-    assert result["ok"] is True, result
+    assert result["status"] == "done", result
+    assert state["created"] and state["wardrobe_added"]
     assert "The external Unity write returned success without explicit verification." not in str(result)
     assert "gid-outfit" in str(result)
 
@@ -355,7 +359,7 @@ def test_add_outfit_transaction_keeps_missing_object_and_core_failure_failed(
         external_mcp_capability="fixture_add_outfit_v1",
         pre_write_checkpoint_required=True,
     )
-    arguments = {"projectPath": str(project)}
+    arguments = {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"}
 
     if external:
         gateway.register_external_mcp_unity_tool(
@@ -376,7 +380,14 @@ def test_add_outfit_transaction_keeps_missing_object_and_core_failure_failed(
         service.approve(request["approval"]["id"])
         result = service.apply_approved({"approval_id": request["approval"]["id"]})
 
-    assert result["ok"] is False, result
+    if failure == "target_missing":
+        assert result["status"] == "partial"
+        assert state["created"] is True
+        assert "identity" in result["why"]
+    else:
+        assert result["status"] == "not_executed"
+        assert state["created"] is False and state["wardrobe_added"] is False
+        assert "synthetic instantiate failure" in result["why"]
 
 
 def test_add_outfit_target_drift_stops_before_any_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -562,7 +573,7 @@ def test_prepared_add_outfit_rejects_explicit_core_failure_even_with_domain_payl
 
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
+    assert result["commitState"] == "partial"
     assert result["checkpointRecoveryRequired"] is True
     assert result["steps"] == []
     assert result["error"] == "vrc_instantiate_prefab failed."
@@ -669,7 +680,7 @@ def test_setup_continuation_rejection_stops_wardrobe_and_requires_recovery(tmp_p
     result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
+    assert result["commitState"] == "partial"
     assert result["checkpointRecoveryRequired"] is True
     assert [tool for tool, _arguments in write_calls] == ["vrc_instantiate_prefab", "vrc_setup_outfit"]
 
@@ -795,8 +806,9 @@ def test_add_outfit_first_write_failures_require_recovery_with_no_completed_step
     result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is False
-    assert result["committed"] is True
-    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
+    assert result["committed"] is (True if failure == "receipt" else None)
+    assert result["commitState"] == ("partial" if failure == "receipt" else "unknown")
+    assert state["created"] is (failure == "receipt")
     assert result["checkpointRecoveryRequired"] is True
     assert result["steps"] == []
     assert [tool for tool, _arguments in write_calls] == ["vrc_instantiate_prefab"]
@@ -881,7 +893,7 @@ def test_add_outfit_receipt_and_final_readback_drift_always_requires_recovery(
 
     assert result["ok"] is False
     assert result["committed"] is True
-    assert result["commitState"] == ("partial" if result["steps"] else "unknown")
+    assert result["commitState"] == "partial"
     assert result["checkpointRecoveryRequired"] is True
 
 

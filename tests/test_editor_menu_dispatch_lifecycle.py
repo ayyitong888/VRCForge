@@ -83,12 +83,12 @@ def _execute(case, lane, name=MENU, arguments=None):
 def test_invoked_menu_is_pending_business_readback_and_does_not_block_next_write(dispatch_case, lane):
     gateway, service, args, receipts, calls, checkpoints = dispatch_case
     result = _execute(dispatch_case, lane)
-    assert result["ok"] is True, result
-    assert result["status"] == "invoked"
+    assert result["status"] == "pending", result
+    assert result["result"]["state"] == "invoked"
     assert result["result"] == _invoked_menu()
     assert result["outcome"]["status"] == "pending"
-    assert result["outcome"]["commitState"] == "unknown"
-    assert result["outcome"]["readbackState"] == "pending"
+    assert result["outcome"]["mutationMayHaveStarted"] is True
+    assert not result["outcome"].get("readbackEvidence")
     assert result["outcome"]["persistenceState"] == "pending"
     assert result["outcome"].get("verified") is not True
     assert result["checkpoint"]["id"] == checkpoints[0]["id"]
@@ -96,11 +96,11 @@ def test_invoked_menu_is_pending_business_readback_and_does_not_block_next_write
     assert calls == [MENU]
     if lane == "external":
         public = gateway._external_mcp_write_result(MENU, result)
-        assert public["ok"] is True, public
-        assert public["status"] == "invoked"
+        assert public["operationId"] == result["operationId"]
+        assert public["status"] == "pending"
         assert public["outcome"]["status"] == "pending"
-        assert public["commitState"] == "unknown"
-        assert public["readbackState"] == "pending"
+        assert public["outcome"]["mutationMayHaveStarted"] is True
+        assert not public["outcome"].get("readbackEvidence")
         assert public["persistenceState"] == "pending"
     else:
         assert result["taskCompletion"]["status"] == "running"
@@ -125,7 +125,7 @@ def test_invoked_menu_is_pending_business_readback_and_does_not_block_next_write
         approved_execution_plan_builder=lambda _: [("vrc_save_asset", {"assetPath": "Assets/Fixture.asset"})],
     )
     next_result = _execute(dispatch_case, lane, following, {"projectPath": args["projectPath"]})
-    assert next_result["ok"] is True, next_result
+    assert next_result["status"] == "done", next_result
     assert calls == [MENU, following]
     assert len(checkpoints) == 2
 
@@ -142,9 +142,9 @@ def test_real_menu_failure_is_not_reclassified_as_invoked(dispatch_case, lane, e
                    checkpointRecoveryRequired=exception)
     receipts[MENU] = receipt
     result = _execute(dispatch_case, lane)
-    assert result["ok"] is False, result
-    assert result["status"] != "invoked"
-    assert result["outcome"]["status"] == "failed"
+    assert result["status"] == ("unknown" if exception else "not_executed"), result
+    assert result["outcome"]["status"] == result["status"]
+    assert result["result"]["triggered"] is receipt["triggered"]
     assert "Plugin invocation failed." in str(result)
     if exception:
         assert service._ports.checkpoint.active_apply_recoveries()
@@ -160,7 +160,7 @@ def test_dispatch_shape_cannot_bypass_an_asset_tools_required_fresh_readback(dis
         approved_execution_plan_builder=lambda _: [("vrc_save_asset", {"assetPath": "Assets/Fixture.asset"})],
     )
     result = _execute(dispatch_case, "external", name, {"projectPath": args["projectPath"]})
-    assert result["ok"] is False, result
+    assert result["status"] == "partial", result
     assert result["writeFailure"]["failureLayer"] == "fresh_readback", result
     assert "readback" in result["error"].lower()
     assert service._ports.checkpoint.active_apply_recoveries()

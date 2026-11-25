@@ -477,7 +477,7 @@ def classify_receipt_status(
     if (
         explicit_raw in _APPROVAL_WAIT_INPUT_TOKENS
         or direct_status in _APPROVAL_WAIT_INPUT_TOKENS
-        or any(item.get("preview") is True for item in candidates)
+        or (not has_failure and any(item.get("preview") is True for item in candidates))
         or (
             explicit_raw == "pending"
             and any(receipt.get(key) not in (None, "") for key in ("approval", "approvalId", "questionId"))
@@ -515,6 +515,7 @@ def classify_receipt_status(
                 mutation_started is False
                 and committed is not True
                 and mutation_applied is not True
+                and (has_failure or (pending_execution is None and not gm_entry_pending))
                 and (has_failure or commit_state == "not_started" or explicit_raw in {"not_started", "cancelled", "canceled", "interrupted", "expired", "not_found"})
             )
         )
@@ -548,6 +549,10 @@ def classify_receipt_status(
             return ("done" if has_readback_evidence else "pending"), False
         return "unknown", False
 
+    if (running_write_without_job or "running_write_without_job_handle" in error_codes) and (
+        committed is not True and changed is not True and mutation_applied is not True
+    ):
+        return "unknown", False
     if ((readback_failed or persistence_failed) and mutation_started is not False
         or has_failure and (mutation_applied is True or mutation_started is True or committed is True)):
         return "partial", False
@@ -592,6 +597,11 @@ def classify_receipt_status(
         return "unknown", False
 
     if has_failure:
+        if (
+            (tool_routing_started is True or commit_state == "unknown" or direct_status == "failed")
+            and mutation_started is None and mutation_applied is None and committed is None
+        ):
+            return "unknown", False
         return "not_executed", False
 
     if (
@@ -1438,6 +1448,11 @@ def build_external_tool_error(
         resolved_commit_state = "complete"
     resolved_mutation_bool = _optional_bool(resolved_mutation)
     resolved_committed_bool = _optional_bool(resolved_committed)
+    if (operation_kind == "write" and raw.get("state") == "not_invoked"
+            and raw.get("triggered") is False and raw.get("mutationMayHaveStarted") is False
+            and resolved_mutation_bool is None and resolved_committed_bool is None):
+        resolved_mutation_bool = resolved_committed_bool = False
+        resolved_commit_state = "not_started"
     if resolved_commit_state not in _KNOWN_COMMIT_STATES:
         resolved_commit_state = (
             "not_started"

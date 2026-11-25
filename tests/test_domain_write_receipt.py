@@ -49,6 +49,7 @@ def _transport(receipt, **overrides):
     ),
 )
 def test_transport_wrapped_core_verified_saved_write_becomes_domain_receipt(schema):
+    observed = {"sources": [{"object": "Avatar/Hand", "weight": 0.5}]}
     receipt = _domain_write_receipt(_transport(_core_receipt(schema=schema)))
 
     assert receipt["schema"] == schema
@@ -60,7 +61,10 @@ def test_transport_wrapped_core_verified_saved_write_becomes_domain_receipt(sche
     assert receipt["committed"] is True
     assert receipt["commitState"] == "committed"
     outcome = normalize_agent_tool_result(receipt, fallback_summary="write", write=True)
-    assert outcome["status"] == "ok"
+    assert outcome["status"] == "pending"
+    with_evidence = _domain_write_receipt(_transport(_core_receipt(schema=schema, readback=observed)))
+    verified = normalize_agent_tool_result(with_evidence, fallback_summary="write", write=True)
+    assert verified["status"] == "done" and verified["readback"] == observed
 
 
 def test_direct_core_verified_no_change_maps_without_claiming_a_mutation():
@@ -88,13 +92,14 @@ def test_unverified_or_unsaved_domain_writes_stay_failed_with_mutation_facts():
     for core in cases:
         receipt = _domain_write_receipt(core)
         outcome = normalize_agent_tool_result(receipt, fallback_summary="write", write=True)
-        assert outcome["status"] == "failed"
+        assert outcome["status"] == "partial"
         assert receipt.get("verified") is not True
         assert receipt.get("mutationStarted") is True
         assert receipt.get("mutationApplied") is True
 
 
-def test_failed_transport_cannot_promote_nested_success_receipt():
+@pytest.mark.parametrize("facts", [{}, {"readback": {"weight": 0.5}, "mutationStarted": True, "committed": True}])
+def test_failed_transport_cannot_promote_nested_success_receipt(facts):
     receipt = _domain_write_receipt(
         _transport(_core_receipt(), result={
             "exitCode": 1,
@@ -102,15 +107,17 @@ def test_failed_transport_cannot_promote_nested_success_receipt():
                 "isError": True,
                 "structuredContent": {
                     "success": False,
-                    "data": _core_receipt(),
+                    "data": _core_receipt(**facts),
                 },
             },
         })
     )
 
     outcome = normalize_agent_tool_result(receipt, fallback_summary="write", write=True)
-    assert outcome["status"] == "failed"
+    assert outcome["status"] == "partial"
     assert receipt.get("verified") is not True
+    if facts:
+        assert receipt["committed"] is True and receipt["readback"] == facts["readback"]
 
 
 @pytest.mark.parametrize("override", [

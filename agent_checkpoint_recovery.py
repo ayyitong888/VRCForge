@@ -1017,7 +1017,8 @@ class AgentCheckpointRecoveryService:
         if params.get("preview") is True:
             return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "preview": True, "recovery": recovery}
         if not self._recovery_is_unsettled(recovery):
-            return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "already_resolved", "recovery": recovery}
+            return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "done", "changed": False,
+                    "recovery": recovery, "readback": {"id": recovery["id"], "status": recovery["status"]}}
         resolution_note = str(
             params.get("note")
             or params.get("reason")
@@ -1029,7 +1030,14 @@ class AgentCheckpointRecoveryService:
             resolution="confirmed_with_supplied_note",
             note=resolution_note,
         )
-        return {"ok": True, "schema": APPLY_RECOVERY_SCHEMA, "status": "resolved", "recovery": resolved}
+        observed = self._select_apply_recovery({"recoveryId": recovery["id"]}, include_resolved=True)
+        verified = bool(observed and observed.get("status") == "dismissed"
+                        and observed.get("resolution") == "confirmed_with_supplied_note")
+        return {"ok": verified, "schema": APPLY_RECOVERY_SCHEMA, "status": "done" if verified else "partial",
+                "committed": True, "persistedReadback": verified, "recovery": resolved,
+                "readback": {"id": recovery["id"], "status": (observed or {}).get("status")},
+                **({} if verified else {"error": "The recovery resolution could not be verified.",
+                                        "nextAction": "Read the interrupted recovery record."})}
 
     def list_adjustment_checkpoints(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
@@ -2065,6 +2073,9 @@ class AgentCheckpointRecoveryService:
             if payload.get("ok") and not reload_result.get("ok"):
                 payload["ok"] = False
                 payload["status"] = "restored_unity_reload_failed"
+                if payload.get("restoredFiles") or payload.get("deletedFiles"):
+                    payload.update(partialRestore=True, mutationStarted=True, mutationApplied=True,
+                                   committed=False, commitState="partial")
                 payload["checkpointRecoveryRequired"] = True
                 payload["error"] = str(
                     reload_result.get("error") or "Unity did not reload after checkpoint restore."

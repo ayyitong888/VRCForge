@@ -371,7 +371,7 @@ def test_local_state_approved_write_holds_storage_package_and_user_locks_through
             {"approval_id": request["approval"]["id"]}
         )
 
-        assert applied["ok"] is True
+        assert applied["status"] == "pending"
         assert applied["checkpoint"]["strategy"] == "local_state_archive"
         assert handler_lock_depths == [(1, 1, 1)]
         assert events[:3] == ["storage:enter", "package:enter", "user:enter"]
@@ -402,8 +402,8 @@ def test_local_state_approved_write_without_shared_package_lock_fails_closed() -
             {"approval_id": request["approval"]["id"]}
         )
 
-        assert applied["ok"] is False
-        assert applied["status"] == "failed"
+        assert applied["status"] == "not_executed"
+        assert applied["writeFailure"]["mutationStarted"] is False
         assert (
             applied["error"]
             == "Local-state approved writes require the shared skill-package lock."

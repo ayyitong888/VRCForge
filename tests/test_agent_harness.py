@@ -419,7 +419,7 @@ def test_failure_completion_cases_are_never_projected_as_done() -> None:
     expected_by_id = {
         case["id"]: case
         for case in matrix["completionCases"]
-        if case["expectedStatus"] != "ok"
+        if case["expectedStatus"] not in {"ok", "done"}
     }
     selected_by_prompt = {
         case["prompt"]: case["expectedTool"] for case in matrix["selectionCases"]

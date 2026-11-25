@@ -50,26 +50,26 @@ def test_pending_job_preserves_facts_releases_starter_and_polls_same_job(pending
     receipts[name] = raw
     args = {"projectPath": base["projectPath"], "avatarPath": "Avatar"}
     result = _execute(pending_case, lane, name, args)
-    assert result["ok"] is True, result
-    assert result["status"] == "pending"
+    assert result["status"] == "pending", result
+    assert result["result"][job_key] == JOB_ID
     assert result["result"] == raw
     outcome = result["outcome"]
     assert outcome["status"] == "pending"
     assert outcome.get("jobId", outcome.get("job_id")) == JOB_ID
     assert outcome["mutationStarted"] is raw["mutationStarted"]
-    assert outcome["commitState"] == raw["commitState"]
+    assert result["result"]["commitState"] == raw["commitState"]
     assert outcome["persistenceState"] == "pending"
-    assert outcome["readbackState"] == "pending"
+    assert not outcome.get("readbackEvidence")
     assert outcome.get("verified") is not True
     assert result["checkpoint"]["id"] == checkpoints[0]["id"]
     assert service._ports.checkpoint.active_apply_recoveries() == []
     assert calls == [name]
     if lane == "external":
         public = gateway._external_mcp_write_result(name, result)
-        assert public["ok"] is True, public
+        assert public["operationId"] == result["operationId"]
         assert public["status"] == "pending"
         assert public["outcome"]["status"] == "pending"
-        assert public["commitState"] == raw["commitState"]
+        assert public["persistenceState"] == outcome["persistenceState"]
         assert public["mutationStarted"] is raw["mutationStarted"]
     else:
         assert result["taskCompletion"]["status"] == "running"
@@ -125,7 +125,7 @@ def test_pending_job_preserves_facts_releases_starter_and_polls_same_job(pending
         requires_approved_execution_context=True,
         approved_execution_plan_builder=lambda _: [("vrc_save_asset", {"assetPath": "Assets/Fixture.asset"})],
     )
-    assert _execute(pending_case, lane, following, {"projectPath": args["projectPath"]})["ok"] is True
+    assert _execute(pending_case, lane, following, {"projectPath": args["projectPath"]})["status"] == "done"
     assert calls == [name, following]
     assert len(checkpoints) == 2
 
@@ -138,8 +138,8 @@ def test_terminal_failed_job_is_not_reclassified_as_successful_pending_start(pen
     raw.update(ok=False, status="failed", error="The existing background job failed.")
     receipts[name] = raw
     result = _execute(pending_case, lane, name, {"projectPath": base["projectPath"], "avatarPath": "Avatar"})
-    assert result["ok"] is False, result
-    assert result["outcome"]["status"] == "failed"
+    assert result["status"] == ("not_executed" if phase == "build_test" else "partial"), result
+    assert result["outcome"]["status"] == result["status"]
     assert "The existing background job failed." in str(result)
 
 
@@ -149,7 +149,7 @@ def test_failed_status_read_closes_only_the_same_job_as_failed(pending_case, pha
     name, job_key, raw = _startup(phase)
     receipts[name] = raw
     result = _execute(pending_case, "internal", name, {"projectPath": base["projectPath"], "avatarPath": "Avatar"})
-    assert result["ok"] is True, result
+    assert result["status"] == "pending", result
     loop = AgentTaskLoop.from_approval_context(result["approval"]["taskContext"], result["taskCompletion"])
     failed = {**raw, "status": "failed", "ok": False, "error": "The existing job failed during execution."}
     loop.record_action(
@@ -167,8 +167,8 @@ def test_unverified_asset_without_job_id_does_not_gain_pending_starter_semantics
     raw = {"ok": True, "status": "running", "mutationStarted": True, "commitState": "unknown"}
     receipts[name] = raw
     outcome = normalize_agent_tool_result(raw, fallback_summary="Write the fixture asset.", write=True)
-    assert outcome["status"] == "failed"
-    assert outcome["commitState"] == "unknown"
+    assert outcome["status"] == "unknown"
+    assert outcome["mutationStarted"] is True and outcome["persistenceState"] == "unknown"
     assert outcome["safeToRetry"] is False
     assert outcome["error"]["code"] == "running_write_without_job_handle"
     service.register_write_handler(
@@ -177,7 +177,7 @@ def test_unverified_asset_without_job_id_does_not_gain_pending_starter_semantics
         approved_execution_plan_builder=lambda _: [("vrc_save_asset", {"assetPath": "Assets/Fixture.asset"})],
     )
     result = _execute(pending_case, "external", name, {"projectPath": base["projectPath"]})
-    assert result["ok"] is False, result
+    assert result["status"] == "unknown", result
     assert "no job handle" in result["error"]
     assert service._ports.checkpoint.active_apply_recoveries()
 
@@ -192,6 +192,6 @@ def test_job_id_does_not_bypass_an_assets_required_exact_fresh_readback(pending_
         approved_execution_plan_builder=lambda _: [("vrc_save_asset", {"assetPath": "Assets/Fixture.asset"})],
     )
     result = _execute(pending_case, "external", name, {"projectPath": base["projectPath"]})
-    assert result["ok"] is False, result
+    assert result["status"] == "partial", result
     assert result["writeFailure"]["failureLayer"] == "fresh_readback"
     assert service._ports.checkpoint.active_apply_recoveries()

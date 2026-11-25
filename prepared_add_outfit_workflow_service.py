@@ -602,6 +602,7 @@ class PreparedAddOutfitApprovedWriteService:
             if step["receipt"].get("globalObjectId")), "")
         pending_setup = copy.deepcopy(plan.pending_setup) if plan else {}
         writes_started = False
+        payload: dict[str, Any] = {}
         try:
             evidence, read_facts, live_calls = self._validate_before_write(arguments, instantiate_global_id)
             settings = self._ports.load_settings(arguments)
@@ -631,6 +632,7 @@ class PreparedAddOutfitApprovedWriteService:
                     if plan:
                         plan.result_target = instantiate_global_id
                 writes_started = True
+                payload = {}
                 payload = pending_setup if tool_name == "vrc_setup_outfit" and pending_setup else writers[tool_name](settings, tool_arguments)
                 if payload.get("ok") is not True:
                     raise RuntimeError(
@@ -828,12 +830,18 @@ class PreparedAddOutfitApprovedWriteService:
                 {"error": str(exc)},
             )
             if writes_started:
+                known_write = bool(steps) or payload.get("committed") is True or (
+                    payload.get("sceneSaved") is True and payload.get("persistedReadback") is True
+                )
+                known_no_write = not known_write and payload.get("committed") is False and payload.get("mutationStarted") is False
+                status = "partial" if known_write else "not_executed" if known_no_write else "unknown"
                 return {
                     "ok": False,
-                    "committed": True,
-                    "status": "partial" if steps else "unknown",
-                    "commitState": "partial" if steps else "unknown",
-                    "checkpointRecoveryRequired": True,
+                    "committed": True if known_write else False if known_no_write else None,
+                    "mutationStarted": True if known_write else payload.get("mutationStarted"),
+                    "status": status,
+                    "commitState": "not_started" if known_no_write else status,
+                    "checkpointRecoveryRequired": not known_no_write,
                     **({"pendingSetup": pending_setup} if pending_setup else {}),
                     "steps": steps,
                     "error": str(exc),

@@ -23,10 +23,14 @@ def catalogue():
 @pytest.mark.parametrize("state", ["read", "pending_write", "failed_write", "available"])
 def test_entire_external_catalogue_accepts_projected_results(catalogue, mode, state):
     for tool in catalogue:
-        write = state in {"pending_write", "failed_write"}
+        write = tool["effect"] == "write"
+        handler_status = {"pending_write": "pending", "failed_write": "not_executed"}.get(state, "done") if write else {
+            "pending_write": "truncated", "failed_write": "failed", "available": "empty",
+        }.get(state, "ok")
         raw = ensure_operation_result({
             "ok": state != "failed_write",
-            "status": {"pending_write": "pending", "failed_write": "failed"}.get(state, "success"),
+            "status": handler_status,
+            **({"committed": True, "readback": {"value": 1}} if handler_status == "done" else {}),
             "result": {"executionTargetRef": "target-ref", "targets": [{"ref": "target-ref"}]},
         }, write=write)
         raw["operationResource"] = "vrcforge://operation/schema-fixture/receipt?revision=1"
@@ -43,6 +47,7 @@ def test_entire_external_catalogue_accepts_projected_results(catalogue, mode, st
             Draft202012Validator.check_schema(schema)
             errors = list(Draft202012Validator(schema).iter_errors(result))
             assert not errors, (tool["name"], state, mode, descriptor_mode, [e.message for e in errors])
+            assert not Draft202012Validator(schema).is_valid({**result, "status": "ok" if write else "done"})
             # Keep value constraints and real receipt facts authoritative.
             invalid = {**result, "retryable": "yes"}
             assert not Draft202012Validator(schema).is_valid(invalid)

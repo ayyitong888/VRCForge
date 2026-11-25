@@ -70,8 +70,8 @@ def _core_failure_diagnostics(exc: BaseException) -> dict[str, Any]:
         **details,
         "sourceError": {key: source[key] for key in (
             "tool", "errorCode", "failureLayer", "failurePhase",
-            "toolRoutingStarted", "mutationStarted", "commitState",
-        )},
+            "toolRoutingStarted", "mutationStarted", "status", "committed",
+        ) if key in source},
     }
     return {
         "errorCode": source["errorCode"],

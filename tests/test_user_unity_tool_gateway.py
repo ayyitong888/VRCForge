@@ -233,9 +233,9 @@ def test_registered_user_tool_result_reaches_actual_internal_approval_outcome(tm
     result = service.apply_approved({"approval_id": request["approval"]["id"]})
     json.dumps(result)
     assert calls == ["vrc_invoke_user_tool"]
-    assert result["ok"] is successful
-    assert result["outcome"]["success"] is successful
-    assert result["status"] == ("applied" if successful else "failed")
+    assert result["status"] == ("done" if successful else "unknown")
+    assert result["outcome"]["status"] == result["status"]
+    assert bool(result["outcome"].get("readbackEvidence")) is successful
     if not successful:
         assert "acceptance_failure" in json.dumps(result)
         assert "expected acceptance failure" in json.dumps(result)
@@ -253,7 +253,7 @@ def _installation_gateway(tmp_path, events):
         dashboard.AGENT_GATEWAY._write_handlers[target],
         request_preparer=None,
         handler=lambda _args: events.append("handler") or {
-            "ok": True, "status": "pending_compile", "pendingCompile": True,
+            "ok": True, "status": "pending", "pendingCompile": True, "committed": True,
             "verified": True, "readback": {"verified": True, "scope": "user_tool_files"},
         },
     )
@@ -296,4 +296,7 @@ def test_external_user_code_install_checkpoints_before_handler(tmp_path, monkeyp
     )
     result = service.execute_prepared_external_mcp_write(prepared)
     assert events == (["checkpoint", "handler"] if checkpoint_ok else ["checkpoint"])
-    assert result["ok"] is checkpoint_ok
+    assert result["status"] == ("pending" if checkpoint_ok else "not_executed")
+    if checkpoint_ok:
+        assert result["result"]["readback"]["scope"] == "user_tool_files"
+        assert result["result"]["pendingCompile"] is True

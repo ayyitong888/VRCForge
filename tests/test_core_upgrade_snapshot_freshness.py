@@ -148,29 +148,32 @@ def test_unscoped_old_or_other_project_log_is_only_a_hint_after_install(status, 
     assert receipt["status"] == "waiting_for_domain_reload"
     assert receipt["nextAction"]["tool"] == "unity_core_upgrade_status"
     assert receipt["diagnostics"]["startupDiagnostic"]["message"] == "old failure"
-    assert "toolExecutionStatus" not in receipt
+    assert receipt["toolExecutionStatus"] == "ok"
     assert call("")["status"] == "core_start_failed"
 
 
 @pytest.mark.parametrize("ending", ["ready", "timeout", "cancel", "compile_failed"])
-def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatch, ending):
+def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatch, status, ending):
     import core_upgrade_readiness as cr
     from tests.test_native_runtime_gateway import call, run, setup_gateway
 
     name = "vrcforge_core_upgrade_status"
-    args = {"projectPath": str(tmp_path), "installedAt": "2026-11-20T12:50:55.993299+00:00"}
+    diagnostics, read_status = status
+    args = {"projectPath": str(tmp_path / "project"), "installedAt": "2026-09-06T09:40:51+09:00"}
     reads = []
     clock = [0.0]
-    pending = {"schema": "vrcforge.core_upgrade_status.v1", "ok": True, "ready": False,
-               "status": "waiting_for_domain_reload",
-               "nextAction": {"tool": "unity_core_upgrade_status", "arguments": args}}
+    pending = {}
 
     def read(params):
         reads.append((params["projectPath"], params["installedAt"]))
-        if ending in {"timeout", "cancel"} or len(reads) == 1:
-            return pending
-        return {**pending, "status": ending, "nextAction": None, "ready": ending == "ready",
-                **({"toolExecutionStatus": "failed", "error": "compile error"} if ending == "compile_failed" else {})}
+        waiting = ending in {"timeout", "cancel"} or len(reads) == 1
+        diagnostics["coreInfo"]["compileSnapshot"].update(
+            isCompiling=waiting, errorCount=int(not waiting and ending == "compile_failed")
+        )
+        receipt = read_status(params["installedAt"])
+        if waiting:
+            pending.update(receipt)
+        return receipt
 
     gateway, model, _ = setup_gateway(tmp_path, [
         call("status", name, args), {"role": "assistant", "content": "Checked."},
@@ -190,7 +193,7 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
                         lambda read, wait: bounded_wait(read, wait, timeout=8, clock=lambda: clock[0]))
     gateway.register_tool(name, "Check Core.", "read/debug", read, await_observation=cr.await_core_upgrade_snapshot, write=False)
     monkeypatch.setattr(gateway, "_wait_for_provider_retry", wait)
-    result = run(gateway, tmp_path)
+    result = run(gateway, tmp_path / "project")
     assert len(set(reads)) == 1 and reads[0][1] == args["installedAt"]
     assert [step["tool"] for step in result["steps"]] == [name]
     if ending in {"timeout", "cancel"}:
@@ -200,7 +203,7 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
         if ending == "timeout":
             assert result["plan"]["reason"] == "tool_poll_timeout"
             gate = result["plan"]["completionGate"]
-            assert gate["status"] == "pending" and gate["pollTarget"] == pending["nextAction"]
+            assert gate["status"] == "unknown" and gate["pollTarget"] == pending["nextAction"]
     else:
         assert len(model.requests) == 2 and len(reads) == 2
         assert result["steps"][0]["result"]["status"] == ending

@@ -72,7 +72,8 @@ def test_six_known_writes_share_response_and_keep_serial_approval_boundaries(tmp
             approval = gateway._approvals[approval_id]
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-            assert applied["status"] == "applied"
+            assert applied["status"] == "done"
+            assert applied["approval"]["status"] == "applied"
             result = gateway.resume_runtime_task_after_approval(approval, applied)
             assert result["resumedApprovalId"] == approval_id
             if index < 5:
@@ -85,7 +86,7 @@ def test_six_known_writes_share_response_and_keep_serial_approval_boundaries(tmp
     assert all(len(json.loads(m["content"])["observations"]) == 1 for m in results)
 
 
-def test_invalid_later_write_rejects_entire_receipt_before_side_effects(tmp_path):
+def test_invalid_later_write_keeps_its_own_failure_and_prior_approved_result(tmp_path):
     project = str(tmp_path / "UnityProject")
     receipt = _receipt(call("valid", "fixture_write", {"projectRoot": project, "value": 1}),
                        call("invalid", "fixture_write", {"projectRoot": project, "value": 2}))
@@ -94,11 +95,16 @@ def test_invalid_later_write_rejects_entire_receipt_before_side_effects(tmp_path
     _set_mode(gateway, "auto")
     gateway.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
     run(gateway, tmp_path, maxAgenticTurns=2)
-    assert not invoked
+    assert [args["value"] for args in invoked] == [1]
+    assert (tmp_path / "UnityProject" / "after.txt").read_text(encoding="utf-8") == "1"
+    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in model.requests[-1]["messages"] if m["role"] == "tool"}
+    assert replies["valid"]["observations"][0]["outcome"]["status"] == "done"
+    invalid, = replies["invalid"]["observations"]
+    assert invalid["status"] == "not_executed" and invalid["toolRoutingStarted"] is False
 
 
 @pytest.mark.parametrize("mode", ["approval", "auto"])
-def test_failed_first_write_does_not_execute_queued_siblings(tmp_path, mode):
+def test_failed_writes_keep_independent_approval_and_failure_receipts(tmp_path, mode):
     project = str(tmp_path / "UnityProject")
     receipt = _receipt(*(call(f"write-{i}", "fixture_write", {"projectRoot": project, "value": i}) for i in range(3)))
     gateway, model, invoked = _write_gateway_for_mode(tmp_path, [receipt, {"role":"assistant","content":"The write failed."}], handler_result={"ok":False,"error":"fixture failure"})
@@ -109,15 +115,25 @@ def test_failed_first_write_does_not_execute_queued_siblings(tmp_path, mode):
     if mode == "approval":
         approval_id = result["approval_id"]
         approval = gateway._approvals[approval_id]
+        assert approval["status"] == "pending" and not invoked
         gateway.approval_transactions.approve(approval_id)
-        applied = gateway.approval_transactions.apply_approved({"approval_id":approval_id})
-        gateway.resume_runtime_task_after_approval(approval, applied)
-    assert len(invoked) == 1
+        applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
+        assert applied["status"] == "unknown"
+        result = gateway.resume_runtime_task_after_approval(approval, applied)
+        assert result and result["resumedApprovalId"] == approval_id
+    assert [args["value"] for args in invoked] == ([0] if mode == "approval" else [0, 1, 2])
     from tests.test_native_runtime_continuations import _binding
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(tmp_path))
     assert not gateway.runtime_sessions._native_pending(snapshot)
-    later = [json.loads(m["content"]) for m in snapshot["messages"] if m.get("tool_call_id") in {"write-1","write-2"}]
-    assert len(later)==2 and all(m.get("status")=="not_executed" for m in later)
+    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in snapshot["messages"] if m["role"] == "tool"}
+    assert set(replies) == {"write-0", "write-1", "write-2"}
+    for identity, reply in replies.items():
+        if mode == "approval" and identity != "write-0":
+            assert reply["status"] == "not_executed" and reply["next"]
+            continue
+        observation, = reply["observations"]
+        assert observation["outcome"]["status"] == "unknown"
+        assert "fixture failure" in str(observation)
 
 
 def test_single_write_still_requires_the_existing_real_approval_owner(tmp_path):
@@ -131,7 +147,7 @@ def test_single_write_still_requires_the_existing_real_approval_owner(tmp_path):
     result = run(gateway, tmp_path, message="Write the fixture", maxAgenticTurns=2)
 
     assert len(model.requests) == 1
-    assert result["write"]["status"] == "approval_pending"
+    assert result["write"]["status"] == "awaiting_approval"
     assert result["plan"]["nextStep"] == "needs_user_action"
     assert not invoked
 
@@ -182,12 +198,12 @@ def test_mixed_read_write_read_resumes_only_pending_write_then_remaining_read(tm
     initial = run(gateway, tmp_path, message="Read, write once, then read", maxAgenticTurns=2)
     assert reads == ["before.txt"] and writes == []
     assert len(model.requests) == 1
-    assert initial["write"]["status"] == "approval_pending"
+    assert initial["write"]["status"] == "awaiting_approval"
     approval_id = initial["approval_id"]
     approval = gateway._approvals[approval_id]
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    assert applied["status"] == "applied"
+    assert applied["status"] == "done"
     resumed = gateway.resume_runtime_task_after_approval(approval, applied)
     assert reads == ["before.txt", "after.txt"]
     assert len(writes) == 1 and len(model.requests) == 2
@@ -232,7 +248,9 @@ def test_loader_cannot_authorize_a_previously_unadvertised_same_receipt_call(tmp
     run(gateway, tmp_path, maxAgenticTurns=2)
     assert not late
     result = next(m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "guess")
-    assert "No call was executed" in result["content"]
+    observation, = json.loads(result["content"])["observations"]
+    assert observation["status"] == "not_executed" and observation["toolRoutingStarted"] is False
+    assert observation["code"] == "planner_invalid_response"
 
 
 def test_real_question_pauses_queue_until_answer(tmp_path):
@@ -260,18 +278,23 @@ def test_real_question_pauses_queue_until_answer(tmp_path):
     assert "fixture-body" not in question_result["content"]
 
 
-def test_scope_denial_terminates_and_settles_unexecuted_queue(tmp_path):
+def test_scope_denials_return_individual_read_failures_to_model(tmp_path):
     from tests.test_native_runtime_continuations import _binding
     receipt = _receipt(call("deny", "vrcforge_read_text_file", {"path": "one"}),
                        call("later", "vrcforge_read_text_file", {"path": "two"}))
-    gateway, model, reads = setup_gateway(tmp_path, [receipt])
+    gateway, model, reads = setup_gateway(tmp_path, [receipt, {"role": "assistant", "content": "Both reads were denied."}])
     gateway._tools["vrcforge_read_text_file"].handler = lambda args: reads.append(args["path"]) or {
-        "ok": False, "status": "needs_user_action", "error": "Scope denied"}
-    result = run(gateway, tmp_path)
-    assert result["plan"]["nextStep"] == "needs_user_action"
-    assert reads == ["one"] and len(model.requests) == 1
+        "ok": False, "error": "Scope denied"}
+    run(gateway, tmp_path)
+    assert sorted(reads) == ["one", "two"] and len(model.requests) == 2
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=_binding(tmp_path))
     assert not gateway.runtime_sessions._native_pending(snapshot)
+    replies = {m["tool_call_id"]: json.loads(m["content"]) for m in snapshot["messages"] if m["role"] == "tool"}
+    assert set(replies) == {"deny", "later"}
+    for reply in replies.values():
+        observation, = reply["observations"]
+        assert observation["outcome"]["status"] == "failed"
+        assert "Scope denied" in str(observation)
 
 
 def test_steer_discards_remaining_proposals_before_replanning(tmp_path):
@@ -383,7 +406,7 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
     gateway, model, _ = setup_gateway(tmp_path, [prior, receipt, {"role": "assistant", "content": "Checked."}])
     updates = []
     scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
-    gateway.replace_agent_progress({**scope, "items": [{"id": "item", "title": "Observe the result"}]})
+    gateway.replace_agent_progress({**scope, "items": [{"id": "item", "title": "Read original.txt"}]})
     gateway._tools["vrcforge_read_text_file"].handler = lambda arguments: (
         {"ok": False, "error": "Image reader unavailable",
          "recoveryToolCall": {"tool": "load_internal_tool_block", "arguments": {"query": "image reader unavailable", "tools": []}}}
@@ -410,7 +433,9 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
     assert failed_receipt["next"]["tool"] == "load_internal_tool_block"
     assert failed_receipt["next"]["arguments"]["query"]
     assert replies["progress"]["observations"][0]["outcome"]["status"] == "ok"
-    assert gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path), exact_scope=True)["items"][0]["status"] != "completed"
+    prior_receipt, = replies["prior-evidence"]["observations"]
+    assert prior_receipt["outcome"]["status"] == "ok" and "prior evidence" in str(prior_receipt)
+    assert gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path), exact_scope=True)["items"][0]["status"] == "completed"
 
 
 def test_malformed_dispatch_envelope_keeps_an_individual_rejection_receipt(tmp_path):

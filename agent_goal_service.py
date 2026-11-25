@@ -535,9 +535,11 @@ class AgentGoalService:
             if status == "applied":
                 completion_outcome = _mapping(approval.get("completionOutcome"))
                 completion_status = str(completion_outcome.get("status") or "").strip().lower()
-                if completion_status == "needs_user_action":
+                if completion_status in {"pending", "awaiting_approval"}:
+                    return self.agent_goal_delivery_for_approval(resolved_approval_id)
+                if completion_status and completion_status not in {"done", "ok", "success", "completed", "applied"}:
                     execution["ok"] = False
-                    execution["status"] = "needs_user_action"
+                    execution["status"] = completion_status
                     execution["error"] = self._events.summarize(
                         str(
                             completion_outcome.get("summary")

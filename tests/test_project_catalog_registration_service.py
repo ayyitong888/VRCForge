@@ -74,6 +74,7 @@ def test_registers_exactly_one_catalog_and_is_idempotent_with_approved_rollback(
 
     again = service.register({"catalog": catalog, "projectPath": str(project)})
     assert again["mutationStarted"] is False
+    assert again["readback"] == {"catalog": catalog, "projectPath": str(project), "registered": True}
     assert target_effect_verified(again)
     rollback = service.rollback({"receiptId": result["rollback"]["receiptId"]})
     assert rollback["committed"] is True

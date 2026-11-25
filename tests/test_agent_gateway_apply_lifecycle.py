@@ -15,6 +15,7 @@ from agent_gateway import (
 from agent_approval_transactions import _confirmed_atomic_rollback_failure
 from approved_unity_execution import current_approved_unity_execution
 from unity_mcp_core_client import UnityMcpCoreClient
+from tests.test_unity_mcp_core_client import core_files
 
 
 def create_project(root: Path) -> Path:
@@ -227,8 +228,8 @@ def test_failed_verification_baseline_never_starts_handler_or_recovery(tmp_path:
 
     execution = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert execution["ok"] is False
-    assert execution["status"] == "failed"
+    assert execution["status"] == "not_executed"
+    assert execution["outcome"]["status"] == "not_executed"
     assert calls == ["prepare"]
     assert gateway.checkpoint_recovery._active_apply_recoveries() == []
 
@@ -298,26 +299,27 @@ def test_confirmed_no_write_failure_is_retryable_and_carries_console_evidence(
 
     failed = apply_once()
 
-    assert failed["ok"] is False
+    assert failed["status"] == "not_executed"
     assert failed["result"]["commitState"] == "not_started"
     assert failed["writeFailure"]["failureLayer"] == "write_handler"
     assert failed["writeFailure"]["mutationStarted"] is False
     assert failed["writeFailure"]["committed"] is False
-    assert failed["writeFailure"]["commitState"] == "not_started"
-    assert failed["writeFailure"]["commitStateKnown"] is True
+    assert failed["writeFailure"]["status"] == "not_executed"
+    assert "commitStateKnown" not in failed["writeFailure"]
     assert failed["writeFailure"]["checkpointRecoveryRequired"] is False
     assert failed["writeFailure"]["console"] == {
         "before": baseline,
         "after": failed["result"]["consoleVerification"],
     }
-    assert "retry" not in str(failed["writeFailure"]).casefold()
+    assert "retryDisposition" not in failed["writeFailure"]
+    assert failed["writeFailure"]["safeToRetry"] is False
     assert "continueTask" not in failed["writeFailure"]
     assert "projectRollbackEligible" not in failed["writeFailure"]
     assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["activeCount"] == 0
 
     retried = apply_once()
 
-    assert retried["ok"] is True
+    assert retried["status"] == "done"
     assert calls == 2
 
 
@@ -338,11 +340,11 @@ def test_atomic_cleanup_reports_rolled_back_as_known_commit_state(tmp_path: Path
         },
     )
 
-    assert result["ok"] is False
+    assert result["status"] == "rolled_back"
     assert result["writeFailure"]["mutationStarted"] is True
     assert result["writeFailure"]["committed"] is False
-    assert result["writeFailure"]["commitState"] == "rolled_back"
-    assert result["writeFailure"]["commitStateKnown"] is True
+    assert result["writeFailure"]["status"] == "rolled_back"
+    assert "commitStateKnown" not in result["writeFailure"]
     assert result["writeFailure"]["checkpointRecoveryRequired"] is False
 
 
@@ -459,12 +461,12 @@ def test_completed_write_with_temporary_cleanup_failure_never_requests_project_r
         },
     )
 
-    assert result["ok"] is False
+    assert result["status"] == "partial"
     assert result["writeFailure"]["failureLayer"] == "write_handler"
     assert result["writeFailure"]["mutationStarted"] is True
     assert result["writeFailure"]["committed"] is True
-    assert result["writeFailure"]["commitState"] == "complete"
-    assert result["writeFailure"]["commitStateKnown"] is True
+    assert result["writeFailure"]["status"] == "partial"
+    assert result["result"]["committed"] is True
     assert result["writeFailure"]["checkpointRecoveryRequired"] is False
     assert result["writeFailure"]["temporaryCleanupRequired"] is True
     assert "retryDisposition" not in result["writeFailure"]
@@ -489,8 +491,8 @@ def test_committed_commit_state_alias_is_reported_as_complete(tmp_path: Path) ->
         },
     )
 
-    assert result["writeFailure"]["commitState"] == "complete"
-    assert result["writeFailure"]["commitStateKnown"] is True
+    assert result["writeFailure"]["committed"] is True
+    assert "commitStateKnown" not in result["writeFailure"]
     assert result["writeFailure"]["checkpointRecoveryRequired"] is False
     assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["activeCount"] == 0
 
@@ -514,22 +516,22 @@ def test_unknown_commit_failure_blocks_write_replay_but_keeps_task_continuable(
         },
     )
 
-    assert result["ok"] is False
+    assert result["status"] == "partial"
     assert result["writeFailure"]["failureLayer"] == "write_handler"
     assert result["writeFailure"]["mutationStarted"] is True
     assert result["writeFailure"]["committed"] is True
-    assert result["writeFailure"]["commitState"] == "unknown"
-    assert result["writeFailure"]["commitStateKnown"] is False
+    assert result["writeFailure"]["status"] == "partial"
+    assert "readback" not in result["writeFailure"]
     assert result["writeFailure"]["checkpointRecoveryRequired"] is True
     assert "nextActions" not in result["writeFailure"]
     recoveries = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
-    assert recoveries["blockingWrites"] is True
+    assert recoveries["blockingWrites"] is False
     assert recoveries["activeCount"] == 1
 
 
-def test_declared_completion_verifier_requires_both_handlers(tmp_path: Path) -> None:
+def test_declared_completion_verifier_requires_finalize_handler(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    with pytest.raises(ValueError, match="requires prepare and finalize"):
+    with pytest.raises(ValueError, match="requires a finalize handler"):
         gateway.approval_transactions.register_write_handler(
             "vrcforge_test_invalid_verifier",
             "Invalid verifier",
@@ -572,10 +574,18 @@ def _approved_trace_write(gateway: AgentGateway, project: Path, handler) -> dict
     return gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
 
-def test_approved_handler_trace_survives_stripped_core_meta(tmp_path: Path, monkeypatch) -> None:
-    project = create_project(tmp_path)
+@pytest.fixture
+def trace_client(core_files):
+    project, descriptor_path, descriptor = core_files
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir()
+    descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
+    return project, UnityMcpCoreClient(project)
+
+
+def test_approved_handler_trace_survives_stripped_core_meta(tmp_path: Path, monkeypatch, trace_client) -> None:
+    project, client = trace_client
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    client = object.__new__(UnityMcpCoreClient)
     monkeypatch.setattr(client, "_request", lambda *_args, **_kwargs: _core_result())
 
     def handler(_arguments):
@@ -584,7 +594,7 @@ def test_approved_handler_trace_survives_stripped_core_meta(tmp_path: Path, monk
 
     execution = _approved_trace_write(gateway, project, handler)
 
-    assert execution["ok"] is True
+    assert execution["status"] == "pending"
     trace = execution["requestTrace"]
     assert trace["approvalId"] == execution["approval"]["id"]
     assert trace["targetTool"] == "vrcforge_trace_write"
@@ -595,10 +605,9 @@ def test_approved_handler_trace_survives_stripped_core_meta(tmp_path: Path, monk
     assert applied["requestTrace"] == trace
 
 
-def test_approved_handler_failure_keeps_core_error_trace(tmp_path: Path, monkeypatch) -> None:
-    project = create_project(tmp_path)
+def test_approved_handler_failure_keeps_core_error_trace(tmp_path: Path, monkeypatch, trace_client) -> None:
+    project, client = trace_client
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    client = object.__new__(UnityMcpCoreClient)
 
     def fail(*_args, **_kwargs):
         raise TimeoutError("fixture timeout")
@@ -610,7 +619,7 @@ def test_approved_handler_failure_keeps_core_error_trace(tmp_path: Path, monkeyp
         lambda _arguments: client.call_tool("vrc_create_gameobject", {"name": "trace-secret"}),
     )
 
-    assert execution["ok"] is False
+    assert execution["status"] == "unknown"
     trace = execution["requestTrace"]
     assert len(trace["unityCoreCallAudits"]) == 1
     assert trace["unityCoreCallAudits"][0]["resultSummary"] == "error"
@@ -620,11 +629,10 @@ def test_approved_handler_failure_keeps_core_error_trace(tmp_path: Path, monkeyp
 
 
 def test_approved_handler_preserves_ordered_unique_multi_core_trace_with_pending(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, trace_client
 ) -> None:
-    project = create_project(tmp_path)
+    project, client = trace_client
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    client = object.__new__(UnityMcpCoreClient)
     responses = iter([_core_result(), _core_result(pending=True)])
     monkeypatch.setattr(client, "_request", lambda *_args, **_kwargs: next(responses))
 
@@ -659,7 +667,8 @@ def test_approved_write_rejects_nested_failure_instead_of_marking_it_applied(
         },
     )
 
-    assert execution["ok"] is False
+    assert execution["status"] == "unknown"
+    assert execution["writeFailure"]["mutationStarted"] is None
     assert execution["approval"]["status"] == "failed"
     assert "exact readback failed" in execution["error"]
 
@@ -680,19 +689,19 @@ def test_approved_write_keeps_commit_applied_but_requires_action_when_readback_i
         },
     )
 
-    assert execution["ok"] is True
-    assert execution["status"] == "needs_user_action"
+    assert execution["status"] == "partial"
+    assert execution["result"]["readbackVerified"] is False
     assert execution["approval"]["status"] == "applied"
-    assert execution["outcome"]["status"] == "needs_user_action"
+    assert execution["outcome"]["status"] == "partial"
     assert execution["approval"]["completionOutcome"] == execution["outcome"]
     runtime_event = next(
         event
         for event in reversed(gateway.runtime_runs.read_events())
         if event.get("event") == "approval_applied"
     )
-    assert runtime_event["status"] == "needs_user_action"
+    assert runtime_event["status"] == "partial"
     assert runtime_event["transactionStatus"] == "applied"
-    assert runtime_event["completionStatus"] == "needs_user_action"
+    assert runtime_event["completionStatus"] == execution["outcome"]["status"]
 
 
 def test_unverified_approved_write_cannot_complete_linked_background_goal(
@@ -737,7 +746,7 @@ def test_unverified_approved_write_cannot_complete_linked_background_goal(
 
     execution = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert execution["status"] == "needs_user_action"
+    assert execution["status"] == "partial"
     assert execution["approval"]["status"] == "applied"
     assert execution["goalDelivery"]["delivery"]["status"] == "failed"
     assert execution["goalDelivery"]["delivery"]["failureClass"] == "apply_failed"
@@ -759,9 +768,9 @@ def test_approved_write_does_not_require_deferred_visual_proof_unless_declared(
         },
     )
 
-    assert execution["ok"] is True
-    assert execution["status"] == "applied"
-    assert execution["outcome"]["status"] == "ok"
+    assert execution["status"] == "done"
+    assert execution["approval"]["status"] == "applied"
+    assert execution["outcome"]["status"] == "done"
 
 
 def test_argument_digest_requires_internal_opt_in(tmp_path: Path) -> None:
@@ -817,7 +826,7 @@ def test_lifecycle_observer_runs_at_authoritative_write_boundaries(tmp_path: Pat
 
     result = approved_write(gateway, project, handler=handler)
 
-    assert result["ok"] is True
+    assert result["status"] == "pending"
     assert events == [
         "approval_started",
         "checkpoint_created",
@@ -872,7 +881,7 @@ def test_core_write_handler_receives_one_use_context_only_after_checkpoint(tmp_p
     gateway.approval_transactions.approve(approval_id)
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert result["status"] == "done"
+    assert result["status"] == "pending"
     context = observed_context
     assert "_vrcforge_approved_execution" not in observed
     assert context["lane"] == "approved_write"
@@ -976,7 +985,7 @@ def test_core_write_handler_must_consume_the_whole_frozen_plan(tmp_path: Path) -
 
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert result["ok"] is False
+    assert result["status"] == "unknown"
     assert "not consumed exactly" in result["error"]
 
 
@@ -1011,7 +1020,7 @@ def test_failed_core_write_result_preserves_recovery_error_when_plan_remains(
 
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert result["ok"] is False
+    assert result["status"] == "unknown"
     assert result["error"] == "unity_core_starting"
     assert "not consumed exactly" not in result["error"]
 
@@ -1071,8 +1080,8 @@ def test_checkpoint_observer_failure_aborts_before_write(tmp_path: Path) -> None
     gateway.approval_transactions.apply_lifecycle_observer = observer
     result = approved_write(gateway, project, handler=handler)
 
-    assert result["ok"] is False
-    assert result["status"] == "failed"
+    assert result["status"] == "not_executed"
+    assert result["writeFailure"]["mutationStarted"] is False
     assert result["checkpoint"]["ok"] is True
     assert handler_calls == 0
     assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["activeCount"] == 0
@@ -1094,16 +1103,17 @@ def test_post_write_observer_failure_enters_checkpoint_recovery(tmp_path: Path) 
             "after",
             encoding="utf-8",
         )
-        return {"ok": True, "sceneSaved": True}
+        return {"ok": True, "sceneSaved": True, "committed": True, "mutationStarted": True}
 
     gateway.approval_transactions.apply_lifecycle_observer = observer
     result = approved_write(gateway, project, handler=handler)
 
-    assert result["ok"] is False
+    assert result["status"] == "partial"
+    assert (project / "Assets/generated.txt").read_text(encoding="utf-8") == "after"
     assert result["checkpoint"]["ok"] is True
     assert handler_calls == 1
     recoveries = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
-    assert recoveries["blockingWrites"] is True
+    assert recoveries["blockingWrites"] is False
     assert recoveries["activeCount"] == 1
     assert recoveries["recoveries"][0]["checkpointId"] == result["checkpoint"]["id"]
 
@@ -1156,8 +1166,8 @@ def test_handler_starting_observer_failure_aborts_before_write(tmp_path: Path) -
     gateway.approval_transactions.apply_lifecycle_observer = observer
     result = approved_write(gateway, project, handler=handler)
 
-    assert result["ok"] is False
-    assert result["status"] == "failed"
+    assert result["status"] == "not_executed"
+    assert result["writeFailure"]["mutationStarted"] is False
     assert result["checkpoint"]["ok"] is True
     assert handler_calls == 0
     assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["activeCount"] == 0
@@ -1209,7 +1219,7 @@ def test_final_handler_arguments_are_bound_after_constraint_refresh(
     gateway.approval_transactions.approve(approval_id)
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert observed_digest and observed_digest != expected_digest
     assert handler_calls == 0
 
@@ -1250,8 +1260,8 @@ def test_mixed_approval_and_rejection_are_isolated_and_auditable(tmp_path: Path)
 
     assert gateway.approval_transactions.approve(approved_id)["ok"] is True
     applied = gateway.approval_transactions.apply_approved({"approval_id": approved_id})
-    assert applied["ok"] is True
-    assert applied["status"] == "applied"
+    assert applied["status"] == "pending"
+    assert applied["outcome"]["status"] == "pending"
     assert applied["checkpoint"]["ok"] is True
     assert applied["checkpoint"]["id"]
     assert calls == ["approved"]
@@ -1260,8 +1270,8 @@ def test_mixed_approval_and_rejection_are_isolated_and_auditable(tmp_path: Path)
     assert rejected["ok"] is True
     assert rejected["approval"]["status"] == "rejected"
     rejected_apply = gateway.approval_transactions.apply_approved({"approval_id": rejected_id})
-    assert rejected_apply["ok"] is False
-    assert rejected_apply["status"] == "rejected"
+    assert rejected_apply["status"] == "denied"
+    assert rejected_apply["approval"]["status"] == "rejected"
     assert calls == ["approved"]
 
     approvals = {item["id"]: item for item in gateway.approval_transactions.list_approvals(include_expired=True)}

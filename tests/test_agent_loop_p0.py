@@ -109,7 +109,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.original_create_verification_finalize = self.gateway._write_handlers[
             "vrcforge_create_gameobject"
         ].verification_finalize_handler
-        self.gateway.configure_paths(root / "agent_gateway.json", root / "agent_gateway")
+        self.gateway.configure_paths(root / "config" / "agent_gateway.json", root / "agent_gateway")
         config = self.gateway.ensure_config()
         config.enabled = True
         config.execution_mode = "approval"
@@ -492,7 +492,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(
             [step["outcome"]["status"] for step in result["steps"]],
-            ["failed", "ok", "needs_user_action"],
+            ["failed", "ok", "awaiting_approval"],
         )
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
         self.assertEqual(result["plan"]["completionGate"]["status"], "needs_user_action")
@@ -581,7 +581,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             [(step["outcome"]["status"], step["tool"]) for step in result["steps"]],
             [("failed", "vrcforge_load_internal_tool_block"),
              ("ok", "vrcforge_load_internal_tool_block"),
-             ("needs_user_action", "vrcforge_ask_user")],
+             ("awaiting_approval", "vrcforge_ask_user")],
         )
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
         self.assertIn("Continue after diagnostics?", result["plan"]["reply"])
@@ -675,7 +675,6 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "writeParams": {
                         "angles": ["front", "back"],
                         "projectPath": project_root or "",
-                        "executionTarget": self._fixture_execution_target(project_root),
                     },
                     "continueLoop": False,
                     "nextStep": "call_tool",
@@ -724,9 +723,6 @@ class AgentLoopP0Tests(unittest.TestCase):
                         "name": name,
                         "parentPath": "",
                         "projectPath": params.get("projectRoot") or params.get("projectPath") or "",
-                        "executionTarget": self._fixture_execution_target(
-                            params.get("projectRoot") or params.get("projectPath") or ""
-                        ),
                     },
                     "resolvedTarget": "scene_root",
                     "continueLoop": False,
@@ -771,9 +767,6 @@ class AgentLoopP0Tests(unittest.TestCase):
                         "name": "GameObject",
                         "parentPath": parent_path,
                         "projectPath": params.get("projectRoot") or params.get("projectPath") or "",
-                        "executionTarget": self._fixture_execution_target(
-                            params.get("projectRoot") or params.get("projectPath") or ""
-                        ),
                     },
                     "continueLoop": False,
                     "nextStep": "call_tool",
@@ -798,7 +791,6 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "name": "ApprovalBoundaryProbe",
                     "parentPath": "",
                     "projectPath": str(project),
-                    "executionTarget": self._fixture_execution_target(project),
                 },
                 "continueLoop": False,
                 "nextStep": "call_tool",
@@ -819,7 +811,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         result = response.json()
-        self.assertEqual(result["write"]["status"], "approval_pending")
+        self.assertEqual(result["write"]["status"], "awaiting_approval")
         approval = gateway._approvals[result["approval_id"]]
         self.assertEqual(approval["status"], "pending")
         self.assertEqual(approval["targetTool"], "vrcforge_create_gameobject")
@@ -828,7 +820,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(exposures, ["execution"])
         self.assertEqual(
             [(step["kind"], step["status"]) for step in result["steps"]],
-            [("write", "approval_pending")],
+            [("write", "awaiting_approval")],
         )
 
     @provider_plan_fixture
@@ -873,7 +865,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(steps[1]["tool"], "vrcforge_create_gameobject")
 
         self.assertIn("write", payload)
-        self.assertEqual(payload["write"]["status"], "approval_pending")
+        self.assertEqual(payload["write"]["status"], "awaiting_approval")
         self.assertEqual(payload["write"]["tool"], "vrcforge_create_gameobject")
         approval_id = payload["approval_id"]
         approval = gateway._approvals[approval_id]
@@ -986,8 +978,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
 
-        self.assertTrue(applied["ok"])
-        self.assertEqual(applied["status"], "applied")
+        self.assertEqual(applied["status"], "done")
+        self.assertEqual(applied["approval"]["status"], "applied")
         _settings, tool_name, arguments = mock_invoke.call_args.args
         self.assertEqual(tool_name, "vrc_create_gameobject")
         self.assertEqual(arguments["name"], "VRCForgeMCP2AppAcceptance")
@@ -1055,7 +1047,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(decided.status_code, 200)
         payload = decided.json()
-        self.assertEqual(payload["execution"]["status"], "applied")
+        self.assertEqual(payload["execution"]["status"], "done")
         continuation = payload["continuation"]
         self.assertEqual(continuation["resumedApprovalId"], approval_id)
         self.assertEqual(continuation["sessionId"], "approval-loop-session")
@@ -1071,7 +1063,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            continuation["plan"]["taskCompletion"]["taskId"],
+            continuation["plan"]["task"]["taskId"],
             initial["task"]["taskId"],
         )
         self.assertEqual(
@@ -2129,12 +2121,12 @@ class AgentLoopP0Tests(unittest.TestCase):
             nonlocal planner_calls
             planner_calls += 1
             if planner_calls == 1:
-                return SimpleNamespace(
+                return LlmPlanResponse(
                     text='{"action":"shell","shell_command":"python worker.py","summary":"run worker"}',
                     usage={},
                     reasoning={},
                 )
-            return SimpleNamespace(
+            return LlmPlanResponse(
                 text='{"action":"skill","skill_tool":"unity_health","skill_params":{}}',
                 usage={},
                 reasoning={},
@@ -2202,7 +2194,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             planner_calls += 1
             planner_prompts.append(str(_args[1]))
             if planner_calls == 1:
-                return SimpleNamespace(
+                return LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "skill",
@@ -2214,7 +2206,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     usage={},
                     reasoning={},
                 )
-            return SimpleNamespace(
+            return LlmPlanResponse(
                 text=json.dumps(
                     {
                         "action": "reply",
@@ -2284,7 +2276,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(continuation["plan"]["nextStep"], "done", continuation)
         self.assertEqual(continuation["task"]["actions"][-1]["actionId"], expected_action_id)
         self.assertEqual(
-            continuation["plan"]["taskCompletion"]["evidenceActionIds"],
+            [action["actionId"] for action in continuation["plan"]["task"]["actions"] if action["tool"] == "vrcforge_delegate_subagent" and action["status"] == "completed"],
             [expected_action_id],
         )
 
@@ -3231,7 +3223,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self._use_deepseek_plan_config()
         gateway = self.gateway
         llm_results = [
-            SimpleNamespace(
+            LlmPlanResponse(
                 text='{"action":"skill","skill_tool":"unity_scan_materials","skill_params":{}}',
                 usage={},
                 reasoning={},
@@ -3388,12 +3380,12 @@ class AgentLoopP0Tests(unittest.TestCase):
         gateway = self.gateway
         llm_results = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"skill","skill_tool":"unity_scan_materials","skill_params":{}}',
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"reply","reply":"完成了。","summary":"done"}',
                     usage={},
                     reasoning={},
@@ -3442,7 +3434,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
-        self.assertEqual(payload["plan"]["reply"], "material scan failed")
+        self.assertEqual(payload["plan"]["reply"], "")
+        self.assertEqual(payload["plan"]["summary"], "material scan failed")
         self.assertNotIn("完成了", payload["plan"]["reply"])
         completed = [
             event
@@ -3456,12 +3449,12 @@ class AgentLoopP0Tests(unittest.TestCase):
         gateway = self.gateway
         llm_results = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"shell","shell_command":"python missing.py"}',
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"reply","reply":"done","summary":"done"}',
                     usage={},
                     reasoning={},
@@ -3498,7 +3491,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
-        self.assertEqual(payload["plan"]["reply"], "shell failed")
+        self.assertEqual(payload["plan"]["reply"], "")
+        self.assertEqual(payload["plan"]["summary"], "shell failed")
         self.assertEqual(payload["shell"]["outcome"]["status"], "failed")
         completed = [
             event
@@ -3518,17 +3512,17 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         llm_results = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"skill","skill_tool":"unity_scan_materials","skill_params":{}}',
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"skill","skill_tool":"health","skill_params":{}}',
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"reply","reply":"done","summary":"done"}',
                     usage={},
                     reasoning={},
@@ -3592,7 +3586,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrcforge_health",
         ])
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
-        self.assertEqual(payload["plan"]["reply"], "material scan failed")
+        self.assertEqual(payload["plan"]["reply"], "")
+        self.assertEqual(payload["plan"]["summary"], "material scan failed")
         completed = [
             event
             for event in gateway.runtime_runs.read_events()
@@ -3605,22 +3600,22 @@ class AgentLoopP0Tests(unittest.TestCase):
         gateway = self.gateway
         llm_results = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"skill","skill_tool":"unity_scan_materials","skill_params":{"avatarPath":"A"}}',
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"skill","skill_tool":"unity_health","skill_params":{"scope":"B"}}',
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"skill","skill_tool":"unity_health","skill_params":{"scope":"B"}}',
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text='{"action":"reply","reply":"done","summary":"done"}',
                     usage={},
                     reasoning={},
@@ -3677,7 +3672,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
-        self.assertEqual(payload["plan"]["reply"], "material scan failed")
+        self.assertEqual(payload["plan"]["reply"], "")
+        self.assertEqual(payload["plan"]["summary"], "material scan failed")
         completed = [
             event
             for event in gateway.runtime_runs.read_events()
@@ -3805,7 +3801,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         prompts: list[str] = []
         responses = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "skill",
@@ -3816,7 +3812,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "reply",
@@ -3882,7 +3878,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         project = self._unity_project()
         responses = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps({
                         "action": "skill",
                         "skill_tool": "unity_scan_materials",
@@ -3890,7 +3886,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     }),
                     usage={}, reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps({
                         "action": "reply",
                         "reply": "The remaining turn budget is insufficient to correct the tool arguments.",
@@ -3928,7 +3924,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         project = self._unity_project()
         responses = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "skill",
@@ -3939,7 +3935,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "write",
@@ -3947,7 +3943,6 @@ class AgentLoopP0Tests(unittest.TestCase):
                             "write_params": {
                                 "angles": angles,
                                 "projectPath": str(project),
-                                "executionTarget": self._fixture_execution_target(project),
                             },
                         }
                     ),
@@ -3986,7 +3981,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertIn("The selected tool is a supervised write", prompts[1])
         self.assertIn("planner_validation_", prompts[1])
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
-        self.assertEqual(result["write"]["status"], "approval_pending")
+        self.assertEqual(result["write"]["status"], "awaiting_approval")
         approval_id = result["write"]["approvalId"]
         approval = next(
             item
@@ -4026,7 +4021,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         execute_skill.assert_not_called()
         self.assertEqual(result["plan"]["planner"], "llm")
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
-        self.assertEqual(result["write"]["status"], "approval_pending")
+        self.assertEqual(result["write"]["status"], "awaiting_approval")
         approval_id = result["write"]["approvalId"]
         approval = next(
             item
@@ -4038,7 +4033,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertFalse(approval["taskContext"]["continueAfterApproval"])
         self.assertEqual(
             [(step["kind"], step["status"]) for step in result["steps"]],
-            [("write", "approval_pending")],
+            [("write", "awaiting_approval")],
         )
 
     def test_approved_multi_capture_runs_bound_visual_audit_without_replaying_write(self) -> None:
@@ -4050,7 +4045,6 @@ class AgentLoopP0Tests(unittest.TestCase):
         message = "Capture front and back views, then run a visual audit."
         capture_arguments: dict[str, object] = {
             "projectPath": str(project),
-            "executionTarget": self._fixture_execution_target(project),
         }
         audit_arguments = {"captureReceipt": "managed-visual-receipt"}
         capture_action_id = canonical_action_id(
@@ -4253,7 +4247,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(continuation["task"]["status"], "completed")
         self.assertEqual(continuation["plan"]["planner"], "llm")
         self.assertEqual(
-            continuation["plan"]["taskCompletion"]["taskId"],
+            continuation["plan"]["task"]["taskId"],
             initial["task"]["taskId"],
         )
         self.assertEqual(
@@ -4478,7 +4472,6 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "write_tool": "capture_multi_screenshot",
                     "write_params": {
                         "projectPath": str(project),
-                        "executionTarget": self._fixture_execution_target(project),
                     },
                     "summary": "Capture the approved fixed-angle views.",
                 }
@@ -4797,7 +4790,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         provider_results = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps({
                         "action": "skill", "skill_tool": model_tool_name,
                         "skill_params": {"name": "Probe"},
@@ -4805,13 +4798,12 @@ class AgentLoopP0Tests(unittest.TestCase):
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps({
                         "action": "write",
                         "write_tool": model_tool_name,
                         "write_params": {
                             "name": "Probe", "projectPath": str(project),
-                            "executionTarget": self._fixture_execution_target(project),
                         },
                     }),
                     usage={},
@@ -4839,7 +4831,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         self.assertEqual(request_model.call_count, 2)
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action")
-        self.assertEqual(result["write"]["status"], "approval_pending")
+        self.assertEqual(result["write"]["status"], "awaiting_approval")
         self.assertEqual(result["write"]["tool"], "vrcforge_create_gameobject")
         self.assertEqual(
             len(gateway.approval_transactions.list_approvals()),
@@ -4849,7 +4841,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             [(step["kind"], step["status"]) for step in result["steps"]],
             [
                 ("planner_validation", "failed"),
-                ("write", "approval_pending"),
+                ("write", "awaiting_approval"),
             ],
         )
 
@@ -4865,7 +4857,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         prompts: list[str] = []
         responses = iter(
             [
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "skill",
@@ -4876,7 +4868,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "skill",
@@ -4887,7 +4879,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     usage={},
                     reasoning={},
                 ),
-                SimpleNamespace(
+                LlmPlanResponse(
                     text=json.dumps(
                         {
                             "action": "reply",
@@ -4960,7 +4952,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertFalse(page["hasMore"])
         self.assertEqual(result["plan"]["nextStep"], "done")
         self.assertEqual(
-            result["plan"]["taskCompletion"]["evidenceActionIds"],
+            [action["actionId"] for action in result["plan"]["task"]["actions"] if action["tool"] == "vrcforge_scan_materials" and action["status"] == "completed"],
             [completed_action_id],
         )
 
@@ -4972,7 +4964,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         def invalid_llm(*_args, **_kwargs):
             nonlocal planner_calls
             planner_calls += 1
-            return SimpleNamespace(
+            return LlmPlanResponse(
                 text=json.dumps(
                     {
                         "action": "skill",
@@ -5032,7 +5024,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         def fake_llm(*args, **_kwargs):
             prompts.append(str(args[1]))
-            return SimpleNamespace(text=json.dumps(next(responses)), usage={}, reasoning={})
+            return LlmPlanResponse(text=json.dumps(next(responses)), usage={}, reasoning={})
 
         def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             return {"ok": True, "tool": tool, "status": "executed", "result": {}, "outcome": {"status": "ok", "summary": tool + " completed", "verification": {"state": "not_required", "checks": []}}}
@@ -5152,7 +5144,6 @@ class AgentLoopP0Tests(unittest.TestCase):
             "projectPath": str(project),
             "gameObjectPath": "SampleAvatar_Default/SampleAvatar_cloth_bra",
             "active": True,
-            "executionTarget": self._fixture_execution_target(project),
         }
         corrected = dict(original)
         failed_action_id = canonical_action_id("write", "vrcforge_set_gameobject_active", original)
@@ -5448,7 +5439,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertFalse(target.exists(), "General writes must wait for approval")
         self.gateway.approval_transactions.approve(approval_id)
         applied = self.gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["status"], "done", applied)
         self.assertEqual(target.read_text(encoding="utf-8"), "host file text")
 
     def test_unity_context_does_not_default_host_shell_into_protected_project(self) -> None:

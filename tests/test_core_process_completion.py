@@ -65,9 +65,10 @@ def test_open_project_external_approval_confirms_os_action_without_asset_recover
     proposal = gateway.call_external_mcp_tool(tool, {})
     executed = gateway.call_external_mcp_tool(tool, {"confirmation": review_external_proposal(gateway, proposal)})
     public = public_tool_receipt(executed, write=True, tool=tool)
-    assert executed["ok"] and public["outcome"]["targetEffectVerified"]
-    assert public["commitState"] == public["persistenceState"] == "not_applicable"
-    assert not public["nextAction"]
+    assert executed["status"] == public["outcome"]["status"] == "done"
+    assert public["outcome"]["readback"]["processId"] == 91
+    assert public["persistenceState"] == "not_applicable"
+    assert not public.get("nextAction")
     assert not public["outcome"].get("recovery")
     loop = AgentTaskLoop("Open an ordinary Unity project")
     record(loop, "write", "vrcforge_open_unity_project", opened(), "open")
@@ -76,4 +77,6 @@ def test_open_project_external_approval_confirms_os_action_without_asset_recover
 
 def test_outer_asset_write_cannot_borrow_a_runtime_readback():
     raw = {"ok": True, "committed": False, "result": opened()}
-    assert normalize_agent_tool_result(raw, write=True, fallback_summary="save")["targetEffectVerified"] is False
+    outcome = normalize_agent_tool_result(raw, write=True, fallback_summary="save")
+    assert outcome["status"] == "pending"
+    assert "readbackEvidence" not in outcome

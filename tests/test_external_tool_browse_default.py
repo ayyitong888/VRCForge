@@ -72,12 +72,12 @@ def test_omitted_and_empty_names_browse_without_mutating_catalogue(monkeypatch, 
     load_descriptor = next(item for item in seed if item["name"] == "vrcforge_load_tool_block")
     assert load_descriptor["inputSchema"]["properties"]["allTools"]["default"] is False
     assert load_descriptor["inputSchema"]["required"] == ["block"]
-    assert "ALL tools in this leaf" in load_descriptor["description"]
+    assert "ALL tools in this leaf" in load_descriptor["inputSchema"]["properties"]["allTools"]["description"]
     assert '"allTools":true' in load_descriptor["description"]
 
     for args in ({"block": LEAF}, {"block": LEAF, "toolNames": []}):
         result = request("tools/call", name="vrcforge_load_tool_block", arguments=args)["result"]["structuredContent"]
-        assert result["status"] == "browsed"
+        assert result["status"] == "ok"
         assert result["changed"] is False
         assert result["toolListChanged"] is False
         assert result["catalogGeneration"] == 0
@@ -88,23 +88,23 @@ def test_omitted_and_empty_names_browse_without_mutating_catalogue(monkeypatch, 
 
     for args in ({"block": "behavior"}, {"block": "behavior", "toolNames": []}, {"block": LEAF, "toolNames": []}):
         result = request("tools/call", name="vrcforge_load_tool_block", arguments=args)["result"]["structuredContent"]
-        assert result["status"] == "browsed"
+        assert result["status"] == "ok"
         assert result["catalogGeneration"] == 0
         assert result["loadedBlocks"] == ["core"]
         assert request()["result"]["tools"] == seed
 
     selected = request("tools/call", name="vrcforge_load_tool_block", arguments={"block": LEAF, "toolNames": [NAMES[0]]})["result"]["structuredContent"]
-    assert selected["status"] == "loaded"
+    assert selected["status"] == "ok"
     assert selected["catalogGeneration"] == 1
     assert [item["name"] for item in selected["selectedTools"]] == [NAMES[0]]
     assert selected["selectedTools"][0]["description"] == full_description
-    assert router.drain_notifications() == [{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}]
+    assert router.drain_notifications() == ([{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}] if transport == "standard" else [])
 
     # Browsing a loaded leaf does not widen its displayed tools or invalidate its handle.
     handle = selected["activationHandle"]
     before_names = {item["name"] for item in request()["result"]["tools"]}
     browse = request("tools/call", name="vrcforge_load_tool_block", arguments={"block": LEAF})["result"]["structuredContent"]
-    assert browse["status"] == "browsed"
+    assert browse["status"] == "ok"
     assert browse["catalogGeneration"] == 1
     assert {item["name"] for item in request()["result"]["tools"]} == before_names
     assert "activationHandle" not in browse
@@ -114,27 +114,27 @@ def test_omitted_and_empty_names_browse_without_mutating_catalogue(monkeypatch, 
     assert bridge.calls == [(NAMES[0], {})]
 
     all_tools = request("tools/call", name="vrcforge_load_tool_block", arguments={"block": LEAF, "allTools": True})["result"]["structuredContent"]
-    assert all_tools["status"] == "loaded"
+    assert all_tools["status"] == "ok"
     assert all_tools["catalogGeneration"] == 2
     assert {item["name"] for item in request()["result"]["tools"]} >= before_names
     assert all_tools["activationHandle"]
 
-    for arguments in (
-        {"block": LEAF, "allTools": True, "toolNames": [NAMES[0]]},
-        {"block": "behavior", "allTools": True},
-        {"block": LEAF, "allTools": None},
-        {"block": LEAF, "allTools": "true"},
-        {"block": LEAF, "allTools": "*"},
-        {"block": LEAF, "toolNames": None},
-        {"block": LEAF, "toolNames": "*"},
-        {"block": LEAF, "toolNames": ["*"]},
-        {"block": LEAF, "allTools": True, "toolNames": None},
-        {"block": LEAF, "allTools": True, "toolNames": ""},
+    for arguments, code in (
+        ({"block": LEAF, "allTools": True, "toolNames": [NAMES[0]]}, "external_tool_selection_invalid"),
+        ({"block": "behavior", "allTools": True}, "external_tool_leaf_required"),
+        ({"block": LEAF, "allTools": None}, "external_tool_arguments_invalid"),
+        ({"block": LEAF, "allTools": "true"}, "external_tool_arguments_invalid"),
+        ({"block": LEAF, "allTools": "*"}, "external_tool_arguments_invalid"),
+        ({"block": LEAF, "toolNames": None}, "external_tool_arguments_invalid"),
+        ({"block": LEAF, "toolNames": "*"}, "external_tool_arguments_invalid"),
+        ({"block": LEAF, "toolNames": ["*"]}, "external_tool_selection_invalid"),
+        ({"block": LEAF, "allTools": True, "toolNames": None}, "external_tool_arguments_invalid"),
+        ({"block": LEAF, "allTools": True, "toolNames": ""}, "external_tool_arguments_invalid"),
     ):
         before_rejection = request()["result"]["tools"]
         rejected = request("tools/call", name="vrcforge_load_tool_block", arguments=arguments)["result"]["structuredContent"]
-        assert rejected["ok"] is False
-        assert rejected["status"] in {"invalid_tool_selection", "tool_leaf_required"}
+        assert rejected["status"] == "failed"
+        assert rejected["errorCode"] == code
         assert request()["result"]["tools"] == before_rejection
 
 
@@ -143,6 +143,6 @@ def test_all_tools_bypasses_exact_name_selection_limit_for_large_leaf(monkeypatc
     request, _bridge, _router, _description = make_requester(monkeypatch, transport, extra_leaf_tools=36)
     response = request("tools/call", name="vrcforge_load_tool_block", arguments={
         "block": LEAF, "toolNames": [], "allTools": True})["result"]["structuredContent"]
-    assert response["status"] == "loaded"
+    assert response["status"] == "ok"
     assert len(response["selectedTools"]) == 38
     assert response["catalogGeneration"] == 1

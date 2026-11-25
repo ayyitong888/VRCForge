@@ -104,6 +104,7 @@ def test_installed_skill_list_tracks_the_one_live_registry_without_eager_content
     tmp_path: Path,
 ) -> None:
     with isolated_installed_skill_gateway(tmp_path):
+        bundled = {row["name"] for row in external_result("vrcforge_list_installed_skills")["result"]["skills"]}
         write_installed_skill(
             tmp_path,
             support_files={"references/workflow.md": "Sensitive workflow body is lazy."},
@@ -111,28 +112,24 @@ def test_installed_skill_list_tracks_the_one_live_registry_without_eager_content
         write_installed_skill(tmp_path, "disabled-workflow", enabled=False)
 
         listing = external_result("vrcforge_list_installed_skills")
-        assert listing["ok"] is True
+        assert listing["status"] == "ok"
         result = listing["result"]
-        assert result["count"] == 1
-        assert [item["name"] for item in result["skills"]] == ["avatar-head-transplant"]
-        assert "instructions" not in result["skills"][0]
-        assert "supportFiles" not in result["skills"][0]
-        assert "content" not in result["skills"][0]
-        assert "storagePath" not in result["skills"][0]
+        assert result["count"] == len(bundled) + 1
+        assert {item["name"] for item in result["skills"]} == bundled | {"avatar-head-transplant"}
+        for row in result["skills"]:
+            assert {"instructions", "supportFiles", "content", "storagePath"}.isdisjoint(row)
         assert str(tmp_path) not in str(result)
 
         write_installed_skill(tmp_path, "disabled-workflow", enabled=True)
         updated = external_result("vrcforge_list_installed_skills")
-        assert {item["name"] for item in updated["result"]["skills"]} == {
+        assert {item["name"] for item in updated["result"]["skills"]} == bundled | {
             "avatar-head-transplant",
             "disabled-workflow",
         }
 
         write_installed_skill(tmp_path, enabled=False)
         disabled = external_result("vrcforge_list_installed_skills")
-        assert [item["name"] for item in disabled["result"]["skills"]] == [
-            "disabled-workflow"
-        ]
+        assert {item["name"] for item in disabled["result"]["skills"]} == bundled | {"disabled-workflow"}
         visible_disabled = external_result(
             "vrcforge_list_installed_skills", {"includeDisabled": True}
         )
@@ -157,7 +154,7 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
         instructions = external_result(
             "vrcforge_read_installed_skill", {"name": "avatar-head-transplant"}
         )
-        assert instructions["ok"] is True
+        assert instructions["status"] == "ok"
         result = instructions["result"]
         assert result["instructions"].startswith("Use Modular Avatar")
         assert result["allowedTools"] == ["vrcforge_health"]
@@ -182,7 +179,7 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
             "vrcforge_read_installed_skill",
             {"name": "avatar-head-transplant", "file": "workflows/head.json"},
         )
-        assert document["ok"] is True
+        assert document["status"] == "ok"
         assert document["result"]["file"] == "workflows/head.json"
         assert document["result"]["content"] == '{"steps":14}'
         assert selected_files == [["workflows/head.json"]]
@@ -235,7 +232,7 @@ def test_installed_skill_refuses_undeclared_or_escaping_support_files(
             {"name": "avatar-head-transplant", "file": requested_file},
         )
 
-        assert response["ok"] is False
+        assert response["status"] == "failed"
         assert "declared" in str(response.get("error", "")).lower()
         assert "private material" not in str(response)
 
@@ -248,7 +245,7 @@ def test_installed_skill_refuses_disabled_unknown_and_builtin_skill_names(
 
         for name in ("avatar-head-transplant", "missing-skill", "vrcforge-health"):
             response = external_result("vrcforge_read_installed_skill", {"name": name})
-            assert response["ok"] is False
+            assert response["status"] == "failed"
             assert "unavailable or disabled" in str(response.get("error", "")).lower()
 
 
@@ -288,7 +285,7 @@ def test_external_skill_discovery_preserves_the_runtime_support_file_limit(
         loaded = external_result(
             "vrcforge_read_installed_skill", {"name": "avatar-head-transplant"}
         )
-        assert loaded["ok"] is visible
+        assert loaded["status"] == ("ok" if visible else "failed")
         if not visible:
             assert "unavailable or disabled" in str(loaded.get("error", "")).lower()
 
@@ -313,7 +310,7 @@ def test_installed_skill_refuses_symlinked_declared_support_file(tmp_path: Path)
             {"name": "avatar-head-transplant", "file": "references/workflow.md"},
         )
 
-        assert response["ok"] is False
+        assert response["status"] == "failed"
         assert "outside private data" not in str(response)
 
 
@@ -321,6 +318,7 @@ def test_external_agent_creates_and_immediately_installs_one_shared_registry_ski
     tmp_path: Path,
 ) -> None:
     with isolated_installed_skill_gateway(tmp_path):
+        bundled = {row["name"] for row in external_result("vrcforge_list_installed_skills")["result"]["skills"]}
         arguments = {
             "name": "agent-created-workflow",
             "title": "Agent Created Workflow",
@@ -331,7 +329,7 @@ def test_external_agent_creates_and_immediately_installs_one_shared_registry_ski
         }
         created = external_result("vrcforge_create_installed_skill", arguments)
 
-        assert created["ok"] is True
+        assert created["status"] == "done"
         assert created["result"]["installed"] is True
         assert created["result"]["installedSkill"]["name"] == "agent-created-workflow"
         assert "storagePath" not in str(created["result"])
@@ -340,9 +338,7 @@ def test_external_agent_creates_and_immediately_installs_one_shared_registry_ski
         internal = dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()
         assert any(item["name"] == "agent-created-workflow" for item in internal["skills"])
         external = external_result("vrcforge_list_installed_skills")
-        assert [item["name"] for item in external["result"]["skills"]] == [
-            "agent-created-workflow"
-        ]
+        assert {item["name"] for item in external["result"]["skills"]} == bundled | {"agent-created-workflow"}
         instructions = external_result(
             "vrcforge_read_installed_skill", {"name": "agent-created-workflow"}
         )
@@ -352,7 +348,7 @@ def test_external_agent_creates_and_immediately_installs_one_shared_registry_ski
             "vrcforge_create_installed_skill",
             {**arguments, "instructions": "Must not replace the original."},
         )
-        assert duplicate["ok"] is False
+        assert duplicate["status"] == "not_executed"
         preserved = external_result(
             "vrcforge_read_installed_skill", {"name": "agent-created-workflow"}
         )
@@ -377,7 +373,7 @@ def test_external_agent_creates_installs_disables_and_reenables_vsk(
         }
 
         preview = external_result("vrcforge_preview_path_to_skill", identity)
-        assert preview["ok"] is True
+        assert preview["status"] == "ok"
         assert preview["result"]["dryRun"] is True
         assert not package_path.exists()
 
@@ -391,13 +387,13 @@ def test_external_agent_creates_installs_disables_and_reenables_vsk(
                 "packageOutputPath": str(package_path),
             },
         )
-        assert authored["ok"] is True, authored
+        assert authored["status"] == "done", authored
         assert package_path.is_file()
 
         imported = external_result(
             "vrcforge_import_skill_package", {"packagePath": str(package_path)}
         )
-        assert imported["ok"] is True, imported
+        assert imported["status"] == "done", imported
 
         listing = external_result(
             "vrcforge_list_installed_skills", {"includeDisabled": True}
@@ -413,7 +409,7 @@ def test_external_agent_creates_installs_disables_and_reenables_vsk(
                 "vrcforge_set_skill_package_enabled",
                 {"skillPackageId": installed["packageId"], "enabled": True},
             )
-            assert first_enable["ok"] is True, first_enable
+            assert first_enable["status"] == "done", first_enable
 
         enabled_listing = external_result("vrcforge_list_installed_skills")
         assert any(
@@ -425,7 +421,7 @@ def test_external_agent_creates_installs_disables_and_reenables_vsk(
             "vrcforge_set_skill_package_enabled",
             {"skillPackageId": installed["packageId"], "enabled": False},
         )
-        assert disabled["ok"] is True, disabled
+        assert disabled["status"] == "done", disabled
         assert not any(
             item["name"] == "agent-captured-workflow"
             for item in external_result("vrcforge_list_installed_skills")["result"][
@@ -445,17 +441,17 @@ def test_external_agent_creates_installs_disables_and_reenables_vsk(
         rejected = external_result(
             "vrcforge_read_installed_skill", {"name": "agent-captured-workflow"}
         )
-        assert rejected["ok"] is False
+        assert rejected["status"] == "failed"
 
         reenabled = external_result(
             "vrcforge_set_skill_package_enabled",
             {"skillPackageId": disabled_skill["packageId"], "enabled": True},
         )
-        assert reenabled["ok"] is True, reenabled
+        assert reenabled["status"] == "done", reenabled
         restored = external_result(
             "vrcforge_read_installed_skill", {"name": "agent-captured-workflow"}
         )
-        assert restored["ok"] is True
+        assert restored["status"] == "ok"
         internal = dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()
         assert any(
             item["name"] == "agent-captured-workflow"

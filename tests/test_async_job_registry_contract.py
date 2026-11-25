@@ -287,7 +287,7 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
         assert "already submitted" in outcome["summary"]
         assert outcome["error"]["code"] == cause_code
         assert outcome["nextAction"] == result["nextAction"]
-        assert outcome["commitState"] == "unknown"
+        assert outcome["status"] == "unknown" and outcome["safeToRetry"] is False
 
 
 @pytest.mark.parametrize("status,error", [

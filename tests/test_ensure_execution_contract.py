@@ -100,18 +100,20 @@ def test_preroute_rejection_recovery_uses_operation_facts(tmp_path, prior_call):
         )
 
     result = approved_write(gateway, project, handler=handler)
-    assert result["ok"] is False
+    assert result["status"] == ("unknown" if prior_call else "not_executed")
     facts = result["writeFailure"]
+    assert facts["status"] == result["status"]
     active = gateway.checkpoint_recovery._active_apply_recoveries()
     if prior_call:
-        assert facts["commitState"] == "unknown"
+        assert facts["persistenceState"] == "unknown"
+        assert "read back" in str(facts["next"]).lower()
         assert facts["mutationStarted"] is None and facts["committed"] is None
         assert facts["checkpointRecoveryRequired"] is True
         assert facts["recovery"]["required"] is True
         assert len(active) == 1
     else:
         assert facts["mutationStarted"] is False and facts["committed"] is False
-        assert facts["commitState"] == "not_started"
+        assert facts["persistenceState"] == "not_started"
         assert facts["checkpointRecoveryRequired"] is False
         assert facts["safeToRetry"] is False  # invalid plan is not a retry instruction
         assert active == []

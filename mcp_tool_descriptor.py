@@ -454,7 +454,7 @@ def standardize_tool_descriptor(
         "errorModel": result["errorModel"],
         "exposureLayer": exposure_layer,
         "toolBlock": block or metadata.get("toolBlock"),
-        "resultContract": _result_schema(write),
+        "resultContract": _result_schema(write or effect is ToolEffect.WRITE),
         **future_provenance_metadata(),
     })
     if catalog_generation is not None:
@@ -501,6 +501,6 @@ def standardize_tool_descriptor(
         "additionalProperties": True,
     }
     result["inputSchema"] = with_execution_target_scope_guidance(schema, name=name, write=write, identity=result["requiredIdentity"])
-    result["outputSchema"] = _result_schema(write)
+    result["outputSchema"] = _result_schema(write or effect is ToolEffect.WRITE)
     result["_meta"] = metadata
     return result

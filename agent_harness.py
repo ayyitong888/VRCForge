@@ -7,12 +7,12 @@ from typing import Any
 
 from agent_tool_result_contract import completion_gate_plan, normalize_agent_tool_result
 from agent_task_loop import AgentTaskLoop
+from external_tool_result_contract import READ_STATUS_SET, WRITE_STATUS_SET
 
 
 AGENT_HARNESS_MATRIX_SCHEMA = "vrcforge.agent_harness_matrix.v6"
 AGENT_HARNESS_REPORT_SCHEMA = "vrcforge.agent_harness_report.v6"
 AGENT_HARNESS_JOURNEY_SCHEMA = "vrcforge.agent_harness_journey.v1"
-_COMPLETION_STATUSES = frozenset({"ok", "failed", "needs_user_action"})
 
 
 class AgentHarnessError(ValueError):
@@ -100,7 +100,7 @@ def load_agent_harness_matrix(path: Path) -> dict[str, Any]:
         if not isinstance(case.get("result"), Mapping):
             raise AgentHarnessError(f"completion case {case_id} requires an object result")
         expected_status = str(case.get("expectedStatus") or "")
-        if expected_status not in _COMPLETION_STATUSES:
+        if expected_status not in (WRITE_STATUS_SET if case["write"] else READ_STATUS_SET):
             raise AgentHarnessError(f"completion case {case_id} has invalid expectedStatus")
         expected_next_step = case.get("expectedNextStep")
         if not isinstance(expected_next_step, str) or not expected_next_step.strip():
@@ -128,6 +128,7 @@ def load_agent_harness_matrix(path: Path) -> dict[str, Any]:
             "failed",
             "needs_user_action",
             "running",
+            "paused",
         }:
             raise AgentHarnessError(f"loop case {case_id} has invalid expectedTaskStatus")
     for case in chain_cases:
@@ -171,6 +172,7 @@ def load_agent_harness_matrix(path: Path) -> dict[str, Any]:
             "failed",
             "needs_user_action",
             "running",
+            "paused",
         }:
             raise AgentHarnessError(f"chain case {case_id} has invalid expectedTaskStatus")
     return value

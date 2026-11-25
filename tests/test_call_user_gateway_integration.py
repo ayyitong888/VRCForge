@@ -67,7 +67,7 @@ def test_external_call_user_is_visible_and_uses_project_root_from_execution_targ
                 "executionTarget": target,
             },
         )
-    assert result["ok"] is True
+    assert result["status"] == result["outcome"]["status"] == "awaiting_approval"
     question = result["result"]["question"]
     assert question["projectRoot"] == str(project.resolve())
     assert question["sessionId"] == "external:trusted-chat"

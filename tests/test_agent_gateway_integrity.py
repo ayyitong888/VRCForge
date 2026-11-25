@@ -292,6 +292,9 @@ def _external_mcp_call(
         }
         if method == "tools/call":
             headers["Mcp-Name"] = str(params.get("name") or "")
+        if method == "resources/read":
+            from agent_mcp_2026 import encode_mcp_name
+            headers["Mcp-Name"] = encode_mcp_name(params["uri"])
         meta = {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
             "io.modelcontextprotocol/clientCapabilities": {},
@@ -352,11 +355,11 @@ def test_history_log_discovery_read_and_receipt_use_registered_handler(tmp_path:
         return reply["result"]["structuredContent"]
 
     memory = call({})
-    assert memory["ok"] and memory["result"]["source"] == "memory" and memory["result"]["logs"] == []
+    assert memory["status"] == "ok" and memory["result"]["source"] == "memory" and memory["result"]["logs"] == []
     listing = call({"source": "disk"})
-    assert listing["ok"] and listing["result"]["files"] == [log.name]
+    assert listing["status"] == "ok" and listing["result"]["files"] == [log.name]
     history = call({"source": "disk", "file": listing["result"]["files"][0]})
-    assert history["ok"] and history["result"]["logs"][0]["message"] == "historical startup"
+    assert history["status"] == "ok" and history["result"]["logs"][0]["message"] == "historical startup"
     # The log read passes content through to the model face (a454051); the
     # export boundary scrubs credentials.
     from dashboard_server import _redact_dashboard_text
@@ -559,7 +562,7 @@ def test_external_read_returns_raw_result_and_same_normalized_outcome_as_interna
     internal = gateway.call_tool("vrcforge_external_raw_read", {}, agent_name="internal-runtime")
 
     assert external["result"] == raw
-    assert external["ok"] is True
+    assert external["status"] == "ok"
     assert external["gatewayContext"]["redactionPolicy"] == "sensitive_fields_only"
     assert external["outcome"] == internal["outcome"]
     assert external["outcome"]["status"] == "ok"
@@ -609,8 +612,8 @@ def test_successful_gameobject_layer_and_phase_are_not_failure_cause_fields(
     assert external["result"] == raw
     assert internal["result"] == raw
     assert external["outcome"] == internal["outcome"]
-    assert external["outcome"]["success"] is True
     assert external["outcome"]["status"] == "ok"
+    assert external["status"] == "ok"
     for field in (
         "failureLayer",
         "failurePhase",
@@ -646,7 +649,7 @@ def test_external_read_returns_exact_failure_result_and_reason(tmp_path: Path) -
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
 
-    assert result["ok"] is False
+    assert result["status"] == "failed"
     assert result["result"] == raw
     assert result["error"] == "Exact low-level Unity read failure."
     assert result["outcome"]["status"] == "failed"
@@ -684,14 +687,14 @@ def test_read_rejection_preserves_core_routing_in_internal_and_external_receipts
     )["result"]["structuredContent"]
     internal = gateway.call_tool(name, {}, agent_name="internal-runtime")
     for receipt in (external, internal):
-        assert receipt["ok"] is False
+        assert receipt["status"] == "failed"
         assert receipt["result"] == raw
         for projected in (receipt["errorDetails"], receipt["outcome"]):
             assert projected["toolRoutingStarted"] is routed
             assert projected["failureLayer"] == core["failureLayer"]
             assert projected["failurePhase"] == core["failurePhase"]
             assert projected["mutationStarted"] is False
-            assert projected["commitState"] == "not_started"
+            assert projected["committed"] is False
 
 
 def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
@@ -781,7 +784,7 @@ def test_nested_read_failure_has_identical_internal_and_external_outcome(tmp_pat
         agent_name="internal-runtime",
     )
 
-    assert external["ok"] is False
+    assert external["status"] == "failed"
     assert external["outcome"] == internal["outcome"]
     assert external["outcome"]["status"] == "failed"
     assert external["outcome"]["cause"] == {
@@ -833,7 +836,7 @@ def test_external_read_exception_preserves_raw_core_result_and_cause_chain(tmp_p
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
 
-    assert result["ok"] is False
+    assert result["status"] == "failed"
     assert result["error"] == "Core rejected this exact read."
     assert result["result"] == raw_core_result
     assert result["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
@@ -1092,7 +1095,7 @@ def test_external_mcp_write_contract_is_real_target_and_two_phase(tmp_path: Path
         {"name": "vrcforge_external_high_write", "arguments": {"value": "x"}},
         bearer=gateway.ensure_config().token, request_id=2,
     )["result"]["structuredContent"]
-    assert first["status"] == "user_confirmation_required"
+    assert first["status"] == "awaiting_approval"
     assert executed == []
     assert gateway.approval_transactions.list_approvals(include_expired=False) == []
 
@@ -1379,11 +1382,11 @@ def test_external_low_medium_write_obeys_permission_mode(tmp_path: Path, executi
         bearer=config.token,
     )["result"]["structuredContent"]
     if execution_mode in {"approval", "auto"}:
-        assert result["status"] == "user_confirmation_required"
+        assert result["status"] == "awaiting_approval"
         assert result["confirmation"]["targetTool"] == "vrcforge_external_medium_write"
         assert executed == []
     else:
-        assert result["status"] == "executed"
+        assert result["status"] == "pending"
         assert executed == [{"value": execution_mode, "projectRoot": str(project)}]
     assert "checkpoint" not in result
     assert "approval" not in result
@@ -1425,8 +1428,8 @@ def test_external_advanced_medium_write_is_not_misclassified_as_high_risk(
         prepared,
     )
 
-    assert result["ok"] is True
-    assert result["status"] == "applied"
+    assert result["status"] == "pending"
+    assert result["outcome"]["status"] == "pending"
     assert "confirmation" not in result
     assert executed == [{"projectRoot": str(project)}]
 
@@ -1468,9 +1471,9 @@ def test_external_unity_write_creates_checkpoint_before_handler(monkeypatch, tmp
 
     result = service.execute_prepared_external_mcp_write(prepared)
 
-    assert result["ok"] is True
+    assert result["status"] == "done"
     assert result["checkpoint"]["id"] == "ckpt_external"
-    assert result["recovery"]["status"] == "applied"
+    assert result["recovery"]["status"] == "done"
     assert observed[0]["approval"]["targetTool"] == "vrcforge_external_unity_checkpoint"
 
 
@@ -1505,7 +1508,7 @@ def test_direct_external_vpm_write_context_false_checkpoints_before_bounded_hand
         or {"ok": True, "status": "ready", "id": "ckpt_vpm", "projectRoot": str(project)},
     )
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result["ok"] is True
+    assert result["status"] == "done"
     assert events == ["checkpoint", "handler"], result
 
 
@@ -1532,7 +1535,7 @@ def test_direct_external_vpm_write_checkpoint_failure_blocks_handler(
     )
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_args: {"ok": False, "error": "checkpoint failed"})
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert events == []
 
 
@@ -1589,7 +1592,7 @@ def test_external_write_receipt_projects_bounded_checkpoint_and_recovery() -> No
         "targetTool": "vrcforge_set_material_shader",
         "checkpointId": "ckpt_fixture",
     }
-    assert result["commitState"] == "unknown"
+    assert result["persistenceState"] == "unknown"
     assert "transaction" not in result["checkpoint"]
     assert "checkpoint" not in result["recovery"]
 
@@ -1652,11 +1655,18 @@ def test_external_write_returns_raw_handler_result_and_adjacent_console_facts(
     project = tmp_path / "UnityProject"
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)
+    written = tmp_path / "written-receipt.txt"
     raw = {
         "ok": True,
-        "status": "core_success",
+        "status": "applied",
+        "committed": True,
         "receipt": {"id": "exact-receipt", "written": ["Assets/Avatar.prefab"]},
     }
+    def write_and_read(_arguments):
+        written.write_text("Avatar", encoding="utf-8")
+        raw["readback"] = {"value": written.read_text(encoding="utf-8")}
+        return raw
+
     console = {
         "schema": "vrcforge.unity_console_verification.v1",
         "status": "passed",
@@ -1667,7 +1677,7 @@ def test_external_write_returns_raw_handler_result_and_adjacent_console_facts(
         "vrcforge_external_raw_write",
         "Return one exact Unity write result.",
         "medium",
-        lambda _args: raw,
+        write_and_read,
         verification_profile="persisted_scene_write_console",
         verification_prepare_handler=lambda _args: {
             "schema": "vrcforge.unity_console_baseline.v1",
@@ -1692,12 +1702,12 @@ def test_external_write_returns_raw_handler_result_and_adjacent_console_facts(
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
 
-    assert result["ok"] is True
-    assert result["status"] == "executed"
+    assert result["status"] == "done"
+    assert result["result"]["readback"] == {"value": "Avatar"}
     assert result["result"] == raw
     assert result["consoleVerification"] == console
     assert "derivedInternalField" not in result
-    assert result["outcome"]["status"] == "ok"
+    assert result["outcome"]["status"] == "done"
 
 
 def test_external_write_exception_preserves_raw_core_result_and_exact_reason(
@@ -1747,7 +1757,7 @@ def test_external_write_exception_preserves_raw_core_result_and_exact_reason(
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
 
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert result["result"] == raw_core_result
     assert result["error"] == "Exact managed write transport reason."
     assert result["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
@@ -1755,7 +1765,7 @@ def test_external_write_exception_preserves_raw_core_result_and_exact_reason(
     assert result["errorDetails"]["exception"]["message"] == "Exact managed write transport reason."
     assert result["errorDetails"]["rawResult"] == raw_core_result
     assert "rawResult" not in result["errorDetails"]["exception"]
-    assert result["outcome"]["status"] == "failed"
+    assert result["outcome"]["status"] == "not_executed"
     assert result["outcome"]["cause"]["code"] == "exact_write_rejection"
     assert result["errorDetails"]["exception"]["errorCode"] == "unity_core_tool_rejected"
     assert {
@@ -1804,7 +1814,7 @@ def test_external_medium_project_create_does_not_treat_read_only_template_as_out
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
 
-    assert result["status"] == "executed"
+    assert result["status"] == "pending"
     assert result["result"]["committed"] is True
     assert executed == [arguments]
     assert "confirmation" not in result
@@ -1829,7 +1839,7 @@ def test_external_manual_resolver_does_not_elevate_low_or_medium_risk(tmp_path: 
         {"name": "vrcforge_external_manual_write", "arguments": {"value": "x"}},
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
-    assert result["status"] == "executed"
+    assert result["status"] == "pending"
     assert executed == [{"value": "x"}]
     assert "confirmation" not in result
     assert gateway.approval_transactions.list_approvals(include_expired=False) == []
@@ -1872,7 +1882,7 @@ def test_external_high_risk_confirmation_executes_once_and_rejects_replay(tmp_pa
         bearer=gateway.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
-    assert forged["status"] == "user_confirmation_required"
+    assert forged["status"] == "awaiting_approval"
     assert executed == []
     confirmation = review_external_proposal(gateway, proposed)
 
@@ -1970,8 +1980,8 @@ def test_external_unity_write_uses_exact_external_lane_without_internal_transact
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
 
-    assert result["ok"] is True
-    assert result["status"] == "executed"
+    assert result["status"] == "awaiting_approval"
+    assert result["result"]["preview"] is True
     assert observed_contexts[0]["lane"] == "external_mcp_write"
     assert observed_contexts[0]["operationId"].startswith("mcpwrite_")
     assert "approvalId" not in observed_contexts[0]
@@ -2044,8 +2054,8 @@ def test_external_authoritative_preview_returns_preview_without_apply_or_interna
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
 
-    assert result["ok"] is True
-    assert result["status"] == "preview"
+    assert result["status"] == "awaiting_approval"
+    assert result["mutationStarted"] is False
     assert result["result"]["ok"] is True
     assert result["result"]["preview"] is True
     assert result["result"]["previewDigest"] == "a" * 64
@@ -2101,8 +2111,8 @@ def test_external_confirmation_reuses_frozen_nondeterministic_preparation(tmp_pa
         request_id=2,
     )["result"]["structuredContent"]
 
-    assert applied["ok"] is True
-    assert applied["status"] == "executed"
+    assert applied["status"] == "pending"
+    assert applied["outcome"]["status"] == "pending"
     assert preparations == [1]
     assert executed == [{"value": "same-user-request", "preparedNonce": 1}]
 
@@ -2166,11 +2176,19 @@ def test_external_high_risk_reject_and_expiry_never_execute(tmp_path: Path) -> N
 def test_external_restore_requires_external_user_confirmation_then_executes(tmp_path: Path) -> None:
     gateway = _external_gateway(tmp_path)
     executed: list[dict] = []
+    target = tmp_path / "restore.txt"
+    target.write_text("changed", encoding="utf-8")
+    def restore(args):
+        executed.append(args)
+        target.write_text("original", encoding="utf-8")
+        return {"ok": True, "restored": True, "committed": True,
+                "readback": {"value": target.read_text(encoding="utf-8")}}
+
     gateway.approval_transactions.register_write_handler(
         "vrcforge_restore_checkpoint",
         "Restore one exact checkpoint.",
         "high",
-        lambda args: executed.append(args) or {"ok": True, "restored": True},
+        restore,
     )
     app = create_agent_mcp_app(gateway)
     arguments = {"checkpointId": "ckpt_external", "preview": False}
@@ -2180,8 +2198,8 @@ def test_external_restore_requires_external_user_confirmation_then_executes(tmp_
         {"name": "vrcforge_restore_checkpoint", "arguments": arguments},
         bearer=gateway.ensure_config().token,
     )["result"]["structuredContent"]
-    assert first["status"] == "user_confirmation_required"
-    assert executed == []
+    assert first["status"] == "awaiting_approval"
+    assert executed == [] and target.read_text(encoding="utf-8") == "changed"
     assert gateway.approval_transactions.list_approvals(include_expired=False) == []
 
     confirmation = review_external_proposal(gateway, first)
@@ -2195,8 +2213,8 @@ def test_external_restore_requires_external_user_confirmation_then_executes(tmp_
         bearer=gateway.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
-    assert applied["ok"] is True
-    assert applied["status"] == "executed"
+    assert applied["status"] == "done"
+    assert applied["result"]["readback"] == {"value": "original"}
     assert executed == [arguments]
 
 
@@ -2326,14 +2344,14 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         bearer=gateway.ensure_config().token,
         result_mode="full",
     )["result"]["structuredContent"]
-    assert preparation["ok"] is False
+    assert preparation["status"] == "not_executed"
     assert preparation["result"] is None
     assert preparation["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     assert preparation["errorDetails"]["failureLayer"] == "write_preparation"
     assert preparation["writeFailure"]["failureLayer"] == "write_preparation"
     assert "Prepared preview rejected the arguments." in preparation["error"]
     assert "Prepared preview rejected the arguments." in preparation["writeFailure"]["error"]
-    assert preparation["writeFailure"]["commitState"] == "not_started"
+    assert preparation["writeFailure"]["mutationStarted"] is False
     assert preparation["writeFailure"]["console"] == {"before": {}, "after": {}}
 
     unexpected_preparation = _external_mcp_call(
@@ -2347,7 +2365,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         result_mode="full",
         request_id=11,
     )["result"]["structuredContent"]
-    assert unexpected_preparation["ok"] is False
+    assert unexpected_preparation["status"] == "not_executed"
     assert unexpected_preparation["result"] is None
     assert "The source avatar path does not resolve to a loaded scene object." in (
         unexpected_preparation["error"]
@@ -2366,7 +2384,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         }
     ]
     assert unexpected_preparation["writeFailure"]["mutationStarted"] is False
-    assert unexpected_preparation["writeFailure"]["commitState"] == "not_started"
+    assert unexpected_preparation["writeFailure"]["committed"] is False
 
     handler_failure = _external_mcp_call(
         app,
@@ -2379,11 +2397,11 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         result_mode="full",
         request_id=2,
     )["result"]["structuredContent"]
-    assert handler_failure["ok"] is False
+    assert handler_failure["status"] == "not_executed"
     assert handler_failure["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     assert handler_failure["writeFailure"]["failureLayer"] == "unity_tool"
     assert handler_failure["writeFailure"]["mutationStarted"] is False
-    assert handler_failure["writeFailure"]["commitState"] == "not_started"
+    assert handler_failure["writeFailure"]["persistenceState"] == "not_started"
     assert handler_failure["writeFailure"]["console"]["after"]["errors"] == [
         "Unity rejected the operation."
     ]
@@ -2399,13 +2417,13 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         result_mode="full",
         request_id=3,
     )["result"]["structuredContent"]
-    assert uncertain_failure["ok"] is False
+    assert uncertain_failure["status"] == "unknown"
     assert uncertain_failure["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     assert uncertain_failure["writeFailure"]["failureLayer"] == "external_mcp_write_execution"
     assert uncertain_failure["writeFailure"]["mutationStarted"] is None
     assert uncertain_failure["writeFailure"]["committed"] is None
-    assert uncertain_failure["writeFailure"]["commitState"] == "unknown"
-    assert uncertain_failure["writeFailure"]["commitStateKnown"] is False
+    assert uncertain_failure["writeFailure"]["persistenceState"] == "unknown"
+    assert uncertain_failure["outcome"]["status"] == "unknown"
     assert uncertain_failure["writeFailure"]["checkpointRecoveryRequired"] is False
     assert gateway.checkpoint_recovery._active_apply_recoveries() == []
     assert gateway.checkpoint_recovery._read_checkpoint_entries() == []
@@ -2421,7 +2439,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         result_mode="full",
         request_id=31,
     )["result"]["structuredContent"]
-    assert invalid_descriptor["ok"] is False
+    assert invalid_descriptor["status"] == "not_executed"
     assert invalid_descriptor["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     assert invalid_descriptor["errorDetails"]["errorCode"] == "unity_core_contract_invalid"
     assert invalid_descriptor["errorDetails"]["exception"]["coreTool"] == "vrc_refresh_asset_database"
@@ -2430,8 +2448,8 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
     assert invalid_descriptor["writeFailure"]["errorCode"] == "unity_core_contract_invalid"
     assert invalid_descriptor["writeFailure"]["mutationStarted"] is False
     assert invalid_descriptor["writeFailure"]["committed"] is False
-    assert invalid_descriptor["writeFailure"]["commitState"] == "not_started"
-    assert invalid_descriptor["writeFailure"]["commitStateKnown"] is True
+    assert invalid_descriptor["writeFailure"]["persistenceState"] == "not_started"
+    assert invalid_descriptor["writeFailure"]["toolRoutingStarted"] is False
 
     context_rejection = _external_mcp_call(
         app,
@@ -2444,7 +2462,7 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
         result_mode="full",
         request_id=4,
     )["result"]["structuredContent"]
-    assert context_rejection["ok"] is False
+    assert context_rejection["status"] == "not_executed"
     assert context_rejection["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     expected_core_rejection = {
         "ok": False,
@@ -2473,8 +2491,8 @@ def test_external_write_preparation_and_handler_failures_return_structured_facts
     )
     assert context_rejection["writeFailure"]["mutationStarted"] is False
     assert context_rejection["writeFailure"]["committed"] is False
-    assert context_rejection["writeFailure"]["commitState"] == "not_started"
-    assert context_rejection["writeFailure"]["commitStateKnown"] is True
+    assert context_rejection["writeFailure"]["persistenceState"] == "not_started"
+    assert context_rejection["writeFailure"]["toolRoutingStarted"] is False
     assert context_rejection["writeFailure"]["checkpointRecoveryRequired"] is False
     assert context_rejection["writeFailure"]["console"]["before"]["errorCount"] == 0
     assert context_rejection["writeFailure"]["console"]["after"]["status"] == "passed"
@@ -2499,24 +2517,23 @@ def test_external_unity_write_missing_project_binding_is_explicitly_no_write(
         "avatar",
     )
 
-    result = _external_mcp_call(
-        create_agent_mcp_app(gateway),
-        "tools/call",
-        {
-            "name": "vrcforge_external_missing_project_binding",
-            "arguments": {"gameObjectPath": "Avatar/Hair", "active": False},
-        },
-        bearer=gateway.ensure_config().token,
-    )["result"]["structuredContent"]
+    app = create_agent_mcp_app(gateway)
+    name = "vrcforge_external_missing_project_binding"
+    args = {"gameObjectPath": "Avatar/Hair", "active": False}
+    proposal = _external_mcp_call(app, "tools/call", {"name": name, "arguments": args},
+                                  bearer=gateway.ensure_config().token)["result"]["structuredContent"]
+    confirmation = review_external_proposal(gateway, proposal)
+    result = _external_mcp_call(app, "tools/call", {"name": name, "arguments": {**args, "confirmation": confirmation}},
+                                bearer=gateway.ensure_config().token)["result"]["structuredContent"]
 
-    assert result["ok"] is False
+    assert result["status"] == "not_executed"
     assert result["writeFailure"]["failureLayer"] == "external_mcp_project_binding"
     assert result["writeFailure"]["failurePhase"] == "before_unity_core_call"
     assert result["writeFailure"]["errorCode"] == "external_mcp_project_binding_missing"
     assert result["writeFailure"]["mutationStarted"] is False
     assert result["writeFailure"]["committed"] is False
-    assert result["writeFailure"]["commitState"] == "not_started"
-    assert result["writeFailure"]["commitStateKnown"] is True
+    assert result["writeFailure"]["persistenceState"] == "not_started"
+    assert result["writeFailure"]["toolRoutingStarted"] is False
     assert result["errorDetails"]["details"]["requiredArgument"] == "projectPath"
     assert result["errorDetails"]["details"]["selectedProjectIsNotAuthority"] is True
     assert "arguments.projectPath" in result["error"]
@@ -2575,8 +2592,8 @@ def test_external_mcp_exposes_only_the_typed_vpm_wrapper_write(tmp_path: Path) -
         bearer=gateway.ensure_config().token,
         request_id=2,
     )["result"]["structuredContent"]
-    assert result["ok"] is True
-    assert result["status"] == "executed"
+    assert result["status"] == "done"
+    assert result["outcome"]["status"] == "done"
     assert executed == [
         {
             "projectRoot": str(project),
@@ -2648,11 +2665,11 @@ def test_gateway_projects_nested_failure_and_unverified_write_without_false_succ
     failed = gateway.call_tool("nested-failure")
     unverified = gateway.call_tool("unverified-write")
 
-    assert failed["ok"] is False
     assert failed["status"] == "failed"
+    assert failed["outcome"]["status"] == "failed"
     assert failed["outcome"]["summary"] == "inner failed"
-    assert unverified["ok"] is True
-    assert unverified["status"] == "needs_user_action"
+    assert unverified["result"] == {"ok": True, "readbackVerified": False}
+    assert unverified["status"] == "partial" and unverified["outcome"]["status"] == "partial"
     assert unverified["outcome"]["verification"]["state"] == "needs_user_action"
 
 
@@ -2850,7 +2867,7 @@ def test_full_permission_overrides_manual_markers_after_user_selected_the_mode(t
         }
     )
 
-    assert result["status"] == "executed"
+    assert result["status"] == "pending"
     assert result["autoApproved"] is True
     assert result["approval"].get("requiresExplicitApproval") is not True
     assert executed == [{"projectRoot": str(project)}]
@@ -3259,8 +3276,8 @@ def test_external_atomic_project_creation_handler_executes_without_fake_unity_ch
         request_id=2,
     )["result"]["structuredContent"]
 
-    assert result["ok"] is True
-    assert result["status"] == "executed"
+    assert result["status"] == "pending"
+    assert result["outcome"]["status"] == "pending"
     assert "checkpoint" not in result
     assert calls and calls[0]["projectPath"].endswith("NewProject")
 

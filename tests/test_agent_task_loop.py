@@ -16,6 +16,22 @@ from agent_task_loop import (
 )
 
 
+@pytest.mark.parametrize("receipt_status", ["pending", "partial", "unknown"])
+def test_terminal_claim_preserves_unfinished_write_receipt(receipt_status):
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    loop = AgentTaskLoop("Finish the write")
+    receipt = {"status": receipt_status, "assetPath": "Assets/Mat.mat"}
+    outcome = normalize_agent_tool_result(receipt, fallback_summary="update material", write=True)
+    action = loop.record_action(kind="write", tool="update_material", arguments={}, raw_result=receipt, outcome=outcome)
+    plan = loop.gate_terminal({"nextStep": "done", "reply": "Done",
+                               "completionClaim": {"satisfied": True, "evidenceActionIds": [action["actionId"]]}})
+    assert plan["completionGate"]["status"] == receipt_status
+    assert plan["nextStep"] == ("paused" if receipt_status == "pending" else "tool_failed")
+    assert plan["task"]["status"] == ("paused" if receipt_status == "pending" else "failed")
+
+
+
 def test_tool_call_telemetry_is_preserved_past_legacy_256_boundary() -> None:
     loop = AgentTaskLoop("long read-only task", tool_calls_used=257)
     assert loop.tool_calls_used == 257
@@ -1965,7 +1981,8 @@ def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
     assert reported["nextStep"] == "done"
     assert "taskCompletion" not in reported
     assert reported["task"]["actions"][0]["status"] == "failed"
-    assert classify_runtime_plan_outcome(reported) == ("completed", "done")
+    assert classify_runtime_plan_outcome(reported) == ("failed", "incomplete")
+    assert reported["task"]["status"] == "failed"
     reported_preview_plan = {
         **reported,
         "completionGate": {"status": "reported", "reason": "preview_rejection_reported", "actionId": action["actionId"]},

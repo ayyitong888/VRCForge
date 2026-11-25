@@ -41,7 +41,7 @@ def test_zero_disk_diff_needs_exact_asset_reload_receipt(tmp_path, monkeypatch, 
     if mode == "verified":
         assert receipt.get("verified") is True
         assert receipt.get("commitState") == "committed"
-        assert outcome["commitState"] == "complete"
+        assert outcome["committed"] is True
         assert outcome.get("recovery") in (None, False)
     else:
         assert receipt.get("verified") is not True
@@ -77,28 +77,36 @@ def test_archive_restore_without_asset_baseline_reports_its_settlement(tmp_path,
 
     gateway = _gateway(tmp_path)
     service = gateway.checkpoint_recovery
-    checkpoint = {
-        "id": "remove-temp", "strategy": "archive", "projectRoot": str(tmp_path),
-        "targetTool": "vrcforge_duplicate_project_asset",
-    }
-    cls = type(service)
-    monkeypatch.setattr(cls, "_load_checkpoint", lambda *_: checkpoint)
-    monkeypatch.setattr(cls, "_checkpoint_available", lambda *_: {"ok": True})
-    monkeypatch.setattr(cls, "_restore_archive_checkpoint", lambda *_: {
-        "ok": True, "restoredFiles": [], "deletedFiles": ["Assets/Temporary.mat", "Assets/Temporary.mat.meta"],
+    project = tmp_path / "project"
+    assets = project / "Assets"
+    assets.mkdir(parents=True)
+    (assets / "Keep.txt").write_bytes(b"before")
+    checkpoint = service._create_archive_checkpoint(project, {
+        "id": "remove-temp", "createdAt": "2026-09-01T00:00:00Z", "projectRoot": str(project), "targetTool": "vrcforge_duplicate_project_asset",
     })
-    monkeypatch.setattr(cls, "_cleanup_checkpoint_restore_unity_caches", lambda *_: {})
+    assert checkpoint["ok"], checkpoint
+    extra = [assets / "Temporary.mat", assets / "Temporary.mat.meta"]
+    for path in extra:
+        path.write_text("created after checkpoint", encoding="utf-8")
     service.checkpoint_restore_prepare_handler = lambda _, **kwargs: {"ok": True, "scenes": []}
     service.checkpoint_restore_handler = lambda *_: {"ok": reload_ok}
-    result = service.restore_checkpoint({"checkpointId": "remove-temp", "preview": False})
-    outcome = normalize_agent_tool_result(result, write=True, fallback_summary="Checkpoint restore")
+    import dashboard_server as server
+    handler = server.AGENT_GATEWAY._write_handlers["vrcforge_restore_checkpoint"].handler
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    result = handler({"checkpointId": checkpoint["id"], "preview": False})
+    outcome = normalize_agent_tool_result({"ok": result["ok"], "result": result}, write=True, fallback_summary="Checkpoint restore")
+    assert (assets / "Keep.txt").read_bytes() == b"before"
+    assert all(not path.exists() for path in extra), result
+    assert result["deletedFiles"] == ["Assets/Temporary.mat", "Assets/Temporary.mat.meta"]
     if reload_ok:
-        assert outcome["status"] == "ok"
+        assert outcome["status"] == "pending"
+        assert outcome["next"] and not outcome.get("persistedReadback")
         assert outcome["committed"] is True
-        assert outcome["commitState"] == "complete"
-        assert outcome["readbackState"] != "verified"
+        assert result["commitState"] == "committed"
+        assert outcome["verification"]["state"] != "verified"
         assert not outcome.get("recovery", {}).get("required")
     else:
-        assert outcome["status"] == "failed"
-        assert outcome["commitState"] == "unknown"
+        assert outcome["status"] == "rollback_failed"
+        assert outcome["mutationStarted"] is True
+        assert result["partialRestore"] and result["commitState"] == "partial"
         assert outcome["checkpointRecoveryRequired"] is True

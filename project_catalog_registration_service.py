@@ -343,6 +343,7 @@ class ProjectCatalogRegistrationService:
                 "committed": True,
                 "commitState": "no_change",
                 "readbackVerified": True,
+                "readback": {"catalog": catalog, "projectPath": str(project), "registered": True},
                 "reloadRequired": False,
                 "rollback": {"available": False, "reason": "already_registered"},
             }

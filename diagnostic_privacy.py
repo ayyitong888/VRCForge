@@ -72,6 +72,7 @@ _IDENTITY_QUERY_RE = re.compile(
 )
 _STABLE_ALIAS_RE = re.compile(r"^(?:usr|prj|avt|path|net)_[0-9a-f]{16}$")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{4,}")
+_HTTP_USERINFO_RE = re.compile(r"(?i)\b(https?://)[^/\s?#@<>\"']+@")
 _SECRET_QUERY_RE = re.compile(
     r"(?i)([?&]([a-z_][\w.-]*)=)([^&#\s]+)"
 )
@@ -145,7 +146,7 @@ def _basename(value: str) -> str:
 
 def redact_credential_text(value: str) -> str:
     """Remove credential values without rewriting ordinary text or locators."""
-    text = str(value)
+    text = _HTTP_USERINFO_RE.sub(r"\1", str(value))
     text = _CHALLENGE_PATH_RE.sub(lambda match: f"{match.group(1)}[REDACTED]", text)
     text = _SECRET_QUERY_RE.sub(
         lambda match: f"{match.group(1)}[REDACTED]" if _is_secret_key(match.group(2)) else match.group(0), text

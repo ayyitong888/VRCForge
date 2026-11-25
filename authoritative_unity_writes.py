@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from external_tool_result_contract import no_change_observation
 from animation_curve_input import (
     CORE_TOOL_NAME as ANIMATION_CURVE_TOOL,
     bind_authoritative_preview as bind_animation_curve_preview,
@@ -589,6 +590,8 @@ def validated_unity_write_receipt_fields(payload: Any) -> dict[str, Any]:
         or not isinstance(payload.get("changed"), bool)
     ):
         return {}
+    if not in_memory_verified and payload.get("persistedReadback") is False:
+        return {}
     if in_memory_verified:
         return {
             "schema": payload["schema"],
@@ -607,7 +610,7 @@ def validated_unity_write_receipt_fields(payload: Any) -> dict[str, Any]:
             "commitStateKnown": True,
             "readback": {"persisted": False, "inMemory": True, "verified": True, "data": deepcopy(payload)},
         }
-    return {
+    projected = {
         "schema": payload["schema"],
         "verified": payload["verified"],
         "saved": payload["saved"],
@@ -616,9 +619,12 @@ def validated_unity_write_receipt_fields(payload: Any) -> dict[str, Any]:
         "committed": True,
         "commitState": "committed" if payload["changed"] else "no_change",
         "commitStateKnown": True,
-        "persistedReadback": True,
-        "readback": {"persisted": True, "data": deepcopy(payload)},
+        "persistedReadback": False,
     }
+    if payload["changed"] or no_change_observation(payload):
+        projected["persistedReadback"] = saved
+        projected["readback"] = {"persisted": saved, "data": deepcopy(payload)}
+    return projected
 
 
 def _canonical_unity_project(value: Any) -> Path:

@@ -76,7 +76,7 @@ def test_poll_observation_failure_explains_existing_submission_and_exact_next_re
         assert "already submitted" in outcome["summary"]
         assert outcome["error"]["code"] == "unity_editor_window_probe_failed"
         assert outcome["nextAction"] == result["nextAction"]
-        assert outcome["commitState"] == "unknown"
+        assert outcome["status"] == "partial" and outcome["safeToRetry"] is False
 
 
 
@@ -95,7 +95,7 @@ def test_task_observes_only_the_existing_import_job(tmp_path, poll_status, last_
         "nextAction": "Observe the previously submitted import." if poll_status == "transport_error" else route,
     }
     outcome = normalize_agent_tool_result(receipt, write=True, fallback_summary="Import observation failed")
-    assert outcome["status"] == "failed"
+    assert outcome["status"] == "unknown"
     args = {"projectPath": project}
     loop = AgentTaskLoop("Import package", project_root=project)
     action = loop.record_action(kind="write", tool=write, arguments=args, raw_result={"result": receipt}, outcome=outcome)
@@ -124,7 +124,8 @@ def test_task_observes_only_the_existing_import_job(tmp_path, poll_status, last_
     original = next(row for row in loop.snapshot()["actions"] if row["actionId"] == action["actionId"])
     assert original["status"] == "partial"
     assert original["outcome"]["jobStatus"] == "completed"
-    assert original["outcome"]["commitState"] == "unknown"
+    assert original["outcome"]["status"] == "partial"
+    assert original["outcome"].get("readback") is None
     assert original["completionReadActionId"] == observed["actionId"]
 
     # Core omits projectPath from terminal error receipts. The status call still
@@ -141,4 +142,4 @@ def test_task_observes_only_the_existing_import_job(tmp_path, poll_status, last_
                    {"unityJobState": {"jobId": "b" * 32, "status": "running"}},
                    {"unityJobState": {"jobId": job_id, "status": "completed"}}):
         failed = loop.record_action(kind="write", tool=write, arguments=args, raw_result={**receipt, **change}, outcome=outcome)
-        assert failed["status"] == "failed"
+        assert failed["status"] == "unknown"

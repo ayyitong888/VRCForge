@@ -1,6 +1,6 @@
 """Project one enabled, verified .vsk Unity tool through approved file imports.
 
-Successful storage reports pending_compile; only the running Core can establish
+Successful storage reports pending compilation; only the running Core can establish
 compilation, discovery, and invocation readiness.
 """
 from __future__ import annotations
@@ -268,7 +268,7 @@ class UserUnityToolService:
                 ):
                     raise ValueError("Installed user Unity tool source provenance did not match its readback.")
                 return {
-                    "ok": True, "status": "pending_compile", "imported": True, "pendingCompile": True,
+                    "ok": True, "status": "pending", "committed": True, "imported": True, "pendingCompile": True,
                     "packageId": package_info["id"], "packageDigest": package_info["sha256"],
                     "copiedFiles": [item["path"] for item in readback_files],
                     "verified": True,

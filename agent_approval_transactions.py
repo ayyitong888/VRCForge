@@ -324,7 +324,7 @@ def _write_result_error(result: Mapping[str, Any], fallback: str, layer: str) ->
     detail = error if isinstance(error, Mapping) else {}
     message = (detail.get("message") or detail.get("summary") or (error if isinstance(error, str) else "")
                or result.get("summary") or result.get("message") or result.get("reason") or fallback)
-    code = result.get("errorCode") or detail.get("code") or "agent_gateway_rejected"
+    code = result.get("errorCode") or detail.get("code") or result.get("code") or "agent_gateway_rejected"
     return AgentGatewayError(str(message), cause_code=str(code), failure_layer=layer)
 
 
@@ -355,10 +355,10 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
             receipt["error"] = reason
         changed = receipt.get("changed")
         if type(changed) is bool:
-            receipt["mutationStarted"] = changed
-            receipt["mutationApplied"] = changed
-            receipt["committed"] = False
-            receipt["commitState"] = "unknown" if changed else "not_started"
+            receipt.setdefault("mutationStarted", changed)
+            receipt.setdefault("mutationApplied", changed)
+            receipt.setdefault("committed", False)
+            receipt.setdefault("commitState", "committed" if receipt["committed"] is True else "unknown" if changed else "not_started")
         return receipt
 
     while pending:
@@ -495,6 +495,8 @@ def _domain_write_receipt(value: Any) -> Mapping[str, Any] | Any:
                 )
             )
         ):
+            if current.get("verified") is True and any(_failed_view(ancestor) for ancestor in ancestors):
+                return _reject_domain_receipt(current, "A transport or Core wrapper reported failure around the domain write receipt.")
             receipt = dict(current)
             if not isinstance(receipt.get("mutationApplied"), bool) and isinstance(
                 receipt.get("applied"), bool
@@ -617,7 +619,7 @@ def _checkpoint_failure_result(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the preparer's actual rejection visible at either execution boundary."""
     source = checkpoint.get("unityPrepare")
     result = dict(source if isinstance(source, Mapping) else checkpoint)
-    result.update(ok=False, status="failed")
+    result.update(ok=False, status="not_executed")
     result.setdefault("code", "unity_checkpoint_prepare_failed")
     result.setdefault("mutationStarted", False)
     result.setdefault("committed", False)
@@ -679,6 +681,10 @@ def _write_failure_facts(
                 "temporary_cleanup_required": False,
             }
         )
+    elif (result.get("action") == "add_wardrobe_outfit" and result.get("preview") is False
+          and result.get("menuToggleAdded") is True):
+        # Older outfit receipts identify the applied menu change without a common mutation flag.
+        constructor_args["mutation_started"] = True
     if confirmed_prewrite_no_mutation:
         # The handler supplied a complete, explicit retry-safe no-write tuple.
         # Keep that decision ahead of the generic wrapper exception's
@@ -697,11 +703,18 @@ def _write_failure_facts(
     ):
         # A rejected call proves nothing about earlier calls in this handler.
         # Preserve its cause, but report the enclosing operation conservatively.
+        rejected_call = error_object
         error_object = build_external_tool_error(
-            **{**constructor_args, "tool_routing_started": True,
-               "mutation_started": None, "committed": None, "commit_state": "unknown",
-               "retryable": False, "checkpoint_recovery_required": bool(recovery)},
+            **{**constructor_args, "exception": None,
+               "raw_result": {"status": "unknown", "executionInterrupted": True},
+               "error": rejected_call["error"], "error_code": rejected_call["errorCode"],
+               "tool_routing_started": True, "mutation_started": None, "committed": None,
+               "commit_state": "unknown", "retryable": False,
+               "checkpoint_recovery_required": bool(recovery)},
         )
+        for key in ("failureCause", "rootCause", "causeChain", "exception"):
+            if key in rejected_call:
+                error_object[key] = rejected_call[key]
         error_object["recovery"] = {
             "required": bool(recovery),
             "reason": "Earlier Core calls prevent confirming that the operation made no changes.",
@@ -1570,7 +1583,15 @@ class AgentApprovalTransactionService:
         }
         if arguments_digest:
             payload["argumentsDigest"] = arguments_digest
-        callback(stage, payload)
+        try:
+            callback(stage, payload)
+        except Exception as exc:
+            if stage not in {"checkpoint_created", "handler_starting"}:
+                raise
+            raise AgentGatewayError(
+                str(exc), operation_kind="write", failure_layer="apply_lifecycle_observer",
+                failure_phase=stage, tool_routing_started=False, mutation_started=False, committed=False,
+            ) from exc
 
     def register_write_handler(
         self,
@@ -1932,7 +1953,8 @@ class AgentApprovalTransactionService:
                     preview,
                 )
             except AgentGatewayError as exc:
-                if exc.external_error.get("commitState") == "unknown" and not getattr(exc, "raw_result", None):
+                if (exc.external_error.get("mutationStarted") is None
+                        and exc.external_error.get("committed") is None and not getattr(exc, "raw_result", None)):
                     exc.external_error = build_external_tool_error(
                         exception=exc, tool=target_tool, operation_kind="write",
                         failure_layer="write_request_preparation", failure_phase="request_preparer",
@@ -2778,6 +2800,8 @@ class AgentApprovalTransactionService:
                     raise AgentGatewayError(
                         "Local-state approved writes require the shared skill-package lock.",
                         status_code=503,
+                        operation_kind="write", failure_layer="checkpoint", failure_phase="before_write_handler",
+                        tool_routing_started=False, mutation_started=False, committed=False,
                     )
                 # Keep archive capture and the package/user-skill mutation in
                 # one storage -> package -> user critical section. The
@@ -2979,7 +3003,9 @@ class AgentApprovalTransactionService:
                     "persistenceState": "pending",
                 })
             completion_status = str(completion_outcome.get("status") or "").strip().casefold()
-            if completion_status == "failed":
+            if completion_status in {"not_executed", "denied", "rolled_back", "rollback_failed"} or (
+                completion_status == "unknown" and completion_outcome.get("error")
+            ):
                 failure_layer = "result_verification"
                 raise _write_result_error(completion_outcome, "Write failed.", failure_layer)
             pending_execution = pending_execution_receipt(result)
@@ -3054,7 +3080,7 @@ class AgentApprovalTransactionService:
                         "status": (
                             "needs_user_action"
                             if completion_status in {"awaiting_approval", "needs_user_action"}
-                            else "applied"
+                            else "applied" if completion_status == "done" else completion_status
                         ),
                         "transactionStatus": "applied",
                         "completionStatus": completion_status,
@@ -3140,6 +3166,8 @@ class AgentApprovalTransactionService:
                 checkpoint_failure = ensure_dict(checkpoint)
                 if checkpoint_failure.get("ok") is False:
                     failure_result = _checkpoint_failure_result(checkpoint_failure)
+                elif isinstance(getattr(exc, "raw_result", None), Mapping):
+                    failure_result = dict(exc.raw_result)
                 else:
                     failure_result = {
                         "ok": False,
@@ -3486,6 +3514,8 @@ class AgentApprovalTransactionService:
             raise AgentGatewayError(
                 "The Unity write cannot start without a successful bound checkpoint.",
                 status_code=409,
+                operation_kind="write", failure_layer="checkpoint", failure_phase="before_write_handler",
+                tool_routing_started=False, mutation_started=False, committed=False,
             )
         project_root = (
             str(ensure_dict(checkpoint).get("projectRoot") or "").strip()
@@ -3496,6 +3526,8 @@ class AgentApprovalTransactionService:
             raise AgentGatewayError(
                 "The Unity write checkpoint is missing its exact project binding.",
                 status_code=409,
+                operation_kind="write", failure_layer="checkpoint", failure_phase="before_write_handler",
+                tool_routing_started=False, mutation_started=False, committed=False,
             )
         try:
             persisted_calls = validate_approved_unity_execution_plan(frozen_execution_plan)
@@ -3503,6 +3535,8 @@ class AgentApprovalTransactionService:
             raise AgentGatewayError(
                 "The approved Unity execution plan is unavailable or invalid.",
                 status_code=409,
+                operation_kind="write", failure_layer="approved_execution_plan", failure_phase="before_write_handler",
+                tool_routing_started=False, mutation_started=False, committed=False,
             ) from exc
         execution_context = {
             "lane": "approved_write",
@@ -4059,7 +4093,10 @@ class AgentApprovalTransactionService:
         return False
 
     def _is_unsettled_apply_recovery(self, recovery: Mapping[str, Any]) -> bool:
-        return str(recovery.get("status") or "") in APPLY_RECOVERY_ACTIVE_STATUSES
+        status = recovery.get("status")
+        return status in APPLY_RECOVERY_ACTIVE_STATUSES or (
+            status == "partial" and recovery.get("resolution") == "write_partial_failure"
+        )
 
     def _enqueue_recovery_notice(self, recovery: Mapping[str, Any]) -> None:
         summary: dict[str, Any] = {
@@ -4233,7 +4270,6 @@ class AgentApprovalTransactionService:
             "id": str(recovery.get("id") or ""),
             "status": status,
             "resolution": resolution,
-            "resolvedAt": utc_now_iso() if status not in APPLY_RECOVERY_ACTIVE_STATUSES else "",
             "approvalId": str(recovery.get("approvalId") or ""),
             "operationId": str(recovery.get("operationId") or recovery.get("approvalId") or ""),
             **({"executionId": recovery["executionId"]} if recovery.get("executionId") else {}),
@@ -4248,6 +4284,8 @@ class AgentApprovalTransactionService:
             "resolveTool": "vrcforge_resolve_interrupted_apply_recovery",
             "blockingWrites": False,
         }
+        unsettled = self._is_unsettled_apply_recovery(record)
+        record["resolvedAt"] = "" if unsettled else utc_now_iso()
         for key in (
             "sessionId",
             "jobId",
@@ -4282,7 +4320,7 @@ class AgentApprovalTransactionService:
             record["jobId"] = job_id
         if needs_user_attention is not None:
             record["needsUserAttention"] = bool(needs_user_attention)
-        elif status not in APPLY_RECOVERY_ACTIVE_STATUSES:
+        elif not unsettled:
             record["needsUserAttention"] = False
         if auto_reconcile_status:
             record["autoReconcileStatus"] = auto_reconcile_status
@@ -4305,7 +4343,7 @@ class AgentApprovalTransactionService:
         if write_failure is not None:
             record["writeFailure"] = write_failure
         saved = self._ports.checkpoint.append_apply_recovery_entry(record)
-        if status not in APPLY_RECOVERY_ACTIVE_STATUSES and saved.get("unityEvidenceReferences"):
+        if not unsettled and saved.get("unityEvidenceReferences"):
             from checkpoint_unity_evidence import cleanup_recovery_evidence
             saved = self._ports.checkpoint.append_apply_recovery_entry({
                 **saved,
@@ -4325,19 +4363,20 @@ class AgentApprovalTransactionService:
         gm_entry_pending: bool = False,
         completion_outcome: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        status = (completion_outcome or {}).get("status") or "unknown"
         if gm_entry_pending:
-            return self._finish_apply_recovery(
-                recovery,
-                status="pending",
-                resolution="write_pending",
-                result_summary=summarize_params(dict(completion_outcome)) if isinstance(completion_outcome, Mapping) else summarize_params(result if isinstance(result, dict) else {"result": result}),
-                needs_user_attention=False,
-            )
-        resolution = "dispatch_completed" if dispatch_invoked else "job_scheduled" if job_pending else "write_completed"
+            status, resolution = "pending", "write_pending"
+        elif dispatch_invoked:
+            status, resolution = "done", "dispatch_completed"
+        elif job_pending:
+            status, resolution = "done", "job_scheduled"
+        else:
+            resolution = {"done": "write_completed", "pending": "write_pending",
+                          "partial": "write_partial_failure"}.get(status, "write_outcome_unconfirmed")
         summary_source = dict(completion_outcome) if isinstance(completion_outcome, Mapping) else (result if isinstance(result, dict) else {"result": result})
         return self._finish_apply_recovery(
             recovery,
-            status="done",
+            status=status,
             resolution=resolution,
             result_summary=summarize_params(summary_source),
             readback=ensure_dict(completion_outcome.get("readback")) if isinstance(completion_outcome, Mapping) and isinstance(completion_outcome.get("readback"), Mapping) else None,
@@ -5287,7 +5326,12 @@ class AgentApprovalTransactionService:
         if review_before_publish:
             decision = self._review_write_approval(copy.deepcopy(approval))
             if decision == "unavailable":
-                raise AgentGatewayError("The automatic approval reviewer did not return a decision.", status_code=503)
+                raise AgentGatewayError(
+                    "The automatic approval reviewer did not return a decision.", status_code=503,
+                    operation_kind="write", tool=target_tool, tool_routing_started=False,
+                    mutation_started=False, committed=False, commit_state="not_started",
+                    failure_layer="write_request_preparation", failure_phase="approval_review",
+                )
             if decision == "allow_auto":
                 current_config = self._ports.ensure_config()
                 if normalize_execution_mode(current_config.execution_mode) == "auto":
@@ -5924,7 +5968,10 @@ class AgentApprovalTransactionService:
                     )
                 )
             )
-            if str(completion_outcome.get("status") or "").casefold() == "failed":
+            completion_status = completion_outcome.get("status")
+            if completion_status in {"not_executed", "denied", "rolled_back", "rollback_failed"} or (
+                completion_status == "unknown" and completion_outcome.get("error")
+            ):
                 failure_layer = "result_verification"
                 raise _write_result_error(completion_outcome, "Write failed.", failure_layer)
             pending_execution = pending_execution_receipt(result)

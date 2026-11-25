@@ -67,23 +67,17 @@ def test_external_core_handler_reuses_the_verified_plan(monkeypatch, tmp_path):
         plan = approved_unity_execution.current_approved_unity_execution()
         claim = plan.claim("vrc_test_write", {"preview": True}, project)
         assert claim.execution_context["operationId"] == "external-test"
+        assert plan.call_count == 1 and plan.next_index == 0
         claim.complete()
+        assert plan.consumed and plan.next_index == 1
         return {"ok": True}
 
     service.register_write_handler(name, "external plan fixture", "medium", handler,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=lambda _args: [("vrc_test_write", {"preview": False})])
-    plan_json = approved_unity_execution.freeze_approved_unity_execution_plan([
+    plan_json = approved_unity_execution.build_approved_unity_execution_plan([
         ("vrc_test_write", {"preview": True}),
     ])
-    digests = []
-    canonical_sha256 = approved_unity_execution._canonical_json_sha256
-
-    def track_digest(value):
-        digests.append(value)
-        return canonical_sha256(value)
-
-    monkeypatch.setattr(approved_unity_execution, "_canonical_json_sha256", track_digest)
     arguments = {"projectRoot": str(project), "preview": True, "executionTarget": {
         "schema": "vrcforge.execution_target.v1", "fixture": "exact",
     }}
@@ -91,7 +85,7 @@ def test_external_core_handler_reuses_the_verified_plan(monkeypatch, tmp_path):
         service._ports.state.write_handlers[name], name, "external-test", arguments, "a" * 64, plan_json,
     )
     assert result == {"ok": True}
-    assert len(digests) == 1
+    assert approved_unity_execution.current_approved_unity_execution() is None
 
 
 def test_external_exception_records_needs_recovery_with_operation_and_target(
@@ -113,15 +107,15 @@ def test_external_exception_records_needs_recovery_with_operation_and_target(
     monkeypatch.setattr(
         type(service),
         "_call_external_mcp_write_handler",
-        lambda *_args: calls.__setitem__("handler", calls["handler"] + 1)
+        lambda *_args, recovery=None: calls.__setitem__("handler", calls["handler"] + 1)
         or (_ for _ in ()).throw(RuntimeError("transport unknown")),
     )
     result = service.execute_prepared_external_mcp_write(prepared)
     active = service._ports.checkpoint.active_apply_recoveries()
-    assert result["ok"] is False
-    assert result["writeFailure"]["commitState"] == "unknown"
+    assert result["status"] == "unknown"
+    assert result["writeFailure"]["mutationStarted"] is None
     assert len(active) == 1
-    assert active[0]["status"] == "needs_recovery"
+    assert active[0]["status"] == "unknown"
     assert active[0]["operationId"] == result["operationId"]
     assert calls == {"checkpoint": 1, "handler": 1}
 
@@ -145,15 +139,15 @@ def test_external_structured_no_write_failure_closes_recovery_safely(
     monkeypatch.setattr(
         type(service),
         "_call_external_mcp_write_handler",
-        lambda *_args: calls.__setitem__("handler", calls["handler"] + 1)
+        lambda *_args, recovery=None: calls.__setitem__("handler", calls["handler"] + 1)
         or {"ok": False, "error": "rejected", "mutationStarted": False,
             "committed": False, "commitState": "not_started",
             "checkpointRecoveryRequired": False},
     )
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result["ok"] is False
-    assert result["writeFailure"]["commitState"] == "not_started"
-    assert result["recovery"]["status"] == "not_applied"
+    assert result["status"] == "not_executed"
+    assert result["writeFailure"]["committed"] is False
+    assert result["recovery"]["status"] == "not_executed"
     assert service._ports.checkpoint.active_apply_recoveries() == []
     assert calls == {"checkpoint": 1, "handler": 1}
 
@@ -174,10 +168,10 @@ def test_external_verified_success_closes_recovery_and_preserves_execution_targe
         "_create_pre_write_checkpoint",
         lambda *_args: {"ok": True, "id": "tmp-checkpoint", "projectRoot": str(project)},
     )
-    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args: _receipt())
+    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args, recovery=None: _receipt())
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result["ok"] is True
-    assert result["recovery"]["status"] == "applied"
+    assert result["status"] == "done"
+    assert result["recovery"]["status"] == "done"
     assert result["recovery"]["operationId"] == operation_id
     assert service._ports.checkpoint.active_apply_recoveries() == []
     target = {
@@ -222,8 +216,8 @@ def test_external_checkpoint_to_recovery_is_one_storage_critical_section(monkeyp
 
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", fake_checkpoint)
     monkeypatch.setattr(type(service), "_start_apply_recovery", checked_start)
-    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args: _receipt())
-    assert service.execute_prepared_external_mcp_write(prepared)["ok"] is True
+    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args, recovery=None: _receipt())
+    assert service.execute_prepared_external_mcp_write(prepared)["status"] == "done"
     assert delete_acquired.wait(1)
 
 
@@ -237,10 +231,10 @@ def test_external_unverified_success_requires_recovery(monkeypatch, tmp_path: Pa
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint",
                         lambda *_args: {"ok": True, "id": "tmp-checkpoint", "projectRoot": str(project)})
     monkeypatch.setattr(type(service), "_call_external_mcp_write_handler",
-                        lambda *_args: {"ok": True, "status": "applied"})
+                        lambda *_args, recovery=None: {"ok": True, "status": "applied"})
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result["ok"] is False
-    assert result["recovery"]["status"] == "needs_recovery"
+    assert result["status"] == "pending"
+    assert result["recovery"]["status"] == "pending"
     assert len(service._ports.checkpoint.active_apply_recoveries()) == 1
 
 
@@ -253,7 +247,7 @@ def test_external_preview_has_no_checkpoint_or_handler(monkeypatch, tmp_path: Pa
     prepared = _prepared(service, name, project, preview=True)
     calls = {"checkpoint": 0, "handler": 0}
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_args: calls.__setitem__("checkpoint", 1))
-    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args: calls.__setitem__("handler", 1))
+    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args, recovery=None: calls.__setitem__("handler", 1))
     result = service.execute_prepared_external_mcp_write(prepared)
     assert result["status"] == "preview"
     assert calls == {"checkpoint": 0, "handler": 0}
@@ -284,8 +278,8 @@ def test_external_before_handler_failure_closes_checkpoint_recovery(monkeypatch,
         or {"ok": True, "id": "tmp-checkpoint", "projectRoot": str(project)},
     )
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result["ok"] is False
-    assert result["recovery"]["status"] == "not_applied"
+    assert result["status"] == "not_executed"
+    assert result["recovery"]["status"] == "not_executed"
     assert calls == {"checkpoint": 1}
     assert service._ports.checkpoint.active_apply_recoveries() == []
 
@@ -325,5 +319,5 @@ def test_external_recovery_tool_remains_exempt(monkeypatch, tmp_path: Path) -> N
     name = "vrcforge_restore_checkpoint"
     _register(service, name, checkpoint=False)
     prepared = _prepared(service, name, project)
-    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args: _receipt())
-    assert service.execute_prepared_external_mcp_write(prepared)["ok"] is True
+    monkeypatch.setattr(type(service), "_call_external_mcp_write_handler", lambda *_args, recovery=None: _receipt())
+    assert service.execute_prepared_external_mcp_write(prepared)["status"] == "done"

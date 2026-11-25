@@ -3862,10 +3862,18 @@ class AgentGateway:
                 if core_call_audits
                 else None
             )
+            question = ensure_dict(ensure_dict(raw_result).get("question"))
+            pending_question = False
+            if tool.effective_effect is ToolEffect.SESSION and question.get("questionId"):
+                authority = ensure_dict(tool_params.get("_externalQuestionAuthority"))
+                if authority:
+                    owned = self.questions.get_scoped(str(question["questionId"]), session_id=authority["sessionId"],
+                                                      project_root=authority["projectRoot"])
+                    pending_question = owned.get("status") == "pending" and owned.get("blocking", True)
             outcome = normalize_agent_tool_result(
-                raw_result,
-                fallback_summary=tool.description,
-                write=write,
+                {**raw_result, "status": "awaiting_approval"} if pending_question else raw_result,
+                fallback_summary=str(question.get("question") or tool.description) if pending_question else tool.description,
+                write=write or pending_question,
             )
             if tool.name == "vrcforge_gesture_manager_status" and isinstance(raw_result, Mapping):
                 self.approval_transactions.reconcile_gesture_manager_pending_recovery(

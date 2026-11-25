@@ -11,18 +11,26 @@ def test_read_validation_failure_is_not_a_human_request():
 
 
 def test_human_request_and_write_uncertainty_remain_blocking():
-    for value, write in [
-        ({"ok": True, "readbackVerified": False}, True),
-        ({"status": "needs_user_action", "readbackVerified": False}, False),
-        ({"status": "pending_approval", "readbackVerified": False}, False),
-    ]:
-        assert normalize_agent_tool_result(value, fallback_summary="pending", write=write)["status"] == "needs_user_action"
+    partial = normalize_agent_tool_result(
+        {"committed": True, "readbackVerified": False}, fallback_summary="write", write=True,
+    )
+    assert partial["status"] == "partial"
+    assert partial["verification"]["checks"] == [{"kind": "readback", "state": "failed"}]
+    waiting = normalize_agent_tool_result(
+        {"status": "awaiting_approval", "approvalId": "fixture-approval"},
+        fallback_summary="pending", write=True,
+    )
+    assert waiting["status"] == "awaiting_approval"
+    assert completion_gate_plan({"nextStep": "done"}, waiting)["nextStep"] == "needs_user_action"
 
 
 def test_failed_shell_check_does_not_authorize_repeat_side_effects():
     result = apply_declared_verification("shell", {"exitCode": 1}, {"status": "ok"})
-    assert result["status"] == "needs_user_action"
-    assert (result.get("error") or {}).get("retryable") is not True
+    assert result["status"] == "failed"
+    assert result["verification"]["state"] == "failed"
+    assert result["error"]["retryable"] is False
+    assert "exitCode" in result["why"]
+    assert "Unity" not in result["summary"]
 
 
 def test_visual_check_stays_failed_and_requires_real_capture_proof():
@@ -60,6 +68,6 @@ def test_write_completion_claim_needs_the_exact_target_readback():
     plan = {"nextStep": "done", "planner": "llm", "completionClaim": {
         "satisfied": True, "evidenceActionIds": [record(raw)],
     }}
-    assert loop.gate_terminal(plan)["nextStep"] == "done"
+    assert loop.gate_terminal(plan)["nextStep"] == "paused"
     record({**raw, "verified": True, "readback": {"controllerPath": "Assets/FX.controller", "stateName": "Idle"}})
     assert loop.gate_terminal(plan)["nextStep"] == "done"

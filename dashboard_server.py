@@ -11799,6 +11799,7 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
             "schema": "vrcforge.core_upgrade_status.v1",
             "projectPath": project_path,
             "status": status,
+            "toolExecutionStatus": "ok",
             "ready": False,
             **(
                 _unity_core_startup_route(project_path, expected, params, startup_failed=unscoped_startup_failure)
@@ -11911,7 +11912,8 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         "projectPath": project_path,
         "status": status,
         "ready": status == "ready",
-        **({"toolExecutionStatus": "failed", "errorCode": status,
+        "toolExecutionStatus": "failed" if status.startswith("compile_failed") else "ok",
+        **({"errorCode": status,
             "error": f"Unity compilation reported {error_count} error(s). See console.errors for diagnostics."}
            if status.startswith("compile_failed") else {}),
         **startup_route,

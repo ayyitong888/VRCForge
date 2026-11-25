@@ -324,6 +324,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def is_write_tool(item: Mapping[str, Any]) -> bool:
+    meta = item.get("_meta") if isinstance(item.get("_meta"), Mapping) else {}
+    return bool(item.get("write")) or str(meta.get("permission") or "").casefold() == "write"
+
+
 class VRCForgeBridge:
     @contextmanager
     def connected_host(self):
@@ -400,6 +405,7 @@ class VRCForgeBridge:
         self.start_runtime = start_runtime
         # Notification revisions only; never used for authorization or identity.
         self._response_list_revisions: dict[str, Any] | None = None
+        self._listed_tool_effects: dict[str, bool] = {}
         # One authenticated HTTP context per bridge process; never project authority.
         self._mcp_session_id = ""
         self._mcp_session_owner = ""
@@ -570,6 +576,7 @@ class VRCForgeBridge:
                 operation_kind="tool",
                 tool=tool_name,
             )
+        listed_write = self._listed_tool_effects.get(tool_name)
         try:
             token = self.require_token()
             result = self._mcp_request(
@@ -584,6 +591,18 @@ class VRCForgeBridge:
             confirmation = (params or {}).get("confirmation")
             operation_id = confirmation.get("operationId") if isinstance(confirmation, Mapping) else None
             receipt_uri = f"vrcforge://operation/{operation_id}/receipt" if isinstance(operation_id, str) else ""
+            is_write = listed_write if listed_write is not None else bool(operation_id)
+            before_call = not self._mcp_session_id or isinstance(getattr(exc, "reason", exc), ConnectionRefusedError)
+            if before_call or not is_write:
+                return external_rejection(
+                    status="transport_error", error=str(exc),
+                    error_code="bridge_timeout" if timed_out else "bridge_connection_error",
+                    failure_layer="external_stdio_http_transport",
+                    failure_phase="before_gateway_call" if before_call else "gateway_request_or_response",
+                    operation_kind="write" if is_write else "read", tool=tool_name,
+                    tool_routing_started=False if before_call else None,
+                    mutation_started=False, committed=False, exception=exc, toolName=tool_name,
+                )
             readback = WRITE_RECEIPT_READBACK_GUIDANCE["nextAction"]
             recovery = {
                 **WRITE_RECEIPT_READBACK_GUIDANCE,
@@ -606,7 +625,7 @@ class VRCForgeBridge:
                 error_code="bridge_timeout" if timed_out else "bridge_connection_error",
                 failure_layer="external_stdio_http_transport",
                 failure_phase="gateway_request_or_response",
-                operation_kind="tool",
+                operation_kind="write",
                 tool=tool_name,
                 tool_routing_started=None,
                 mutation_started=None,
@@ -884,11 +903,16 @@ class VRCForgeBridge:
         result = response.get("result")
         if not isinstance(result, dict):
             raise RuntimeError("VRCForge MCP response did not contain a result object.")
+        if method == "tools/list":
+            for item in result.get("tools") or ():
+                if isinstance(item, Mapping) and isinstance(item.get("name"), str):
+                    self._listed_tool_effects[item["name"]] = is_write_tool(item)
         if method == "server/discover":
             session_id = str(response_headers.get("Mcp-Session-Id") or "").strip()
             if not session_id:
                 raise RuntimeError("VRCForge MCP discovery did not issue a session header.")
             self._mcp_session_id = session_id
+            self._listed_tool_effects.clear()
         self._mcp_session_last_used = time.monotonic()
         if method == "tools/call":
             result_meta = result.get("_meta")
@@ -1063,10 +1087,6 @@ def run_stdio_server(
             bridge_tool_block(item),
             str(item.get("name") or "").strip(),
         )
-
-    def is_write_tool(item: Mapping[str, Any]) -> bool:
-        meta = item.get("_meta") if isinstance(item.get("_meta"), Mapping) else {}
-        return bool(item.get("write")) or str(meta.get("permission") or "").casefold() == "write"
 
     def resolve_block_selector(value: Any) -> str:
         selector = str(value or "").strip().lower()
@@ -1782,7 +1802,7 @@ def run_stdio_server(
                 return {
                     **inventory,
                     "ok": True,
-                    "status": "browsed",
+                    "status": "ok",
                     "block": block,
                     "changed": False,
                     "toolListChanged": False,

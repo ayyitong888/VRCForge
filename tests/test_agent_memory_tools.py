@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,11 +51,14 @@ def test_explicit_remember_is_durable_idempotent_and_delete_reconciles(memory_to
     assert repeated["memoryId"] == saved["memoryId"]
     assert repeated["alreadyExisted"] is True
     assert saved["verification"]["state"] == "passed"
+    assert saved["readback"] == {"memoryId": saved["memoryId"], "present": True, "scope": "user"}
+    assert repeated["changed"] is False and repeated["readback"] == saved["readback"]
     assert gateway.agent_memory_store.get(saved["memoryId"])["text"] == "请用中文回复"
     with bind_memory_tool_context("", "忘记这条记忆", ("忘记这条记忆",)):
         deleted = tools.delete({"memoryId": saved["memoryId"]})
     assert deleted["memoryId"] == saved["memoryId"]
-    assert deleted["status"] == "deleted"
+    assert deleted["status"] == "done"
+    assert deleted["readback"] == {"memoryId": saved["memoryId"], "present": False, "scope": "user"}
     assert gateway.agent_memory_store.get(saved["memoryId"]) is None
     reconciled.assert_called_once_with([saved["memoryId"]])
 
@@ -164,7 +168,8 @@ def test_real_planner_catalog_selects_memory_write_and_exposes_no_scope_override
     result = planner.plan_agent_turn("记住：请用中文回复", {"_projectContextActive": project}, {}, exposure_layer="execution")
     assert result["writeTool"] == "vrcforge_remember_memory"
     assert result["writeParams"] == {"text": "请用中文回复"}
-    assert "not a verbal promise" in model.prompts[0]
+    assert "use remember_memory or delete_memory in execution" in model.prompts[0]
+    assert "report the returned memoryId" in model.prompts[0]
     assert "- remember_memory" in model.prompts[0]
 
     model.result = PlannerModelResult(json.dumps({
@@ -198,13 +203,12 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
         return {"planner": "llm", "reply": "已记住", "nextStep": "done", "completionClaim": {"satisfied": True, "evidenceActionIds": [action_id]}}
 
     try:
-        with patch.object(gateway, "memory_preferences", return_value={"memoryEnabled": True, "crossSessionEnabled": True}), patch.object(
+        with patch.object(dashboard_server, "AGENT_GATEWAY", gateway), patch.object(gateway, "memory_preferences", return_value={"memoryEnabled": True, "crossSessionEnabled": True}), patch.object(
             gateway.runtime_planner, "plan_agent_turn", side_effect=planner,
         ):
-            result = gateway.runtime_message({
-                "message": user_message, "session_id": "explicit-memory-receipt",
-                **({"projectPath": project_root} if project else {}),
-            })
+            result = asyncio.run(dashboard_server.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
+                message=user_message, session_id="explicit-memory-receipt", projectPath=project_root or None,
+            )))
         assert result["plan"]["nextStep"] == "done", result["plan"]
         last = observed[-1][-1]
         receipt = last["result"]
@@ -214,7 +218,10 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
         observation = gateway.runtime_planner._llm_loop_step_observation(last)
         assert receipt["memoryId"] in observation
         assert "memoryReceipt=" in observation
-        assert result["plan"]["taskCompletion"]["evidenceActionIds"] == [action_id]
+        assert result["plan"]["completionClaim"]["evidenceActionIds"] == [action_id]
+        action, = result["plan"]["task"]["actions"]
+        assert action["actionId"] == action_id and action["status"] == "completed"
+        assert action["outcome"]["readback"]["memoryId"] == stored["memoryId"]
         created_at = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
         chats = [{
             "id": "explicit-memory-receipt",

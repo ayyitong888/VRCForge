@@ -140,7 +140,7 @@ def test_preflight_does_not_launch_runtime_when_start_disabled(monkeypatch, tmp_
     assert report["errorDetails"]["failureLayer"] == "external_stdio_http_transport"
     assert report["errorDetails"]["toolRoutingStarted"] is False
     assert report["errorDetails"]["mutationStarted"] is False
-    assert report["errorDetails"]["commitState"] == "not_started"
+    assert report["errorDetails"]["committed"] is False
 
 
 def test_preflight_missing_token_uses_canonical_external_error(monkeypatch, tmp_path: Path) -> None:
@@ -157,12 +157,13 @@ def test_preflight_missing_token_uses_canonical_external_error(monkeypatch, tmp_
 
     report = bridge.preflight()
 
-    assert report["status"] == "gateway_token_missing"
+    assert report["status"] == "failed"
+    assert report["errorCode"] == "external_gateway_token_missing"
     assert report["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     assert report["errorDetails"]["failureLayer"] == "external_stdio_authentication"
     assert report["errorDetails"]["mutationStarted"] is False
     assert report["errorDetails"]["committed"] is False
-    assert report["errorDetails"]["commitState"] == "not_started"
+    assert report["committed"] is False and report["mutationStarted"] is False
 
 
 def test_preflight_http_rejection_preserves_gateway_layer_and_raw_result(monkeypatch, tmp_path: Path) -> None:
@@ -187,7 +188,7 @@ def test_preflight_http_rejection_preserves_gateway_layer_and_raw_result(monkeyp
 
     report = bridge.preflight()
 
-    assert report["status"] == "gateway_http_rejection"
+    assert report["status"] == "failed"
     assert report["errorCode"] == "http_403"
     assert report["failureLayer"] == "external_gateway_http"
     assert report["error"] == "Agent Gateway is disabled."
@@ -195,7 +196,7 @@ def test_preflight_http_rejection_preserves_gateway_layer_and_raw_result(monkeyp
     assert report["errorDetails"]["rawResult"] == {"ok": False, "error": "Agent Gateway is disabled."}
     assert report["errorDetails"]["toolRoutingStarted"] is False
     assert report["errorDetails"]["mutationStarted"] is False
-    assert report["errorDetails"]["commitState"] == "not_started"
+    assert report["committed"] is False and report["mutationStarted"] is False
 
 
 def test_call_tool_preserves_structured_pre_routing_provenance_rejection_across_http_bridge(monkeypatch, tmp_path: Path) -> None:
@@ -246,14 +247,14 @@ def test_call_tool_preserves_structured_pre_routing_provenance_rejection_across_
 
     result = bridge.call_tool("vrcforge_get_asset_info", {})
 
-    assert result["status"] == "gateway_http_rejection"
+    assert result["status"] == "failed"
     assert result["errorCode"] == "prompt_skill_provenance_mismatch"
     assert result["failureLayer"] == "gateway_validation"
     assert result["errorDetails"]["failurePhase"] == "prompt_skill_provenance_validation"
     assert result["errorDetails"]["toolRoutingStarted"] is False
     assert result["errorDetails"]["mutationStarted"] is False
     assert result["errorDetails"]["committed"] is False
-    assert result["errorDetails"]["commitState"] == "not_started"
+    assert result["committed"] is False and result["mutationStarted"] is False
     assert result["errorDetails"]["recovery"]["required"] is False
     serialized = json.dumps(result, ensure_ascii=False)
     assert "http_409" not in serialized
@@ -273,11 +274,11 @@ def test_runtime_launch_rejections_use_canonical_external_error(monkeypatch, tmp
 
     result = bridge.try_launch_runtime()
 
-    assert result["status"] == "runtime_executable_not_found"
+    assert result["status"] == "failed"
     assert result["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     assert result["errorDetails"]["failureLayer"] == "external_runtime_bootstrap"
     assert result["errorDetails"]["mutationStarted"] is False
-    assert result["errorDetails"]["commitState"] == "not_started"
+    assert result["committed"] is False and result["mutationStarted"] is False
 
 
 def test_runtime_launch_requests_job_breakaway_and_preserves_host_denial(monkeypatch, tmp_path: Path) -> None:
@@ -314,7 +315,8 @@ def test_runtime_launch_requests_job_breakaway_and_preserves_host_denial(monkeyp
 
     denied = bridge.try_launch_runtime()
 
-    assert denied["status"] == "runtime_launch_failed"
+    assert denied["status"] == "failed"
+    assert denied["errorCode"] == "permission_denied"
     assert denied["error"] == "Hosting job denied Windows breakaway"
     assert len(calls) == 2
 
@@ -404,7 +406,7 @@ def test_stdio_bridge_exposes_writes_only_in_execution_layer(monkeypatch) -> Non
         }
     )
     assert loaded_status == 200
-    assert loaded["result"]["structuredContent"]["ok"] is True
+    assert loaded["result"]["structuredContent"]["status"] == "ok"
 
     planning, planning_status = router.handle(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": meta}}
@@ -728,7 +730,7 @@ def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) ->
         }
     )
     assert loaded_leaf_status == 200
-    assert loaded_leaf["result"]["structuredContent"]["ok"] is True
+    assert loaded_leaf["result"]["structuredContent"]["status"] == "ok"
     after_leaf, _ = router.handle(
         {"jsonrpc": "2.0", "id": 25, "method": "tools/list", "params": {"_meta": meta}}
     )
@@ -805,7 +807,8 @@ def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) ->
         }
     )
     assert mismatched_status == 200
-    assert mismatched["result"]["structuredContent"]["status"] == "activated_tool_effect_mismatch"
+    assert mismatched["result"]["structuredContent"]["status"] == "failed"
+    assert mismatched["result"]["structuredContent"]["errorCode"] == "external_tool_activation_effect_mismatch"
 
     delegated_write, delegated_write_status = router.handle(
         {
@@ -844,7 +847,9 @@ def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) ->
     )
     assert rejected_status == 200
     rejection = rejected["result"]["structuredContent"]
-    assert rejection["status"] == "invalid_tool_block"
+    assert rejection["status"] == "failed"
+    assert rejection["errorCode"] == "external_tool_arguments_invalid"
+    assert rejection["errorDetails"]["failurePhase"] == "tool_argument_validation"
     assert rejection["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
     assert rejection["errorDetails"]["failureLayer"] == "external_tool_discovery"
     assert rejection["errorDetails"]["mutationStarted"] is False
@@ -902,7 +907,8 @@ def test_stdio_bridge_loads_external_unity_tool_blocks_on_demand(monkeypatch) ->
                                      "toolName": "vrcforge_scan_blendshapes", "arguments": {}}},
         }
     )
-    assert stale_handle["result"]["structuredContent"]["status"] == "invalid_activation_handle"
+    assert stale_handle["result"]["structuredContent"]["status"] == "failed"
+    assert stale_handle["result"]["structuredContent"]["errorCode"] == "external_tool_activation_handle_invalid"
     assert len(Bridge.calls) == 2
     for index, call in enumerate(recovery["recoveryToolCalls"], start=302):
         selected, status = router.handle({
@@ -961,32 +967,47 @@ def test_tool_transport_timeout_is_structured_and_never_safe_to_blind_retry(
         start_runtime=False,
     )
 
-    def timeout(*_args, **_kwargs):
+    calls = []
+    def timeout(_method, _path, **kwargs):
+        rpc = kwargs["payload"]["method"]
+        calls.append(rpc)
+        if rpc == "server/discover":
+            kwargs["response_headers"]["Mcp-Session-Id"] = "fixture-session"
+            return {"result": {}}
+        if rpc == "tools/list":
+            return {"result": {"tools": [
+                {"name": "asset_writer", "_meta": {"permission": "write"}},
+                {"name": "asset_reader", "_meta": {"permission": "read"}},
+            ]}}
         raise socket.timeout("loopback response deadline exceeded")
 
     monkeypatch.setattr(bridge, "request_json", timeout)
-
-    result = bridge.call_tool("vrcforge_import_outfit_package", {"projectPath": "D:/Avatar"})
-
-    expected_compatibility = {
-        "ok": False,
-        "status": "transport_error",
-        "failureLayer": "external_stdio_http_transport",
-        "errorCode": "bridge_timeout",
-        "error": "loopback response deadline exceeded",
-        "mutationStarted": None,
-        "committed": None,
-        "commitState": "unknown",
-        "requestMayHaveCommitted": True,
-        "safeToRetry": False,
-        "toolName": "vrcforge_import_outfit_package",
-    }
-    assert {key: result[key] for key in expected_compatibility} == expected_compatibility
+    bridge.manifest("execution")
+    result = bridge.call_tool("asset_writer", {"projectPath": "D:/Avatar"})
+    assert result["status"] == "unknown"
+    assert result["requestMayHaveCommitted"] is True and result["safeToRetry"] is False
+    assert result["mutationStarted"] is None and result["committed"] is None
     assert result["errorDetails"]["schema"] == "vrcforge.external_tool_error.v1"
-    assert result["errorDetails"]["failureLayer"] == "external_stdio_http_transport"
-    assert result["errorDetails"]["commitStateKnown"] is False
+    assert result["failureLayer"] == result["errorDetails"]["failureLayer"] == "external_stdio_http_transport"
+    assert result["errorCode"] == "bridge_timeout"
+    assert result["error"] == "loopback response deadline exceeded"
+    assert result["toolName"] == "asset_writer"
     assert result["recoveryAction"] == "read_live_target"
     assert "recoveryResourceRequest" not in result
+    read = bridge.call_tool("asset_reader")
+    assert read["status"] == "failed" and read.get("requestMayHaveCommitted") is not True
+    assert calls == ["server/discover", "tools/list", "tools/call", "tools/call"]
+
+    def discovery_timeout(_method, _path, **kwargs):
+        calls.append(kwargs["payload"]["method"])
+        raise socket.timeout("discovery timed out")
+    monkeypatch.setattr(bridge, "request_json", discovery_timeout)
+    bridge._mcp_session_id = ""
+    before_call = bridge.call_tool("asset_writer", {"confirmation": {"operationId": "mcp-original"}})
+    assert calls[-1] == "server/discover" and calls.count("tools/call") == 2
+    assert before_call["status"] == "not_executed"
+    assert before_call["mutationStarted"] is False and before_call["committed"] is False
+    assert before_call.get("requestMayHaveCommitted") is not True
 
 
 def test_lost_confirmed_write_reply_points_to_exact_operation_receipt(tmp_path, monkeypatch):
@@ -1011,7 +1032,8 @@ def test_lost_confirmed_write_reply_points_to_exact_operation_receipt(tmp_path, 
     args = {"confirmation": {"operationId": "mcp-approved-operation"}}
     result = bridge.call_tool("vrcforge_copy_project_asset", args)
     assert calls == [("tools/call", {"name": "vrcforge_copy_project_asset", "arguments": args})]
-    assert result["commitState"] == "unknown"
+    assert result["status"] == "unknown"
+    assert result["outcome"]["persistenceState"] == "unknown"
     assert result["safeToRetry"] is False
     assert result["recoveryAction"] == "query_receipt"
     assert result["recoveryResourceRequest"] == {
@@ -1101,7 +1123,7 @@ def test_session_mismatch_surfaces_rebind_discovery_to_external_agent(tmp_path: 
 
     result = bridge.call_tool("vrcforge_set_property", {"projectPath": "D:/Unity/Avatar"})
 
-    assert result["status"] == "recovery_required"
+    assert result["status"] == "not_executed"
     assert result["errorCode"] == "execution_target_session_mismatch"
     assert result["safeToRetry"] is False
     assert result["recoveryToolCall"] == body["error"]["data"]["recoveryToolCall"]
@@ -1114,7 +1136,7 @@ def test_session_mismatch_surfaces_rebind_discovery_to_external_agent(tmp_path: 
     error_data["nextAction"] = "Provide arguments.projectPath, then list and bind the exact candidate."
     missing_project_result = bridge.call_tool("vrcforge_set_property", {})
 
-    assert missing_project_result["status"] == "recovery_required"
+    assert missing_project_result["status"] == "not_executed"
     assert "recoveryToolCall" not in missing_project_result
     assert missing_project_result["requiredInput"] == "arguments.projectPath"
 
@@ -1199,7 +1221,7 @@ def test_activated_dispatch_rejects_conflicting_prompt_skill_provenance(monkeypa
     handle = loaded["result"]["structuredContent"]["activationHandle"]
     dispatched, _ = router.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"_meta": meta, "name": "vrcforge_invoke_loaded_read_tool", "arguments": {"activationHandle": handle, "toolName": "vrcforge_scan_materials", "arguments": {"promptSkillProvenance": {"contentHash": "nested"}}, "promptSkillProvenance": {"contentHash": "outer"}}}})
     result = dispatched["result"]["structuredContent"]
-    assert result["status"] == "activated_tool_provenance_conflict"
+    assert result["status"] == "failed"
     assert result["errorDetails"]["mutationStarted"] is False
     assert bridge.calls == []
 

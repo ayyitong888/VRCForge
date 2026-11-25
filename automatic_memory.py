@@ -56,10 +56,10 @@ def _turn_has_verified_memory_receipt(
         if not isinstance(steps, list):
             continue
         for step in steps:
-            if not isinstance(step, Mapping) or step.get("kind") != "write" or step.get("tool") != "vrcforge_remember_memory" or step.get("status") != "executed":
+            if not isinstance(step, Mapping) or step.get("kind") != "write" or step.get("tool") != "vrcforge_remember_memory" or step.get("status") not in {"done", "executed"}:
                 continue
             receipt = step.get("result")
-            if not isinstance(receipt, Mapping) or receipt.get("ok") is not True or receipt.get("status") != "saved" or receipt.get("committed") is not True or receipt.get("completionKnown") is not True:
+            if not isinstance(receipt, Mapping) or receipt.get("ok") is not True or receipt.get("status") not in {"done", "saved"} or receipt.get("committed") is not True or receipt.get("completionKnown") is not True:
                 continue
             verification = receipt.get("verification")
             if not isinstance(verification, Mapping) or verification.get("state") != "passed":

@@ -351,7 +351,7 @@ def _verification(
                 if check not in checks:
                     checks.append(check)
 
-    if any(check["kind"] == "console" and check["state"] == "failed" for check in checks):
+    if any(check["state"] == "failed" and (check["kind"] == "console" or not write) for check in checks):
         state = "failed"
     elif needs_user_action:
         state = "needs_user_action"
@@ -706,6 +706,12 @@ def normalize_agent_tool_result(
         pending_execution=pending_execution,
         running_write_without_job=running_write_without_job,
     )
+    if (status == "done" and write and receipt.get("committed") is False
+            and receipt.get("persistent") is not False and receipt.get("persistenceState") != "not_applicable"
+            and owner is not receipt and owner.get("persistent") is False):
+        # A verified session action cannot establish that the enclosing asset write completed.
+        status, invalid_explicit_status = classify_receipt_status(receipt, write=True)
+        verification, _, _ = _verification([receipt], write=True)
     if invalid_explicit_status:
         warn_incomplete_tool_receipt(
             f"Unrecognized tool receipt status {owner.get('status')!r}; falling back to {status!r}."
@@ -754,7 +760,7 @@ def normalize_agent_tool_result(
         }
     elif gm_entry_pending:
         summary = "Gesture Manager Play Mode entry was requested and is pending."
-    elif pending_execution:
+    elif pending_execution and not (status in {"unknown", "partial"} and failed_view is not None):
         dispatch = pending_execution if pending_execution.get("triggered") is True else None
         summary = (
             "The command was invoked; inspect its actual result without repeating the dispatch."
@@ -813,6 +819,8 @@ def normalize_agent_tool_result(
         summary = summary or projected_error["summary"]
         summary = summary or str(fallback_summary or f"Tool operation: {status}.").strip()
         code = projected_error["code"] or _first_text(failure_views, ("code", "errorCode", "reason"))
+        if not code and verification["state"] == "failed":
+            code = "verification_failed"
         if not code and job is not None and failed_view is job and (job_status := _status(job.get("status"))) in _UNSUCCESSFUL_JOB_STATUSES:
             code = f"job_{job_status}"
         if (
@@ -1127,14 +1135,12 @@ def completion_gate_plan(
     completion_claim = gated.get("completionClaim")
     if not isinstance(completion_claim, Mapping):
         completion_claim = gated.get("completion_claim")
-    # The deterministic gate owns completion status, not assistant prose.
-    # Keep a natural final or an honest incomplete reply; withhold only a
-    # model claim explicitly contradicted by this outcome. The failure stays
-    # in summary/error and must never masquerade as model-authored text.
+    # Once a required operation fails, keep the model's explanation when it
+    # reports incomplete work. The tool error stays in the receipt summary.
     honest_failure_reply = (
         gated["reply"].strip()
-        if not (isinstance(completion_claim, Mapping)
-                and completion_claim.get("satisfied") is True)
+        if isinstance(completion_claim, Mapping)
+        and completion_claim.get("satisfied") is False
         and isinstance(gated.get("reply"), str)
         and gated["reply"].strip()
         else ""

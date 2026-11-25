@@ -50,9 +50,10 @@ def execute_interrupted_import(receipt, monkeypatch):
     monkeypatch.setattr(type(service), "_scan_mutation", lambda *a: nullcontext({}))
     prepared = service.prepare_external_mcp_write("vrcforge_import_outfit_package", args)
     result = service.execute_prepared_external_mcp_write(prepared)
-    assert result["ok"] is False and len(executions) == 1
+    assert result["status"] == "partial" and len(executions) == 1
     recovery = service._ports.checkpoint.active_apply_recoveries()[0]
-    assert recovery["status"] == "needs_recovery"
+    assert recovery["status"] == "pending" and recovery["resolution"] == "write_pending"
+    assert recovery["jobId"] == receipt.status["jobId"]
     assert recovery["importOperation"]["schema"] == "vrcforge.import-operation.v1"
     journal_path = import_operation_journal_path(recovery["operationId"], service._ports.audit_log_path())
     journal = json.loads(journal_path.read_text(encoding="utf-8"))
@@ -81,7 +82,6 @@ def test_external_import_terminal_readback_reconciles_exact_operation_after_rest
         audit.write_text("\n".join(line for line in audit.read_text(encoding="utf-8").splitlines() if json.loads(line).get("event") != "external_mcp_write_failed")+"\n",encoding="utf-8")
     elif drift == "restore": gateway.checkpoint_recovery._append_apply_recovery_entry({**recovery,"restoreAttemptCount":1})
     cold = AgentGateway(gateway.config_path, receipt.root / "audit")
-    monkeypatch.setattr(transactions, "validate_runtime_execution_target", lambda *a, **kw: {})
     resolved = cold.approval_transactions.reconcile_unitypackage_import_recovery(
         {"projectPath": str(receipt.project), "jobId": receipt.status["jobId"]}, status)
     assert len(executions) == 1
@@ -98,7 +98,6 @@ def test_external_import_terminal_readback_reconciles_exact_operation_after_rest
 
 def test_accepted_job_id_normalization_also_reaches_recovery_reconciliation(receipt, monkeypatch):
     gateway, _, recovery, _, _ = execute_interrupted_import(receipt, monkeypatch)
-    monkeypatch.setattr(transactions, "validate_runtime_execution_target", lambda *a, **kw: {})
     resolved = gateway.approval_transactions.reconcile_unitypackage_import_recovery(
         {"projectPath": str(receipt.project), "jobId": "  " + receipt.status["jobId"].upper() + "  "}, receipt.status)
     assert len(resolved) == 1 and resolved[0]["id"] == recovery["id"]

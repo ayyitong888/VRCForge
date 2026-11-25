@@ -342,11 +342,11 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
     assert result["contentReadback"]["checked"] == 2
     assert result["readbackVerified"] is True
     public = dashboard_server.AGENT_GATEWAY._external_mcp_write_result(  # noqa: SLF001 - public projection regression.
-        "vrcforge_import_outfit_package", result
+        "vrcforge_import_outfit_package", {**result, "result": result}
     )
-    assert public["commitState"] == "complete"
-    assert public["outcome"]["commitState"] == "complete"
-    assert public["outcome"]["targetEffectVerified"] is True
+    assert public["committed"] is True
+    assert public["status"] == public["outcome"]["status"] == "done"
+    assert public["result"]["unityImports"] == result["unityImports"]
 
 
 def test_unitypackage_content_readback_normalizes_dot_prefixed_members(tmp_path: Path) -> None:
@@ -805,7 +805,7 @@ def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Pat
         receipt = gateway._external_mcp_write_result("vrcforge_import_outfit_package", {"ok": False, "result": result})
         outcome = receipt["outcome"]
         assert outcome["error"]["code"] == "unity_editor_window_probe_failed"
-        assert outcome["commitState"] == "unknown"
+        assert outcome["status"] == "partial"
         failed_call = outcome["diagnostics"]["sourceError"]
         assert failed_call["failurePhase"] == "editor_window_probe"
         assert failed_call["toolRoutingStarted"] is False

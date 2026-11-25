@@ -39,13 +39,13 @@ def test_internal_preparation_failure_reaches_native_observation_with_cause(tmp_
     result = gateway.approval_transactions._execute_write_request(
         "vrcforge_import_outfit_package", {}, "fixture-native-agent",
     )
-    assert result["status"] == "failed", result
-    assert result["outcome"]["status"] == "failed"
+    assert result["status"] == "not_executed", result
+    assert result["outcome"]["status"] == "not_executed"
     assert result["result"]["writeFailure"]["mutationStarted"] is False
-    assert result["result"]["writeFailure"]["commitState"] == "not_started"
+    assert result["result"]["writeFailure"]["committed"] is False
     assert "Prepared outfit expected asset path is invalid." in json.dumps(result)
     observation = planner_service().native_result_observation({"kind":"write", **result})
-    assert observation["outcome"]["status"] == "failed"
+    assert observation["outcome"]["status"] == "not_executed"
     assert "Prepared outfit expected asset path is invalid." in json.dumps(observation)
     assert gateway._approvals == {}
 
@@ -61,9 +61,9 @@ def test_internal_write_exception_keeps_unknown_mutation_unknown(tmp_path: Path,
     result = gateway.approval_transactions._execute_write_request(
         "vrcforge_fixture_unknown", {}, "fixture-native-agent",
     )
-    assert result["outcome"]["status"] == "failed"
-    assert result["result"]["writeFailure"].get("mutationStarted") is not False
-    assert result["result"]["writeFailure"].get("commitState") != "not_started"
+    assert result["outcome"]["status"] == "unknown"
+    assert result["result"]["writeFailure"]["mutationStarted"] is None
+    assert result["result"]["writeFailure"]["committed"] is None
 
 
 def test_auto_approved_write_blocked_by_recovery_keeps_no_write_facts(tmp_path: Path) -> None:
@@ -107,8 +107,8 @@ def test_auto_approved_write_blocked_by_recovery_keeps_no_write_facts(tmp_path: 
         "fixture-native-agent",
     )
 
-    assert result["status"] in {"done", "unknown"}, result
-    assert result["outcome"]["status"] in {"done", "unknown"}, result
+    assert result["status"] == "pending", result
+    assert result["outcome"]["status"] == "pending", result
     assert len(handler_calls) == 1
     assert gateway.approval_transactions._ports.checkpoint.active_apply_recoveries()
 
@@ -158,7 +158,8 @@ def test_first_visible_write_state_matches_approval_policy(
 
     assert states_at_creation
     assert all(states == [expected_status] for states in states_at_creation)
-    assert result["status"] == ("executed" if expected_status == "approved" else "pending")
+    assert result["status"] == "pending"
+    assert service.list_approvals()[0]["status"] == ("applied" if expected_status == "approved" else "pending")
     assert len(handler_calls) == (1 if expected_status == "approved" else 0)
 
 
@@ -361,6 +362,7 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
         root = Path(temp_dir)
         gateway = _gateway(root)
         config = gateway.ensure_config()
+        config.enabled = True
         config.execution_mode = "auto"
         gateway.save_config(config)
         finalized = False
@@ -398,17 +400,21 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
             "vrcforge_gesture_manager_enter_play_mode", arguments,
         )
         assert prepared["riskLevel"] == "low"
-        assert prepared["requiresUserConfirmation"] is False
-
-        result = gateway.approval_transactions.execute_prepared_external_mcp_write(prepared)
+        assert prepared["requiresUserConfirmation"] is True
+        from tests.external_mcp_approval_support import review_external_proposal
+        name = "vrcforge_gesture_manager_enter_play_mode"
+        gateway.register_external_mcp_unity_tool(name, "avatar")
+        proposal = gateway.call_external_mcp_tool(name, arguments)
+        confirmation = review_external_proposal(gateway, proposal)
+        result = gateway.call_external_mcp_tool(name, {**arguments, "confirmation": confirmation})
 
         assert finalized is False
         assert result["status"] == "pending"
         assert result["result"]["enterPlayModePending"] is True
         assert result["result"]["commitState"] == "enter_play_mode_requested"
-        assert result["commitState"] == "enter_play_mode_requested"
+        assert result["result"]["moduleConnected"] is False
         assert result["persistenceState"] == "pending"
-        assert result["readbackState"] == "pending"
+        assert not result["outcome"].get("readbackEvidence")
         assert result["outcome"]["status"] == "pending"
         assert "completionVerification" not in result
 

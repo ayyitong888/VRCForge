@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from general_agent_tools import web_fetch, web_search
+from pdf_document_reader import pdf_options, set_pdf_next_request
 from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService
 from runtime_planner_service import planner_read_output_evidence
 
@@ -28,6 +29,7 @@ def projected(web_adapters, tool, html, params):
         200, text=html, headers={"content-type": "text/html"}, request=request,
     )))
     env = {"Any": object, "json": json, "general_params": dict,
+           "pdf_options": pdf_options, "set_pdf_next_request": set_pdf_next_request,
            "bounded_int": lambda value, default, maximum: min(int(value), maximum),
            "general_web_fetch": lambda *args, **kwargs: web_fetch(*args, client=client, **kwargs),
            "general_web_search": lambda *args, **kwargs: web_search(*args, client=client, **kwargs)}
@@ -36,8 +38,7 @@ def projected(web_adapters, tool, html, params):
         result = env[f"general_{tool}_tool"](params)
     finally:
         client.close()
-    service = object.__new__(RuntimePlannerService)
-    service._catalog = SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot())
+    service = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot()), desktop=None)
     prompt = service._build_llm_plan_prompt("Explain the requested page", [], loop_state=[{
         "tool": f"vrcforge_{tool}", "status": "executed", "actionId": "web-call-1",
         "result": result, "outcome": {"status": "ok", "verification": {"state": "passed"}},
@@ -71,9 +72,11 @@ def test_search_real_adapter_keeps_multiple_clickable_results(web_adapters):
 def test_web_evidence_bounds_redaction_and_honest_continuation(web_adapters):
     html = '<title>Long page</title><p>api_key=SYNTHETIC_PRIVATE_572 C:\\private\\file.txt /private/file.txt https://example.org/next ' + '"quoted" ' * 4000 + '</p>'
     _, prompt, evidence = projected(web_adapters, "web_fetch", html, {"url": "https://example.org/long"})
-    assert "SYNTHETIC_PRIVATE_572" not in prompt
-    assert "C:\\private\\file.txt" not in prompt
-    assert "/private/file.txt" not in prompt
+    from diagnostic_privacy import redact_public_evidence
+    assert "SYNTHETIC_PRIVATE_572" in prompt and "/private/file.txt" in prompt
+    assert r"C:\private\file.txt" in evidence["text"]
+    exported = redact_public_evidence(evidence["text"])
+    assert "SYNTHETIC_PRIVATE_572" not in exported and r"C:\private\file.txt" not in exported
     assert "https://example.org/next" in evidence["text"]
     assert len(json.dumps(evidence, ensure_ascii=False)) > 6000
     assert evidence["omittedChars"] == 0
@@ -93,17 +96,21 @@ def test_search_projection_reports_omitted_results(web_adapters):
     assert evidence["continuation"] == ""
 
 
-def test_web_projection_never_emits_a_cut_url_or_url_credentials():
+def test_web_projection_keeps_complete_urls_and_export_removes_credentials():
     evidence = planner_read_output_evidence("vrcforge_web_fetch", {
         "url": "https://example.org/" + "long" * 500,
         "text": "Visit https://alice:PRIVATE_CREDENTIAL_832@example.org/docs and https://example.org/?api_key=PRIVATE_KEY_921",
     })
     assert evidence["url"] == "https://example.org/" + "long" * 500
     assert evidence["truncated"] is False
-    serialized = json.dumps(evidence)
-    assert "PRIVATE_CREDENTIAL_832" not in serialized
-    assert "PRIVATE_KEY_921" not in serialized
-    assert "https://example.org/docs" in evidence["text"]
+    assert "https://alice:PRIVATE_CREDENTIAL_832@example.org/docs" in evidence["text"]
+    assert "https://example.org/?api_key=PRIVATE_KEY_921" in evidence["text"]
+    from diagnostic_privacy import redact_public_evidence
+    exported = redact_public_evidence(evidence)
+    assert exported["url"] == evidence["url"]
+    assert "PRIVATE_CREDENTIAL_832" not in json.dumps(exported)
+    assert "PRIVATE_KEY_921" not in json.dumps(exported)
+    assert "https://example.org/docs" in exported["text"]
 
 
 def test_web_source_truncation_remains_visible_even_for_short_projection():

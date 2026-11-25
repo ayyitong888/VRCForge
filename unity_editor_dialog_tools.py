@@ -183,20 +183,25 @@ def handle_unity_editor_dialog(
     params: dict[str, Any], *, source_approval_lookup: SourceApprovalLookup | None = None,
 ) -> dict[str, Any]:
     """Reinspect, dispatch close or approved button once, and observe closure."""
-    snapshot = inspect_unity_editor_dialogs(params)
-    dialog, button = _selected(snapshot, params)
-    if snapshot["unityProcessId"] != params.get("expectedUnityProcessId"):
-        raise UnityEditorDialogError("The selected Unity process changed after approval.")
-    if dialog["windowHandle"] != params.get("expectedWindowHandle"):
-        raise UnityEditorDialogError("The selected dialog window changed after approval.")
-    dismiss = params.get("action") == "dismiss"
-    source = (_source(params, snapshot["projectPath"], source_approval_lookup)
-              if not dismiss and params.get("sourceApprovalId") else {})
+    try:
+        snapshot = inspect_unity_editor_dialogs(params)
+        dialog, button = _selected(snapshot, params)
+        if snapshot["unityProcessId"] != params.get("expectedUnityProcessId"):
+            raise UnityEditorDialogError("The selected Unity process changed after approval.")
+        if dialog["windowHandle"] != params.get("expectedWindowHandle"):
+            raise UnityEditorDialogError("The selected dialog window changed after approval.")
+        dismiss = params.get("action") == "dismiss"
+        source = (_source(params, snapshot["projectPath"], source_approval_lookup)
+                  if not dismiss and params.get("sourceApprovalId") else {})
+        if not dismiss and source != params.get("expectedSource", {}):
+            raise UnityEditorDialogError("The source approval or checkpoint changed after preparation.")
+    except UnityEditorDialogError as exc:
+        exc.raw_result = {"status": "not_executed", "mutationStarted": False, "committed": False,
+                          "failurePhase": "before_native_dispatch", "error": str(exc)}
+        raise
     if dismiss:
         native.post_native_dialog_close(snapshot["unityProcessId"], dialog["windowHandle"])
     else:
-        if source != params.get("expectedSource", {}):
-            raise UnityEditorDialogError("The source approval or checkpoint changed after preparation.")
         native.post_native_dialog_button_click(snapshot["unityProcessId"], dialog["windowHandle"],
                                               button["buttonHandle"], button["text"])
     result: dict[str, Any] = {

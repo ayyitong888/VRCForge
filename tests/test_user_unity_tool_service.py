@@ -158,7 +158,8 @@ def test_prepare_and_apply_is_pending_compile(tmp_path):
     service, project = _installed(tmp_path)
     plan = service.prepare_installed("com.example.tool", project)
     result = service.apply(plan)
-    assert result["status"] == "pending_compile"
+    assert result["status"] == "pending"
+    assert result["committed"] is True
     assert result["pendingCompile"] is True
     assert result["verified"] is True
     assert result["readback"]["scope"] == "user_tool_files"

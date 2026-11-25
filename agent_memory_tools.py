@@ -134,6 +134,7 @@ class AgentMemoryTools:
         for memory in existing.get("memories", []):
             receipt = self._receipt("saved", memory)
             receipt["alreadyExisted"] = True
+            receipt["changed"] = False
             return receipt
         created = self.create_memory({"text": text, "kind": params.get("kind", "preference"),
                                       "scope": self._scope(context), "projectRoot": context.project_root, "source": "explicit_user_request"})
@@ -141,7 +142,7 @@ class AgentMemoryTools:
         stored = self.get_memory(memory["memoryId"])
         if stored is None or stored.get("text") != memory.get("text"):
             raise OSError("Memory save could not be independently read back.")
-        return self._receipt("saved", memory)
+        return self._receipt("saved", stored)
 
     def delete(self, params: Mapping[str, Any]) -> dict[str, Any]:
         context = self._context(mutation="delete")
@@ -162,7 +163,9 @@ class AgentMemoryTools:
     @staticmethod
     def _receipt(status: str, memory: Mapping[str, Any]) -> dict[str, Any]:
         memory_id = str(memory["memoryId"])
-        return {"ok": True, "status": status, "memoryId": memory_id, "scope": memory["scope"],
+        return {"ok": True, "status": "done", "memoryId": memory_id, "scope": memory["scope"],
+                "readbackVerified": True,
+                "readback": {"memoryId": memory_id, "present": status == "saved", "scope": memory["scope"]},
                 "summary": f"Memory {status}; memoryId={memory_id}; scope={memory['scope']}; verified by durable readback.",
                 "committed": True, "completionKnown": True,
                 "verification": {"state": "passed", "checks": [{"kind": "accepted_memory_readback", "state": "passed"}]}}

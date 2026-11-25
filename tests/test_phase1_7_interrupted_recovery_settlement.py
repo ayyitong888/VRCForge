@@ -220,7 +220,9 @@ def test_same_target_write_settles_prior_recovery_before_preview_prepare(tmp_pat
         if len(events) == 1:
             raise RuntimeError("Unity disconnected after mutating Avatar/Body")
         events.append(f"write:{args['active']}")
-        return {"ok": True, "action": "set_gameobject_active", "preview": False, "newActive": args["active"]}
+        return {"ok": True, "action": "set_gameobject_active", "preview": False,
+                "newActive": live_state[go], "readback": {"gameObjectPath": go, "active": live_state[go]},
+                "readbackVerified": live_state[go] == args["active"]}
 
     service.register_write_handler(
         "vrcforge_set_gameobject_active",
@@ -534,5 +536,8 @@ def test_known_failures_and_unverified_pending_do_not_record_unknown_or_attentio
     assert reject_res["status"] == "not_executed"
 
     listing = gateway.checkpoint_recovery.list_interrupted_apply_recoveries()
-    assert listing["activeCount"] == 0
+    assert listing["activeCount"] == 2
+    assert {(row["targetTool"], row["status"]) for row in listing["recoveries"] if row["status"] in {"partial", "pending"}} == {
+        ("vrcforge_partial_write", "partial"), ("vrcforge_unverified_write", "pending"),
+    }
     assert all(row.get("needsUserAttention") is False and row.get("status") != "unknown" for row in listing["recoveries"])

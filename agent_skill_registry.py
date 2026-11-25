@@ -760,7 +760,10 @@ class AgentSkillRegistryService:
     def _ensure_user_skill_can_use_id(self, skill_id: str, skills: list[dict[str, Any]]) -> None:
         self.validate_projection_name(skill_id)
         if any(skill.get("name") == skill_id for skill in skills):
-            raise AgentGatewayError(f"User skill already exists: {skill_id}", status_code=409)
+            raise AgentGatewayError(
+                f"User skill already exists: {skill_id}", status_code=409,
+                operation_kind="write", mutation_started=False, committed=False,
+            )
 
     def _decorate_skill_validation(
         self, skill: dict[str, Any], config: AgentGatewayConfig, inputs: _SkillRegistryInputs | None = None,

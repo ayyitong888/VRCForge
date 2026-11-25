@@ -310,7 +310,8 @@ def test_external_recovery_uses_shared_completion_facts_without_generic_verified
     assert result["status"] == expected_status
     assert result["persistenceState"] == persistence_state
     assert "commitState" not in result and "readbackState" not in result
-    assert result["recovery"]["status"] == "done"
+    assert result["recovery"]["status"] == result["status"]
+    assert result["recovery"]["resolution"] == ("confirmed_no_write" if result["status"] == "not_executed" else "write_pending")
     assert result["outcome"]["status"] == expected_status
     assert "commitState" not in result["outcome"]
 

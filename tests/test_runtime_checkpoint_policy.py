@@ -29,11 +29,20 @@ def _service(tmp_path: Path):
 def test_external_runtime_policy_skips_checkpoint_only_for_play_exit(tmp_path, monkeypatch) -> None:
     project = _project(tmp_path)
     service = _service(tmp_path)
+    play_state = tmp_path / "play-state.txt"
+    def handler(arguments: dict) -> dict:
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        plan.claim("vrc_runtime_policy_test", arguments, project).complete()
+        play_state.write_text(str(arguments["isPlaying"]), encoding="utf-8")
+        return {"ok": True, "committed": True, "readbackVerified": True,
+                "readback": {"isPlaying": play_state.read_text(encoding="utf-8") == "True"}}
+
     service.register_write_handler(
         "vrcforge_runtime_policy_test",
         "runtime policy test",
         "low",
-        lambda _args: {"ok": True},
+        handler,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=lambda args: [("vrc_runtime_policy_test", dict(args))],
         checkpoint_prepare_handler=lambda _approval, _args: {"ok": True},
@@ -46,33 +55,20 @@ def test_external_runtime_policy_skips_checkpoint_only_for_play_exit(tmp_path, m
         lambda _self, approval, _args: checkpoint_calls.append(dict(approval))
         or {"ok": True, "status": "ready", "id": "checkpoint", "projectRoot": str(project)},
     )
-    monkeypatch.setattr(
-        type(service),
-        "_call_external_mcp_write_handler",
-        lambda *_args: {
-            "ok": True,
-            "status": "applied",
-            "mutationStarted": True,
-            "mutationApplied": True,
-            "committed": True,
-            "commitState": "committed",
-            "verified": True,
-            "readback": {"verified": True},
-        },
-    )
-
     exit_prepared = service.prepare_external_mcp_write(
         "vrcforge_runtime_policy_test",
         {"projectRoot": str(project), "isPlaying": False},
     )
-    assert service.execute_prepared_external_mcp_write(exit_prepared)["ok"] is True
+    assert service.execute_prepared_external_mcp_write(exit_prepared)["status"] == "done"
+    assert play_state.read_text(encoding="utf-8") == "False"
     assert checkpoint_calls == []
 
     enter_prepared = service.prepare_external_mcp_write(
         "vrcforge_runtime_policy_test",
         {"projectRoot": str(project), "isPlaying": True},
     )
-    assert service.execute_prepared_external_mcp_write(enter_prepared)["ok"] is True
+    assert service.execute_prepared_external_mcp_write(enter_prepared)["status"] == "done"
+    assert play_state.read_text(encoding="utf-8") == "True"
     assert len(checkpoint_calls) == 1
 
 
@@ -128,13 +124,14 @@ def test_internal_approved_play_exit_runs_without_checkpoint_but_enter_does_not(
         request = service.create_apply_request({"target_tool": "vrcforge_internal_runtime_apply", "arguments": {"projectRoot": str(project), "isPlaying": False}})
         service.approve(request["approval"]["id"])
         result = service.apply_approved({"approval_id": request["approval"]["id"]})
-        assert result["ok"] is True, result.get("error") or result
+        assert result["status"] == "pending"
         assert checkpoint_calls == []
         request = service.create_apply_request({"target_tool": "vrcforge_internal_runtime_apply", "arguments": {"projectRoot": str(project), "isPlaying": True}})
         service.approve(request["approval"]["id"])
         result = service.apply_approved({"approval_id": request["approval"]["id"]})
-        assert result["ok"] is False
+        assert result["status"] == "not_executed"
         assert len(checkpoint_calls) == 1
+        assert len(calls) == 1 and calls[0]["isPlaying"] is False
     finally:
         monkeypatch.undo()
     registered_handler = service._ports.state.write_handlers["vrcforge_internal_runtime_apply"]
@@ -152,7 +149,10 @@ def test_internal_runtime_rejects_missing_project_and_plan_drift(tmp_path) -> No
         assert plan is not None
         plan.claim("vrc_runtime_policy_test", arguments, project).complete()
         calls.append(arguments)
-        return {"ok": True, "verified": True}
+        state_path = tmp_path / "observed-mode.txt"
+        state_path.write_text(str(arguments["isPlaying"]), encoding="utf-8")
+        return {"ok": True, "committed": True, "readbackVerified": True,
+                "readback": {"isPlaying": state_path.read_text(encoding="utf-8") == "True"}}
 
     service.register_write_handler(
         "vrcforge_internal_runtime_reject", "internal runtime reject", "low", handler,
@@ -163,7 +163,7 @@ def test_internal_runtime_rejects_missing_project_and_plan_drift(tmp_path) -> No
     missing = service.create_apply_request({"target_tool": "vrcforge_internal_runtime_reject", "arguments": {"isPlaying": False}})
     service.approve(missing["approval"]["id"])
     missing_result = service.apply_approved({"approval_id": missing["approval"]["id"]})
-    assert missing_result["ok"] is False
+    assert missing_result["status"] == "not_executed"
     assert calls == []
 
     stored_run = service.create_apply_request({"target_tool": "vrcforge_internal_runtime_reject", "arguments": {"projectRoot": str(project), "isPlaying": False}})
@@ -171,7 +171,8 @@ def test_internal_runtime_rejects_missing_project_and_plan_drift(tmp_path) -> No
     service._ports.state.write_handlers["vrcforge_internal_runtime_reject"].approved_execution_plan_builder = lambda args: [("different_tool", dict(args))]
     reused_result = service.apply_approved({"approval_id": stored_run["approval"]["id"]})
     assert reused_result["status"] == "done"
-    assert calls == ["vrc_runtime_policy_test"]
+    assert len(calls) == 1
+    assert calls[0]["isPlaying"] is False and Path(calls[0]["projectRoot"]) == project
 
 
 def test_approved_context_checkpoint_required_defaults_true_and_is_strict_bool(tmp_path) -> None:

@@ -904,6 +904,15 @@ def apply_declared_verification(
     if failed:
         # A failed read-only check is model feedback, not a request for a human.
         # Persisted-write uncertainty retains its protected recovery boundary.
+        if profile == "shell_exit_zero":
+            reason = "Shell verification failed for " + ", ".join(failed) + "."
+            return {
+                **bounded, "status": "partial" if bounded.get("status") == "done" else "failed",
+                "summary": reason, "what": "The shell check did not pass.", "why": reason,
+                "next": {"action": "follow_instruction", "instruction": "Inspect the exit code and command output."},
+                "error": {"type": "verification", "code": "verification_failed", "retryable": False},
+                "verification": {"state": "failed", "checks": checks},
+            }
         corrective = profile == "multi_angle_visual"
         return {
             **({
@@ -1213,7 +1222,10 @@ def prepare_approval_task_continuation(
     elif rejected:
         completion = rejected_approval_completion(context)
     else:
-        if _status(execution.get("status")) not in {"applied", "done", "failed", "needs_user_action"}:
+        if _status(execution.get("status")) not in {
+            "applied", "done", "failed", "needs_user_action", "partial", "unknown",
+            "not_executed", "denied", "rolled_back", "rollback_failed",
+        }:
             return None
         completion = execution.get("taskCompletion")
         if not isinstance(completion, Mapping) or not completion:
@@ -2727,10 +2739,21 @@ class AgentTaskLoop:
             if status == "failed" and not self.action_blocks_completion(str(action.get("actionId") or "")):
                 continue
             outcome = action.get("outcome")
-            if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back"} and isinstance(outcome, Mapping):
+            if status in {"pending", "partial", "unknown", "rollback_failed"}:
+                claim = gated.get("completionClaim") or gated.get("completion_claim") or {}
+                if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
+                    continue
+                cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or []
+                if not isinstance(cited, list) or action.get("actionId") not in cited:
+                    continue
+                if status == "pending":
+                    return {**gated, "nextStep": "paused", "reply": "", "continueLoop": False,
+                            "completionGate": {"status": status, "reason": "write_readback_pending"},
+                            "task": self.snapshot("paused")}
+            if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back", "partial", "unknown", "rollback_failed"} and isinstance(outcome, Mapping):
                 replacement = completion_gate_plan(gated, outcome)
                 if replacement is not None:
-                    replacement["task"] = self.snapshot()
+                    replacement["task"] = self.snapshot("failed" if status in {"partial", "unknown", "rollback_failed"} else "")
                     return replacement
 
         if running:
@@ -2765,5 +2788,9 @@ class AgentTaskLoop:
             }
 
         gated["nextStep"] = "done"
-        gated["task"] = self.snapshot("completed" if self._actions else "")
+        claim = gated.get("completionClaim") or gated.get("completion_claim")
+        if isinstance(claim, Mapping) and claim.get("satisfied") is False:
+            gated["task"] = self.snapshot("failed")
+        else:
+            gated["task"] = self.snapshot("completed" if self._actions else "")
         return gated
