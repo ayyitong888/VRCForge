@@ -16,6 +16,27 @@ namespace VRCForge.Tests.EditMode
         private string _tempAssetDir;
         private string _projectRoot;
 
+        [Test]
+        public void ParameterPackingReadsInstalledCompressorCapability()
+        {
+            var method = typeof(ParameterBitPackingTool).GetMethod("CaptureCapability",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath("Packages/com.vrcfury.vrcfury/package.json");
+            if (package == null)
+            {
+                var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => method.Invoke(null, null));
+                StringAssert.Contains("package", error.InnerException.Message);
+                return;
+            }
+            var result = method.Invoke(null, null);
+            var payload = result.GetType().GetMethod("ToPayload",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(result, null);
+            var facts = JObject.FromObject(payload);
+            Assert.AreEqual(package.version, (string)facts["packageVersion"]);
+            Assert.AreEqual("VF.Hooks.ParameterCompressorHook", (string)facts["registeredHookType"]);
+            Assert.AreEqual(1, (int)facts["registeredHookCount"]);
+        }
+
         [SetUp]
         public void SetUp()
         {

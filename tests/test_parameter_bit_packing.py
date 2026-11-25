@@ -21,7 +21,6 @@ from parameter_bit_packing import (
     bind_authoritative_preview,
     build_preview_arguments,
     build_wrapper_arguments,
-    compute_capability_digest,
     compute_apply_receipt_digest,
     compute_preview_digest,
     validate_apply_result,
@@ -29,34 +28,6 @@ from parameter_bit_packing import (
 
 
 PROJECT_PATH = str(Path("D:/DisposableParameterProject").resolve())
-
-CAPABILITY_PROFILE_FIXTURES = {
-    "embedded-minimal-v1": {
-        "callbackAssemblySha256": "e568293abe29428b7fb35d805cb3053cc8437621a19ae714d5fc76931d9fe10f",
-        "callbackRosterCount": 16,
-        "callbackRosterDigest": "305bc43e713cc76fe13f16d99e6e1d7137d87c066d6a46a6917196b909de10ba",
-        "callbackAssemblySetCount": 3,
-        "callbackAssemblySetDigest": "1884970046bc7b2f7194cef03c3c085dffb02df8cc6eddc9173e90fd231794d1",
-        "sdkCallbackAssemblySha256": bitpack.SDK_CALLBACK_ASSEMBLY_SHA256,
-    },
-    "embedded-extended-v1": {
-        "callbackAssemblySha256": "c220c73e91f69aa88425c8cd81cf271a6b484eb5b34cca15a33f6edcde89c8f4",
-        "callbackRosterCount": 23,
-        "callbackRosterDigest": "a345576b0aad61991a4518413a5685d3b9df85e9ad33af50ff6b04a71d0f920e",
-        "callbackAssemblySetCount": 7,
-        "callbackAssemblySetDigest": "2eebf5d668c881ac7b208191e488c6a69c896549473fb44281d12c07404dc221",
-        "sdkCallbackAssemblySha256": bitpack.SDK_CALLBACK_ASSEMBLY_SHA256,
-    },
-    "embedded-sdk-3-10-4-v1": {
-        "callbackAssemblySha256": "4308c899e3b978a101e7cf3bfd117887b1fdf688ce53f559d8bf45106c6e34a0",
-        "callbackRosterCount": 21,
-        "callbackRosterDigest": "539f2d064d593e4e6010632f81e655c89fbece418b6249dcd6b641129ca78c96",
-        "callbackAssemblySetCount": 5,
-        "callbackAssemblySetDigest": "4b2ca1bdeef87a1a926e383e0036992875c4af8ee702e6da55107be5476279b6",
-        "sdkCallbackAssemblySha256": bitpack.SDK_3_10_4_CALLBACK_ASSEMBLY_SHA256,
-    },
-}
-
 
 def request_arguments() -> dict:
     return {
@@ -103,36 +74,12 @@ def exclusions() -> list[dict]:
     return sorted(rows, key=lambda row: row["name"])
 
 
-def capability(profile_id: str = "embedded-minimal-v1") -> dict:
-    profile = CAPABILITY_PROFILE_FIXTURES[profile_id]
-    value = {
-        "packageId": bitpack.PACKAGE_ID,
-        "packageVersion": bitpack.PACKAGE_VERSION,
-        "packageAuthor": bitpack.PACKAGE_AUTHOR,
-        "packageArchiveSha256": bitpack.PACKAGE_ARCHIVE_SHA256,
-        "packageTreeSha256": bitpack.PACKAGE_TREE_SHA256,
-        "packageFileCount": bitpack.PACKAGE_FILE_COUNT,
-        "packageRootIdentityDigest": "7" * 64,
-        "profileId": profile_id,
-        "callbackAssemblyName": bitpack.CALLBACK_ASSEMBLY_NAME,
-        "callbackAssemblyVersion": bitpack.CALLBACK_ASSEMBLY_VERSION,
-        "callbackAssemblyPublicKeyToken": bitpack.CALLBACK_ASSEMBLY_PUBLIC_KEY_TOKEN,
-        "callbackAssemblySha256": profile["callbackAssemblySha256"],
-        "sdkCallbackAssemblyName": bitpack.SDK_CALLBACK_ASSEMBLY_NAME,
-        "sdkCallbackAssemblyVersion": bitpack.SDK_CALLBACK_ASSEMBLY_VERSION,
-        "sdkCallbackAssemblyPublicKeyToken": bitpack.SDK_CALLBACK_ASSEMBLY_PUBLIC_KEY_TOKEN,
-        "sdkCallbackAssemblySha256": profile["sdkCallbackAssemblySha256"],
-        "callbackType": bitpack.CALLBACK_TYPE,
-        "callbackSignature": bitpack.CALLBACK_SIGNATURE,
-        "registeredHookType": bitpack.REGISTERED_HOOK_TYPE,
-        "registeredHookCount": 1,
-        "callbackRosterCount": profile["callbackRosterCount"],
-        "callbackRosterDigest": profile["callbackRosterDigest"],
-        "callbackAssemblySetCount": profile["callbackAssemblySetCount"],
-        "callbackAssemblySetDigest": profile["callbackAssemblySetDigest"],
+def capability(version: str = "1.1334.0") -> dict:
+    return {
+        "packageId": bitpack.PACKAGE_ID, "packageVersion": version,
+        "callbackType": bitpack.CALLBACK_TYPE, "callbackSignature": bitpack.CALLBACK_SIGNATURE,
+        "registeredHookType": bitpack.REGISTERED_HOOK_TYPE, "registeredHookCount": 1,
     }
-    value["capabilityDigest"] = compute_capability_digest(value)
-    return value
 
 
 def behavior_evidence(*, output: bool = False) -> dict:
@@ -370,7 +317,7 @@ def refresh_manifest_receipt(value: dict) -> None:
 def preview_payload(
     project_path: str = PROJECT_PATH,
     *,
-    profile_id: str = "embedded-minimal-v1",
+    version: str = "1.1334.0",
 ) -> dict:
     safe = [f"SafeToggle{i:03d}" for i in range(20)]
     excluded = exclusions()
@@ -410,7 +357,7 @@ def preview_payload(
         "mutationCount": 0,
         "projectPath": project_path,
         "source": source,
-        "capability": capability(profile_id),
+        "capability": capability(version),
         "generated": {
             "root": bitpack.GENERATED_ROOT,
             "treeDigestBefore": "0" * 64,
@@ -468,11 +415,11 @@ def preview_payload(
 def approved(
     project_path: str = PROJECT_PATH,
     *,
-    profile_id: str = "embedded-minimal-v1",
+    version: str = "1.1334.0",
 ) -> tuple[dict, dict]:
     canonical, approval = bind_authoritative_preview(
         wrapper(project_path),
-        preview_payload(project_path, profile_id=profile_id),
+        preview_payload(project_path, version=version),
     )
     return canonical["arguments"], approval
 
@@ -480,14 +427,14 @@ def approved(
 def apply_payload(
     approved_arguments: dict | None = None,
     *,
-    profile_id: str = "embedded-minimal-v1",
+    version: str = "1.1334.0",
 ) -> dict:
     args = (
         deepcopy(approved_arguments)
         if approved_arguments is not None
-        else approved(profile_id=profile_id)[0]
+        else approved(version=version)[0]
     )
-    preview = preview_payload(args["expectedProjectPath"], profile_id=profile_id)
+    preview = preview_payload(args["expectedProjectPath"], version=version)
     safe = [f"SafeToggle{i:03d}" for i in range(20)]
     proof = behavior_proof()
     output_evidence = behavior_evidence(output=True)
@@ -511,7 +458,7 @@ def apply_payload(
         "temporaryObjectResidue": False,
         "projectPath": args["expectedProjectPath"],
         "previewDigest": preview["previewDigest"],
-        "capability": capability(profile_id),
+        "capability": capability(version),
         "preferences": preferences(),
         "platformProof": platform_proof(),
         "behaviorProof": proof,
@@ -847,69 +794,30 @@ def test_authoritative_preview_accepts_and_binds_an_absent_generated_baseline() 
     assert applied["generated"]["rootExistsAfter"] is False
 
 
-@pytest.mark.parametrize(
-    ("profile_id", "expected_digest"),
-    [
-        ("embedded-minimal-v1", "9f42739a6b8d94158c50525e474ade1d294788fbb29dc5733deacdbba7c55c8e"),
-        ("embedded-extended-v1", "f6c6bd34af4fca5c3ce734feabcaf227a1f6a9d287e6c3d8f04f933e8390414f"),
-        ("embedded-sdk-3-10-4-v1", "bf946b184b703d6f8c68c68ec8ea60bc995073c2a2e6d98b27c0cde54bf3bc64"),
-    ],
-)
-def test_preview_and_apply_accept_each_exact_capability_profile(
-    profile_id: str,
-    expected_digest: str,
-) -> None:
-    payload = preview_payload(profile_id=profile_id)
-
+@pytest.mark.parametrize("version", ["1.1334.0", "1.1335.0", "1.1517.0"])
+def test_preview_and_apply_report_installed_version(version):
+    payload = preview_payload(version=version)
     canonical, approval = bind_authoritative_preview(wrapper(), payload)
-    applied = validate_apply_result(
-        canonical["arguments"],
-        apply_payload(canonical["arguments"], profile_id=profile_id),
-    )
-
-    assert payload["capability"]["capabilityDigest"] == expected_digest
-    assert approval["capability"] == payload["capability"]
-    assert applied["capability"] == payload["capability"]
+    applied = validate_apply_result(canonical["arguments"], apply_payload(canonical["arguments"], version=version))
+    assert approval["capability"] == applied["capability"] == capability(version)
 
 
-def test_compatibility_capability_constants_alias_minimal_profile() -> None:
-    minimal = CAPABILITY_PROFILE_FIXTURES["embedded-minimal-v1"]
-
-    assert bitpack.CAPABILITY_PROFILE_ID == "embedded-minimal-v1"
-    assert bitpack.CALLBACK_ASSEMBLY_SHA256 == minimal["callbackAssemblySha256"]
-    assert bitpack.CALLBACK_ROSTER_COUNT == minimal["callbackRosterCount"]
-    assert bitpack.CALLBACK_ROSTER_DIGEST == minimal["callbackRosterDigest"]
-    assert bitpack.CALLBACK_ASSEMBLY_SET_COUNT == minimal["callbackAssemblySetCount"]
-    assert bitpack.CALLBACK_ASSEMBLY_SET_DIGEST == minimal["callbackAssemblySetDigest"]
+def test_new_vrcfury_version_with_working_hook_is_accepted():
+    payload = preview_payload()
+    payload["capability"]["packageVersion"] = "1.1335.0"
+    _, approval = bind_authoritative_preview(wrapper(), payload)
+    assert approval["capability"]["packageVersion"] == "1.1335.0"
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("profileId", "unknown-profile-v1"),
-        (
-            "callbackAssemblySha256",
-            CAPABILITY_PROFILE_FIXTURES["embedded-extended-v1"]["callbackAssemblySha256"],
-        ),
-        ("callbackRosterCount", CAPABILITY_PROFILE_FIXTURES["embedded-extended-v1"]["callbackRosterCount"]),
-        ("callbackRosterDigest", CAPABILITY_PROFILE_FIXTURES["embedded-extended-v1"]["callbackRosterDigest"]),
-        (
-            "callbackAssemblySetCount",
-            CAPABILITY_PROFILE_FIXTURES["embedded-extended-v1"]["callbackAssemblySetCount"],
-        ),
-        (
-            "callbackAssemblySetDigest",
-            CAPABILITY_PROFILE_FIXTURES["embedded-extended-v1"]["callbackAssemblySetDigest"],
-        ),
-    ],
-)
-def test_preview_rejects_unknown_or_mixed_capability_profile(field: str, value: object) -> None:
+@pytest.mark.parametrize(("field", "value"), [
+    ("packageId", "other"), ("registeredHookCount", 0), ("registeredHookCount", 2),
+    ("registeredHookType", "OtherHook"), ("callbackType", "OtherPipeline"),
+    ("callbackSignature", "public static void Run()"),
+])
+def test_preview_reports_specific_incompatible_api(field, value):
     payload = preview_payload()
     payload["capability"][field] = value
-    payload["capability"]["capabilityDigest"] = compute_capability_digest(payload["capability"])
-    payload["previewDigest"] = compute_preview_digest(payload)
-
-    with pytest.raises(ParameterBitPackingError, match="capability"):
+    with pytest.raises(ParameterBitPackingError, match=field):
         bind_authoritative_preview(wrapper(), payload)
 
 
@@ -930,7 +838,7 @@ def test_preview_rejects_unknown_or_mixed_capability_profile(field: str, value: 
         lambda p: p["source"].update({"safeCandidateNames": []}),
         lambda p: p["source"].update({"safeCandidateDigest": "0" * 64}),
         lambda p: p["source"].update({"excludedDigest": "0" * 64}),
-        lambda p: p["capability"].update({"packageVersion": "1.1335.0"}),
+        lambda p: p["capability"].update({"packageId": "another-package"}),
         lambda p: p["capability"].update({"packageTreeSha256": "0" * 64}),
         lambda p: p["capability"].update({"callbackAssemblySha256": "0" * 64}),
         lambda p: p["capability"].update({"callbackAssemblyPublicKeyToken": "unexpected"}),
@@ -1514,19 +1422,10 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
     assert '"current-target-only"' in source
     assert "BuildTarget.StandaloneWindows64" in source
     assert "CaptureOutputPrefab" in source
-    assert 'CapabilitySchema = "vrcforge.parameter_capability.v2"' in source
-    assert '"952abdd2e9f696acba1fa773402d824fac4f0c6dd0b1b3488df8e4a3d870eba9"' in source
-    assert '"459431464320780e90fdbccbd36c1d0657a4a74ec65e87afd8c68530725d080b"' in source
-    assert "SdkCallbackAssemblySha256Allowlist.Contains(sdkHash)" in source
-    assert 'Id = "embedded-minimal-v1"' in source
-    assert 'Id = "embedded-extended-v1"' in source
-    assert 'Id = "embedded-sdk-3-10-4-v1"' in source
-    assert 'CallbackAssemblySha256 = "4308c899e3b978a101e7cf3bfd117887b1fdf688ce53f559d8bf45106c6e34a0"' in source
-    assert 'CallbackRosterDigest = "539f2d064d593e4e6010632f81e655c89fbece418b6249dcd6b641129ca78c96"' in source
-    assert 'CallbackAssemblySetDigest = "4b2ca1bdeef87a1a926e383e0036992875c4af8ee702e6da55107be5476279b6"' in source
-    assert "CallbackAssemblySetSchema" in source
-    assert ".Concat(new[] { runtimeAssembly })" in source
-    assert "capability.CallbackAssemblyPaths.Count == capability.CallbackAssemblySetCount" in source
+    assert "PackageInfo.FindForAssetPath(PackageAssetManifest)" in source
+    assert "TypeCache.GetTypesDerivedFrom<IVRCSDKPreprocessAvatarCallback>" in source
+    assert "type.FullName == RegisteredHookType" in source
+    assert "Version = packageInfo.version" in source
     assert "EnsureNonInteractiveBuildPolicy(clone);" in source
     assert 'NonInteractiveFeatureModeName = "Disabled"' in source
     assert source.index("EnsureNonInteractiveBuildPolicy(clone);") < source.index(

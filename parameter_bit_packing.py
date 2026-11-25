@@ -11,7 +11,6 @@ from typing import Any
 RESULT_SCHEMA = "vrcforge.parameter_bit_packing.v2"
 APPROVAL_SCHEMA = "vrcforge.parameter_bit_packing_approval.v1"
 APPLY_RECEIPT_SCHEMA = "vrcforge.parameter_bit_packing_apply_receipt.v2"
-CAPABILITY_SCHEMA = "vrcforge.parameter_capability.v2"
 TOOL_NAME = "vrc_build_parameter_bit_packed_clone"
 
 BEHAVIOR_EVIDENCE_SCHEMA = "vrcforge.parameter_behavior_evidence.v1"
@@ -26,77 +25,9 @@ DESKTOP_BUILD_TARGET = "StandaloneWindows64"
 PLATFORM_SCOPE = "current-target-only"
 
 PACKAGE_ID = "com.vrcfury.vrcfury"
-PACKAGE_VERSION = "1.1334.0"
-PACKAGE_AUTHOR = "VRCFury"
-PACKAGE_ARCHIVE_SHA256 = "01c750a3f87d3003ac31e23345e0e3afb43a790c2aeb2c43ed933cd46efafcfe"
-PACKAGE_TREE_SHA256 = "230340bd6eef1e633b18cc9587c91b71ff30143e85cb9732b5208fffcdd076d2"
-PACKAGE_FILE_COUNT = 1255
-
-# Filled from clean Unity 2022.3.22f1 compiles of the exact package tree above.
-# The package assembly is intentionally unsigned; each allowlisted profile pins
-# its complete bytes and the complete callback assembly set.
-CALLBACK_ASSEMBLY_NAME = "VRCFury-Editor-Avatars"
-CALLBACK_ASSEMBLY_VERSION = "0.0.0.0"
-CALLBACK_ASSEMBLY_PUBLIC_KEY_TOKEN = ""
-
-SDK_CALLBACK_ASSEMBLY_NAME = "VRCSDKBase-Editor"
-SDK_CALLBACK_ASSEMBLY_VERSION = "1.0.0.0"
-SDK_CALLBACK_ASSEMBLY_PUBLIC_KEY_TOKEN = ""
-SDK_CALLBACK_ASSEMBLY_SHA256 = "952abdd2e9f696acba1fa773402d824fac4f0c6dd0b1b3488df8e4a3d870eba9"
-SDK_3_10_4_CALLBACK_ASSEMBLY_SHA256 = "459431464320780e90fdbccbd36c1d0657a4a74ec65e87afd8c68530725d080b"
 CALLBACK_TYPE = "VRC.SDKBase.Editor.BuildPipeline.VRCBuildPipelineCallbacks"
 CALLBACK_SIGNATURE = "public static System.Boolean OnPreprocessAvatar(UnityEngine.GameObject)"
 REGISTERED_HOOK_TYPE = "VF.Hooks.ParameterCompressorHook"
-
-MINIMAL_CAPABILITY_PROFILE_ID = "embedded-minimal-v1"
-MINIMAL_CALLBACK_ASSEMBLY_SHA256 = "e568293abe29428b7fb35d805cb3053cc8437621a19ae714d5fc76931d9fe10f"
-MINIMAL_CALLBACK_ROSTER_COUNT = 16
-MINIMAL_CALLBACK_ROSTER_DIGEST = "305bc43e713cc76fe13f16d99e6e1d7137d87c066d6a46a6917196b909de10ba"
-MINIMAL_CALLBACK_ASSEMBLY_SET_COUNT = 3
-MINIMAL_CALLBACK_ASSEMBLY_SET_DIGEST = "1884970046bc7b2f7194cef03c3c085dffb02df8cc6eddc9173e90fd231794d1"
-
-EXTENDED_CAPABILITY_PROFILE_ID = "embedded-extended-v1"
-EXTENDED_CALLBACK_ASSEMBLY_SHA256 = "c220c73e91f69aa88425c8cd81cf271a6b484eb5b34cca15a33f6edcde89c8f4"
-EXTENDED_CALLBACK_ROSTER_COUNT = 23
-EXTENDED_CALLBACK_ROSTER_DIGEST = "a345576b0aad61991a4518413a5685d3b9df85e9ad33af50ff6b04a71d0f920e"
-EXTENDED_CALLBACK_ASSEMBLY_SET_COUNT = 7
-EXTENDED_CALLBACK_ASSEMBLY_SET_DIGEST = "2eebf5d668c881ac7b208191e488c6a69c896549473fb44281d12c07404dc221"
-
-_CAPABILITY_PROFILES = {
-    MINIMAL_CAPABILITY_PROFILE_ID: {
-        "callbackAssemblySha256": MINIMAL_CALLBACK_ASSEMBLY_SHA256,
-        "callbackRosterCount": MINIMAL_CALLBACK_ROSTER_COUNT,
-        "callbackRosterDigest": MINIMAL_CALLBACK_ROSTER_DIGEST,
-        "callbackAssemblySetCount": MINIMAL_CALLBACK_ASSEMBLY_SET_COUNT,
-        "callbackAssemblySetDigest": MINIMAL_CALLBACK_ASSEMBLY_SET_DIGEST,
-        "sdkCallbackAssemblySha256": SDK_CALLBACK_ASSEMBLY_SHA256,
-    },
-    EXTENDED_CAPABILITY_PROFILE_ID: {
-        "callbackAssemblySha256": EXTENDED_CALLBACK_ASSEMBLY_SHA256,
-        "callbackRosterCount": EXTENDED_CALLBACK_ROSTER_COUNT,
-        "callbackRosterDigest": EXTENDED_CALLBACK_ROSTER_DIGEST,
-        "callbackAssemblySetCount": EXTENDED_CALLBACK_ASSEMBLY_SET_COUNT,
-        "callbackAssemblySetDigest": EXTENDED_CALLBACK_ASSEMBLY_SET_DIGEST,
-        "sdkCallbackAssemblySha256": SDK_CALLBACK_ASSEMBLY_SHA256,
-    },
-    "embedded-sdk-3-10-4-v1": {
-        "callbackAssemblySha256": "4308c899e3b978a101e7cf3bfd117887b1fdf688ce53f559d8bf45106c6e34a0",
-        "callbackRosterCount": 21,
-        "callbackRosterDigest": "539f2d064d593e4e6010632f81e655c89fbece418b6249dcd6b641129ca78c96",
-        "callbackAssemblySetCount": 5,
-        "callbackAssemblySetDigest": "4b2ca1bdeef87a1a926e383e0036992875c4af8ee702e6da55107be5476279b6",
-        "sdkCallbackAssemblySha256": SDK_3_10_4_CALLBACK_ASSEMBLY_SHA256,
-    },
-}
-
-# Compatibility aliases preserve the prior single-profile constants while new
-# payloads identify the profile explicitly.
-CAPABILITY_PROFILE_ID = MINIMAL_CAPABILITY_PROFILE_ID
-CALLBACK_ASSEMBLY_SHA256 = MINIMAL_CALLBACK_ASSEMBLY_SHA256
-CALLBACK_ROSTER_COUNT = MINIMAL_CALLBACK_ROSTER_COUNT
-CALLBACK_ROSTER_DIGEST = MINIMAL_CALLBACK_ROSTER_DIGEST
-CALLBACK_ASSEMBLY_SET_COUNT = MINIMAL_CALLBACK_ASSEMBLY_SET_COUNT
-CALLBACK_ASSEMBLY_SET_DIGEST = MINIMAL_CALLBACK_ASSEMBLY_SET_DIGEST
 
 GENERATED_ROOT = "Packages/com.vrcfury.temp/Builds"
 STAGING_ROOT = GENERATED_ROOT + "/VRCForge Input"
@@ -238,19 +169,9 @@ _APPLY_PROTECTED_KEYS = frozenset(
         "entryCountBefore", "entryCountAfter",
     }
 )
-_CAPABILITY_KEYS = frozenset(
-    {
-        "packageId", "packageVersion", "packageAuthor", "packageArchiveSha256",
-        "packageTreeSha256", "packageFileCount", "packageRootIdentityDigest",
-        "profileId", "callbackAssemblyName", "callbackAssemblyVersion",
-        "callbackAssemblyPublicKeyToken", "callbackAssemblySha256",
-        "sdkCallbackAssemblyName", "sdkCallbackAssemblyVersion",
-        "sdkCallbackAssemblyPublicKeyToken", "sdkCallbackAssemblySha256",
-        "callbackType", "callbackSignature", "registeredHookType",
-        "registeredHookCount", "callbackRosterCount", "callbackRosterDigest",
-        "callbackAssemblySetCount", "callbackAssemblySetDigest", "capabilityDigest",
-    }
-)
+_CAPABILITY_KEYS = frozenset({
+    "packageId", "packageVersion", "callbackType", "callbackSignature", "registeredHookType", "registeredHookCount",
+})
 _BEHAVIOR_EVIDENCE_KEYS = frozenset(
     {
         "schema", "portableAvatarDigest", "orderedParameterDigest", "parameterCount",
@@ -986,7 +907,6 @@ def _validate_auxiliary_apply(args: dict[str, Any], value: Any) -> None:
 def compute_preview_digest(payload: dict[str, Any]) -> str:
     value = payload if isinstance(payload, dict) else {}
     source = value.get("source") if isinstance(value.get("source"), dict) else {}
-    capability = value.get("capability") if isinstance(value.get("capability"), dict) else {}
     generated = value.get("generated") if isinstance(value.get("generated"), dict) else {}
     auxiliary = (
         value.get("auxiliaryGenerated")
@@ -1027,7 +947,6 @@ def compute_preview_digest(payload: dict[str, Any]) -> str:
         source.get("parameterCount"),
         source.get("safeCandidateDigest"),
         source.get("excludedDigest"),
-        capability.get("capabilityDigest"),
         generated.get("root"),
         generated.get("treeDigestBefore"),
         generated.get("contentDigestBefore"),
@@ -1079,7 +998,6 @@ def compute_preview_digest(payload: dict[str, Any]) -> str:
 
 def compute_apply_receipt_digest(payload: dict[str, Any]) -> str:
     value = payload if isinstance(payload, dict) else {}
-    capability = value.get("capability") if isinstance(value.get("capability"), dict) else {}
     source = value.get("source") if isinstance(value.get("source"), dict) else {}
     source_behavior = source.get("behaviorEvidence") if isinstance(source.get("behaviorEvidence"), dict) else {}
     output = value.get("output") if isinstance(value.get("output"), dict) else {}
@@ -1108,7 +1026,6 @@ def compute_apply_receipt_digest(payload: dict[str, Any]) -> str:
     fields: list[Any] = [
         value.get("projectPath"),
         value.get("previewDigest"),
-        capability.get("capabilityDigest"),
         value.get("costBeforeBits"),
         value.get("costAfterBits"),
         compressed_digest,
@@ -1274,38 +1191,6 @@ def compute_apply_receipt_digest(payload: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def compute_capability_digest(capability: dict[str, Any]) -> str:
-    fields = [
-        capability.get("packageId"),
-        capability.get("packageVersion"),
-        capability.get("packageAuthor"),
-        capability.get("packageArchiveSha256"),
-        capability.get("packageTreeSha256"),
-        capability.get("packageFileCount"),
-        capability.get("packageRootIdentityDigest"),
-        capability.get("profileId"),
-        capability.get("callbackAssemblyName"),
-        capability.get("callbackAssemblyVersion"),
-        capability.get("callbackAssemblyPublicKeyToken"),
-        capability.get("callbackAssemblySha256"),
-        capability.get("sdkCallbackAssemblyName"),
-        capability.get("sdkCallbackAssemblyVersion"),
-        capability.get("sdkCallbackAssemblyPublicKeyToken"),
-        capability.get("sdkCallbackAssemblySha256"),
-        capability.get("callbackType"),
-        capability.get("callbackSignature"),
-        capability.get("registeredHookType"),
-        capability.get("registeredHookCount"),
-        capability.get("callbackRosterCount"),
-        capability.get("callbackRosterDigest"),
-        capability.get("callbackAssemblySetCount"),
-        capability.get("callbackAssemblySetDigest"),
-    ]
-    return hashlib.sha256(
-        (CAPABILITY_SCHEMA + "\n" + "".join(_frame(item) for item in fields)).encode("utf-8")
-    ).hexdigest()
-
-
 def _source(value: Any) -> dict[str, Any]:
     source = _exact_dict(value, "source", _PREVIEW_SOURCE_KEYS)
     result = {
@@ -1347,50 +1232,12 @@ def _source(value: Any) -> dict[str, Any]:
 
 def _capability(value: Any) -> dict[str, Any]:
     capability = _exact_dict(value, "capability", _CAPABILITY_KEYS)
-    profile_id = capability.get("profileId")
-    if not isinstance(profile_id, str) or profile_id not in _CAPABILITY_PROFILES:
-        raise ParameterBitPackingError("Parameter bit-packing capability profileId is not allowlisted.")
-    profile = _CAPABILITY_PROFILES[profile_id]
-    package_root_identity_digest = _hex(
-        capability.get("packageRootIdentityDigest"), "packageRootIdentityDigest"
-    )
-    expected = {
-        "packageId": PACKAGE_ID,
-        "packageVersion": PACKAGE_VERSION,
-        "packageAuthor": PACKAGE_AUTHOR,
-        "packageArchiveSha256": PACKAGE_ARCHIVE_SHA256,
-        "packageTreeSha256": PACKAGE_TREE_SHA256,
-        "packageFileCount": PACKAGE_FILE_COUNT,
-        "packageRootIdentityDigest": package_root_identity_digest,
-        "profileId": profile_id,
-        "callbackAssemblyName": CALLBACK_ASSEMBLY_NAME,
-        "callbackAssemblyVersion": CALLBACK_ASSEMBLY_VERSION,
-        "callbackAssemblyPublicKeyToken": CALLBACK_ASSEMBLY_PUBLIC_KEY_TOKEN,
-        "callbackAssemblySha256": profile["callbackAssemblySha256"],
-        "sdkCallbackAssemblyName": SDK_CALLBACK_ASSEMBLY_NAME,
-        "sdkCallbackAssemblyVersion": SDK_CALLBACK_ASSEMBLY_VERSION,
-        "sdkCallbackAssemblyPublicKeyToken": SDK_CALLBACK_ASSEMBLY_PUBLIC_KEY_TOKEN,
-        "sdkCallbackAssemblySha256": profile["sdkCallbackAssemblySha256"],
-        "callbackType": CALLBACK_TYPE,
-        "callbackSignature": CALLBACK_SIGNATURE,
-        "registeredHookType": REGISTERED_HOOK_TYPE,
-        "registeredHookCount": 1,
-        "callbackRosterCount": profile["callbackRosterCount"],
-        "callbackRosterDigest": profile["callbackRosterDigest"],
-        "callbackAssemblySetCount": profile["callbackAssemblySetCount"],
-        "callbackAssemblySetDigest": profile["callbackAssemblySetDigest"],
-    }
-    for key, expected_value in expected.items():
-        actual_value = capability.get(key)
-        if type(actual_value) is not type(expected_value) or actual_value != expected_value:
-            raise ParameterBitPackingError(f"Parameter bit-packing capability {key} is not allowlisted.")
-    result = deepcopy(expected)
-    result["capabilityDigest"] = _hex(capability.get("capabilityDigest"), "capabilityDigest")
-    digest_input = deepcopy(result)
-    digest_input.pop("capabilityDigest")
-    if compute_capability_digest(digest_input) != result["capabilityDigest"]:
-        raise ParameterBitPackingError("Parameter bit-packing capability digest is invalid.")
-    return result
+    for key, value in (("packageId", PACKAGE_ID), ("callbackType", CALLBACK_TYPE),
+                       ("callbackSignature", CALLBACK_SIGNATURE), ("registeredHookType", REGISTERED_HOOK_TYPE),
+                       ("registeredHookCount", 1)):
+        if type(capability[key]) is not type(value) or capability[key] != value:
+            raise ParameterBitPackingError(f"Parameter bit-packing reports an incompatible {key}: {capability[key]}")
+    return dict(capability)
 
 
 def _generated_before(value: Any) -> dict[str, Any]:

@@ -60,9 +60,6 @@ namespace VRCForge.Editor
         }
 
         private const string ResultSchema = "vrcforge.parameter_bit_packing.v2";
-        private const string CapabilitySchema = "vrcforge.parameter_capability.v2";
-        private const string CallbackAssemblySetSchema = "vrcforge.avatar_callback_assembly_set.v1";
-        private const string PackageTreeSchema = "vrcforge.package_tree.v1";
         private const string GeneratedTreeSchema = "vrcforge.generated_tree.v1";
         private const string AuxiliaryGeneratedTreeSchema = "vrcforge.parameter_auxiliary_tree.v1";
         private const string AuxiliarySnapshotSchema = "vrcforge.parameter_auxiliary_snapshot.v1";
@@ -79,22 +76,7 @@ namespace VRCForge.Editor
         private const string OutputManifestSchema = "vrcforge.parameter_output_manifest.v1";
         private const string PreferenceSchema = "vrcforge.parameter_preferences.v1";
         private const string PackageId = "com.vrcfury.vrcfury";
-        private const string PackageVersion = "1.1334.0";
-        private const string PackageAuthor = "VRCFury";
-        private const string PackageArchiveSha256 = "01c750a3f87d3003ac31e23345e0e3afb43a790c2aeb2c43ed933cd46efafcfe";
-        private const string PackageTreeSha256 = "230340bd6eef1e633b18cc9587c91b71ff30143e85cb9732b5208fffcdd076d2";
-        private const int PackageFileCount = 1255;
         private const string CallbackAssemblyName = "VRCFury-Editor-Avatars";
-        private const string CallbackAssemblyVersion = "0.0.0.0";
-        private const string CallbackAssemblyPublicKeyToken = "";
-        private const string SdkCallbackAssemblyName = "VRCSDKBase-Editor";
-        private const string SdkCallbackAssemblyVersion = "1.0.0.0";
-        private const string SdkCallbackAssemblyPublicKeyToken = "";
-        private static readonly HashSet<string> SdkCallbackAssemblySha256Allowlist = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "952abdd2e9f696acba1fa773402d824fac4f0c6dd0b1b3488df8e4a3d870eba9",
-            "459431464320780e90fdbccbd36c1d0657a4a74ec65e87afd8c68530725d080b"
-        };
         private const string CallbackTypeName = "VRC.SDKBase.Editor.BuildPipeline.VRCBuildPipelineCallbacks";
         private const string CallbackSignature = "public static System.Boolean OnPreprocessAvatar(UnityEngine.GameObject)";
         private const string RegisteredHookType = "VF.Hooks.ParameterCompressorHook";
@@ -102,36 +84,6 @@ namespace VRCForge.Editor
         private const string PackageComponentTypeName = "VF.Model.VRCFury";
         private const string NonInteractiveFeatureTypeName = "VF.Model.Feature.FixWriteDefaults";
         private const string NonInteractiveFeatureModeName = "Disabled";
-        private static readonly CapabilityProfile[] CapabilityProfiles =
-        {
-            new CapabilityProfile
-            {
-                Id = "embedded-minimal-v1",
-                CallbackAssemblySha256 = "e568293abe29428b7fb35d805cb3053cc8437621a19ae714d5fc76931d9fe10f",
-                CallbackRosterCount = 16,
-                CallbackRosterDigest = "305bc43e713cc76fe13f16d99e6e1d7137d87c066d6a46a6917196b909de10ba",
-                CallbackAssemblySetCount = 3,
-                CallbackAssemblySetDigest = "1884970046bc7b2f7194cef03c3c085dffb02df8cc6eddc9173e90fd231794d1"
-            },
-            new CapabilityProfile
-            {
-                Id = "embedded-extended-v1",
-                CallbackAssemblySha256 = "c220c73e91f69aa88425c8cd81cf271a6b484eb5b34cca15a33f6edcde89c8f4",
-                CallbackRosterCount = 23,
-                CallbackRosterDigest = "a345576b0aad61991a4518413a5685d3b9df85e9ad33af50ff6b04a71d0f920e",
-                CallbackAssemblySetCount = 7,
-                CallbackAssemblySetDigest = "2eebf5d668c881ac7b208191e488c6a69c896549473fb44281d12c07404dc221"
-            },
-            new CapabilityProfile
-            {
-                Id = "embedded-sdk-3-10-4-v1",
-                CallbackAssemblySha256 = "4308c899e3b978a101e7cf3bfd117887b1fdf688ce53f559d8bf45106c6e34a0",
-                CallbackRosterCount = 21,
-                CallbackRosterDigest = "539f2d064d593e4e6010632f81e655c89fbece418b6249dcd6b641129ca78c96",
-                CallbackAssemblySetCount = 5,
-                CallbackAssemblySetDigest = "4b2ca1bdeef87a1a926e383e0036992875c4af8ee702e6da55107be5476279b6"
-            }
-        };
         private const string GeneratedRoot = "Packages/com.vrcfury.temp/Builds";
         private const string StagingFolderName = "VRCForge Input";
         private const string StagingRoot = GeneratedRoot + "/" + StagingFolderName;
@@ -268,7 +220,6 @@ namespace VRCForge.Editor
                 operationStage = "preview_digest";
                 var previewDigest = ComputePreviewDigest(
                     beforeSource,
-                    capability,
                     beforeGenerated,
                     beforeAuxiliary,
                     beforeOutput,
@@ -301,7 +252,6 @@ namespace VRCForge.Editor
                 ValidateApplyPreconditions(
                     @params,
                     beforeSource,
-                    capability,
                     beforeGenerated,
                     beforeAuxiliary,
                     beforeOutput,
@@ -312,11 +262,10 @@ namespace VRCForge.Editor
                     previewDigest
                 );
 
-                stableInputLeases = HoldStableInputs(beforeSource, capability, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
+                stableInputLeases = HoldStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
                 {
-                    var leases = stableInputLeases;
                     operationStage = "stable_input_verification";
-                    VerifyStableInputs(beforeSource, capability, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots, leases);
+                    VerifyStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
                     Require(CapturePreferences().ReceiptDigest == preferences.ReceiptDigest, "A parameter build preference changed after preview.");
                     operationStage = "project_cleanliness_recheck";
                     RequireNoDirtyProjectAssets();
@@ -339,7 +288,7 @@ namespace VRCForge.Editor
                     operationStage = "clone_asset_staging";
                     PrepareCloneAssets(clone, outputScene);
                     EnsureNonInteractiveBuildPolicy(clone);
-                    VerifyStableInputs(beforeSource, capability, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots, leases);
+                    VerifyStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
 
                     operationStage = "public_preprocess";
                     bool callbacksOk;
@@ -363,9 +312,6 @@ namespace VRCForge.Editor
                     Require(afterSource.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest, "The source asset set changed during clone preprocessing.");
                     Require(!afterSource.SourceDirty && !afterSource.ReferencedAssetsDirty, "The source avatar became dirty during clone preprocessing.");
 
-                    operationStage = "capability_verification";
-                    var callbackCapability = CaptureCapability();
-                    Require(callbackCapability.CapabilityDigest == capability.CapabilityDigest, "The package capability changed during clone preprocessing.");
                     operationStage = "protected_tree_verification";
                     var callbackProtected = CaptureProtectedTree();
                     Require(callbackProtected.Digest == beforeProtected.Digest && callbackProtected.EntryCount == beforeProtected.EntryCount, "The public preprocess pipeline wrote outside the generated build root.");
@@ -404,13 +350,11 @@ namespace VRCForge.Editor
                         operationStage = "output_null_layer_mask_restore_stable_input";
                         VerifyStableInputs(
                             beforeSource,
-                            capability,
                             beforeGenerated,
                             beforeAuxiliary,
                             beforeOutput,
                             beforeProtected,
                             beforeRoots,
-                            leases,
                             verifyAuxiliaryTree: false);
                     }
                     operationStage = "output_parameter_capture";
@@ -579,19 +523,15 @@ namespace VRCForge.Editor
                     operationStage = "final_input_verification";
                     VerifyStableInputs(
                         beforeSource,
-                        capability,
                         beforeGenerated,
                         beforeAuxiliary,
                         beforeOutput,
                         beforeProtected,
                         beforeRoots,
-                        leases,
                         verifyOutputTree: false,
                         verifyAuxiliaryIdentity: false);
                     afterSource = CaptureSource(sourceScenePath, sourceAvatarPath);
                     Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed before final readback.");
-                    var afterCapability = CaptureCapability();
-                    Require(afterCapability.CapabilityDigest == capability.CapabilityDigest, "The package capability changed before final readback.");
                     var afterPreferences = CapturePreferences();
                     Require(afterPreferences.ReceiptDigest == preferences.ReceiptDigest, "A parameter build preference changed during apply.");
                     var afterProtected = CaptureProtectedTree();
@@ -607,7 +547,6 @@ namespace VRCForge.Editor
                     var applyReceiptDigest = ComputeApplyReceiptDigest(
                         CurrentProjectPath(),
                         previewDigest,
-                        afterCapability.CapabilityDigest,
                         beforeSource.ParameterState.CostBits,
                         outputState.CostBits,
                         compressedNames,
@@ -670,7 +609,7 @@ namespace VRCForge.Editor
                             temporaryObjectResidue,
                             projectPath = CurrentProjectPath(),
                             previewDigest,
-                            capability = afterCapability.ToPayload(),
+                            capability = capability.ToPayload(),
                             preferences = afterPreferences.ToPayload(),
                             platformProof = new
                             {
@@ -1007,7 +946,6 @@ namespace VRCForge.Editor
         private static void ValidateApplyPreconditions(
             JObject request,
             SourceSnapshot source,
-            CapabilitySnapshot capability,
             TreeSnapshot generated,
             AuxiliaryGeneratedSnapshot auxiliary,
             TreeSnapshot outputTree,
@@ -1119,153 +1057,17 @@ namespace VRCForge.Editor
         private static CapabilitySnapshot CaptureCapability()
         {
             var packageInfo = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(PackageAssetManifest);
-            Require(packageInfo != null, "The required package is not resolved.");
-            Require(packageInfo.name == PackageId && packageInfo.version == PackageVersion, "The package id or version is not allowlisted.");
-            var packageRoot = Path.GetFullPath(packageInfo.resolvedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var expectedRoot = Path.GetFullPath(Path.Combine(CurrentProjectPath(), "Packages", PackageId));
-            Require(ProjectPathsEqual(packageRoot, expectedRoot), "The package must be an exact embedded project package.");
-            var manifest = JObject.Parse(File.ReadAllText(Path.Combine(packageRoot, "package.json"), Encoding.UTF8));
-            Require((string)manifest["name"] == PackageId && (string)manifest["version"] == PackageVersion, "The package manifest identity is invalid.");
-            Require((string)manifest["author"]?["name"] == PackageAuthor, "The package manifest author is invalid.");
-            var packageTree = CapturePackageTree(packageRoot);
-            Require(packageTree.EntryCount == PackageFileCount && packageTree.Digest == PackageTreeSha256, "The package source tree is not allowlisted.");
-            var rootIdentity = CaptureIdentity(packageRoot, isDirectory: true);
-            Require(!rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1, "The package source root is linked or reparsed.");
-
-            var callbackAssembly = AppDomain.CurrentDomain.GetAssemblies().SingleOrDefault(assembly => assembly.GetName().Name == CallbackAssemblyName);
-            Require(callbackAssembly != null && !string.IsNullOrWhiteSpace(callbackAssembly.Location), "The package callback assembly is unavailable.");
-            var callbackName = callbackAssembly.GetName();
-            var callbackHash = Sha256File(callbackAssembly.Location);
-            Require(callbackName.Version.ToString() == CallbackAssemblyVersion, "The package callback assembly version is not allowlisted.");
-            Require(PublicKeyToken(callbackName) == CallbackAssemblyPublicKeyToken, "The package callback assembly signature state is not allowlisted.");
-
-            var sdkAssembly = typeof(VRCBuildPipelineCallbacks).Assembly;
-            var sdkName = sdkAssembly.GetName();
-            Require(sdkName.Name == SdkCallbackAssemblyName && sdkName.Version.ToString() == SdkCallbackAssemblyVersion, "The public callback assembly identity is not allowlisted.");
-            Require(PublicKeyToken(sdkName) == SdkCallbackAssemblyPublicKeyToken, "The public callback assembly signature state is not allowlisted.");
-            var sdkHash = Sha256File(sdkAssembly.Location);
-            Require(SdkCallbackAssemblySha256Allowlist.Contains(sdkHash), "The public callback assembly bytes are not allowlisted.");
-            var callbackMethod = typeof(VRCBuildPipelineCallbacks).GetMethod(
-                "OnPreprocessAvatar",
-                BindingFlags.Public | BindingFlags.Static,
-                null,
-                new[] { typeof(GameObject) },
-                null
-            );
-            Require(callbackMethod != null && callbackMethod.ReturnType == typeof(bool), "The public avatar callback signature is unavailable.");
-            var callbackTypes = TypeCache.GetTypesDerivedFrom<IVRCSDKPreprocessAvatarCallback>()
-                .Where(type => !type.IsAbstract)
-                .ToArray();
-            var registered = callbackTypes
-                .Where(type => type.FullName == RegisteredHookType && type.Assembly.GetName().Name == CallbackAssemblyName)
-                .ToArray();
-            Require(registered.Length == 1, "The package compressor hook registration is not allowlisted.");
-            var callbackRoster = callbackTypes
-                .Select(type => type.Assembly.GetName().Name + ":" + type.FullName)
-                .OrderBy(value => value, StringComparer.Ordinal)
-                .ToArray();
-            Require(
-                callbackRoster.Distinct(StringComparer.Ordinal).Count() == callbackRoster.Length,
-                "The avatar preprocess callback roster contains duplicate identities."
-            );
-            var callbackRosterDigest = Sha256Framed(
-                "vrcforge.avatar_callback_roster.v1",
-                callbackRoster.Cast<object>().ToArray()
-            );
-
-            var runtimeAssembly = AppDomain.CurrentDomain.GetAssemblies()
-                .SingleOrDefault(assembly => assembly.GetName().Name == PackageRuntimeAssemblyName);
-            Require(runtimeAssembly != null && !string.IsNullOrWhiteSpace(runtimeAssembly.Location), "The package runtime assembly is unavailable.");
-            var callbackAssemblyPaths = new List<string>();
-            var callbackAssemblySetRows = new List<string>();
-            foreach (var group in callbackTypes
-                .Select(type => type.Assembly)
-                .Concat(new[] { runtimeAssembly })
-                .GroupBy(assembly => assembly.GetName().Name, StringComparer.Ordinal)
-                .OrderBy(value => value.Key, StringComparer.Ordinal))
-            {
-                Require(!string.IsNullOrWhiteSpace(group.Key), "A callback assembly has no stable name.");
-                var assemblies = group
-                    .Where(assembly => assembly != null && !string.IsNullOrWhiteSpace(assembly.Location))
-                    .GroupBy(assembly => Path.GetFullPath(assembly.Location), StringComparer.OrdinalIgnoreCase)
-                    .Select(value => value.First())
-                    .ToArray();
-                Require(assemblies.Length == 1, "A callback assembly name resolves to multiple loaded binaries.");
-                var assembly = assemblies[0];
-                var name = assembly.GetName();
-                Require(name.Name == group.Key && name.Version != null, "A callback assembly identity is incomplete.");
-                var path = Path.GetFullPath(assembly.Location);
-                var hash = Sha256File(path);
-                callbackAssemblyPaths.Add(path);
-                callbackAssemblySetRows.Add(
-                    name.Name + "|" + name.Version + "|" + PublicKeyToken(name) + "|" + hash
-                );
-            }
-            Require(
-                callbackAssemblyPaths.Distinct(StringComparer.OrdinalIgnoreCase).Count() == callbackAssemblyPaths.Count,
-                "The callback assembly path set contains aliases."
-            );
-            var callbackAssemblySetDigest = Sha256Framed(
-                CallbackAssemblySetSchema,
-                callbackAssemblySetRows.Cast<object>().ToArray()
-            );
-            var profile = CapabilityProfiles.SingleOrDefault(value =>
-                value.CallbackAssemblySha256 == callbackHash
-                    && value.CallbackRosterCount == callbackRoster.Length
-                    && value.CallbackRosterDigest == callbackRosterDigest
-                    && value.CallbackAssemblySetCount == callbackAssemblySetRows.Count
-                    && value.CallbackAssemblySetDigest == callbackAssemblySetDigest);
-            Require(
-                profile != null,
-                "The complete avatar preprocess capability profile is not allowlisted."
-            );
-            Require(
-                callbackAssemblyPaths.Any(path => ProjectPathsEqual(path, callbackAssembly.Location))
-                    && callbackAssemblyPaths.Any(path => ProjectPathsEqual(path, sdkAssembly.Location)),
-                "The callback assembly set is incomplete."
-            );
-
-            var snapshot = new CapabilitySnapshot
-            {
-                PackageRootPath = packageRoot,
-                PackageRootIdentityDigest = rootIdentity.Digest,
-                ProfileId = profile.Id,
-                CallbackAssemblySha256 = callbackHash,
-                SdkCallbackAssemblySha256 = sdkHash,
-                CallbackRosterCount = callbackRoster.Length,
-                CallbackRosterDigest = callbackRosterDigest,
-                CallbackAssemblySetCount = callbackAssemblySetRows.Count,
-                CallbackAssemblySetDigest = callbackAssemblySetDigest,
-                CallbackAssemblyPaths = callbackAssemblyPaths
-            };
-            snapshot.CapabilityDigest = Sha256Framed(
-                CapabilitySchema,
-                PackageId,
-                PackageVersion,
-                PackageAuthor,
-                PackageArchiveSha256,
-                PackageTreeSha256,
-                PackageFileCount,
-                snapshot.PackageRootIdentityDigest,
-                snapshot.ProfileId,
-                CallbackAssemblyName,
-                CallbackAssemblyVersion,
-                CallbackAssemblyPublicKeyToken,
-                snapshot.CallbackAssemblySha256,
-                SdkCallbackAssemblyName,
-                SdkCallbackAssemblyVersion,
-                SdkCallbackAssemblyPublicKeyToken,
-                snapshot.SdkCallbackAssemblySha256,
-                CallbackTypeName,
-                CallbackSignature,
-                RegisteredHookType,
-                1,
-                snapshot.CallbackRosterCount,
-                snapshot.CallbackRosterDigest,
-                snapshot.CallbackAssemblySetCount,
-                snapshot.CallbackAssemblySetDigest
-            );
-            return snapshot;
+            Require(packageInfo != null, "The VRCFury package is not resolved.");
+            var callbackMethod = typeof(VRCBuildPipelineCallbacks).GetMethod("OnPreprocessAvatar",
+                BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(GameObject) }, null);
+            Require(callbackMethod != null && callbackMethod.ReturnType == typeof(bool),
+                "VRChat SDK method OnPreprocessAvatar(GameObject) returning bool is unavailable.");
+            var hooks = TypeCache.GetTypesDerivedFrom<IVRCSDKPreprocessAvatarCallback>()
+                .Where(type => !type.IsAbstract && type.FullName == RegisteredHookType
+                    && type.Assembly.GetName().Name == CallbackAssemblyName).ToArray();
+            Require(hooks.Length == 1,
+                $"VRCFury {packageInfo.version}: found {hooks.Length} registered {RegisteredHookType} callbacks; one is required.");
+            return new CapabilitySnapshot { Version = packageInfo.version, HookCount = hooks.Length };
         }
 
         private static PreferenceSnapshot CapturePreferences()
@@ -2106,7 +1908,8 @@ namespace VRCForge.Editor
                         RelativePath = relative,
                         Kind = isDirectory ? "D" : "F",
                         Length = isDirectory ? 0 : new FileInfo(path).Length,
-                        Digest = isDirectory ? identity.Digest : Sha256File(path),
+                        Digest = isDirectory || relative.StartsWith("Packages/" + PackageId + "/", StringComparison.OrdinalIgnoreCase)
+                            ? identity.Digest : Sha256File(path),
                         IdentityDigest = identity.Digest
                     }
                 );
@@ -2181,58 +1984,6 @@ namespace VRCForge.Editor
                 }
             };
             return TreeSnapshot.FromEntries(schema, entries);
-        }
-
-        private static TreeSnapshot CapturePackageTree(string root)
-        {
-            Require(Directory.Exists(root), "The package source root is missing.");
-            var rootIdentity = CaptureIdentity(root, true);
-            Require(!rootIdentity.IsReparsePoint && rootIdentity.NumberOfLinks == 1, "The package source root is linked or reparsed.");
-            var entries = new SortedDictionary<string, TreeEntry>(StringComparer.Ordinal);
-            var pending = new Stack<string>();
-            pending.Push(root);
-            while (pending.Count > 0)
-            {
-                var current = pending.Pop();
-                foreach (var path in Directory.EnumerateFileSystemEntries(current, "*", SearchOption.TopDirectoryOnly).OrderByDescending(value => value, StringComparer.OrdinalIgnoreCase))
-                {
-                    var attributes = File.GetAttributes(path);
-                    var isDirectory = (attributes & FileAttributes.Directory) != 0;
-                    var identity = CaptureIdentity(path, isDirectory);
-                    Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A package source path is linked or reparsed.");
-                    if (isDirectory)
-                    {
-                        pending.Push(path);
-                        continue;
-                    }
-                    var relative = RelativePath(root, path);
-                    var length = new FileInfo(path).Length;
-                    var digest = Sha256File(path);
-                    entries.Add(
-                        relative,
-                        new TreeEntry
-                        {
-                            RelativePath = relative,
-                            Kind = "F",
-                            Length = length,
-                            Digest = digest,
-                            IdentityDigest = identity.Digest
-                        }
-                    );
-                }
-            }
-            var canonical = PackageTreeSchema + "\n"
-                + string.Concat(entries.Values.Select(entry =>
-                    Encoding.UTF8.GetByteCount(entry.RelativePath).ToString(CultureInfo.InvariantCulture)
-                    + ":" + entry.RelativePath
-                    + ":" + entry.Length.ToString(CultureInfo.InvariantCulture)
-                    + ":" + entry.Digest + "\n"));
-            return new TreeSnapshot
-            {
-                Digest = Sha256Utf8(canonical),
-                EntryCount = entries.Count,
-                Entries = entries
-            };
         }
 
         private static TreeSnapshot CaptureTreeAbsolute(string root, string schema)
@@ -2711,7 +2462,7 @@ namespace VRCForge.Editor
                         leases.Add(new FileStream(path.Key, FileMode.Open, FileAccess.Read, FileShare.Read));
                     }
                 }
-                return new StableInputLeases(paths.Select(item => item.Key).ToArray(), leases);
+                return new StableInputLeases(leases);
             }
             catch
             {
@@ -2722,7 +2473,6 @@ namespace VRCForge.Editor
 
         private static StableInputLeases HoldStableInputs(
             SourceSnapshot source,
-            CapabilitySnapshot capability,
             TreeSnapshot generatedTree,
             AuxiliaryGeneratedSnapshot auxiliary,
             TreeSnapshot outputTree,
@@ -2757,14 +2507,8 @@ namespace VRCForge.Editor
                     Add(AbsoluteProjectPath(OutputRoot + "/" + entry.RelativePath), entry.Kind == "D");
                 }
             }
-            Require(
-                capability.CallbackAssemblyPaths != null
-                    && capability.CallbackAssemblyPaths.Count == capability.CallbackAssemblySetCount,
-                "The callback assembly lease set is incomplete."
-            );
             foreach (var path in source.SourceAssetFilePaths
-                .Concat(new[] { source.SceneFilePath, source.SceneMetaPath })
-                .Concat(capability.CallbackAssemblyPaths)) Add(path, false);
+                .Concat(new[] { source.SceneFilePath, source.SceneMetaPath })) Add(path, false);
             var paths = pathKinds.OrderBy(item => item.Key, StringComparer.OrdinalIgnoreCase).ToArray();
             var leases = new List<IDisposable>();
             try
@@ -2781,9 +2525,8 @@ namespace VRCForge.Editor
                         leases.Add(new FileStream(path.Key, FileMode.Open, FileAccess.Read, FileShare.Read));
                     }
                 }
-                var stablePaths = paths.Select(item => item.Key).ToArray();
                 Require(roots.EntryCount == RequiredRootPaths().Count + 1, "The stable root lease set is incomplete.");
-                return new StableInputLeases(stablePaths, leases);
+                return new StableInputLeases(leases);
             }
             catch
             {
@@ -2794,21 +2537,16 @@ namespace VRCForge.Editor
 
         private static void VerifyStableInputs(
             SourceSnapshot source,
-            CapabilitySnapshot capability,
             TreeSnapshot generatedTree,
             AuxiliaryGeneratedSnapshot auxiliary,
             TreeSnapshot outputTree,
             TreeSnapshot protectedTree,
             RootIdentitySnapshot roots,
-            StableInputLeases leases,
             bool verifyOutputTree = true,
             bool verifyAuxiliaryIdentity = true,
             bool verifyAuxiliaryTree = true)
         {
-            Require(leases.Paths.Count > PackageFileCount, "The stable input lease set is incomplete.");
             Require(Sha256File(source.SceneFilePath) == source.SceneFileDigest && Sha256File(source.SceneMetaPath) == source.SceneMetaDigest, "The source scene changed while leases were acquired.");
-            var refreshedCapability = CaptureCapability();
-            Require(refreshedCapability.CapabilityDigest == capability.CapabilityDigest, "The package capability changed while leases were acquired.");
             var refreshedRoots = CaptureRootIdentities(generatedTree);
             Require(refreshedRoots.Digest == roots.Digest && refreshedRoots.EntryCount == roots.EntryCount, "A project root identity changed while leases were acquired.");
             if (verifyAuxiliaryTree)
@@ -3303,7 +3041,6 @@ namespace VRCForge.Editor
 
         private static string ComputePreviewDigest(
             SourceSnapshot source,
-            CapabilitySnapshot capability,
             TreeSnapshot generated,
             AuxiliaryGeneratedSnapshot auxiliary,
             TreeSnapshot outputTree,
@@ -3342,7 +3079,6 @@ namespace VRCForge.Editor
                     Frame(source.ParameterState.Parameters.Count),
                     Frame(source.ParameterState.SafeCandidateDigest),
                     Frame(source.ParameterState.ExcludedDigest),
-                    Frame(capability.CapabilityDigest),
                     Frame(GeneratedRoot),
                     Frame(generated.Digest),
                     Frame(generated.ContentDigest),
@@ -3394,7 +3130,6 @@ namespace VRCForge.Editor
         private static string ComputeApplyReceiptDigest(
             string projectPath,
             string previewDigest,
-            string capabilityDigest,
             int costBeforeBits,
             int costAfterBits,
             List<string> compressedNames,
@@ -3443,7 +3178,6 @@ namespace VRCForge.Editor
                 ApplyReceiptSchema,
                 projectPath,
                 previewDigest,
-                capabilityDigest,
                 costBeforeBits,
                 costAfterBits,
                 compressedDigest,
@@ -3868,14 +3602,6 @@ namespace VRCForge.Editor
             }
         }
 
-        private static string PublicKeyToken(AssemblyName name)
-        {
-            var token = name.GetPublicKeyToken();
-            return token == null || token.Length == 0
-                ? string.Empty
-                : BitConverter.ToString(token).Replace("-", string.Empty).ToLowerInvariant();
-        }
-
         private static string Sha256File(string path)
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -4116,61 +3842,20 @@ namespace VRCForge.Editor
             internal List<string> AbsoluteFilePaths;
         }
 
-        private sealed class CapabilityProfile
-        {
-            internal string Id;
-            internal string CallbackAssemblySha256;
-            internal int CallbackRosterCount;
-            internal string CallbackRosterDigest;
-            internal int CallbackAssemblySetCount;
-            internal string CallbackAssemblySetDigest;
-        }
-
         private sealed class CapabilitySnapshot
         {
-            internal string PackageRootPath;
-            internal string PackageRootIdentityDigest;
-            internal string ProfileId;
-            internal string CallbackAssemblySha256;
-            internal string SdkCallbackAssemblySha256;
-            internal int CallbackRosterCount;
-            internal string CallbackRosterDigest;
-            internal int CallbackAssemblySetCount;
-            internal string CallbackAssemblySetDigest;
-            internal List<string> CallbackAssemblyPaths;
-            internal string CapabilityDigest;
+            internal string Version;
+            internal int HookCount;
 
-            internal object ToPayload()
+            internal object ToPayload() => new
             {
-                return new
-                {
-                    packageId = PackageId,
-                    packageVersion = PackageVersion,
-                    packageAuthor = PackageAuthor,
-                    packageArchiveSha256 = PackageArchiveSha256,
-                    packageTreeSha256 = PackageTreeSha256,
-                    packageFileCount = PackageFileCount,
-                    packageRootIdentityDigest = PackageRootIdentityDigest,
-                    profileId = ProfileId,
-                    callbackAssemblyName = CallbackAssemblyName,
-                    callbackAssemblyVersion = CallbackAssemblyVersion,
-                    callbackAssemblyPublicKeyToken = CallbackAssemblyPublicKeyToken,
-                    callbackAssemblySha256 = CallbackAssemblySha256,
-                    sdkCallbackAssemblyName = SdkCallbackAssemblyName,
-                    sdkCallbackAssemblyVersion = SdkCallbackAssemblyVersion,
-                    sdkCallbackAssemblyPublicKeyToken = SdkCallbackAssemblyPublicKeyToken,
-                    sdkCallbackAssemblySha256 = SdkCallbackAssemblySha256,
-                    callbackType = CallbackTypeName,
-                    callbackSignature = CallbackSignature,
-                    registeredHookType = RegisteredHookType,
-                    registeredHookCount = 1,
-                    callbackRosterCount = CallbackRosterCount,
-                    callbackRosterDigest = CallbackRosterDigest,
-                    callbackAssemblySetCount = CallbackAssemblySetCount,
-                    callbackAssemblySetDigest = CallbackAssemblySetDigest,
-                    capabilityDigest = CapabilityDigest
-                };
-            }
+                packageId = PackageId,
+                packageVersion = Version,
+                callbackType = CallbackTypeName,
+                callbackSignature = CallbackSignature,
+                registeredHookType = RegisteredHookType,
+                registeredHookCount = HookCount
+            };
         }
 
         private sealed class PreferenceSnapshot
@@ -5499,12 +5184,10 @@ namespace VRCForge.Editor
 
         private sealed class StableInputLeases : IDisposable
         {
-            internal StableInputLeases(IReadOnlyList<string> paths, IReadOnlyList<IDisposable> leases)
+            internal StableInputLeases(IReadOnlyList<IDisposable> leases)
             {
-                Paths = paths;
                 Leases = leases;
             }
-            internal IReadOnlyList<string> Paths { get; }
             private IReadOnlyList<IDisposable> Leases { get; }
             public void Dispose()
             {
