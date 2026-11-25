@@ -12,6 +12,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
 from agent_native_handoff_blocks import handoff_block_messages
+from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from agent_user_path_context import human_indices, human_user_projection
 from agent_runtime_input import RuntimeInputSource, classify_steer
 from responses_native_protocol import public_assistant_messages
@@ -698,7 +699,16 @@ class NativeRuntimeTurn:
                     # An exact read returned its observation. A peer may still
                     # be running, but it owns no callback for this native call.
                     return False
-                if isinstance(result, Mapping) and str(result.get("status") or "") == "running":
+                if (
+                    item.get("tool") == "vrcforge_shell_process" and isinstance(result, Mapping)
+                    and result.get("action") and isinstance(result.get("session"), Mapping)
+                ):
+                    # The control call returned. Its process may still be running.
+                    return False
+                if (
+                    item.get("tool") in SUB_AGENT_TASK_TOOLS and isinstance(result, Mapping)
+                    and str(result.get("status") or "") == "running"
+                ):
                     # Delegation tools return an executed dispatch envelope
                     # whose nested task is still running. Keep the native call
                     # pending until its terminal callback resumes this turn;
