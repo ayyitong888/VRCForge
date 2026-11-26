@@ -19,7 +19,9 @@ const bundle = await build({
       import { useProjectManagement } from "./src/hooks/use-project-management";
       import { sortSidebarProjects } from "./src/lib/sidebar-project-order";
       import { normalizeProjectPathKey } from "./src/lib/project-path";
+      import { installDesktopDropGuard } from "./src/lib/desktop-drop-guard";
 
+      installDesktopDropGuard();
       i18n.use(initReactI18next).init({lng:"en",resources:{en:{translation:en}},interpolation:{escapeValue:false}});
       const projectPath = "C:/fixture/project";
       // App owns conversation sorting. Nonalphabetical names catch component reordering.
@@ -151,6 +153,23 @@ try {
     }
   });
   await page.goto(fixtureUrl);
+  const webDrag = await page.evaluate(() => {
+    const fixture = document.createElement("div");
+    fixture.innerHTML = '<img><a href="#drag">Link</a><pre>Selected diagnostic text</pre><img draggable="true">';
+    document.body.append(fixture);
+    const selection = window.getSelection();
+    selection.selectAllChildren(fixture.querySelector("pre"));
+    const blocked = Array.from(fixture.children, target => {
+      const event = new DragEvent("dragstart", { bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    const text = selection.toString().trim();
+    selection.removeAllRanges();
+    fixture.remove();
+    return { blocked, text };
+  });
+  assert.deepEqual(webDrag, { blocked: [true, true, true, false], text: "Selected diagnostic text" });
 
   const tempRows = page.locator('[data-vrcforge-chat-id^="temporary-"]');
   assert.equal(await tempRows.count(), 6, "the latest five and selected older chat remain visible");

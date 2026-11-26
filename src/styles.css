@@ -60,10 +60,17 @@ body {
 
 input,
 textarea,
+pre,
+code,
 [contenteditable="true"],
 [data-chat-quote-content] {
   -webkit-user-select: text;
   user-select: text;
+}
+
+img:not([draggable="true"]),
+a:not([draggable="true"]) {
+  -webkit-user-drag: none;
 }
 
 [data-chat-quote-content]::selection,
