@@ -711,6 +711,9 @@ export function SettingsWorkspace({
                 />
               ) : (
                 <input
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   id="settings-input-prediction-model"
                   aria-describedby="settings-input-prediction-model-description"
                   value={inputPredictionModel}

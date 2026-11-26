@@ -63,6 +63,8 @@ export function DeleteProjectDialog({
         <p id="delete-project-path" className="mt-3 select-text break-all rounded-md bg-muted px-3 py-2 font-mono text-xs">{path}</p>
         <label htmlFor="delete-project-confirmation" className="mt-4 block text-sm">{t("project.deleteProjectPrompt")}</label>
         <input
+          autoCorrect="off"
+          autoCapitalize="off"
           ref={inputRef}
           id="delete-project-confirmation"
           autoComplete="off"

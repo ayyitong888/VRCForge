@@ -178,6 +178,8 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
 
       <Field label={i18n.t("package.pathToSkill.operationSummary")}>
         <textarea
+          autoCorrect="off"
+          autoCapitalize="off"
           data-vrcforge-path-to-skill-operation-summary
           value={summaryText}
           onChange={(event) => {
@@ -193,6 +195,9 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
       <div className="grid gap-3 md:grid-cols-3">
         <Field label={i18n.t("package.packageId")}>
           <input
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
             data-vrcforge-path-to-skill-package-id
             value={packageId}
             onChange={(event) => {
@@ -205,6 +210,9 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
         </Field>
         <Field label={i18n.t("package.skillName")}>
           <input
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
             value={skillName}
             onChange={(event) => {
               setSkillName(event.target.value);
@@ -215,6 +223,9 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
         </Field>
         <Field label={i18n.t("package.pathToSkill.skillTitle")}>
           <input
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
             value={title}
             onChange={(event) => {
               setTitle(event.target.value);
@@ -289,6 +300,9 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
               <Field label={i18n.t("package.pathToSkill.sourceOutput")}>
                 <input
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   value={sourceOutputPath}
                   onChange={(event) => {
                     setSourceOutputPath(event.target.value);
@@ -316,6 +330,9 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
               <Field label={i18n.t("package.pathToSkill.packageOutput")}>
                 <input
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   value={packageOutputPath}
                   onChange={(event) => {
                     setPackageOutputPath(event.target.value);

@@ -114,7 +114,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
             )}
             <label className="block space-y-1.5 text-sm font-medium">
               <span>{t("project.creation.name")}</span>
-              <input ref={nameRef} className={fieldClass} value={name} disabled={submitting} onChange={(event) => setName(event.target.value)} required />
+              <input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={nameRef} className={fieldClass} value={name} disabled={submitting} onChange={(event) => setName(event.target.value)} required />
             </label>
             <div className="space-y-1.5">
               <p className="text-sm font-medium">{t("project.creation.parentFolder")}</p>

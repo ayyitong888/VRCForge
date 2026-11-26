@@ -147,6 +147,9 @@ export function ProjectPickerModal({
               </div>
             ) : <div className="flex gap-2">
               <input
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
                 value={newProjectPath}
                 onChange={(event) => {
                   onNewProjectPathChange(event.target.value);
@@ -221,7 +224,7 @@ export function ProjectPickerModal({
                     </div>
                     {editingProjectPath === (project.path || "") ? (
                       <div className="ml-8 flex gap-2 px-2 pb-2">
-                        <input value={editProjectPathDraft} onChange={(event) => onEditProjectPathChange?.(event.target.value)} className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs" aria-label={t("project.editPath")} />
+                        <input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={editProjectPathDraft} onChange={(event) => onEditProjectPathChange?.(event.target.value)} className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs" aria-label={t("project.editPath")} />
                         <Button type="button" className="h-8 px-2 text-xs" disabled={saving || !editProjectPathDraft.trim()} onClick={onSaveEditProject}>{t("common.save")}</Button>
                         <Button type="button" variant="ghost" className="h-8 px-2 text-xs" disabled={saving} onClick={onCancelEditProject}>{t("common.cancel")}</Button>
                       </div>

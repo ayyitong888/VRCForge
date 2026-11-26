@@ -43,7 +43,7 @@ export function ActionDialog({ action, onClose }: { action: DialogAction; onClos
       }}>
         <h2 id={titleId} className="text-base font-semibold">{action.title}</h2>
         {action.description && <p id={descriptionId} className="mt-2 break-words text-sm text-muted-foreground">{action.description}</p>}
-        {action.initialValue !== undefined && <input ref={input} aria-labelledby={titleId} defaultValue={action.initialValue}
+        {action.initialValue !== undefined && <input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={input} aria-labelledby={titleId} defaultValue={action.initialValue}
           className="mt-4 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />}
         <div className="mt-5 flex justify-end gap-2">
           {action.onConfirm && <Button type="button" variant="outline" onClick={close}>{t("common.cancel")}</Button>}

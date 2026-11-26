@@ -18,7 +18,7 @@ export function SettingsSearchNavigation({ developerOptionsEnabled, onSelect, ch
     <div className="mt-4 min-w-0" data-settings-search>
       <div role="search" className="flex h-10 min-w-0 items-center gap-2 rounded-full bg-muted px-3 focus-within:ring-2 focus-within:ring-ring/60">
         <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <input ref={input} type="search" value={query} aria-label={t("settings.searchPlaceholder")} placeholder={t("settings.searchPlaceholder")}
+        <input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={input} type="search" value={query} aria-label={t("settings.searchPlaceholder")} placeholder={t("settings.searchPlaceholder")}
           className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {

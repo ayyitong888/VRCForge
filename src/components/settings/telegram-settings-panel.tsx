@@ -160,14 +160,14 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
           <span>{t("settings.telegramBotToken")}</span>
           <Badge tone={tokenEntered || status?.configured ? "warn" : "muted"}>{tokenLabel}</Badge>
         </span>
-        <input type="password" autoComplete="new-password" spellCheck={false} value={token} onChange={(event) => setToken(event.target.value)} placeholder={status?.configured ? text.tokenSavedPlaceholder : text.tokenPlaceholder} className={inputClass} disabled={busy} />
+        <input autoCorrect="off" autoCapitalize="off" type="password" autoComplete="new-password" spellCheck={false} value={token} onChange={(event) => setToken(event.target.value)} placeholder={status?.configured ? text.tokenSavedPlaceholder : text.tokenPlaceholder} className={inputClass} disabled={busy} />
         <span className="block text-xs text-muted-foreground">{text.tokenHint}</span>
       </label>
       <h4 className="text-sm font-semibold">{text.ownerStep}</h4>
       <p className="text-sm text-muted-foreground">{text.ownerGuide}</p>
       <label className="block space-y-1 text-sm">
         <span>{t("settings.telegramOwnerId")}</span>
-        <input inputMode="numeric" value={owner} onChange={(event) => setOwner(event.target.value)} className={inputClass} disabled={busy} />
+        <input spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="numeric" value={owner} onChange={(event) => setOwner(event.target.value)} className={inputClass} disabled={busy} />
       </label>
       <h4 className="text-sm font-semibold">{text.projectStep}</h4>
       <p className="text-sm text-muted-foreground">{text.projectGuide}</p>
@@ -176,7 +176,7 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
       }}>{text.addCurrentProject}</Button>}
       <label className="block space-y-1 text-sm">
         <span>{t("settings.telegramProjects")}</span>
-        <textarea rows={3} spellCheck={false} value={projects} onChange={(event) => setProjects(event.target.value)} className={inputClass} disabled={busy} />
+        <textarea autoCorrect="off" autoCapitalize="off" rows={3} spellCheck={false} value={projects} onChange={(event) => setProjects(event.target.value)} className={inputClass} disabled={busy} />
       </label>
       <h4 className="text-sm font-semibold">{text.verifyStep}</h4>
       <p className="text-sm text-muted-foreground">{text.verifyGuide}</p>
@@ -197,7 +197,7 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
       {proxyMode === "environment" && <p className="text-sm text-muted-foreground">{text.environmentHelp}</p>}
       {proxyMode === "custom" && <label className="block space-y-1 text-sm">
         <span>{t("settings.telegramProxy")}</span>
-        <input className={inputClass} value={proxyUrl} placeholder="http://127.0.0.1:7890" autoComplete="off" spellCheck={false} disabled={busy || status?.enabled} onChange={event => setProxyUrl(event.target.value)} />
+        <input autoCorrect="off" autoCapitalize="off" className={inputClass} value={proxyUrl} placeholder="http://127.0.0.1:7890" autoComplete="off" spellCheck={false} disabled={busy || status?.enabled} onChange={event => setProxyUrl(event.target.value)} />
         <span className="block text-xs text-muted-foreground">{text.proxyHelp}</span>
       </label>}
       <p className="text-sm text-muted-foreground">{text.testHelp}</p>

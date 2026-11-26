@@ -195,6 +195,7 @@ export function CheckpointStoragePanel({
         <label className="min-w-48 flex-1 text-sm">
           <span className="mb-1 block font-medium">{t("settings.checkpointArchiveLimit")}</span>
           <input
+            spellCheck={false}
             type="number"
             min={0}
             step={256}
@@ -207,6 +208,7 @@ export function CheckpointStoragePanel({
         <label className="min-w-48 flex-1 text-sm">
           <span className="mb-1 block font-medium">{t("settings.checkpointArchiveCountLimit")}</span>
           <input
+            spellCheck={false}
             type="number"
             min={0}
             step={1}
@@ -325,6 +327,9 @@ export function CheckpointStoragePanel({
           <span className="mb-1 block font-medium">{t("settings.checkpointArchiveNewDirectory")}</span>
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <input
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
               type="text"
               value={relocateInput}
               onChange={(event) => setRelocateInput(event.target.value)}

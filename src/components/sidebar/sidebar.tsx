@@ -260,6 +260,9 @@ export function SidebarProject({
     return (
       <div className="flex h-11 w-full min-w-0 items-center rounded-md bg-muted px-2">
         <input
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
           autoFocus
           value={renameDraft}
           onChange={(event) => onRenameChange?.(event.target.value)}
@@ -373,6 +376,9 @@ export function SidebarChat({
     return (
       <div className={cn("flex h-9 w-full min-w-0 items-center rounded-md bg-muted px-2", indent ? "pl-9" : "")}>
         <input
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
           autoFocus
           value={renameDraft}
           onChange={(event) => onRenameChange?.(event.target.value)}

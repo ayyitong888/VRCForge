@@ -33,6 +33,9 @@ export function SkillPackageAuditList({ audit }: { audit: Array<Record<string, u
           <span className="sr-only">{i18n.t("package.auditView.searchLabel")}</span>
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
           <input
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
             data-vrcforge-skill-audit-search
             aria-label={i18n.t("package.auditView.searchLabel")}
             value={query}

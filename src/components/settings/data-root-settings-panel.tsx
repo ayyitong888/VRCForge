@@ -116,6 +116,9 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
       ) : null}
       <form onSubmit={saveDataRoot} className="mt-3">
         <input
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
           data-vrcforge-data-root-input
           value={draftPath}
           onChange={(event) => setDraftPath(event.target.value)}

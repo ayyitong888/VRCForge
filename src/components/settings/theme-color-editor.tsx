@@ -159,6 +159,9 @@ export function ThemeColorEditor({
           <label key={format} className="grid grid-cols-[2.75rem_minmax(0,1fr)] items-center gap-2 text-xs text-muted-foreground">
             <span className="uppercase">{format}</span>
             <input
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
               type="text"
               value={drafts[format]}
               onChange={(event) => updateDraft(format, event.target.value)}

@@ -194,6 +194,9 @@ export function ProviderSetup({
         <SettingsFieldLabel label={i18n.t("provider.apiKey")} onboardingTarget="credentials">
           {providerNeedsApiKey(provider) ? (
             <input
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
               value={apiKey}
               disabled={credentialsLocked}
               onChange={(event) => onApiKeyChange(event.target.value)}
@@ -213,6 +216,9 @@ export function ProviderSetup({
         {requiresBaseUrl ? (
           <SettingsFieldLabel label={i18n.t("provider.baseUrl")} onboardingTarget="endpoint">
             <input
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
               value={baseUrl}
               disabled={credentialsLocked}
               onChange={(event) => onBaseUrlChange(event.target.value)}
@@ -250,6 +256,9 @@ export function ProviderSetup({
               />
             ) : (
               <input
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
                 value={model === "deepseek-auto" ? "" : model}
                 onChange={(event) => onModelChange(event.target.value)}
                 placeholder={i18n.t("provider.modelPlaceholder")}
@@ -288,6 +297,7 @@ export function ProviderSetup({
             <div className="flex min-w-0 items-center gap-2">
               <div className="relative min-w-0 flex-1">
                 <input
+                  spellCheck={false}
                   type="number"
                   min={4}
                   max={10_000}
@@ -433,6 +443,9 @@ export function VisionProfileSetup({
             <SettingsFieldLabel label={i18n.t("provider.apiKey")}>
               {providerNeedsApiKey(provider) ? (
                 <input
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   value={apiKey}
                   onChange={(event) => onApiKeyChange(event.target.value)}
                   type="password"
@@ -451,6 +464,9 @@ export function VisionProfileSetup({
             {requiresBaseUrl ? (
               <SettingsFieldLabel label={i18n.t("provider.baseUrl")}>
                 <input
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   value={baseUrl}
                   onChange={(event) => onBaseUrlChange(event.target.value)}
                   className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
@@ -459,6 +475,9 @@ export function VisionProfileSetup({
             ) : null}
             <SettingsFieldLabel label={i18n.t("provider.model")}>
               <input
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
                 value={model === "deepseek-auto" ? "" : model}
                 onChange={(event) => onModelChange(event.target.value)}
                 placeholder={i18n.t("provider.modelPlaceholder")}

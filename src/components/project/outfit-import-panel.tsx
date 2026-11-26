@@ -79,6 +79,9 @@ export function OutfitImportPanel({
         <div className="space-y-3 border-t border-border px-3 py-3">
           <div className="flex min-w-0 gap-2">
             <input
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
               value={packagePath}
               onChange={(event) => onPackagePathChange(event.target.value)}
               placeholder=".unitypackage / Booth folder / prefab folder"
