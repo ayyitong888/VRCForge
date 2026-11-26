@@ -306,7 +306,7 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
       ) : null}
       {readError && !polling && !loading ? <div role="alert" className="text-xs text-muted-foreground">
         <p>{t("subagent.conversationLoadFailed")}</p>
-        <Button variant="ghost" size="xs" className="mt-1" onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="h-3 w-3" />{t("common.refresh")}</Button>
+        <Button variant="ghost" size="xs" className="mt-1" onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="h-3.5 w-3.5" />{t("common.refresh")}</Button>
       </div> : null}
     </div>
   );

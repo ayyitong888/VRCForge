@@ -217,7 +217,7 @@ export function ConversationCard({
         data-app-tooltip={deliveryLabel}
         aria-label={deliveryLabel}
       >
-        {item.queueStatus === "steering" ? <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+        {item.queueStatus === "steering" ? <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
         {item.queueStatus === "delivery_unverified" ? t("chat.deliveryUnverifiedShort") : deliveryLabel}
       </span>
     ) : undefined;
@@ -641,7 +641,7 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
           data-open-conversation={sourceChatId}
           onClick={() => onOpenChatById(sourceChatId)}
         >
-          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">{title}</span>
         </button>
       ) : title ? <span className="truncate">{title}</span> : null}

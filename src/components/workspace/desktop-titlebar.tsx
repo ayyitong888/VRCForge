@@ -116,7 +116,7 @@ export function DesktopTitlebarFrame({
           data-vrcforge-left-sidebar-toggle
           onClick={onToggleLeftSidebar}
         >
-          {leftSidebarCollapsed ? <PanelLeft size={15} /> : <PanelLeftClose size={15} />}
+          {leftSidebarCollapsed ? <PanelLeft size={16} /> : <PanelLeftClose size={16} />}
         </button>
       ) : null}
       {!compact && onToggleRightSidebar ? (
@@ -129,12 +129,12 @@ export function DesktopTitlebarFrame({
           data-vrcforge-right-sidebar-toggle
           onClick={onToggleRightSidebar}
         >
-          {rightSidebarCollapsed ? <PanelRight size={15} /> : <PanelRightClose size={15} />}
+          {rightSidebarCollapsed ? <PanelRight size={16} /> : <PanelRightClose size={16} />}
         </button>
       ) : null}
       {!compact ? <button type="button" className="desktop-titlebar-theme" aria-label={t("window.toggleTheme")}
         data-app-tooltip={t("window.toggleTheme")} onClick={onToggleTheme}>
-        {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+        {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
       </button> : null}
       {!compact && (onToggleLeftSidebar || onToggleRightSidebar) ? (
         <span className="desktop-titlebar-divider" aria-hidden="true" />
@@ -142,10 +142,10 @@ export function DesktopTitlebarFrame({
       <button type="button" aria-label={t("window.minimize")} data-app-tooltip={t("window.minimize")} onClick={onMinimize}><Minus size={16} /></button>
       {!compact ? <button type="button" aria-label={t(maximized ? "window.restore" : "window.maximize")}
         data-app-tooltip={t(maximized ? "window.restore" : "window.maximize")} onClick={onMaximize}>
-        {maximized ? <Copy size={13} /> : <Square size={13} />}
+        {maximized ? <Copy size={14} /> : <Square size={14} />}
       </button> : null}
       <button type="button" className="desktop-titlebar-close" aria-label={t("common.close")}
-        data-app-tooltip={t("common.close")} onClick={onClose}><X size={17} /></button>
+        data-app-tooltip={t("common.close")} onClick={onClose}><X size={16} /></button>
     </header>
   );
 }

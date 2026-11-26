@@ -153,7 +153,7 @@ export function ChatGptOAuthComposerReasoningControl({
         data-app-tooltip={error || t("provider.reasoningNextTurnHint")}
       >
         <span>{value ? t(`provider.reasoning_${value}`, value) : t(loadState === "loading" ? "chatgptOAuth.reasoningLoading" : "chatgptOAuth.reasoningSelect")}</span>
-        <ChevronDown aria-hidden="true" className="h-3 w-3 text-muted-foreground/75" />
+        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground/75" />
       </button>
       {menuPosition ? createPortal(
         <div ref={menuRef} id={menuId} role="menu" aria-label={t("provider.reasoningEffort")}

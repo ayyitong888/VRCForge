@@ -452,7 +452,7 @@ function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
     <div className="flex flex-wrap items-center gap-x-3">
       <button type="button" className="flex items-center gap-2 rounded-sm py-2 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         <Eye className="h-4 w-4" /><span>{t("vision.images")} · {labeledImages.length}</span>
-        {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+        {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
       </button>
       {labeledImages.map(image => (
         <button key={image.uri} type="button" aria-haspopup="dialog" data-agent-capture-link
@@ -864,7 +864,7 @@ function renderDirectTimelineInvocation(
               data-open-conversation={jumpChatId}
               onClick={() => onOpenChatById?.(jumpChatId)}
             >
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               {i18n.t("chat.openConversation")}
             </button>
           </div>

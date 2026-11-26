@@ -211,7 +211,7 @@ export function SidebarSection({
           >
             <span className="truncate">{title}</span>
             <span className={cn("shrink-0", collapsed ? "" : "opacity-0 group-hover:opacity-100")}>
-              {collapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             </span>
           </button>
         ) : (

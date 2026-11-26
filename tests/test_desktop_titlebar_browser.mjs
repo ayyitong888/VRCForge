@@ -70,6 +70,10 @@ try {
   await page.locator('[data-app-version]').filter({hasText:'7.8.9'}).waitFor();
   assert.equal(await page.locator('[data-desktop-titlebar] img').count(),0);
   assert.equal(await page.locator('[data-desktop-titlebar]').textContent(), 'VRCForge7.8.9');
+  const titlebarIcons = page.locator('[data-desktop-titlebar] > button svg');
+  assert.deepEqual(await titlebarIcons.evaluateAll(icons => icons.map(icon => [
+    icon.getAttribute('width'), icon.getAttribute('height'),
+  ])), [['16', '16'], ['16', '16'], ['14', '14'], ['16', '16']]);
   const visual=await page.locator('[data-desktop-titlebar]').evaluate(el=>({
     background:getComputedStyle(el).backgroundColor,
     border:getComputedStyle(el).borderBottomWidth,
@@ -135,6 +139,8 @@ try {
   const leftToggle=page.locator('[data-vrcforge-left-sidebar-toggle]');
   const rightToggle=page.locator('[data-vrcforge-right-sidebar-toggle]');
   await leftToggle.waitFor();
+  assert.deepEqual(await page.locator('[data-desktop-titlebar] .desktop-titlebar-pane-toggle svg')
+    .evaluateAll(icons => icons.map(icon => icon.getAttribute('width'))), ['16', '16']);
   assert.equal(await leftToggle.getAttribute('aria-pressed'),'true');
   assert.equal(await rightToggle.getAttribute('aria-pressed'),'true');
   await leftToggle.click();
