@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from copy import copy
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 import dashboard_server
+from agent_gateway import AgentGateway
 
 
 def _make_unity_project(root: Path) -> Path:
@@ -130,7 +132,8 @@ def test_exact_turn_steer_preserves_general_project_type(tmp_path: Path, monkeyp
 
 
 def test_general_project_shell_uses_workspace_without_claiming_unity_root(tmp_path: Path, monkeypatch) -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    gateway.bind_runtime_planner(copy(dashboard_server.AGENT_GATEWAY.runtime_planner))
     planner_calls = 0
     shell_payload: dict[str, object] = {}
 

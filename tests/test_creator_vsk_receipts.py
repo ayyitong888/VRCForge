@@ -32,8 +32,11 @@ def test_actual_mcp_path_write_export_import_and_reinstall_receipts(tmp_path: Pa
             "packageId": "community.receipt.workflow", "skillName": "receipt-workflow",
             "title": "Receipt Workflow",
         }
-        no_write = external_result("vrcforge_write_path_to_skill", identity)
-        _committed(no_write, changed=False)
+        no_write = external_result("vrcforge_preview_path_to_skill", identity)
+        assert no_write["status"] == "ok", no_write
+        assert no_write["outcome"].get("mutationStarted") is not True
+        assert not (tmp_path / "source").exists()
+        assert not (tmp_path / "workflow.vsk").exists()
         package = tmp_path / "workflow.vsk"
         written = external_result("vrcforge_write_path_to_skill", {
             **identity, "outputPath": str(tmp_path / "source"),

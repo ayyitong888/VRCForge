@@ -453,9 +453,10 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         item["name"]: item
         for item in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])
     }
+    fresh_registry = dashboard_server._build_runtime_profiled_tool_registry()
     projections = {
         item.internal_name: item
-        for item in dashboard_server._RUNTIME_PROFILED_TOOL_REGISTRY.project(
+        for item in fresh_registry.project(
             CapabilityProfile.UNITY_PROJECT
         )
         if item.tool_set is ToolSet.UNITY

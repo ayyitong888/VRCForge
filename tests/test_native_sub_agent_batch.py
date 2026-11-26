@@ -270,12 +270,12 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
 def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeypatch):
     project = str(tmp_path / "UnityProject")
     batch = call("failed-bind", "vrcforge_bind_execution_target", {"projectPath": project, "scope": "avatar"})
-    batch["tool_calls"].extend(call("queued-write", "fixture_write", {
-        "projectRoot": project, "value": "do-not-write",
-    })["tool_calls"])
     batch["tool_calls"].extend(call("child-review", "vrcforge_delegate_subagent", {
         "role": "outfit_package_inspection", "task": "Inspect local asset files",
         "params": {"packagePath": str(tmp_path / "sample.unitypackage")},
+    })["tool_calls"])
+    batch["tool_calls"].extend(call("queued-write", "fixture_write", {
+        "projectRoot": project, "value": "do-not-write",
     })["tool_calls"])
     gateway, model, writes = _write_gateway_for_mode(tmp_path, [batch, {"role": "assistant", "content": "Review reported."}])
     _set_mode(gateway, "approval")
@@ -331,13 +331,14 @@ def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeyp
         thread = registry._threads[task["id"]]
         release.set()
         thread.join(5)
-        assert len(delivered) == 1 and len(model.requests) == 2
-        receipts = {msg["tool_call_id"]: json.loads(msg["content"])
-                    for msg in model.requests[-1]["messages"] if msg["role"] == "tool"}
-        assert "runtime descriptor is missing" in json.dumps(receipts["failed-bind"])
-        assert receipts["queued-write"]["status"] == "not_executed"
-        assert "Local asset finding" in json.dumps(receipts["child-review"])
-        assert not writes and not gateway.approval_transactions.list_approvals()
+        assert len(delivered) == 1 and len(model.requests) == 1
+        actions = {action["tool"]: action for action in delivered[0]["task"]["actions"]}
+        assert "runtime descriptor is missing" in json.dumps(actions["vrcforge_bind_execution_target"])
+        assert actions["fixture_write"]["status"] == "needs_user_action"
+        assert actions["fixture_write"]["outcome"]["persistenceState"] == "not_started"
+        assert "Local asset finding" in json.dumps(actions["vrcforge_delegate_subagent"])
+        assert len(gateway.approval_transactions.list_approvals()) == 1
+        assert not writes
     finally:
         release.set()
         registry.shutdown(timeout_seconds=5)

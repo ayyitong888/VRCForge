@@ -15,11 +15,21 @@ def test_native_recovery_retains_decodable_parallel_transactions_after_privacy_r
     transaction.extend({"role": "tool", "tool_call_id": f"call_{i}", "content": json.dumps({"observations": [
         {"output": "decoded result for " + i, "path": private_path},
     ]})} for i in ("a", "b"))
+    delivered = []
+
+    def summarize(prompt):
+        delivered.append(prompt)
+        return "Stored public summary"
+
     result = compact_context([{"role": "tool", "text": prefix + json.dumps(transaction)}],
-                             summarizer=lambda _: "Stored public summary", input_mode="native")
+                             summarizer=summarize, input_mode="native")
+    assert len(delivered) == 1
+    assert "Hidden User" not in delivered[0] and private_value not in delivered[0]
+    assert all(f"decoded result for {suffix}" in delivered[0] for suffix in ("a", "b"))
     archive = normalize_compaction_recovery(result["recovery"])
     text = archive["sourceEntries"][0]["text"]
-    assert "Hidden User" not in text and private_value not in text
+    assert archive["authority"] == "historical_context_data"
+    assert text == prefix + json.dumps(transaction)
     messages = json.loads(text[len(prefix):])
     assert [call["id"] for call in messages[0]["tool_calls"]] == ["call_a", "call_b"]
     assert [message["tool_call_id"] for message in messages[1:]] == ["call_a", "call_b"]

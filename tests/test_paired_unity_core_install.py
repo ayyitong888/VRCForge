@@ -121,7 +121,7 @@ def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkey
         "projectRoot": project_path, "maxAgenticTurns": 8,
     })
 
-    assert result.get("write", {}).get("status") in {"executed", "completed"}, (
+    assert result.get("write", {}).get("status") == "done", (
         result.get("plan"), [(step.get("tool"), step.get("status")) for step in result.get("steps", [])],
     )
     assert (project / "Assets" / "VRCForge" / "new-core.txt").is_file()

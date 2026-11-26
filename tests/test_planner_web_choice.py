@@ -66,11 +66,21 @@ def test_shell_context_never_invents_powershell_or_platform(observe):
     assert '"shell":"powershell"' not in text
 
 
-def test_failure_guidance_does_not_treat_scope_denial_as_parameter_correction():
-    text = prompt()
-    assert "权限或授权范围拒绝不能靠换工具、cwd 或相对路径绕过" in text
-    assert "Quick Chat 明示目标路径或切换已授权工程" in text
-    assert "仅对可修正的工具或参数错误" in text
+def test_scope_denial_stops_the_current_plan_before_a_model_can_rephrase_it(tmp_path):
+    from test_native_runtime_gateway import call, run, setup_gateway
+
+    gateway, model, _ = setup_gateway(tmp_path, [call("blocked-path", "vrcforge_read_text_file", {"path": "a.txt"})])
+    gateway.register_tool(
+        "vrcforge_read_text_file", "When to use: read. When NOT to use: write.", "plan/preview",
+        lambda _: {"ok": False, "status": "not_executed", "errorCode": "authorization_scope_denied",
+                   "error": "The requested path is outside the authorized scope."},
+        write=False,
+    )
+    result = run(gateway, tmp_path)
+    assert len(model.requests) == 1
+    assert result["plan"]["nextStep"] == "needs_user_action"
+    assert "explicit target path" in result["plan"]["reply"]
+    assert result["plan"].get("completionClaim", {}).get("satisfied") is not True
 
 
 def test_animator_schema_keeps_override_and_avatar_discovery_semantics():

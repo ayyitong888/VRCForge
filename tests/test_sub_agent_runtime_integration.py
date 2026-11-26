@@ -563,7 +563,12 @@ def test_scoped_child_can_follow_its_scan_receipt_without_reopening_the_package(
         message = next(item for item in request["messages"] if item.get("tool_call_id") == "scan")
         observation = json.loads(message["content"])["observations"][0]["observation"]
         continuation, _ = json.JSONDecoder().raw_decode(observation.split("; resultContinuation=", 1)[1])
-        return call("read-result", "call_tool", continuation["nextRequest"])
+        next_request = dict(continuation["nextRequest"])
+        next_arguments = dict(next_request["arguments"])
+        next_arguments["jsonPointer"] = "/prefabCandidates"
+        next_arguments["offset"] = 0
+        next_request["arguments"] = next_arguments
+        return call("read-result", "call_tool", next_request)
 
     gateway, model, _ = _child_gateway(tmp_path, [
         call("scan", tool, arguments), read_receipt, _finish,

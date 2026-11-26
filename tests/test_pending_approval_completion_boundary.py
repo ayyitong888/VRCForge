@@ -140,4 +140,4 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     ):
         duplicate = gateway.resume_runtime_task_after_approval(approval, applied)
     assert resumed_invoke.call_count == 1
-    assert duplicate["plan"]["nextStep"] != "done"
+    assert duplicate is None

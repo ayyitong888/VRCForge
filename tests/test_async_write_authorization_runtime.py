@@ -23,7 +23,6 @@ def test_accepted_async_write_executes_once_and_rejects_replay(tmp_path):
         "private static bool ValidateApprovedExecutionContext(",
         "private static bool ValidateExternalMcpExecutionContext(\n            JObject context,\n            string toolName,\n            JObject arguments,\n            out string failureCode)",
         "private static bool ValidateManagedWriteExecutionContext(",
-        "private static bool ValidateExecutionTargetContext(",
         "private static bool ConsumeApprovedExecutionId(",
         "private static string RequiredBoundedString(",
         "private static bool IsLowerHex(",
@@ -96,16 +95,22 @@ class Probe {
      wrongProject.ExecutionContext["projectId"]="other-project";
      Check(!IsInvocationStillAuthorized(wrongProject,descriptor),lane+" wrong project still rejected");
    }
-   foreach(var badField in new[]{"digest","project","instance","namespace","scene"}) {
-     var invalid=Create(InvocationLane.ExternalMcpWrite,true,"invalid-"+badField);
-     var t=(JObject)invalid.ExecutionContext["executionTarget"];
-     if(badField=="digest") invalid.ExecutionContext["executionTargetDigest"]="bad";
-     if(badField=="project") t["project"]["projectId"]="other";
-     if(badField=="instance") t["editor"]["coreInstanceId"]="other";
-     if(badField=="namespace") t["namespace"]="other";
-     if(badField=="scene") t["scope"]="scene";
-     Check(!IsInvocationStillAuthorized(invalid,descriptor),"single target rejects invalid "+badField);
-   }
+   var wrongInstance=Create(InvocationLane.ApprovedWrite,true,"wrong-instance");
+   wrongInstance.ExecutionContext["instanceId"]="another-editor";
+   Check(!IsInvocationStillAuthorized(wrongInstance,descriptor),"wrong Editor instance rejected");
+   var missingCheckpoint=Create(InvocationLane.ApprovedWrite,true,"missing-checkpoint");
+   missingCheckpoint.ExecutionContext.Remove("checkpointId");
+   Check(!IsInvocationStillAuthorized(missingCheckpoint,descriptor),"required checkpoint rejected when missing");
+   var missingOperation=Create(InvocationLane.ExternalMcpWrite,true,"missing-operation");
+   missingOperation.ExecutionContext.Remove("operationId");
+   Check(!IsInvocationStillAuthorized(missingOperation,descriptor),"missing external operation rejected");
+   var currentContract=Create(InvocationLane.ExternalMcpWrite,true,"without-retired-bindings");
+   currentContract.ExecutionContext.Remove("executionTarget");
+   currentContract.ExecutionContext.Remove("executionTargetDigest");
+   Check(IsInvocationStillAuthorized(currentContract,descriptor),"live context does not require retired fields");
+   Check(IsMcpWriteAuthorizedAtExecution(currentContract,descriptor)
+       && !IsMcpWriteAuthorizedAtExecution(currentContract,descriptor),
+       "approved external dispatch still consumes exactly once");
    Check(projectHashCalls==0,"static project identity reuses the running descriptor");
    return failures==0?0:1;
  }

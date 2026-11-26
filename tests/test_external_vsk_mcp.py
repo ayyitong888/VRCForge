@@ -114,6 +114,8 @@ def test_external_vsk_block_lazily_exposes_preview_write_import_and_state_tools(
 
 
 def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_writing() -> None:
+    from agent_tool_result_contract import normalize_agent_tool_result
+
     with isolated_external_vsk_gateway() as root:
         write_test_skill(root)
         output = root / "blocked.vsk"
@@ -127,9 +129,10 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
             },
         )
         assert inline["status"] == "not_executed"
-        assert inline["errorDetails"]["errorCode"] == "vsk_inline_private_key_rejected"
-        assert inline["errorDetails"]["mutationStarted"] is False
-        assert inline["errorDetails"]["commitState"] == "not_started"
+        assert inline["errorCode"] == "external_tool_arguments_invalid"
+        blocked_input = normalize_agent_tool_result(inline, fallback_summary="Export", write=True)
+        assert blocked_input["mutationStarted"] is False
+        assert blocked_input["persistenceState"] == "not_started"
         assert not output.exists()
 
         output.write_text("keep", encoding="utf-8")
@@ -140,10 +143,10 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
                 "outputPath": str(output),
             },
         )
-        assert existing["ok"] is False
+        assert existing["status"] == "not_executed"
         assert existing["errorDetails"]["errorCode"] == "vsk_output_exists"
-        assert existing["errorDetails"]["mutationStarted"] is False
-        assert existing["errorDetails"]["commitState"] == "not_started"
+        assert existing["outcome"]["mutationStarted"] is False
+        assert existing["outcome"]["persistenceState"] == "not_started"
         assert output.read_text(encoding="utf-8") == "keep"
 
         release_output = root / "release.vsk"
@@ -160,7 +163,7 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
                 "privateKeyPath": str(key_path),
             },
         )
-        assert released["ok"] is True
+        assert released["status"] == "done"
         assert released["result"]["exported"]["signature_status"] == "signed"
         assert release_output.is_file()
 

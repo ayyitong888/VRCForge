@@ -13,7 +13,7 @@ def test_accepted_steer_survives_restart_with_exact_lane_owner(tmp_path):
         return AgentGateway(tmp_path / "config.json", tmp_path / "audit")
 
     gateway = start()
-    gateway.runtime_sessions.begin_turn(**OWNER)
+    gateway.runtime_sessions.begin_turn(**OWNER, plan_mode=True)
     request = {**STEER, "provider": "example-provider", "planMode": True,
                "attachments": [{"id": "a", "name": "notes.txt", "size": 4,
                                 "payloadKind": "vault_file", "payloadHash": "a" * 64,
