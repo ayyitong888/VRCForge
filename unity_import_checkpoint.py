@@ -82,12 +82,10 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
             for name in loose_refresh.get("avatarTextureAssets", []):
                 if canonical(name + ".meta").exists():
                     raise ValueError("An approved new avatar texture's destination metadata already exists.")
-            verify_directory(loose["sourceRoot"], label="Import source")
             if not same_lexical_path(verify_directory(loose["project"], label="Unity project"), project_root):
                 raise ValueError("The loose import project changed.")
             verify_directory(loose["assets"], label="Unity Assets")
             for item in loose["files"]:
-                capture_file_identity(Path(item["sourceIdentity"]["path"]), label="Import source")
                 target = item["target"]
                 target_relative_path = target["targetRelativePath"]
                 if PurePosixPath(target_relative_path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES:

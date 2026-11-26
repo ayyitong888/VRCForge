@@ -36,9 +36,12 @@ def test_single_fbx_folder_has_no_invented_prefab_selection(tmp_path):
 
 
 @pytest.mark.parametrize("names", [("one.fbx", "two.fbx"), ("one.obj",), ("one.blend",), ("unknown.bin",)])
-def test_new_fbx_entry_does_not_guess_multiple_models_or_expand_types(tmp_path, names):
+def test_loose_folder_copies_all_models_without_guessing_a_primary(tmp_path, names):
     project, source = fixture(tmp_path, names)
-    assert not build_outfit_import_plan(source, project_path=project)["plan"]["readyToApply"]
+    plan = build_outfit_import_plan(source, project_path=project, target_folder=TARGET)["plan"]
+    assert plan["readyToApply"] and plan["kind"] == "loose_prefab_copy"
+    assert plan["expectedAssetPaths"] == [f"{TARGET}/{name}" for name in names]
+    assert not plan["selectedPrefab"] and "expectedRenderableModelPath" not in plan
 
 
 @pytest.mark.parametrize("options", [
@@ -56,6 +59,45 @@ def test_single_fbx_file_still_requires_folder_context(tmp_path):
     assert not build_outfit_import_plan(source / MODEL, project_path=project)["plan"]["readyToApply"]
 
 
+def test_loose_folder_preview_lists_all_files_and_routes_code_to_full_checkpoint(tmp_path, monkeypatch):
+    import dashboard_server as server
+    from prepared_unity_execution import prepared_evidence
+
+    project, source = fixture(tmp_path, ("README", "Extra.cs", "Plugin.dll", "Extra.cs.meta"))
+    handler = server.AGENT_GATEWAY._write_handlers["vrcforge_import_outfit_package"]
+    args = {"projectPath": str(project), "packagePath": str(source), "targetFolder": TARGET}
+    plan = build_outfit_import_plan(source, project_path=project, target_folder=TARGET)["plan"]
+    assert plan["readyToApply"] and plan["kind"] == "loose_prefab_copy"
+    assert set(plan["expectedAssetPaths"]) == {f"{TARGET}/{path.name}" for path in source.iterdir()}
+    assert plan["riskFacts"]["codePayloadPaths"] == ["Extra.cs", "Plugin.dll"]
+    assert plan["riskFacts"]["fullProjectCheckpointRequired"] is True
+
+    prepared, preview = handler.request_preparer(args, None)
+    assert preview["plan"]["expectedAssetPaths"] == plan["expectedAssetPaths"]
+    assert {item["relativePath"] for item in prepared_evidence(prepared)["loosePlan"]["files"]} == {
+        path.name for path in source.iterdir()
+    }
+    calls = []
+
+    def prepare(root, *, checkpoint_files):
+        calls.append((root, checkpoint_files))
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", prepare)
+    checkpoint = handler.checkpoint_prepare_handler(project, {**prepared, "_checkpointTargetTool": handler.name})
+    assert checkpoint["ok"] and checkpoint["checkpointScope"] == "full_project", checkpoint
+    assert checkpoint["codeBearingPaths"] == [f"{TARGET}/Extra.cs", f"{TARGET}/Plugin.dll"]
+    assert calls == [(project, None)]
+
+    (source / "Plugin.dll").unlink()
+    checkpoint_after_source_change = handler.checkpoint_prepare_handler(
+        project, {**prepared, "_checkpointTargetTool": handler.name},
+    )
+    assert checkpoint_after_source_change["ok"], checkpoint_after_source_change
+    assert checkpoint_after_source_change["codeBearingPaths"] == checkpoint["codeBearingPaths"]
+    assert calls == [(project, None), (project, None)]
+
+
 def test_truncated_model_folder_cannot_become_a_single_model_selection(tmp_path):
     project, source = fixture(tmp_path, ("one.fbx", "two.fbx"))
     result = build_outfit_import_plan(source, project_path=project, max_entries=1)
@@ -71,7 +113,6 @@ def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_pat
     sentinel = project / "Assets/Unrelated.shader"
     sentinel.write_bytes(b"unsaved-editor-state-has-separate-ownership")
     production = server.AGENT_GATEWAY._write_handlers["vrcforge_import_outfit_package"]
-    assert ".fbx" in server.OUTFIT_IMPORT_ALLOWED_SUFFIXES
     # Use the actual registered preparer, planner and checkpoint owner. Only the
     # Unity transport is replaced: it records what the approval asks to inspect.
     arguments, _ = production.request_preparer({
@@ -79,6 +120,7 @@ def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_pat
         "archiveFiles": ["Assets/Unrelated.shader"],
     }, None)
     evidence = prepared_evidence(arguments)
+    assert [item["relativePath"] for item in evidence["loosePlan"]["files"]] == [MODEL]
     assert evidence["kind"] == "loose_prefab_copy"
     assert evidence["plan"]["selectedPrefab"] == ""
     assert [name for name, _ in build_prepared_execution_plan(arguments)] == ["vrc_refresh_asset_database"]
@@ -170,9 +212,9 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
 
 @pytest.mark.parametrize("names,limit,expected", [
     ((MODEL,), 5000, "loose_prefab_assets"),
-    (("one.fbx", "two.fbx"), 5000, "manual_review"),
+    (("one.fbx", "two.fbx"), 5000, "loose_prefab_assets"),
     (("one.fbx", "two.fbx"), 1, "manual_review"),
-    (("one.blend",), 5000, "manual_review"),
+    (("one.blend",), 5000, "loose_prefab_assets"),
 ])
 def test_inspection_summary_uses_the_same_model_fact(tmp_path, names, limit, expected):
     from outfit_package_inspector import inspect_outfit_package

@@ -169,7 +169,6 @@ def _preparer(tmp_path: Path, plan: dict) -> PreparedOutfitImportPreparer:
             ensure_dict=dashboard_server.ensure_dict_payload,
             nonce_hex=secrets.token_hex,
             temp_parent=tmp_path / "isolated-import-temp",
-            allowed_loose_suffixes=frozenset(dashboard_server.OUTFIT_IMPORT_ALLOWED_SUFFIXES),
         )
     )
 
@@ -1290,6 +1289,69 @@ def test_loose_post_copy_identity_failure_returns_partial_recovery(
     assert (
         project / "Assets/VRCForge/ImportedOutfits/Dress.prefab"
     ).read_bytes() == b"prefab"
+
+
+@pytest.mark.parametrize("failure", ["copy_conflict", "source_changed", "refresh_removed_files", "refresh_transport_error"])
+def test_loose_import_reports_each_missing_file_as_partial(tmp_path, monkeypatch, failure):
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    project = _project(tmp_path)
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    for name in ("A.txt", "B.cs", "Z.prefab"):
+        (loose / name).write_text(name, encoding="utf-8")
+    destination = "Assets/VRCForge/ImportedOutfits"
+    target = project / destination
+    target.mkdir(parents=True)
+    prepared, _ = _prepare(tmp_path, {"plan": {
+        "readyToApply": True, "kind": "loose_prefab_copy", "projectPath": str(project),
+        "targetFolder": destination, "source": {"path": str(loose)},
+    }}, {"packagePath": str(loose), "projectPath": str(project)})
+    if failure == "copy_conflict":
+        (target / "Z.prefab").write_text("foreign", encoding="utf-8")
+    elif failure == "source_changed":
+        (loose / "A.txt").unlink()
+        (loose / "B.cs").unlink()
+        (loose / "new.data").write_text("added after approval", encoding="utf-8")
+
+    refresh_calls = []
+
+    def refresh(*_args, **_kwargs):
+        refresh_calls.append(True)
+        (target / "A.txt").unlink(missing_ok=True)
+        (target / "Z.prefab").unlink()
+        if failure == "refresh_transport_error":
+            raise RuntimeError("Unity disconnected during refresh.")
+        return dashboard_server.McpResult(0, "", "", {"ok": True})
+
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", refresh)
+    result = _approved().execute(prepared)
+    outcome = normalize_agent_tool_result(result, write=True, fallback_summary="Load outfit folder")
+
+    assert result["ok"] is False and result["status"] == outcome["status"] == "partial", result
+    missing = {row["assetPath"]: row["reason"] for row in result["notImportedFiles"]}
+    if failure == "copy_conflict":
+        assert refresh_calls == []
+        assert result["copiedFiles"] == []
+        assert result["committed"] is False
+        assert set(missing) == {f"{destination}/{name}" for name in ("A.txt", "B.cs", "Z.prefab")}
+        assert "appeared" in missing[f"{destination}/Z.prefab"]
+        assert (target / "Z.prefab").read_text(encoding="utf-8") == "foreign"
+        assert not (target / "A.txt").exists()
+        assert not (target / "B.cs").exists()
+    elif failure == "source_changed":
+        assert refresh_calls == []
+        assert result["copiedFiles"] == [] and result["committed"] is False
+        assert set(missing) == {f"{destination}/{name}" for name in ("A.txt", "B.cs", "Z.prefab", "new.data")}
+        assert all("missing" in missing[f"{destination}/{name}"] for name in ("A.txt", "B.cs"))
+        assert "not approved" in missing[f"{destination}/new.data"]
+        assert list(target.iterdir()) == []
+    else:
+        assert refresh_calls == [True]
+        assert set(missing) == {f"{destination}/A.txt", f"{destination}/Z.prefab"}
+        assert result["copiedFiles"] == [f"{destination}/B.cs"]
+        assert result["unityCodeFiles"] == [{"assetPath": f"{destination}/B.cs", "unityAction": "compile"}]
+        assert (target / "B.cs").read_text(encoding="utf-8") == "B.cs"
 
 
 @pytest.mark.parametrize("pre_route", [False, True])

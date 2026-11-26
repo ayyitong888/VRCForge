@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
+import stat
 import tarfile
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -17,7 +18,8 @@ from prepared_unity_execution import (
     prepared_evidence,
 )
 from outfit_package_inspector import TEXTURE_EXTENSIONS, unitypackage_member_parts
-from outfit_import_planner import select_loose_avatar_texture_assets
+from outfit_import_planner import loose_outfit_inventory, select_loose_avatar_texture_assets
+from prepared_loose_outfit_import import loose_outfit_file_receipt
 from tool_failure_guidance import failure_guidance, instruction
 
 
@@ -35,6 +37,23 @@ def loose_outfit_refresh_arguments(
         files = {item["relativePath"]: item["target"]["targetRelativePath"] for item in loose_plan["files"]}
         arguments["avatarTextureAssets"] = select_loose_avatar_texture_assets(avatar_texture_paths, files, files)
     return arguments
+
+
+def _read_back_loose_outfit_files(project: Path, copied: list[str]) -> dict[str, Any]:
+    persisted: list[str] = []
+    not_imported: list[dict[str, str]] = []
+    for path in copied:
+        try:
+            if stat.S_ISREG((project / path).stat().st_mode):
+                persisted.append(path)
+                continue
+            reason = "Destination is no longer a regular file."
+        except FileNotFoundError:
+            reason = "File is missing after AssetDatabase refresh."
+        except OSError as exc:
+            reason = f"Could not verify the file after AssetDatabase refresh: {exc}"
+        not_imported.append({"assetPath": path, "reason": reason})
+    return loose_outfit_file_receipt(persisted, not_imported)
 
 
 # The approval owner binds this only around its synchronous handler. It is not
@@ -269,7 +288,6 @@ class PreparedOutfitImportPreparerPorts:
     ensure_dict: Callable[[Any, str], dict[str, Any]]
     nonce_hex: Callable[[int], str]
     temp_parent: Path
-    allowed_loose_suffixes: frozenset[str]
 
 
 class PreparedOutfitImportPreparer:
@@ -519,10 +537,15 @@ class PreparedOutfitImportPreparer:
                         plan_payload.get("targetFolder")
                         or "Assets/VRCForge/ImportedOutfits"
                     ),
-                    allowed_suffixes=self._ports.allowed_loose_suffixes,
                 )
             except ValueError as exc:
                 raise RuntimeError(str(exc)) from exc
+            plan_payload = dict(plan_payload)
+            plan_payload.pop("riskFacts", None)
+            plan_payload.update(loose_outfit_inventory(
+                loose_plan["targetFolder"], [item["relativePath"] for item in loose_plan["files"]], complete=True,
+                target_absence_checked=True,
+            ))
             refresh = loose_outfit_refresh_arguments(
                 project_identity["projectPath"], loose_plan, arguments.get("avatarTexturePaths"),
             )
@@ -952,30 +975,32 @@ class PreparedOutfitImportApprovedWriteService:
                         metadata = project_root / (path + ".meta")
                         if metadata.exists() or metadata.is_symlink():
                             raise RuntimeError(f"Avatar texture destination metadata already exists: {path}.meta")
-                try:
-                    failure_layer = "loose_asset_copy"
-                    loose_copied = self._ports.execute_loose_import(loose_plan)
-                    write_started = True
-                except RuntimeError as exc:
-                    return {
-                        "ok": False,
-                        "failureLayer": "loose_asset_copy",
-                        "mutationStarted": None,
-                        "committed": True,
-                        "commitState": "unknown",
-                        "checkpointRecoveryRequired": True,
-                        "kind": kind,
-                        "error": str(exc),
-                    }
+                failure_layer = "loose_asset_copy"
+                loose_copied = self._ports.execute_loose_import(loose_plan)
+                if loose_copied.get("ok") is False:
+                    return {**loose_copied, "failureLayer": failure_layer, "kind": kind}
+                write_started = True
                 failure_layer = "project_identity_verification"
                 self._ports.verify_project_identity(project_identity)
                 settings.unity_mcp_timeout_seconds = max(
                     int(settings.unity_mcp_timeout_seconds or 30), 150
                 )
                 failure_layer = "unity_asset_database_refresh"
-                refresh = self._ports.refresh_assets(settings, refresh_arguments)
+                try:
+                    refresh = self._ports.refresh_assets(settings, refresh_arguments)
+                finally:
+                    loose_copied.update(_read_back_loose_outfit_files(project_root, loose_copied["copiedFiles"]))
+                if loose_copied["notImportedFiles"]:
+                    return {
+                        **loose_copied,
+                        "ok": False, "status": "partial", "failureLayer": "loose_asset_readback",
+                        "commitState": "partial", "readbackVerified": False,
+                        "checkpointRecoveryRequired": True, "kind": kind, "assetDatabaseRefresh": refresh,
+                        "error": "Some loose outfit files could not be read back under Assets/.",
+                    }
                 if refresh.get("ok") is not True:
                     return {
+                        **loose_copied,
                         "ok": False,
                         "failureLayer": "unity_asset_database_refresh",
                         "mutationStarted": True,
@@ -983,7 +1008,6 @@ class PreparedOutfitImportApprovedWriteService:
                         "commitState": "partial",
                         "checkpointRecoveryRequired": True,
                         "kind": kind,
-                        "copiedFiles": loose_copied.get("copiedFiles") or [],
                         "assetDatabaseRefresh": refresh,
                         "nextAction": refresh.get("nextAction"),
                         "error": refresh.get("error")
@@ -1401,7 +1425,8 @@ class PreparedOutfitImportApprovedWriteService:
                     "commitState": "unknown" if commit_uncertain else "partial",
                     "checkpointRecoveryRequired": True,
                     "kind": str(locals().get("kind") or ""),
-                    **({"copiedFiles": loose_copied.get("copiedFiles", [])} if loose_copied is not None else {}),
+                    **({**loose_outfit_file_receipt(loose_copied["copiedFiles"], loose_copied["notImportedFiles"]),
+                        "status": "partial"} if loose_copied is not None else {}),
                     **({"completedImportJobIds": [item["unityImport"]["jobId"] for item in imports]} if imports else {}),
                     "unityImports": imports,
                     "temporaryCleanupError": cleanup_error or None,

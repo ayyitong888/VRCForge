@@ -973,20 +973,22 @@ def build_container_result(
     textures = [entry for entry in entries if entry["category"] == "texture"]
     materials = [entry for entry in entries if entry["category"] == "material"]
     models = [entry for entry in entries if entry["category"] == "model"]
+    loose_folder = source_type == "folder" and bool(entries)
     warnings: list[str] = []
     if not unity_packages and prefabs:
         warnings.append("Loose prefab workflow requires explicit user confirmation before copying assets into the Unity project.")
     if textures and not prefabs and not unity_packages:
         warnings.append("Texture-only assets in an unpacked folder can be copied into the project; assigning them to materials is a separate supervised operation.")
-    if not (unity_packages or prefabs or textures or materials or models or assembly_definitions or archive_inventory_pending):
+    if not (unity_packages or prefabs or textures or materials or models or assembly_definitions or archive_inventory_pending or loose_folder):
         warnings.append("No UnityPackage or loose outfit assets were detected.")
     if unsafe_entry_count:
         warnings.append(f"Skipped {unsafe_entry_count} unsafe archive entr{'y' if unsafe_entry_count == 1 else 'ies'}.")
     if duplicate_entry_count:
         warnings.append(f"Skipped {duplicate_entry_count} duplicate archive entr{'y' if duplicate_entry_count == 1 else 'ies'}.")
     warnings.extend(warning for warning in (extra_warnings or []) if warning)
-    single_fbx = is_single_fbx_folder(source_type, models, model_count=len(models), truncated=truncated)
-    import_plan_kind = "unitypackage_import" if unity_packages else "loose_prefab_assets" if (prefabs or assembly_definitions or single_fbx) else "manual_review"
+    import_plan_kind = "unitypackage_import" if unity_packages else "loose_prefab_assets" if (
+        prefabs or assembly_definitions or (loose_folder and not truncated)
+    ) else "manual_review"
     return {
         "ok": True,
         "schema": INSPECTION_SCHEMA,

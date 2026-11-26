@@ -14,7 +14,7 @@ def outfit_import_input_schema(*, require_project_path: bool) -> dict[str, Any]:
         "additionalProperties": False,
         "required": ["packagePath", "projectPath"] if require_project_path else ["packagePath"],
         "properties": {
-            "packagePath": {"type": "string", "minLength": 1, "description": "Exact existing filesystem path to a UnityPackage or loose outfit folder; this is not an Assets-relative path. Loose folders may include prefab, material, texture, model, and Editor assembly definition (.asmdef) files."},
+            "packagePath": {"type": "string", "minLength": 1, "description": "Exact existing filesystem path to a UnityPackage or loose outfit folder; this is not an Assets-relative path. A loose folder copies every file into Assets/. Unity compiles included C# scripts and loads compatible DLLs according to their importer settings."},
             "projectPath": {"type": "string", "minLength": 1, "description": "Exact existing Unity project root."},
             "targetFolder": {"type": "string", "description": "Optional project-relative Assets/... destination; applies only when copying a loose folder, not when importing a UnityPackage. The plan shows existing destination paths that would be overwritten and requests confirmation before applying them."},
             "avatarTexturePaths": {

@@ -95,7 +95,6 @@ def test_reserved_key_is_rejected_before_any_read_or_temp_creation(
             ensure_dict=lambda value, _label: value if isinstance(value, dict) else {},
             nonce_hex=lambda _size: "0" * 32,
             temp_parent=temp_parent,
-            allowed_loose_suffixes=frozenset({".prefab"}),
         )
     )
     with pytest.raises(RuntimeError, match="reserved"):

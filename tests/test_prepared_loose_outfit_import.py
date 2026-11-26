@@ -29,7 +29,7 @@ def _source(tmp_path: Path) -> Path:
     (source / "Dress.prefab").write_bytes(b"prefab")
     (source / "Dress.prefab.meta").write_bytes(b"meta")
     (source / "nested" / "Texture.png").write_bytes(b"png")
-    (source / "ignored.txt").write_text("ignored", encoding="utf-8")
+    (source / "Notes.txt").write_text("outfit notes", encoding="utf-8")
     return source
 
 
@@ -37,10 +37,36 @@ def test_prepare_and_execute_create_new_manifest_with_meta(tmp_path: Path) -> No
     project, source = _project(tmp_path), _source(tmp_path)
     plan = prepare_loose_outfit_import(source_root=source, project_root=project, target_folder="Assets/VRCForge/Imported")
     result = execute_loose_outfit_import(plan)
-    assert result["copiedFileCount"] == 3
+    assert result["copiedFileCount"] == 4
     assert (project / "Assets/VRCForge/Imported/Dress.prefab").read_bytes() == b"prefab"
     assert (project / "Assets/VRCForge/Imported/Dress.prefab.meta").read_bytes() == b"meta"
     assert (project / "Assets/VRCForge/Imported/nested/Texture.png").read_bytes() == b"png"
+    assert (project / "Assets/VRCForge/Imported/Notes.txt").read_text(encoding="utf-8") == "outfit notes"
+
+
+def test_loose_import_copies_every_file_and_names_unity_code(tmp_path: Path) -> None:
+    project, source = _project(tmp_path), _source(tmp_path)
+    for relative, data in {
+        "README": b"outfit notes",
+        "nested/data.custom": b"custom data",
+        "nested.meta": b"folder metadata",
+        "ImportProbe.CS": b"public static class ImportProbe {}",
+        "nested/Example.DLL": b"dll copy fixture",
+    }.items():
+        (source / relative).write_bytes(data)
+
+    plan = prepare_loose_outfit_import(source_root=source, project_root=project, target_folder="Assets/Imported")
+    result = execute_loose_outfit_import(plan)
+
+    source_files = {path.relative_to(source).as_posix(): path.read_bytes() for path in source.rglob("*") if path.is_file()}
+    assert {row["relativePath"] for row in plan["files"]} == set(source_files)
+    assert set(result["copiedFiles"]) == {f"Assets/Imported/{path}" for path in source_files}
+    assert result["notImportedFiles"] == []
+    assert result["unityCodeFiles"] == [
+        {"assetPath": "Assets/Imported/ImportProbe.CS", "unityAction": "compile"},
+        {"assetPath": "Assets/Imported/nested/Example.DLL", "unityAction": "load"},
+    ]
+    assert all((project / "Assets/Imported" / path).read_bytes() == data for path, data in source_files.items())
 
 
 def test_loose_import_allows_timestamp_only_change_and_verifies_target(tmp_path: Path, monkeypatch) -> None:
@@ -70,7 +96,7 @@ def test_loose_import_allows_timestamp_only_change_and_verifies_target(tmp_path:
     monkeypatch.setattr(Path, "open", track_source)
     with prepared_source_read_scope():
         result = execute_loose_outfit_import(plan)
-    assert result["copiedFileCount"] == 3
+    assert result["copiedFileCount"] == 4
     assert read_bytes == 2 * len(b"prefab")
     assert (project / "Assets/Imported/Dress.prefab").read_bytes() == b"prefab"
 
@@ -126,7 +152,7 @@ def test_copy_persists_current_source_content(tmp_path: Path) -> None:
     edited.write_bytes(b"edited")
     os.utime(edited, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 10_000_000_000))
     receipt = execute_loose_outfit_import(plan)
-    assert receipt["readbackVerified"] and receipt["copiedFileCount"] == 3
+    assert receipt["readbackVerified"] and receipt["copiedFileCount"] == 4
     assert (project / "Assets/VRCForge/Imported/Dress.prefab").read_bytes() == b"edited"
 
 
@@ -136,8 +162,9 @@ def test_foreign_target_race_is_not_deleted(tmp_path: Path) -> None:
     foreign = project / "Assets/VRCForge/Imported/Dress.prefab"
     foreign.parent.mkdir(parents=True)
     foreign.write_bytes(b"foreign")
-    with pytest.raises(ValueError, match="appeared"):
-        execute_loose_outfit_import(plan)
+    receipt = execute_loose_outfit_import(plan)
+    assert receipt["status"] == "partial" and "appeared" in receipt["error"]
+    assert len(receipt["notImportedFiles"]) == 4
     assert foreign.read_bytes() == b"foreign"
 
 
@@ -148,8 +175,10 @@ def test_partial_failure_cleans_only_owned_outputs(tmp_path: Path) -> None:
     foreign = project / "Assets/VRCForge/Imported/nested/Texture.png"
     foreign.parent.mkdir(parents=True)
     foreign.write_bytes(b"foreign")
-    with pytest.raises(ValueError, match="appeared"):
-        execute_loose_outfit_import(plan)
+    receipt = execute_loose_outfit_import(plan)
+    assert receipt["status"] == "partial" and "appeared" in receipt["error"]
+    assert not receipt["committed"] and receipt["copiedFiles"] == []
+    assert len(receipt["notImportedFiles"]) == 4
     assert foreign.read_bytes() == b"foreign"
     assert not (project / "Assets/VRCForge/Imported/Dress.prefab").exists()
 

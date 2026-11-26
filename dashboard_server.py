@@ -27851,23 +27851,6 @@ def unpack_prefab_sync(params: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-OUTFIT_IMPORT_ALLOWED_SUFFIXES = {
-    ".prefab",
-    ".asmdef",
-    ".mat",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".tga",
-    ".psd",
-    ".exr",
-    ".fbx",
-    ".blend",
-    ".obj",
-    ".asset",
-    ".controller",
-    ".anim",
-}
 OUTFIT_IMPORT_MAX_NESTED_UNITYPACKAGE_RATIO = 100.0
 
 
@@ -28409,67 +28392,6 @@ def _resolve_unity_project_root_for_import(params: dict[str, Any], plan_payload:
 
 def _is_unity_project_root(path: Path) -> bool:
     return (path / "Assets").is_dir() and (path / "Packages").is_dir() and (path / "ProjectSettings").is_dir()
-
-
-def _copy_loose_outfit_assets(source_root: Path, project_root: Path, target_folder: str) -> dict[str, Any]:
-    source_root = source_root.expanduser().resolve()
-    if not source_root.is_dir():
-        raise AgentGatewayError("Loose outfit import requires a folder source.", status_code=400)
-    target_asset_root = _resolve_import_target_folder(project_root, target_folder)
-    copied: list[str] = []
-    prefab_assets: list[str] = []
-    for source in sorted((item for item in source_root.rglob("*") if item.is_file()), key=lambda item: str(item).lower()):
-        if source.is_symlink():
-            continue
-        if source.suffix.lower() == ".meta":
-            continue
-        if source.suffix.lower() not in OUTFIT_IMPORT_ALLOWED_SUFFIXES:
-            continue
-        relative = source.relative_to(source_root)
-        target = (target_asset_root / relative).resolve()
-        _ensure_path_inside_project(project_root, target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
-        asset_path = target.relative_to(project_root).as_posix()
-        copied.append(asset_path)
-        if target.suffix.lower() == ".prefab":
-            prefab_assets.append(asset_path)
-        meta_source = source.with_name(source.name + ".meta")
-        if meta_source.is_file():
-            meta_target = target.with_name(target.name + ".meta")
-            shutil.copy2(meta_source, meta_target)
-            copied.append(meta_target.relative_to(project_root).as_posix())
-    if not copied:
-        raise AgentGatewayError("No importable loose outfit files were found.", status_code=400)
-    return {"copiedFileCount": len(copied), "copiedFiles": copied, "prefabAssets": prefab_assets}
-
-
-def _resolve_import_target_folder(project_root: Path, target_folder: str) -> Path:
-    normalized = str(target_folder or "Assets/VRCForge/ImportedOutfits").replace("\\", "/").strip().strip("/")
-    relative = PurePosixPath(normalized)
-    parts = relative.parts
-    if (
-        len(parts) < 2
-        or relative.is_absolute()
-        or parts[0] != "Assets"
-        or any(part in {"", ".", ".."} for part in parts)
-    ):
-        raise AgentGatewayError("targetFolder must be under Assets/.", status_code=400)
-    target = (project_root / relative.as_posix()).resolve()
-    _ensure_path_inside_project(project_root, target)
-    assets_root = (project_root / "Assets").resolve()
-    try:
-        target.relative_to(assets_root)
-    except ValueError as exc:
-        raise AgentGatewayError("targetFolder must stay under Assets/.", status_code=400) from exc
-    return target
-
-
-def _ensure_path_inside_project(project_root: Path, target: Path) -> None:
-    try:
-        target.resolve().relative_to(project_root.resolve())
-    except ValueError as exc:
-        raise AgentGatewayError("Resolved import target is outside the Unity project.", status_code=400) from exc
 
 
 def _expected_prefab_assets(plan_payload: dict[str, Any]) -> list[str]:
@@ -29285,7 +29207,7 @@ def register_agent_gateway_tools() -> None:
         inspect_chat_attachment_sync,
         write=False,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_plan_outfit_import", "When to use: preview a supervised import for a UnityPackage, Booth folder, loose prefab/texture folder, or a folder containing one explicit FBX model, without writing Unity project files. For loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, list their exact source-folder-relative names in avatarTexturePaths to preview mip streaming setup and readback. When NOT to use: do not guess among multiple standalone FBX models or treat a lone FBX file as a complete source folder. Negative example: do not list a UI icon or an existing Unity texture in avatarTexturePaths.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_plan_outfit_import", "When to use: preview a supervised import for a UnityPackage, Booth folder, or all files in a loose outfit folder, without writing Unity project files. For loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, list their exact source-folder-relative names in avatarTexturePaths to preview mip streaming setup and readback. When NOT to use: do not choose a primary model from multiple standalone FBX files or treat a lone FBX file as a complete source folder. Negative example: do not list a UI icon or an existing Unity texture in avatarTexturePaths.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_health", "Read VRCForge backend and component health.", "read/debug", lambda _params: build_full_health_payload(), write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_know_yourself",
@@ -30396,7 +30318,7 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_import_outfit_package",
-        "When to use: import an approved UnityPackage or copy loose prefab, material, texture files, or one standalone FBX into the Unity project. Use the exact packagePath and plan the import before approval. For new loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, pass the same exact source-folder-relative avatarTexturePaths used in the plan. The approved import enables streaming on those textures when mipmaps are enabled and returns avatarTextureReadback before a separate material assignment. targetFolder applies to loose files only; UnityPackages retain their recorded paths. Code-bearing imports require the full-project checkpoint. When NOT to use: do not modify existing texture importers, assign material slots, guess among multiple FBX models, extract ZIPs, or copy arbitrary project files. Negative example: leave a UI icon out of avatarTexturePaths.",
+        "When to use: import an approved UnityPackage or copy every file in a loose outfit folder into Assets/. Use the exact packagePath and plan the import before approval. For new loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, pass the same exact source-folder-relative avatarTexturePaths used in the plan. The approved import enables streaming on those textures when mipmaps are enabled and returns avatarTextureReadback before a separate material assignment. targetFolder applies to loose folders only; UnityPackages retain their recorded paths. Code-bearing imports require the full-project checkpoint. The loose-folder receipt names C# scripts that Unity compiles and compatible DLLs it loads. When NOT to use: do not modify existing texture importers, assign material slots, pick a primary model among multiple FBX files, or use this as a general archive extractor. Negative example: leave a UI icon out of avatarTexturePaths.",
         "medium",
         WARDROBE_OUTFIT_APPROVED_WRITES.import_package,
         risk_level_resolver=classify_prepared_outfit_import_risk,
@@ -31136,7 +31058,6 @@ PREPARED_OUTFIT_IMPORT_PREPARER = PreparedOutfitImportPreparer(
         ensure_dict=ensure_dict_payload,
         nonce_hex=secrets.token_hex,
         temp_parent=DASHBOARD_ARTIFACTS_DIR / "outfit-imports" / "temp",
-        allowed_loose_suffixes=frozenset(OUTFIT_IMPORT_ALLOWED_SUFFIXES),
     )
 )
 PREPARED_OUTFIT_IMPORT_APPROVED_WRITE = PreparedOutfitImportApprovedWriteService(

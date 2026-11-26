@@ -11,6 +11,7 @@ from typing import Any
 
 from outfit_material_dependencies import installed_material_guids, prefab_material_references
 from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package, is_single_fbx_folder
+from prepared_loose_outfit_import import loose_outfit_files
 
 
 IMPORT_PLAN_SCHEMA = "vrcforge.outfit_import_plan.v1"
@@ -278,12 +279,7 @@ def build_outfit_import_plan(
         resolved_single_package = False
     selected_prefab_entry = select_entry(inspection.get("prefabCandidates"), selected_prefab)
     selected_loose_entry = selected_prefab_entry or select_entry(inspection.get("assemblyDefinitions"), None)
-    textures = inspection.get("textures") or []
     summary = inspection.get("summary") or {}
-    complete_texture_folder = (
-        source_type == "folder" and bool(textures)
-        and summary.get("textureCount") == len(textures)
-    )
     models = inspection.get("models") or []
     # A standalone generated FBX needs no prefab selection. Multiple models
     # retain manual selection; the writer still seals the complete folder.
@@ -356,7 +352,9 @@ def build_outfit_import_plan(
             selected_prefab_path=str((selected_prefab_entry or {}).get("path") or ""),
             package_cache=package_cache,
         )
-    elif selected_loose_entry or complete_texture_folder or single_fbx_folder:
+    elif selected_loose_entry or (
+        source_type == "folder" and not explicit_selected_package and not explicit_selected_prefab
+    ):
         plan = build_loose_prefab_plan(
             source_path=source_path,
             selected_prefab=selected_loose_entry or {},
@@ -734,8 +732,11 @@ def build_loose_prefab_plan(
     dependency_preflight: dict[str, Any],
 ) -> dict[str, Any]:
     expected_assets_complete = not bool(inspection.get("summary", {}).get("truncated"))
+    source_paths = (
+        [relative for _path, relative in loose_outfit_files(source_path)] if source_path.is_dir() else []
+    )
     ready = (
-        source_path.is_dir()
+        bool(source_paths)
         and expected_assets_complete
         and bool(dependency_preflight.get("readyForImport"))
     )
@@ -744,41 +745,10 @@ def build_loose_prefab_plan(
         plan_warnings.append(
             "Package inspection evidence was truncated; increase max_entries and inspect the complete package before apply."
         )
-    if not ready:
+    if not source_path.is_dir():
         plan_warnings.append("Single loose asset inputs need a folder context before VRCForge can safely copy related textures/materials.")
-    expected_assets = loose_asset_paths_from_inspection(inspection)
-    code_payload_paths = [
-        path for path in expected_assets
-        if Path(path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES
-    ]
-    risk_facts = None
-    if code_payload_paths:
-        # A loose copy is followed by AssetDatabase.Refresh.  Code-related
-        # files can compile and run editor callbacks during that refresh, so
-        # the approved checkpoint must cover the whole Unity project.
-        risk_facts = {
-            "schema": "vrcforge.outfit_import_risk_facts.v1",
-            "pathnameEvidenceComplete": expected_assets_complete,
-            "pathnameCount": len(expected_assets),
-            "unsafePathnameCount": 0,
-            "codePayloadCount": len(code_payload_paths),
-            "codePayloadPaths": code_payload_paths[:32],
-            "codeBearingPackage": True,
-            "fullProjectCheckpointRequired": True,
-            "checkpointScope": "full_project",
-            "automaticCodeExecutionPlanned": False,
-            "projectSettingsPathCount": 0,
-            "packagesPathCount": 0,
-            "unsupportedProjectPathCount": 0,
-            "targetAbsenceChecked": project_root is not None,
-            "existingTargetPathCount": 0,
-            "existingTargetPaths": [],
-            "deleteRequested": False,
-            "importQueueCount": 0,
-            "mediumEligible": False,
-            "recommendedRiskLevel": "high",
-            "reasonCodes": ["code_bearing_package_requires_full_project_checkpoint"],
-        }
+    elif not source_paths:
+        plan_warnings.append("The loose outfit folder has no files to import.")
     return {
         "id": f"outfit_import_{stable_slug(source_path.stem)}_{timestamp_compact()}",
         "kind": "loose_prefab_copy",
@@ -798,14 +768,11 @@ def build_loose_prefab_plan(
         },
         "selectedPrefab": str(selected_prefab.get("path") or ""),
         **({"expectedRenderableModelPath": f"{target_root}/{selected_model}"} if selected_model else {}),
-        "expectedAssetPaths": [f"{target_root}/{path}" for path in expected_assets],
-        "expectedAssetPathCount": len(expected_assets),
-        "expectedAssetPathsComplete": expected_assets_complete,
-        **({"riskFacts": risk_facts} if risk_facts is not None else {}),
+        **loose_outfit_inventory(target_root, source_paths, complete=expected_assets_complete),
         "dependencyPreflight": dependency_preflight,
         "writeTarget": "vrcforge_import_outfit_package" if ready else "",
         "steps": [
-            step("inspect", "read", "vrcforge_inspect_outfit_package", "Inspect loose prefab/material/texture paths without returning file contents."),
+            step("inspect", "read", "vrcforge_inspect_outfit_package", "Inspect loose outfit files without returning file contents."),
             step("dependency_preflight", "read", "vrcforge_plan_outfit_import", "Check shader/addon dependency hints before copying loose outfit assets."),
             step(
                 "dependency_repair",
@@ -825,6 +792,48 @@ def build_loose_prefab_plan(
         ],
         "warnings": plan_warnings,
     }
+
+
+def loose_outfit_inventory(
+    target_root: str, paths: list[str], *, complete: bool, target_absence_checked: bool = False,
+) -> dict[str, Any]:
+    code_payload_paths = [
+        path for path in paths
+        if Path(path).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES
+    ]
+    inventory: dict[str, Any] = {
+        "expectedAssetPaths": [f"{target_root}/{path}" for path in paths],
+        "expectedAssetPathCount": len(paths),
+        "expectedAssetPathsComplete": complete,
+    }
+    if code_payload_paths:
+        # A loose copy is followed by AssetDatabase.Refresh.  Code-related
+        # files can compile and run editor callbacks during that refresh, so
+        # the approved checkpoint must cover the whole Unity project.
+        inventory["riskFacts"] = {
+            "schema": "vrcforge.outfit_import_risk_facts.v1",
+            "pathnameEvidenceComplete": complete,
+            "pathnameCount": len(paths),
+            "unsafePathnameCount": 0,
+            "codePayloadCount": len(code_payload_paths),
+            "codePayloadPaths": code_payload_paths,
+            "codeBearingPackage": True,
+            "fullProjectCheckpointRequired": True,
+            "checkpointScope": "full_project",
+            "automaticCodeExecutionPlanned": False,
+            "projectSettingsPathCount": 0,
+            "packagesPathCount": 0,
+            "unsupportedProjectPathCount": 0,
+            "targetAbsenceChecked": target_absence_checked,
+            "existingTargetPathCount": 0,
+            "existingTargetPaths": [],
+            "deleteRequested": False,
+            "importQueueCount": 0,
+            "mediumEligible": False,
+            "recommendedRiskLevel": "high",
+            "reasonCodes": ["code_bearing_package_requires_full_project_checkpoint"],
+        }
+    return inventory
 
 
 def build_manual_review_plan(
