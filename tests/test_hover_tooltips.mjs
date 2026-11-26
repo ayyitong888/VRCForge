@@ -6,8 +6,24 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import postcss from "postcss";
 import tailwindcss from "tailwindcss";
+import ts from "typescript";
 
 const root = resolve(import.meta.dirname, "..");
+const nativeTitles = [];
+for (const file of ts.sys.readDirectory(resolve(root, "src"), [".tsx", ".jsx"])) {
+ const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+ const visit = (node) => {
+  if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))
+      && /^[a-z][\w-]*$/.test(node.tagName.getText(source))
+      && node.attributes.properties.some(attr => ts.isJsxAttribute(attr) && attr.name.getText(source) === "title")) {
+    nativeTitles.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
+  }
+  ts.forEachChild(node, visit);
+ };
+ visit(source);
+}
+assert.deepEqual(nativeTitles, [], "HTML and SVG elements use app tooltips instead of native title attributes");
+
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const bundle = await build({ stdin: {resolveDir:root,loader:"tsx",contents:`

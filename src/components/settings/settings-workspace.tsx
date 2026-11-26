@@ -685,7 +685,7 @@ export function SettingsWorkspace({
               <Sparkles className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>{t("settings.inputPredictionModel")}</span>
               <Badge tone={inputPredictionModel ? "ok" : "muted"} className="h-6 min-w-0 max-w-full">
-                <span className="truncate" title={inputPredictionModel || undefined}>
+                  <span className="truncate" data-app-tooltip={inputPredictionModel || undefined}>
                   {inputPredictionModel || t("settings.inputPredictionModelDefault")}
                 </span>
               </Badge>
