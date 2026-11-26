@@ -1448,11 +1448,6 @@ namespace VRCForge.Editor
                 && metadata["io.vrcforge/asyncWrite"].Type == JTokenType.Boolean
                 && metadata["io.vrcforge/asyncWrite"].Value<bool>()
                 && (lane == InvocationLane.ApprovedWrite || lane == InvocationLane.ExternalMcpWrite);
-            if (!asyncWrite && (lane == InvocationLane.ApprovedWrite || lane == InvocationLane.ExternalMcpWrite)
-                && !UnityAsyncJobRegistry.McpWriteReceiptsReady)
-            {
-                return ToolError("write_receipt_unavailable", "The Unity write receipt journal could not be restored. Restore journal access and restart the Core before submitting a new write.", modern, true);
-            }
             return QueueInvocation(toolName, arguments, executionContext, lane, client, requestSessionToken, modern, asyncWrite);
         }
 
@@ -1967,6 +1962,7 @@ namespace VRCForge.Editor
                 pending.Completion.Set();
                 return;
             }
+            var writeHandlerStarted = false;
             try
             {
                 var descriptor = FindTool(pending.ToolName);
@@ -1984,6 +1980,8 @@ namespace VRCForge.Editor
                     QueueMcpWriteExecution(pending);
                     return;
                 }
+                writeHandlerStarted = pending.Lane == InvocationLane.ApprovedWrite
+                    || pending.Lane == InvocationLane.ExternalMcpWrite;
                 var result = descriptor.Handler.Invoke(null, new object[] { pending.Arguments });
                 pending.Response = ToolResult(result, pending.Modern);
             }
@@ -1998,6 +1996,8 @@ namespace VRCForge.Editor
             }
             finally
             {
+                if (writeHandlerStarted)
+                    UnityAsyncJobRegistry.AttachMcpWriteRestoreWarning(pending.Response);
                 Volatile.Write(ref pending.State, 2);
                 pending.Completion.Set();
             }

@@ -52,11 +52,33 @@ class Probe {
             }
             var job = UnityAsyncJobRegistry.Create("other", root, new JObject(), null, TimeSpan.FromMinutes(1));
             Check(job != null, "a failed receipt restore disabled regular jobs");
-            try {
-                UnityAsyncJobRegistry.CreateMcpWrite("write", "must-not-run", root);
-                throw new Exception("write admitted without all original execution IDs loaded");
-            } catch (IOException) { }
-            Check(UnityAsyncJobRegistry.ReadMcpWriteSnapshot("must-not-run") == null, "unpersisted write was admitted");
+            var first = UnityAsyncJobRegistry.CreateMcpWrite("write", "after-recovery", root);
+            var firstId = (string)first["jobId"];
+            UnityAsyncJobRegistry.MarkRunning(firstId);
+            UnityAsyncJobRegistry.CompleteMcpWrite(firstId, new JObject
+            {
+                ["isError"] = false,
+                ["structuredContent"] = new JObject { ["result"] = 99 },
+            });
+            var done = UnityAsyncJobRegistry.ReadMcpWriteSnapshot("after-recovery");
+            Check((string)done["status"] == "done" && (int)done["result"]["structuredContent"]["result"] == 99,
+                "new write lost its known result after failed journal restoration");
+            var notes = done["result"]["structuredContent"]["journalWarnings"].Values<string>().ToArray();
+            Check(notes.Any(note => note.Contains("previous write receipts could not be restored")),
+                "first new write did not disclose journal restoration failure");
+            if (mode == "unreadable-receipt") {
+                Check(File.Exists(Path.Combine(receipts, firstId + ".json")), "new write did not persist");
+                var second = UnityAsyncJobRegistry.CreateMcpWrite("write", "second-after-recovery", root);
+                UnityAsyncJobRegistry.MarkRunning((string)second["jobId"]);
+                UnityAsyncJobRegistry.CompleteMcpWrite((string)second["jobId"],
+                    new JObject { ["structuredContent"] = new JObject() });
+                Check(UnityAsyncJobRegistry.ReadMcpWriteSnapshot("second-after-recovery")
+                    ["result"]["structuredContent"]["journalWarnings"] == null,
+                    "one-shot restore warning leaked into subsequent writes");
+            } else {
+                Check(notes.Any(note => note.Contains("only in this Editor session")),
+                    "unavailable storage must disclose session-only receipt persistence");
+            }
         } else if (mode == "failed-save") {
             var receipt = UnityAsyncJobRegistry.CreateMcpWrite("write", "exec-failure", root);
             var id = (string)receipt["jobId"];
@@ -163,7 +185,7 @@ def test_completed_and_interrupted_receipts_survive_editor_process_restart(tmp_p
 
 
 @pytest.mark.parametrize("mode", ["directory-unavailable", "unreadable-receipt"])
-def test_mcp_receipt_restore_failure_leaves_known_reads_available_and_refuses_writes(
+def test_mcp_receipt_restore_failure_keeps_reads_and_accepts_new_writes_with_warning(
     tmp_path, compiled_receipt_probe, mode,
 ):
     if mode == "unreadable-receipt":
@@ -171,7 +193,23 @@ def test_mcp_receipt_restore_failure_leaves_known_reads_available_and_refuses_wr
         job_id = (tmp_path / "interrupted-job").read_text()
         receipt = tmp_path / "Library" / "VRCForge" / "WriteReceipts" / f"{job_id}.json"
         receipt.write_text("damaged receipt with a missing execution ID", encoding="utf-8")
+        malformed_id = receipt.parent / "928e9605812942dc8ecf18c18e40400b.json"
+        malformed_id.write_text(json.dumps({
+            "schema": "vrcforge.async-job.v1",
+            "job_id": malformed_id.stem,
+            "status": "queued",
+            "operation": {"kind": "mcp_write", "execution_id": {"malformed": True}},
+        }), encoding="utf-8")
     compiled_receipt_probe(mode, tmp_path)
+    if mode == "unreadable-receipt":
+        assert not receipt.exists()
+        preserved = list(receipt.parent.glob(f"{receipt.name}.*.unreadable"))
+        assert len(preserved) == 1
+        assert preserved[0].read_bytes() == b"damaged receipt with a missing execution ID"
+        assert not malformed_id.exists()
+        preserved_id = list(receipt.parent.glob(f"{malformed_id.name}.*.unreadable"))
+        assert len(preserved_id) == 1
+        assert json.loads(preserved_id[0].read_text(encoding="utf-8"))["operation"]["execution_id"] == {"malformed": True}
 
 
 def test_live_mcp_job_transitions_use_memory_and_still_persist(tmp_path, compiled_receipt_probe):

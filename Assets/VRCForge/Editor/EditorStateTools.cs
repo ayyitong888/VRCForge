@@ -397,16 +397,17 @@ namespace VRCForge.Editor
         private static readonly object Sync = new object();
         private static readonly Dictionary<string, JObject> McpWriteSnapshots = new Dictionary<string, JObject>(StringComparer.Ordinal);
         private static readonly Dictionary<string, JObject> McpWriteJobs = new Dictionary<string, JObject>(StringComparer.Ordinal);
+        private const string McpWriteRestoreWarning =
+            "Some previous write receipts could not be restored.";
+        private const string McpWriteMemoryWarning =
+            "Write receipts are available only in this Editor session because the journal directory was unavailable at startup.";
         private static string mcpWriteReceiptDirectory;
+        private static bool mcpWriteRestoreWarningPending;
+        private static bool mcpWriteReceiptMemoryOnly;
 
         static UnityAsyncJobRegistry()
         {
             Sweep(DateTime.UtcNow);
-        }
-
-        internal static bool McpWriteReceiptsReady
-        {
-            get { lock (Sync) return mcpWriteReceiptDirectory != null; }
         }
 
         internal static void RestoreMcpWriteReceipts(string projectPath)
@@ -417,29 +418,39 @@ namespace VRCForge.Editor
                 var directory = Path.Combine(projectPath, "Library", "VRCForge", "WriteReceipts");
                 McpWriteSnapshots.Clear();
                 McpWriteJobs.Clear();
-                var complete = true;
+                var unavailable = new List<string>();
                 try
                 {
                     Directory.CreateDirectory(directory);
-                    foreach (var path in Directory.EnumerateFiles(directory, "*.json"))
+                    foreach (var path in Directory.EnumerateFiles(directory, "*.json").ToArray())
                     {
                         var jobId = Path.GetFileNameWithoutExtension(path);
-                        if (!IsValidJobId(jobId)) continue;
-                        JObject record;
-                        try { record = ParseRecord(File.ReadAllText(path), jobId); }
+                        JObject record = null;
+                        try
+                        {
+                            if (IsValidJobId(jobId))
+                                record = ParseRecord(File.ReadAllText(path), jobId);
+                        }
                         catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
                         {
-                            complete = false;
-                            continue;
+                            // Try to move the unreadable file aside below.
                         }
                         var executionId = record == null ? null : McpWriteExecutionId(record);
-                        if (string.IsNullOrEmpty(executionId))
+                        if (string.IsNullOrWhiteSpace(executionId))
                         {
-                            complete = false;
+                            try
+                            {
+                                var quarantined = path + "." + Guid.NewGuid().ToString("N") + ".unreadable";
+                                File.Move(path, quarantined);
+                                unavailable.Add(Path.GetFileName(path) + " moved aside");
+                            }
+                            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+                            {
+                                unavailable.Add(Path.GetFileName(path) + " could not be moved (" + exception.GetType().Name + ")");
+                            }
                             continue;
                         }
-                        // The interrupted receipt remains on disk; every fresh
-                        // Editor can reconstruct this unknown result from it.
+                        // Keep interrupted receipts on disk and project their uncertainty.
                         if (!IsTerminal(record.Value<string>("status")))
                             MarkMcpWriteUnknown(record, "editor_restarted", "The Editor restarted before the write result was persisted; execution state is unknown.");
                         CacheMcpWriteReceipt(record, executionId, jobId);
@@ -447,14 +458,37 @@ namespace VRCForge.Editor
                 }
                 catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
                 {
-                    complete = false;
+                    mcpWriteReceiptMemoryOnly = true;
+                    unavailable.Add("journal directory unavailable (" + exception.GetType().Name + ")");
                 }
 
-                if (complete)
-                    mcpWriteReceiptDirectory = directory;
-                else
-                    Debug.LogWarning("[VRCForge MCP] Some write receipts could not be restored. Existing readable receipts remain available; new managed writes are disabled until the journal can be restored.");
+                mcpWriteReceiptDirectory = directory;
+                mcpWriteRestoreWarningPending = unavailable.Count != 0;
+                if (mcpWriteRestoreWarningPending)
+                    Debug.LogWarning("[VRCForge MCP] " + McpWriteRestoreWarning + " "
+                        + string.Join(", ", unavailable) + ".");
             }
+        }
+
+        internal static void AttachMcpWriteRestoreWarning(JObject envelope)
+        {
+            lock (Sync)
+            {
+                if (!mcpWriteRestoreWarningPending) return;
+                AppendMcpWriteWarnings(envelope, new JArray(McpWriteRestoreWarning));
+                mcpWriteRestoreWarningPending = false;
+            }
+        }
+
+        private static void AppendMcpWriteWarnings(JObject envelope, JArray warnings)
+        {
+            if (!(envelope["structuredContent"] is JObject content) || warnings.Count == 0) return;
+            content["journalWarnings"] = warnings.DeepClone();
+            envelope["content"] = new JArray(new JObject
+            {
+                ["type"] = "text",
+                ["text"] = content.ToString(Newtonsoft.Json.Formatting.None),
+            });
         }
 
         internal static JObject CreateMcpWrite(string toolName, string executionId, string projectPath)
@@ -463,7 +497,7 @@ namespace VRCForge.Editor
             lock (Sync)
             {
                 if (McpWriteSnapshots.TryGetValue(executionId, out var existing)) return PublicMcpWriteSnapshot(existing);
-                if (mcpWriteReceiptDirectory == null) throw new IOException("The Unity write receipt journal could not be restored.");
+                if (mcpWriteReceiptDirectory == null) throw new IOException("The Unity write receipt journal has not been initialized.");
                 var jobId = Guid.NewGuid().ToString("N").ToLowerInvariant();
                 var now = DateTime.UtcNow;
                 var record = new JObject
@@ -485,7 +519,12 @@ namespace VRCForge.Editor
                         ["execution_id"] = executionId,
                     },
                 };
+                var warnings = new JArray();
+                if (mcpWriteRestoreWarningPending) warnings.Add(McpWriteRestoreWarning);
+                if (mcpWriteReceiptMemoryOnly) warnings.Add(McpWriteMemoryWarning);
+                if (warnings.Count != 0) record["journal_warnings"] = warnings;
                 SaveRecordLocked(record);
+                mcpWriteRestoreWarningPending = false;
                 return PublicMcpWriteSnapshot(record);
             }
         }
@@ -827,8 +866,11 @@ namespace VRCForge.Editor
             var executionId = McpWriteExecutionId(record);
             if (!string.IsNullOrEmpty(executionId))
             {
-                VRCForgeMcpCoreServer.WriteJsonAtomically(
-                    Path.Combine(mcpWriteReceiptDirectory, jobId + ".json"), record);
+                if (!mcpWriteReceiptMemoryOnly)
+                {
+                    VRCForgeMcpCoreServer.WriteJsonAtomically(
+                        Path.Combine(mcpWriteReceiptDirectory, jobId + ".json"), record);
+                }
                 CacheMcpWriteReceipt(record, executionId, jobId);
                 return;
             }
@@ -844,8 +886,11 @@ namespace VRCForge.Editor
         private static string McpWriteExecutionId(JObject record)
         {
             var operation = record["operation"] as JObject;
-            return string.Equals((string)operation?["kind"], "mcp_write", StringComparison.Ordinal)
-                ? (string)operation["execution_id"] : null;
+            var kind = operation?["kind"];
+            var executionId = operation?["execution_id"];
+            return kind?.Type == JTokenType.String && (string)kind == "mcp_write"
+                && executionId?.Type == JTokenType.String
+                ? (string)executionId : null;
         }
 
         private static JObject PublicMcpWriteSnapshot(JObject record)
@@ -869,7 +914,9 @@ namespace VRCForge.Editor
         private static JToken PublicWriteResult(JObject record)
         {
             var result = record["after"]?.DeepClone() ?? JValue.CreateNull();
-            if (!(result is JObject envelope) || envelope["isError"]?.Type != JTokenType.Boolean
+            if (!(result is JObject envelope)) return result;
+            if (record["journal_warnings"] is JArray warnings) AppendMcpWriteWarnings(envelope, warnings);
+            if (envelope["isError"]?.Type != JTokenType.Boolean
                 || !(bool)envelope["isError"] || !(envelope["structuredContent"] is JObject failure)
                 || failure["next"] != null) return result;
             ToolFailureGuidance.Attach(failure, (string)failure["error"] ?? "The Unity tool failed.", failure["data"] as JObject);
