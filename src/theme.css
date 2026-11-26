@@ -4,10 +4,10 @@
     z-index: 110;
     max-width: min(24rem, calc(100vw - 16px));
     padding: 5px 8px;
-    border: 1px solid #ffffff24;
+    border: 1px solid hsl(var(--border));
     border-radius: 6px;
-    background: #27272b;
-    color: #fbfbfd;
+    background: hsl(var(--popover));
+    color: hsl(var(--popover-foreground));
     font-size: 12px;
     line-height: 1.4;
     overflow-wrap: anywhere;
@@ -81,6 +81,10 @@
   }
 
   :root {
+    --popover: var(--card);
+    --popover-foreground: var(--card-foreground);
+    --dark-background: 218.18 26.83% 8.04%;
+    --tour-overlay: hsl(var(--dark-background));
     --background: 210 40% 98%;
     --foreground: 223 26% 13%;
     --card: 0 0% 100%;
@@ -103,7 +107,8 @@
 
   html[data-theme="dark"],
   .dark {
-    --background: 218.18 26.83% 8.04%;
+    --background: var(--dark-background);
+    --tour-overlay: hsl(var(--background));
     --foreground: 220 35% 96%;
     --card: 229 22% 13%;
     --card-foreground: 220 35% 96%;

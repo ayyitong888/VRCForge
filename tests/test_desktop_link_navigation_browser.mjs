@@ -75,6 +75,14 @@ try {
   const tooltip = page.locator(".app-tooltip[role=tooltip]");
   await tooltip.waitFor();
   assert.equal(await tooltip.textContent(), origin + "/reference");
+  assert.equal(await tooltip.evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "hsl(var(--popover))";
+    document.body.append(probe);
+    const matches = getComputedStyle(element).backgroundColor === getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return matches;
+  }), true);
   await link.evaluate(node => node.click());
   assert.deepEqual(await page.evaluate(() => window.calls), [], "a synthetic click cannot open the external browser");
   for (const options of [{}, { button: "middle" }, { modifiers: ["Control"] }]) await link.click(options);

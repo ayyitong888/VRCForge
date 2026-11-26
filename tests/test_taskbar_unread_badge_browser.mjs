@@ -32,12 +32,15 @@ mockIPC((command, args) => {
   }
   if (command === 'plugin:image|new') {
     if (args.rgba.length !== 32*32*4 || args.width !== 32 || args.height !== 32) throw Error('Invalid overlay bitmap');
-    icons.set(++rid, label);
+    const pixel = (8 * 32 + 8) * 4;
+    icons.set(++rid, { label, color: Array.from(args.rgba.slice(pixel, pixel + 4)).join(',') });
     return rid;
   }
   if (command === 'plugin:window|set_overlay_icon') {
     if (args.label !== 'main') throw Error('Wrong window');
-    window.badge = args.value === undefined ? '' : icons.get(args.value);
+    const icon = icons.get(args.value);
+    window.badge = icon?.label ?? '';
+    window.badgeColor = icon?.color;
   }
   if (command === 'plugin:resources|close') icons.delete(args.rid);
 });
@@ -68,7 +71,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);
 const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || 'msedge' });
 try {
   const page = await browser.newPage({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
-  await page.route('http://127.0.0.1/**', (route) => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await page.route('http://127.0.0.1/**', (route) => route.fulfill({ contentType: 'text/html', body: '<style>:root { --primary: 0 100% 50%; --primary-foreground: 0 0% 100%; } :root.dark { --primary: 120 100% 50%; }</style><div id="root"></div>' }));
   await page.goto('http://127.0.0.1');
   await page.addScriptTag({ type: 'module', content: bundle.outputFiles[0].text });
   const expectBadge = (value) => page.waitForFunction((label) => window.badge === label, value);
@@ -84,6 +87,9 @@ try {
     setDeliveries([delivery, { ...delivery }]); // Overlap while acknowledging a different chat.
   });
   await expectBadge('2');
+  assert.equal(await page.evaluate(() => window.badgeColor), '255,0,0,255');
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await page.waitForFunction(() => window.badge === '2' && window.badgeColor === '0,255,0,255');
   assert.deepEqual(await page.evaluate(() => window.fixture.sessions.chats.map((chat) => chat.lastViewedAt ?? null)), [null, null]);
   await page.evaluate(() => window.focusChatWindow());
   await expectBadge('1');
@@ -106,7 +112,7 @@ try {
     setApprovals([external, {...external}, { id:'old', status:'rejected' }]);
     setQuestions([
       { questionId:'blocking', sessionId:'b', status:'pending', needsUserAction:true },
-      { questionId:'optional', sessionId:'a', status:'pending', needsUserAction:false },
+      { questionId:'runtime-loop', sessionId:'a', status:'pending', sourceTool:'runtime_tool_loop' },
     ]);
     setDeliveries([{ deliveryId:'waiting', chatId:'b', approvalId:external.id }]);
   });

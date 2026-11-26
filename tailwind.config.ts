@@ -36,8 +36,8 @@ export default {
           foreground: "hsl(var(--card-foreground))",
         },
         popover: {
-          DEFAULT: "hsl(var(--card))",
-          foreground: "hsl(var(--card-foreground))",
+          DEFAULT: "hsl(var(--popover))",
+          foreground: "hsl(var(--popover-foreground))",
         },
         accent: "hsl(var(--muted))",
         sidebar: "hsl(var(--sidebar))",

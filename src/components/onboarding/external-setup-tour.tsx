@@ -89,7 +89,7 @@ export function ExternalSetupTour({ open, onReturn, gatewayEnabled = false }: Ex
       steps: steps(),
       // Client selection can replace the target before a highlight transition ends.
       animate: false,
-      overlayColor: "#05070d",
+      overlayColor: getComputedStyle(document.documentElement).getPropertyValue("--tour-overlay").trim(),
       overlayOpacity: 0.62,
       smoothScroll: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       allowClose: true,

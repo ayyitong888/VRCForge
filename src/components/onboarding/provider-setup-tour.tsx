@@ -89,7 +89,7 @@ export function ProviderSetupTour({ open, onReturn }: ProviderSetupTourProps) {
     const tour = driver({
       steps,
       animate: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-      overlayColor: "#05070d",
+      overlayColor: getComputedStyle(document.documentElement).getPropertyValue("--tour-overlay").trim(),
       overlayOpacity: 0.62,
       smoothScroll: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       allowClose: true,
