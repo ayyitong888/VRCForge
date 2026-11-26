@@ -1999,6 +1999,27 @@ class WindowsDesktopController:
         return None
 
     def _screenshot(self, params: dict[str, Any], action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
+        """Capture only while the broker-owned approval lease is held.
+
+        The lease is intentionally a context manager rather than a boolean
+        callback.  The broker can therefore serialize the pending-confirmation
+        check with the complete capture, including artifact creation, instead
+        of leaving a check-then-capture race between worker threads.
+        """
+        guard = action.get("_captureGuard")
+        if guard is None:
+            return self._capture_screenshot(params, action, cancel_check)
+        if not callable(guard):
+            raise DesktopExecutorError("Screenshot capture approval guard is invalid.")
+        lease = guard()
+        if lease is None or lease is False:
+            raise DesktopExecutorError("Screenshot capture is blocked while user confirmation is pending.")
+        if not hasattr(lease, "__enter__") or not hasattr(lease, "__exit__"):
+            raise DesktopExecutorError("Screenshot capture approval guard must return a context manager.")
+        with lease:
+            return self._capture_screenshot(params, action, cancel_check)
+
+    def _capture_screenshot(self, params: dict[str, Any], action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         hwnd = 0
         window: dict[str, Any] | None = None

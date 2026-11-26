@@ -273,6 +273,47 @@ class DesktopExecutorTests(unittest.TestCase):
         with self.assertRaisesRegex(DesktopExecutorError, "restore it with focus_window"):
             controller._screenshot({"windowHandle": 42}, {}, lambda: False)
 
+    def test_screenshot_capture_requires_a_broker_lease_when_guard_is_present(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        controller._capture_screenshot = lambda *_args: (_ for _ in ()).throw(
+            AssertionError("the capture implementation must not be entered")
+        )
+        with self.assertRaisesRegex(DesktopExecutorError, "blocked while user confirmation is pending"):
+            controller._screenshot(
+                {"windowHandle": 42},
+                {"_captureGuard": lambda: None},
+                lambda: False,
+            )
+
+    def test_window_state_implicit_screenshot_holds_the_broker_lease(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        entered = []
+
+        class Lease:
+            def __enter__(self):
+                entered.append("enter")
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                entered.append("exit")
+                return False
+
+        controller._resolve_read_window = lambda _params: {
+            "windowHandle": 42,
+            "rect": {"left": 0, "top": 0, "width": 10, "height": 10},
+        }
+        controller._capture_screenshot = lambda *_args: (
+            entered.append("capture")
+            or {"operation": "screenshot", "artifactRelativePath": "desktop-captures/frame.png"}
+        )
+        result = controller._window_state(
+            {"windowHandle": 42, "includeScreenshot": True},
+            {"_captureGuard": lambda: Lease()},
+            lambda: False,
+        )
+        self.assertEqual(result["operation"], "window_state")
+        self.assertEqual(entered, ["enter", "capture", "exit"])
+
     def test_uac_on_the_regular_desktop_is_also_blocked(self) -> None:
         controller = object.__new__(WindowsDesktopController)
         def process_id(_hwnd, pid):

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ctypes
+from contextlib import AbstractContextManager
+import ntpath
 import os
 import sys
 import threading
@@ -42,6 +44,8 @@ class DesktopActionBrokerPort(Protocol):
     def authorize_application(self, action: dict[str, Any], app: str, cancelled: Callable[[], bool]) -> None: ...
 
     def checkpoint_input(self, action: dict[str, Any]) -> str: ...
+
+    def desktop_capture_lease(self, action_id: str = "") -> AbstractContextManager[None]: ...
 
     def request_desktop_action_cancel(
         self,
@@ -220,23 +224,35 @@ class EmbeddedDesktopWorker:
         status = "completed"
         result: dict[str, Any] = {}
         error = ""
+        overlay = self._activity_overlay
         try:
             if self._controller is None:
                 raise DesktopExecutorError("Desktop controller is not initialized.")
-            if self._activity_overlay is not None:
+            if overlay is not None:
                 action_params = action.get("params") or {}
                 visual_theme = str(action_params.get("_visualTheme") or "light")
                 visual_accent = str(action_params.get("_visualAccent") or "")
-                self._activity_overlay.show(
+                overlay.show(
                     lambda: self._cancel_from_overlay(action),
                     theme=visual_theme,
                     accent=visual_accent,
                     appearance=action_params.get("_visualAppearance"),
                 )
+                overlay.update(state="running")
             native_action = dict(action)
             if isinstance(self._controller, WindowsDesktopController):
                 native_action["_authorizeApplication"] = self.broker.authorize_application
                 native_action["_checkpointInput"] = self.broker.checkpoint_input
+                native_action["_captureGuard"] = lambda: self.broker.desktop_capture_lease(action_id)
+                if overlay is not None:
+                    def handoff(app: str, resume: Callable[[], None] | None) -> None:
+                        overlay.update(
+                            state="waiting_for_user" if resume is not None else "running",
+                            app_name=ntpath.splitext(ntpath.basename(app))[0],
+                            confirm_callback=resume,
+                        )
+
+                    native_action["_desktopActivityHandoff"] = handoff
             result = self._controller.execute(
                 native_action,
                 lambda: self._stop_event.is_set() or self.broker.desktop_action_cancel_requested(action_id),
@@ -267,8 +283,11 @@ class EmbeddedDesktopWorker:
             with self._state_lock:
                 self._last_error = str(exc)
         finally:
-            if self._activity_overlay is not None:
-                self._activity_overlay.hide()
+            if overlay is not None:
+                if status == "completed":
+                    overlay.update(state="completed", steps=int(result.get("stepCount") or 1))
+                else:
+                    overlay.update(state="error", step_label=error)
             with self._state_lock:
                 self._current_action_id = ""
             self._notify_changed()

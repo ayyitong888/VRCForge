@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from agent_gateway import AgentGateway, AgentGatewayError
+from desktop_executor import DesktopActionCancelled, DesktopExecutorError
 from desktop_worker import DesktopActionBrokerError
 
 
@@ -73,6 +74,77 @@ def test_decision_returns_before_worker_consumes_prompt(tmp_path):
             with owner._desktop_action_condition:
                 owner._app_prompts.pop("id", None)
                 owner._desktop_action_condition.notify_all()
+
+
+@pytest.mark.parametrize("pending", ["application", "desktop"])
+def test_desktop_capture_lease_rejects_pending_confirmation(tmp_path, pending):
+    owner = _enabled_gateway(tmp_path).desktop
+    if pending == "application":
+        owner._app_prompts["pending"] = {"app": "Editor"}
+    else:
+        owner._unity_confirmation = ("pending", object())
+    with pytest.raises(DesktopExecutorError, match="blocked while user confirmation is pending"):
+        with owner.desktop_capture_lease("pending"):
+            raise AssertionError("capture lease must not open")
+
+
+def test_desktop_capture_lease_rejects_cancelled_action(tmp_path, monkeypatch):
+    owner = _enabled_gateway(tmp_path).desktop
+    monkeypatch.setattr(owner, "desktop_action_cancel_requested", lambda _action_id: True)
+    with pytest.raises(DesktopActionCancelled, match="User stopped Computer Use"):
+        with owner.desktop_capture_lease("cancelled"):
+            raise AssertionError("capture lease must not open")
+
+
+def test_desktop_confirmation_blocks_direct_and_compound_capture_without_overlay(tmp_path):
+    from dataclasses import replace
+
+    owner = _enabled_gateway(tmp_path).desktop
+    captured = []
+    owner._ports = replace(
+        owner._ports, has_tool=lambda _: True, call_tool=lambda *args: captured.append(args) or {"ok": True},
+    )
+    owner.show_unity_desktop_confirmation("review", "Confirm input", lambda _: None)
+    try:
+        direct = owner.request_desktop_action({"action": "screenshot"})
+        assert direct["status"] == "failed"
+        assert "user confirmation" in direct["error"]
+        with pytest.raises(RuntimeError, match="user confirmation"):
+            owner.request_desktop_action({"action": "computer_use", "params": {
+                "operation": "sequence", "steps": [{"operation": "window_state"}],
+            }})
+        assert captured == []
+    finally:
+        assert owner.dismiss_unity_desktop_confirmation("review")
+    assert owner.request_desktop_action({"action": "screenshot"})["status"] == "executed"
+    assert len(captured) == 1
+
+
+def test_application_permission_handoff_can_resume_once_and_is_cleared(tmp_path):
+    owner = _enabled_gateway(tmp_path).desktop
+    handoff_events = []
+    resume = {}
+
+    def handoff(app, callback):
+        handoff_events.append((app, callback is None))
+        if callback is not None:
+            resume["callback"] = callback
+
+    action = {
+        "actionId": "handoff",
+        "sessionId": "chat",
+        "turnId": "turn",
+        "_desktopActivityHandoff": handoff,
+    }
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(owner.authorize_application, action, r"C:\\Fixture\\Editor.exe", lambda: False)
+        with owner._desktop_action_condition:
+            assert owner._desktop_action_condition.wait_for(
+                lambda: owner.pending_application("handoff") is not None, timeout=3
+            )
+        resume["callback"]()
+        result.result(timeout=3)
+    assert handoff_events == [(r"C:\\Fixture\\Editor.exe", False), (r"C:\\Fixture\\Editor.exe", True)]
 
 
 @pytest.mark.parametrize("direct_stop", [True, False])

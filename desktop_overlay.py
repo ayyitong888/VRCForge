@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import threading
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -21,6 +22,7 @@ from desktop_overlay_visuals import (
 
 
 _activity_window_handles: set[int] = set()
+_UNCHANGED = object()
 
 
 def is_activity_window(handle: int) -> bool:
@@ -124,6 +126,28 @@ class _LayeredSurface:
     bits: int
 
 
+def _activity_frame(state: str, elapsed: float, moving: bool, dark: bool) -> tuple[float, float, int | None]:
+    """Return glow strength, pill opacity, and milliseconds to the next frame."""
+    if state == "starting":
+        strength = 0.12 * min(1, elapsed / 0.22) if moving else 0.12
+        return strength, 1, 32 if moving and elapsed < 0.22 else None
+    if state == "running":
+        if not moving:
+            return 0.16, 1, None
+        wave = (1 - math.cos(elapsed * math.tau / 3.6)) / 2
+        return 0.14 + (0.08 if dark else 0.02) * wave, 1, 100
+    if state == "waiting_for_user":
+        return 0.20, 1, None
+    dwell, glow_duration, peak = (1.4, 0.30, 0.16) if state == "completed" else (3.5, 0.40, 0.18)
+    glow = peak * max(0, 1 - elapsed / glow_duration) if moving else 0
+    if elapsed < dwell:
+        next_frame = 32 if glow else max(1, math.ceil((dwell - elapsed) * 1000))
+        return glow, 1, next_frame
+    if moving and elapsed < dwell + 0.12:
+        return 0, 1 - (elapsed - dwell) / 0.12, 32
+    return 0, 0, None
+
+
 class WindowsDesktopActivityOverlay:
     WS_POPUP = 0x80000000
     WS_EX_TOPMOST = 0x00000008
@@ -139,6 +163,7 @@ class WindowsDesktopActivityOverlay:
     SWP_NOACTIVATE = 0x0010
     SWP_FRAMECHANGED = 0x0020
     SWP_SHOWWINDOW = 0x0040
+    SW_HIDE = 0
     SW_SHOWNOACTIVATE = 4
     GWL_EXSTYLE = -20
     WM_LBUTTONUP = 0x0202
@@ -159,7 +184,6 @@ class WindowsDesktopActivityOverlay:
     HOTKEY_ID = 0x5646
     CONFIRM_HOTKEY_ID = 0x5648
     PULSE_TIMER_ID = 0x5647
-    PULSE_INTERVAL_MS = 250
     SPI_GETCLIENTAREAANIMATION = 0x1042
     WDA_MONITOR = 0x00000001
     WDA_EXCLUDEFROMCAPTURE = 0x00000011
@@ -182,6 +206,7 @@ class WindowsDesktopActivityOverlay:
         self._windows: list[int] = []
         self._surfaces: list[_LayeredSurface] = []
         self._banner_hwnd = 0
+        self._glow_hwnd = 0
         self._ready = threading.Event()
         self._error = ""
         self._cancel_callback: Callable[[], None] | None = None
@@ -194,9 +219,16 @@ class WindowsDesktopActivityOverlay:
         self._geometry: DesktopOverlayGeometry | None = None
         self._capture_affinity: dict[int, bool] = {}
         self._capture_affinity_errors: dict[int, tuple[int, int]] = {}
-        self._pulse_step = 0
         self._timer_id = 0
+        self._timer_interval = 0
         self._motion_enabled = True
+        self._state = "starting"
+        self._state_since = 0.0
+        self._app_name = ""
+        self._step_count = 0
+        self._visible = False
+        self._dismissed = False
+        self._glow_key: tuple[Any, ...] | None = None
         self._hotkey_available = False
         self._confirm_hotkey_available = False
         self._accent_custom = False
@@ -306,21 +338,29 @@ class WindowsDesktopActivityOverlay:
         accent: str = "",
         appearance: dict[str, str | float] | None = None,
         confirm_callback: Callable[[], None] | None = None,
+        app_name: str = "",
     ) -> None:
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return
             self._cancel_callback = cancel_callback
             self._confirm_callback = confirm_callback
             self._cancel_requested = False
             self._confirm_requested = False
             self._detail_override = str(message or "").strip()
+            self._app_name = app_name
+            self._step_count = 0
+            self._state = "waiting_for_user" if confirm_callback else "starting"
+            self._state_since = time.monotonic()
+            self._dismissed = False
             self._accent_custom = parse_overlay_accent(accent) is not None
             self._palette = resolve_desktop_overlay_palette(theme, accent=accent, appearance=appearance)
             self._error = ""
             self._ready.clear()
-            self._thread = threading.Thread(target=self._run, name="vrcforge-desktop-overlay", daemon=True)
-            self._thread.start()
+            if self._thread is not None and self._thread.is_alive():
+                if self._banner_hwnd:
+                    self._refresh()
+            else:
+                self._thread = threading.Thread(target=self._run, name="vrcforge-desktop-overlay", daemon=True)
+                self._thread.start()
         if not self._ready.wait(4.0):
             self.hide()
             raise DesktopOverlayError("Desktop activity overlay did not start in time.")
@@ -328,6 +368,38 @@ class WindowsDesktopActivityOverlay:
             error = self._error
             self.hide()
             raise DesktopOverlayError(error)
+
+    def update(
+        self,
+        *,
+        state: str,
+        app_name: str | None = None,
+        step_label: str | None = None,
+        steps: int | None = None,
+        confirm_callback: Callable[[], None] | None | object = _UNCHANGED,
+    ) -> None:
+        if state not in {"starting", "running", "waiting_for_user", "completed", "error"}:
+            raise ValueError(f"Invalid desktop activity state: {state!r}")
+        with self._lock:
+            if self._dismissed:
+                return
+            if state != self._state:
+                self._state = state
+                self._state_since = time.monotonic()
+            if app_name is not None:
+                self._app_name = app_name
+            if step_label is not None:
+                self._detail_override = step_label
+            if steps is not None:
+                self._step_count = steps
+            if confirm_callback is not _UNCHANGED:
+                self._confirm_callback = confirm_callback
+                self._confirm_requested = False
+            self._refresh()
+
+    def _refresh(self) -> None:
+        if self._banner_hwnd:
+            self.user32.PostMessageW(self._banner_hwnd, self.WM_REFRESH_PILL, 0, 0)
 
     def hide(self) -> None:
         with self._lock:
@@ -352,7 +424,8 @@ class WindowsDesktopActivityOverlay:
             affinity = list(self._capture_affinity.values())
             return {
                 "renderer": "win32-layered-pillow",
-                "visible": bool(thread and thread.is_alive() and self._banner_hwnd),
+                "visible": bool(thread and thread.is_alive() and self._visible),
+                "state": self._state,
                 "theme": self._palette.theme,
                 "accent": "#{0:02x}{1:02x}{2:02x}".format(*self._palette.accent),
                 "accentSource": "custom" if self._accent_custom else "theme",
@@ -361,7 +434,7 @@ class WindowsDesktopActivityOverlay:
                 "glowWindowCount": sum(surface.kind == "glow" for surface in self._surfaces),
                 "captureExcluded": bool(affinity) and all(affinity),
                 "fontFamily": "Segoe UI",
-                "pulseIntervalMs": self.PULSE_INTERVAL_MS if self._motion_enabled else 0,
+                "pulseIntervalMs": self._timer_interval if self._state == "running" else 0,
                 "motionEnabled": self._motion_enabled,
                 "hotkeyAvailable": self._hotkey_available,
                 "singleSurfaceStrategy": "native-for-embedded-bridge",
@@ -369,13 +442,18 @@ class WindowsDesktopActivityOverlay:
                 "confirmationMode": self._confirm_callback is not None,
                 "confirmHotkeyAvailable": self._confirm_hotkey_available,
                 "bannerSize": list(geometry.banner[2:]) if geometry else [],
-                "stopHitTargetSize": list(geometry.stop[2:]) if geometry else [],
-                "approveHitTargetSize": list(geometry.approve[2:]) if geometry and self._confirm_callback else [],
+                "stopHitTargetSize": list(geometry.stop[2:]) if geometry and geometry.stop else [],
+                "approveHitTargetSize": list(geometry.approve[2:]) if geometry and geometry.approve else [],
             }
 
     def _request_cancel(self) -> None:
         with self._lock:
             if self._cancel_requested:
+                return
+            if self._state == "completed":
+                return
+            if self._state == "error":
+                self._dismiss()
                 return
             self._cancel_requested = True
             callback = self._cancel_callback
@@ -400,7 +478,7 @@ class WindowsDesktopActivityOverlay:
     def _point_in_stop(self, x: int, y: int) -> bool:
         if self._geometry is None:
             return False
-        left, top, width, height = self._geometry.stop
+        left, top, width, height = self._geometry.stop or (0, 0, 0, 0)
         return left <= x < left + width and top <= y < top + height
 
     def _point_in_approve(self, x: int, y: int) -> bool:
@@ -411,8 +489,9 @@ class WindowsDesktopActivityOverlay:
 
     def _wnd_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
         try:
-            if message == self.WM_REFRESH_PILL and self._geometry is not None:
-                self._refresh_pill()
+            if message == self.WM_REFRESH_PILL and int(hwnd) == self._banner_hwnd:
+                self._render_activity()
+                self._ready.set()
                 return 0
             if message == self.WM_NCHITTEST:
                 if int(hwnd) != int(self._banner_hwnd):
@@ -434,7 +513,8 @@ class WindowsDesktopActivityOverlay:
                     self._request_cancel()
                 return 0
             if message == self.WM_TIMER and int(wparam) == int(self._timer_id):
-                self._pulse_glows()
+                with self._lock:
+                    self._render_frame()
                 return 0
             if message == self.WM_HOTKEY and int(wparam) == self.HOTKEY_ID:
                 self._request_cancel()
@@ -445,6 +525,8 @@ class WindowsDesktopActivityOverlay:
         except Exception as exc:  # noqa: BLE001 - user32 callbacks cannot propagate exceptions.
             with self._lock:
                 self._error = str(exc)
+            self._ready.set()
+            self.user32.PostThreadMessageW(self._thread_id, self.WM_QUIT, 0, 0)
         return int(self.user32.DefWindowProcW(hwnd, message, wparam, lparam))
 
     def _locale_name(self) -> str:
@@ -511,10 +593,18 @@ class WindowsDesktopActivityOverlay:
             )
         return int(hwnd)
 
-    def _create_layered_surface(self, hwnd: int, *, rect: tuple[int, int, int, int], pixels: bytes, kind: str) -> None:
+    def _surface(self, kind: str) -> _LayeredSurface | None:
+        return next((surface for surface in self._surfaces if surface.kind == kind), None)
+
+    def _draw_surface(self, hwnd: int, rect: tuple[int, int, int, int], pixels: bytes, kind: str) -> None:
         left, top, width, height = rect
         if len(pixels) != width * height * 4:
             raise DesktopOverlayError(f"Invalid {kind} pixel buffer size.")
+        old = self._surface(kind)
+        if old is not None and (old.width, old.height) == (width, height):
+            old.left, old.top = left, top
+            ctypes.memmove(old.bits, pixels, len(pixels))
+            return
         memory_dc = self.gdi32.CreateCompatibleDC(0)
         if not memory_dc:
             raise DesktopOverlayError("CreateCompatibleDC failed for the desktop overlay.")
@@ -528,19 +618,21 @@ class WindowsDesktopActivityOverlay:
         bits = ctypes.c_void_p()
         bitmap = self.gdi32.CreateDIBSection(memory_dc, ctypes.byref(info), self.DIB_RGB_COLORS, ctypes.byref(bits), 0, 0)
         if not bitmap or not bits.value:
+            if bitmap:
+                self.gdi32.DeleteObject(bitmap)
             self.gdi32.DeleteDC(memory_dc)
             raise DesktopOverlayError("CreateDIBSection failed for the desktop overlay.")
-        ctypes.memmove(bits, pixels, len(pixels))
         previous = self.gdi32.SelectObject(memory_dc, bitmap)
         if not previous or previous == ctypes.c_void_p(-1).value:
             self.gdi32.DeleteObject(bitmap)
             self.gdi32.DeleteDC(memory_dc)
             raise DesktopOverlayError("SelectObject failed for the desktop overlay.")
-        surface = _LayeredSurface(int(hwnd), left, top, width, height, int(memory_dc), int(bitmap), int(previous), kind, int(bits.value))
-        self._surfaces.append(surface)
-        self._present_surface(surface, 255)
-        if not self._verify_capture_exclusion(int(hwnd)):
-            raise DesktopOverlayError(f"The {kind} overlay lost its desktop capture exclusion.")
+        new = _LayeredSurface(int(hwnd), left, top, width, height, int(memory_dc), int(bitmap), int(previous), kind, int(bits.value))
+        ctypes.memmove(new.bits, pixels, len(pixels))
+        self._surfaces.append(new)
+        if old is not None:
+            self._release_surface(old)
+            self._surfaces.remove(old)
 
     def _present_surface(self, surface: _LayeredSurface, opacity: int) -> None:
         destination = _POINT(surface.left, surface.top)
@@ -550,46 +642,112 @@ class WindowsDesktopActivityOverlay:
         if not self.user32.UpdateLayeredWindow(surface.hwnd, 0, ctypes.byref(destination), ctypes.byref(size), surface.memory_dc, ctypes.byref(source), 0, ctypes.byref(blend), self.ULW_ALPHA):
             raise DesktopOverlayError(f"UpdateLayeredWindow failed for {surface.kind} with Windows error {ctypes.get_last_error()}.")
 
-    def _release_surfaces(self) -> None:
-        for surface in reversed(self._surfaces):
-            if surface.previous_bitmap:
-                self.gdi32.SelectObject(surface.memory_dc, surface.previous_bitmap)
-            if surface.bitmap:
-                self.gdi32.DeleteObject(surface.bitmap)
-            if surface.memory_dc:
-                self.gdi32.DeleteDC(surface.memory_dc)
-        self._surfaces = []
+    def _release_surface(self, surface: _LayeredSurface) -> None:
+        self.gdi32.SelectObject(surface.memory_dc, surface.previous_bitmap)
+        self.gdi32.DeleteObject(surface.bitmap)
+        self.gdi32.DeleteDC(surface.memory_dc)
 
-    def _pulse_glows(self) -> None:
-        if not self._surfaces:
+    def _sync_timer(self, milliseconds: int | None) -> None:
+        interval = milliseconds or 0
+        if interval == self._timer_interval:
             return
-        self._pulse_step = (self._pulse_step + 1) % 16
-        wave = (1.0 - math.cos(2.0 * math.pi * self._pulse_step / 16.0)) / 2.0
-        self._present_surface(self._surfaces[0], round(255 * (0.7 + 0.3 * wave)))
+        if self._timer_id:
+            self.user32.KillTimer(self._banner_hwnd, self._timer_id)
+        self._timer_id = 0
+        self._timer_interval = 0
+        if interval:
+            self._timer_id = int(self.user32.SetTimer(self._banner_hwnd, self.PULSE_TIMER_ID, interval, None) or 0)
+            if self._timer_id:
+                self._timer_interval = interval
 
-    def _pill_pixels(self) -> bytes:
-        with self._lock:
-            return premultiplied_bgra(render_overlay_pill(
-                self._geometry, self._palette, state="waiting_for_user" if self._confirm_callback else "running",
-                locale_name=self._locale, step_label=self._detail_override, stopping=self._cancel_requested,
-                approving=self._confirm_requested,
+    def _sync_hotkeys(self, *, stop: bool, confirm: bool) -> None:
+        modifiers = self.MOD_CONTROL | self.MOD_SHIFT | self.MOD_NOREPEAT
+        if not stop and self._hotkey_available:
+            self.user32.UnregisterHotKey(self._banner_hwnd, self.HOTKEY_ID)
+            self._hotkey_available = False
+        elif stop and not self._hotkey_available:
+            self._hotkey_available = bool(self.user32.RegisterHotKey(self._banner_hwnd, self.HOTKEY_ID, modifiers, self.VK_F12))
+        if not confirm and self._confirm_hotkey_available:
+            self.user32.UnregisterHotKey(self._banner_hwnd, self.CONFIRM_HOTKEY_ID)
+            self._confirm_hotkey_available = False
+        elif confirm and not self._confirm_hotkey_available:
+            self._confirm_hotkey_available = bool(self.user32.RegisterHotKey(
+                self._banner_hwnd, self.CONFIRM_HOTKEY_ID, modifiers, self.VK_RETURN,
             ))
 
-    def _refresh_pill(self) -> None:
-        surface = next((surface for surface in self._surfaces if surface.kind == "pill"), None)
-        if surface:
-            pixels = self._pill_pixels()
-            ctypes.memmove(surface.bits, pixels, len(pixels))
-            self._present_surface(surface, 255)
+    def _dismiss(self) -> None:
+        self._sync_timer(None)
+        self._sync_hotkeys(stop=False, confirm=False)
+        for hwnd in self._windows:
+            self.user32.ShowWindow(hwnd, self.SW_HIDE)
+        self._visible = False
+        self._dismissed = True
+        self._cancel_callback = None
+        self._confirm_callback = None
 
-    def _show_surfaces(self) -> None:
-        for surface in self._surfaces:
-            if not self.user32.SetWindowPos(
-                surface.hwnd, -1, surface.left, surface.top, surface.width, surface.height,
-                self.SWP_NOACTIVATE | self.SWP_SHOWWINDOW,
-            ):
-                raise DesktopOverlayError(f"SetWindowPos failed with Windows error {ctypes.get_last_error()}.")
-            self.user32.ShowWindow(surface.hwnd, self.SW_SHOWNOACTIVATE)
+    def _render_frame(self, *, pill_dirty: bool = False) -> bool:
+        glow, opacity, next_frame = _activity_frame(
+            self._state, time.monotonic() - self._state_since, self._motion_enabled, self._palette.theme == "dark",
+        )
+        if not opacity:
+            self._dismiss()
+            return False
+        self._present_surface(self._surface("glow"), round(glow / 0.22 * 255))
+        if pill_dirty or opacity < 1:
+            self._present_surface(self._surface("pill"), round(opacity * 255))
+        self._sync_timer(next_frame)
+        return True
+
+    def _display_geometry(self) -> DesktopOverlayGeometry:
+        virtual_rect = (
+            int(self.user32.GetSystemMetrics(self.SM_XVIRTUALSCREEN)),
+            int(self.user32.GetSystemMetrics(self.SM_YVIRTUALSCREEN)),
+            int(self.user32.GetSystemMetrics(self.SM_CXVIRTUALSCREEN)),
+            int(self.user32.GetSystemMetrics(self.SM_CYVIRTUALSCREEN)),
+        )
+        primary_rect = (0, 0, int(self.user32.GetSystemMetrics(self.SM_CXSCREEN)),
+                        virtual_rect[1] + virtual_rect[3])
+        return resolve_desktop_overlay_geometry(
+            monitor_rect=virtual_rect, work_rect=primary_rect, dpi=self._dpi(), state=self._state,
+        )
+
+    def _render_activity(self) -> None:
+        with self._lock:
+            if self._dismissed:
+                return
+            geometry = self._display_geometry()
+            accent = self._palette.accent
+            if self._state == "waiting_for_user":
+                accent = self._palette.warning
+            elif self._state == "error":
+                accent = self._palette.destructive
+            glow_key = (geometry.glow, geometry.dpi, accent)
+            if glow_key != self._glow_key:
+                glow = render_overlay_glow(geometry, color=accent, peak_alpha=56)
+                self._draw_surface(self._glow_hwnd, geometry.glow, premultiplied_bgra(glow), "glow")
+                self._glow_key = glow_key
+            pill = render_overlay_pill(
+                geometry, self._palette, state=self._state, locale_name=self._locale,
+                app_name=self._app_name, step_label=self._detail_override, steps=self._step_count,
+                stopping=self._cancel_requested, approving=self._confirm_requested,
+            )
+            self._draw_surface(self._banner_hwnd, geometry.banner, premultiplied_bgra(pill), "pill")
+            old_geometry = self._geometry
+            self._geometry = geometry
+            terminal = self._state in {"completed", "error"}
+            self._sync_hotkeys(stop=not terminal, confirm=self._state == "waiting_for_user" and self._confirm_callback is not None)
+            if not self._render_frame(pill_dirty=True):
+                return
+            if not self._visible or geometry != old_geometry:
+                for kind in ("glow", "pill"):
+                    surface = self._surface(kind)
+                    if not self.user32.SetWindowPos(
+                        surface.hwnd, -1, surface.left, surface.top, surface.width, surface.height,
+                        self.SWP_NOACTIVATE | self.SWP_SHOWWINDOW,
+                    ):
+                        raise DesktopOverlayError(f"SetWindowPos failed with Windows error {ctypes.get_last_error()}.")
+                    self.user32.ShowWindow(surface.hwnd, self.SW_SHOWNOACTIVATE)
+                self._visible = True
 
     def _run(self) -> None:
         instance = self.kernel32.GetModuleHandleW(None)
@@ -606,35 +764,12 @@ class WindowsDesktopActivityOverlay:
             if not self.user32.RegisterClassW(ctypes.byref(window_class)):
                 raise DesktopOverlayError(f"RegisterClassW failed with Windows error {ctypes.get_last_error()}.")
             registered = True
-            virtual_rect = (
-                int(self.user32.GetSystemMetrics(self.SM_XVIRTUALSCREEN)),
-                int(self.user32.GetSystemMetrics(self.SM_YVIRTUALSCREEN)),
-                int(self.user32.GetSystemMetrics(self.SM_CXVIRTUALSCREEN)),
-                int(self.user32.GetSystemMetrics(self.SM_CYVIRTUALSCREEN)),
-            )
-            primary_rect = (0, 0, int(self.user32.GetSystemMetrics(self.SM_CXSCREEN)),
-                            virtual_rect[1] + virtual_rect[3])
-            state = "waiting_for_user" if self._confirm_callback else "running"
-            self._geometry = resolve_desktop_overlay_geometry(
-                monitor_rect=virtual_rect, work_rect=primary_rect, dpi=self._dpi(), state=state,
-            )
             self._locale = self._locale_name()
             self._motion_enabled = self._client_animations_enabled()
-            glow_rect = self._geometry.glow
-            glow = render_overlay_glow(self._geometry, color=self._palette.accent, peak_alpha=self._palette.glow_peak_alpha)
-            glow_hwnd = self._create_window(instance, title="VRCForge Desktop Glow", rect=glow_rect, click_through=True)
-            self._create_layered_surface(glow_hwnd, rect=glow_rect, pixels=premultiplied_bgra(glow), kind="glow")
-            banner_rect = self._geometry.banner
-            self._banner_hwnd = self._create_window(instance, title="VRCForge Desktop Activity", rect=banner_rect, click_through=False)
-            self._create_layered_surface(self._banner_hwnd, rect=banner_rect, pixels=self._pill_pixels(), kind="pill")
-            self._show_surfaces()
-            self._hotkey_available = bool(self.user32.RegisterHotKey(self._banner_hwnd, self.HOTKEY_ID, self.MOD_CONTROL | self.MOD_SHIFT | self.MOD_NOREPEAT, self.VK_F12))
-            if self._confirm_callback is not None:
-                self._confirm_hotkey_available = bool(self.user32.RegisterHotKey(self._banner_hwnd, self.CONFIRM_HOTKEY_ID, self.MOD_CONTROL | self.MOD_SHIFT | self.MOD_NOREPEAT, self.VK_RETURN))
-            if self._motion_enabled:
-                self._timer_id = int(self.user32.SetTimer(self._banner_hwnd, self.PULSE_TIMER_ID, self.PULSE_INTERVAL_MS, None) or 0)
-                if not self._timer_id:
-                    self._motion_enabled = False
+            geometry = self._display_geometry()
+            self._glow_hwnd = self._create_window(instance, title="VRCForge Desktop Glow", rect=geometry.glow, click_through=True)
+            self._banner_hwnd = self._create_window(instance, title="VRCForge Desktop Activity", rect=geometry.banner, click_through=False)
+            self._render_activity()
             self._ready.set()
             message = wintypes.MSG()
             while True:
@@ -659,11 +794,17 @@ class WindowsDesktopActivityOverlay:
             for hwnd in reversed(self._windows):
                 self.user32.DestroyWindow(hwnd)
                 _activity_window_handles.discard(hwnd)
-            self._release_surfaces()
+            for surface in self._surfaces:
+                self._release_surface(surface)
+            self._surfaces = []
             self._windows = []
             self._capture_affinity = {}
             self._capture_affinity_errors = {}
             self._banner_hwnd = 0
+            self._glow_hwnd = 0
+            self._visible = False
+            self._glow_key = None
+            self._timer_interval = 0
             self._geometry = None
             self._timer_id = 0
             self._hotkey_available = False

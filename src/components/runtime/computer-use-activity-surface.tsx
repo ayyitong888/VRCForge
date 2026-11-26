@@ -1,4 +1,5 @@
-import { MonitorUp, Square } from "lucide-react";
+import { AlertCircle, Check, LoaderCircle, MonitorUp, Pause, Square, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ThemeMode } from "../../lib/app-preferences";
@@ -11,6 +12,7 @@ import { cn } from "../../lib/utils";
 
 type ComputerUseActivitySurfaceProps = {
   actions: AgentDesktopAction[];
+  recentActions?: AgentDesktopAction[];
   cancellingActionIds: string[];
   theme: ThemeMode;
   onChooseApp?: (actionId: string, app: string, choice: string) => void;
@@ -18,6 +20,7 @@ type ComputerUseActivitySurfaceProps = {
 };
 
 const EMBEDDED_NATIVE_PROVIDER = "embedded-ctypes-win32";
+const NO_ACTIONS: AgentDesktopAction[] = [];
 
 export function usesNativeComputerUseOverlay(action: AgentDesktopAction): boolean {
   if (action.provider === EMBEDDED_NATIVE_PROVIDER) {
@@ -34,13 +37,14 @@ export function usesNativeComputerUseOverlay(action: AgentDesktopAction): boolea
 function activeDesktopAction(actions: AgentDesktopAction[]): AgentDesktopAction | null {
   const eligible = actions.filter((action) =>
     ["computer_use", "desktop_rescue"].includes(action.action || "") &&
-    ["requested", "claimed", "cancel_requested"].includes(action.status || "") &&
+    ["requested", "claimed", "running", "waiting_for_user", "cancel_requested"].includes(action.status || "") &&
     (Boolean(action.appConsent) || !usesNativeComputerUseOverlay(action)),
   );
   return (
     eligible.find((action) => action.status === "cancel_requested") ??
-    eligible.find((action) => action.status === "claimed") ??
-    eligible.find((action) => action.status === "requested") ??
+    eligible.find((action) => activityPhase(action) === "waiting_for_user") ??
+    eligible.find((action) => activityPhase(action) === "running") ??
+    eligible[0] ??
     null
   );
 }
@@ -49,17 +53,50 @@ function activityPhase(action: AgentDesktopAction): ComputerUseVisualPhase {
   if (action.status === "cancel_requested") {
     return "stopping";
   }
-  return action.status === "claimed" ? "running" : "starting";
+  if (action.appConsent || action.status === "waiting_for_user") return "waiting_for_user";
+  if (["completed", "succeeded"].includes(action.status || "")) return "completed";
+  if (["failed", "error"].includes(action.status || "")) return "error";
+  return ["claimed", "running", "in_progress"].includes(action.status || "") ? "running" : "starting";
+}
+
+function actionMetadata(action: AgentDesktopAction): Record<string, unknown> {
+  return { ...(action.paramsSummary || {}), ...(action.params || {}), ...(action.resultSummary || {}), ...(action.result || {}) };
+}
+
+function stringMetadata(action: AgentDesktopAction, keys: string[]): string {
+  const metadata = actionMetadata(action);
+  for (const key of keys) {
+    const value = metadata[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
 }
 
 export function ComputerUseActivitySurface({
   actions,
+  recentActions = NO_ACTIONS,
   cancellingActionIds,
   theme,
   onCancel, onChooseApp,
 }: ComputerUseActivitySurfaceProps) {
   const { t } = useTranslation();
-  const action = activeDesktopAction(actions);
+  const active = activeDesktopAction(actions);
+  const activeId = active?.actionId || active?.id || "";
+  const [lastActiveId, setLastActiveId] = useState("");
+  const terminal = !active && lastActiveId
+    ? recentActions.find(item => (item.actionId || item.id) === lastActiveId
+      && !usesNativeComputerUseOverlay(item) && ["completed", "failed", "error"].includes(item.status || ""))
+    : undefined;
+  useEffect(() => {
+    if (activeId) setLastActiveId(activeId);
+  }, [activeId]);
+  useEffect(() => {
+    if (!terminal) return;
+    const timeout = window.setTimeout(() => setLastActiveId(""), terminal.status === "completed" ? 1400 : 3500);
+    return () => window.clearTimeout(timeout);
+  }, [terminal?.actionId, terminal?.status]);
+
+  const action = active || terminal;
   if (!action || typeof document === "undefined") {
     return null;
   }
@@ -68,7 +105,15 @@ export function ComputerUseActivitySurface({
   const phase = activityPhase(action);
   const cancelling = phase === "stopping" || cancellingActionIds.includes(actionId);
   const title = t(`computerUse.${phase}`);
-  const detail = action.promptSummary || t("computerUse.defaultDetail");
+  const appLabel = (action.appConsent || stringMetadata(action, ["appLabel", "appName", "application", "targetApp", "app"]))
+    .split(/[\\/]/).at(-1)?.replace(/\.exe$/i, "") || "";
+  const liveStep = stringMetadata(action, ["liveStep", "currentStep", "step", "stepLabel", "operation"]);
+  const waiting = phase === "waiting_for_user";
+  const detail = waiting ? t("computerUse.waiting_for_user")
+    : phase === "error" ? action.error || title
+      : liveStep || action.promptSummary || t("computerUse.defaultDetail");
+  const Icon = phase === "completed" ? Check : phase === "error" ? AlertCircle
+    : waiting ? Pause : phase === "starting" ? LoaderCircle : MonitorUp;
   const visuals = resolveComputerUseVisualTokens(theme, phase);
 
   return createPortal(
@@ -78,6 +123,8 @@ export function ComputerUseActivitySurface({
       data-vrcforge-computer-use
       data-state={phase}
       data-action-id={actionId}
+      data-app-label={appLabel || undefined}
+      data-live-step={liveStep || undefined}
       data-visual-palette={visuals.palette}
     >
       <div
@@ -87,33 +134,35 @@ export function ComputerUseActivitySurface({
       />
 
       <div
-        className="computer-use-banner absolute left-1/2 top-3 flex min-h-10 w-[min(520px,calc(100vw-32px))] -translate-x-1/2 items-center gap-3 rounded-[var(--computer-use-radius)] p-1.5"
+        className={cn("computer-use-banner absolute left-1/2 top-3 flex w-[min(560px,calc(100vw-36px))] -translate-x-1/2 items-center gap-2 rounded-[var(--radius)] px-2",
+          waiting ? "min-h-16" : "min-h-10")}
         data-vrcforge-computer-use-banner
       >
-        {action.appConsent && <div className="min-w-0 break-all">
-          <div>{t("computerUse.allowApp", { app: action.appConsent })}</div>
+        <div className="computer-use-icon grid h-6 w-6 shrink-0 place-items-center rounded-md">
+          <Icon className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+        </div>
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-sm" role="status" aria-live="polite" aria-atomic="true">
+          {waiting ? <div className="min-w-0">
+            <div className="truncate font-semibold leading-5" data-app-tooltip={action.appConsent ? t("computerUse.allowApp", { app: appLabel }) : appLabel}>
+              {action.appConsent ? t("computerUse.allowApp", { app: appLabel }) : appLabel || title}
+            </div>
+            <div className="truncate text-xs text-muted-foreground">{detail}</div>
+          </div> : <>
+            {appLabel && !terminal && <span className="computer-use-icon max-w-28 shrink-0 truncate rounded-md px-1.5 py-0.5 text-xs font-semibold" data-app-tooltip={appLabel}>{appLabel}</span>}
+            <div className="min-w-0 truncate" data-app-tooltip={phase === "completed" ? title : detail}>
+              {phase === "completed" || phase === "starting" && !liveStep ? title : detail}
+            </div>
+          </>}
+        </div>
+        {action.appConsent && <div className="flex shrink-0 items-center gap-1">
           {(["once", "always", "deny"] as const).map((choice) => <button key={choice} type="button" className="pointer-events-auto m-1 underline"
             onClick={() => onChooseApp?.(actionId, action.appConsent!, choice)}>{t(`computerUse.${choice}`)}</button>)}
         </div>}
-        <div className="computer-use-icon relative grid h-9 w-9 shrink-0 place-items-center rounded-[10px]">
-          <MonitorUp className="h-[18px] w-[18px]" strokeWidth={2} />
-          <span
-            aria-hidden="true"
-            className={cn(
-              "computer-use-status-dot absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2",
-              phase === "stopping" && "computer-use-status-dot-stopping",
-            )}
-          />
-        </div>
-        <div className="min-w-0 flex-1 pr-2" role="status" aria-live="polite" aria-atomic="true">
-          <div className="text-sm font-semibold leading-4 text-foreground">{title}</div>
-          <div className="truncate text-xs leading-4 text-muted-foreground" data-app-tooltip={detail}>
-            {detail}
-          </div>
-        </div>
-        <button
+        {phase === "error" && <button type="button" className="pointer-events-auto rounded-md p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={t("common.close")} onClick={() => setLastActiveId("")}><X className="h-4 w-4" /></button>}
+        {phase !== "completed" && phase !== "error" && <button
           type="button"
-          className="computer-use-stop pointer-events-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition-[background-color,border-color,box-shadow,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-55"
+          className="computer-use-stop pointer-events-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-55"
           onClick={() => void onCancel(actionId)}
           disabled={!actionId || cancelling}
           data-app-tooltip={t("computerUse.cancel")} aria-label={t("computerUse.cancel")}
@@ -121,7 +170,7 @@ export function ComputerUseActivitySurface({
         >
           <Square className="h-3.5 w-3.5 fill-current" />
           <span>{cancelling ? t("computerUse.cancelling") : t("computerUse.cancel")}</span>
-        </button>
+        </button>}
       </div>
     </div>,
     document.body,

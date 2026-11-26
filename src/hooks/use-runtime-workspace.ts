@@ -499,7 +499,7 @@ export function useRuntimeWorkspace({
     setDesktopActions((items) => [action, ...items.filter((item) => !actionId || (item.actionId || item.id || "") !== actionId)].slice(0, 8));
     setActiveDesktopActions((items) => {
       const remaining = items.filter((item) => !actionId || (item.actionId || item.id || "") !== actionId);
-      return ["requested", "claimed", "cancel_requested"].includes(action.status || "")
+      return ["requested", "claimed", "running", "waiting_for_user", "cancel_requested"].includes(action.status || "")
         ? [action, ...remaining].slice(0, 8)
         : remaining;
     });

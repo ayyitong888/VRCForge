@@ -5012,6 +5012,7 @@ export default function App() {
 
       <ComputerUseActivitySurface
         actions={activeDesktopActions}
+        recentActions={desktopActions}
         cancellingActionIds={cancellingDesktopActionIds}
         theme={theme}
         onCancel={stopInteractiveActivity}

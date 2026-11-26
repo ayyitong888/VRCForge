@@ -119,8 +119,9 @@ class DesktopComputerUseService:
         self._desktop_action_projection_cache: dict[str, Any] | None = None
         self._runtime_computer_use_context = threading.local()
         self._desktop_action_condition = threading.Condition(self._lock)
+        self._desktop_capture_lock = threading.Lock()
         self._computer_use_turn_grants: dict[str, dict[str, str]] = {}
-        self._unity_confirmation: tuple[str, WindowsDesktopActivityOverlay] | None = None
+        self._unity_confirmation: tuple[str, WindowsDesktopActivityOverlay | None] | None = None
         self._app_prompts: dict[str, dict[str, str]] = {}
         self._turn_apps: set[tuple[str, str, str]] = set()
         self.browser = BrowserService()
@@ -306,6 +307,18 @@ class DesktopComputerUseService:
     @classmethod
     def desktop_action_is_interactive(cls, params: dict[str, Any]) -> bool:
         return any(item in DESKTOP_INTERACTIVE_OPERATIONS for item in cls.desktop_action_operations(params))
+
+    @staticmethod
+    def desktop_action_captures(params: dict[str, Any]) -> bool:
+        def captures(step: dict[str, Any]) -> bool:
+            operation = canonical_desktop_operation(step.get("operation"))
+            return operation == "screenshot" or (
+                operation == "window_state" and step.get("includeScreenshot", step.get("include_screenshot", True)) is not False
+            )
+
+        if canonical_desktop_operation(params.get("operation")) == "sequence":
+            return any(captures(step) for step in _ensure_list(params.get("steps")) if isinstance(step, dict))
+        return captures(params)
 
     @classmethod
     def desktop_action_params_audit(cls, params: dict[str, Any]) -> dict[str, Any]:
@@ -759,7 +772,8 @@ class DesktopComputerUseService:
 
     def authorize_application(self, action: dict[str, Any], app: str, cancelled: Callable[[], bool]) -> None:
         action_id = action["actionId"]
-        with self._desktop_action_condition:
+        handoff = action.get("_desktopActivityHandoff")
+        with self._desktop_capture_lock, self._desktop_action_condition:
             if cancelled():
                 raise DesktopActionCancelled("User stopped Computer Use.")
             if self.application_allowed(action, app):
@@ -770,6 +784,13 @@ class DesktopComputerUseService:
         try:
             if self._ports.on_actions_changed:
                 self._ports.on_actions_changed()
+            if callable(handoff):
+                def resume() -> None:
+                    with self._desktop_action_condition:
+                        if self.pending_application(action_id) == app:
+                            self.decide_application(action_id, app, "once")
+
+                handoff(app, resume)
             with self._desktop_action_condition:
                 while self._app_prompts.get(action_id) is prompt and not prompt.get("choice") and not cancelled():
                     self._desktop_action_condition.wait(0.1)
@@ -785,6 +806,22 @@ class DesktopComputerUseService:
             with self._desktop_action_condition:
                 self._app_prompts.pop(action_id, None)
                 self._desktop_action_condition.notify_all()
+            if callable(handoff):
+                handoff(app, None)
+
+    @contextmanager
+    def desktop_capture_lease(self, action_id: str = "") -> Iterator[None]:
+        """Keep handoff publication outside the capture while allowing cancellation."""
+        with self._desktop_capture_lock:
+            with self._desktop_action_condition:
+                self._require_capture_allowed()
+                if action_id and self.desktop_action_cancel_requested(action_id):
+                    raise DesktopActionCancelled("User stopped Computer Use.")
+            yield
+
+    def _require_capture_allowed(self) -> None:
+        if self._app_prompts or self._unity_confirmation:
+            raise DesktopExecutorError("Screenshot capture is blocked while user confirmation is pending.")
 
     def issue_computer_use_turn_grant(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self.require_computer_use_enabled()
@@ -899,26 +936,27 @@ class DesktopComputerUseService:
 
     def show_unity_desktop_confirmation(self, approval_id: str, detail: str, decide: Callable[[bool], None]) -> None:
         """Expose the same approval on Windows without focusing the chat window."""
-        if not self._worker.status().get("nativeOverlay"):
-            return
         context = self._runtime_computer_use_context
-        overlay = WindowsDesktopActivityOverlay()
-        with self._lock:
+        overlay = WindowsDesktopActivityOverlay() if self._worker.status().get("nativeOverlay") else None
+        with self._desktop_capture_lock, self._lock:
             if self._unity_confirmation is not None:
                 return  # The additional request remains in the App's approval list.
             self._unity_confirmation = (approval_id, overlay)
+        if overlay is None:
+            return
 
         def choose(approved: bool) -> None:
             if self.dismiss_unity_desktop_confirmation(approval_id):
                 decide(approved)
 
         try:
-            overlay.show(lambda: choose(False), detail, theme=context.visual_theme, accent=context.visual_accent,
+            overlay.show(lambda: choose(False), detail, theme=getattr(context, "visual_theme", "light"),
+                         accent=getattr(context, "visual_accent", ""),
                          appearance=getattr(context, "visual_appearance", {}),
                          confirm_callback=lambda: choose(True))
         except (DesktopOverlayError, OSError):
-            self.dismiss_unity_desktop_confirmation(approval_id)
-            return
+            # The App's existing approval surface still owns the pending decision.
+            overlay.hide()
 
     def dismiss_unity_desktop_confirmation(self, approval_id: str) -> bool:
         with self._lock:
@@ -926,7 +964,8 @@ class DesktopComputerUseService:
             if pending is None or pending[0] != approval_id:
                 return False
             self._unity_confirmation = None
-        pending[1].hide()
+        if pending[1] is not None:
+            pending[1].hide()
         return True
 
     def prepare_unity_desktop_input(self, params: dict[str, Any], _preview: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1025,6 +1064,12 @@ class DesktopComputerUseService:
         params_size = len(json.dumps(action_params, ensure_ascii=False, sort_keys=True).encode("utf-8"))
         if params_size > DESKTOP_ACTION_PARAMS_MAX_BYTES:
             raise self._error("Desktop action params exceed the 64 KiB limit.", 413)
+        if action in DESKTOP_BRIDGE_ACTION_TYPES and self.desktop_action_captures(action_params):
+            with self._lock:
+                try:
+                    self._require_capture_allowed()
+                except DesktopExecutorError as exc:
+                    raise self._error(str(exc), 409) from exc
         if (action in DESKTOP_BRIDGE_ACTION_TYPES and self.desktop_action_is_interactive(action_params)
                 and not runtime_turn_id and not approved_unity_input and not required_unity_process_id):
             config = self._ports.ensure_config()
@@ -1038,11 +1083,12 @@ class DesktopComputerUseService:
                 )
         if action == "screenshot" and self._ports.has_tool("vrcforge_capture_screenshot"):
             try:
-                result = self._ports.call_tool(
-                    "vrcforge_capture_screenshot",
-                    action_params,
-                    "desktop-agent",
-                )
+                with self.desktop_capture_lease():
+                    result = self._ports.call_tool(
+                        "vrcforge_capture_screenshot",
+                        action_params,
+                        "desktop-agent",
+                    )
                 status = "executed" if result.get("ok") else "failed"
                 error = str(result.get("error") or "")
             except Exception as exc:  # noqa: BLE001 - explicit actions return actionable errors.
@@ -1681,6 +1727,20 @@ class DesktopComputerUseService:
                             ),
                         }
                     )
+                    continue
+                if (self._app_prompts or self._unity_confirmation) and self.desktop_action_captures(
+                    self._desktop_action_payloads[action_id]
+                ):
+                    self._append_desktop_action_event({
+                        "event": "desktop_action_failed_closed",
+                        "actionId": action_id,
+                        "status": "failed",
+                        "action": action_type,
+                        "sessionId": row.get("sessionId"),
+                        "projectRoot": row.get("projectRoot"),
+                        "error": "Screenshot capture is blocked while user confirmation is pending.",
+                    })
+                    self._desktop_action_payloads.pop(action_id, None)
                     continue
                 target = row
                 break

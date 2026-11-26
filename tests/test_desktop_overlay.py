@@ -8,6 +8,11 @@ import unittest
 from ctypes import wintypes
 
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from desktop_overlay import _activity_frame
 
 
 def test_native_overlay_uses_one_layered_bitmap_per_window() -> None:
@@ -17,8 +22,49 @@ def test_native_overlay_uses_one_layered_bitmap_per_window() -> None:
     assert "SetWindowRgn" not in source
 
 
+def test_overlay_frames_cover_all_states_and_respect_reduced_motion() -> None:
+    assert _activity_frame("starting", 0.11, True, True) == (0.06, 1, 32)
+    assert _activity_frame("starting", 0.22, True, False) == (0.12, 1, None)
+    assert _activity_frame("running", 0, True, True) == (0.14, 1, 100)
+    assert _activity_frame("running", 1.8, True, True)[0] == pytest.approx(0.22)
+    assert _activity_frame("running", 1.8, True, False)[0] == pytest.approx(0.16)
+    assert _activity_frame("running", 50, False, True) == (0.16, 1, None)
+    assert _activity_frame("waiting_for_user", 50, True, True) == (0.2, 1, None)
+    assert _activity_frame("completed", 0.3, True, False)[:2] == (0, 1)
+    assert _activity_frame("completed", 1.4, False, False) == (0, 0, None)
+    assert _activity_frame("error", 0, True, False) == (0.18, 1, 32)
+    assert _activity_frame("error", 0.4, True, False)[:2] == (0, 1)
+    assert _activity_frame("error", 3.7, True, False) == (0, 0, None)
+
+
 @unittest.skipUnless(sys.platform == "win32", "Native overlay requires Win32")
 class WindowsDesktopOverlayTests(unittest.TestCase):
+    def test_state_updates_reuse_both_windows_and_reduce_motion_has_no_frame_timer(self) -> None:
+        from desktop_overlay import WindowsDesktopActivityOverlay
+
+        overlay = WindowsDesktopActivityOverlay()
+        hotkey = lambda: None
+        try:
+            with patch.object(overlay, "_client_animations_enabled", return_value=False):
+                overlay.show(hotkey, theme="dark")
+            windows = tuple(overlay._windows)
+            self.assertEqual(len(windows), 2)
+            overlay.update(state="running", app_name="Fixture", step_label="Open document")
+            overlay.update(state="waiting_for_user", confirm_callback=hotkey)
+            deadline = time.monotonic() + 3
+            while overlay._geometry.approve is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertIsNotNone(overlay._geometry.approve)
+            self.assertEqual(tuple(overlay._windows), windows)
+            self.assertEqual(overlay._timer_id, 0)
+            overlay.update(state="completed", steps=3)
+            overlay.show(hotkey, theme="dark")
+            self.assertEqual(overlay.diagnostics()["state"], "starting")
+            self.assertTrue(overlay.diagnostics()["visible"])
+            self.assertEqual(tuple(overlay._windows), windows)
+        finally:
+            overlay.hide()
+
     def test_native_overlay_is_capture_excluded_and_stop_only(self) -> None:
         from desktop_overlay import WindowsDesktopActivityOverlay
 

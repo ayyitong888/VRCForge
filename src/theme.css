@@ -451,170 +451,102 @@
 
 @layer utilities {
   @keyframes computer-use-breathe {
-    0%, 100% {
-      opacity: var(--computer-use-glow-rest-opacity);
-    }
-    50% {
-      opacity: var(--computer-use-glow-opacity);
-    }
+    0%, 100% { opacity: 0.14; }
+    50% { opacity: var(--computer-use-peak); }
   }
 
-  @keyframes computer-use-banner-enter {
-    from {
-      opacity: 0;
-      transform: translate(-50%, -12px) scale(0.98);
-    }
-    to {
-      opacity: 1;
-      transform: translate(-50%, 0) scale(1);
-    }
+  @keyframes computer-use-glow-enter {
+    from { opacity: 0; }
+    to { opacity: 0.12; }
   }
 
-  @keyframes computer-use-sonar {
-    0% {
-      transform: scale(1);
-      opacity: 0.4;
-    }
-    70%, 100% {
-      transform: scale(1.55);
-      opacity: 0;
-    }
+  @keyframes computer-use-glow-leave {
+    to { opacity: 0; }
   }
 
-  @keyframes computer-use-shimmer {
-    from {
-      background-position: 200% 0;
-    }
-    to {
-      background-position: -200% 0;
-    }
-  }
-
-  /* Directional aurora + breathing perimeter ring: a soft wash falling from
-     the top edge plus subtle accent glows on the left, right, and bottom
-     edges, mirroring the native Win32 overlay ring. */
   .computer-use-glow {
-    opacity: var(--computer-use-glow-opacity);
+    opacity: 0.12;
     background:
-      radial-gradient(120% 55% at 50% -20%, hsl(var(--primary) / 0.34), transparent 62%),
-      linear-gradient(to right, hsl(var(--primary) / 0.18), transparent 9%),
-      linear-gradient(to left, hsl(var(--primary) / 0.18), transparent 9%),
-      linear-gradient(to top, hsl(var(--primary) / 0.18), transparent 13%);
-    animation: computer-use-breathe var(--computer-use-pulse-duration) ease-in-out infinite;
-    animation-play-state: var(--computer-use-motion-play, running);
-    will-change: opacity;
+      linear-gradient(to bottom, var(--computer-use-accent), transparent 18px),
+      linear-gradient(to top, var(--computer-use-accent), transparent 18px),
+      linear-gradient(to right, var(--computer-use-accent), transparent 18px),
+      linear-gradient(to left, var(--computer-use-accent), transparent 18px);
+    border-radius: 16px;
   }
 
-  /* Frosted-glass banner with a gradient hairline ring and an accent-tinted
-     drop shadow. The two-layer background paints the translucent surface in
-     the padding box and the hairline gradient in the border box. */
+  [data-vrcforge-computer-use][data-state="starting"] .computer-use-glow {
+    animation: computer-use-glow-enter 220ms ease-out;
+  }
+
+  [data-vrcforge-computer-use][data-state="running"] .computer-use-glow {
+    animation: computer-use-breathe 3.6s ease-in-out infinite;
+  }
+
+  [data-vrcforge-computer-use][data-state="waiting_for_user"] .computer-use-glow {
+    opacity: 0.20;
+  }
+
+  [data-vrcforge-computer-use][data-state="completed"] .computer-use-glow {
+    animation: computer-use-glow-leave 300ms ease-out forwards;
+  }
+
+  [data-vrcforge-computer-use][data-state="error"] .computer-use-glow {
+    opacity: 0.18;
+    animation: computer-use-glow-leave 400ms ease-out forwards;
+  }
+
   .computer-use-banner {
-    position: absolute;
-    min-height: 40px;
-    border: 1px solid hsl(var(--computer-use-border));
-    background:
-      rgb(var(--computer-use-card-rgb) / 0.95) padding-box;
-    box-shadow:
-      0 1px 2px hsl(223 26% 13% / 0.06),
-      0 6px 16px hsl(223 26% 13% / 0.1),
-      0 18px 44px -14px hsl(var(--primary) / 0.28);
-    animation: computer-use-banner-enter 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+    border: 1px solid hsl(var(--border));
+    background: hsl(var(--card) / 0.95);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--computer-use-accent) 14%, transparent),
+      0 3px 12px hsl(223 26% 13% / 0.18);
   }
 
-  /* Activity shimmer: a thin light streak sweeping along the banner's lower
-     edge while actions are live; pauses and dims while stopping. */
-  .computer-use-banner::after {
-    content: "";
-    position: absolute;
-    inset: auto 16% -1px 16%;
-    height: 2px;
-    border-radius: 9999px;
-    background: linear-gradient(90deg, transparent, hsl(var(--primary) / 0.85), transparent);
-    background-size: 200% 100%;
-    opacity: var(--computer-use-shimmer-opacity);
-    animation: computer-use-shimmer var(--computer-use-shimmer-duration) linear infinite;
-    animation-play-state: var(--computer-use-motion-play, running);
-    pointer-events: none;
+  [data-vrcforge-computer-use][data-state="error"] .computer-use-banner {
+    border-color: color-mix(in srgb, var(--computer-use-accent) 45%, hsl(var(--border)));
   }
 
   .computer-use-icon {
     color: var(--computer-use-accent);
-    background: var(--computer-use-surface-muted);
-    box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.2);
-  }
-
-  /* Sonar ripple radiating from the icon tile while the agent is active. */
-  .computer-use-icon::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    border: 1px solid hsl(var(--primary) / 0.45);
-    animation: computer-use-sonar var(--computer-use-pulse-duration) ease-out infinite;
-    animation-play-state: var(--computer-use-motion-play, running);
-    pointer-events: none;
-  }
-
-  .computer-use-status-dot {
-    border-color: var(--computer-use-surface);
-    background: var(--computer-use-accent);
-  }
-
-  .computer-use-status-dot-stopping {
-    color: hsl(var(--muted-foreground));
-    background: currentColor;
+    background: color-mix(in srgb, var(--computer-use-accent) 12%, transparent);
   }
 
   .computer-use-stop {
-    color: hsl(var(--destructive));
-    background: hsl(var(--destructive) / 0.08);
-    border: 1px solid hsl(var(--destructive) / 0.16);
-    box-shadow: none;
-  }
-
-  .computer-use-overlay {
-    color: hsl(var(--computer-use-foreground));
+    color: hsl(var(--foreground));
+    background: hsl(var(--muted));
+    border: 1px solid hsl(var(--border));
   }
 
   .computer-use-stop:hover:not(:disabled) {
-    background: hsl(var(--destructive) / 0.14);
-    border-color: hsl(var(--destructive) / 0.3);
-    box-shadow: 0 2px 8px hsl(var(--destructive) / 0.16);
-  }
-
-  .computer-use-stop:active:not(:disabled) {
-    transform: translateY(0.5px);
+    background: hsl(var(--destructive));
+    color: hsl(var(--destructive-foreground));
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .computer-use-glow,
-    .computer-use-banner,
-    .computer-use-icon::before {
+    [data-vrcforge-computer-use] .computer-use-glow {
       animation: none;
     }
 
-    .computer-use-glow {
-      opacity: var(--computer-use-glow-opacity);
-      will-change: auto;
+    [data-vrcforge-computer-use][data-state="running"] .computer-use-glow {
+      opacity: 0.16;
+      animation: none;
     }
 
-    .computer-use-icon::before {
+    [data-vrcforge-computer-use][data-state="starting"] .computer-use-glow,
+    [data-vrcforge-computer-use][data-state="completed"] .computer-use-glow,
+    [data-vrcforge-computer-use][data-state="error"] .computer-use-glow {
+      animation: none;
+    }
+
+    [data-vrcforge-computer-use][data-state="completed"] .computer-use-glow,
+    [data-vrcforge-computer-use][data-state="error"] .computer-use-glow {
       opacity: 0;
-    }
-
-    .computer-use-banner::after {
-      display: none;
     }
 
     .computer-use-stop {
       transition: none;
     }
-
-    .computer-use-stop:active:not(:disabled) {
-      transform: none;
-    }
   }
-
 }
 button[data-app-tooltip]:disabled {
   pointer-events: auto;
