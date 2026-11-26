@@ -9,6 +9,8 @@ pycache/
 .pytest_cache/
 .mypy_cache/
 .gemini/
+/.codex-attachments/
+/tests/.tmp-chat-runtime-streaming/
 artifacts/
 !artifacts/
 artifacts/*
