@@ -7,6 +7,7 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", 
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { ChatMarkdown, ChatResourceImageContext } from "./src/components/chat/chat-markdown";
+  import { AppTooltipLayer } from "./src/components/ui/app-tooltip";
   import { OpenChatLinkContext } from "./src/lib/chat-deep-link";
   import { installDesktopDropGuard } from "./src/lib/desktop-drop-guard";
   import { initializeI18n } from "./src/i18n";
@@ -23,11 +24,11 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", 
     "[External Codex chat](codex://threads/019f052c-5b66-7ad3-829b-825371654321)",
   ].join("\\n\\n");
   initializeI18n().then(() => createRoot(document.getElementById("root")).render(
-    <OpenChatLinkContext.Provider value={id => window.calls.push({ command: "open-local-chat", id })}>
+    <><AppTooltipLayer /><OpenChatLinkContext.Provider value={id => window.calls.push({ command: "open-local-chat", id })}>
       <ChatResourceImageContext.Provider value={{ endpoint: location.origin, chatId: "source-chat", projectPath: "D:/project", sessionId: "session", clientTurnId: "turn" }}>
         <ChatMarkdown text={body} />
       </ChatResourceImageContext.Provider>
-    </OpenChatLinkContext.Provider>
+    </OpenChatLinkContext.Provider></>
   ));
 ` }, bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic" });
 
@@ -45,6 +46,11 @@ try {
   page.on("popup", popup => popups.push(popup));
   await page.goto(origin);
   const link = page.getByRole("link", { name: "Browser reference" });
+  await link.hover();
+  assert.equal(await link.getAttribute("data-app-tooltip"), origin + "/reference");
+  const tooltip = page.locator(".app-tooltip[role=tooltip]");
+  await tooltip.waitFor();
+  assert.equal(await tooltip.textContent(), origin + "/reference");
   await link.evaluate(node => node.click());
   assert.deepEqual(await page.evaluate(() => window.calls), [], "a synthetic click cannot open the external browser");
   for (const options of [{}, { button: "middle" }, { modifiers: ["Control"] }]) await link.click(options);

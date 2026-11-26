@@ -34,6 +34,7 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|webview| {
         let result = (|| unsafe {
             let settings = webview.controller().CoreWebView2()?.Settings()?;
+            settings.SetIsStatusBarEnabled(false)?;
             #[cfg(not(debug_assertions))]
             {
                 settings.SetAreDevToolsEnabled(false)?;

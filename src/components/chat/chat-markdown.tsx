@@ -205,7 +205,7 @@ function remarkChatDeepLinks() {
   };
 }
 
-function ExternalChatLink({ children, href, codex = false, ...props }: ComponentPropsWithoutRef<"a"> & { href: string; codex?: boolean }) {
+function ExternalChatLink({ children, href, codex = false, ...props }: ComponentPropsWithoutRef<"a"> & { href: string; codex?: boolean; "data-app-tooltip"?: string }) {
   const { t } = useTranslation();
   const [failed, setFailed] = useState(false);
   const desktop = hasTauriInternals();
@@ -217,6 +217,7 @@ function ExternalChatLink({ children, href, codex = false, ...props }: Component
     void invokeTauriWithAbort<void>(codex ? "open_codex_chat_url" : "open_chat_web_link", { url: href }).catch(() => setFailed(true));
   };
   return <><a {...props} href={href} target={desktop || codex ? undefined : "_blank"} rel="noreferrer"
+    data-app-tooltip={props["data-app-tooltip"] ?? href}
     onClick={openInSystem} onAuxClick={event => { if (event.button === 1) openInSystem(event); }}>
     {children}
   </a>{failed && <span role="status" className="ml-2 text-sm text-destructive">{t(codex ? "chat.externalLinkOpenFailed" : "chat.webLinkOpenFailed")}</span>}</>;
