@@ -2022,10 +2022,10 @@ async function main() {
     output.nativeActivityRunning = await waitForNativeOverlay(true, 15000);
     const nativeOverlayInfo = output.nativeActivityRunning?.info || {};
     if (
-      nativeOverlayInfo.renderer !== "win32-layered-ambient-v2" ||
+      nativeOverlayInfo.renderer !== "win32-layered-pillow" ||
       !nativeOverlayInfo.captureExcluded ||
-      nativeOverlayInfo.windowCount !== 5 ||
-      nativeOverlayInfo.glowWindowCount !== 4 ||
+      nativeOverlayInfo.windowCount !== 2 ||
+      nativeOverlayInfo.glowWindowCount !== 1 ||
       nativeOverlayInfo.fontFamily !== "Segoe UI" ||
       !Array.isArray(nativeOverlayInfo.stopHitTargetSize) ||
       nativeOverlayInfo.stopHitTargetSize.some((value) => Number(value) <= 0)

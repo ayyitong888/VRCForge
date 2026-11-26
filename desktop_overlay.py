@@ -11,10 +11,10 @@ from typing import Any, Callable
 
 from desktop_overlay_visuals import (
     DesktopOverlayGeometry,
-    build_directional_glow_pixels,
-    build_edge_glow_pixels,
     parse_overlay_accent,
-    resolve_desktop_overlay_copy,
+    premultiplied_bgra,
+    render_overlay_glow,
+    render_overlay_pill,
     resolve_desktop_overlay_geometry,
     resolve_desktop_overlay_palette,
 )
@@ -110,17 +110,6 @@ class _WNDCLASSW(ctypes.Structure):
     ]
 
 
-class _PAINTSTRUCT(ctypes.Structure):
-    _fields_ = [
-        ("hdc", wintypes.HDC),
-        ("fErase", wintypes.BOOL),
-        ("rcPaint", _RECT),
-        ("fRestore", wintypes.BOOL),
-        ("fIncUpdate", wintypes.BOOL),
-        ("rgbReserved", ctypes.c_byte * 32),
-    ]
-
-
 @dataclass
 class _LayeredSurface:
     hwnd: int
@@ -132,6 +121,7 @@ class _LayeredSurface:
     bitmap: int
     previous_bitmap: int
     kind: str
+    bits: int
 
 
 class WindowsDesktopActivityOverlay:
@@ -141,7 +131,6 @@ class WindowsDesktopActivityOverlay:
     WS_EX_TOOLWINDOW = 0x00000080
     WS_EX_LAYERED = 0x00080000
     WS_EX_NOACTIVATE = 0x08000000
-    LWA_ALPHA = 0x00000002
     ULW_ALPHA = 0x00000002
     AC_SRC_OVER = 0x00
     AC_SRC_ALPHA = 0x01
@@ -150,12 +139,12 @@ class WindowsDesktopActivityOverlay:
     SWP_NOACTIVATE = 0x0010
     SWP_FRAMECHANGED = 0x0020
     SWP_SHOWWINDOW = 0x0040
+    SW_SHOWNOACTIVATE = 4
     GWL_EXSTYLE = -20
-    WM_PAINT = 0x000F
-    WM_ERASEBKGND = 0x0014
     WM_LBUTTONUP = 0x0202
     WM_TIMER = 0x0113
     WM_HOTKEY = 0x0312
+    WM_REFRESH_PILL = 0x8001
     WM_MOUSEACTIVATE = 0x0021
     WM_NCHITTEST = 0x0084
     WM_QUIT = 0x0012
@@ -172,18 +161,6 @@ class WindowsDesktopActivityOverlay:
     PULSE_TIMER_ID = 0x5647
     PULSE_INTERVAL_MS = 250
     SPI_GETCLIENTAREAANIMATION = 0x1042
-    DT_LEFT = 0x0000
-    DT_CENTER = 0x0001
-    DT_VCENTER = 0x0004
-    DT_SINGLELINE = 0x0020
-    DT_END_ELLIPSIS = 0x00008000
-    TRANSPARENT = 1
-    PS_SOLID = 0
-    NULL_BRUSH = 5
-    DEFAULT_CHARSET = 1
-    CLEARTYPE_QUALITY = 5
-    FW_NORMAL = 400
-    FW_SEMIBOLD = 600
     WDA_MONITOR = 0x00000001
     WDA_EXCLUDEFROMCAPTURE = 0x00000011
     SM_CXSCREEN = 0
@@ -213,7 +190,7 @@ class WindowsDesktopActivityOverlay:
         self._confirm_requested = False
         self._detail_override = ""
         self._palette = resolve_desktop_overlay_palette("light")
-        self._copy = resolve_desktop_overlay_copy("en-US")
+        self._locale = "en-US"
         self._geometry: DesktopOverlayGeometry | None = None
         self._capture_affinity: dict[int, bool] = {}
         self._capture_affinity_errors: dict[int, tuple[int, int]] = {}
@@ -261,8 +238,6 @@ class WindowsDesktopActivityOverlay:
         self.user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         self.user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
         self.user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-        self.user32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.COLORREF, ctypes.c_ubyte, wintypes.DWORD]
-        self.user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
         self.user32.UpdateLayeredWindow.argtypes = [
             wintypes.HWND,
             wintypes.HDC,
@@ -285,24 +260,21 @@ class WindowsDesktopActivityOverlay:
         self.user32.SetTimer.restype = ctypes.c_size_t
         self.user32.KillTimer.argtypes = [wintypes.HWND, ctypes.c_size_t]
         self.user32.KillTimer.restype = wintypes.BOOL
-        self.user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
-        self.user32.SetWindowRgn.restype = ctypes.c_int
         self.user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
         self.user32.RegisterHotKey.restype = wintypes.BOOL
         self.user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
         self.user32.UnregisterHotKey.restype = wintypes.BOOL
+        self.user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        self.user32.PostMessageW.restype = wintypes.BOOL
+        self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.ShowWindow.restype = wintypes.BOOL
         self.user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         self.user32.PostThreadMessageW.restype = wintypes.BOOL
         self.user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
         self.user32.GetMessageW.restype = wintypes.BOOL
         self.user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
         self.user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
-        self.user32.BeginPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PAINTSTRUCT)]
-        self.user32.BeginPaint.restype = wintypes.HDC
-        self.user32.EndPaint.argtypes = [wintypes.HWND, ctypes.POINTER(_PAINTSTRUCT)]
         self.user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
-        self.user32.DrawTextW.argtypes = [wintypes.HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(_RECT), wintypes.UINT]
-        self.user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT), wintypes.BOOL]
         self.user32.GetSystemMetrics.argtypes = [ctypes.c_int]
         self.user32.GetSystemMetrics.restype = ctypes.c_int
         if hasattr(self.user32, "GetDpiForSystem"):
@@ -320,27 +292,6 @@ class WindowsDesktopActivityOverlay:
         self.gdi32.SelectObject.restype = wintypes.HGDIOBJ
         self.gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
         self.gdi32.DeleteObject.restype = wintypes.BOOL
-        self.gdi32.CreateSolidBrush.argtypes = [wintypes.COLORREF]
-        self.gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
-        self.gdi32.CreatePen.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.COLORREF]
-        self.gdi32.CreatePen.restype = wintypes.HPEN
-        self.gdi32.CreateFontW.restype = wintypes.HFONT
-        self.gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        self.gdi32.CreateRoundRectRgn.restype = wintypes.HRGN
-        self.gdi32.RoundRect.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        self.gdi32.Rectangle.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        self.gdi32.Ellipse.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        self.gdi32.MoveToEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.POINTER(_POINT)]
-        self.gdi32.LineTo.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-        self.gdi32.SetBkMode.argtypes = [wintypes.HDC, ctypes.c_int]
-        self.gdi32.SetTextColor.argtypes = [wintypes.HDC, wintypes.COLORREF]
-        self.gdi32.GetStockObject.argtypes = [ctypes.c_int]
-        self.gdi32.GetStockObject.restype = wintypes.HGDIOBJ
-
-    @staticmethod
-    def _colorref(color: tuple[int, int, int]) -> int:
-        red, green, blue = color
-        return red | (green << 8) | (blue << 16)
 
     @staticmethod
     def _signed_word(value: int) -> int:
@@ -353,6 +304,7 @@ class WindowsDesktopActivityOverlay:
         *,
         theme: str = "light",
         accent: str = "",
+        appearance: dict[str, str | float] | None = None,
         confirm_callback: Callable[[], None] | None = None,
     ) -> None:
         with self._lock:
@@ -364,7 +316,7 @@ class WindowsDesktopActivityOverlay:
             self._confirm_requested = False
             self._detail_override = str(message or "").strip()
             self._accent_custom = parse_overlay_accent(accent) is not None
-            self._palette = resolve_desktop_overlay_palette(theme, accent=accent)
+            self._palette = resolve_desktop_overlay_palette(theme, accent=accent, appearance=appearance)
             self._error = ""
             self._ready.clear()
             self._thread = threading.Thread(target=self._run, name="vrcforge-desktop-overlay", daemon=True)
@@ -399,14 +351,14 @@ class WindowsDesktopActivityOverlay:
             thread = self._thread
             affinity = list(self._capture_affinity.values())
             return {
-                "renderer": "win32-layered-ambient-v2",
+                "renderer": "win32-layered-pillow",
                 "visible": bool(thread and thread.is_alive() and self._banner_hwnd),
                 "theme": self._palette.theme,
                 "accent": "#{0:02x}{1:02x}{2:02x}".format(*self._palette.accent),
                 "accentSource": "custom" if self._accent_custom else "theme",
                 "dpi": geometry.dpi if geometry else 0,
                 "windowCount": len(self._windows),
-                "glowWindowCount": len(self._surfaces),
+                "glowWindowCount": sum(surface.kind == "glow" for surface in self._surfaces),
                 "captureExcluded": bool(affinity) and all(affinity),
                 "fontFamily": "Segoe UI",
                 "pulseIntervalMs": self.PULSE_INTERVAL_MS if self._motion_enabled else 0,
@@ -429,7 +381,7 @@ class WindowsDesktopActivityOverlay:
             callback = self._cancel_callback
             banner = self._banner_hwnd
         if banner:
-            self.user32.InvalidateRect(banner, None, True)
+            self.user32.PostMessageW(banner, self.WM_REFRESH_PILL, 0, 0)
         if callback is not None:
             callback()
 
@@ -441,7 +393,7 @@ class WindowsDesktopActivityOverlay:
             callback = self._confirm_callback
             banner = self._banner_hwnd
         if banner:
-            self.user32.InvalidateRect(banner, None, True)
+            self.user32.PostMessageW(banner, self.WM_REFRESH_PILL, 0, 0)
         if callback is not None:
             callback()
 
@@ -454,20 +406,14 @@ class WindowsDesktopActivityOverlay:
     def _point_in_approve(self, x: int, y: int) -> bool:
         if self._geometry is None or self._confirm_callback is None:
             return False
-        left, top, width, height = self._geometry.approve
+        left, top, width, height = self._geometry.approve or (0, 0, 0, 0)
         return left <= x < left + width and top <= y < top + height
 
     def _wnd_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
         try:
-            if message == self.WM_PAINT:
-                paint = _PAINTSTRUCT()
-                hdc = self.user32.BeginPaint(hwnd, ctypes.byref(paint))
-                if int(hwnd) == int(self._banner_hwnd):
-                    self._paint_banner(hdc)
-                self.user32.EndPaint(hwnd, ctypes.byref(paint))
+            if message == self.WM_REFRESH_PILL and self._geometry is not None:
+                self._refresh_pill()
                 return 0
-            if message == self.WM_ERASEBKGND:
-                return 1
             if message == self.WM_NCHITTEST:
                 if int(hwnd) != int(self._banner_hwnd):
                     return self.HTTRANSPARENT
@@ -563,15 +509,6 @@ class WindowsDesktopActivityOverlay:
             raise DesktopOverlayError(
                 f"SetWindowLongPtrW failed with Windows error {ctypes.get_last_error()}."
             )
-        self.user32.SetWindowPos(
-            hwnd,
-            -1,
-            left,
-            top,
-            width,
-            height,
-            self.SWP_NOACTIVATE | self.SWP_FRAMECHANGED | self.SWP_SHOWWINDOW,
-        )
         return int(hwnd)
 
     def _create_layered_surface(self, hwnd: int, *, rect: tuple[int, int, int, int], pixels: bytes, kind: str) -> None:
@@ -595,7 +532,11 @@ class WindowsDesktopActivityOverlay:
             raise DesktopOverlayError("CreateDIBSection failed for the desktop overlay.")
         ctypes.memmove(bits, pixels, len(pixels))
         previous = self.gdi32.SelectObject(memory_dc, bitmap)
-        surface = _LayeredSurface(int(hwnd), left, top, width, height, int(memory_dc), int(bitmap), int(previous or 0), kind)
+        if not previous or previous == ctypes.c_void_p(-1).value:
+            self.gdi32.DeleteObject(bitmap)
+            self.gdi32.DeleteDC(memory_dc)
+            raise DesktopOverlayError("SelectObject failed for the desktop overlay.")
+        surface = _LayeredSurface(int(hwnd), left, top, width, height, int(memory_dc), int(bitmap), int(previous), kind, int(bits.value))
         self._surfaces.append(surface)
         self._present_surface(surface, 255)
         if not self._verify_capture_exclusion(int(hwnd)):
@@ -624,170 +565,31 @@ class WindowsDesktopActivityOverlay:
             return
         self._pulse_step = (self._pulse_step + 1) % 16
         wave = (1.0 - math.cos(2.0 * math.pi * self._pulse_step / 16.0)) / 2.0
-        peak = max(1, self._palette.glow_peak_alpha)
-        low_ratio = max(0.4, min(self._palette.glow_rest_alpha / peak, 1.0))
-        opacity = round(255 * (low_ratio + (1.0 - low_ratio) * wave))
-        # Keep the perimeter readable and calm; only the top active glow breathes.
-        # This preserves a persistent edge cue without making the whole desktop pulse.
+        self._present_surface(self._surfaces[0], round(255 * (0.7 + 0.3 * wave)))
+
+    def _pill_pixels(self) -> bytes:
+        with self._lock:
+            return premultiplied_bgra(render_overlay_pill(
+                self._geometry, self._palette, state="waiting_for_user" if self._confirm_callback else "running",
+                locale_name=self._locale, step_label=self._detail_override, stopping=self._cancel_requested,
+                approving=self._confirm_requested,
+            ))
+
+    def _refresh_pill(self) -> None:
+        surface = next((surface for surface in self._surfaces if surface.kind == "pill"), None)
+        if surface:
+            pixels = self._pill_pixels()
+            ctypes.memmove(surface.bits, pixels, len(pixels))
+            self._present_surface(surface, 255)
+
+    def _show_surfaces(self) -> None:
         for surface in self._surfaces:
-            self._present_surface(surface, opacity if surface.kind == "top-aurora" else 255)
-
-    def _make_font(self, pixel_height: int, weight: int) -> int:
-        return int(self.gdi32.CreateFontW(-max(10, pixel_height), 0, 0, 0, weight, 0, 0, 0, self.DEFAULT_CHARSET, 0, 0, self.CLEARTYPE_QUALITY, 0, "Segoe UI") or 0)
-
-    def _paint_banner(self, hdc: int) -> None:
-        if self._geometry is None:
-            return
-        _, _, width, height = self._geometry.banner
-        scale = self._geometry.scale
-        palette = self._palette
-        copy = self._copy
-
-        surface_brush = self.gdi32.CreateSolidBrush(self._colorref(palette.surface))
-        border_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.border))
-        old_brush = self.gdi32.SelectObject(hdc, surface_brush)
-        old_pen = self.gdi32.SelectObject(hdc, border_pen)
-        radius = round(16 * scale)
-        self.gdi32.RoundRect(hdc, 0, 0, width, height, radius * 2, radius * 2)
-        self.gdi32.SelectObject(hdc, old_brush)
-        self.gdi32.SelectObject(hdc, old_pen)
-        self.gdi32.DeleteObject(surface_brush)
-        self.gdi32.DeleteObject(border_pen)
-
-        icon_size = round(36 * scale)
-        icon_left = round(10 * scale)
-        icon_top = (height - icon_size) // 2
-        icon_brush = self.gdi32.CreateSolidBrush(self._colorref(palette.icon_surface))
-        icon_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.border))
-        old_brush = self.gdi32.SelectObject(hdc, icon_brush)
-        old_pen = self.gdi32.SelectObject(hdc, icon_pen)
-        icon_radius = round(9 * scale)
-        self.gdi32.RoundRect(hdc, icon_left, icon_top, icon_left + icon_size, icon_top + icon_size, icon_radius * 2, icon_radius * 2)
-        self.gdi32.SelectObject(hdc, old_brush)
-        self.gdi32.SelectObject(hdc, old_pen)
-        self.gdi32.DeleteObject(icon_brush)
-        self.gdi32.DeleteObject(icon_pen)
-
-        accent_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(1.5 * scale)), self._colorref(palette.accent))
-        old_pen = self.gdi32.SelectObject(hdc, accent_pen)
-        old_brush = self.gdi32.SelectObject(hdc, self.gdi32.GetStockObject(self.NULL_BRUSH))
-        monitor_left = icon_left + round(9 * scale)
-        monitor_top = icon_top + round(9 * scale)
-        monitor_width = round(18 * scale)
-        monitor_height = round(13 * scale)
-        self.gdi32.RoundRect(hdc, monitor_left, monitor_top, monitor_left + monitor_width, monitor_top + monitor_height, round(3 * scale), round(3 * scale))
-        center_x = monitor_left + monitor_width // 2
-        self.gdi32.MoveToEx(hdc, center_x, monitor_top + monitor_height, None)
-        self.gdi32.LineTo(hdc, center_x, monitor_top + monitor_height + round(4 * scale))
-        self.gdi32.MoveToEx(hdc, center_x - round(4 * scale), monitor_top + monitor_height + round(4 * scale), None)
-        self.gdi32.LineTo(hdc, center_x + round(4 * scale), monitor_top + monitor_height + round(4 * scale))
-        self.gdi32.SelectObject(hdc, old_brush)
-        self.gdi32.SelectObject(hdc, old_pen)
-        self.gdi32.DeleteObject(accent_pen)
-
-        dot_size = round(7 * scale)
-        dot_left = icon_left + icon_size - dot_size + round(scale)
-        dot_top = icon_top + icon_size - dot_size + round(scale)
-        dot_brush = self.gdi32.CreateSolidBrush(self._colorref(palette.accent))
-        dot_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.surface))
-        old_brush = self.gdi32.SelectObject(hdc, dot_brush)
-        old_pen = self.gdi32.SelectObject(hdc, dot_pen)
-        self.gdi32.Ellipse(hdc, dot_left, dot_top, dot_left + dot_size, dot_top + dot_size)
-        self.gdi32.SelectObject(hdc, old_brush)
-        self.gdi32.SelectObject(hdc, old_pen)
-        self.gdi32.DeleteObject(dot_brush)
-        self.gdi32.DeleteObject(dot_pen)
-
-        # A compact status beacon makes the active state recognizable at a glance.
-        # It sits beside the title rather than consuming a second status row.
-        status_dot = max(round(5 * scale), 4)
-        status_left = icon_left + icon_size + round(12 * scale)
-        status_top = round(15 * scale) - status_dot // 2
-        status_brush = self.gdi32.CreateSolidBrush(self._colorref(palette.accent))
-        status_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.surface))
-        old_brush = self.gdi32.SelectObject(hdc, status_brush)
-        old_pen = self.gdi32.SelectObject(hdc, status_pen)
-        self.gdi32.Ellipse(hdc, status_left, status_top, status_left + status_dot, status_top + status_dot)
-        self.gdi32.SelectObject(hdc, old_brush)
-        self.gdi32.SelectObject(hdc, old_pen)
-        self.gdi32.DeleteObject(status_brush)
-        self.gdi32.DeleteObject(status_pen)
-
-        stop_left, stop_top, stop_width, stop_height = self._geometry.stop
-        stop_surface = palette.icon_surface if self._cancel_requested else palette.stop_surface
-        stop_color = palette.muted_text if self._cancel_requested else palette.stop
-        stop_brush = self.gdi32.CreateSolidBrush(self._colorref(stop_surface))
-        stop_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(stop_color))
-        old_brush = self.gdi32.SelectObject(hdc, stop_brush)
-        old_pen = self.gdi32.SelectObject(hdc, stop_pen)
-        self.gdi32.RoundRect(hdc, stop_left, stop_top, stop_left + stop_width, stop_top + stop_height, stop_height, stop_height)
-        self.gdi32.SelectObject(hdc, old_brush)
-        self.gdi32.SelectObject(hdc, old_pen)
-        self.gdi32.DeleteObject(stop_brush)
-        self.gdi32.DeleteObject(stop_pen)
-
-        approve_color = palette.surface
-        if self._confirm_callback is not None:
-            approve_left, approve_top, approve_width, approve_height = self._geometry.approve
-            approve_surface = palette.icon_surface if self._confirm_requested else palette.accent
-            approve_color = palette.muted_text if self._confirm_requested else palette.surface
-            approve_brush = self.gdi32.CreateSolidBrush(self._colorref(approve_surface))
-            approve_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.accent))
-            old_brush = self.gdi32.SelectObject(hdc, approve_brush)
-            old_pen = self.gdi32.SelectObject(hdc, approve_pen)
-            self.gdi32.RoundRect(hdc, approve_left, approve_top, approve_left + approve_width, approve_top + approve_height, approve_height, approve_height)
-            self.gdi32.SelectObject(hdc, old_brush)
-            self.gdi32.SelectObject(hdc, old_pen)
-            self.gdi32.DeleteObject(approve_brush)
-            self.gdi32.DeleteObject(approve_pen)
-
-        stop_icon = round(8 * scale)
-        stop_icon_left = stop_left + round(12 * scale)
-        stop_icon_top = stop_top + (stop_height - stop_icon) // 2
-        stop_icon_brush = self.gdi32.CreateSolidBrush(self._colorref(stop_color))
-        old_brush = self.gdi32.SelectObject(hdc, stop_icon_brush)
-        self.gdi32.Rectangle(hdc, stop_icon_left, stop_icon_top, stop_icon_left + stop_icon, stop_icon_top + stop_icon)
-        self.gdi32.SelectObject(hdc, old_brush)
-        self.gdi32.DeleteObject(stop_icon_brush)
-
-        title_font = self._make_font(round(14 * scale), self.FW_SEMIBOLD)
-        detail_font = self._make_font(round(11 * scale), self.FW_NORMAL)
-        stop_font = self._make_font(round(11 * scale), self.FW_SEMIBOLD)
-        self.gdi32.SetBkMode(hdc, self.TRANSPARENT)
-        text_left = icon_left + icon_size + round(22 * scale)
-        text_right = (self._geometry.approve[0] if self._confirm_callback else stop_left) - round(12 * scale)
-        title_rect = _RECT(text_left, round(7 * scale), text_right, round(29 * scale))
-        detail_rect = _RECT(text_left, round(27 * scale), text_right, height - round(6 * scale))
-        for font, color, text, rect, flags in (
-            (title_font, palette.text, copy.stopping if self._cancel_requested else copy.title, title_rect, self.DT_LEFT),
-            (detail_font, palette.muted_text, self._detail_override or copy.detail, detail_rect, self.DT_LEFT),
-        ):
-            if font:
-                previous_font = self.gdi32.SelectObject(hdc, font)
-                self.gdi32.SetTextColor(hdc, self._colorref(color))
-                self.user32.DrawTextW(hdc, text, -1, ctypes.byref(rect), flags | self.DT_VCENTER | self.DT_SINGLELINE | self.DT_END_ELLIPSIS)
-                self.gdi32.SelectObject(hdc, previous_font)
-        if stop_font:
-            previous_font = self.gdi32.SelectObject(hdc, stop_font)
-            self.gdi32.SetTextColor(hdc, self._colorref(stop_color))
-            stop_rect = _RECT(stop_icon_left + stop_icon + round(7 * scale), stop_top, stop_left + stop_width - round(8 * scale), stop_top + stop_height)
-            self.user32.DrawTextW(hdc, copy.stopping if self._cancel_requested else copy.stop, -1, ctypes.byref(stop_rect), self.DT_CENTER | self.DT_VCENTER | self.DT_SINGLELINE | self.DT_END_ELLIPSIS)
-            self.gdi32.SelectObject(hdc, previous_font)
-            if self._confirm_callback is not None:
-                approve_left, approve_top, approve_width, approve_height = self._geometry.approve
-                approve_rect = _RECT(approve_left, approve_top, approve_left + approve_width, approve_top + approve_height)
-                self.gdi32.SetTextColor(hdc, self._colorref(approve_color))
-                self.user32.DrawTextW(hdc, copy.approving if self._confirm_requested else copy.approve, -1, ctypes.byref(approve_rect), self.DT_CENTER | self.DT_VCENTER | self.DT_SINGLELINE | self.DT_END_ELLIPSIS)
-        for font in (title_font, detail_font, stop_font):
-            if font:
-                self.gdi32.DeleteObject(font)
-
-        shimmer_pen = self.gdi32.CreatePen(self.PS_SOLID, max(1, round(scale)), self._colorref(palette.accent))
-        old_pen = self.gdi32.SelectObject(hdc, shimmer_pen)
-        self.gdi32.MoveToEx(hdc, round(width * 0.38), height - 1, None)
-        self.gdi32.LineTo(hdc, round(width * 0.62), height - 1)
-        self.gdi32.SelectObject(hdc, old_pen)
-        self.gdi32.DeleteObject(shimmer_pen)
+            if not self.user32.SetWindowPos(
+                surface.hwnd, -1, surface.left, surface.top, surface.width, surface.height,
+                self.SWP_NOACTIVATE | self.SWP_SHOWWINDOW,
+            ):
+                raise DesktopOverlayError(f"SetWindowPos failed with Windows error {ctypes.get_last_error()}.")
+            self.user32.ShowWindow(surface.hwnd, self.SW_SHOWNOACTIVATE)
 
     def _run(self) -> None:
         instance = self.kernel32.GetModuleHandleW(None)
@@ -810,34 +612,22 @@ class WindowsDesktopActivityOverlay:
                 int(self.user32.GetSystemMetrics(self.SM_CXVIRTUALSCREEN)),
                 int(self.user32.GetSystemMetrics(self.SM_CYVIRTUALSCREEN)),
             )
-            self._geometry = resolve_desktop_overlay_geometry(virtual_rect=virtual_rect, primary_width=int(self.user32.GetSystemMetrics(self.SM_CXSCREEN)), dpi=self._dpi())
-            self._copy = resolve_desktop_overlay_copy(self._locale_name())
+            primary_rect = (0, 0, int(self.user32.GetSystemMetrics(self.SM_CXSCREEN)),
+                            virtual_rect[1] + virtual_rect[3])
+            state = "waiting_for_user" if self._confirm_callback else "running"
+            self._geometry = resolve_desktop_overlay_geometry(
+                monitor_rect=virtual_rect, work_rect=primary_rect, dpi=self._dpi(), state=state,
+            )
+            self._locale = self._locale_name()
             self._motion_enabled = self._client_animations_enabled()
-            top_rect = self._geometry.top_glow
-            top_pixels = build_directional_glow_pixels(top_rect[2], top_rect[3], color=self._palette.accent, peak_alpha=self._palette.glow_peak_alpha, focus_x=self._geometry.top_glow_focus_x)
-            top_hwnd = self._create_window(instance, title="VRCForge Desktop Ambient", rect=top_rect, click_through=True)
-            self._create_layered_surface(top_hwnd, rect=top_rect, pixels=top_pixels, kind="top-aurora")
-            edge_alpha = max(6, round(self._palette.glow_peak_alpha * 0.55))
-            for kind, rect, side in (
-                ("left-edge-glow", self._geometry.left_edge_glow, "left"),
-                ("right-edge-glow", self._geometry.right_edge_glow, "right"),
-                ("bottom-edge-glow", self._geometry.bottom_edge_glow, "bottom"),
-            ):
-                pixels = build_edge_glow_pixels(rect[2], rect[3], color=self._palette.accent, peak_alpha=edge_alpha, side=side)
-                hwnd = self._create_window(instance, title="VRCForge Desktop Ambient", rect=rect, click_through=True)
-                self._create_layered_surface(hwnd, rect=rect, pixels=pixels, kind=kind)
-
+            glow_rect = self._geometry.glow
+            glow = render_overlay_glow(self._geometry, color=self._palette.accent, peak_alpha=self._palette.glow_peak_alpha)
+            glow_hwnd = self._create_window(instance, title="VRCForge Desktop Glow", rect=glow_rect, click_through=True)
+            self._create_layered_surface(glow_hwnd, rect=glow_rect, pixels=premultiplied_bgra(glow), kind="glow")
             banner_rect = self._geometry.banner
             self._banner_hwnd = self._create_window(instance, title="VRCForge Desktop Activity", rect=banner_rect, click_through=False)
-            radius = round(16 * self._geometry.scale)
-            region = self.gdi32.CreateRoundRectRgn(0, 0, banner_rect[2] + 1, banner_rect[3] + 1, radius * 2, radius * 2)
-            if region and not self.user32.SetWindowRgn(self._banner_hwnd, region, True):
-                self.gdi32.DeleteObject(region)
-            if not self.user32.SetLayeredWindowAttributes(self._banner_hwnd, 0, self._palette.banner_alpha, self.LWA_ALPHA):
-                raise DesktopOverlayError(f"SetLayeredWindowAttributes failed with Windows error {ctypes.get_last_error()}.")
-            self.user32.InvalidateRect(self._banner_hwnd, None, True)
-            if not self._verify_capture_exclusion(self._banner_hwnd):
-                raise DesktopOverlayError("The Computer Use banner lost its desktop capture exclusion.")
+            self._create_layered_surface(self._banner_hwnd, rect=banner_rect, pixels=self._pill_pixels(), kind="pill")
+            self._show_surfaces()
             self._hotkey_available = bool(self.user32.RegisterHotKey(self._banner_hwnd, self.HOTKEY_ID, self.MOD_CONTROL | self.MOD_SHIFT | self.MOD_NOREPEAT, self.VK_F12))
             if self._confirm_callback is not None:
                 self._confirm_hotkey_available = bool(self.user32.RegisterHotKey(self._banner_hwnd, self.CONFIRM_HOTKEY_ID, self.MOD_CONTROL | self.MOD_SHIFT | self.MOD_NOREPEAT, self.VK_RETURN))

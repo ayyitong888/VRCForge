@@ -87,7 +87,7 @@ export function ComputerUseActivitySurface({
       />
 
       <div
-        className="computer-use-banner absolute left-1/2 top-3 flex w-[min(600px,calc(100vw-32px))] -translate-x-1/2 items-center gap-3 rounded-2xl py-2 pl-2 pr-2 backdrop-blur-xl backdrop-saturate-150"
+        className="computer-use-banner absolute left-1/2 top-3 flex min-h-10 w-[min(520px,calc(100vw-32px))] -translate-x-1/2 items-center gap-3 rounded-[var(--computer-use-radius)] p-1.5"
         data-vrcforge-computer-use-banner
       >
         {action.appConsent && <div className="min-w-0 break-all">

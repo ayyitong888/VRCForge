@@ -191,6 +191,19 @@ class DesktopComputerUseService:
             return "#" + digits
         return ""
 
+    @classmethod
+    def normalize_visual_appearance(cls, value: Any) -> dict[str, str | float]:
+        source = _ensure_dict(value)
+        result: dict[str, str | float] = {}
+        for key in ("card", "border", "foreground", "muted"):
+            color = cls.normalize_visual_accent(source.get(key))
+            if color:
+                result[key] = color
+        radius = source.get("radius")
+        if isinstance(radius, (int, float)) and not isinstance(radius, bool) and 0 <= radius <= 24:
+            result["radius"] = radius
+        return result
+
     @contextmanager
     def runtime_turn_context(
         self, params: dict[str, Any], *, browser_requested: bool = False, browser_parent_turn_id: str = "",
@@ -206,6 +219,7 @@ class DesktopComputerUseService:
             "user_instruction": str(getattr(context, "user_instruction", "")),
             "visual_theme": str(getattr(context, "visual_theme", "light")),
             "visual_accent": str(getattr(context, "visual_accent", "")),
+            "visual_appearance": getattr(context, "visual_appearance", {}),
             "session_id": str(getattr(context, "session_id", "")),
             "turn_id": str(getattr(context, "turn_id", "")),
             "client_turn_id": str(getattr(context, "client_turn_id", "")),
@@ -251,6 +265,7 @@ class DesktopComputerUseService:
         visual_theme = str(params.get("_computerUseVisualTheme") or "light").strip().lower()
         context.visual_theme = visual_theme if visual_theme in {"light", "dark"} else "light"
         context.visual_accent = self.normalize_visual_accent(params.get("_computerUseVisualAccent"))
+        context.visual_appearance = self.normalize_visual_appearance(params.get("_computerUseVisualAppearance"))
         context.session_id = str(params.get("session_id") or params.get("sessionId") or "")
         context.turn_id = ""
         context.client_turn_id = str(params.get("client_turn_id") or params.get("clientTurnId") or "")
@@ -866,6 +881,7 @@ class DesktopComputerUseService:
                          if isinstance(key, str) and not key.startswith("_")}
         action_params["_visualTheme"] = str(getattr(context, "visual_theme", "light"))
         action_params["_visualAccent"] = str(getattr(context, "visual_accent", ""))
+        action_params["_visualAppearance"] = dict(getattr(context, "visual_appearance", {}))
         request_params["params"] = action_params
         return request_params, turn_id
 
@@ -898,6 +914,7 @@ class DesktopComputerUseService:
 
         try:
             overlay.show(lambda: choose(False), detail, theme=context.visual_theme, accent=context.visual_accent,
+                         appearance=getattr(context, "visual_appearance", {}),
                          confirm_callback=lambda: choose(True))
         except (DesktopOverlayError, OSError):
             self.dismiss_unity_desktop_confirmation(approval_id)

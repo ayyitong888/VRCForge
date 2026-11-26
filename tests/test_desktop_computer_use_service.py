@@ -13,6 +13,21 @@ from agent_gateway import AgentGateway, AgentGatewayError
 from desktop_worker import DesktopActionBrokerError
 
 
+def test_overlay_theme_tokens_are_validated_and_scoped_to_the_runtime_turn(tmp_path):
+    service = _enabled_gateway(tmp_path).desktop
+    params = {
+        "_computerUseVisualTheme": "dark",
+        "_computerUseVisualAccent": "#ECD",
+        "_computerUseVisualAppearance": {"card": "#123", "border": "#456789", "muted": "invalid", "radius": 14},
+    }
+    with service.runtime_turn_context(params):
+        context = service._runtime_computer_use_context
+        assert (context.visual_theme, context.visual_accent, context.visual_appearance) == (
+            "dark", "#eeccdd", {"card": "#112233", "border": "#456789", "radius": 14},
+        )
+    assert context.visual_appearance == {}
+
+
 @pytest.mark.parametrize("choice", ["once", "always", "deny", "stop"])
 def test_desktop_application_consent(tmp_path, choice):
     gateway = _enabled_gateway(tmp_path)

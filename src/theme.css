@@ -510,16 +510,10 @@
      the padding box and the hairline gradient in the border box. */
   .computer-use-banner {
     position: absolute;
-    border: 1px solid transparent;
+    min-height: 40px;
+    border: 1px solid hsl(var(--computer-use-border));
     background:
-      linear-gradient(var(--computer-use-surface), var(--computer-use-surface)) padding-box,
-      linear-gradient(
-        135deg,
-        hsl(var(--primary) / 0.5),
-        hsl(var(--border) / 0.6) 35%,
-        hsl(var(--border) / 0.6) 65%,
-        hsl(var(--primary) / 0.32)
-      ) border-box;
+      rgb(var(--computer-use-card-rgb) / 0.95) padding-box;
     box-shadow:
       0 1px 2px hsl(223 26% 13% / 0.06),
       0 6px 16px hsl(223 26% 13% / 0.1),
@@ -576,6 +570,10 @@
     background: hsl(var(--destructive) / 0.08);
     border: 1px solid hsl(var(--destructive) / 0.16);
     box-shadow: none;
+  }
+
+  .computer-use-overlay {
+    color: hsl(var(--computer-use-foreground));
   }
 
   .computer-use-stop:hover:not(:disabled) {

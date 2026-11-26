@@ -231,6 +231,7 @@ class EmbeddedDesktopWorker:
                     lambda: self._cancel_from_overlay(action),
                     theme=visual_theme,
                     accent=visual_accent,
+                    appearance=action_params.get("_visualAppearance"),
                 )
             native_action = dict(action)
             if isinstance(self._controller, WindowsDesktopController):
