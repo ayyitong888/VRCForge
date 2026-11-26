@@ -87,18 +87,18 @@ export function OutfitImportPanel({
               placeholder=".unitypackage / Booth folder / prefab folder"
               className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
             />
-            <Button type="button" variant="ghost" className="h-9 shrink-0 px-3 text-xs" disabled={loading || !packagePath.trim()} onClick={onPlan}>
+            <Button type="button" variant="ghost" size="sm" className="shrink-0" disabled={loading || !packagePath.trim()} onClick={onPlan}>
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
               Plan
             </Button>
-            <Button type="button" className="h-9 shrink-0 px-3 text-xs" disabled={requesting || !ready} onClick={onRequest}>
+            <Button type="button" size="sm" className="shrink-0" disabled={requesting || !ready} onClick={onRequest}>
               {requesting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Shield className="h-3.5 w-3.5" />}
               Request
             </Button>
             <Button
               type="button"
               variant="ghost"
-              className="h-9 shrink-0 px-3 text-xs"
+              size="sm" className="shrink-0"
               disabled={loading || (!packagePath.trim() && !result)}
               onClick={onReview}
               data-app-tooltip={t("outfit.reviewPlan")}

@@ -76,14 +76,14 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
       className="m-auto w-[min(32rem,calc(100vw-3rem))] overflow-visible bg-transparent text-foreground backdrop:bg-black/35">
       <section className="flex max-h-[80vh] w-full flex-col rounded-lg border border-border bg-card p-6 shadow-panel">
         <div className="flex min-w-0 items-center gap-2">
-          <Button type="button" variant="ghost" className="h-8 w-8 shrink-0 p-0" aria-label={t("project.creation.back")} disabled={submitting || pickingFolder} onClick={onBack}>
+          <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 p-0" aria-label={t("project.creation.back")} disabled={submitting || pickingFolder} onClick={onBack}>
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <FolderPlus className="h-5 w-5 shrink-0 text-primary" />
           <h2 id="unity-project-create-title" className="min-w-0 flex-1 truncate text-lg font-semibold">
             {t("project.creation.open")}
           </h2>
-          <Button type="button" variant="ghost" className="h-8 w-8 shrink-0 p-0" aria-label={t("common.close")} disabled={submitting || pickingFolder} onClick={onClose}>
+          <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 p-0" aria-label={t("common.close")} disabled={submitting || pickingFolder} onClick={onClose}>
             <X className="h-4 w-4" />
           </Button>
         </div>
@@ -107,7 +107,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
             {optionsError && (
               <div className="flex flex-wrap items-center gap-2">
                 <p role="alert" className="min-w-0 flex-1 break-words text-sm text-destructive">{optionsError}</p>
-                <Button type="button" variant="outline" className="h-8 px-2 text-xs" onClick={creation.loadOptions}>
+                <Button type="button" variant="outline" size="sm" className="px-2" onClick={creation.loadOptions}>
                   {t("startupSplash.retry")}
                 </Button>
               </div>
@@ -118,7 +118,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
             </label>
             <div className="space-y-1.5">
               <p className="text-sm font-medium">{t("project.creation.parentFolder")}</p>
-              <Button type="button" variant="outline" className="h-9 w-full justify-start gap-2 px-3" disabled={submitting || pickingFolder} onClick={() => void chooseFolder()}>
+              <Button type="button" variant="outline" className="w-full justify-start" disabled={submitting || pickingFolder} onClick={() => void chooseFolder()}>
                 {pickingFolder ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Folder className="h-4 w-4 shrink-0" />}
                 {parentPath && <span className="min-w-0 flex-1 truncate text-left text-muted-foreground" data-app-tooltip={parentPath}>{parentPath}</span>}
                 <span className="shrink-0">{t("project.creation.chooseFolder")}</span>

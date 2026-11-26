@@ -268,7 +268,7 @@ export function ProviderSetup({
             <Button
               type="button"
               variant="outline"
-              className="h-10 shrink-0 gap-2 px-3 text-sm"
+              className="shrink-0"
               onClick={onLoadModels}
               data-onboarding-provider="models-refresh"
               disabled={!runtimeConnected || loadingModels || saving}
@@ -310,7 +310,7 @@ export function ProviderSetup({
                 />
                 <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">K</span>
               </div>
-              <Button type="button" variant="outline" className="h-10 shrink-0" disabled={!contextWindow} onClick={() => onContextWindowChange("")}>
+              <Button type="button" variant="outline" className="shrink-0" disabled={!contextWindow} onClick={() => onContextWindowChange("")}>
                 {i18n.t("provider.contextWindowAuto")}
               </Button>
             </div>

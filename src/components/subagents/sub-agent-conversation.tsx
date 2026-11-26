@@ -131,7 +131,7 @@ function TurnTechnicalDetails({ turn, readError }: { turn: SubAgentTask; readErr
   const panelId = `subagent-technical-${turn.id}`;
   return (
     <div className="px-1">
-      <Button type="button" variant="ghost" className="h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+      <Button type="button" variant="ghost" size="xs" className="text-muted-foreground"
         aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((value) => !value)} data-subagent-technical-details>
         <ChevronRight className={`h-3.5 w-3.5 ${open ? "rotate-90" : ""}`} aria-hidden="true" />
         <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -306,7 +306,7 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
       ) : null}
       {readError && !polling && !loading ? <div role="alert" className="text-xs text-muted-foreground">
         <p>{t("subagent.conversationLoadFailed")}</p>
-        <Button variant="ghost" className="mt-1 h-7 px-2" onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="h-3 w-3" />{t("common.refresh")}</Button>
+        <Button variant="ghost" size="xs" className="mt-1" onClick={() => setRefresh((value) => value + 1)}><RefreshCw className="h-3 w-3" />{t("common.refresh")}</Button>
       </div> : null}
     </div>
   );

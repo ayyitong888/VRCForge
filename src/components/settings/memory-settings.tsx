@@ -242,7 +242,7 @@ export function MemorySettingsPanel({ endpoint, runtimeConnected, selectedProjec
         <Button
           type="button"
           variant="outline"
-          className="ml-auto h-8 px-3 text-xs"
+          size="sm" className="ml-auto"
           disabled={!runtimeConnected || loading}
           onClick={() => void refreshMemories()}
         >
@@ -273,7 +273,7 @@ export function MemorySettingsPanel({ endpoint, runtimeConnected, selectedProjec
                 <Button
                   type="button"
                   variant={confirmDeleteId === memoryId ? "danger" : "ghost"}
-                  className="h-8 shrink-0 px-2 text-xs"
+                  size="sm" className="shrink-0"
                   disabled={!runtimeConnected || !memoryId || Boolean(busyMemoryId)}
                   onClick={() => void removeMemory(memory)}
                   aria-label={confirmDeleteId === memoryId ? t("settings.memoryConfirmDelete") : t("common.delete")}
@@ -296,7 +296,7 @@ export function MemorySettingsPanel({ endpoint, runtimeConnected, selectedProjec
         <Button
           type="button"
           variant={confirmClearScope === "user" ? "danger" : "outline"}
-          className="h-8 px-3 text-xs"
+          size="sm"
           disabled={!runtimeConnected || Boolean(clearingScope)}
           onClick={() => void clearScope("user")}
         >
@@ -306,7 +306,7 @@ export function MemorySettingsPanel({ endpoint, runtimeConnected, selectedProjec
         <Button
           type="button"
           variant={confirmClearScope === "project" ? "danger" : "outline"}
-          className="h-8 px-3 text-xs"
+          size="sm"
           disabled={!runtimeConnected || Boolean(clearingScope) || !selectedProjectPath}
           onClick={() => void clearScope("project")}
         >

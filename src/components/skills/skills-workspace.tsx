@@ -231,7 +231,7 @@ export function SkillsWorkspace({
                   className="h-9 w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm outline-none focus:border-primary"
                 />
               </div>
-              <Button type="button" variant="outline" className="h-9 shrink-0 px-3 text-xs" onClick={onCheck} disabled={saving}>
+              <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={onCheck} disabled={saving}>
                 {i18n.t("skills.check")}
               </Button>
             </div>

@@ -29,7 +29,7 @@ export function MessageCopyButton({ onCopy, className, ...buttonProps }: Pick<Bu
   const Icon = copied ? Check : Copy;
   const label = t(copied ? "chat.copied" : "chat.copyMessage");
   return (
-    <Button {...buttonProps} type="button" variant="ghost" className={cn("h-7 w-7 shrink-0 p-0", className)}
+    <Button {...buttonProps} type="button" variant="ghost" size="icon-sm" className={cn("shrink-0 p-0", className)}
       data-app-tooltip={label} aria-label={label} onClick={() => void copyMessage()}>
       <Icon className="h-3.5 w-3.5" aria-hidden="true" />
     </Button>

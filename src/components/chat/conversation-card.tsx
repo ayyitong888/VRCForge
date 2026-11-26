@@ -275,14 +275,14 @@ export function ConversationCard({
               <Button
                 type="button"
                 variant="outline"
-                className="h-8 px-3"
+                size="sm"
                 onClick={onEditItemCancel}
               >
                 {t("chat.cancelEdit")}
               </Button>
               <Button
                 type="button"
-                className="h-8 px-3"
+                size="sm"
                 onClick={onEditItemSave}
                 disabled={Boolean(editSaveDisabledReason)}
                 data-app-tooltip={editSaveDisabledReason || undefined}
@@ -396,7 +396,7 @@ export function ConversationCard({
           <span className="break-words">{codeText}</span>
         </div>
         {runtimeUnreachable && canRetry && onOpenDoctor ? (
-          <Button type="button" variant="ghost" className="h-7 px-2 text-xs" onClick={onOpenDoctor}>
+          <Button type="button" variant="ghost" size="xs" onClick={onOpenDoctor}>
             {t("sidebar.doctor")}
           </Button>
         ) : null}

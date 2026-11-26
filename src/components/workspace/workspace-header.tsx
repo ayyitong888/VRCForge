@@ -93,7 +93,8 @@ export function WorkspaceHeader({
           {onToggleLeftSidebar ? (
             <Button
               variant="ghost"
-              className={cn("h-9 w-9 px-0", leftSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
+              size="icon"
+              className={cn(leftSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
               aria-pressed={!leftSidebarCollapsed}
               aria-label={t(leftSidebarCollapsed ? "workspace.showLeftSidebar" : "workspace.hideLeftSidebar")}
               data-app-tooltip={t(leftSidebarCollapsed ? "workspace.showLeftSidebar" : "workspace.hideLeftSidebar")}
@@ -106,7 +107,8 @@ export function WorkspaceHeader({
           {onToggleRightSidebar ? (
             <Button
               variant="ghost"
-              className={cn("h-9 w-9 px-0", rightSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
+              size="icon"
+              className={cn(rightSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
               aria-pressed={!rightSidebarCollapsed}
               aria-label={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
               data-app-tooltip={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
@@ -116,7 +118,7 @@ export function WorkspaceHeader({
               {rightSidebarCollapsed ? <PanelRight className="h-4 w-4" /> : <PanelRightClose className="h-4 w-4" />}
             </Button>
           ) : null}
-          <Button variant="ghost" className="h-9 w-9 px-0" onClick={onToggleTheme}>
+          <Button variant="ghost" size="icon" onClick={onToggleTheme}>
             {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
         </div>
@@ -153,13 +155,13 @@ export function WorkspaceHeader({
               </div>
               {hasStartupIssue && developerOptionsEnabled ? <div className="break-words">{startupIssue}</div> : null}
             </div>
-            {activeView !== "doctor" && <Button variant="outline" className="h-7 shrink-0 px-2 text-xs" onClick={onOpenDoctor} disabled={loadingDoctor}>
+            {activeView !== "doctor" && <Button variant="outline" size="xs" className="shrink-0" onClick={onOpenDoctor} disabled={loadingDoctor}>
               {t("sidebar.doctor")}
             </Button>}
-            <Button variant="ghost" className="h-7 shrink-0 px-2 text-xs" onClick={onRetryStartupOrHealth} disabled={loading}>
+            <Button variant="ghost" size="xs" className="shrink-0" onClick={onRetryStartupOrHealth} disabled={loading}>
               {loading ? t("doctor.retrying") : t("doctor.retry")}
             </Button>
-            {!hasStartupIssue && <Button variant="ghost" className="h-7 shrink-0 px-2 text-xs" onClick={onDismissDoctorPrompt}>
+            {!hasStartupIssue && <Button variant="ghost" size="xs" className="shrink-0" onClick={onDismissDoctorPrompt}>
               {t("common.dismiss")}
             </Button>}
           </div>
@@ -171,7 +173,7 @@ export function WorkspaceHeader({
           <div className="flex items-center gap-3 px-3 py-1 text-xs text-muted-foreground" role="alert" data-workspace-error>
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="break-words">{error}</span>
-            {onDismissError && <Button variant="ghost" className="ml-auto h-7 shrink-0 px-2 text-xs" onClick={onDismissError}>
+            {onDismissError && <Button variant="ghost" size="xs" className="ml-auto shrink-0" onClick={onDismissError}>
               {t("common.dismiss")}
             </Button>}
           </div>
@@ -185,7 +187,8 @@ export function WorkspaceHeader({
             {(chatStorageNeedsDoctor ? activeView !== "doctor" : onRetryChatStorage) ? (
               <Button
                 variant="ghost"
-                className="ml-auto h-7 shrink-0 px-2 text-xs text-destructive/80 hover:bg-destructive/10"
+                size="xs"
+                className="ml-auto shrink-0 text-destructive/80 hover:bg-destructive/10"
                 onClick={chatStorageNeedsDoctor ? onOpenDoctor : onRetryChatStorage}
               >
                 {t(chatStorageNeedsDoctor ? "sidebar.doctor" : "doctor.retry")}

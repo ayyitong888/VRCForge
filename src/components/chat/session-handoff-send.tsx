@@ -102,7 +102,7 @@ export function SessionHandoffSend({
                   ? t("sessionHandoffSend.unavailable", { defaultValue: "Handoff could not be sent." })
                   : ""}
           </span>
-          <Button type="submit" className="h-7 px-2 text-xs" disabled={!selectedTargetId || !goal.trim() || status === "sending"}>
+          <Button type="submit" size="xs" disabled={!selectedTargetId || !goal.trim() || status === "sending"}>
             {status === "sending"
               ? t("sessionHandoffSend.sending", { defaultValue: "Sending…" })
               : t("sessionHandoffSend.send", { defaultValue: "Send" })}

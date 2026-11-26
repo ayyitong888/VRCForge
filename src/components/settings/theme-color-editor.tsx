@@ -115,7 +115,7 @@ export function ThemeColorEditor({
           <Button
             type="button"
             variant="outline"
-            className="h-10 w-10 px-0"
+            size="icon"
             disabled={picking}
             onClick={() => void pickScreenColor()}
             aria-label={t("settings.themePickScreenColor")}

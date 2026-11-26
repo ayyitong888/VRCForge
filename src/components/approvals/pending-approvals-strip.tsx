@@ -56,7 +56,8 @@ export function PendingApprovalsStrip({ approvals, actions, loading, onApprove, 
         <h2 className="text-sm font-semibold text-foreground">{t("approval.requestTitle")}</h2>
         {onClose ? (
           <Button type="button" variant="ghost"
-            className="h-8 w-8 p-0 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            size="icon-sm"
+            className="p-0 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onClose} aria-label={t("common.close")} data-app-tooltip={t("common.close")}>
             <X className="h-4 w-4" aria-hidden="true" />
           </Button>

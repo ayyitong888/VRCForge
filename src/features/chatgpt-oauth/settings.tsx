@@ -367,7 +367,7 @@ export function ChatGptOAuthSettings({
           <Button
             type="button"
             variant="outline"
-            className="h-10 w-10 shrink-0 px-0"
+            size="icon" className="shrink-0"
             data-chatgpt-refresh
             aria-label={t("provider.refreshModels")}
             data-app-tooltip={t("provider.refreshModels")}

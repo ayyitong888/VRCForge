@@ -126,7 +126,7 @@ export function SkillPackageAuditList({ audit }: { audit: Array<Record<string, u
           <Button
             type="button"
             variant="ghost"
-            className="h-8 px-2"
+            size="sm"
             disabled={currentPage === 0}
             onClick={() => setPage(Math.max(0, currentPage - 1))}
             aria-label={i18n.t("package.auditView.previous")}
@@ -140,7 +140,7 @@ export function SkillPackageAuditList({ audit }: { audit: Array<Record<string, u
             data-vrcforge-skill-audit-next
             type="button"
             variant="ghost"
-            className="h-8 px-2"
+            size="sm"
             disabled={currentPage >= pageCount - 1}
             onClick={() => setPage(Math.min(pageCount - 1, currentPage + 1))}
             aria-label={i18n.t("package.auditView.next")}

@@ -317,12 +317,12 @@ function DoctorCheckRow({
         {check.fixCommand ? <DataLine label={t("doctor.fix")} value={check.fixCommand} /> : null}
         {canFix ? (
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" className="h-8 px-3 text-xs" onClick={() => onFix(check.id, "safe")} disabled={fixingAny}>
+            <Button type="button" variant="outline" size="sm" onClick={() => onFix(check.id, "safe")} disabled={fixingAny}>
               {fixing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wrench className="h-3.5 w-3.5" />}
               {t("doctor.safeFix")}
             </Button>
             {canForce ? (
-              <Button type="button" variant="outline" className="h-8 px-3 text-xs" onClick={() => setConfirmForce(true)} disabled={fixingAny}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setConfirmForce(true)} disabled={fixingAny}>
                 {t("doctor.forceFix")}
               </Button>
             ) : null}

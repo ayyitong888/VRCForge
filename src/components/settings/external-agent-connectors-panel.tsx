@@ -428,15 +428,15 @@ function ConnectorClientRow({
         </div>
       </div>
       <div className="flex flex-wrap items-start justify-end gap-2">
-        <Button type="button" variant="outline" className="h-8 px-3 text-xs" disabled={loading || !copyText} onClick={() => onCopy(copyText, copyLabel)}>
+        <Button type="button" variant="outline" size="sm" disabled={loading || !copyText} onClick={() => onCopy(copyText, copyLabel)}>
           <Copy className="h-3.5 w-3.5" />
           {t("connector.copy")}
         </Button>
-        <Button type="button" variant="outline" className="h-8 px-3 text-xs" disabled={installActionDisabled} onClick={() => onInstall(client)}>
+        <Button type="button" variant="outline" size="sm" disabled={installActionDisabled} onClick={() => onInstall(client)}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
           Install
         </Button>
-        <Button type="button" variant="danger" className="h-8 px-3 text-xs" disabled={loading || !installed || bindingConflict} onClick={() => onUninstall(client)}>
+        <Button type="button" variant="danger" size="sm" disabled={loading || !installed || bindingConflict} onClick={() => onUninstall(client)}>
           <Trash2 className="h-3.5 w-3.5" />
           {t("connector.remove")}
         </Button>
@@ -507,7 +507,7 @@ function GenericConnectorRow({
               </Badge>
             </div>
             <div className="min-w-0 flex-1 break-words">{t("connector.genericStdioHint")}</div>
-            <Button type="button" variant="outline" className="h-8 w-fit px-3 text-xs" disabled={loading || !stdioText} onClick={() => onCopy(stdioText, "Generic stdio config")}>
+            <Button type="button" variant="outline" size="sm" className="w-fit" disabled={loading || !stdioText} onClick={() => onCopy(stdioText, "Generic stdio config")}>
               <Copy className="h-3.5 w-3.5" />
               {t("connector.copyStdio")}
             </Button>
@@ -516,7 +516,7 @@ function GenericConnectorRow({
           <div className="flex min-w-0 flex-col gap-2 rounded-md border border-border p-3">
             <span className="font-medium text-foreground">{t("connector.genericHttpTitle")}</span>
             <div className="min-w-0 flex-1 break-words">{t("connector.genericHttpHint")}</div>
-            <Button type="button" variant="outline" className="h-8 w-fit px-3 text-xs" disabled={loading || !httpText} onClick={() => onCopy(httpText, "Generic HTTP config")}>
+            <Button type="button" variant="outline" size="sm" className="w-fit" disabled={loading || !httpText} onClick={() => onCopy(httpText, "Generic HTTP config")}>
               <Copy className="h-3.5 w-3.5" />
               {t("connector.copyHttp")}
             </Button>
@@ -545,11 +545,11 @@ function GenericConnectorRow({
             className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-primary"
           />
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" className="h-8 px-3 text-xs" disabled={loading || !trimmedPath} onClick={() => onInstall("generic", trimmedPath)}>
+            <Button type="button" variant="outline" size="sm" disabled={loading || !trimmedPath} onClick={() => onInstall("generic", trimmedPath)}>
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
               {t("connector.genericInstallStdio")}
             </Button>
-            <Button type="button" variant="danger" className="h-8 px-3 text-xs" disabled={loading || !installedHere} onClick={() => onUninstall("generic", trimmedPath)}>
+            <Button type="button" variant="danger" size="sm" disabled={loading || !installedHere} onClick={() => onUninstall("generic", trimmedPath)}>
               <Trash2 className="h-3.5 w-3.5" />
               {t("connector.remove")}
             </Button>

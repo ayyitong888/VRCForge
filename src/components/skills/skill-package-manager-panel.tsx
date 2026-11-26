@@ -365,7 +365,7 @@ export function SkillPackageManagerPanel({
         <Button
           type="button"
           variant="ghost"
-          className="h-7 px-2 text-xs"
+          size="xs"
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -429,11 +429,11 @@ export function SkillPackageManagerPanel({
                     label={enabled ? i18n.t("package.disable") : i18n.t("package.enable")}
                     onChange={() => void runSetEnabled(id, !enabled)}
                   />
-                  <Button type="button" variant="outline" className="h-8 px-2 text-xs" disabled={busy || id === "-"} onClick={() => preparePackageExport(pkg)}>
+                  <Button type="button" variant="outline" size="sm" className="px-2" disabled={busy || id === "-"} onClick={() => preparePackageExport(pkg)}>
                     <Copy className="h-3.5 w-3.5" />
                     {i18n.t("package.export")}
                   </Button>
-                  {hasUnityTools ? <Button type="button" variant="outline" className="h-8 px-2 text-xs" disabled={busy || !enabled || !selectedUnityProjectPath || packageActionId === `${id}:unity-tool`} onClick={() => void runUnityToolInstall(pkg)} data-app-tooltip={!selectedUnityProjectPath ? i18n.t("package.unityToolNeedsUnity") : i18n.t("package.unityToolCompileHint")}>
+                  {hasUnityTools ? <Button type="button" variant="outline" size="sm" className="px-2" disabled={busy || !enabled || !selectedUnityProjectPath || packageActionId === `${id}:unity-tool`} onClick={() => void runUnityToolInstall(pkg)} data-app-tooltip={!selectedUnityProjectPath ? i18n.t("package.unityToolNeedsUnity") : i18n.t("package.unityToolCompileHint")}>
                     {packageActionId === `${id}:unity-tool` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                     {i18n.t("package.installUnityTools")}
                   </Button> : null}
@@ -442,28 +442,28 @@ export function SkillPackageManagerPanel({
                       {i18n.t("package.advancedActions")}
                     </summary>
                     <div className="absolute right-0 z-10 mt-1 flex min-w-40 flex-col gap-1 rounded-md border border-border bg-card p-1 shadow-panel">
-                      <Button type="button" variant="ghost" className="h-8 justify-start px-2 text-xs"
+                      <Button type="button" variant="ghost" size="sm" className="justify-start px-2"
                         disabled={busy || skillPackageSigner(pkg) === "-"}
                         onClick={() => void runTrustSigner(skillPackageSigner(pkg))}
                       >
                         <Check className="h-3.5 w-3.5" />
                         {i18n.t("package.trust")}
                       </Button>
-                      <Button type="button" variant="ghost" className="h-8 justify-start px-2 text-xs"
+                      <Button type="button" variant="ghost" size="sm" className="justify-start px-2"
                         disabled={busy || skillPackageSigner(pkg) === "-"}
                         onClick={() => void runRevokeSigner(skillPackageSigner(pkg))}
                       >
                         <X className="h-3.5 w-3.5" />
                         {i18n.t("package.revoke")}
                       </Button>
-                      <Button type="button" variant="ghost" className="h-8 justify-start px-2 text-xs text-destructive"
+                      <Button type="button" variant="ghost" size="sm" className="justify-start px-2 text-destructive"
                         disabled={busy || id === "-"}
                         onClick={() => void runBlockPackage(pkg)}
                       >
                         <EyeOff className="h-3.5 w-3.5" />
                         {i18n.t("package.block")}
                       </Button>
-                      <Button type="button" variant="ghost" className="h-8 justify-start px-2 text-xs text-destructive"
+                      <Button type="button" variant="ghost" size="sm" className="justify-start px-2 text-destructive"
                         disabled={busy || id === "-"}
                         onClick={() => setUninstallPackage(pkg)}
                       >
@@ -633,7 +633,7 @@ export function SkillPackageManagerPanel({
                   <SkillFieldLabel label={i18n.t("package.officialKeyPassphrase")}>
                     <input spellCheck={false} autoCorrect="off" autoCapitalize="off" type="password" minLength={8} value={officialKeyExportPassphrase} onChange={(event) => setOfficialKeyExportPassphrase(event.target.value)} className="h-9 w-full rounded-md border border-border bg-card px-3 text-xs outline-none focus:border-primary" autoComplete="new-password" />
                   </SkillFieldLabel>
-                  <Button type="button" variant="outline" className="h-8 w-fit text-xs" disabled={officialKeyBusy || officialKeyExportPassphrase.length < 8 || !officialKeyOutputPath.trim()} onClick={() => void runOfficialKeyExport()}>{i18n.t("package.officialKeyExport")}</Button>
+                  <Button type="button" variant="outline" size="sm" className="w-fit" disabled={officialKeyBusy || officialKeyExportPassphrase.length < 8 || !officialKeyOutputPath.trim()} onClick={() => void runOfficialKeyExport()}>{i18n.t("package.officialKeyExport")}</Button>
                 </div>
                 <div className="grid gap-2">
                   <SkillFieldLabel label={i18n.t("package.officialKeyBackupPath")}>
@@ -642,7 +642,7 @@ export function SkillPackageManagerPanel({
                   <SkillFieldLabel label={i18n.t("package.officialKeyPassphrase")}>
                     <input spellCheck={false} autoCorrect="off" autoCapitalize="off" type="password" minLength={8} value={officialKeyImportPassphrase} onChange={(event) => setOfficialKeyImportPassphrase(event.target.value)} className="h-9 w-full rounded-md border border-border bg-card px-3 text-xs outline-none focus:border-primary" autoComplete="current-password" />
                   </SkillFieldLabel>
-                  <Button type="button" variant="outline" className="h-8 w-fit text-xs" disabled={officialKeyBusy || officialKeyImportPassphrase.length < 8 || !officialKeyBackupPath.trim()} onClick={() => void runOfficialKeyImport()}>{i18n.t("package.officialKeyImport")}</Button>
+                  <Button type="button" variant="outline" size="sm" className="w-fit" disabled={officialKeyBusy || officialKeyImportPassphrase.length < 8 || !officialKeyBackupPath.trim()} onClick={() => void runOfficialKeyImport()}>{i18n.t("package.officialKeyImport")}</Button>
                 </div>
               </div>
             </div>

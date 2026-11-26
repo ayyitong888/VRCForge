@@ -36,7 +36,8 @@ export function RecoveryAttentionBanner({
         <Button
           type="button"
           variant="ghost"
-          className="ml-auto h-7 px-2 text-xs text-foreground"
+          size="xs"
+          className="ml-auto text-foreground"
           onClick={onOpenCheckpoints}
         >
           <ExternalLink className="h-3.5 w-3.5" />
@@ -72,7 +73,7 @@ export function RecoveryAttentionBanner({
                   <Button
                     type="button"
                     variant="danger"
-                    className="h-7 px-2 text-xs"
+                    size="xs"
                     disabled={busy}
                     onClick={() => onRestoreRecovery(recovery.id)}
                   >
@@ -83,7 +84,7 @@ export function RecoveryAttentionBanner({
                 <Button
                   type="button"
                   variant="outline"
-                  className="h-7 px-2 text-xs"
+                    size="xs"
                   disabled={busy}
                   onClick={() => onResolveRecovery(recovery.id)}
                 >

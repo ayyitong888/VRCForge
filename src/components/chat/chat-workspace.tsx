@@ -119,12 +119,12 @@ function PendingQueuedTurnCard({
       <p className="min-w-0 flex-1 truncate text-sm" data-chat-pending-turn-preview>{turn.text || t("chat.pendingQueue")}</p>
       <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground/70 group-hover:text-muted-foreground group-focus-within:text-muted-foreground">
         {sending && !turn.staleBranch ? (
-          <Button type="button" variant="ghost" className="h-7 w-7 p-0" data-app-tooltip={t("chat.sendQueuedNow")} aria-label={t("chat.sendQueuedNow")} disabled={busy} onClick={() => onSteer?.(turn.id)} data-chat-pending-turn-steer={turn.id}>
+          <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.sendQueuedNow")} aria-label={t("chat.sendQueuedNow")} disabled={busy} onClick={() => onSteer?.(turn.id)} data-chat-pending-turn-steer={turn.id}>
             <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         ) : null}
-        {!sending && !turn.staleBranch && !turn.queueTransition && onResume ? <Button type="button" variant="ghost" className="h-7 w-7 p-0" data-app-tooltip={t("chat.resumeFollowups")} aria-label={t("chat.resumeFollowups")} onClick={onResume} data-chat-resume-followups><Play className="h-3.5 w-3.5" aria-hidden="true" /></Button> : null}
-        <Button type="button" variant="ghost" className="h-7 w-7 p-0"
+        {!sending && !turn.staleBranch && !turn.queueTransition && onResume ? <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.resumeFollowups")} aria-label={t("chat.resumeFollowups")} onClick={onResume} data-chat-resume-followups><Play className="h-3.5 w-3.5" aria-hidden="true" /></Button> : null}
+        <Button type="button" variant="ghost" size="icon-sm" className="p-0"
           aria-label={t("chat.editQueued")} data-app-tooltip={t("chat.editQueued")} disabled={busy}
           onClick={async () => {
             setRestoring(true);
@@ -138,7 +138,7 @@ function PendingQueuedTurnCard({
         >
           <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
-        <Button type="button" variant="ghost" className="h-7 w-7 p-0" aria-label={t("chat.removeQueued")} data-app-tooltip={t("chat.removeQueued")} disabled={busy} onClick={() => onRemove?.(turn.id)} data-chat-pending-turn-remove={turn.id}>
+        <Button type="button" variant="ghost" size="icon-sm" className="p-0" aria-label={t("chat.removeQueued")} data-app-tooltip={t("chat.removeQueued")} disabled={busy} onClick={() => onRemove?.(turn.id)} data-chat-pending-turn-remove={turn.id}>
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
       </div>
@@ -704,10 +704,10 @@ export function ChatWorkspace({
       </div>
       {queued.length > 1 && !composerSending && queued.every((turn) => !turn.queueTransition) ? (
         <div className="flex justify-end gap-1 px-2 pb-1 text-muted-foreground" data-chat-followup-controls>
-          <Button type="button" variant="ghost" className="h-7 w-7 p-0" data-app-tooltip={t("chat.resumeFollowups")} aria-label={t("chat.resumeFollowups")} onClick={onResumeQueue} data-chat-resume-followups>
+        <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.resumeFollowups")} aria-label={t("chat.resumeFollowups")} onClick={onResumeQueue} data-chat-resume-followups>
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
-          <Button type="button" variant="ghost" className="h-7 w-7 p-0" data-app-tooltip={t("chat.cancelFollowups")} aria-label={t("chat.cancelFollowups")} onClick={onCancelQueue} data-chat-cancel-followups>
+        <Button type="button" variant="ghost" size="icon-sm" className="p-0" data-app-tooltip={t("chat.cancelFollowups")} aria-label={t("chat.cancelFollowups")} onClick={onCancelQueue} data-chat-cancel-followups>
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </div>
@@ -750,7 +750,7 @@ export function ChatWorkspace({
         <Button
           type="button"
           variant="ghost"
-          className="h-7 w-7 shrink-0 p-0"
+          size="icon-sm" className="shrink-0"
           disabled={goalActionBusy}
           onClick={() => void setActiveGoalStatus(activeGoal.status === "paused" || activeGoal.status === "blocked" ? "active" : "paused")}
           aria-label={activeGoal.status === "paused" || activeGoal.status === "blocked" ? t("goal.resume") : t("goal.pause")}
@@ -762,7 +762,7 @@ export function ChatWorkspace({
         <Button
           type="button"
           variant="ghost"
-          className="h-7 w-7 shrink-0 p-0"
+          size="icon-sm" className="shrink-0"
           disabled={goalActionBusy}
           onClick={() => void setActiveGoalStatus("cancelled")}
           aria-label={t("goal.cancel")}
@@ -1018,7 +1018,7 @@ export function ChatWorkspace({
         <Button
           type="button"
           variant="outline"
-          className="mr-5 mt-1 h-8 w-8 shrink-0 self-end rounded-full bg-workspace p-0 text-muted-foreground md:mr-7"
+          size="icon-sm" className="mr-5 mt-1 shrink-0 self-end rounded-full bg-workspace text-muted-foreground md:mr-7"
           aria-label={t("chat.scrollToBottom")}
           data-app-tooltip={t("chat.scrollToBottom")}
           onClick={onScrollToBottom}

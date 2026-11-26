@@ -598,16 +598,16 @@ export function Composer({
             ) : null}
             {editing && !sending ? (
               <>
-                <Button type="button" variant="outline" className="h-9 rounded-md px-3" onClick={onCancelEdit} data-app-tooltip={t("chat.cancelEdit")}>
+                <Button type="button" variant="outline" className="rounded-md" onClick={onCancelEdit} data-app-tooltip={t("chat.cancelEdit")}>
                   {t("chat.cancelEdit")}
                 </Button>
-                <Button className="h-9 rounded-md px-3" disabled={!canSubmit} type="submit" data-app-tooltip={t("chat.saveEdit")} aria-label={t("chat.saveEdit")}>
+                <Button className="rounded-md" disabled={!canSubmit} type="submit" data-app-tooltip={t("chat.saveEdit")} aria-label={t("chat.saveEdit")}>
                   {t("chat.saveEdit")}
                 </Button>
               </>
             ) : (
               <Button
-                className={cn("h-10 w-10 rounded-full p-0", questionPromptVisible && `col-start-7 ${questionInputRow}`)}
+                size="icon" className={cn("rounded-full", questionPromptVisible && `col-start-7 ${questionInputRow}`)}
                 disabled={primaryAction === "stop" ? stopDisabled : !canSubmit}
                 type={primaryAction === "stop" ? "button" : "submit"}
                 onClick={primaryAction === "stop" ? onStop : undefined}

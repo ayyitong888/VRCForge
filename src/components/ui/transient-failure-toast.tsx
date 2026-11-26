@@ -32,7 +32,8 @@ export function TransientFailureToast({
       <Button
         type="button"
         variant="ghost"
-        className="h-7 w-7 shrink-0 px-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        size="icon-sm"
+        className="shrink-0 px-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={dismissLabel}
         data-app-tooltip={dismissLabel}
         onClick={onDismiss}

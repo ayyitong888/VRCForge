@@ -141,7 +141,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         onClick={() => onPreviewRecovery(recovery.id)}
                         disabled={Boolean(recoveryBusyId)}
                       >
@@ -150,7 +150,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="danger"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         onClick={() => onRestoreRecovery(recovery.id)}
                         disabled={Boolean(recoveryBusyId)}
                       >
@@ -160,7 +160,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         onClick={() => onExportRecoveryBundle(recovery.id)}
                         disabled={Boolean(recoveryBusyId)}
                       >
@@ -169,7 +169,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="ghost"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         aria-label={i18n.t("checkpoint.resolveWrite")}
                         data-app-tooltip={i18n.t("checkpoint.resolveWrite")}
                         onClick={() => setAction({
@@ -201,7 +201,7 @@ export function CheckpointWorkspace({
               <Button
                 type="button"
                 variant="ghost"
-                className="h-7 px-2 text-xs"
+                size="xs"
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -253,7 +253,7 @@ export function CheckpointWorkspace({
               ))}
             </div>
             {onManageStorage ? (
-              <Button type="button" variant="ghost" className="mt-3 h-8 px-2 text-xs" onClick={onManageStorage}>
+              <Button type="button" variant="ghost" size="sm" className="mt-3 px-2" onClick={onManageStorage}>
                 <Archive className="h-3.5 w-3.5" />
                 {i18n.t("checkpoint.manageStorage")}
               </Button>
@@ -275,7 +275,7 @@ export function CheckpointWorkspace({
               <Button
                 type="button"
                 variant="outline"
-                className="h-7 px-2 text-xs"
+                size="xs"
                 onClick={() => onCreateAdjustment("face")}
                 disabled={Boolean(adjustmentBusyId) || loading}
               >
@@ -285,7 +285,7 @@ export function CheckpointWorkspace({
               <Button
                 type="button"
                 variant="outline"
-                className="h-7 px-2 text-xs"
+                size="xs"
                 onClick={() => onCreateAdjustment("shader")}
                 disabled={Boolean(adjustmentBusyId) || loading}
               >
@@ -333,7 +333,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant={slotA ? "primary" : "outline"}
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         onClick={() => onSelectAdjustment(checkpoint.id, "A")}
                         disabled={Boolean(adjustmentBusyId)}
                       >
@@ -342,7 +342,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant={slotB ? "primary" : "outline"}
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         onClick={() => onSelectAdjustment(checkpoint.id, "B")}
                         disabled={Boolean(adjustmentBusyId)}
                       >
@@ -351,7 +351,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         onClick={() => onPreviewAdjustment(checkpoint.id)}
                         disabled={Boolean(adjustmentBusyId)}
                       >
@@ -360,7 +360,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         onClick={() => onApplyAdjustment(checkpoint.id)}
                         disabled={Boolean(adjustmentBusyId)}
                       >
@@ -370,7 +370,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         aria-label={i18n.t("checkpoint.overwrite")}
                         data-app-tooltip={i18n.t("checkpoint.overwrite")}
                         onClick={() => setAction({
@@ -387,7 +387,7 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="ghost"
-                        className="h-7 px-2 text-xs"
+                        size="xs"
                         aria-label={i18n.t("checkpoint.rename")}
                         data-app-tooltip={i18n.t("checkpoint.rename")}
                         onClick={() => setAction({
@@ -401,7 +401,8 @@ export function CheckpointWorkspace({
                       <Button
                         type="button"
                         variant="ghost"
-                        className="h-7 px-2 text-xs text-destructive"
+                        size="xs"
+                        className="text-destructive"
                         aria-label={i18n.t("checkpoint.deleteAdjustment")}
                         data-app-tooltip={i18n.t("checkpoint.deleteAdjustment")}
                         onClick={() => setAction({

@@ -71,7 +71,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
     <section className="flex h-full min-h-0 flex-col overflow-hidden bg-transparent" data-vrcforge-subagent-workspace-surface>
       <header className="shrink-0 border-b border-border px-3 py-2">
         <div className="flex items-center gap-2">
-          <Button type="button" variant="ghost" className="h-7 w-7 shrink-0 p-0" onClick={onClose}
+      <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 p-0" onClick={onClose}
             data-app-tooltip={t("subagent.backToList")} aria-label={t("subagent.backToList")} data-vrcforge-subagent-back>
             <ArrowLeft className="h-3.5 w-3.5" />
           </Button>
@@ -82,7 +82,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
           </span> : null}
           {activeTask ? <Badge tone={subAgentStatusTone(activeTask.status)}>{displaySubAgentStatus(activeTask.status)}</Badge> : null}
           {copyItem && onCopyItem ? <MessageCopyButton key={copyItem.id} onCopy={() => onCopyItem(copyItem)} data-subagent-copy-reply /> : null}
-          {onCloseSidebar ? <Button type="button" variant="ghost" className="h-7 w-7 shrink-0 p-0" onClick={onCloseSidebar}
+          {onCloseSidebar ? <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 p-0" onClick={onCloseSidebar}
             aria-label={t("common.close")} data-app-tooltip={t("common.close")} data-vrcforge-close-subagent-sidebar>
             <X className="h-3.5 w-3.5" />
           </Button> : null}
@@ -137,7 +137,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
                   <Button
                     type="submit"
                     variant="primary"
-                    className="h-8 w-8 shrink-0 rounded-full p-0"
+                    size="icon-sm" className="shrink-0 rounded-full"
                     data-app-tooltip={t("subagent.resume")}
                     aria-label={t("subagent.resume")}
                     disabled={actionBusy || resumeSubmitting || !resumeQuestion.trim()}
@@ -151,7 +151,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
             ) : null}
             <div className="flex flex-wrap justify-end gap-2">
               {canCancel && activeTask ? (
-                <Button type="button" variant="ghost" className="h-7 px-2 text-xs" disabled={actionBusy} onClick={() => onCancel(activeTask.id)}>
+                <Button type="button" variant="ghost" size="xs" disabled={actionBusy} onClick={() => onCancel(activeTask.id)}>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   {t("subagent.cancel")}
                 </Button>
@@ -160,7 +160,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
                   <Button
                     type="button"
                     variant="ghost"
-                    className="h-7 px-2 text-xs"
+                    size="xs"
                     disabled={actionBusy}
                     onClick={() => onMerge(activeTask, "adopted")}
                   >
@@ -172,7 +172,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
                   <Button
                     type="button"
                     variant="ghost"
-                    className="h-7 px-2 text-xs"
+                    size="xs"
                     disabled={actionBusy}
                     onClick={() => onMerge(activeTask, "dismissed")}
                   >

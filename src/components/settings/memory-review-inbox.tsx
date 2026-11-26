@@ -176,7 +176,7 @@ export function MemoryReviewInbox({
                     <>
                       <Button
                         type="button"
-                        className="h-9 px-3"
+
                         disabled={!runtimeConnected || Boolean(busyKey)}
                         onClick={() => void decide(candidate, "accept")}
                       >
@@ -186,7 +186,7 @@ export function MemoryReviewInbox({
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-9 px-3"
+
                         disabled={!runtimeConnected || Boolean(busyKey)}
                         onClick={() => {
                           setEditingId(candidate.candidateId);
@@ -202,7 +202,7 @@ export function MemoryReviewInbox({
                   <Button
                     type="button"
                     variant="outline"
-                    className="h-9 px-3"
+
                     disabled={!runtimeConnected || Boolean(busyKey) || candidate.state === "deferred"}
                     onClick={() => void decide(candidate, "defer")}
                   >
@@ -212,7 +212,7 @@ export function MemoryReviewInbox({
                   <Button
                     type="button"
                     variant="outline"
-                    className="h-9 px-3"
+
                     disabled={!runtimeConnected || Boolean(busyKey)}
                     onClick={() => void decide(candidate, "reject")}
                   >
@@ -226,7 +226,7 @@ export function MemoryReviewInbox({
                 <>
                   <Button
                     type="button"
-                    className="h-9 px-3"
+
                     disabled={!runtimeConnected || Boolean(busyKey) || !editedText.trim()}
                     onClick={() => void decide(candidate, "accept", editedText)}
                   >
@@ -236,7 +236,7 @@ export function MemoryReviewInbox({
                   <Button
                     type="button"
                     variant="ghost"
-                    className="h-9 px-3"
+
                     disabled={Boolean(busyKey)}
                     onClick={() => {
                       setEditingId("");
@@ -253,7 +253,7 @@ export function MemoryReviewInbox({
                 <Button
                   type="button"
                   variant="outline"
-                  className="h-9 px-3"
+
                   disabled={!runtimeConnected || Boolean(busyKey)}
                   onClick={() => void decide(candidate, "undo")}
                 >
@@ -265,7 +265,7 @@ export function MemoryReviewInbox({
               <Button
                 type="button"
                 variant={confirmingErase ? "danger" : "ghost"}
-                className="h-9 px-3"
+
                 disabled={!runtimeConnected || Boolean(busyKey)}
                 onClick={() => {
                   if (confirmingErase) {

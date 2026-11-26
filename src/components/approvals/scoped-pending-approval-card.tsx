@@ -70,7 +70,8 @@ export function ScopedPendingApprovalCard({ approvals, actions, disabled, expand
         <Button
           type="button"
           variant="ghost"
-          className="h-8 shrink-0 px-2 text-xs text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          size="sm"
+          className="shrink-0 px-2 text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-expanded={!collapsed}
           aria-controls={detailsId}
           onClick={() => setCollapsed((current) => !current)}

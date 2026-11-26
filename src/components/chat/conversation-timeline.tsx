@@ -1721,7 +1721,7 @@ export function InlineApprovalCard({
           {` · ${t("approval.awaitingInline")}`}
         </div>
         {canRequestChanges ? (
-          <Button type="button" variant="outline" className="h-7 shrink-0 px-2 text-xs" disabled={Boolean(action)} onClick={() => setRevisionOpen((current) => !current)}>
+          <Button type="button" variant="outline" size="xs" className="shrink-0" disabled={Boolean(action)} onClick={() => setRevisionOpen((current) => !current)}>
             <Pencil className="h-3.5 w-3.5" />
             {action === "modify" ? t("approval.modifying") : t("approval.modify")}
           </Button>

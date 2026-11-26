@@ -175,7 +175,7 @@ export function ProjectPickerModal({
           <div>
             <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
               <span className="flex-1">{t("project.scannedProjects")}</span>
-              <Button type="button" variant="ghost" className="h-7 px-2 text-xs" disabled={loadingProjects} onClick={onRefreshProjects}>
+              <Button type="button" variant="ghost" size="xs" disabled={loadingProjects} onClick={onRefreshProjects}>
                 {loadingProjects ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1 h-3.5 w-3.5" />}
                 {t("project.refreshProjects")}
               </Button>
@@ -225,8 +225,8 @@ export function ProjectPickerModal({
                     {editingProjectPath === (project.path || "") ? (
                       <div className="ml-8 flex gap-2 px-2 pb-2">
                         <input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={editProjectPathDraft} onChange={(event) => onEditProjectPathChange?.(event.target.value)} className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs" aria-label={t("project.editPath")} />
-                        <Button type="button" className="h-8 px-2 text-xs" disabled={saving || !editProjectPathDraft.trim()} onClick={onSaveEditProject}>{t("common.save")}</Button>
-                        <Button type="button" variant="ghost" className="h-8 px-2 text-xs" disabled={saving} onClick={onCancelEditProject}>{t("common.cancel")}</Button>
+                        <Button type="button" size="sm" className="px-2" disabled={saving || !editProjectPathDraft.trim()} onClick={onSaveEditProject}>{t("common.save")}</Button>
+                        <Button type="button" variant="ghost" size="sm" className="px-2" disabled={saving} onClick={onCancelEditProject}>{t("common.cancel")}</Button>
                       </div>
                     ) : null}
                     </div>
@@ -245,7 +245,7 @@ export function ProjectPickerModal({
                   <div key={project.path} className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground">
                     <EyeOff className="h-4 w-4 shrink-0" />
                     <HoverScrollText className="flex-1" text={project.name || shortPath(project.path || "")} />
-                    <Button type="button" variant="outline" className="h-7 shrink-0 px-2 text-xs" disabled={saving} onClick={() => onRestoreProject(project.path || "")}>
+                    <Button type="button" variant="outline" size="xs" className="shrink-0" disabled={saving} onClick={() => onRestoreProject(project.path || "")}>
                       <Eye className="mr-1 h-3.5 w-3.5" />
                       {t("project.restore")}
                     </Button>

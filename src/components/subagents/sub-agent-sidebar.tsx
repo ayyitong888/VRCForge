@@ -133,7 +133,7 @@ function ThreadSection({
           {visibleThreads.map((thread) => <ThreadListRow key={thread.id} thread={thread} onSelect={onSelect}
             onCancel={onCancel} busy={busyTaskIds.has(thread.task.id)} roles={roles} now={now} />)}
         </div>
-        {remaining > 0 ? <Button type="button" variant="ghost" className="mt-1 h-8 w-full justify-start px-2 text-xs text-muted-foreground"
+        {remaining > 0 ? <Button type="button" variant="ghost" size="sm" className="mt-1 w-full justify-start px-2 text-muted-foreground"
           onClick={() => setExpanded(true)} data-vrcforge-subagent-show-more={done ? "done" : "active"}>
           {t("subagent.showMore", { count: remaining })}
         </Button> : null}
@@ -174,7 +174,7 @@ export function SubAgentSidebar({
     <aside className="flex h-full min-h-0 min-w-0 flex-col border-l border-border bg-transparent" aria-label={t("workspace.subAgents")} data-vrcforge-subagent-sidebar>
       {!openThread ? <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
         <h2 ref={listTitleRef} tabIndex={-1} className="truncate text-sm font-medium text-foreground outline-none">{t("workspace.subAgents")}</h2>
-        <Button type="button" variant="ghost" className="h-8 w-8 shrink-0 p-0" onClick={onClose}
+        <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 p-0" onClick={onClose}
           data-app-tooltip={t("common.close")} aria-label={t("common.close")} data-vrcforge-close-subagent-sidebar>
           <X className="h-4 w-4" />
         </Button>
