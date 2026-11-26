@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import math
 import os
 import sys
@@ -23,6 +24,7 @@ from desktop_overlay_visuals import (
 
 _activity_window_handles: set[int] = set()
 _UNCHANGED = object()
+_LOG = logging.getLogger(__name__)
 
 
 def is_activity_window(handle: int) -> bool:
@@ -194,7 +196,6 @@ class WindowsDesktopActivityOverlay:
     CONFIRM_HOTKEY_ID = 0x5648
     PULSE_TIMER_ID = 0x5647
     SPI_GETCLIENTAREAANIMATION = 0x1042
-    WDA_MONITOR = 0x00000001
     WDA_EXCLUDEFROMCAPTURE = 0x00000011
     SM_CXSCREEN = 0
     SM_XVIRTUALSCREEN = 76
@@ -227,7 +228,6 @@ class WindowsDesktopActivityOverlay:
         self._locale = "en-US"
         self._geometry: DesktopOverlayGeometry | None = None
         self._capture_affinity: dict[int, bool] = {}
-        self._capture_affinity_errors: dict[int, tuple[int, int]] = {}
         self._timer_id = 0
         self._timer_interval = 0
         self._motion_enabled = True
@@ -580,30 +580,21 @@ class WindowsDesktopActivityOverlay:
             return True
         return bool(enabled.value)
 
-    def _set_capture_exclusion(self, hwnd: int) -> bool:
+    def _set_capture_exclusion(self, hwnd: int) -> None:
         ctypes.set_last_error(0)
-        applied = bool(self.user32.SetWindowDisplayAffinity(hwnd, self.WDA_EXCLUDEFROMCAPTURE))
-        exclude_error = int(ctypes.get_last_error()) if not applied else 0
-        monitor_error = 0
-        if not applied:
-            ctypes.set_last_error(0)
-            applied = bool(self.user32.SetWindowDisplayAffinity(hwnd, self.WDA_MONITOR))
-            monitor_error = int(ctypes.get_last_error()) if not applied else 0
-        affinity = wintypes.DWORD(0)
-        read_back = bool(self.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity)))
-        excluded = bool(applied and read_back and affinity.value in {self.WDA_MONITOR, self.WDA_EXCLUDEFROMCAPTURE})
-        self._capture_affinity[int(hwnd)] = excluded
-        self._capture_affinity_errors[int(hwnd)] = (exclude_error, monitor_error)
-        return excluded
+        if not self.user32.SetWindowDisplayAffinity(hwnd, self.WDA_EXCLUDEFROMCAPTURE):
+            raise DesktopOverlayError(
+                f"The Computer Use overlay could not be excluded from desktop capture (Windows error {ctypes.get_last_error()})."
+            )
+        self._verify_capture_exclusion(hwnd)
 
-    def _verify_capture_exclusion(self, hwnd: int) -> bool:
+    def _verify_capture_exclusion(self, hwnd: int) -> None:
         affinity = wintypes.DWORD(0)
-        active = bool(
-            self.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity))
-            and affinity.value in {self.WDA_MONITOR, self.WDA_EXCLUDEFROMCAPTURE}
-        )
-        self._capture_affinity[int(hwnd)] = active
-        return active
+        if (not self.user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity))
+                or affinity.value != self.WDA_EXCLUDEFROMCAPTURE):
+            raise DesktopOverlayError(
+                f"The Computer Use overlay did not retain capture exclusion (read back {affinity.value:#x})."
+            )
 
     def _create_window(self, instance: int, *, title: str, rect: tuple[int, int, int, int], click_through: bool) -> int:
         left, top, width, height = rect
@@ -618,12 +609,11 @@ class WindowsDesktopActivityOverlay:
         # User32 can reject affinity on an already-layered HWND with error 8.
         # Apply it while the window is still hidden, then restore its layered style.
         self._set_extended_style(hwnd, ex_style & ~self.WS_EX_LAYERED)
-        if not self._set_capture_exclusion(int(hwnd)):
-            raise DesktopOverlayError(
-                "The Computer Use overlay could not be excluded from desktop capture "
-                f"(errors: {self._capture_affinity_errors.get(int(hwnd))})."
-            )
+        self._set_capture_exclusion(int(hwnd))
         self._set_extended_style(hwnd, ex_style)
+        # The style change is required to render. Verify the final layered HWND.
+        self._verify_capture_exclusion(int(hwnd))
+        self._capture_affinity[int(hwnd)] = True
         return int(hwnd)
 
     def _set_extended_style(self, hwnd: int, style: int) -> None:
@@ -826,6 +816,7 @@ class WindowsDesktopActivityOverlay:
         except Exception as exc:  # noqa: BLE001 - startup errors are handed back to the worker.
             with self._lock:
                 self._error = str(exc)
+            _LOG.warning("Desktop activity overlay closed: %s", exc)
             self._ready.set()
         finally:
             if self._timer_id and self._banner_hwnd:
@@ -842,7 +833,6 @@ class WindowsDesktopActivityOverlay:
             self._surfaces = []
             self._windows = []
             self._capture_affinity = {}
-            self._capture_affinity_errors = {}
             self._banner_hwnd = 0
             self._glow_hwnd = 0
             self._visible = False

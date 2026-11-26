@@ -39,6 +39,67 @@ def test_overlay_frames_cover_all_states_and_respect_reduced_motion() -> None:
 
 @unittest.skipUnless(sys.platform == "win32", "Native overlay requires Win32")
 class WindowsDesktopOverlayTests(unittest.TestCase):
+    def test_both_windows_fail_closed_before_either_is_shown(self) -> None:
+        from desktop_overlay import DesktopOverlayError, WindowsDesktopActivityOverlay, is_activity_window
+
+        overlay = WindowsDesktopActivityOverlay()
+        affinity = overlay.user32.GetWindowDisplayAffinity
+        handles = []
+
+        def lose_affinity_on_second_layer(hwnd, result):
+            handles.append(hwnd)
+            if len(handles) == 4:
+                ctypes.cast(result, ctypes.POINTER(wintypes.DWORD))[0] = 1
+                return True
+            return affinity(hwnd, result)
+
+        with (
+            patch.object(overlay.user32, "GetWindowDisplayAffinity", side_effect=lose_affinity_on_second_layer),
+            patch.object(overlay.user32, "ShowWindow", wraps=overlay.user32.ShowWindow) as show,
+            self.assertRaisesRegex(DesktopOverlayError, "read back 0x1"),
+        ):
+            overlay.show(lambda: None)
+        self.assertEqual(len(set(handles)), 2)
+        show.assert_not_called()
+        self.assertFalse(overlay.diagnostics()["visible"])
+        self.assertEqual(overlay.diagnostics()["windowCount"], 0)
+        self.assertFalse(any(is_activity_window(hwnd) for hwnd in handles))
+
+    def test_actual_window_styles_affinity_and_no_activation(self) -> None:
+        from desktop_overlay import WindowsDesktopActivityOverlay, is_activity_window
+
+        overlay = WindowsDesktopActivityOverlay()
+        stopped = threading.Event()
+        try:
+            overlay.show(stopped.set)
+            user32 = overlay.user32
+            user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.SendMessageW.restype = ctypes.c_ssize_t
+            before = user32.GetForegroundWindow()
+            for hwnd in overlay._windows:
+                self.assertTrue(is_activity_window(hwnd))
+                style = user32.GetWindowLongPtrW(hwnd, overlay.GWL_EXSTYLE)
+                mask = overlay.WS_EX_NOACTIVATE | overlay.WS_EX_LAYERED | overlay.WS_EX_TOPMOST | overlay.WS_EX_TOOLWINDOW
+                self.assertEqual(style & mask, mask)
+                self.assertEqual(bool(style & overlay.WS_EX_TRANSPARENT), hwnd == overlay._glow_hwnd)
+                value = wintypes.DWORD()
+                self.assertTrue(user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(value)))
+                self.assertEqual(value.value, 0x11)
+                self.assertEqual(user32.SendMessageW(hwnd, overlay.WM_MOUSEACTIVATE, 0, 0), overlay.MA_NOACTIVATE)
+            x, y, w, h = overlay._geometry.stop
+            awareness = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+            try:
+                user32.SendMessageW(overlay._banner_hwnd, overlay.WM_LBUTTONUP, 0, ((y + h // 2) << 16) | (x + w // 2))
+            finally:
+                user32.SetThreadDpiAwarenessContext(awareness)
+            self.assertTrue(stopped.wait(1))
+            self.assertEqual(user32.GetForegroundWindow(), before)
+        finally:
+            overlay.hide()
+
     def test_pill_hit_testing_routes_buttons_and_hotkey_only(self) -> None:
         from desktop_overlay import WindowsDesktopActivityOverlay, _RECT
 
