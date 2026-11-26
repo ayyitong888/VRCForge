@@ -71,6 +71,8 @@ try {
     viewport: window.innerWidth - document.querySelector("main").clientWidth,
     sidebar: getComputedStyle(document.getElementById("sidebar")).scrollbarGutter,
   }));
+  const overscroll = await page.evaluate(() => [document.documentElement, document.body].map(element => getComputedStyle(element).overscrollBehavior));
+  assert.deepEqual(overscroll, ["none", "none"], "root scrolling cannot show a browser overscroll effect");
   assert.equal(gutters.viewport, 0, "the desktop shell fills the viewport without a root scrollbar gutter");
   assert.equal(gutters.sidebar, "stable", "the sidebar still reserves its own scrollbar gutter");
   const check = async (mode) => {

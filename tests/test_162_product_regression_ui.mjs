@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 
-const [app, workspace, composer, workbench, runtimeSidebar, appSidebar, workspaceHeader] = await Promise.all([
+const [app, workspace, composer, workbench, runtimeSidebar, appSidebar, workspaceHeader, subAgentSidebar] = await Promise.all([
   read("src/App.tsx"),
   read("src/components/chat/chat-workspace.tsx"),
   read("src/components/chat/composer.tsx"),
@@ -13,6 +13,7 @@ const [app, workspace, composer, workbench, runtimeSidebar, appSidebar, workspac
   read("src/components/runtime/runtime-sidebar.tsx"),
   read("src/components/sidebar/app-sidebar.tsx"),
   read("src/components/workspace/workspace-header.tsx"),
+  read("src/components/subagents/sub-agent-sidebar.tsx"),
 ]);
 
 // Goal is absent when inactive, appears directly above the composer when
@@ -40,24 +41,23 @@ assert.match(workspaceHeader, /data-vrcforge-right-sidebar-toggle/);
 // Long conversations expose an explicit jump-to-bottom affordance.
 assert.match(workspace, /data-chat-scroll-to-bottom/);
 assert.match(workspace, /onClick=\{onScrollToBottom\}/);
-assert.match(app, /const conversationPinnedRef = useRef\(true\)/);
-assert.match(app, /updateConversationPinned\(nearBottom\)/);
-assert.match(app, /if \(!conversationPinnedRef\.current\)/);
-assert.match(app, /scrollIntoView\(\{ behavior: "auto", block: "end" \}\)/);
-assert.equal((app.match(/scrollIntoView\(\{ behavior: "smooth", block: "end" \}\)/g) || []).length, 1);
-assert.doesNotMatch(app, /\[pinnedToConversationBottom, conversation\.length\]/);
+assert.match(app, /const conversationScroll = useConversationScroll\(/);
+assert.match(app, /conversationScroll\.onScroll\(/);
+assert.match(app, /showScrollToBottom=\{!conversationScroll\.pinned\}/);
+assert.match(app, /onScrollToBottom=\{conversationScroll\.scrollToBottom\}/);
 
-// Provider/model identity is complete and Unicode-safe. Narrow layouts wrap
-// the whole value instead of truncating it.
+// The toolbar may truncate visually. Its model settings control and DOM text
+// still expose the complete Unicode provider/model identity.
 assert.match(composer, /\.join\(" · "\)/);
 assert.match(composer, /break-words/);
-assert.match(composer, /xl:whitespace-nowrap/);
-assert.doesNotMatch(composer, /providerModelLabel[\s\S]{0,220}truncate/);
+assert.match(composer, /aria-label=\{t\("provider\.changeModel", \{ model: providerModelLabel \}\)\}/);
+assert.match(composer, /\{providerModelLabel\}\s*<\/button>/);
 
 // General projects follow the compact Cowork hierarchy; Unity keeps its
 // environment-specific surface.
 assert.match(workbench, /title=\{isUnityProject \? t\("workspace\.todo"\) : t\("workspace\.progress"\)\}/);
-assert.match(workbench, /title=\{t\("workspace\.subAgents"\)\}/);
+assert.match(app, /<SubAgentSidebar\b/);
+assert.match(subAgentSidebar, /aria-label=\{t\("workspace\.subAgents"\)\}/);
 assert.match(workbench, /title=\{workspaceSectionTitle\}/);
 assert.match(workbench, /attachmentCount > 0 \? \(/);
 assert.match(workbench, /title=\{t\("workspace\.sources"\)\}/);

@@ -52,6 +52,11 @@
 }
 
 
+html,
+body {
+  overscroll-behavior: none;
+}
+
 body {
   -webkit-user-select: none;
   user-select: none;
