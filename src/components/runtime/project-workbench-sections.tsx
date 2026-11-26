@@ -251,7 +251,7 @@ export function ProjectWorkbenchSections({
   return (
     <>
       {pendingApprovals > 0 ? (
-        <button type="button" className="mb-1 w-full rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 text-left hover:bg-amber-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <button type="button" className="mb-1 w-full rounded-lg border border-warning/35 bg-warning/10 px-2 text-left hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-vrcforge-status="approval" onClick={onOpenPendingApprovals}>
           <RuntimeInfoRow
             icon={<ListChecks className="h-4 w-4" />}

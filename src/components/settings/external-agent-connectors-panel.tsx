@@ -234,13 +234,13 @@ export function ExternalAgentConnectorsPanel({
               <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" id="connector-agent-config-path" type="text" value={genericConfigPath} disabled={loading} placeholder={t("connector.genericPathPlaceholder")} onChange={(event) => { setGenericConfigPath(event.target.value); storeGenericConfigPath(event.target.value.trim()); }} size="sm" className="w-full min-w-0 bg-card px-2 font-mono text-xs text-foreground" />
             </label>
           ) : null}
-          {needsProject ? <div className="text-xs text-amber-700 dark:text-amber-300">{t("connector.needsProjectHint")}</div> : null}
-          {!installable ? <div className="text-xs text-amber-700 dark:text-amber-300">{t("connector.notInstallableHint")}</div> : null}
+          {needsProject ? <div className="text-xs text-warning">{t("connector.needsProjectHint")}</div> : null}
+          {!installable ? <div className="text-xs text-warning">{t("connector.notInstallableHint")}</div> : null}
         </section>
 
         <section className="grid gap-2 border-t border-border pt-4" data-connector-verification={verification}>
           <h3 className="text-sm font-semibold">3. {t("connector.stepVerifyHost")}</h3>
-          <p className={cn("text-xs", checked ? "text-emerald-700 dark:text-emerald-300" : "text-muted-foreground")}>{verificationLabel}</p>
+          <p className={cn("text-xs", checked ? "text-success" : "text-muted-foreground")}>{verificationLabel}</p>
           {gatewayState === "enabled" ? (
             <p className="text-xs text-muted-foreground">{t("connector.stepReload", { host: t(`connector.hosts.${setupClient}`) })}</p>
           ) : null}
@@ -397,23 +397,23 @@ function ConnectorClientRow({
               {state.cliSource ? <span className="ml-2">({state.cliSource})</span> : null}
             </div>
           ) : null}
-          {state?.cliError ? <div className="break-words text-amber-700 dark:text-amber-300">{state.cliError}</div> : null}
-          {state?.appError ? <div className="break-words text-amber-700 dark:text-amber-300">{state.appError}</div> : null}
-          {state?.lastError ? <div className="text-amber-700 dark:text-amber-300">{state.lastError}</div> : null}
+          {state?.cliError ? <div className="break-words text-warning">{state.cliError}</div> : null}
+          {state?.appError ? <div className="break-words text-warning">{state.appError}</div> : null}
+          {state?.lastError ? <div className="text-warning">{state.lastError}</div> : null}
           {bindingConflict ? (
-            <div className="break-words text-amber-700 dark:text-amber-300">
+            <div className="break-words text-warning">
               {t("connector.bindingConflictHint", { target: state?.bindingTarget || "-" })}
             </div>
           ) : needsProject ? (
-            <div className="text-amber-700 dark:text-amber-300">{t("connector.needsProjectHint")}</div>
+            <div className="text-warning">{t("connector.needsProjectHint")}</div>
           ) : !installable ? (
-            <div className="text-amber-700 dark:text-amber-300">{t("connector.notInstallableHint")}</div>
+            <div className="text-warning">{t("connector.notInstallableHint")}</div>
           ) : null}
           {action ? (
             <div
               className={cn(
                 "mt-1 grid gap-1 rounded-md px-2 py-1.5",
-                action.ok ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-destructive/10 text-destructive",
+                action.ok ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive",
               )}
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -558,13 +558,13 @@ function GenericConnectorRow({
         </div>
 
           {state?.lastError && statusMatchesCurrent ? (
-            <div className="break-words text-amber-700 dark:text-amber-300">{state.lastError}</div>
+            <div className="break-words text-warning">{state.lastError}</div>
           ) : null}
           {action ? (
             <div
               className={cn(
                 "mt-1 grid gap-1 rounded-md px-2 py-1.5",
-                action.ok ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-destructive/10 text-destructive",
+                action.ok ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive",
               )}
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">

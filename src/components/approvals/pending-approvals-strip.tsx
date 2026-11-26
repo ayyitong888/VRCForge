@@ -47,7 +47,7 @@ export function PendingApprovalsStrip({ approvals, actions, loading, onApprove, 
     return null;
   }
   if (collapsed && !hasPendingExternalApproval) {
-    return <div className="shrink-0 border-t border-amber-500/20 bg-amber-500/5 py-2"><Button variant="ghost" onClick={() => setCollapsed(false)} data-approval-reopen>{t("approval.requestTitle")} · {visibleApprovals.length}</Button></div>;
+    return <div className="shrink-0 border-t border-warning/20 bg-warning/5 py-2"><Button variant="ghost" onClick={() => setCollapsed(false)} data-approval-reopen>{t("approval.requestTitle")} · {visibleApprovals.length}</Button></div>;
   }
 
   return (
@@ -105,9 +105,9 @@ function ApprovalCard({
     && !approval.goalDeliveryId?.trim() && approval.taskContext && approval.taskContext.approvalRevisionUsed !== true;
 
   return (
-    <section data-approval-id={approval.id} className="rounded-xl border border-amber-500/30 bg-card shadow-panel">
+    <section data-approval-id={approval.id} className="rounded-xl border border-warning/30 bg-card shadow-panel">
       <div className="flex min-w-0 items-center gap-2 px-3 pt-3">
-        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+        <AlertTriangle className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
         {onOpenConversation && approval.approvalChannel !== "external_mcp_confirmation" ? (
           <button type="button" className="truncate rounded-sm text-left text-sm font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             data-app-tooltip={t("chat.openConversation")} onClick={() => onOpenConversation(approval)}>{presentation.title}</button>

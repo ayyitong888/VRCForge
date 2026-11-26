@@ -1009,7 +1009,7 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
       <div
         className={cn(
           "flex items-center justify-end gap-1.5 px-2 py-1.5 text-[13px] leading-5",
-          danger ? "text-destructive" : running ? "text-amber-600" : "text-muted-foreground",
+          danger ? "text-destructive" : running ? "text-warning" : "text-muted-foreground",
         )}
       >
         {danger ? <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" /> : stoppedLabel ? <CircleStop className="h-3.5 w-3.5" aria-hidden="true" /> : succeeded ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
@@ -1222,7 +1222,7 @@ function buildAgentTimelineRowsFromSteps({
         );
       } else if (awaitingApproval) {
         rows.push(
-          <div key={rowKey} className="flex items-center gap-2 px-1 py-1 text-xs text-amber-700">
+          <div key={rowKey} className="flex items-center gap-2 px-1 py-1 text-xs text-warning">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             <span>{t("approval.awaitingInline")}</span>
           </div>,
@@ -1415,7 +1415,7 @@ function buildLegacyAgentTimelineRows({
     );
   } else if (awaitingApproval) {
     rows.push(
-      <div key="approval-await" className="flex items-center gap-2 px-1 py-1 text-xs text-amber-700">
+      <div key="approval-await" className="flex items-center gap-2 px-1 py-1 text-xs text-warning">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
         <span>{t("approval.awaitingInline")}</span>
       </div>,
@@ -1590,7 +1590,7 @@ export function RunRow({
       >
         <Icon className="h-3.5 w-3.5 shrink-0" />
         <span className="min-w-0 truncate text-chat-detail" data-app-tooltip={title}>{title}</span>
-        {!compactExecution || showCompactStatus ? <span className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-amber-600" : statusTone === "ok" ? "text-emerald-600" : "text-muted-foreground")}>
+        {!compactExecution || showCompactStatus ? <span className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : statusTone === "ok" ? "text-success" : "text-muted-foreground")}>
           {statusLabel}
         </span> : null}
         <span className={cn("ml-auto shrink-0 transition-opacity group-hover/run:opacity-100 group-focus-visible/run:opacity-100", open ? "opacity-100" : "opacity-0")}>
@@ -1663,14 +1663,14 @@ export function WorkSegmentRow({
               <span className="truncate" data-agent-turn-process-title>{title}</span>
               {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
             </span>
-            {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-amber-600" : "text-muted-foreground")}>{statusLabel}</span> : null}
+            {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : "text-muted-foreground")}>{statusLabel}</span> : null}
           </>
         ) : (
           <>
             {kind === "command" ? <TerminalSquare className="h-3.5 w-3.5 shrink-0" /> : kind === "tool" || kind === "file_edit" ? <Wrench className="h-3.5 w-3.5 shrink-0" /> : <ListChecks className="h-3.5 w-3.5 shrink-0" />}
             <span className="min-w-0 truncate text-chat-detail" data-agent-tool-group-title>{title}</span>
             {summaryMeta ? <span className="shrink-0 text-xs opacity-70">{summaryMeta}</span> : null}
-            {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-amber-600" : "text-muted-foreground")}>{statusLabel}</span> : null}
+            {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : "text-muted-foreground")}>{statusLabel}</span> : null}
             <span className="shrink-0">
               {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </span>
@@ -1713,9 +1713,9 @@ export function InlineApprovalCard({
     && approval.taskContext.approvalRevisionUsed !== true,
   );
   return (
-    <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+    <div className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs">
       <div className="flex items-start gap-2">
-        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
         <div className="min-w-0 flex-1 text-muted-foreground">
           <span className="font-medium text-foreground">{presentation.title}</span>
           {` · ${t("approval.awaitingInline")}`}

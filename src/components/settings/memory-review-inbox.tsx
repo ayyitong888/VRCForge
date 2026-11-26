@@ -159,7 +159,7 @@ export function MemoryReviewInbox({
             )}
 
             {(candidate.conflictCount || 0) > 0 ? (
-              <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+              <p className="mt-2 text-xs text-warning">
                 {t(`settings.memoryReviewConflict_${candidate.conflictExplanation || "mixed"}`, { count: candidate.conflictCount || 0 })}
               </p>
             ) : null}

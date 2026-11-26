@@ -4,8 +4,8 @@ import { cn } from "../../lib/utils";
 
 const toneStyles = {
   error: { Icon: AlertCircle, color: "border-destructive/30 bg-destructive/10 text-destructive" },
-  warning: { Icon: AlertTriangle, color: "border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200" },
-  info: { Icon: Info, color: "border-sky-500/30 bg-sky-500/10 text-sky-900 dark:text-sky-200" },
+  warning: { Icon: AlertTriangle, color: "border-warning/30 bg-warning/10 text-warning" },
+  info: { Icon: Info, color: "border-info/30 bg-info/10 text-info" },
 };
 
 type InlineAlertProps = HTMLAttributes<HTMLDivElement> & {

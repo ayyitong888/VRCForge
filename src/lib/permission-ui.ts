@@ -34,9 +34,9 @@ export function permissionVisualState(permission?: PermissionState | null, mode?
     return {
       tier: "auto",
       badgeTone: "warn",
-      textClass: "text-amber-700 dark:text-amber-300",
-      hoverClass: "hover:bg-amber-500/10",
-      selectedClass: "border-amber-400 bg-amber-500/5",
+      textClass: "text-warning",
+      hoverClass: "hover:bg-warning/10",
+      selectedClass: "border-warning bg-warning/5",
     };
   }
   return {

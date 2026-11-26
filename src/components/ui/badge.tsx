@@ -1,12 +1,13 @@
 import * as React from "react";
 import { cn } from "../../lib/utils";
 
-export type BadgeTone = "default" | "ok" | "warn" | "danger" | "muted";
+export type BadgeTone = "default" | "ok" | "warn" | "danger" | "info" | "muted";
 
 const toneClasses: Record<BadgeTone, string> = {
   default: "border-primary/30 bg-primary/10 text-primary",
-  ok: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  warn: "border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-300",
+  ok: "border-success/30 bg-success/10 text-success",
+  warn: "border-warning/30 bg-warning/10 text-warning",
+  info: "border-info/30 bg-info/10 text-info",
   danger: "border-destructive/30 bg-destructive/10 text-destructive",
   muted: "border-border bg-muted text-muted-foreground",
 };

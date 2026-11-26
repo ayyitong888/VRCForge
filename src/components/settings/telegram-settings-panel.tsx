@@ -211,7 +211,7 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
         <Button type="button" variant="ghost" disabled={busy} onClick={() => void act("refresh")}>{text.refresh}</Button>
       </div>
       {tested && <Badge tone="ok">{text.tested}</Badge>}
-      {notice && <p role="status" className={notice === "saved" ? "text-sm text-amber-700 dark:text-amber-300" : "text-sm text-destructive"}>{text[notice]}</p>}
+      {notice && <p role="status" className={notice === "saved" ? "text-sm text-success" : "text-sm text-destructive"}>{text[notice]}</p>}
     </section>
   );
 }

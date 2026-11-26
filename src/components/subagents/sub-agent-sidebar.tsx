@@ -50,9 +50,9 @@ function ThreadListRow({
   const task = thread.task;
   const tone = subAgentStatusTone(task.status);
   const statusClass = tone === "ok"
-    ? "text-emerald-600 dark:text-emerald-400"
+    ? "text-success"
     : tone === "warn"
-      ? "text-amber-600 dark:text-amber-400"
+      ? "text-warning"
       : tone === "danger"
         ? "text-destructive"
         : "text-muted-foreground";

@@ -41,9 +41,9 @@ export function CoreVersionNotice({ detail, bridgeStatus, toolsStatus }: {
     : bridgeConnected ? "coreConnection.connectedToolsUnavailable"
     : bridgeUnavailable ? "workspace.unityBridgeNotReachable" : "coreConnection.title";
   return (
-    <div role="alert" className="mb-3 min-w-0 border-l-2 border-amber-500 pl-2.5 text-sm" data-unity-readiness={bridgeConnected ? "blocked" : "unavailable"}>
+    <div role="alert" className="mb-3 min-w-0 border-l-2 border-warning pl-2.5 text-sm" data-unity-readiness={bridgeConnected ? "blocked" : "unavailable"}>
       <div className="flex items-start gap-2 font-medium">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
         <span>{t(title)}</span>
       </div>
       {versionMismatch ? <>

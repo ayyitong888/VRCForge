@@ -188,7 +188,7 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
     em: ({ node: _node, ...props }) => <em className="italic" {...props} />,
     del: ({ node: _node, ...props }) => <del className={mutedClass} {...props} />,
     input: ({ node: _node, className, ...props }) => <input className={cn("mr-2 align-middle", className)} disabled {...props} />,
-    mark: ({ node: _node, ...props }) => <mark className={inverted ? "rounded bg-primary-foreground px-1 text-primary" : "rounded bg-amber-200/80 px-1 text-amber-950 dark:bg-amber-500/25 dark:text-amber-100"} {...props} />,
+    mark: ({ node: _node, ...props }) => <mark className={inverted ? "rounded bg-primary-foreground px-1 text-primary" : "rounded bg-warning/15 px-1 text-warning"} {...props} />,
     img: ({ node: _node, alt, ...props }) => allowImages
       ? <ChatMarkdownImage inverted={inverted} alt={alt} {...props} />
       : alt ? <span>{alt}</span> : null,

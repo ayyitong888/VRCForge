@@ -164,10 +164,10 @@ function formatExplicitCost(cost: number, currency: unknown): string {
 }
 
 function DeliveryIcon({ status, blockedKind }: { status: string; blockedKind: string }) {
-  if (status === "completed" || status === "materialized") return <CheckCircle2 className="h-4 w-4 text-emerald-500" />;
+  if (status === "completed" || status === "materialized") return <CheckCircle2 className="h-4 w-4 text-success" />;
   if (status === "failed" || status === "denied") return <AlertTriangle className="h-4 w-4 text-destructive" />;
-  if (blockedKind === "approval") return <ShieldCheck className="h-4 w-4 text-amber-500" />;
-  if (blockedKind === "question" || status === "parked") return <HelpCircle className="h-4 w-4 text-amber-500" />;
+  if (blockedKind === "approval") return <ShieldCheck className="h-4 w-4 text-warning" />;
+  if (blockedKind === "question" || status === "parked") return <HelpCircle className="h-4 w-4 text-warning" />;
   return <Clock3 className="h-4 w-4 text-muted-foreground" />;
 }
 
@@ -246,7 +246,7 @@ export function BackgroundGoalCatchUpCard({
       </div>
       <div className="mt-2 grid gap-2">
         {warnings.length ? (
-          <div className="text-xs font-medium text-amber-600 dark:text-amber-400">
+          <div className="text-xs font-medium text-warning">
             {t("goal.backgroundProviderWarningTitle")}
           </div>
         ) : null}
@@ -256,10 +256,10 @@ export function BackgroundGoalCatchUpCard({
           return (
             <div
               key={warning.warningKey}
-              className="flex min-w-0 items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2"
+              className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2"
               data-background-goal-provider-warning-key={providerWarningRevisionKey(warning)}
             >
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium">
                   {providerWarningLabel(warning.status || warning.warningKey, t)}

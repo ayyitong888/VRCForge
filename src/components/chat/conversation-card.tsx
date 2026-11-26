@@ -486,7 +486,7 @@ export function ConversationCard({
   if (item.type === "approval_revision") {
     return (
       <div className="group flex justify-start" data-approval-revision={item.approvalId}>
-        <div className="relative w-full max-w-[85%] rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-muted-foreground">
+        <div className="relative w-full max-w-[85%] rounded-xl border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-muted-foreground">
           <div className="font-medium text-foreground">{t("approval.revisionRequestedTitle")}</div>
           <p className="mt-1">{t("approval.revisionRequestedDescription", { target: item.targetTool || t("approval.thisApproval") })}</p>
           <p className="mt-1">{t("approval.revisionRetrying")}</p>

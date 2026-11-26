@@ -100,6 +100,12 @@
     --muted-foreground: 220 12% 42%;
     --destructive: 349 74% 44%;
     --destructive-foreground: 0 0% 100%;
+    --success: 158 75% 27%;
+    --success-foreground: 0 0% 100%;
+    --warning: 28 79% 30%;
+    --warning-foreground: 0 0% 100%;
+    --info: 203 78% 31%;
+    --info-foreground: 0 0% 100%;
     --border: 220 13% 91%;
     --input: 220 13% 91%;
     --ring: 221 83% 53%;
@@ -123,6 +129,12 @@
     --muted-foreground: 220 14% 70%;
     --destructive: 350 83% 62%;
     --destructive-foreground: 228 24% 9%;
+    --success: 156 61% 62%;
+    --success-foreground: var(--dark-background);
+    --warning: 39 91% 68%;
+    --warning-foreground: var(--dark-background);
+    --info: 198 83% 70%;
+    --info-foreground: var(--dark-background);
     --border: 224 16% 26%;
     --input: 224 16% 26%;
     --ring: 221 83% 62%;

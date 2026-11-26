@@ -389,7 +389,7 @@ function ArchiveQuota({ label, value, limit, state, stateLabel, kind }: {
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1">
         {value ? <span className="text-sm font-semibold tabular-nums">{value}{limit ? " / " + limit : ""}</span> : null}
-        <span className={state === "at" || state === "over" ? "text-xs font-medium text-amber-800 dark:text-amber-300" : "text-xs text-muted-foreground"}>{stateLabel}</span>
+        <span className={state === "at" || state === "over" ? "text-xs font-medium text-warning" : "text-xs text-muted-foreground"}>{stateLabel}</span>
       </dd>
     </div>
   );

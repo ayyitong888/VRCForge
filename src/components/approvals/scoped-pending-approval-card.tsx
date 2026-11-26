@@ -60,7 +60,7 @@ export function ScopedPendingApprovalCard({ approvals, actions, disabled, expand
       aria-labelledby={titleId}
     >
       <div className="flex min-w-0 items-center gap-2 px-3 py-2">
-        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+        <AlertTriangle className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
         <div id={titleId} className="min-w-0 flex-1 text-sm font-medium" aria-live="polite">
           {t("approval.blockingTitle")}
         </div>

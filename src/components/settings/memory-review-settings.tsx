@@ -99,7 +99,7 @@ function DreamingProposalCard({
           </div>
         ))}
       </div>
-      {proposal.stale ? <p className="mt-3 text-sm text-amber-700 dark:text-amber-300">{t("settings.memoryDreamingStale")}</p> : null}
+      {proposal.stale ? <p className="mt-3 text-sm text-warning">{t("settings.memoryDreamingStale")}</p> : null}
       {actionable ? (
         <div className="mt-4 flex gap-2">
           <button type="button" className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-sm text-primary-foreground disabled:opacity-50" disabled={!runtimeConnected || !approvalEnabled || busy} onClick={() => onDecision("accept")}>

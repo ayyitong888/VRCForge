@@ -34,9 +34,9 @@ export function StatusDot({ status }: { status: "ok" | "warning" | "error" | "un
       className={cn(
         "block h-2.5 w-2.5 rounded-full",
         status === "ok"
-          ? "bg-emerald-500"
+          ? "bg-success"
           : status === "warning"
-            ? "bg-amber-500"
+            ? "bg-warning"
             : status === "error"
               ? "bg-destructive"
               : "bg-muted-foreground/40",
@@ -333,13 +333,13 @@ function runtimeRunStatusClass(status: string) {
     return "bg-primary animate-pulse";
   }
   if (["completed", "applied", "approved"].includes(normalized)) {
-    return "bg-emerald-500";
+    return "bg-success";
   }
   if (["failed", "rejected", "cancelled"].includes(normalized)) {
     return "bg-destructive";
   }
   if (["pending", "revision_requested"].includes(normalized)) {
-    return "bg-amber-500";
+    return "bg-warning";
   }
   return "bg-muted-foreground/50";
 }

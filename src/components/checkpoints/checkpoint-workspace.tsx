@@ -90,7 +90,7 @@ export function CheckpointWorkspace({
         <div className="grid min-w-0 gap-6">
           {interruptedRecoveries.length > 0 || recoveryPreview ? <section className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel">
             <div className="mb-4 flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.interruptedWrites")}</div>
               <Badge tone={interruptedRecoveries.length > 0 ? "warn" : "muted"} className="ml-auto shrink-0">
                 {interruptedRecoveries.length}
@@ -430,7 +430,7 @@ export function CheckpointWorkspace({
         <div className="grid min-w-0 gap-6">
           {recoveryPreview ? <section className="min-w-0 rounded-xl border border-border bg-card p-5 shadow-panel" data-vrcforge-checkpoint-detail>
             <div className="mb-5 flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.recoveryPreview")}</div>
               {recoveryPreview ? (
                 <Badge tone={recoveryPreview.ok ? "warn" : "danger"} className="ml-auto shrink-0">

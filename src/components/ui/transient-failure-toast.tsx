@@ -18,8 +18,8 @@ export function TransientFailureToast({
 }) {
   const success = tone === "success";
   const Icon = success ? Check : AlertTriangle;
-  const accent = success ? "text-emerald-700 dark:text-emerald-400" : "text-destructive";
-  const border = success ? "border-emerald-200 dark:border-emerald-800" : "border-destructive/25";
+  const accent = success ? "text-success" : "text-destructive";
+  const border = success ? "border-success/25" : "border-destructive/25";
   return (
     <div
       className={`transient-failure-toast mx-auto mb-1 mt-2 flex w-[min(520px,calc(100%-2rem))] shrink-0 items-start gap-2 rounded-lg border bg-card px-3 py-2 text-sm ${border}`}

@@ -692,7 +692,7 @@ export function ContextUsageMeter({ usage, className = "" }: { usage: ContextUsa
     >
       <svg
         aria-hidden="true"
-        className={cn("h-5 w-5", usageTone === "low" && "text-primary", usageTone === "high" && "text-destructive", usageTone === "medium" && "text-amber-700 dark:text-amber-400")}
+        className={cn("h-5 w-5", usageTone === "low" && "text-primary", usageTone === "high" && "text-destructive", usageTone === "medium" && "text-warning")}
         viewBox="0 0 20 20"
         fill="none"
         strokeWidth={2.5}
@@ -860,8 +860,8 @@ export function AttachmentStrip({
                     <div className="truncate text-sm font-medium">{attachment.name}</div>
                     <div className="mt-0.5 flex items-center gap-2 text-xs uppercase text-muted-foreground">
                       <span>{extension}</span>
-                      {capabilityReason ? <span data-attachment-capability className="truncate normal-case text-amber-700" data-app-tooltip={capabilityReason}>{capabilityReason}</span> : null}
-                      {isVaultFile ? <span className="normal-case text-sky-700">{t("attachments.vaultStored")}</span> : null}
+                      {capabilityReason ? <span data-attachment-capability className="truncate normal-case text-warning" data-app-tooltip={capabilityReason}>{capabilityReason}</span> : null}
+                      {isVaultFile ? <span className="normal-case text-info">{t("attachments.vaultStored")}</span> : null}
                     </div>
                   </div>
                 </div>
@@ -913,8 +913,8 @@ export function AttachmentStrip({
             )}
             <span className="min-w-0 max-w-[220px] truncate">{isSelectedText ? t("attachments.selectedText", { count: 1 }) : attachment.name}</span>
             {!isSelectedText ? <span className="shrink-0 text-muted-foreground">{formatAttachmentSize(attachment.size)}</span> : null}
-            {capabilityReason ? <span data-attachment-capability className="max-w-[260px] truncate text-amber-700" data-app-tooltip={capabilityReason}>{capabilityReason}</span> : null}
-            {isVaultFile ? <span className="shrink-0 text-sky-700">{t("attachments.vaultStored")}</span> : null}
+            {capabilityReason ? <span data-attachment-capability className="max-w-[260px] truncate text-warning" data-app-tooltip={capabilityReason}>{capabilityReason}</span> : null}
+            {isVaultFile ? <span className="shrink-0 text-info">{t("attachments.vaultStored")}</span> : null}
             {onRemove ? (
               <button
                 type="button"

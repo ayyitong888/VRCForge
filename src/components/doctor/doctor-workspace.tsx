@@ -124,7 +124,7 @@ export function DoctorWorkspace({
         {suggestedFixes.length > 0 ? (
           <section className="rounded-xl border border-border bg-card p-5 shadow-panel">
             <div className="mb-4 flex min-w-0 items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <h2 className="truncate text-sm font-semibold">{t("doctor.suggestedFixes")}</h2>
               <Badge tone="warn" className="ml-auto shrink-0">
                 {suggestedFixes.length}
@@ -167,9 +167,9 @@ export function DoctorWorkspace({
         ) : null}
 
         {chatPersistenceBlocked || chatRecoveries.length > 0 ? (
-          <section className="rounded-xl border border-amber-500/40 bg-card p-5 shadow-panel">
+          <section className="rounded-xl border border-warning/40 bg-card p-5 shadow-panel">
             <div className="mb-3 flex min-w-0 items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("doctor.sessionRecoveryTitle")}</h2>
               <Badge tone="warn">{chatRecoveries.length}</Badge>
             </div>
