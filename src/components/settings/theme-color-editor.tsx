@@ -1,4 +1,5 @@
 import { ChevronDown, Loader2, Pipette } from "lucide-react";
+import { cn } from "../../lib/utils";
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -111,7 +112,7 @@ export function ThemeColorEditor({
         >
           <span className="h-6 w-8 shrink-0 rounded-sm border border-border" style={{ backgroundColor: resolvedColor }} aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate text-left font-mono text-xs">{hex}</span>
-          <ChevronDown className={pickerOpen ? "h-4 w-4 shrink-0 rotate-180" : "h-4 w-4 shrink-0"} aria-hidden="true" />
+          <ChevronDown className={cn("h-4 w-4 shrink-0 transition-transform duration-150 ease-out-quart", pickerOpen && "rotate-180")} aria-hidden="true" />
         </button>
         {eyeDropper ? (
           <Button

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 
+const DRAWER_TRANSITION_MS = 160;
+
 /** Floating edge-triggered drawer that reveals a collapsed sidebar on hover without reflowing the workspace. */
 export function SidebarHoverDrawer({
   side,
@@ -20,6 +22,8 @@ export function SidebarHoverDrawer({
   children: ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
+  const [present, setPresent] = useState(false);
+  const open = collapsed && enabled && (hovered || keepOpen);
   const closeTimerRef = useRef<number | null>(null);
 
   const clearCloseTimer = useCallback(() => {
@@ -39,7 +43,7 @@ export function SidebarHoverDrawer({
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
       setHovered(false);
-    }, 160);
+    }, DRAWER_TRANSITION_MS);
   }, [clearCloseTimer]);
 
   useEffect(() => clearCloseTimer, [clearCloseTimer]);
@@ -48,6 +52,19 @@ export function SidebarHoverDrawer({
     clearCloseTimer();
     setHovered(false);
   }, [clearCloseTimer, collapsed, enabled, dismissKey]);
+
+  useEffect(() => {
+    if (open) {
+      setPresent(true);
+    } else if (present) {
+      if (!collapsed || !enabled || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        setPresent(false);
+        return;
+      }
+      const exitTimer = window.setTimeout(() => setPresent(false), DRAWER_TRANSITION_MS);
+      return () => window.clearTimeout(exitTimer);
+    }
+  }, [collapsed, enabled, open, present]);
 
   useEffect(() => {
     if (!hovered) return;
@@ -65,8 +82,6 @@ export function SidebarHoverDrawer({
     return null;
   }
 
-  const open = hovered || keepOpen;
-
   return (
     <>
       <div
@@ -76,14 +91,17 @@ export function SidebarHoverDrawer({
         onPointerLeave={scheduleClose}
         className={cn("absolute inset-y-0 z-20 w-3", side === "left" ? "left-0" : "right-0")}
       />
-      {open ? (
+      {open || present ? (
         <div
           data-vrcforge-sidebar-drawer={side}
+          data-open={open}
+          ref={(element) => { if (element) element.inert = !open; }}
           onPointerEnter={openDrawer}
           onPointerLeave={scheduleClose}
           style={{ width: `min(${Math.round(width)}px, calc(100vw - 24px))` }}
           className={cn(
-            "absolute bottom-2 top-2 z-drawer flex flex-col overflow-hidden rounded-xl border border-border/90 bg-sidebar/95 shadow-floating backdrop-blur-md [&>aside]:border-x-0 [&>aside]:bg-transparent",
+            "sidebar-hover-drawer absolute bottom-2 top-2 z-drawer flex flex-col overflow-hidden rounded-xl border border-border/90 bg-sidebar/95 shadow-floating backdrop-blur-md [&>aside]:border-x-0 [&>aside]:bg-transparent",
+            !open && "pointer-events-none",
             side === "left" ? "left-2" : "right-2",
           )}
         >

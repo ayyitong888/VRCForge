@@ -68,6 +68,13 @@ export default {
         floating: "0 14px 38px -10px rgb(15 23 42 / 30%)",
         modal: "0 24px 60px -14px rgb(15 23 42 / 45%)",
       },
+      transitionDuration: {
+        150: "var(--transition-fast)",
+        180: "var(--transition-normal)",
+      },
+      transitionTimingFunction: {
+        "out-quart": "var(--ease-out-quart)",
+      },
       zIndex: {
         drawer: "30",
         popover: "40",

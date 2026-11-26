@@ -651,7 +651,7 @@ export function SettingsWorkspace({
               <Badge tone={visionConfig?.configured && visionConfig.enabled ? "ok" : "muted"} className="h-6 shrink-0">
                 {t(visionConfig?.configured && visionConfig.enabled ? "vision.statusActive" : "settings.visionUsesChatModel")}
               </Badge>
-              <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+              <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out-quart group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div className="border-t border-border py-4">
               <p className="mb-4 text-sm text-muted-foreground">{t("settings.visionProfileDesc")}</p>
@@ -684,7 +684,7 @@ export function SettingsWorkspace({
                   {inputPredictionModel || t("settings.inputPredictionModelDefault")}
                 </span>
               </Badge>
-              <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+              <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out-quart group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div className="border-t border-border py-4">
               <p id="settings-input-prediction-model-description" className="mb-4 text-sm text-muted-foreground">
