@@ -159,7 +159,7 @@ export function ChatGptOAuthComposerReasoningControl({
         <div ref={menuRef} id={menuId} role="menu" aria-label={t("provider.reasoningEffort")}
           style={{ left: menuPosition.left, bottom: menuPosition.bottom }}
           onKeyDown={navigateMenu}
-          className="fixed z-40 min-w-36 rounded-xl border border-border/60 bg-card p-1 text-card-foreground shadow-lg shadow-black/10">
+          className="fixed z-popover min-w-36 rounded-xl border border-border/60 bg-popover p-1 text-popover-foreground shadow-floating">
           {levels.map((item) => (
             <button key={item.effort} type="button" role="menuitemradio" aria-checked={value === item.effort}
               tabIndex={value === item.effort || (!value && item === levels[0]) ? 0 : -1}

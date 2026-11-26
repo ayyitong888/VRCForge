@@ -83,7 +83,7 @@ export function SidebarHoverDrawer({
           onPointerLeave={scheduleClose}
           style={{ width: `min(${Math.round(width)}px, calc(100vw - 24px))` }}
           className={cn(
-            "absolute bottom-2 top-2 z-30 flex flex-col overflow-hidden rounded-xl border border-border/90 bg-sidebar/95 shadow-[0_18px_48px_-12px_rgba(15,23,42,0.28)] backdrop-blur-md [&>aside]:border-x-0 [&>aside]:bg-transparent",
+            "absolute bottom-2 top-2 z-drawer flex flex-col overflow-hidden rounded-xl border border-border/90 bg-sidebar/95 shadow-floating backdrop-blur-md [&>aside]:border-x-0 [&>aside]:bg-transparent",
             side === "left" ? "left-2" : "right-2",
           )}
         >

@@ -123,7 +123,7 @@ export function SidebarMenus({
       {selectionMenu ? (
         <div
           ref={selectionMenuRef}
-          className="fixed z-50 flex w-max max-w-[calc(100vw-1rem)] flex-wrap items-center gap-0.5 rounded-lg border border-border bg-card p-1 shadow-panel"
+          className="fixed z-popover flex w-max max-w-[calc(100vw-1rem)] flex-wrap items-center gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-floating"
           style={{ left: 0, top: 0 }}
           onMouseUp={(event) => event.stopPropagation()}
         >
@@ -246,7 +246,7 @@ function ProjectContextMenu({
             onClose();
           }
         }}
-        className="fixed z-50 max-h-[calc(100vh-1rem)] w-56 overflow-y-auto rounded-lg border border-border bg-card p-1.5 shadow-panel"
+        className="fixed z-popover max-h-[calc(100vh-1rem)] w-56 overflow-y-auto rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-floating"
         style={{
           left: Math.max(8, Math.min(menu.x, window.innerWidth - 240)),
         }}
@@ -360,7 +360,7 @@ function ChatContextMenu({
     <>
       <MenuScrim onClose={onClose} />
       <div
-        className="fixed z-50 w-48 rounded-lg border border-border bg-card p-1.5 shadow-panel"
+        className="fixed z-popover w-48 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-floating"
         style={{
           left: Math.min(menu.x, window.innerWidth - 210),
           top: Math.min(menu.y, window.innerHeight - 190),
@@ -457,7 +457,7 @@ function DeleteChatDialog({
 function MenuScrim({ onClose }: { onClose: () => void }) {
   return (
     <div
-      className="fixed inset-0 z-40"
+      className="fixed inset-0 z-popover"
       onClick={onClose}
       onContextMenu={(event) => {
         event.preventDefault();

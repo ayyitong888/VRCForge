@@ -167,7 +167,7 @@ export function AppSelect({ value, options, onValueChange, className, disabled, 
           id={listId}
           ref={list}
           role="listbox"
-          className="app-select-listbox app-scrollbar z-[100] overflow-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-panel"
+          className="app-select-listbox app-scrollbar z-popover overflow-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-sm text-popover-foreground shadow-floating"
           style={{ position: "fixed" }}
           onMouseDown={(event) => event.preventDefault()}
         >

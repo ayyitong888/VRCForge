@@ -7,6 +7,8 @@ import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { build } from "esbuild";
+import postcss from "postcss";
+import tailwindcss from "tailwindcss";
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const baselineProviderTourPlugin = process.env.VRCFORGE_PROVIDER_TOUR_BASELINE === "1"
@@ -32,7 +34,10 @@ return <><output id="returned">{count}</output><output id="refreshes">{refreshes
 {['connection','credentials','model','actions'].map(key=><label key={key} data-onboarding-provider={key} style={{display:'block',padding:15,minHeight:150,marginBottom:20}}>{key}<input aria-label={key}/>{key==='model'&&<button type="button" data-onboarding-provider="models-refresh" onClick={()=>setRefreshes(value=>value+1)}>refresh models</button>}</label>)}
 </main></div>{mounted&&<ProviderSetupTour open={open} onReturn={()=>{setCount(c=>c+1);setOpen(false)}}/>}</>}
 createRoot(document.getElementById('root')).render(<StrictMode><Fixture/></StrictMode>);` }, bundle: true, write: false, format: "iife", jsx: "automatic", loader: { ".css": "empty" }, plugins: baselineProviderTourPlugin, define: { "process.env.NODE_ENV": '"development"' } });
-const css = await readFile('node_modules/driver.js/dist/driver.css','utf8') + await readFile('src/components/onboarding/provider-setup-tour.css','utf8');
+const styles = await Promise.all(["node_modules/driver.js/dist/driver.css", "src/theme.css",
+  "src/components/onboarding/provider-setup-tour.css"].map(file => readFile(file, "utf8")));
+const { css } = await postcss([tailwindcss]).process(styles.join("\n") +
+  "\n@tailwind base; @tailwind components; @tailwind utilities;", { from: "src/styles.css" });
 const server = createServer((request,response)=>{
   if(request.url==='/fixture.js'){response.setHeader('Content-Type','text/javascript');response.end(bundle.outputFiles[0].text);return;}
   response.setHeader('Content-Type','text/html');response.end(`<style>:root{--card:0 0% 100%;--foreground:0 0% 10%;--muted-foreground:0 0% 30%;--border:0 0% 80%}${css}</style><div id="root"></div><script src="/fixture.js"></script>`);

@@ -27,7 +27,7 @@ export function OnboardingLanguageGate({
     return null;
   }
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-6">
+    <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/45 p-6">
       <section
         role="dialog"
         aria-modal="true"

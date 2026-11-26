@@ -65,6 +65,15 @@ export default {
       boxShadow: {
         panel: "0 1px 2px rgba(17, 24, 39, 0.04)",
         composer: "0 18px 44px rgba(17, 24, 39, 0.10)",
+        floating: "0 14px 38px -10px rgb(15 23 42 / 30%)",
+        modal: "0 24px 60px -14px rgb(15 23 42 / 45%)",
+      },
+      zIndex: {
+        drawer: "30",
+        popover: "40",
+        modal: "60",
+        toast: "70",
+        tooltip: "90",
       },
     },
   },

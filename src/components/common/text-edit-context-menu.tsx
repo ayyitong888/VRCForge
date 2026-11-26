@@ -196,7 +196,7 @@ export function TextEditContextMenu() {
   return createPortal(
     <div
       ref={menuRef}
-      className="fixed z-[100] min-w-44 rounded-lg border border-border bg-card p-1 shadow-panel"
+      className="fixed z-popover min-w-44 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-floating"
       style={{ left: 0, top: 0 }}
       role="menu"
       onContextMenu={(event) => {

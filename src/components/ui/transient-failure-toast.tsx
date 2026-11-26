@@ -22,7 +22,7 @@ export function TransientFailureToast({
   const border = success ? "border-success/25" : "border-destructive/25";
   return (
     <div
-      className={`transient-failure-toast mx-auto mb-1 mt-2 flex w-[min(520px,calc(100%-2rem))] shrink-0 items-start gap-2 rounded-lg border bg-card px-3 py-2 text-sm ${border}`}
+      className={`transient-failure-toast z-toast mx-auto mb-1 mt-2 flex w-[min(520px,calc(100%-2rem))] shrink-0 items-start gap-2 rounded-lg border bg-card px-3 py-2 text-sm shadow-floating ${border}`}
     >
       <Icon className={`mt-1.5 h-4 w-4 shrink-0 ${accent}`} aria-hidden="true" />
       <div role={success ? "status" : "alert"} className="max-h-24 min-w-0 flex-1 overflow-y-auto break-words py-1">

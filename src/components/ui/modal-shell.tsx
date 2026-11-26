@@ -78,7 +78,7 @@ export const ModalShell = forwardRef<HTMLDialogElement, ModalShellProps>(functio
         dismiss();
       }}
       className={cn(
-        "fixed inset-0 m-0 h-full max-h-none w-full max-w-none bg-transparent p-0 text-foreground backdrop:bg-black/45",
+        "fixed inset-0 z-modal m-0 h-full max-h-none w-full max-w-none bg-transparent p-0 text-foreground backdrop:bg-black/45",
         covered && "opacity-0 backdrop:bg-transparent",
       )}
     >
@@ -97,7 +97,7 @@ export const ModalShell = forwardRef<HTMLDialogElement, ModalShellProps>(functio
         onPointerCancel={() => { backdropPointer.current = null; }}
       >
         <div className={cn(
-          "max-h-[calc(100vh-2rem)] w-[min(32rem,calc(100vw-3rem))] overflow-y-auto rounded-xl border border-border bg-card p-5 text-foreground shadow-panel",
+          "max-h-[calc(100vh-2rem)] w-[min(32rem,calc(100vw-3rem))] overflow-y-auto rounded-xl border border-border bg-card p-5 text-foreground shadow-modal",
           className,
         )}>
           {children}

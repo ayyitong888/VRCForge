@@ -780,7 +780,7 @@ function SelectedTextHoverPreview({ text, children }: { text: string; children: 
       {children}
       {position ? (
         <span
-          className="fixed z-[60] w-[min(32rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)]"
+          className="fixed z-popover w-[min(32rem,calc(100vw-1rem))] max-w-[calc(100vw-1rem)]"
           style={{ left: position.left, top: position.top, transform: position.below ? undefined : "translateY(-100%)",
             paddingTop: position.below ? 8 : 0, paddingBottom: position.below ? 0 : 8 }}
         >

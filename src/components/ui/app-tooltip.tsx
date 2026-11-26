@@ -13,7 +13,7 @@ export function AppTooltipLayer() {
   useEffect(() => {
     const tooltip = document.createElement("div");
     tooltip.id = tooltipId;
-    tooltip.className = "app-tooltip";
+    tooltip.className = "app-tooltip z-tooltip shadow-floating";
     tooltip.setAttribute("role", "tooltip");
     tooltip.setAttribute("data-app-tooltip-layer", "");
     tooltip.hidden = true;

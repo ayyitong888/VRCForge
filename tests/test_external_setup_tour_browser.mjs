@@ -6,6 +6,8 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
+import postcss from "postcss";
+import tailwindcss from "tailwindcss";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
@@ -24,7 +26,10 @@ function Fixture(){const[open,setOpen]=useState(false);const[mounted,setMounted]
 window.fixture={open:()=>setOpen(true),enableGateway:()=>setGatewayEnabled(true),unmount:()=>setMounted(false),shiftLayout:()=>{const row=document.querySelector('[data-onboarding-client="deepseekHarness"]');const block=document.createElement('div');block.id='layout-shift';block.style.height='96px';row.before(block)},scrollInner:()=>{const el=document.querySelector('#client-scroll');el.scrollTop-=60;el.dispatchEvent(new Event('scroll'))}};
 return <><output id="returned">{returned}</output><output id="mutations">{mutations}</output><div data-onboarding-external="gateway" style={{margin:'40px auto',maxWidth:600}}><button onClick={()=>setMutations(x=>x+1)}>Gateway toggle</button></div><div id="client-scroll" style={{height:260,overflowY:'auto',maxWidth:600,margin:'0 auto'}}>{clients.map(([id,label])=><div key={id} data-onboarding-client={id} data-onboarding-client-label={label} style={{height:150,marginBottom:20,padding:20,border:'1px solid gray'}}><span>{label}</span><button onClick={()=>setMutations(x=>x+1)}>Install</button><input type="checkbox" onChange={()=>setMutations(x=>x+1)}/></div>)}</div>{mounted&&<ExternalSetupTour open={open} gatewayEnabled={gatewayEnabled} onReturn={()=>{setReturned(x=>x+1);setOpen(false)}}/>}</>}
 createRoot(document.getElementById('root')).render(<StrictMode><Fixture/></StrictMode>);` }, bundle: true, write: false, format: "iife", jsx: "automatic", loader: { ".css": "empty" }, define: { "process.env.NODE_ENV": '"development"' } });
-const css = await readFile("node_modules/driver.js/dist/driver.css", "utf8") + await readFile("src/components/onboarding/provider-setup-tour.css", "utf8");
+const styles = await Promise.all(["node_modules/driver.js/dist/driver.css", "src/theme.css",
+  "src/components/onboarding/provider-setup-tour.css"].map(path => readFile(path, "utf8")));
+const { css } = await postcss([tailwindcss]).process(styles.join("\n") +
+  "\n@tailwind base; @tailwind components; @tailwind utilities;", { from: "src/styles.css" });
 const server = createServer((request,response)=>{
   if(request.url==="/fixture.js"){response.setHeader("Content-Type","text/javascript");response.end(bundle.outputFiles[0].text);return;}
   response.setHeader("Content-Type","text/html");response.end(`<style>:root{--card:0 0% 100%;--foreground:0 0% 10%;--muted-foreground:0 0% 30%;--border:0 0% 80%}${css}</style><div id="root"></div><script src="/fixture.js"></script>`);

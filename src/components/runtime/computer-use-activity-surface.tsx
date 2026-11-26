@@ -118,7 +118,7 @@ export function ComputerUseActivitySurface({
 
   return createPortal(
     <div
-      className="computer-use-overlay pointer-events-none fixed inset-0 z-[70]"
+      className="computer-use-overlay pointer-events-none fixed inset-0 z-toast"
       style={visuals.style}
       data-vrcforge-computer-use
       data-state={phase}
