@@ -33,7 +33,7 @@ def test_failure_egresses_report_cause_and_an_action(tmp_path, development):
     jobs = (ROOT / "Assets/VRCForge/Editor/EditorStateTools.cs").read_text(encoding="utf-8")
     methods += "\n" + "\n".join(method(jobs, name) for name in (
         "private static JObject PublicMcpWriteSnapshot(", "private static JObject PublicPayload(",
-        "private static JToken PublicWriteResult(",
+        "private static JToken PublicWriteResult(", "private static void AppendMcpWriteWarnings(",
     ))
     program = r'''
 using System;using Newtonsoft.Json;using Newtonsoft.Json.Linq;using VRCForge.Core.MCP;
@@ -69,6 +69,13 @@ class Probe {
     ["structuredContent"]=new JObject{["success"]=false,["error"]="Previously recorded error"}}};
   CheckGuidance(PublicMcpWriteSnapshot(old)["result"]["structuredContent"],"saved pre-upgrade failure");
   CheckGuidance(PublicPayload(old)["after"]["structuredContent"],"pre-upgrade job poll");
+  old["journal_warnings"]=new JArray("Previous write receipts could not be restored.");
+  var withWarning=PublicMcpWriteSnapshot(old)["result"];
+  CheckGuidance(withWarning["structuredContent"],"saved failure with journal warning");
+  Check((string)withWarning["structuredContent"]["journalWarnings"][0]
+    =="Previous write receipts could not be restored.","receipt lost the restoration warning");
+  Check(JToken.DeepEquals(JObject.Parse((string)withWarning["content"][0]["text"]),
+    withWarning["structuredContent"]),"text receipt lost its warning or failure facts");
   var poll=new JObject{["ok"]=false,["pending"]=false,["status"]="error",["reason"]="unitypackage_completed_readback_failed",
    ["readbackFailurePath"]="Assets/Original.png",["readbackFailureReason"]="Missing imported GUID",["commitState"]="unknown"};
   var envelope=ToolResult(VRCForgeToolResult.Completed("Read job state.",poll),true);

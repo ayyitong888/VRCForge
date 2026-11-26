@@ -18,6 +18,8 @@ def test_core_snapshot_is_accepted_by_python_receipt_reader(tmp_path):
     projection = method(source, "private static JObject PublicMcpWriteSnapshot(")
     if "PublicWriteResult(record)" in projection:
         projection += "\n" + method(source, "private static JToken PublicWriteResult(")
+    if "AppendMcpWriteWarnings(" in projection:
+        projection += "\n" + method(source, "private static void AppendMcpWriteWarnings(")
     program = r'''
 using System; using Newtonsoft.Json; using Newtonsoft.Json.Linq;
 using VRCForge.Core.MCP;
@@ -29,6 +31,11 @@ class Probe {
        ["status"]=status, ["tool"]="vrc_set_gameobject_active", ["after"]=new JObject { ["isError"]=false, ["resultType"]="complete" } };
      Console.WriteLine(PublicMcpWriteSnapshot(record).ToString(Formatting.None));
    }
+   var restored = new JObject { ["job_id"]="job-after-recovery", ["operation"]=new JObject { ["execution_id"]="exec-new" },
+     ["status"]="done", ["tool"]="vrc_set_gameobject_active",
+     ["journal_warnings"]=new JArray("Previous write receipts could not be restored."),
+     ["after"]=new JObject { ["isError"]=false, ["resultType"]="complete", ["structuredContent"]=new JObject { ["changed"]=true } } };
+   Console.WriteLine(PublicMcpWriteSnapshot(restored).ToString(Formatting.None));
  }
 }
 '''.replace("METHOD", projection)
@@ -54,10 +61,16 @@ class Probe {
     result = subprocess.run([str(dotnet), str(dll)], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     snapshots = [json.loads(line) for line in result.stdout.splitlines()]
-    assert len(snapshots) == 4
-    for snapshot in snapshots:
+    assert len(snapshots) == 5
+    for snapshot in snapshots[:4]:
         readback = write_operation_result(snapshot, execution_id="exec-1", tool_name="vrc_set_gameobject_active")
         if snapshot["status"] == "done":
             assert readback == {"isError": False, "resultType": "complete"}
         else:
             assert readback is None
+    result_after_restore = write_operation_result(
+        snapshots[4], execution_id="exec-new", tool_name="vrc_set_gameobject_active",
+    )
+    assert result_after_restore["structuredContent"] == {
+        "changed": True, "journalWarnings": ["Previous write receipts could not be restored."],
+    }
