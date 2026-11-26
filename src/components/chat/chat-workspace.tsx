@@ -732,42 +732,46 @@ export function ChatWorkspace({
   ) : null;
   const activeGoalBar = activeGoal ? (
     <div
-      className="mb-1 flex min-h-11 items-center gap-2 rounded-xl border border-border/80 bg-background/95 px-3 py-2 text-sm shadow-sm"
+      className="mb-2 flex min-h-10 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-border/80 bg-card/95 px-3 py-1.5 text-xs shadow-sm"
       data-chat-active-goal
     >
-      <span className="shrink-0 text-muted-foreground" aria-hidden="true">◎</span>
-      <span className="shrink-0 font-medium">{t("goal.inProgress")}</span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground" data-app-tooltip={activeGoal.title || activeGoal.summary || activeGoal.goalId}>
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+        <span aria-hidden="true">◎</span>
+        <span>{t("goal.inProgress")}</span>
+      </span>
+      <span className="min-w-[9rem] flex-1 truncate font-medium text-foreground" data-app-tooltip={activeGoal.title || activeGoal.summary || activeGoal.goalId}>
         {activeGoal.title || activeGoal.summary || activeGoal.goalId}
       </span>
-      <span className="shrink-0 text-xs text-muted-foreground" data-chat-active-goal-elapsed>
-        {t("goal.elapsed", { time: formatGoalElapsed(goalElapsedSeconds) })}
-      </span>
-      {goalActionError ? <span className="shrink-0 text-xs text-destructive">{goalActionError}</span> : null}
-      <Button
-        type="button"
-        variant="ghost"
-        className="h-8 w-8 shrink-0 p-0"
-        disabled={goalActionBusy}
-        onClick={() => void setActiveGoalStatus(activeGoal.status === "paused" || activeGoal.status === "blocked" ? "active" : "paused")}
-        aria-label={activeGoal.status === "paused" || activeGoal.status === "blocked" ? t("goal.resume") : t("goal.pause")}
-        data-app-tooltip={activeGoal.status === "paused" || activeGoal.status === "blocked" ? t("goal.resume") : t("goal.pause")}
-        data-chat-active-goal-toggle
-      >
-        {activeGoal.status === "paused" || activeGoal.status === "blocked" ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        className="h-8 w-8 shrink-0 p-0"
-        disabled={goalActionBusy}
-        onClick={() => void setActiveGoalStatus("cancelled")}
-        aria-label={t("goal.cancel")}
-        data-app-tooltip={t("goal.cancel")}
-        data-chat-active-goal-cancel
-      >
-        <X className="h-4 w-4" />
-      </Button>
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <span className="px-1 text-xs text-muted-foreground" data-chat-active-goal-elapsed>
+          {t("goal.elapsed", { time: formatGoalElapsed(goalElapsedSeconds) })}
+        </span>
+        {goalActionError ? <span className="text-xs text-destructive">{goalActionError}</span> : null}
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-7 w-7 shrink-0 p-0"
+          disabled={goalActionBusy}
+          onClick={() => void setActiveGoalStatus(activeGoal.status === "paused" || activeGoal.status === "blocked" ? "active" : "paused")}
+          aria-label={activeGoal.status === "paused" || activeGoal.status === "blocked" ? t("goal.resume") : t("goal.pause")}
+          data-app-tooltip={activeGoal.status === "paused" || activeGoal.status === "blocked" ? t("goal.resume") : t("goal.pause")}
+          data-chat-active-goal-toggle
+        >
+          {activeGoal.status === "paused" || activeGoal.status === "blocked" ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-7 w-7 shrink-0 p-0"
+          disabled={goalActionBusy}
+          onClick={() => void setActiveGoalStatus("cancelled")}
+          aria-label={t("goal.cancel")}
+          data-app-tooltip={t("goal.cancel")}
+          data-chat-active-goal-cancel
+        >
+          <X className="h-3.5 w-3.5" />
+        </Button>
+      </div>
     </div>
   ) : null;
 

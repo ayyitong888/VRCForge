@@ -44,6 +44,6 @@ export function permissionVisualState(permission?: PermissionState | null, mode?
     badgeTone: "muted",
     textClass: "text-muted-foreground",
     hoverClass: "hover:bg-muted",
-    selectedClass: "border-border bg-muted",
+    selectedClass: "border-primary bg-primary/5",
   };
 }

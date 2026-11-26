@@ -90,7 +90,7 @@ try {
     const snapshot = await surfaceSnapshot(page);
     const expectedThumb = await page.evaluate(() => {
       const probe = document.createElement("span");
-      probe.style.color = "color-mix(in srgb, hsl(var(--primary)) 55%, transparent)";
+      probe.style.color = "color-mix(in srgb, hsl(var(--muted-foreground)) 22%, hsl(var(--primary)) 14%)";
       document.body.append(probe);
       const color = getComputedStyle(probe).color;
       probe.remove();

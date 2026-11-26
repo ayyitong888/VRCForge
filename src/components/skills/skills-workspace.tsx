@@ -205,27 +205,31 @@ export function SkillsWorkspace({
           selectedUnityProjectPath={selectedUnityProjectPath}
           onRefreshApprovals={onRefreshApprovals}
         />
-        <details className="order-last min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel" data-vrcforge-skill-catalog>
-          <summary className="cursor-pointer text-sm font-semibold">{i18n.t("skills.title")} · {visibleSkills.length}</summary>
-        <section className="mt-4 min-w-0">
-          <div className="mb-4 flex items-center gap-2">
-            <Wrench className="h-4 w-4 shrink-0 text-primary" />
-            <div className="truncate text-sm font-semibold">{i18n.t("skills.title")}</div>
+        <details className="group order-last min-w-0 rounded-xl border border-border bg-card px-4 shadow-panel" data-vrcforge-skill-catalog>
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-3.5 text-sm font-semibold [&::-webkit-details-marker]:hidden">
+            <Wrench className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="truncate">{i18n.t("skills.title")}</span>
             <Badge tone="muted" className="ml-auto shrink-0">
               {visibleSkills.length}
             </Badge>
-            <Button type="button" variant="ghost" className="h-7 px-2 text-xs" onClick={onCheck} disabled={saving}>
-              {i18n.t("skills.check")}
-            </Button>
-          </div>
-          <div className="relative mb-3">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={skillQuery}
-              onChange={(event) => setSkillQuery(event.target.value)}
-              placeholder={i18n.t("skills.searchPlaceholder")}
-              className="h-9 w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm outline-none focus:border-primary"
-            />
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+        <section className="min-w-0 border-t border-border py-4">
+          <div className="mb-3">
+            <div className="flex items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  value={skillQuery}
+                  onChange={(event) => setSkillQuery(event.target.value)}
+                  placeholder={i18n.t("skills.searchPlaceholder")}
+                  className="h-9 w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm outline-none focus:border-primary"
+                />
+              </div>
+              <Button type="button" variant="outline" className="h-9 shrink-0 px-3 text-xs" onClick={onCheck} disabled={saving}>
+                {i18n.t("skills.check")}
+              </Button>
+            </div>
             <label className="mt-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
               <input
                 type="checkbox"
@@ -287,14 +291,17 @@ export function SkillsWorkspace({
         </details>
 
         <div className="grid min-w-0 gap-6">
-        <details className="order-2 rounded-xl border border-border bg-card p-4 shadow-panel" data-vrcforge-skill-editor>
-          <summary className="cursor-pointer text-sm font-semibold">{i18n.t("skills.editorSection")}</summary>
-        <form onSubmit={onSave} className="mt-4 min-w-0 rounded-xl border border-border bg-card p-5 shadow-panel">
-          <div className="mb-5 flex items-center gap-2">
-            <div className="truncate text-sm font-semibold">{editable ? i18n.t("skills.userSkill") : i18n.t("skills.readOnlySkill")}</div>
+        <details className="group order-2 rounded-xl border border-border bg-card px-4 shadow-panel" data-vrcforge-skill-editor>
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-3.5 text-sm font-semibold [&::-webkit-details-marker]:hidden">
+            <span className="truncate">{i18n.t("skills.editorSection")}</span>
             <Badge tone={checkTone} className="ml-auto shrink-0">
               {selectedCheck?.status ? skillCheckStatusLabel(selectedCheck.status) : skillPermissionLabel(draft.permissionMode)}
             </Badge>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+        <form onSubmit={onSave} className="min-w-0 border-t border-border py-4">
+          <div className="mb-4 text-xs font-medium text-muted-foreground">
+            {editable ? i18n.t("skills.userSkill") : i18n.t("skills.readOnlySkill")}
           </div>
           <div className="grid gap-4">
             <div className="grid gap-4" style={SKILL_FIELD_GRID}>

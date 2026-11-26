@@ -298,7 +298,8 @@ export function SidebarProject({
         <Folder className="h-4 w-4 shrink-0" />
         <HoverScrollText className="flex-1" text={name} />
         {pinned ? <Pin className="h-3.5 w-3.5 shrink-0 text-primary/60" /> : null}
-        {!onClick && meta ? <span className="max-w-[78px] shrink-0 truncate text-xs text-muted-foreground">{meta}</span> : null}
+        {!onClick && meta === "wait" ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden="true" /> : null}
+        {!onClick && meta && !["wait", "retry", "empty"].includes(meta) ? <span className="max-w-[78px] shrink-0 truncate text-xs text-muted-foreground">{meta}</span> : null}
       </button>
       {onOpenMenu ? (
         <button

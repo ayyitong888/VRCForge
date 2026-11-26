@@ -2,13 +2,24 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Moon, Square, Sun, X } from "lucide-react";
+import { Copy, Minus, Moon, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Square, Sun, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ThemeMode } from "../../lib/app-preferences";
 
-export function DesktopTitlebar({ theme, onToggleTheme }: {
+export function DesktopTitlebar({
+  theme,
+  onToggleTheme,
+  leftSidebarCollapsed,
+  onToggleLeftSidebar,
+  rightSidebarCollapsed,
+  onToggleRightSidebar,
+}: {
   theme: ThemeMode;
   onToggleTheme: () => void;
+  leftSidebarCollapsed?: boolean;
+  onToggleLeftSidebar?: () => void;
+  rightSidebarCollapsed?: boolean;
+  onToggleRightSidebar?: () => void;
 }) {
   const desktop = isTauri();
   const [version, setVersion] = useState("");
@@ -44,17 +55,45 @@ export function DesktopTitlebar({ theme, onToggleTheme }: {
   const appWindow = getCurrentWindow();
   return <DesktopTitlebarFrame version={version} theme={theme} maximized={maximized} error={error}
     onToggleTheme={onToggleTheme}
+    leftSidebarCollapsed={leftSidebarCollapsed}
+    onToggleLeftSidebar={onToggleLeftSidebar}
+    rightSidebarCollapsed={rightSidebarCollapsed}
+    onToggleRightSidebar={onToggleRightSidebar}
     onMinimize={() => void control(() => appWindow.minimize())}
     onMaximize={() => void control(() => appWindow.toggleMaximize())}
     onClose={() => void control(() => appWindow.close())} />;
 }
 
 
-export function DesktopTitlebarFrame({ version, theme, maximized = false, error = "", compact = false,
-  onToggleTheme, onMinimize, onMaximize, onClose, children,
+export function DesktopTitlebarFrame({
+  version,
+  theme,
+  maximized = false,
+  error = "",
+  compact = false,
+  leftSidebarCollapsed = false,
+  onToggleLeftSidebar,
+  rightSidebarCollapsed = false,
+  onToggleRightSidebar,
+  onToggleTheme,
+  onMinimize,
+  onMaximize,
+  onClose,
+  children,
 }: {
-  version: string; theme: ThemeMode; maximized?: boolean; error?: string; compact?: boolean;
-  onToggleTheme?: () => void; onMinimize?: () => void; onMaximize?: () => void; onClose?: () => void;
+  version: string;
+  theme: ThemeMode;
+  maximized?: boolean;
+  error?: string;
+  compact?: boolean;
+  leftSidebarCollapsed?: boolean;
+  onToggleLeftSidebar?: () => void;
+  rightSidebarCollapsed?: boolean;
+  onToggleRightSidebar?: () => void;
+  onToggleTheme?: () => void;
+  onMinimize?: () => void;
+  onMaximize?: () => void;
+  onClose?: () => void;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -67,10 +106,39 @@ export function DesktopTitlebarFrame({ version, theme, maximized = false, error 
       <span className="desktop-titlebar-space" data-tauri-drag-region />
       {children}
       {error ? <span className="desktop-titlebar-error" role="alert">{error}</span> : null}
+      {!compact && onToggleLeftSidebar ? (
+        <button
+          type="button"
+          className="desktop-titlebar-pane-toggle"
+          aria-pressed={!leftSidebarCollapsed}
+          aria-label={t(leftSidebarCollapsed ? "workspace.showLeftSidebar" : "workspace.hideLeftSidebar")}
+          data-app-tooltip={t(leftSidebarCollapsed ? "workspace.showLeftSidebar" : "workspace.hideLeftSidebar")}
+          data-vrcforge-left-sidebar-toggle
+          onClick={onToggleLeftSidebar}
+        >
+          {leftSidebarCollapsed ? <PanelLeft size={15} /> : <PanelLeftClose size={15} />}
+        </button>
+      ) : null}
+      {!compact && onToggleRightSidebar ? (
+        <button
+          type="button"
+          className="desktop-titlebar-pane-toggle"
+          aria-pressed={!rightSidebarCollapsed}
+          aria-label={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
+          data-app-tooltip={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
+          data-vrcforge-right-sidebar-toggle
+          onClick={onToggleRightSidebar}
+        >
+          {rightSidebarCollapsed ? <PanelRight size={15} /> : <PanelRightClose size={15} />}
+        </button>
+      ) : null}
       {!compact ? <button type="button" className="desktop-titlebar-theme" aria-label={t("window.toggleTheme")}
         data-app-tooltip={t("window.toggleTheme")} onClick={onToggleTheme}>
         {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
       </button> : null}
+      {!compact && (onToggleLeftSidebar || onToggleRightSidebar) ? (
+        <span className="desktop-titlebar-divider" aria-hidden="true" />
+      ) : null}
       <button type="button" aria-label={t("window.minimize")} data-app-tooltip={t("window.minimize")} onClick={onMinimize}><Minus size={16} /></button>
       {!compact ? <button type="button" aria-label={t(maximized ? "window.restore" : "window.maximize")}
         data-app-tooltip={t(maximized ? "window.restore" : "window.maximize")} onClick={onMaximize}>

@@ -29,12 +29,13 @@ assert.match(workspace, /formatGoalElapsed\(goalElapsedSeconds\)/);
 assert.match(workspace, /t\("goal\.elapsed", \{ time: formatGoalElapsed/);
 assert.match(workspace, /window\.setInterval\(\(\) => setGoalLocalTick/);
 
-// Only the right rail owns a collapse control; the left and center duplicates
-// stay removed. A detached restore control remains available when collapsed.
+// Only the top-right titlebar / workspace header owns left & right collapse toggles;
+// sidebars themselves do not duplicate inner collapse buttons or detached rails.
 assert.doesNotMatch(appSidebar, /PanelLeftClose|data-vrcforge-left-sidebar-collapse/);
-assert.doesNotMatch(workspaceHeader, /PanelRightClose|PanelRightOpen/);
-assert.match(runtimeSidebar, /PanelRightClose/);
-assert.match(app, /data-vrcforge-right-sidebar-restore/);
+assert.doesNotMatch(runtimeSidebar, /PanelRightClose|PanelRightOpen/);
+assert.doesNotMatch(app, /data-vrcforge-right-sidebar-restore/);
+assert.match(workspaceHeader, /data-vrcforge-left-sidebar-toggle/);
+assert.match(workspaceHeader, /data-vrcforge-right-sidebar-toggle/);
 
 // Long conversations expose an explicit jump-to-bottom affordance.
 assert.match(workspace, /data-chat-scroll-to-bottom/);

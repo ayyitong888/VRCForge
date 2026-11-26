@@ -109,7 +109,15 @@ function createStartupSplash(shell: HTMLElement) {
   }
 
   function updateText() {
-    if (!workspace) return;
+    if (!workspace) {
+      if (!failure) return;
+      title.textContent = "VRCForge 启动超时";
+      detail.textContent = "请重试。若仍无法打开，请从系统托盘退出 VRCForge 后重新启动。";
+      retry.textContent = "重试";
+      summary.textContent = "";
+      summary.hidden = true;
+      return;
+    }
     const { copy } = workspace;
     progress.textContent = copy(step);
     retry.textContent = copy("retry");
@@ -228,6 +236,10 @@ function createStartupSplash(shell: HTMLElement) {
   }
 
   retry.addEventListener("click", () => {
+    if (!workspace && failure) {
+      window.location.reload();
+      return;
+    }
     if (!workspace || !failure) return;
     startedAt = performance.now();
     step = "prepare";

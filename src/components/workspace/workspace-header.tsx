@@ -1,7 +1,8 @@
-import { AlertTriangle, Loader2, Moon, Sun } from "lucide-react";
+import { AlertTriangle, Loader2, Moon, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Sun } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ActiveView } from "../../lib/app-view";
 import type { ThemeMode } from "../../lib/app-preferences";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { HoverScrollText } from "../ui/hover-scroll-text";
 
@@ -11,6 +12,10 @@ export function WorkspaceHeader({
   activeView,
   activeChatTitle,
   theme,
+  leftSidebarCollapsed = false,
+  onToggleLeftSidebar,
+  rightSidebarCollapsed = false,
+  onToggleRightSidebar,
   showDoctorStartupPrompt,
   hasStartupIssue,
   healthErrors,
@@ -37,6 +42,10 @@ export function WorkspaceHeader({
   activeView: ActiveView;
   activeChatTitle: string;
   theme: ThemeMode;
+  leftSidebarCollapsed?: boolean;
+  onToggleLeftSidebar?: () => void;
+  rightSidebarCollapsed?: boolean;
+  onToggleRightSidebar?: () => void;
   showDoctorStartupPrompt: boolean;
   hasStartupIssue: boolean;
   healthErrors: number;
@@ -80,7 +89,33 @@ export function WorkspaceHeader({
           </>}
           <HoverScrollText className="font-medium" text={activeTitle} />
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1">
+          {onToggleLeftSidebar ? (
+            <Button
+              variant="ghost"
+              className={cn("h-9 w-9 px-0", leftSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
+              aria-pressed={!leftSidebarCollapsed}
+              aria-label={t(leftSidebarCollapsed ? "workspace.showLeftSidebar" : "workspace.hideLeftSidebar")}
+              data-app-tooltip={t(leftSidebarCollapsed ? "workspace.showLeftSidebar" : "workspace.hideLeftSidebar")}
+              data-vrcforge-left-sidebar-toggle
+              onClick={onToggleLeftSidebar}
+            >
+              {leftSidebarCollapsed ? <PanelLeft className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </Button>
+          ) : null}
+          {onToggleRightSidebar ? (
+            <Button
+              variant="ghost"
+              className={cn("h-9 w-9 px-0", rightSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
+              aria-pressed={!rightSidebarCollapsed}
+              aria-label={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
+              data-app-tooltip={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
+              data-vrcforge-right-sidebar-toggle
+              onClick={onToggleRightSidebar}
+            >
+              {rightSidebarCollapsed ? <PanelRight className="h-4 w-4" /> : <PanelRightClose className="h-4 w-4" />}
+            </Button>
+          ) : null}
           <Button variant="ghost" className="h-9 w-9 px-0" onClick={onToggleTheme}>
             {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </Button>
@@ -88,15 +123,18 @@ export function WorkspaceHeader({
       </header>}
 
       {runtimeStartupPhase && !runtimeStarting ? (
-        <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 text-xs text-muted-foreground md:px-5">
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/35 px-3 py-1.5 text-xs text-muted-foreground md:px-5">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary/80 motion-reduce:animate-none" aria-hidden="true" />
           <span>{t(`header.runtimeStartup.${runtimeStartupPhase}`)}</span>
           {cachedListAvailable ? <span>{t("header.runtimeStartup.cachedList")}</span> : null}
         </div>
       ) : null}
 
       {runtimeStarting && !hasStartupIssue ? (
-        <div role="status" className="px-4 py-1 text-xs text-muted-foreground">{t("header.reconnecting")}</div>
+        <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/35 px-3 py-1.5 text-xs text-muted-foreground md:px-5">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary/80 motion-reduce:animate-none" aria-hidden="true" />
+          <span>{t("header.reconnecting")}</span>
+        </div>
       ) : null}
 
       {hasStartupIssue || showDoctorStartupPrompt ? (

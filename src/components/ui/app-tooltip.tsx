@@ -56,13 +56,19 @@ export function AppTooltipLayer() {
       } else {
         const anchor = active.getBoundingClientRect();
         const gap = 6;
-        left = anchor.left + (anchor.width - width) / 2;
-        const above = anchor.top - height - gap;
-        const below = anchor.bottom + gap;
-        const preferBelow = active.closest('[data-app-tooltip-placement="below"]');
-        const pane = preferBelow?.closest("[data-chat-history-scroll]");
-        const bottomLimit = Math.min(clientHeight, pane?.getBoundingClientRect().bottom ?? clientHeight) - margin;
-        top = (preferBelow && below + height <= bottomLimit) || above < margin ? below : above;
+        if (active.closest('[data-app-tooltip-placement="right"]')) {
+          const rightPos = anchor.right + gap;
+          left = rightPos + width <= clientWidth - margin ? rightPos : anchor.left - width - gap;
+          top = anchor.top + (anchor.height - height) / 2;
+        } else {
+          left = anchor.left + (anchor.width - width) / 2;
+          const above = anchor.top - height - gap;
+          const below = anchor.bottom + gap;
+          const preferBelow = active.closest('[data-app-tooltip-placement="below"]');
+          const pane = preferBelow?.closest("[data-chat-history-scroll]");
+          const bottomLimit = Math.min(clientHeight, pane?.getBoundingClientRect().bottom ?? clientHeight) - margin;
+          top = (preferBelow && below + height <= bottomLimit) || above < margin ? below : above;
+        }
       }
       tooltip.style.left = `${Math.max(margin, Math.min(left, clientWidth - width - margin))}px`;
       tooltip.style.top = `${Math.max(margin, Math.min(top, clientHeight - height - margin))}px`;

@@ -96,7 +96,7 @@ assert.ok(scrollAreaStart >= 0, "Right rail keeps its scrollable workbench");
 assert.ok(sidebar.includes("ProjectWorkbenchSections"), "Workbench sections must lead the scrollable right rail");
 assert.doesNotMatch(sidebar, /AgentGoalPinnedCard|AgentGoalManagement|data-vrcforge-goal-summary/);
 assert.doesNotMatch(sidebar, /WorkflowManagement/);
-assert.match(sidebar, /PanelRightClose/);
+assert.doesNotMatch(sidebar, /PanelRightClose|PanelRightOpen/);
 // i18n keys required for General rail rendering.
 for (const [locale, content] of [["en-US", enUS], ["zh-CN", zhCN], ["zh-TW", zhTW], ["ja-JP", jaJP]]) {
   const workspaceKeys = [

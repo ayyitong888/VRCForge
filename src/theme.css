@@ -65,6 +65,20 @@
   .desktop-titlebar > button:hover { background: hsl(var(--foreground) / 0.08); }
   .desktop-titlebar > button:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -3px; }
   .desktop-titlebar > button.desktop-titlebar-close:hover { background: #c42b1c; color: white; }
+  .desktop-titlebar > button.desktop-titlebar-pane-toggle {
+    flex: 0 0 38px;
+    color: hsl(var(--muted-foreground));
+  }
+  .desktop-titlebar > button.desktop-titlebar-pane-toggle[aria-pressed="true"] {
+    color: hsl(var(--foreground));
+  }
+  .desktop-titlebar-divider {
+    width: 1px;
+    height: 14px;
+    margin: 0 2px;
+    flex-shrink: 0;
+    background: hsl(var(--border));
+  }
 
   :root {
     --background: 0 0% 98%;
@@ -313,7 +327,7 @@
 
   :root,
   .dark {
-    --scrollbar-thumb: color-mix(in srgb, hsl(var(--primary)) 55%, transparent);
+    --scrollbar-thumb: color-mix(in srgb, hsl(var(--muted-foreground)) 22%, hsl(var(--primary)) 14%);
   }
 
   :where(textarea, .overflow-auto, .overflow-y-auto, .overflow-scroll, .overflow-y-scroll) {

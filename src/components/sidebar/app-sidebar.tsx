@@ -175,6 +175,7 @@ export function AppSidebar({
     ));
     return (
       <aside
+        data-app-tooltip-placement="right"
         className={cn(
           "sidebar-scrollbar flex h-full min-w-0 flex-col overflow-y-auto border-r border-border/80 bg-sidebar px-2 py-3 transition-[width]",
           collapsed ? "items-stretch [&_nav_button]:justify-center [&_nav_button]:px-0 [&_nav_span]:hidden" : "md:px-3",
@@ -188,6 +189,7 @@ export function AppSidebar({
           <SidebarNavButton
             icon={<ArrowLeft className="h-4 w-4 shrink-0" />}
             label={t("settings.backToApp")}
+            collapsed={collapsed}
             onClick={onBackFromSettings}
           />
         </nav>
@@ -205,6 +207,7 @@ export function AppSidebar({
 
   return (
     <aside
+      data-app-tooltip-placement="right"
       className={cn(
         "sidebar-scrollbar flex h-full min-w-0 flex-col overflow-y-auto border-r border-border/80 bg-sidebar px-2 py-3 transition-[width] max-md:[&_nav_button]:justify-center max-md:[&_nav_button]:px-0 max-md:[&_nav_span]:hidden",
         collapsed ? "items-stretch [&_nav_button]:justify-center [&_nav_button]:px-0 [&_nav_span]:hidden" : "md:px-3",
@@ -221,19 +224,21 @@ export function AppSidebar({
         <SidebarNavButton
           icon={<MessageSquare className="h-4 w-4 shrink-0" />}
           label={t("sidebar.tempChat")}
+          collapsed={collapsed}
           active={temporaryChatActive}
           onClick={onNewTemporaryChat}
         />
-        <SidebarNavButton icon={<FolderPlus className="h-4 w-4 shrink-0" />} label={t("sidebar.newProject")} onClick={onOpenProjectPicker} />
-        <SidebarNavButton icon={<Shield className="h-4 w-4 shrink-0" />} label={t("sidebar.doctor")} active={activeView === "doctor"} onClick={onOpenDoctor} />
+        <SidebarNavButton icon={<FolderPlus className="h-4 w-4 shrink-0" />} label={t("sidebar.newProject")} collapsed={collapsed} onClick={onOpenProjectPicker} />
+        <SidebarNavButton icon={<Shield className="h-4 w-4 shrink-0" />} label={t("sidebar.doctor")} collapsed={collapsed} active={activeView === "doctor"} onClick={onOpenDoctor} />
         <SidebarNavButton
           icon={<Wrench className="h-4 w-4 shrink-0" />}
           label={t("sidebar.skills")}
+          collapsed={collapsed}
           semanticId="skills"
           active={activeView === "skills"}
           onClick={onOpenSkills}
         />
-        <SidebarNavButton icon={<History className="h-4 w-4 shrink-0" />} label={t("checkpoint.checkpoints")} active={activeView === "checkpoints"} onClick={onOpenCheckpoints} />
+        <SidebarNavButton icon={<History className="h-4 w-4 shrink-0" />} label={t("checkpoint.checkpoints")} collapsed={collapsed} active={activeView === "checkpoints"} onClick={onOpenCheckpoints} />
       </nav>
 
       {collapsed || !projectGroups.general.length ? null : (
@@ -448,7 +453,7 @@ export function AppSidebar({
         <button
           onClick={onOpenSettings}
           aria-label={t("sidebar.settings")}
-          data-app-tooltip={t("sidebar.settings")}
+          data-app-tooltip={collapsed ? t("sidebar.settings") : undefined}
           className={cn(
             "flex h-9 w-full min-w-0 items-center justify-center gap-2.5 rounded-md px-0 text-left text-sm transition-colors md:justify-start md:px-2.5",
             "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -465,12 +470,14 @@ export function AppSidebar({
 function SidebarNavButton({
   icon,
   label,
+  collapsed = false,
   semanticId,
   active = false,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
+  collapsed?: boolean;
   semanticId?: string;
   active?: boolean;
   onClick: () => void;
@@ -481,7 +488,7 @@ function SidebarNavButton({
       data-vrcforge-sidebar-nav={semanticId}
       aria-label={label}
       aria-current={active ? "page" : undefined}
-      data-app-tooltip={label}
+      data-app-tooltip={collapsed ? label : undefined}
       className={cn(
         "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition-colors",
         active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",

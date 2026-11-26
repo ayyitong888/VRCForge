@@ -92,10 +92,11 @@ export function ThemeCustomizationPanel({ value, backgroundError = "", onChange,
       <div className="mt-4 grid gap-5 rounded-xl border border-border bg-card p-4">
         <fieldset>
           <legend className="text-sm font-medium">{t("settings.themePalette")}</legend>
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
             {THEME_PALETTES.map((palette) => {
               const selected = value.palette === palette.id;
               const paletteLabel = `settings.themePalette${palette.id[0].toUpperCase()}${palette.id.slice(1)}`;
+              const isCustom = palette.id === "custom";
               return (
                 <button
                   key={palette.id}
@@ -103,7 +104,8 @@ export function ThemeCustomizationPanel({ value, backgroundError = "", onChange,
                   aria-pressed={selected}
                   onClick={() => choosePalette(palette.id)}
                   className={cn(
-                    "relative rounded-lg border px-3 py-2.5 text-left transition-colors",
+                    "relative rounded-lg border px-3 text-left transition-colors",
+                    isCustom ? "col-span-2 flex items-center gap-3 py-2 pr-8 sm:col-span-3" : "py-2.5",
                     selected ? "border-primary bg-primary/10" : "border-border bg-background hover:bg-muted",
                   )}
                 >
@@ -112,8 +114,8 @@ export function ThemeCustomizationPanel({ value, backgroundError = "", onChange,
                       <span key={swatch} className="h-4 w-4 rounded-full border border-black/10" style={{ backgroundColor: swatch }} />
                     ))}
                   </span>
-                  <span className="mt-2 block text-xs font-medium">{t(paletteLabel)}</span>
-                  {selected ? <Check className="absolute right-2 top-2 h-3.5 w-3.5 text-primary" /> : null}
+                  <span className={cn("block text-xs font-medium", !isCustom && "mt-2")}>{t(paletteLabel)}</span>
+                  {selected ? <Check className={cn("absolute right-2 h-3.5 w-3.5 text-primary", isCustom ? "top-1/2 -translate-y-1/2" : "top-2")} /> : null}
                 </button>
               );
             })}

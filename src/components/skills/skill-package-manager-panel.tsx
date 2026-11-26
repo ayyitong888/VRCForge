@@ -1,5 +1,5 @@
 import { formatPayload } from "../../lib/conversation-utils";
-import { Check, Copy, Eye, EyeOff, FileUp, Loader2, Plus, RefreshCw, Shield, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Eye, EyeOff, FileUp, Loader2, Plus, RefreshCw, Shield, Trash2, X } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { DragDropEvent } from "@tauri-apps/api/webview";
@@ -354,8 +354,8 @@ export function SkillPackageManagerPanel({
   const displayMessage = localMessage || message;
   const displayError = localError || error;
   return (
-    <details open className="order-first min-w-0 rounded-xl border border-border bg-card p-5 shadow-panel" data-vrcforge-installed-skills>
-      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2">
+    <details open className="group order-first min-w-0 rounded-xl border border-border bg-card p-5 shadow-panel" data-vrcforge-installed-skills>
+      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
         <Shield className="h-4 w-4 shrink-0 text-primary" />
         <div className="min-w-0 flex-1 truncate text-sm font-semibold">{i18n.t("package.title")}</div>
         <Badge tone="muted" className="shrink-0">
@@ -374,6 +374,7 @@ export function SkillPackageManagerPanel({
         >
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
         </Button>
+        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
       </summary>
 
       <div className="mt-5 grid gap-4">
@@ -500,21 +501,66 @@ export function SkillPackageManagerPanel({
           ) : null}
         </dialog>
 
-        <details className="grid gap-3 rounded-lg border border-border bg-background p-3">
-          <summary className="cursor-pointer text-sm font-medium">
-            {i18n.t("package.governance")}
-            <span className="ml-2 text-xs font-normal text-muted-foreground">{safeModeEnabled ? i18n.t("package.safeMode") : i18n.t("package.standard")}</span>
-          </summary>
-          <DataLine label={i18n.t("package.store")} value={packageStore || "-"} />
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">{i18n.t("package.governance")}</span>
-            <Badge tone={safeModeEnabled ? "warn" : "muted"} className="shrink-0">
+        <div ref={packageDropzoneRef} className={`grid gap-3 rounded-lg border p-3 transition-colors ${draggingPackage ? "border-primary bg-primary/5" : "border-border bg-background"}`} data-vrcforge-skill-dropzone>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <FileUp className="h-4 w-4 text-primary" />
+            <span>{i18n.t("package.dropHint")}</span>
+          </div>
+          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <SkillFieldLabel label={i18n.t("package.packagePath")}>
+            <input
+              value={packagePath}
+              onChange={(event) => setPackagePath(event.target.value)}
+              className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+            />
+          </SkillFieldLabel>
+          <Button type="button" variant="outline" className="self-end" disabled={loading || !packagePath.trim()} onClick={() => void runPreflight()}>
+            <Eye className="h-4 w-4" />
+            {i18n.t("package.preflight")}
+          </Button>
+          <Button type="button" className="self-end" disabled={loading || !packagePath.trim()} onClick={() => void runImport()}>
+            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+            {i18n.t("package.import")}
+          </Button>
+          </div>
+        </div>
+
+        {preview ? (
+          <div className="grid gap-3 rounded-lg border border-border bg-background p-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{skillPackageTitle(preview)}</span>
+              {skillPackageLabels(preview).map((label) => (
+                <Badge key={label} data-app-tooltip={skillPackageExecutionDescription(preview)} tone={skillPackageLabelTone(label)} className="h-6 shrink-0">
+                  {label}
+                </Badge>
+              ))}
+            </div>
+            <div className="grid gap-2 md:grid-cols-3">
+              <DataLine label="Version" value={String(preview.version || "-")} />
+              <DataLine label={i18n.t("package.tableRisk")} value={skillPackageRiskLabel(preview)} />
+              <DataLine label="Signer" value={skillPackageSigner(preview)} mono />
+            </div>
+            <SkillOutputBlock label="Permissions" value={skillPackagePermissions(preview).join("\n")} />
+            {preview.governance ? <SkillOutputBlock label={i18n.t("package.governance")} value={formatPayload(preview.governance)} /> : null}
+            {preview.dryRun ? <SkillOutputBlock label="Dry Run" value={formatPayload(preview.dryRun)} /> : null}
+            {preview.manifest ? <SkillOutputBlock label="Manifest" value={formatPayload(preview.manifest)} /> : null}
+          </div>
+        ) : null}
+
+        <div className="divide-y divide-border/80 rounded-lg border border-border/80 bg-background/50 px-3.5">
+        <details className="group grid gap-3 py-2.5">
+          <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+            <span className="truncate">{i18n.t("package.governance")}</span>
+            <Badge tone={safeModeEnabled ? "warn" : "muted"} className="h-6 shrink-0">
               {safeModeEnabled ? i18n.t("package.safeMode") : i18n.t("package.standard")}
             </Badge>
-            <Badge tone="muted" className="shrink-0">
+            <Badge tone="muted" className="h-6 shrink-0">
               {audit.length} audit
             </Badge>
-          </div>
+            <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="grid gap-3 pt-2">
+          <DataLine label={i18n.t("package.store")} value={packageStore || "-"} />
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
             <SkillFieldLabel label={i18n.t("package.reason")}>
               <input
@@ -591,56 +637,14 @@ export function SkillPackageManagerPanel({
               </div>
             </div>
           </details>
+          </div>
         </details>
 
-        <div ref={packageDropzoneRef} className={`grid gap-3 rounded-lg border p-3 transition-colors ${draggingPackage ? "border-primary bg-primary/5" : "border-border bg-background"}`} data-vrcforge-skill-dropzone>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <FileUp className="h-4 w-4 text-primary" />
-            <span>{i18n.t("package.dropHint")}</span>
-          </div>
-          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto]">
-          <SkillFieldLabel label={i18n.t("package.packagePath")}>
-            <input
-              value={packagePath}
-              onChange={(event) => setPackagePath(event.target.value)}
-              className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-            />
-          </SkillFieldLabel>
-          <Button type="button" variant="outline" className="self-end" disabled={loading || !packagePath.trim()} onClick={() => void runPreflight()}>
-            <Eye className="h-4 w-4" />
-            {i18n.t("package.preflight")}
-          </Button>
-          <Button type="button" className="self-end" disabled={loading || !packagePath.trim()} onClick={() => void runImport()}>
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-            {i18n.t("package.import")}
-          </Button>
-          </div>
-        </div>
-
-        {preview ? (
-          <div className="grid gap-3 rounded-lg border border-border bg-background p-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-sm font-medium">{skillPackageTitle(preview)}</span>
-              {skillPackageLabels(preview).map((label) => (
-                <Badge key={label} data-app-tooltip={skillPackageExecutionDescription(preview)} tone={skillPackageLabelTone(label)} className="h-6 shrink-0">
-                  {label}
-                </Badge>
-              ))}
-            </div>
-            <div className="grid gap-2 md:grid-cols-3">
-              <DataLine label="Version" value={String(preview.version || "-")} />
-              <DataLine label={i18n.t("package.tableRisk")} value={skillPackageRiskLabel(preview)} />
-              <DataLine label="Signer" value={skillPackageSigner(preview)} mono />
-            </div>
-            <SkillOutputBlock label="Permissions" value={skillPackagePermissions(preview).join("\n")} />
-            {preview.governance ? <SkillOutputBlock label={i18n.t("package.governance")} value={formatPayload(preview.governance)} /> : null}
-            {preview.dryRun ? <SkillOutputBlock label="Dry Run" value={formatPayload(preview.dryRun)} /> : null}
-            {preview.manifest ? <SkillOutputBlock label="Manifest" value={formatPayload(preview.manifest)} /> : null}
-          </div>
-        ) : null}
-
-        <details className="rounded-lg border border-border bg-background p-3">
-          <summary className="cursor-pointer text-sm font-medium">{i18n.t("package.pathToSkillAdvanced")}</summary>
+        <details className="group py-2.5">
+          <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+            <span className="min-w-0 flex-1 truncate">{i18n.t("package.pathToSkillAdvanced")}</span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
           <div className="mt-3">
             <PathToSkillCapturePanel
               key={pathToSkillDraftSeed?.revision ?? "manual"}
@@ -651,8 +655,11 @@ export function SkillPackageManagerPanel({
           </div>
         </details>
 
-        <details className="rounded-lg border border-border bg-background p-3" open={showAdvanced} onToggle={(event) => setShowAdvanced(event.currentTarget.open)}>
-          <summary className="cursor-pointer text-sm font-medium">{i18n.t("package.exportSection")}</summary>
+        <details className="group py-2.5" open={showAdvanced} onToggle={(event) => setShowAdvanced(event.currentTarget.open)}>
+          <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+            <span className="min-w-0 flex-1 truncate">{i18n.t("package.exportSection")}</span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
           <div className="mt-3 grid gap-3">
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <SkillFieldLabel label={i18n.t("package.skillName")}>
@@ -696,6 +703,7 @@ export function SkillPackageManagerPanel({
           </div>
           </div>
         </details>
+        </div>
 
 
       </div>

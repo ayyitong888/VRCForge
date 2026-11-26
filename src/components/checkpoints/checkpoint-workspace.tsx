@@ -1,4 +1,4 @@
-import { AlertTriangle, Archive, Check, Download, Eye, History, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { AlertTriangle, Archive, Check, ChevronDown, Download, Eye, History, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import i18n from "../../i18n";
 import { useState } from "react";
 import { ActionDialog, type DialogAction } from "../ui/action-dialog";
@@ -96,7 +96,7 @@ export function CheckpointWorkspace({
             </div>
             <div className="max-h-[24vh] space-y-2 overflow-auto pr-1">
               {interruptedRecoveries.length === 0 ? (
-                <div className="rounded-md border border-dashed border-border px-3 py-5 text-center text-xs text-muted-foreground">
+                <div className="rounded-lg bg-muted/35 px-3 py-5 text-center text-xs text-muted-foreground">
                   {i18n.t("checkpoint.noInterruptedWrites")}
                 </div>
               ) : null}
@@ -189,8 +189,8 @@ export function CheckpointWorkspace({
             </div>
           </section> : null}
 
-          <details open className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel" data-vrcforge-checkpoint-list>
-            <summary className="flex cursor-pointer list-none items-center gap-2">
+          <details open className="group min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel" data-vrcforge-checkpoint-list>
+            <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
               <History className="h-4 w-4 shrink-0 text-primary" />
               <div className="truncate text-sm font-semibold" data-app-tooltip={selectedProjectPath || undefined}>
                 {i18n.t("checkpoint.checkpoints")}
@@ -212,11 +212,12 @@ export function CheckpointWorkspace({
               >
                 {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               </Button>
+              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
           <section className="mt-4 min-w-0">
             <div className="max-h-[34vh] space-y-2 overflow-auto pr-1">
               {checkpoints.length === 0 ? (
-                <div className="rounded-md border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
+                <div className="rounded-lg bg-muted/35 px-3 py-6 text-center text-xs text-muted-foreground">
                   {i18n.t("checkpoint.noCheckpoints")}
                 </div>
               ) : null}
@@ -260,16 +261,16 @@ export function CheckpointWorkspace({
           </section>
           </details>
 
-          <details className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel">
-            <summary className="cursor-pointer text-sm font-semibold">{i18n.t("checkpoint.adjustmentTimeline")} · {adjustmentCheckpoints.length}</summary>
-          <section className="mt-4 min-w-0">
-            <div className="mb-4 flex items-center gap-2">
+          <details className="group min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel">
+            <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
               <Sparkles className="h-4 w-4 shrink-0 text-primary" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.adjustmentTimeline")}</div>
               <Badge tone="muted" className="ml-auto shrink-0">
                 {adjustmentCheckpoints.length}
               </Badge>
-            </div>
+              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
+            </summary>
+          <section className="mt-4 min-w-0">
             <div className="mb-3 flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -294,7 +295,7 @@ export function CheckpointWorkspace({
             </div>
             <div className="max-h-[40vh] space-y-2 overflow-auto pr-1">
               {adjustmentCheckpoints.length === 0 ? (
-                <div className="rounded-md border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
+                <div className="rounded-lg bg-muted/35 px-3 py-6 text-center text-xs text-muted-foreground">
                   {i18n.t("checkpoint.noAdjustments")}
                 </div>
               ) : null}

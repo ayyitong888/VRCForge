@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, CircleAlert, ListTodo, Minus, Pause } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, Minus, Pause } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -81,18 +81,17 @@ export function AgentTodoPanel({ progress, activeTodoIds, onOpenTodo }: TodoPane
 
   return (
     <section
-      className="mb-3 overflow-hidden rounded-xl border border-border/80 bg-background/80 shadow-sm"
+      className="mb-3 overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm"
       data-vrcforge-agent-todo
     >
       <h2 className={cn("text-xs font-semibold", !collapsed && "border-b border-border/70")}>
         <button type="button" aria-expanded={!collapsed} aria-label={t("workspace.todo")}
           className="flex w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           onClick={() => setCollapsed((current) => !current)}>
-          <ListTodo className="h-4 w-4 shrink-0 text-primary" />
+          {collapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
           <span className="min-w-0 flex-1 truncate">{t("workspace.todo")}</span>
           <span className="shrink-0 font-normal tabular-nums text-muted-foreground">{progress.length}</span>
-          {collapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
         </button>
       </h2>
       {!collapsed ? (

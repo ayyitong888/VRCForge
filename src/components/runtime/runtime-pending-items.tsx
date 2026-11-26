@@ -24,10 +24,10 @@ export function RuntimePendingItems({ items }: { items: RuntimePendingItem[] }) 
   const [open, setOpen] = useState(true);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
-    <section className="mb-3 overflow-hidden rounded-xl border border-border bg-card" aria-labelledby={titleId}>
-      <h2 className={open ? "border-b border-border" : undefined}>
+    <section className="mb-3 overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm" aria-labelledby={titleId}>
+      <h2 className={open ? "border-b border-border/70" : undefined}>
         <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((current) => !current)}
-          className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+          className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
           <Chevron className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span id={titleId} className="flex-1 font-semibold">{t("workspace.runtimePendingItems")}</span>
           <span className="tabular-nums text-muted-foreground">{items.length}</span>

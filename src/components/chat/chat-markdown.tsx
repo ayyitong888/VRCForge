@@ -81,6 +81,14 @@ const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
     code: [
       ["className", /^language-[A-Za-z0-9_+-]+$/, "math-inline", "math-display"],
     ],
+    ul: [
+      ...(defaultSchema.attributes?.ul || []),
+      ["className", "contains-task-list"],
+    ],
+    li: [
+      ...(defaultSchema.attributes?.li || []),
+      ["className", "task-list-item"],
+    ],
     span: [
       ...(defaultSchema.attributes?.span || []),
       ["className", /^math-inline$/],
@@ -134,11 +142,17 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
       return <ExternalChatLink className={linkClass} {...props} href={safeHref} />;
     },
     blockquote: ({ node: _node, ...props }) => <blockquote className={cn("my-3 border-l-2 pl-3", borderClass, mutedClass)} {...props} />,
-    ul: ({ node: _node, className, ...props }) => <ul className={cn("my-3 list-disc space-y-1.5 pl-5 first:mt-0 last:mb-0", className)} {...props} />,
+    ul: ({ node: _node, className, ...props }) => {
+      const isTaskList = typeof className === "string" && className.includes("contains-task-list");
+      return <ul className={cn("my-3 space-y-1.5 first:mt-0 last:mb-0", isTaskList ? "list-none pl-1" : "list-disc pl-5", className)} {...props} />;
+    },
     ol: ({ node: _node, className, ...props }) => <ol className={cn("my-3 list-decimal space-y-1.5 pl-5 first:mt-0 last:mb-0", className)} {...props} />,
-    li: ({ node: _node, className, ...props }) => <li className={cn("pl-1", inverted ? "marker:text-primary-foreground/80" : "marker:text-muted-foreground", className)} {...props} />,
+    li: ({ node: _node, className, ...props }) => {
+      const isTaskItem = typeof className === "string" && className.includes("task-list-item");
+      return <li className={cn(isTaskItem ? "list-none pl-0" : cn("pl-1", inverted ? "marker:text-primary-foreground/80" : "marker:text-muted-foreground"), className)} {...props} />;
+    },
     table: ({ node: _node, ...props }) => (
-      <div className={cn("app-scrollbar my-3 overflow-auto rounded-md border first:mt-0 last:mb-0", borderClass)}>
+      <div className={cn("app-scrollbar my-3 overflow-x-auto rounded-md border first:mt-0 last:mb-0", borderClass)}>
         <table className="min-w-full border-collapse text-xs" {...props} />
       </div>
     ),
@@ -154,12 +168,12 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
       const language = className.match(/(?:^|\s)language-([A-Za-z0-9_+-]+)/)?.[1];
       return <MarkdownCodeBlock code={markdownCodeText(codeProps.children)} language={language} inverted={inverted} />;
     },
-    code: ({ node: _node, className, ...props }) => <code className={cn("rounded font-mono", softBgClass, className)} {...props} />,
+    code: ({ node: _node, className, ...props }) => <code className={cn("rounded px-1.5 py-0.5 font-mono text-[0.875em]", softBgClass, className)} {...props} />,
     strong: ({ node: _node, ...props }) => <strong className={cn("font-semibold", textClass)} {...props} />,
     em: ({ node: _node, ...props }) => <em className="italic" {...props} />,
     del: ({ node: _node, ...props }) => <del className={mutedClass} {...props} />,
     input: ({ node: _node, className, ...props }) => <input className={cn("mr-2 align-middle", className)} disabled {...props} />,
-    mark: ({ node: _node, ...props }) => <mark className={inverted ? "rounded bg-primary-foreground px-1 text-primary" : "rounded bg-yellow-200 px-1 text-yellow-950"} {...props} />,
+    mark: ({ node: _node, ...props }) => <mark className={inverted ? "rounded bg-primary-foreground px-1 text-primary" : "rounded bg-amber-200/80 px-1 text-amber-950 dark:bg-amber-500/25 dark:text-amber-100"} {...props} />,
     img: ({ node: _node, alt, ...props }) => allowImages
       ? <ChatMarkdownImage inverted={inverted} alt={alt} {...props} />
       : alt ? <span>{alt}</span> : null,

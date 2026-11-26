@@ -15,7 +15,6 @@ import {
   MoreHorizontal,
   Monitor,
   MousePointer2,
-  PanelRightOpen,
   Paperclip,
   RotateCcw,
   Search,
@@ -40,6 +39,7 @@ import {
 import { PendingApprovalsStrip } from "./components/approvals/pending-approvals-strip";
 import { ChatWorkspace } from "./components/chat/chat-workspace";
 import { LayoutSplitter } from "./components/workspace/layout-splitter";
+import { SidebarHoverDrawer } from "./components/workspace/sidebar-hover-drawer";
 import { WorkspaceHeader } from "./components/workspace/workspace-header";
 import { DesktopTitlebar } from "./components/workspace/desktop-titlebar";
 import { DoctorWorkspace } from "./components/doctor/doctor-workspace";
@@ -105,6 +105,9 @@ import { flushChatsBeforeQuit } from "./lib/app-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
   LAYOUT_PANE_WIDTHS_KEY,
+  LEFT_AUTO_COLLAPSE_WIDTH,
+  LEFT_AUTO_RESTORE_WIDTH,
+  LEFT_SIDEBAR_COLLAPSED_KEY,
   MAX_LEFT_PANE_WIDTH,
   MAX_RIGHT_PANE_WIDTH,
   MIN_CENTER_PANE_WIDTH,
@@ -112,6 +115,8 @@ import {
   MIN_RIGHT_PANE_WIDTH,
   ONBOARDING_FLAG_KEY,
   RESIZE_HANDLE_WIDTH,
+  RIGHT_AUTO_COLLAPSE_WIDTH,
+  RIGHT_AUTO_RESTORE_WIDTH,
   RIGHT_SIDEBAR_COLLAPSED_KEY,
   THEME_STORAGE_KEY,
   clampNumber,
@@ -119,6 +124,7 @@ import {
   loadAutomaticUpdateCheckEnabled,
   loadDeveloperOptionsEnabled,
   loadRunningEnterAction,
+  loadSidebarCollapsedPreference,
   loadInputPredictionEnabled,
   loadInputPredictionModels,
   loadInputPredictionReasoning,
@@ -128,6 +134,7 @@ import {
   loadThemePreference,
   persistAutomaticUpdateCheckEnabled,
   persistRunningEnterAction,
+  persistSidebarCollapsedPreference,
   type LayoutPaneWidths,
   type ThemeMode,
 } from "./lib/app-preferences";
@@ -386,13 +393,22 @@ export default function App() {
   const [automaticUpdateCheckEnabled, setAutomaticUpdateCheckEnabled] = useState(
     () => loadAutomaticUpdateCheckEnabled(),
   );
-  const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(() => {
-    try {
-      return window.localStorage.getItem(RIGHT_SIDEBAR_COLLAPSED_KEY) === "true";
-    } catch {
-      return false;
-    }
-  });
+  const userToggledLeftSidebarRef = useRef(false);
+  const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(
+    () => loadSidebarCollapsedPreference(LEFT_SIDEBAR_COLLAPSED_KEY, LEFT_AUTO_COLLAPSE_WIDTH),
+  );
+  const userToggledRightSidebarRef = useRef(false);
+  const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(
+    () => loadSidebarCollapsedPreference(RIGHT_SIDEBAR_COLLAPSED_KEY, RIGHT_AUTO_COLLAPSE_WIDTH),
+  );
+  const toggleLeftSidebar = useCallback(() => {
+    userToggledLeftSidebarRef.current = true;
+    setLeftSidebarCollapsed((current) => !current);
+  }, []);
+  const toggleRightSidebar = useCallback(() => {
+    userToggledRightSidebarRef.current = true;
+    setRightSidebarCollapsed((current) => !current);
+  }, []);
   const [layoutPaneWidths, setLayoutPaneWidths] = useState<LayoutPaneWidths>(() => loadLayoutPaneWidths());
   const [sidebarsVisible, setSidebarsVisible] = useState(false);
   const [leftSidebarMounted, setLeftSidebarMounted] = useState(false);
@@ -1809,17 +1825,54 @@ export default function App() {
   const activeProjectName =
     projectDisplayLabel(projectItems.find((project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath))) ||
     (activeProjectPath ? shortPath(activeProjectPath) : "");
-  const effectiveLeftPaneWidth = layoutPaneWidths.left;
+  const rightSidebarVisible = sidebarsVisible && activeView === "chat";
+  const effectiveLeftPaneWidth = leftSidebarCollapsed ? 0 : layoutPaneWidths.left;
   const subAgentSidebarActive = subAgentSidebarOpen || selectedSubAgentPanelOpen;
   const centerPaneMinimum = subAgentSidebarActive ? 360 : MIN_CENTER_PANE_WIDTH;
   const rightPaneMaximum = subAgentSidebarActive
     ? Math.max(MIN_RIGHT_PANE_WIDTH, window.innerWidth - effectiveLeftPaneWidth - RESIZE_HANDLE_WIDTH * 2 - centerPaneMinimum)
     : MAX_RIGHT_PANE_WIDTH;
-  const effectiveRightPaneWidth = rightSidebarCollapsed ? 44 : subAgentSidebarActive
+  const effectiveRightPaneWidth = !rightSidebarVisible || rightSidebarCollapsed ? 0 : subAgentSidebarActive
     ? clampNumber(subAgentPaneWidth, MIN_RIGHT_PANE_WIDTH, rightPaneMaximum) : layoutPaneWidths.right;
   useEffect(() => {
     if (subAgentSidebarActive) setRightSidebarCollapsed(false);
   }, [subAgentSidebarOpen, selectedSubAgentPanelOpen, selectedSubAgent?.id]);
+  useEffect(() => {
+    const syncResponsiveSidebars = () => {
+      if (!userToggledLeftSidebarRef.current) {
+        if (window.innerWidth > 0 && window.innerWidth < LEFT_AUTO_COLLAPSE_WIDTH) {
+          setLeftSidebarCollapsed(true);
+        } else if (window.innerWidth >= LEFT_AUTO_RESTORE_WIDTH) {
+          setLeftSidebarCollapsed(false);
+        }
+      }
+      if (!userToggledRightSidebarRef.current && !subAgentSidebarActive && !pendingApprovalPanelOpen) {
+        if (window.innerWidth > 0 && window.innerWidth < RIGHT_AUTO_COLLAPSE_WIDTH) {
+          setRightSidebarCollapsed(true);
+        } else if (window.innerWidth >= RIGHT_AUTO_RESTORE_WIDTH) {
+          setRightSidebarCollapsed(false);
+        }
+      }
+    };
+    window.addEventListener("resize", syncResponsiveSidebars);
+    return () => window.removeEventListener("resize", syncResponsiveSidebars);
+  }, [subAgentSidebarActive, pendingApprovalPanelOpen]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (showProjectModal || (showOnboarding && !onboardingMinimized)) return;
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "b") return;
+      if (event.altKey) {
+        if (!rightSidebarVisible) return;
+        event.preventDefault();
+        toggleRightSidebar();
+        return;
+      }
+      event.preventDefault();
+      toggleLeftSidebar();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onboardingMinimized, rightSidebarVisible, showOnboarding, showProjectModal, toggleLeftSidebar, toggleRightSidebar]);
   useEffect(() => {
     if (!subAgentSidebarActive) return;
     const fitPane = () => setSubAgentPaneWidth((width) => Math.min(width,
@@ -1827,7 +1880,6 @@ export default function App() {
     window.addEventListener("resize", fitPane);
     return () => window.removeEventListener("resize", fitPane);
   }, [subAgentSidebarActive, effectiveLeftPaneWidth]);
-  const rightSidebarVisible = sidebarsVisible && activeView === "chat";
   useEffect(() => {
     if (!rightSidebarVisible || showProjectModal || (showOnboarding && !onboardingMinimized)) return;
     const newApprovals = externalMcpApprovalItems.filter(({ id }) => !revealedExternalApprovalIds.current.has(id));
@@ -1838,14 +1890,17 @@ export default function App() {
     setRightSidebarCollapsed(false);
     setPendingApprovalPanelOpen(true);
   }, [rightSidebarVisible, showProjectModal, showOnboarding, onboardingMinimized, externalMcpApprovalItems]);
-  const workspaceGridColumnsWithRightSidebar = `${effectiveLeftPaneWidth}px ${RESIZE_HANDLE_WIDTH}px minmax(0,1fr) ${RESIZE_HANDLE_WIDTH}px ${effectiveRightPaneWidth}px`;
-  const workspaceGridColumnsWithoutRightSidebar = `${effectiveLeftPaneWidth}px ${RESIZE_HANDLE_WIDTH}px minmax(0,1fr)`;
-  const workspaceGridColumns = rightSidebarVisible ? workspaceGridColumnsWithRightSidebar : workspaceGridColumnsWithoutRightSidebar;
+  const leftGridTrack = leftSidebarCollapsed ? "" : `${effectiveLeftPaneWidth}px ${RESIZE_HANDLE_WIDTH}px `;
+  const rightGridTrack = rightSidebarVisible && !rightSidebarCollapsed
+    ? ` ${RESIZE_HANDLE_WIDTH}px ${effectiveRightPaneWidth}px`
+    : "";
+  const workspaceGridColumns = `${leftGridTrack}minmax(0,1fr)${rightGridTrack}`;
   const startLayoutResize = (side: "left" | "right", event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     const startX = event.clientX;
     const startLeftWidth = effectiveLeftPaneWidth;
     const startRightWidth = effectiveRightPaneWidth;
+    const leftCollapseThreshold = MIN_LEFT_PANE_WIDTH * 0.65;
     const rightCollapseThreshold = MIN_RIGHT_PANE_WIDTH * 0.65;
     const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
@@ -1857,7 +1912,7 @@ export default function App() {
       return Math.max(MIN_LEFT_PANE_WIDTH, Math.min(MAX_LEFT_PANE_WIDTH, available));
     };
     const maxRightWidth = () => {
-      const available = window.innerWidth - RESIZE_HANDLE_WIDTH * 2 - centerPaneMinimum - layoutPaneWidths.left;
+      const available = window.innerWidth - RESIZE_HANDLE_WIDTH * 2 - centerPaneMinimum - effectiveLeftPaneWidth;
       return Math.max(MIN_RIGHT_PANE_WIDTH, Math.min(rightPaneMaximum, available));
     };
 
@@ -1865,6 +1920,12 @@ export default function App() {
       const delta = moveEvent.clientX - startX;
       if (side === "left") {
         const proposed = startLeftWidth + delta;
+        userToggledLeftSidebarRef.current = true;
+        if (proposed <= leftCollapseThreshold) {
+          setLeftSidebarCollapsed(true);
+          return;
+        }
+        setLeftSidebarCollapsed(false);
         setLayoutPaneWidths((current) => ({
           ...current,
           left: clampNumber(proposed, MIN_LEFT_PANE_WIDTH, maxLeftWidth()),
@@ -1873,6 +1934,7 @@ export default function App() {
       }
 
       const proposed = startRightWidth - delta;
+      userToggledRightSidebarRef.current = true;
       if (proposed <= rightCollapseThreshold) {
         setRightSidebarCollapsed(true);
         return;
@@ -2032,20 +2094,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!sidebarsVisible || !leftSidebarMounted || (rightSidebarVisible && !rightSidebarCollapsed && !rightSidebarMounted)) {
+    if (
+      !sidebarsVisible
+      || (!leftSidebarCollapsed && !leftSidebarMounted)
+      || (rightSidebarVisible && !rightSidebarCollapsed && !rightSidebarMounted)
+    ) {
       return;
     }
     const metrics = ((window as any).__vrcforgeStartupMetrics ||= {});
     metrics.sidebarsMountedMs ??= Math.round(performance.now());
     document.documentElement.dataset.vrcforgeSidebars = "mounted";
-  }, [leftSidebarMounted, rightSidebarCollapsed, rightSidebarMounted, rightSidebarVisible, sidebarsVisible]);
+  }, [leftSidebarCollapsed, leftSidebarMounted, rightSidebarCollapsed, rightSidebarMounted, rightSidebarVisible, sidebarsVisible]);
 
   useEffect(() => {
     if (
       !bootstrap
       || !projectPrefsReady
       || !sidebarsVisible
-      || !leftSidebarMounted
+      || (!leftSidebarCollapsed && !leftSidebarMounted)
       || (rightSidebarVisible && !rightSidebarCollapsed && !rightSidebarMounted)
     ) {
       return;
@@ -2053,7 +2119,7 @@ export default function App() {
     const metrics = ((window as any).__vrcforgeStartupMetrics ||= {});
     metrics.sidebarsHydratedMs ??= Math.round(performance.now());
     document.documentElement.dataset.vrcforgeSidebars = "ready";
-  }, [bootstrap, leftSidebarMounted, projectPrefsReady, rightSidebarCollapsed, rightSidebarMounted, rightSidebarVisible, sidebarsVisible]);
+  }, [bootstrap, leftSidebarCollapsed, leftSidebarMounted, projectPrefsReady, rightSidebarCollapsed, rightSidebarMounted, rightSidebarVisible, sidebarsVisible]);
 
   useLayoutEffect(() => {
     const isDark = theme === "dark";
@@ -2104,11 +2170,13 @@ export default function App() {
   }, [selectionMenu]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(RIGHT_SIDEBAR_COLLAPSED_KEY, String(rightSidebarCollapsed));
-    } catch {
-      // Sidebar width is best-effort local UI state.
-    }
+    if (!userToggledLeftSidebarRef.current) return;
+    persistSidebarCollapsedPreference(LEFT_SIDEBAR_COLLAPSED_KEY, leftSidebarCollapsed);
+  }, [leftSidebarCollapsed]);
+
+  useEffect(() => {
+    if (!userToggledRightSidebarRef.current) return;
+    persistSidebarCollapsedPreference(RIGHT_SIDEBAR_COLLAPSED_KEY, rightSidebarCollapsed);
   }, [rightSidebarCollapsed]);
 
   useEffect(() => {
@@ -4277,16 +4345,11 @@ export default function App() {
   );
 
 
-  return (
-    <OpenChatLinkContext.Provider value={openChatLink}>
-    <ChatLinkTitlesContext.Provider value={chatLinkTitles}>
-    <main className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground" data-desktop-window={desktopWindow || undefined}>
-      <DesktopTitlebar theme={theme} onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")} />
-      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" style={{ gridTemplateColumns: workspaceGridColumns }}>
-        {sidebarsVisible ? (
-          <Suspense fallback={<SidebarPlaceholder side="left" />}>
-            <SidebarMountTracker side="left" onMounted={markLeftSidebarMounted}>
-              <AsyncAppSidebar
+  const modalOverlayActive = showProjectModal || (showOnboarding && !onboardingMinimized);
+  const leftSidebarNode = sidebarsVisible ? (
+    <Suspense fallback={<SidebarPlaceholder side="left" />}>
+      <SidebarMountTracker side="left" onMounted={markLeftSidebarMounted}>
+        <AsyncAppSidebar
           collapsed={false}
           activeView={activeView}
           activeSettingsSection={activeSettingsSection}
@@ -4344,22 +4407,104 @@ export default function App() {
             setChatMenu({ chatId, x: event.clientX, y: event.clientY });
           }}
           onChatRenameChange={setRenameDraft}
-                onChatRenameCommit={commitRenameChat}
-              />
-            </SidebarMountTracker>
-          </Suspense>
-        ) : (
-          <SidebarPlaceholder side="left" />
-        )}
-
-        <LayoutSplitter
-          side="left"
-          value={effectiveLeftPaneWidth}
-          min={MIN_LEFT_PANE_WIDTH}
-          max={MAX_LEFT_PANE_WIDTH}
-          title={t("workspace.resizeLeftPane")}
-          onPointerDown={(event) => startLayoutResize("left", event)}
+          onChatRenameCommit={commitRenameChat}
         />
+      </SidebarMountTracker>
+    </Suspense>
+  ) : (
+    <SidebarPlaceholder side="left" />
+  );
+  const rightSidebarNode = (
+    <Suspense fallback={<SidebarPlaceholder side="right" />}>
+      <SidebarMountTracker side="right" onMounted={markRightSidebarMounted}>
+        {subAgentSidebarActive ? subAgentWorkspaceSurface : <AsyncRightRuntimeSidebar
+          runtimeConnected={runtimeConnected}
+          loadingUnityStatus={loadingUnityStatus}
+          unityRefreshError={unityRefreshError}
+          workspaceProjectLabel={workspaceProjectLabel}
+          workspaceProjectType={workspaceProjectType}
+          selectedProjectComponent={selectedProjectComponent}
+          backendComponent={backendComponent}
+          mcpPackageComponent={mcpPackageComponent}
+          unityBridgeComponent={unityBridgeComponent}
+          unityInstanceComponent={unityInstanceComponent}
+          unityToolsComponent={unityToolsComponent}
+          externalAgentComponent={externalAgentComponent}
+          authorizationStatus={authorizationStatus}
+          agentProgress={agentProgress}
+          activeTodoIds={activeTodoIds}
+          onOpenTodo={openTodoOwner}
+          projectWorkspace={projectChatWorkspace}
+          subAgentPanel={activeView === "chat" ? subAgentActivityPanel : undefined}
+          userAttachmentSources={userAttachmentSources}
+          onLocateUserAttachmentSource={locateUserAttachmentSource}
+          onOpenUserAttachmentSource={openUserAttachmentSource}
+          approvalsLoaded={agentApprovals !== null || externalMcpApprovalItems.length > 0}
+          pendingApprovals={pendingApprovalInbox.length}
+          hasExternalPendingApprovals={externalMcpApprovalItems.length > 0}
+          approvalPanel={pendingApprovalPanelOpen ? (
+            <PendingApprovalsStrip
+              approvals={pendingApprovalInbox}
+              actions={approvalActions}
+              loading={loading}
+              onApprove={approveShell}
+              onReject={rejectShell}
+              onModifyApproval={modifyApprovalInComposer}
+              onOpenConversation={openPendingApprovalOwner}
+              reveal={approvalReveal}
+              onClose={() => setPendingApprovalPanelOpen(false)}
+            />
+          ) : undefined}
+          pendingItems={pendingRuntimeItems}
+          runtimeReview={runtimeReviewItem && runtimeReviewChat ? {
+            kind: runtimeReviewKind(runtimeReviewItem),
+            onOpen: () => {
+              openRuntimeChat(runtimeReviewChat);
+              window.requestAnimationFrame(() => document.querySelector(`[data-conversation-item-id="${CSS.escape(runtimeReviewItem.id)}"]`)
+                ?.scrollIntoView({ block: "center" }));
+            },
+          } : undefined}
+          workspaceSummary={workspaceDiff}
+          activeDesktopActions={activeDesktopActions}
+          refreshUnityStatus={refreshUnityStatus}
+          onTestAgentConnection={() => void runProviderTest("text")}
+          providerTestAttempted={Boolean(providerTestMessage.trim())}
+          onOpenPendingApprovals={() => {
+            const target = pendingApprovalReviewTarget(projectPendingApprovalItems, activityOwners, activeChatId);
+            if (!target || !openPendingApprovalOwner(target)) setPendingApprovalPanelOpen((current) => !current);
+          }}
+          localizeHealthMessage={localizeHealthMessage}
+        />}
+      </SidebarMountTracker>
+    </Suspense>
+  );
+
+  return (
+    <OpenChatLinkContext.Provider value={openChatLink}>
+    <ChatLinkTitlesContext.Provider value={chatLinkTitles}>
+    <main className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground" data-desktop-window={desktopWindow || undefined}>
+      <DesktopTitlebar
+        theme={theme}
+        onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
+        leftSidebarCollapsed={leftSidebarCollapsed}
+        onToggleLeftSidebar={toggleLeftSidebar}
+        rightSidebarCollapsed={rightSidebarCollapsed}
+        onToggleRightSidebar={rightSidebarVisible ? toggleRightSidebar : undefined}
+      />
+      <div className="relative grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" style={{ gridTemplateColumns: workspaceGridColumns }}>
+        {!leftSidebarCollapsed ? (
+          <>
+            {leftSidebarNode}
+            <LayoutSplitter
+              side="left"
+              value={effectiveLeftPaneWidth}
+              min={0}
+              max={MAX_LEFT_PANE_WIDTH}
+              title={t("workspace.resizeLeftPane")}
+              onPointerDown={(event) => startLayoutResize("left", event)}
+            />
+          </>
+        ) : null}
 
         <section className="relative flex h-full min-w-0 flex-col overflow-hidden bg-workspace">
           <WorkspaceHeader
@@ -4368,6 +4513,10 @@ export default function App() {
             activeView={activeView}
             activeChatTitle={visibleChat ? visibleChat.title || t("header.currentSession") : activeChatPending ? t("header.currentSession") : ""}
             theme={theme}
+            leftSidebarCollapsed={leftSidebarCollapsed}
+            onToggleLeftSidebar={toggleLeftSidebar}
+            rightSidebarCollapsed={rightSidebarCollapsed}
+            onToggleRightSidebar={rightSidebarVisible ? toggleRightSidebar : undefined}
             showDoctorStartupPrompt={showDoctorStartupPrompt}
             hasStartupIssue={hasStartupIssue}
             healthErrors={healthErrors}
@@ -4827,7 +4976,7 @@ export default function App() {
             />
           )}
         </section>
-        {rightSidebarVisible ? (
+        {rightSidebarVisible && !rightSidebarCollapsed ? (
           <>
             <LayoutSplitter
               side="right"
@@ -4837,86 +4986,28 @@ export default function App() {
               title={t("workspace.resizeRightPane")}
               onPointerDown={(event) => startLayoutResize("right", event)}
             />
-            {rightSidebarCollapsed ? (
-          <aside className="flex h-full items-start justify-center border-l border-border/80 bg-sidebar pt-2">
-            <button
-              type="button"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              onClick={() => setRightSidebarCollapsed(false)}
-              data-app-tooltip={t("workspace.showSidebar")}
-              aria-label={t("workspace.showSidebar")}
-              data-vrcforge-right-sidebar-restore
-            >
-              <PanelRightOpen className="h-4 w-4" />
-            </button>
-          </aside>
-            ) : (
-          <Suspense fallback={<SidebarPlaceholder side="right" />}>
-            <SidebarMountTracker side="right" onMounted={markRightSidebarMounted}>
-              {subAgentSidebarActive ? subAgentWorkspaceSurface : <AsyncRightRuntimeSidebar
-              runtimeConnected={runtimeConnected}
-              loadingUnityStatus={loadingUnityStatus}
-              unityRefreshError={unityRefreshError}
-              workspaceProjectLabel={workspaceProjectLabel}
-              workspaceProjectType={workspaceProjectType}
-              selectedProjectComponent={selectedProjectComponent}
-              backendComponent={backendComponent}
-              mcpPackageComponent={mcpPackageComponent}
-              unityBridgeComponent={unityBridgeComponent}
-              unityInstanceComponent={unityInstanceComponent}
-              unityToolsComponent={unityToolsComponent}
-              externalAgentComponent={externalAgentComponent}
-              authorizationStatus={authorizationStatus}
-              agentProgress={agentProgress}
-              activeTodoIds={activeTodoIds}
-              onOpenTodo={openTodoOwner}
-              projectWorkspace={projectChatWorkspace}
-              subAgentPanel={activeView === "chat" ? subAgentActivityPanel : undefined}
-              userAttachmentSources={userAttachmentSources}
-              onLocateUserAttachmentSource={locateUserAttachmentSource}
-              onOpenUserAttachmentSource={openUserAttachmentSource}
-              approvalsLoaded={agentApprovals !== null || externalMcpApprovalItems.length > 0}
-              pendingApprovals={pendingApprovalInbox.length}
-              hasExternalPendingApprovals={externalMcpApprovalItems.length > 0}
-              approvalPanel={pendingApprovalPanelOpen ? (
-                <PendingApprovalsStrip
-                  approvals={pendingApprovalInbox}
-                  actions={approvalActions}
-                  loading={loading}
-                  onApprove={approveShell}
-                  onReject={rejectShell}
-                  onModifyApproval={modifyApprovalInComposer}
-                  onOpenConversation={openPendingApprovalOwner}
-                  reveal={approvalReveal}
-                  onClose={() => setPendingApprovalPanelOpen(false)}
-                />
-              ) : undefined}
-              pendingItems={pendingRuntimeItems}
-              runtimeReview={runtimeReviewItem && runtimeReviewChat ? {
-                kind: runtimeReviewKind(runtimeReviewItem),
-                onOpen: () => {
-                  openRuntimeChat(runtimeReviewChat);
-                  window.requestAnimationFrame(() => document.querySelector(`[data-conversation-item-id="${CSS.escape(runtimeReviewItem.id)}"]`)
-                    ?.scrollIntoView({ block: "center" }));
-                },
-              } : undefined}
-              workspaceSummary={workspaceDiff}
-              activeDesktopActions={activeDesktopActions}
-              refreshUnityStatus={refreshUnityStatus}
-              onTestAgentConnection={() => void runProviderTest("text")}
-              providerTestAttempted={Boolean(providerTestMessage.trim())}
-              onHideSidebar={() => setRightSidebarCollapsed(true)}
-              onOpenPendingApprovals={() => {
-                const target = pendingApprovalReviewTarget(projectPendingApprovalItems, activityOwners, activeChatId);
-                if (!target || !openPendingApprovalOwner(target)) setPendingApprovalPanelOpen((current) => !current);
-              }}
-              localizeHealthMessage={localizeHealthMessage}
-              />}
-            </SidebarMountTracker>
-          </Suspense>
-            )}
+            {rightSidebarNode}
           </>
         ) : null}
+        <SidebarHoverDrawer
+          side="left"
+          collapsed={leftSidebarCollapsed}
+          enabled={sidebarsVisible && !modalOverlayActive}
+          width={layoutPaneWidths.left}
+          keepOpen={Boolean(projectMenu || chatMenu)}
+          dismissKey={`${activeView}:${activeChatId}:${activeProjectPath}:${activeSettingsSection}`}
+        >
+          {leftSidebarNode}
+        </SidebarHoverDrawer>
+        <SidebarHoverDrawer
+          side="right"
+          collapsed={rightSidebarCollapsed}
+          enabled={rightSidebarVisible && !modalOverlayActive}
+          width={subAgentSidebarActive ? subAgentPaneWidth : layoutPaneWidths.right}
+          dismissKey={`${activeChatId}:${subAgentSidebarActive}`}
+        >
+          {rightSidebarNode}
+        </SidebarHoverDrawer>
       </div>
 
       <ComputerUseActivitySurface

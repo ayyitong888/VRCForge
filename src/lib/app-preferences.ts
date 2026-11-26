@@ -92,13 +92,36 @@ export const persistInputPredictionReasoning = (reasoning: Record<string, string
 
 export const DEFAULT_LEFT_PANE_WIDTH = 280;
 export const DEFAULT_RIGHT_PANE_WIDTH = 320;
-export const COLLAPSED_LEFT_PANE_WIDTH = 56;
+export const COLLAPSED_LEFT_PANE_WIDTH = 0;
 export const RESIZE_HANDLE_WIDTH = 6;
 export const MIN_LEFT_PANE_WIDTH = 220;
 export const MAX_LEFT_PANE_WIDTH = 440;
 export const MIN_RIGHT_PANE_WIDTH = 260;
 export const MAX_RIGHT_PANE_WIDTH = 520;
 export const MIN_CENTER_PANE_WIDTH = 520;
+export const LEFT_AUTO_COLLAPSE_WIDTH = 720;
+export const LEFT_AUTO_RESTORE_WIDTH = 800;
+export const RIGHT_AUTO_COLLAPSE_WIDTH = 880;
+export const RIGHT_AUTO_RESTORE_WIDTH = 960;
+
+export function loadSidebarCollapsedPreference(key: string, autoCollapseWidth: number): boolean {
+  try {
+    const stored = window.localStorage.getItem(key);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+  } catch {
+    // Ignore blocked storage; responsive width still applies.
+  }
+  return typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth < autoCollapseWidth;
+}
+
+export function persistSidebarCollapsedPreference(key: string, collapsed: boolean): void {
+  try {
+    window.localStorage.setItem(key, String(collapsed));
+  } catch {
+    // Sidebar visibility is best-effort local UI state.
+  }
+}
 
 export function loadProjectUiPrefs(): ProjectUiPrefs {
   try {

@@ -1,4 +1,4 @@
-import { Bot, Box, ChevronDown, ChevronRight, Folder, ListChecks, Monitor, PanelRightClose, PlugZap, RefreshCw, Server, Wrench } from "lucide-react";
+import { Bot, Box, ChevronDown, ChevronRight, Folder, ListChecks, Monitor, PlugZap, RefreshCw, Server, Wrench } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -54,7 +54,7 @@ export function RightRuntimeSidebar({
   refreshUnityStatus,
   onTestAgentConnection,
   providerTestAttempted,
-  onHideSidebar,
+  onHideSidebar: _onHideSidebar,
   onOpenPendingApprovals,
   localizeHealthMessage,
 }: {
@@ -89,7 +89,7 @@ export function RightRuntimeSidebar({
   refreshUnityStatus: () => void | Promise<void>;
   onTestAgentConnection?: () => void | Promise<void>;
   providerTestAttempted: boolean;
-  onHideSidebar: () => void;
+  onHideSidebar?: () => void;
   onOpenPendingApprovals: () => void;
   localizeHealthMessage: (message?: string) => string;
 } & RuntimeAttentionRowsProps) {
@@ -131,14 +131,6 @@ export function RightRuntimeSidebar({
             <RefreshCw className={cn("h-4 w-4", loadingUnityStatus && "animate-spin")} />
           </button>
         ) : null}
-        <button
-          type="button"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          onClick={onHideSidebar}
-          data-app-tooltip={t("workspace.hideSidebar")} aria-label={t("workspace.hideSidebar")}
-        >
-          <PanelRightClose className="h-4 w-4" />
-        </button>
       </div>
 
       {workspaceProjectType === "unity" && unityRefreshError && !loadingUnityStatus ? (
@@ -187,7 +179,7 @@ export function RightRuntimeSidebar({
           <>
             {subAgentPanel ? <div className="mb-3" data-vrcforge-chat-sub-agents>{subAgentPanel}</div> : null}
             <AgentTodoPanel progress={agentProgress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
-            <section className="overflow-hidden rounded-xl border border-border/80 bg-background/65 shadow-sm">
+            <section className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm">
               <h2 className={environmentOpen ? "border-b border-border/70" : undefined}>
                 <button type="button" aria-expanded={environmentOpen} aria-controls={environmentDetailsId} onClick={() => setEnvironmentOpen((current) => !current)}
                   className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">

@@ -1,7 +1,7 @@
 import { Archive, ArrowUp, Camera, Check, ChevronDown, ClipboardList, Globe, MessageSquare, MousePointer2, Paperclip, Pencil, Plus, Shield, ShieldAlert, Square, Target, X } from "lucide-react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { Fragment, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
 import type { RunningEnterAction } from "../../lib/app-preferences";
@@ -149,10 +149,23 @@ export function Composer({
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [dragDepth, setDragDepth] = useState(0);
+  const [wideToolbar, setWideToolbar] = useState(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const composerRef = useRef<HTMLFormElement | null>(null);
   const onAttachFilesRef = useRef(onAttachFiles);
+  useLayoutEffect(() => {
+    const element = composerRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const update = () => {
+      const width = element.getBoundingClientRect().width;
+      if (width > 0) setWideToolbar(width >= 480);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     onAttachFilesRef.current = onAttachFiles;
   }, [onAttachFiles]);
@@ -459,7 +472,11 @@ export function Composer({
         />
         <div className={cn(
           "min-w-0 items-center",
-          questionPromptVisible ? "contents" : "mt-1.5 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 xl:grid-cols-[auto_minmax(0,1fr)_auto]",
+          questionPromptVisible
+            ? "contents"
+            : wideToolbar
+              ? "mt-1.5 grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1.5"
+              : "mt-1.5 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5",
         )}>
           <div className={cn(
             "flex min-w-0 items-center gap-2",
@@ -479,7 +496,7 @@ export function Composer({
               type="button"
               className={cn(
                 "flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50",
-                questionPromptVisible && `col-start-1 ${questionInputRow}`,
+                questionPromptVisible ? `col-start-1 ${questionInputRow}` : "-ml-1",
               )}
               onClick={() => setActionMenuOpen((open) => !open)}
               aria-label={t("composerAction.addContext")}
@@ -567,7 +584,7 @@ export function Composer({
           </div>
           <div className={cn(
             "flex shrink-0 items-center gap-2",
-            questionPromptVisible ? "contents" : "col-start-2 row-start-1 xl:col-start-3",
+            questionPromptVisible ? "contents" : wideToolbar ? "col-start-3 row-start-1" : "col-start-2 row-start-1",
           )}>
             {contextUsage && contextUsage.source !== "unavailable" ? (
               <ContextUsageMeter usage={contextUsage} className={questionPromptVisible ? `col-start-6 ${questionInputRow}` : ""} />
@@ -600,8 +617,12 @@ export function Composer({
           </div>
           {providerModelLabel ? (
             <div className={cn(
-              "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-1",
-              questionPromptVisible ? `col-start-4 ${questionInputRow} max-w-[min(28vw,16rem)] flex-nowrap whitespace-nowrap` : "col-span-2 col-start-1 row-start-2 xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:flex-nowrap xl:whitespace-nowrap",
+              "flex min-w-0 items-center gap-x-3 gap-y-1 px-1",
+              questionPromptVisible
+                ? `col-start-4 ${questionInputRow} max-w-[min(28vw,16rem)] flex-nowrap whitespace-nowrap`
+                : wideToolbar
+                  ? "col-start-2 row-start-1 flex-nowrap justify-end whitespace-nowrap"
+                  : "col-span-2 col-start-1 row-start-2 flex-wrap",
             )}>
               {onOpenModelSettings ? (
                 <button type="button" onClick={onOpenModelSettings} aria-label={t("provider.changeModel", { model: providerModelLabel })}

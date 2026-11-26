@@ -1,5 +1,5 @@
 import { version as appVersion } from "../../../package.json";
-import { Check, ChevronDown, Eye, Globe, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { Check, ChevronDown, Eye, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -344,13 +344,13 @@ export function SettingsWorkspace({
           <>
             <h1 className="text-xl font-semibold text-foreground">{t("settings.navGeneral")}</h1>
 
-            <section className="mt-6" data-settings-panel="startup-animation">
+            <section className="mt-6 rounded-xl border border-border bg-card p-4" data-settings-panel="startup-animation">
               <label className="flex items-center justify-between gap-5">
                 <span className="min-w-0">
-                  <span id="settings-startup-animation-label" className="block text-base font-semibold">
+                  <span id="settings-startup-animation-label" className="block text-sm font-medium">
                     {t("settings.startupAnimation")}
                   </span>
-                  <span id="settings-startup-animation-description" className="mt-1 block text-sm text-muted-foreground">
+                  <span id="settings-startup-animation-description" className="mt-1 block text-xs text-muted-foreground">
                     {t("settings.startupAnimationDesc")}
                   </span>
                 </span>
@@ -384,28 +384,27 @@ export function SettingsWorkspace({
             </section>
 
             <section className="mt-6" data-settings-panel="language">
-              <h2 className="text-base font-semibold">
-                <Globe className="mr-1.5 inline-block h-4 w-4 align-text-bottom" />
-                {t("settings.language")}
-              </h2>
-              <p className="mt-1 text-sm text-muted-foreground">{t("settings.languageDesc")}</p>
-              <div className="mt-4 flex flex-wrap gap-2">
-                {SUPPORTED_LOCALES.map((loc) => (
-                  <button
-                    key={loc.code}
-                    type="button"
-                    aria-pressed={currentLanguage === loc.code}
-                    onClick={() => onLocaleChange(loc.code)}
-                    className={cn(
-                      "rounded-md border px-3 py-1.5 text-sm font-medium transition-colors",
-                      currentLanguage === loc.code
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border bg-card text-foreground hover:bg-accent",
-                    )}
-                  >
-                    {loc.label}
-                  </button>
-                ))}
+              <h2 className="text-base font-semibold">{t("settings.language")}</h2>
+              <div className="mt-3 rounded-xl border border-border bg-card p-4">
+                <p className="text-sm text-muted-foreground">{t("settings.languageDesc")}</p>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {SUPPORTED_LOCALES.map((loc) => (
+                    <button
+                      key={loc.code}
+                      type="button"
+                      aria-pressed={currentLanguage === loc.code}
+                      onClick={() => onLocaleChange(loc.code)}
+                      className={cn(
+                        "rounded-md border px-3 py-1.5 text-sm font-medium transition-colors",
+                        currentLanguage === loc.code
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-card text-foreground hover:bg-accent",
+                      )}
+                    >
+                      {loc.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </section>
 
@@ -415,29 +414,31 @@ export function SettingsWorkspace({
         {visibleSection === "chat" ? (
           <>
             <h1 className="text-xl font-semibold text-foreground">{t("settings.navChat")}</h1>
-            <section className="mt-6" data-settings-panel="enter">
-              <label className="mb-6 flex items-center justify-between gap-5">
+            <section className="mt-6 space-y-5 rounded-xl border border-border bg-card p-4" data-settings-panel="enter">
+              <label className="flex items-center justify-between gap-5">
                 <span className="min-w-0">
-                  <span id="settings-input-prediction-label" className="block text-base font-semibold">{t("settings.inputPrediction")}</span>
-                  <span id="settings-input-prediction-description" className="mt-1 block text-sm text-muted-foreground">{t("settings.inputPredictionDesc")}</span>
+                  <span id="settings-input-prediction-label" className="block text-sm font-medium">{t("settings.inputPrediction")}</span>
+                  <span id="settings-input-prediction-description" className="mt-1 block text-xs text-muted-foreground">{t("settings.inputPredictionDesc")}</span>
                 </span>
                 <input type="checkbox" role="switch" className="peer sr-only"
                   aria-labelledby="settings-input-prediction-label" aria-describedby="settings-input-prediction-description"
                   checked={inputPredictionEnabled} onChange={(event) => onInputPredictionChange(event.currentTarget.checked)} />
                 <span aria-hidden="true" className="inline-flex h-7 w-12 shrink-0 items-center rounded-full border border-border bg-muted px-[calc(0.25rem-1px)] after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow-sm peer-checked:border-primary peer-checked:bg-primary peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2" />
               </label>
-              <label className="block text-sm font-semibold" htmlFor="settings-running-enter-action">
-                {t("settings.runningEnterAction")}
-              </label>
-              <select
-                id="settings-running-enter-action"
-                className="mt-3 max-w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                value={runningEnterAction}
-                onChange={(event) => onRunningEnterActionChange(event.target.value === "steer" ? "steer" : "queue")}
-              >
-                <option value="queue">{t("settings.runningEnterQueue")}</option>
-                <option value="steer">{t("settings.runningEnterSteer")}</option>
-              </select>
+              <div className="border-t border-border pt-4">
+                <label className="block text-sm font-medium" htmlFor="settings-running-enter-action">
+                  {t("settings.runningEnterAction")}
+                </label>
+                <select
+                  id="settings-running-enter-action"
+                  className="mt-3 max-w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  value={runningEnterAction}
+                  onChange={(event) => onRunningEnterActionChange(event.target.value === "steer" ? "steer" : "queue")}
+                >
+                  <option value="queue">{t("settings.runningEnterQueue")}</option>
+                  <option value="steer">{t("settings.runningEnterSteer")}</option>
+                </select>
+              </div>
             </section>
 
           </>
@@ -523,7 +524,10 @@ export function SettingsWorkspace({
           <div className="mt-4 grid gap-3">
             {EXECUTION_MODES.map((mode) => {
               const modeVisual = permissionVisualState(undefined, mode.value);
-              const selected = permission?.executionMode === mode.value;
+              const selected = (permission?.executionMode || "approval") === mode.value;
+              const titleColorClass = mode.value === "approval"
+                ? (selected ? "text-primary" : "text-foreground")
+                : modeVisual.textClass;
               return (
                 <button
                   key={mode.value}
@@ -536,7 +540,7 @@ export function SettingsWorkspace({
                   )}
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className={cn("truncate text-sm font-medium", modeVisual.textClass)}>{t(mode.labelKey)}</span>
+                    <span className={cn("truncate text-sm font-medium", titleColorClass)}>{t(mode.labelKey)}</span>
                     {mode.value === "roslyn_full_auto" ? (
                       <Badge tone={modeVisual.badgeTone} className="shrink-0">
                         {t("settings.highRisk")}
@@ -547,7 +551,7 @@ export function SettingsWorkspace({
                         {t("settings.everEnabled")}
                       </Badge>
                     ) : null}
-                    {selected ? <Check className={cn("ml-auto h-4 w-4 shrink-0", modeVisual.textClass)} /> : null}
+                    {selected ? <Check className={cn("ml-auto h-4 w-4 shrink-0", titleColorClass)} /> : null}
                   </div>
                   <div className="text-xs text-muted-foreground">{t(mode.descriptionKey)}</div>
                 </button>
@@ -575,7 +579,12 @@ export function SettingsWorkspace({
                 aria-pressed={visibleProvider === panel}
                 aria-controls={panel === "subscription" ? "subscription-model-settings" : "api-model-settings"}
                 onClick={() => setProviderPanel(panel)}
-                className={cn("h-auto min-h-9 min-w-0 whitespace-normal px-3 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", visibleProvider === panel && "bg-card text-primary shadow-sm hover:bg-card")}
+                className={cn(
+                  "h-auto min-h-9 min-w-0 whitespace-normal px-3 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  visibleProvider === panel
+                    ? "bg-card font-medium text-foreground shadow-sm hover:bg-card"
+                    : "text-muted-foreground hover:bg-transparent hover:text-foreground",
+                )}
               >
                 {t(panel === "subscription" ? "chatgptOAuth.title" : "provider.apiProvider")}
               </Button>

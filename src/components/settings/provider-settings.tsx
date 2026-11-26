@@ -287,7 +287,7 @@ export function ProviderSetup({
               value={sliderValue}
               onChange={(event) => onContextWindowChange(event.target.value)}
               aria-label={i18n.t("provider.contextWindow")}
-              className="w-full accent-primary"
+              className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary"
             />
             <div className="flex min-w-0 items-center gap-2">
               <div className="relative min-w-0 flex-1">
