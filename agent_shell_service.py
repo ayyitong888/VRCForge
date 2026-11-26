@@ -362,7 +362,7 @@ class AgentShellService:
         if denial:
             classification = self._classification(
                 command, cwd, workspace_root, "reject", [denial],
-                instruction="Use the permitted operation in the Shell policy explanation. " + _STAGED_IMPORT,
+                instruction=denial + " " + _STAGED_IMPORT,
             )
             classification["why"] = f"Shell's destructive-command policy blocked this operation. {denial}"
             classification["errorCode"] = "shell_destructive_command_blocked"
@@ -591,6 +591,13 @@ class AgentShellService:
                         f"Automatic approval review rejected this shell command: {review.reason}"
                         if denied else f"Automatic approval review could not complete: {review.reason}"
                     )
+                    next_step = next_instruction(
+                        "Revise the request within the review decision and the user's authorized scope."
+                        if denied else (
+                            "Use a dedicated VRCForge tool, or ask the user to switch to manual approval "
+                            "before requesting Shell again. Restore the independent reviewer before requesting automatic approval."
+                        )
+                    )
                     return {
                         "ok": False,
                         "status": "rejected",
@@ -598,15 +605,14 @@ class AgentShellService:
                         "error": error,
                         "what": "The automatic review stopped Shell before execution.",
                         "why": error,
-                        "next": next_instruction(
-                            "Revise the request within the review decision and the user's authorized scope."
-                            if denied else "Restore the independent reviewer before requesting automatic approval again."
-                        ),
+                        "next": next_step,
                         "mutationStarted": False,
                         "errorDetails": {
                             "error": {
                                 "type": "permission",
                                 "code": "shell_auto_review_denied" if denied else "shell_auto_review_unavailable",
+                                "likelyCauses": [error],
+                                "nextActions": [next_step["instruction"]],
                                 "retryable": False,
                             }
                         },

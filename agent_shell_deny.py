@@ -126,7 +126,7 @@ def destructive_shell_reason(
         flags = {strip_quotes(word).casefold() for word in args}
         if head in {"cmd", "pwsh", "powershell", "bash", "sh"}:
             if head in {"pwsh", "powershell"} and flags & {"-encodedcommand", "-enc", "-ec", "-e"}:
-                return "Encoded PowerShell commands are blocked. Pass readable commands instead."
+                return "Encoded PowerShell (-EncodedCommand) cannot be inspected before execution. Submit the command as plain text."
             for index, arg in enumerate(args[:-1]):
                 if arg.casefold() in {"-command", "-c", "/c", "/k"}:
                     if _depth >= 3:
@@ -140,7 +140,7 @@ def destructive_shell_reason(
                         return reason
                     break
         if head in _STOP:
-            return "Direct process termination is blocked. Stop an Agent-owned process through Shell Process, or close Unity normally."
+            return f"Direct process termination ({head}) is blocked because the process may be outside the Agent's ownership. Stop an Agent-owned process through Shell Process, or ask the user to close the application normally."
         if head in _DISK or head in _SHUTDOWN:
             return "Disk and computer shutdown commands are blocked in Agent Shell."
         if head == "robocopy" and flags & {"/mir", "/purge"}:

@@ -480,6 +480,22 @@ def test_host_shell_blocks_deleting_parent_of_registered_project(tmp_path: Path)
     assert processes.spawn_calls == []
 
 
+@pytest.mark.parametrize(("command", "blocked_option", "safe_next"), [
+    ("taskkill /F /IM Unity.exe", "taskkill", "Shell Process"),
+    ("Stop-Process -Name Unity", "stop-process", "Shell Process"),
+    ("powershell -EncodedCommand AAAA", "-encodedcommand", "plain text"),
+])
+def test_process_and_encoded_command_receipts_name_the_policy_and_recovery(
+    tmp_path: Path, command: str, blocked_option: str, safe_next: str,
+) -> None:
+    shell, approvals, processes, _audits = service(tmp_path)
+    result = shell.execute({"command": command, "cwd": str(tmp_path)})
+    assert result["status"] == "rejected"
+    assert blocked_option in result["why"].lower()
+    assert safe_next in result["next"]["instruction"]
+    assert approvals.requests == [] and processes.spawn_calls == []
+
+
 def test_stored_approval_does_not_bypass_shell_denial(tmp_path: Path) -> None:
     shell, _approvals, processes, _audits = service(tmp_path)
     payload = approved_payload(tmp_path, command="Remove-Item -Recurse -Force Assets")
@@ -1318,6 +1334,9 @@ def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, dec
         assert result["status"] == "rejected" and not process_owner.processes
         assert gateway.approval_transactions.list_approvals() == []
         assert result["mutationStarted"] is False
+        details = result["errorDetails"]["error"]
+        assert details["likelyCauses"] == [result["why"]]
+        assert details["nextActions"] == [result["next"]["instruction"]]
         outcome = normalize_agent_tool_result(result, fallback_summary="Shell failed", write=False)
         assert outcome["error"]["code"] == "shell_auto_review_unavailable"
         assert "review could not complete" in outcome["summary"]
