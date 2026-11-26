@@ -602,7 +602,7 @@ function ConnectorToggle({
       aria-pressed={checked}
       onClick={() => onChange(!checked)}
       className={cn(
-        "flex min-h-11 min-w-0 items-center gap-3 rounded-md border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+        "flex min-h-11 min-w-0 items-center gap-3 rounded-md border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
         checked ? "border-primary bg-primary/5" : "border-border bg-background hover:bg-muted",
       )}
     >

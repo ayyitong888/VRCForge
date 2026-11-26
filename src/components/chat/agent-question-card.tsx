@@ -117,7 +117,7 @@ export function AgentQuestionCard({
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-40"
+              className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-50"
               onClick={() => setIndex((current) => Math.max(0, current - 1))}
               disabled={index === 0 || Boolean(busyChoice)}
               aria-label={t("questionCard.previous")}
@@ -127,7 +127,7 @@ export function AgentQuestionCard({
             <span className="tabular-nums">{t("questionCard.position", { current: index + 1, total: pendingQuestions.length })}</span>
             <button
               type="button"
-              className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-40"
+              className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-50"
               onClick={() => setIndex((current) => Math.min(pendingQuestions.length - 1, current + 1))}
               disabled={index >= pendingQuestions.length - 1 || Boolean(busyChoice)}
               aria-label={t("questionCard.next")}
@@ -174,7 +174,7 @@ export function AgentQuestionCard({
           {continuationActive && onStopContinuation ? (
             <button
               type="button"
-              className="shrink-0 rounded-md border border-border px-2 py-1 font-medium hover:bg-muted disabled:opacity-60"
+              className="shrink-0 rounded-md border border-border px-2 py-1 font-medium hover:bg-muted disabled:opacity-50"
               onClick={() => void onStopContinuation(question)}
               disabled={continuationStatus === "cancelling" || (!question.runtimeContinuation?.turnId && !question.runtimeContinuation?.clientTurnId)}
             >
@@ -189,7 +189,7 @@ export function AgentQuestionCard({
       {questionErrors[question.questionId] ? (
         <div className="mb-3 flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive" role="alert">
           <span className="min-w-0 flex-1 break-words">{questionErrors[question.questionId]}</span>
-          <button type="button" className="shrink-0 rounded-md border border-destructive/40 px-2 py-1 font-medium hover:bg-destructive/10 disabled:opacity-60" onClick={() => { const retry = retryAnswers[question.questionId]; if (retry) void answer(retry.optionId, retry.value); }} disabled={Boolean(busyChoice)}>
+          <button type="button" className="shrink-0 rounded-md border border-destructive/40 px-2 py-1 font-medium hover:bg-destructive/10 disabled:opacity-50" onClick={() => { const retry = retryAnswers[question.questionId]; if (retry) void answer(retry.optionId, retry.value); }} disabled={Boolean(busyChoice)}>
             {t("questionCard.retry")}
           </button>
         </div>
@@ -204,7 +204,7 @@ export function AgentQuestionCard({
             <button
               key={option.id}
               type="button"
-              className="group grid min-w-0 grid-cols-[20px_minmax(0,1fr)_1rem] items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-muted focus-visible:bg-muted disabled:opacity-60"
+              className="group grid min-w-0 grid-cols-[20px_minmax(0,1fr)_1rem] items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
               onClick={() => void answer(option.id, value)}
               disabled={Boolean(busyChoice) || continuationActive || continuationSettled}
               data-app-tooltip={option.description || option.label}
@@ -233,7 +233,7 @@ export function AgentQuestionCard({
           >
             {onReplyInChat ? (
               <button type="button"
-                className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-60"
+                className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                 onClick={() => onReplyInChat(question.questionId)}
                 disabled={Boolean(busyChoice)}
                 data-question-reply-in-chat={question.questionId}
@@ -260,7 +260,7 @@ export function AgentQuestionCard({
             <div className="flex shrink-0 items-center justify-end gap-2">
               <button
                 type="button"
-                className="rounded-full border border-border px-2.5 py-1 text-sm hover:bg-muted disabled:opacity-60"
+                className="rounded-full border border-border px-2.5 py-1 text-sm hover:bg-muted disabled:opacity-50"
                 onClick={() => void answer("skip", t("questionCard.skipAnswer"))}
                 disabled={Boolean(busyChoice) || continuationActive || continuationSettled}
               >

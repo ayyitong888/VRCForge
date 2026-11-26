@@ -67,7 +67,7 @@ export function UnityProjectTemplatePicker({ templates, selected, disabled, onSe
                 checked={family === selectedFamily}
                 onChange={() => onSelect(defaultTemplate.path)}
               />
-              <span className="block min-w-20 cursor-pointer truncate rounded-md border border-border bg-background px-3 py-2 text-center text-sm font-medium peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-primary peer-disabled:cursor-default peer-disabled:opacity-60">
+              <span className="block min-w-20 cursor-pointer truncate rounded-md border border-border bg-background px-3 py-2 text-center text-sm font-medium peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:text-primary peer-focus-visible:ring-2 peer-focus-visible:ring-primary peer-disabled:cursor-default peer-disabled:opacity-50">
                 {label}
               </span>
             </label>

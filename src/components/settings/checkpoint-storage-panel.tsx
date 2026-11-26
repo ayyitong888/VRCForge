@@ -294,7 +294,7 @@ export function CheckpointStoragePanel({
                     aria-label={localTime ? title + ", " + localTime : title}
                     disabled={disabled || isProtected}
                     onCheckedChange={() => toggleOne(id)}
-                    className="disabled:opacity-40"
+                    className="disabled:opacity-50"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="break-words text-sm font-medium">{title}</div>

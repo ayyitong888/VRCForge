@@ -191,7 +191,7 @@ export function TextEditContextMenu() {
     close();
   };
 
-  const itemClass = "flex w-full items-center justify-between gap-8 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40";
+  const itemClass = "flex w-full items-center justify-between gap-8 rounded-md px-3 py-2 text-left text-sm transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50";
 
   return createPortal(
     <div

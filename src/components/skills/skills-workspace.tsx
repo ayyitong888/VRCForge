@@ -420,7 +420,7 @@ export function SkillsWorkspace({
                 value={draft.whenToUse || ""}
                 onChange={(event) => onDraftChange({ ...draft, whenToUse: event.target.value })}
                 disabled={!editable}
-                className="min-h-20 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-muted"
+                className="min-h-20 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-primary disabled:bg-muted"
               />
             </SkillFieldLabel>
             <SkillFieldLabel label={i18n.t("skillForm.description")}>
@@ -428,7 +428,7 @@ export function SkillsWorkspace({
                 value={draft.description || ""}
                 onChange={(event) => onDraftChange({ ...draft, description: event.target.value })}
                 disabled={!editable}
-                className="min-h-16 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-muted"
+                className="min-h-16 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-primary disabled:bg-muted"
               />
             </SkillFieldLabel>
             <div className="grid gap-4" style={SKILL_COMPACT_FIELD_GRID}>
@@ -523,7 +523,7 @@ export function SkillsWorkspace({
                   value={draft.sideEffects || ""}
                   onChange={(event) => onDraftChange({ ...draft, sideEffects: event.target.value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm focus:border-primary disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.backupRestore")}>
@@ -531,7 +531,7 @@ export function SkillsWorkspace({
                   value={draft.backupRestore || ""}
                   onChange={(event) => onDraftChange({ ...draft, backupRestore: event.target.value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm focus:border-primary disabled:bg-muted"
                 />
               </SkillFieldLabel>
             </div>
@@ -599,7 +599,7 @@ export function SkillsWorkspace({
                 value={draft.instructions || ""}
                 onChange={(event) => onDraftChange({ ...draft, instructions: event.target.value })}
                 disabled={!editable}
-                className="min-h-40 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-muted"
+                className="min-h-40 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-primary disabled:bg-muted"
               />
             </SkillFieldLabel>
             {selectedCheck?.reasons?.length ? (

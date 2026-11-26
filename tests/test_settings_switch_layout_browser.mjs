@@ -110,7 +110,7 @@ try {
   await checkThumb(crossSession, false, "Cross-session memory off");
   await crossSession.focus();
   await page.keyboard.press("Shift+Tab");
-  await checkFocusRing(memory, 2);
+  await checkFocusRing(memory, 3);
   assert.deepEqual(misaligned, [], "switch thumbs must have equal clearance at their top, bottom and outer edge");
   console.log("PASS settings switch thumbs are centered at 150% scaling");
 } finally {

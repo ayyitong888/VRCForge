@@ -61,7 +61,7 @@
   }
 
   .desktop-titlebar > button:hover { background: hsl(var(--foreground) / 0.08); }
-  .desktop-titlebar > button:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -3px; }
+  .desktop-titlebar > button:focus-visible { @apply outline-none ring-2 ring-inset ring-ring; }
   .desktop-titlebar > button.desktop-titlebar-close:hover { background: #c42b1c; color: white; }
   .desktop-titlebar > button.desktop-titlebar-pane-toggle {
     flex: 0 0 38px;
@@ -567,7 +567,4 @@
       transition: none;
     }
   }
-}
-button[data-app-tooltip]:disabled {
-  pointer-events: auto;
 }

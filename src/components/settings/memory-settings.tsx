@@ -326,7 +326,7 @@ export function MemorySettingsPanel({ endpoint, runtimeConnected, selectedProjec
           onChange={(event) => setDraftText(event.target.value)}
           disabled={!runtimeConnected}
           placeholder={t("settings.memoryAddPlaceholder")}
-          className="mt-3 min-h-24 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm leading-relaxed outline-none focus:border-primary disabled:bg-muted"
+          className="mt-3 min-h-24 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm leading-relaxed focus:border-primary disabled:bg-muted"
         />
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {(["user", "project"] as const).map((scope) => (

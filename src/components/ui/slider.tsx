@@ -11,7 +11,7 @@ export const Slider = forwardRef<HTMLInputElement, SliderProps>(function Slider(
       ref={ref}
       type="range"
       className={cn(
-        "h-2 w-full min-w-0 cursor-pointer accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+        "h-2 w-full min-w-0 cursor-pointer accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
         className,
       )}
     />

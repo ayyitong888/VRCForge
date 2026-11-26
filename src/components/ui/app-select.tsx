@@ -148,7 +148,7 @@ export function AppSelect({ value, options, onValueChange, className, disabled, 
         aria-controls={expanded ? listId : undefined}
         aria-activedescendant={expanded ? activeId : undefined}
         aria-required={required}
-        className={cn("flex h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-background px-3 text-left text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60", className)}
+        className={cn("flex h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-background px-3 text-left text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50", className)}
         onClick={() => expanded ? setOpen(false) : show()}
         onBlur={() => { setOpen(false); handledEscape.current = false; }}
         onKeyDown={onKeyDown}

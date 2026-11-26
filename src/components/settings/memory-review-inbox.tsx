@@ -144,7 +144,7 @@ export function MemoryReviewInbox({
                   id={`memory-review-edit-${candidate.candidateId}`}
                   value={editedText}
                   onChange={(event) => setEditedText(event.target.value)}
-                  className="mt-1 min-h-24 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary"
+                  className="mt-1 min-h-24 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-primary"
                   maxLength={2_000}
                 />
               </div>

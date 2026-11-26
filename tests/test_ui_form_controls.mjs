@@ -49,6 +49,15 @@ try {
   const toggle = page.getByRole("switch", { name: "Enabled" });
   const slider = page.getByRole("slider", { name: "Amount" });
   await input.fill("name");
+  await page.keyboard.press("Tab");
+  const focusRing = await textarea.evaluate(element => ({
+    focusVisible: element.matches(":focus-visible"),
+    outlineColor: getComputedStyle(element).outlineColor,
+    shadow: getComputedStyle(element).boxShadow,
+  }));
+  assert.equal(focusRing.focusVisible, true);
+  assert.equal(focusRing.outlineColor, "rgba(0, 0, 0, 0)");
+  assert.match(focusRing.shadow, /0px 0px 0px 3px/);
   await textarea.fill("notes");
   await toggle.press("Space");
   assert.equal(await toggle.isChecked(), true);

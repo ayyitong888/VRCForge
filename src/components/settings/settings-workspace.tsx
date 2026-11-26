@@ -532,7 +532,7 @@ export function SettingsWorkspace({
                   disabled={loading || !runtimeConnected}
                   onClick={() => onSwitchMode(mode.value)}
                   className={cn(
-                    "grid min-w-0 gap-1 rounded-xl border px-4 py-3 text-left transition-colors disabled:opacity-60",
+                    "grid min-w-0 gap-1 rounded-xl border px-4 py-3 text-left transition-colors disabled:opacity-50",
                     selected ? modeVisual.selectedClass : cn("border-border", modeVisual.hoverClass),
                   )}
                 >
@@ -869,7 +869,7 @@ export function SettingsWorkspace({
               onChange={(event) => onAgentNotesChange(event.target.value)}
               disabled={!agentNotesLoaded}
               placeholder={agentNotesLoaded ? t("settings.customInstructionsPlaceholder") : t("settings.customInstructionsDisabled")}
-              className="min-h-56 w-full resize-y rounded-xl border border-border bg-background px-4 py-3 text-sm leading-relaxed outline-none focus:border-primary disabled:bg-muted"
+              className="min-h-56 w-full resize-y rounded-xl border border-border bg-background px-4 py-3 text-sm leading-relaxed focus:border-primary disabled:bg-muted"
             />
             <div className="mt-3 flex justify-end">
               <Button type="submit" disabled={savingNotes || !agentNotesLoaded}>
