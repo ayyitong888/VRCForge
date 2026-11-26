@@ -21,6 +21,7 @@
         "resizable": true,
         "decorations": false,
         "fullscreen": false,
+        "backgroundColor": "#0f131a",
         "zoomHotkeysEnabled": false,
         "generalAutofillEnabled": false,
         "dragDropEnabled": true

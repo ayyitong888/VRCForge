@@ -1,6 +1,7 @@
 use tauri::WebviewWindow;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Settings3, ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6,
+    ICoreWebView2Controller2, ICoreWebView2Settings3, ICoreWebView2Settings4,
+    ICoreWebView2Settings5, ICoreWebView2Settings6, COREWEBVIEW2_COLOR,
 };
 use windows_core::Interface;
 use windows_sys::Win32::{
@@ -33,7 +34,17 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
     }
     window.with_webview(|webview| {
         let result = (|| unsafe {
-            let settings = webview.controller().CoreWebView2()?.Settings()?;
+            let controller = webview.controller();
+            let settings = controller.CoreWebView2()?.Settings()?;
+            settings.SetIsBuiltInErrorPageEnabled(false)?;
+            if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+                controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                    A: 0xff,
+                    R: 0x0f,
+                    G: 0x13,
+                    B: 0x1a,
+                })?;
+            }
             settings.SetIsStatusBarEnabled(false)?;
             #[cfg(not(debug_assertions))]
             {
