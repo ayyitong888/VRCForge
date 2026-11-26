@@ -251,7 +251,7 @@ export function ProjectWorkbenchSections({
   return (
     <>
       {pendingApprovals > 0 ? (
-        <button type="button" className="mb-1 w-full rounded-lg border border-warning/35 bg-warning/10 px-2 text-left hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <button type="button" className="w-full rounded-xl border border-warning/30 bg-warning/10 px-3 text-left hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           data-vrcforge-status="approval" onClick={onOpenPendingApprovals}>
           <RuntimeInfoRow
             icon={<ListChecks className="h-4 w-4" />}
@@ -275,7 +275,7 @@ export function ProjectWorkbenchSections({
           {agentProgress.length ? (
             <AgentTodoPanelEmbedded progress={agentProgress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
           ) : (
-            <div className="px-2 py-2 text-xs text-muted-foreground">
+            <div className="py-1 text-xs text-muted-foreground">
               {t("workspace.noProgress")}
             </div>
           )}
@@ -290,7 +290,7 @@ export function ProjectWorkbenchSections({
           onToggle={() => toggleSection("desktopActions")}
           count={runningDesktopActions.length > 0 ? <span className="text-xs tabular-nums text-muted-foreground">{formatCount(runningDesktopActions.length)}</span> : null}
         >
-          <div className="px-1 text-xs" data-vrcforge-project-desktop-actions>
+          <div className="text-xs" data-vrcforge-project-desktop-actions>
             {runningDesktopActions.length ? (
               <div className="space-y-1 rounded-md border border-border bg-background/65 px-2 py-1.5">
                 {runningDesktopActions.slice(0, 4).map((action) => (
@@ -325,7 +325,7 @@ export function ProjectWorkbenchSections({
             {t("workspace.noWorkspaceSummary")}
           </div>
         ) : (
-        <div className="rounded-xl border border-border/80 bg-background/65 px-3 py-2 shadow-sm">
+        <div>
           <div data-vrcforge-project-environment>
             {isUnityProject ? (
               <>
@@ -483,7 +483,7 @@ export function ProjectWorkbenchSections({
           onToggle={() => toggleSection("attachments")}
           count={<span className="text-xs tabular-nums text-muted-foreground">{formatCount(attachmentCount)}</span>}
         >
-          <div className="space-y-2 px-1 text-xs">
+          <div className="space-y-2 text-xs">
             {userAttachmentSources.length ? (
               <>
                 {visibleAttachmentSources.map((source) => (

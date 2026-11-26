@@ -18,12 +18,13 @@ const bundle = await build({
     await i18n.use(initReactI18next).init({lng:'en',resources:{en:{translation:messages}}});
     window.calls=[];window.maximized=false;window.stops=0;
     const root=createRoot(document.getElementById('root'));
-    function Fixture(){const [theme,setTheme]=React.useState('light');const [view,setView]=React.useState('chat');const [showToggles,setShowToggles]=React.useState(false);const [leftCollapsed,setLeftCollapsed]=React.useState(false);const [rightCollapsed,setRightCollapsed]=React.useState(false);window.showSettings=()=>setView('settings');window.enableSidebarToggles=()=>setShowToggles(true);
+    function Fixture(){const [theme,setTheme]=React.useState('light');const [view,setView]=React.useState('chat');const [showToggles,setShowToggles]=React.useState(false);const [leftCollapsed,setLeftCollapsed]=React.useState(false);const [rightCollapsed,setRightCollapsed]=React.useState(false);window.showSettings=()=>setView('settings');window.showChat=()=>setView('chat');window.enableSidebarToggles=()=>setShowToggles(true);
       React.useEffect(()=>{document.documentElement.classList.toggle('dark',theme==='dark');},[theme]);
       return <main style={{height:'100vh',background:'linear-gradient(90deg,rgb(245,232,230),rgb(230,235,245))'}}>
         <DesktopTitlebar theme={theme} onToggleTheme={()=>setTheme(theme==='light'?'dark':'light')}
           leftSidebarCollapsed={leftCollapsed} onToggleLeftSidebar={showToggles?()=>setLeftCollapsed(v=>!v):undefined}
-          rightSidebarCollapsed={rightCollapsed} onToggleRightSidebar={showToggles?()=>setRightCollapsed(v=>!v):undefined}/>
+          rightSidebarCollapsed={rightCollapsed} rightSidebarAvailable={view==='chat'}
+          onToggleRightSidebar={showToggles?()=>setRightCollapsed(v=>!v):undefined}/>
         <div style={{display:'grid',height:'calc(100vh - 36px)',gridTemplateColumns:'240px 4px minmax(0,1fr) 4px 40px',gridTemplateRows:'minmax(0,1fr)'}}>
           <aside style={{height:'100%',overflow:'auto'}}>Navigation</aside>
           <LayoutSplitter side="left" value={240} min={200} max={400} title="Resize left sidebar" onPointerDown={()=>{}}/>
@@ -135,7 +136,7 @@ try {
   await page.getByRole('button',{name:'Maximize',exact:true}).waitFor();
   await page.getByRole('button',{name:'Close',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.calls),['minimize','maximize','maximize','close']);
-  await page.evaluate(()=>window.enableSidebarToggles());
+  await page.evaluate(()=>{ window.showChat(); window.enableSidebarToggles(); });
   const leftToggle=page.locator('[data-vrcforge-left-sidebar-toggle]');
   const rightToggle=page.locator('[data-vrcforge-right-sidebar-toggle]');
   await leftToggle.waitFor();
@@ -149,6 +150,23 @@ try {
   assert.equal(await rightToggle.getAttribute('aria-pressed'),'false');
   assert.equal(await leftToggle.getAttribute('aria-label'),'Show left sidebar');
   assert.equal(await rightToggle.getAttribute('aria-label'),'Show runtime sidebar');
+  const controls = page.locator('[data-desktop-titlebar] button');
+  const geometry = () => controls.evaluateAll(buttons => buttons.map(button => {
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return { x, y, width, height };
+  }));
+  const chatGeometry = await geometry();
+  assert.deepEqual(chatGeometry.map(button => button.width), [36, 36, 36, 46, 46, 46]);
+  await page.evaluate(()=>window.showSettings());
+  await rightToggle.and(page.locator(':disabled')).waitFor();
+  assert.deepEqual(await geometry(), chatGeometry, 'all desktop controls stay in place across views');
+  await page.mouse.move(500, 200);
+  await page.locator('.desktop-titlebar-pane-slot').hover();
+  await tooltip.waitFor();
+  assert.equal(await tooltip.textContent(), 'Runtime sidebar is available in chat');
+  await page.evaluate(()=>window.showChat());
+  await rightToggle.and(page.locator(':enabled')).waitFor();
+  assert.deepEqual(await geometry(), chatGeometry);
   await page.evaluate(()=>window.unmount());
   await page.waitForFunction(()=>window.stops===1);
   console.log('Titlebar: runtime version, continuous background, theme, native controls, listener cleanup, and sidebar cursor/keyboard tooltip behavior passed.');

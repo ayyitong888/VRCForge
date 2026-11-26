@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const [app, sidebar, sections, enUS, zhCN, zhTW, jaJP] = await Promise.all([
+const [app, sidebar, sections, enUS, zhCN, zhTW, jaJP, runtimeUi, pending, todo, subAgents] = await Promise.all([
   readFile(resolve(root, "src", "App.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "runtime", "runtime-sidebar.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "runtime", "project-workbench-sections.tsx"), "utf8"),
@@ -12,11 +12,15 @@ const [app, sidebar, sections, enUS, zhCN, zhTW, jaJP] = await Promise.all([
   readFile(resolve(root, "src", "locales", "zh-CN.json"), "utf8"),
   readFile(resolve(root, "src", "locales", "zh-TW.json"), "utf8"),
   readFile(resolve(root, "src", "locales", "ja-JP.json"), "utf8"),
+  readFile(resolve(root, "src/components/runtime/runtime-sidebar-ui.tsx"), "utf8"),
+  readFile(resolve(root, "src/components/runtime/runtime-pending-items.tsx"), "utf8"),
+  readFile(resolve(root, "src/components/runtime/agent-todo-panel.tsx"), "utf8"),
+  readFile(resolve(root, "src/components/subagents/sub-agent-panel.tsx"), "utf8"),
 ]);
 
 const workbenchTodoTitle = 'title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}';
 const todoTitleIndex = sections.indexOf(workbenchTodoTitle);
-const subAgentsTitle = 'title={t("workspace.subAgents")}';
+const subAgentsTitle = 'data-vrcforge-project-sub-agents';
 const subAgentsTitleIndex = sections.indexOf(subAgentsTitle);
 const workspaceTitle = "title={workspaceSectionTitle}";
 const workspaceTitleIndex = sections.indexOf(workspaceTitle);
@@ -29,7 +33,7 @@ assert.ok(workspaceTitleIndex > subAgentsTitleIndex, "Workspace section should f
 assert.ok(sourcesIndex > workspaceTitleIndex, "Conditional Sources should remain below Workspace");
 
 assert.match(sections, /title=\{isUnityProject \? t\("workspace\.todo"\) : t\("workspace\.progress"\)\}/);
-assert.match(sections, /title=\{t\("workspace\.subAgents"\)\}/);
+assert.match(sections, /data-vrcforge-project-sub-agents>\{subAgentPanel\}/);
 assert.match(sections, /title=\{workspaceSectionTitle\}/);
 assert.match(sections, /attachmentCount > 0 \? \(/);
 assert.match(sections, /title=\{t\("workspace\.sources"\)\}/);
@@ -70,10 +74,12 @@ assert.match(sections, /value=\{action\.action \|\| t\("workspace\.backgroundAct
 assert.match(sections, /t\("workspace\.noBackgroundActions"\)/);
 
 // Sub-agent count/status block remains branch-safe and non-duplicative.
-assert.match(sections, /const subAgentPanelHasDetails = Boolean\(subAgentPanel\);/);
-assert.match(sections, /\{subAgentPanelHasDetails \? null :/);
-assert.match(sections, /subAgentRunningTaskCount/);
-assert.match(sections, /subAgentCompletedTaskCount/);
+assert.match(subAgents, /const title = t\("workspace\.subAgents"\)/);
+assert.match(subAgents, /active\.length \? t\("subagent\.statusRunning", \{ count: active.length \}\)/);
+assert.match(subAgents, /t\("subagent\.statusDone", \{ count: threads.length \}\)/);
+for (const sectionSource of [sections, sidebar, pending, todo, subAgents]) assert.match(sectionSource, /<RuntimeSection\b/);
+assert.match(runtimeUi, /aria-expanded=\{!collapsed\} aria-controls=\{contentId\}/);
+assert.match(runtimeUi, /id=\{contentId\} hidden=\{collapsed\}/);
 
 // Branch isolation uses two storage keys and the project type switch.
 assert.match(sections, /const key = workspaceSectionsKey\(isUnityProject\);/);
@@ -82,10 +88,12 @@ assert.match(sections, /PROJECT_WORKBENCH_SECTIONS_KEY_UNITY/);
 assert.match(sections, /isUnityProject \? t\("workspace\.todo"\) : t\("workspace\.progress"\)/);
 
 // App contract unchanged: passes through existing right-rail payloads.
-assert.match(app, /subAgentRunningTaskCount=\{runningSubAgentTaskCount\}/);
-assert.match(app, /subAgentCompletedTaskCount=\{completedSubAgentTaskCount\}/);
+assert.match(app, /subAgentPanel=\{activeView === "chat" \? subAgentActivityPanel : undefined\}/);
 assert.match(app, /activeDesktopActions=\{activeDesktopActions\}/);
-const runtimeSidebarInvocation = app.slice(app.indexOf("<AsyncRightRuntimeSidebar"), app.indexOf("\n              />", app.indexOf("<AsyncRightRuntimeSidebar")));
+const railStart = app.indexOf("<AsyncRightRuntimeSidebar");
+const railEnd = app.indexOf("\n        />}", railStart);
+assert.ok(railStart >= 0 && railEnd > railStart);
+const runtimeSidebarInvocation = app.slice(railStart, railEnd);
 assert.doesNotMatch(runtimeSidebarInvocation, /agentMemory=/);
 assert.doesNotMatch(runtimeSidebarInvocation, /skillCount=/);
 assert.match(app, /workspaceSummary=\{workspaceDiff\}/);

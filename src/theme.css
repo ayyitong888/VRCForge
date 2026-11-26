@@ -47,7 +47,8 @@
   .desktop-titlebar-space { flex: 1; align-self: stretch; }
   .desktop-titlebar-error { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: hsl(var(--destructive)); }
 
-  .desktop-titlebar > button {
+  .desktop-titlebar > button,
+  .desktop-titlebar-pane-slot > button {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -60,14 +61,25 @@
     app-region: no-drag;
   }
 
-  .desktop-titlebar > button:hover { background: hsl(var(--foreground) / 0.08); }
-  .desktop-titlebar > button:focus-visible { @apply outline-none ring-2 ring-inset ring-ring; }
+  .desktop-titlebar > button:hover,
+  .desktop-titlebar-pane-slot > button:not(:disabled):hover { background: hsl(var(--foreground) / 0.08); }
+  .desktop-titlebar > button:focus-visible,
+  .desktop-titlebar-pane-slot > button:focus-visible { @apply outline-none ring-2 ring-inset ring-ring; }
   .desktop-titlebar > button.desktop-titlebar-close:hover { background: #c42b1c; color: white; }
-  .desktop-titlebar > button.desktop-titlebar-pane-toggle {
-    flex: 0 0 38px;
+  .desktop-titlebar > :is(.desktop-titlebar-pane-toggle, .desktop-titlebar-theme, .desktop-titlebar-pane-slot) {
+    flex: 0 0 36px;
+  }
+  .desktop-titlebar-pane-slot {
+    display: flex;
+    align-self: stretch;
+    app-region: no-drag;
+  }
+  .desktop-titlebar-pane-slot > button { flex: 1; }
+  .desktop-titlebar-pane-slot > button:disabled { pointer-events: none; opacity: 0.5; }
+  .desktop-titlebar .desktop-titlebar-pane-toggle {
     color: hsl(var(--muted-foreground));
   }
-  .desktop-titlebar > button.desktop-titlebar-pane-toggle[aria-pressed="true"] {
+  .desktop-titlebar .desktop-titlebar-pane-toggle[aria-pressed="true"] {
     color: hsl(var(--foreground));
   }
   .desktop-titlebar-divider {

@@ -137,6 +137,7 @@
     "title": "タスク状況",
     "refreshStatus": "Unity ツールを更新",
     "showSidebar": "右サイドバーを表示",
+    "sidebarChatOnly": "右サイドバーはチャット画面で利用できます",
     "hideSidebar": "右サイドバーを隠す",
     "showLeftSidebar": "左サイドバーを表示",
     "hideLeftSidebar": "左サイドバーを隠す",

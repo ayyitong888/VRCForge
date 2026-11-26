@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronRight, ClipboardCheck, Hand, HelpCircle, ShieldCheck } from "lucide-react";
-import { useId, useState } from "react";
+import { ClipboardCheck, Hand, HelpCircle, ShieldCheck } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { RuntimeSection } from "./runtime-sidebar-ui";
 
 const pendingKinds = {
   question: { icon: HelpCircle, label: "questionCard.label" },
@@ -19,21 +20,11 @@ export type RuntimePendingItem = {
 
 export function RuntimePendingItems({ items }: { items: RuntimePendingItem[] }) {
   const { t } = useTranslation();
-  const titleId = useId();
-  const listId = useId();
   const [open, setOpen] = useState(true);
-  const Chevron = open ? ChevronDown : ChevronRight;
   return (
-    <section className="mb-3 overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm" aria-labelledby={titleId}>
-      <h2 className={open ? "border-b border-border/70" : undefined}>
-        <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((current) => !current)}
-          className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-          <Chevron className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span id={titleId} className="flex-1 font-semibold">{t("workspace.runtimePendingItems")}</span>
-          <span className="tabular-nums text-muted-foreground">{items.length}</span>
-        </button>
-      </h2>
-      <ul id={listId} hidden={!open} className="app-scrollbar m-0 max-h-36 list-none overflow-y-auto overscroll-contain p-0" data-runtime-pending-list>
+    <RuntimeSection title={t("workspace.runtimePendingItems")} count={items.length}
+      collapsed={!open} onToggle={() => setOpen((current) => !current)} contentClassName="p-0">
+      <ul className="app-scrollbar m-0 max-h-36 list-none overflow-y-auto overscroll-contain p-0" data-runtime-pending-list>
         {!items.length ? <li className="px-3 py-2.5 text-xs text-muted-foreground">{t("workspace.noRuntimePendingItems")}</li> : null}
         {items.map((item) => {
           const { icon: Icon, label } = pendingKinds[item.kind];
@@ -54,6 +45,6 @@ export function RuntimePendingItems({ items }: { items: RuntimePendingItem[] }) 
           );
         })}
       </ul>
-    </section>
+    </RuntimeSection>
   );
 }

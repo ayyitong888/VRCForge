@@ -1,5 +1,5 @@
-import { Archive, ChevronDown, ChevronRight, FilePlus2, FileText, History, ListChecks } from "lucide-react";
-import type { ReactNode } from "react";
+import { Archive, ChevronDown, FilePlus2, FileText, History, ListChecks } from "lucide-react";
+import { useId, type HTMLAttributes, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
 import type { AgentRuntimeRun, WorkspaceDiffSummary } from "../../lib/api";
@@ -350,32 +350,39 @@ export function RuntimeSection({
   title,
   count,
   action,
-  compact = false,
   collapsed,
   onToggle,
+  className,
+  contentClassName,
   children,
-}: {
+  ...props
+}: HTMLAttributes<HTMLElement> & {
   title: string;
   count?: ReactNode;
   action?: ReactNode;
-  compact?: boolean;
   collapsed?: boolean;
   onToggle: () => void;
+  contentClassName?: string;
   children: ReactNode;
 }) {
+  const titleId = useId();
+  const contentId = useId();
   return (
-    <section className={cn("border-b border-border", compact ? "py-1.5" : "py-3")}>
-      <div className={cn("flex w-full items-center justify-between gap-2", !collapsed && !compact && "mb-2")}>
-        <button type="button" aria-expanded={!collapsed} className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={onToggle}>
-          {collapsed ? <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />}
-          <span className="truncate text-sm font-semibold text-foreground">{title}</span>
-        </button>
-        <span className="flex shrink-0 items-center gap-1">
-          {action}
-          {count ? <span className="shrink-0">{count}</span> : null}
-        </span>
+    <section {...props} data-runtime-section aria-labelledby={titleId}
+      className={cn("overflow-hidden rounded-xl border border-border/80 bg-card shadow-panel", className)}>
+      <div className={cn("flex min-w-0 items-center", !collapsed && "border-b border-border/70")}>
+        <h2 className="min-w-0 flex-1">
+          <button type="button" aria-expanded={!collapsed} aria-controls={contentId} onClick={onToggle}
+            className="flex min-h-10 w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+            <ChevronDown aria-hidden="true" className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out-quart", collapsed && "-rotate-90")} />
+            <span id={titleId} className="min-w-0 truncate">{title}</span>
+          </button>
+        </h2>
+        {(action || count != null) && <div className="flex shrink-0 items-center gap-1 px-3 text-xs tabular-nums text-muted-foreground">
+          {action}{count}
+        </div>}
       </div>
-      {collapsed ? null : children}
+      <div id={contentId} hidden={collapsed} className={cn("px-3 py-2", contentClassName)}>{children}</div>
     </section>
   );
 }

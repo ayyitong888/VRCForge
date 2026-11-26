@@ -12,6 +12,7 @@ export function DesktopTitlebar({
   leftSidebarCollapsed,
   onToggleLeftSidebar,
   rightSidebarCollapsed,
+  rightSidebarAvailable,
   onToggleRightSidebar,
 }: {
   theme: ThemeMode;
@@ -19,6 +20,7 @@ export function DesktopTitlebar({
   leftSidebarCollapsed?: boolean;
   onToggleLeftSidebar?: () => void;
   rightSidebarCollapsed?: boolean;
+  rightSidebarAvailable?: boolean;
   onToggleRightSidebar?: () => void;
 }) {
   const desktop = isTauri();
@@ -58,6 +60,7 @@ export function DesktopTitlebar({
     leftSidebarCollapsed={leftSidebarCollapsed}
     onToggleLeftSidebar={onToggleLeftSidebar}
     rightSidebarCollapsed={rightSidebarCollapsed}
+    rightSidebarAvailable={rightSidebarAvailable}
     onToggleRightSidebar={onToggleRightSidebar}
     onMinimize={() => void control(() => appWindow.minimize())}
     onMaximize={() => void control(() => appWindow.toggleMaximize())}
@@ -74,6 +77,7 @@ export function DesktopTitlebarFrame({
   leftSidebarCollapsed = false,
   onToggleLeftSidebar,
   rightSidebarCollapsed = false,
+  rightSidebarAvailable = true,
   onToggleRightSidebar,
   onToggleTheme,
   onMinimize,
@@ -89,6 +93,7 @@ export function DesktopTitlebarFrame({
   leftSidebarCollapsed?: boolean;
   onToggleLeftSidebar?: () => void;
   rightSidebarCollapsed?: boolean;
+  rightSidebarAvailable?: boolean;
   onToggleRightSidebar?: () => void;
   onToggleTheme?: () => void;
   onMinimize?: () => void;
@@ -120,17 +125,20 @@ export function DesktopTitlebarFrame({
         </button>
       ) : null}
       {!compact && onToggleRightSidebar ? (
-        <button
-          type="button"
-          className="desktop-titlebar-pane-toggle"
-          aria-pressed={!rightSidebarCollapsed}
-          aria-label={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
-          data-app-tooltip={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
-          data-vrcforge-right-sidebar-toggle
-          onClick={onToggleRightSidebar}
-        >
-          {rightSidebarCollapsed ? <PanelRight size={16} /> : <PanelRightClose size={16} />}
-        </button>
+        <span className="desktop-titlebar-pane-slot" data-app-tooltip={rightSidebarAvailable ? undefined : t("workspace.sidebarChatOnly")}>
+          <button
+            type="button"
+            className="desktop-titlebar-pane-toggle"
+            disabled={!rightSidebarAvailable}
+            aria-pressed={rightSidebarAvailable && !rightSidebarCollapsed}
+            aria-label={t(rightSidebarAvailable ? (rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar") : "workspace.sidebarChatOnly")}
+            data-app-tooltip={rightSidebarAvailable ? t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar") : undefined}
+            data-vrcforge-right-sidebar-toggle
+            onClick={onToggleRightSidebar}
+          >
+            {rightSidebarCollapsed || !rightSidebarAvailable ? <PanelRight size={16} /> : <PanelRightClose size={16} />}
+          </button>
+        </span>
       ) : null}
       {!compact ? <button type="button" className="desktop-titlebar-theme" aria-label={t("window.toggleTheme")}
         data-app-tooltip={t("window.toggleTheme")} onClick={onToggleTheme}>

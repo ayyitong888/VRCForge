@@ -1,9 +1,10 @@
-import { Check, ChevronDown, ChevronRight, CircleAlert, Minus, Pause } from "lucide-react";
+import { Check, CircleAlert, Minus, Pause } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AgentProgress } from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { RuntimeSection } from "./runtime-sidebar-ui";
 
 const todoMarkers = new Map([
   ["completed", { icon: Check, label: "workspace.progressCompleted" }],
@@ -80,26 +81,11 @@ export function AgentTodoPanel({ progress, activeTodoIds, onOpenTodo }: TodoPane
   if (!progress.length) return null;
 
   return (
-    <section
-      className="mb-3 overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm"
-      data-vrcforge-agent-todo
-    >
-      <h2 className={cn("text-xs font-semibold", !collapsed && "border-b border-border/70")}>
-        <button type="button" aria-expanded={!collapsed} aria-label={t("workspace.todo")}
-          className="flex w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          onClick={() => setCollapsed((current) => !current)}>
-          {collapsed ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
-          <span className="min-w-0 flex-1 truncate">{t("workspace.todo")}</span>
-          <span className="shrink-0 font-normal tabular-nums text-muted-foreground">{progress.length}</span>
-        </button>
-      </h2>
-      {!collapsed ? (
-        <div className="app-scrollbar max-h-72 space-y-0.5 overflow-y-auto px-2 py-2">
-          <TodoItems progress={progress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
-        </div>
-      ) : null}
-    </section>
+    <RuntimeSection data-vrcforge-agent-todo title={t("workspace.todo")} count={progress.length}
+      collapsed={collapsed} onToggle={() => setCollapsed((current) => !current)}
+      contentClassName="app-scrollbar max-h-72 overflow-y-auto">
+      <TodoItems progress={progress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
+    </RuntimeSection>
   );
 }
 

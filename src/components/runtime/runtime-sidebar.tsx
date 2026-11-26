@@ -1,5 +1,5 @@
-import { Bot, Box, ChevronDown, ChevronRight, Folder, ListChecks, Monitor, PlugZap, RefreshCw, Server, Wrench } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { Bot, Box, Folder, ListChecks, Monitor, PlugZap, RefreshCw, Server, Wrench } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AgentDesktopAction, AgentProgress, WorkspaceDiffSummary } from "../../lib/api";
@@ -9,7 +9,7 @@ import { cn } from "../../lib/utils";
 import { InlineAlert } from "../ui/inline-alert";
 import { AgentTodoPanel } from "./agent-todo-panel";
 import { CoreVersionNotice } from "./core-version-notice";
-import { RuntimeAttentionRows, RuntimeInfoRow, StatusDot, type RuntimeAttentionRowsProps } from "./runtime-sidebar-ui";
+import { RuntimeAttentionRows, RuntimeInfoRow, RuntimeSection, StatusDot, type RuntimeAttentionRowsProps } from "./runtime-sidebar-ui";
 import { RuntimePendingItems, type RuntimePendingItem } from "./runtime-pending-items";
 import { ProjectWorkbenchSections, type UserAttachmentSource } from "./project-workbench-sections";
 
@@ -95,9 +95,7 @@ export function RightRuntimeSidebar({
   localizeHealthMessage: (message?: string) => string;
 } & RuntimeAttentionRowsProps) {
   const { t } = useTranslation();
-  const environmentDetailsId = useId();
   const [environmentOpen, setEnvironmentOpen] = useState(true);
-  const EnvironmentChevron = environmentOpen ? ChevronDown : ChevronRight;
   const backendStatus = backendComponent?.status || "unknown";
   const backendValue = componentValueFromMessage(
     backendComponent,
@@ -137,7 +135,7 @@ export function RightRuntimeSidebar({
       {workspaceProjectType === "unity" && unityRefreshError && !loadingUnityStatus ? (
         <InlineAlert tone="error" className="mx-3 mt-2" data-unity-refresh-error>{unityRefreshError}</InlineAlert>
       ) : null}
-      <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto space-y-3 p-3">
         <RuntimePendingItems items={pendingItems} />
         {approvalPanel}
         {workspaceProjectType === "unity" ? (
@@ -178,17 +176,10 @@ export function RightRuntimeSidebar({
           />
         ) : (
           <>
-            {subAgentPanel ? <div className="mb-3" data-vrcforge-chat-sub-agents>{subAgentPanel}</div> : null}
+            {subAgentPanel ? <div data-vrcforge-chat-sub-agents>{subAgentPanel}</div> : null}
             <AgentTodoPanel progress={agentProgress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
-            <section className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm">
-              <h2 className={environmentOpen ? "border-b border-border/70" : undefined}>
-                <button type="button" aria-expanded={environmentOpen} aria-controls={environmentDetailsId} onClick={() => setEnvironmentOpen((current) => !current)}
-                  className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                  <EnvironmentChevron className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="min-w-0 truncate">{t("workspace.environmentDetails")}</span>
-                </button>
-              </h2>
-              <div id={environmentDetailsId} hidden={!environmentOpen} className="px-3 py-2">
+            <RuntimeSection title={t("workspace.environmentDetails")} collapsed={!environmentOpen}
+              onToggle={() => setEnvironmentOpen((current) => !current)}>
                 <div data-vrcforge-status="project">
                   <RuntimeInfoRow
                     icon={<Folder className="h-4 w-4" />}
@@ -269,8 +260,7 @@ export function RightRuntimeSidebar({
                     suffix={<StatusDot status={approvalStatus} />}
                   />
                 </button>
-              </div>
-            </section>
+            </RuntimeSection>
           </>
         )}
       </div>

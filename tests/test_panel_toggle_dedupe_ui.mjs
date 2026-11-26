@@ -20,6 +20,9 @@ assert.match(header, /data-vrcforge-left-sidebar-toggle/);
 assert.match(header, /data-vrcforge-right-sidebar-toggle/);
 assert.match(app, /leftSidebarCollapsed/);
 assert.match(app, /rightSidebarCollapsed/);
+assert.equal([...app.matchAll(/rightSidebarAvailable=\{rightSidebarVisible\}\s+onToggleRightSidebar=\{toggleRightSidebar\}/g)].length, 2);
+assert.match(titlebar, /disabled=\{!rightSidebarAvailable\}/);
+assert.match(header, /disabled=\{!rightSidebarAvailable\}/);
 assert.match(app, /SidebarHoverDrawer/);
 
 console.log("panel toggle dedupe UI contract: ok");

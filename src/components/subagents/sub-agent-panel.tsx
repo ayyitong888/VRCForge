@@ -1,8 +1,11 @@
 import { Bot, ChevronRight, Loader2 } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SubAgentTask } from "../../lib/api";
 import { groupSubAgentThreads } from "../../lib/subagent-threads";
 import { isActiveSubAgentStatus } from "../../lib/subagent-ui";
+import { RuntimeSection } from "../runtime/runtime-sidebar-ui";
+import { InlineAlert } from "../ui/inline-alert";
 
 const MARK_COLORS = [
   "bg-violet-500/15 text-violet-700 dark:text-violet-300",
@@ -37,6 +40,7 @@ export function SubAgentPanel({
   onOpen: () => void;
 }) {
   const { t } = useTranslation();
+  const [collapsed, setCollapsed] = useState(false);
   const threads = groupSubAgentThreads(tasks);
   const active = threads.filter(({ task }) => isActiveSubAgentStatus(task.status));
   if (threads.length === 0 && !loading && !error) return null;
@@ -47,10 +51,10 @@ export function SubAgentPanel({
     : threads.length ? t("subagent.statusDone", { count: threads.length })
       : loading ? t("common.loading") : t("subagent.noTasks");
   return (
-    <section className="border-b border-border pb-2 pt-2.5" aria-label={title}>
-      <h2 className="px-1 text-sm font-semibold">{title}</h2>
+    <RuntimeSection title={title} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)}
+      count={threads.length}>
       <button type="button" aria-label={`${title}, ${summary}`} onClick={onOpen}
-        className="mt-1.5 flex min-h-9 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-vrcforge-open-subagent-surface>
         {marks.length ? <span className="flex shrink-0 -space-x-0.5">
           {marks.map(({ id }) => <SubAgentMark key={id} threadId={id} />)}
@@ -59,7 +63,7 @@ export function SubAgentPanel({
         {loading && !threads.length ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" /> : null}
         <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       </button>
-      {error ? <p className="mt-1 break-words px-1 text-xs text-destructive" role="alert">{error}</p> : null}
-    </section>
+      {error ? <InlineAlert tone="error" className="mt-1">{error}</InlineAlert> : null}
+    </RuntimeSection>
   );
 }

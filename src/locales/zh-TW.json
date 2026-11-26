@@ -137,6 +137,7 @@
     "title": "任務狀態",
     "refreshStatus": "刷新 Unity 工具",
     "showSidebar": "顯示右側欄",
+    "sidebarChatOnly": "右側欄僅在對話檢視可用",
     "hideSidebar": "隱藏右側欄",
     "showLeftSidebar": "顯示左側欄",
     "hideLeftSidebar": "隱藏左側欄",

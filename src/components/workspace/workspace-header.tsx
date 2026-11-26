@@ -16,6 +16,7 @@ export function WorkspaceHeader({
   leftSidebarCollapsed = false,
   onToggleLeftSidebar,
   rightSidebarCollapsed = false,
+  rightSidebarAvailable = true,
   onToggleRightSidebar,
   showDoctorStartupPrompt,
   hasStartupIssue,
@@ -46,6 +47,7 @@ export function WorkspaceHeader({
   leftSidebarCollapsed?: boolean;
   onToggleLeftSidebar?: () => void;
   rightSidebarCollapsed?: boolean;
+  rightSidebarAvailable?: boolean;
   onToggleRightSidebar?: () => void;
   showDoctorStartupPrompt: boolean;
   hasStartupIssue: boolean;
@@ -106,18 +108,21 @@ export function WorkspaceHeader({
             </Button>
           ) : null}
           {onToggleRightSidebar ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className={cn(rightSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
-              aria-pressed={!rightSidebarCollapsed}
-              aria-label={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
-              data-app-tooltip={t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar")}
-              data-vrcforge-right-sidebar-toggle
-              onClick={onToggleRightSidebar}
-            >
-              {rightSidebarCollapsed ? <PanelRight className="h-4 w-4" /> : <PanelRightClose className="h-4 w-4" />}
-            </Button>
+            <span data-app-tooltip={rightSidebarAvailable ? undefined : t("workspace.sidebarChatOnly")}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className={cn(rightSidebarCollapsed ? "text-muted-foreground" : "text-foreground")}
+                disabled={!rightSidebarAvailable}
+                aria-pressed={rightSidebarAvailable && !rightSidebarCollapsed}
+                aria-label={t(rightSidebarAvailable ? (rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar") : "workspace.sidebarChatOnly")}
+                data-app-tooltip={rightSidebarAvailable ? t(rightSidebarCollapsed ? "workspace.showSidebar" : "workspace.hideSidebar") : undefined}
+                data-vrcforge-right-sidebar-toggle
+                onClick={onToggleRightSidebar}
+              >
+                {rightSidebarCollapsed || !rightSidebarAvailable ? <PanelRight className="h-4 w-4" /> : <PanelRightClose className="h-4 w-4" />}
+              </Button>
+            </span>
           ) : null}
           <Button variant="ghost" size="icon" onClick={onToggleTheme}>
             {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -125,75 +130,79 @@ export function WorkspaceHeader({
         </div>
       </header>}
 
-      {runtimeStartupPhase && !runtimeStarting ? (
-        <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/35 px-3 py-1.5 text-xs text-muted-foreground md:px-5">
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary/80 motion-reduce:animate-none" aria-hidden="true" />
-          <span>{t(`header.runtimeStartup.${runtimeStartupPhase}`)}</span>
-          {cachedListAvailable ? <span>{t("header.runtimeStartup.cachedList")}</span> : null}
-        </div>
-      ) : null}
-
-      {runtimeStarting && !hasStartupIssue ? (
-        <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/35 px-3 py-1.5 text-xs text-muted-foreground md:px-5">
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary/80 motion-reduce:animate-none" aria-hidden="true" />
-          <span>{t("header.reconnecting")}</span>
-        </div>
-      ) : null}
-
-      {hasStartupIssue || showDoctorStartupPrompt ? (
-        <div className="mx-auto mt-3 w-full max-w-4xl px-4">
-          <InlineAlert
-            tone={hasStartupIssue ? "error" : "warning"}
-            action={<>
-              {activeView !== "doctor" && <Button variant="outline" size="xs" onClick={onOpenDoctor} disabled={loadingDoctor}>
-                {t("sidebar.doctor")}
-              </Button>}
-              <Button variant="ghost" size="xs" onClick={onRetryStartupOrHealth} disabled={loading}>
-                {loading ? t("doctor.retrying") : t("doctor.retry")}
-              </Button>
-              {!hasStartupIssue && <Button variant="ghost" size="xs" onClick={onDismissDoctorPrompt}>
-                {t("common.dismiss")}
-              </Button>}
-            </>}
-          >
-            <div className="space-y-0.5">
-              <div className="font-medium">{hasStartupIssue ? t("header.startupIssueDetected") : t("header.envNeedsAttention")}</div>
-              <div className="break-words">
-                {hasStartupIssue ? t("header.startupIssueDesc") : t("header.envNeedsAttentionDesc", { errors: healthErrors, warnings: healthWarnings })}
-              </div>
-              {hasStartupIssue && developerOptionsEnabled ? <div className="break-words">{startupIssue}</div> : null}
+      <div className="relative z-popover h-0 shrink-0" data-workspace-notices>
+        <div className="pointer-events-none absolute inset-x-0 top-0 mx-auto grid max-w-4xl gap-2 px-3 pt-2 md:px-5">
+          {runtimeStartupPhase && !runtimeStarting ? (
+            <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-floating">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary/80 motion-reduce:animate-none" aria-hidden="true" />
+              <span>{t(`header.runtimeStartup.${runtimeStartupPhase}`)}</span>
+              {cachedListAvailable ? <span>{t("header.runtimeStartup.cachedList")}</span> : null}
             </div>
-          </InlineAlert>
-        </div>
-      ) : null}
+          ) : null}
 
-      {showErrorBanner ? (
-        <div className="mx-auto mt-3 w-full max-w-4xl px-4">
-          <InlineAlert tone="error" data-workspace-error
-            action={onDismissError && <Button variant="ghost" size="xs" onClick={onDismissError}>
-              {t("common.dismiss")}
-            </Button>}>
-            {error}
-          </InlineAlert>
-        </div>
-      ) : null}
+          {runtimeStarting && !hasStartupIssue ? (
+            <div role="status" className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-floating">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary/80 motion-reduce:animate-none" aria-hidden="true" />
+              <span>{t("header.reconnecting")}</span>
+            </div>
+          ) : null}
 
-      {showChatStorageError ? (
-        <div className="mx-auto mt-3 w-full max-w-4xl px-4">
-          <InlineAlert tone="error" data-workspace-chat-storage-error
-            action={(chatStorageNeedsDoctor ? activeView !== "doctor" : onRetryChatStorage) ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={chatStorageNeedsDoctor ? onOpenDoctor : onRetryChatStorage}
+          {hasStartupIssue || showDoctorStartupPrompt ? (
+            <div className="pointer-events-auto rounded-md bg-card shadow-floating">
+              <InlineAlert
+                tone={hasStartupIssue ? "error" : "warning"}
+                action={<>
+                  {activeView !== "doctor" && <Button variant="outline" size="xs" onClick={onOpenDoctor} disabled={loadingDoctor}>
+                    {t("sidebar.doctor")}
+                  </Button>}
+                  <Button variant="ghost" size="xs" onClick={onRetryStartupOrHealth} disabled={loading}>
+                    {loading ? t("doctor.retrying") : t("doctor.retry")}
+                  </Button>
+                  {!hasStartupIssue && <Button variant="ghost" size="xs" onClick={onDismissDoctorPrompt}>
+                    {t("common.dismiss")}
+                  </Button>}
+                </>}
               >
-                {t(chatStorageNeedsDoctor ? "sidebar.doctor" : "doctor.retry")}
-              </Button>
-            ) : null}>
-            {chatStorageError}
-          </InlineAlert>
+                <div className="space-y-0.5">
+                  <div className="font-medium">{hasStartupIssue ? t("header.startupIssueDetected") : t("header.envNeedsAttention")}</div>
+                  <div className="break-words">
+                    {hasStartupIssue ? t("header.startupIssueDesc") : t("header.envNeedsAttentionDesc", { errors: healthErrors, warnings: healthWarnings })}
+                  </div>
+                  {hasStartupIssue && developerOptionsEnabled ? <div className="break-words">{startupIssue}</div> : null}
+                </div>
+              </InlineAlert>
+            </div>
+          ) : null}
+
+          {showErrorBanner ? (
+            <div className="pointer-events-auto rounded-md bg-card shadow-floating">
+              <InlineAlert tone="error" data-workspace-error
+                action={onDismissError && <Button variant="ghost" size="xs" onClick={onDismissError}>
+                  {t("common.dismiss")}
+                </Button>}>
+                {error}
+              </InlineAlert>
+            </div>
+          ) : null}
+
+          {showChatStorageError ? (
+            <div className="pointer-events-auto rounded-md bg-card shadow-floating">
+              <InlineAlert tone="error" data-workspace-chat-storage-error
+                action={(chatStorageNeedsDoctor ? activeView !== "doctor" : onRetryChatStorage) ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={chatStorageNeedsDoctor ? onOpenDoctor : onRetryChatStorage}
+                  >
+                    {t(chatStorageNeedsDoctor ? "sidebar.doctor" : "doctor.retry")}
+                  </Button>
+                ) : null}>
+                {chatStorageError}
+              </InlineAlert>
+            </div>
+          ) : null}
         </div>
-      ) : null}
+      </div>
     </>
   );
 }

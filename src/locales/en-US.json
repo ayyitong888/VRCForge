@@ -137,6 +137,7 @@
     "title": "Task Status",
     "refreshStatus": "Refresh Unity tools",
     "showSidebar": "Show runtime sidebar",
+    "sidebarChatOnly": "Runtime sidebar is available in chat",
     "hideSidebar": "Hide runtime sidebar",
     "showLeftSidebar": "Show left sidebar",
     "hideLeftSidebar": "Hide left sidebar",

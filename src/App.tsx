@@ -4489,7 +4489,8 @@ export default function App() {
         leftSidebarCollapsed={leftSidebarCollapsed}
         onToggleLeftSidebar={toggleLeftSidebar}
         rightSidebarCollapsed={rightSidebarCollapsed}
-        onToggleRightSidebar={rightSidebarVisible ? toggleRightSidebar : undefined}
+        rightSidebarAvailable={rightSidebarVisible}
+        onToggleRightSidebar={toggleRightSidebar}
       />
       <div className="relative grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]" style={{ gridTemplateColumns: workspaceGridColumns }}>
         {!leftSidebarCollapsed ? (
@@ -4516,7 +4517,8 @@ export default function App() {
             leftSidebarCollapsed={leftSidebarCollapsed}
             onToggleLeftSidebar={toggleLeftSidebar}
             rightSidebarCollapsed={rightSidebarCollapsed}
-            onToggleRightSidebar={rightSidebarVisible ? toggleRightSidebar : undefined}
+            rightSidebarAvailable={rightSidebarVisible}
+            onToggleRightSidebar={toggleRightSidebar}
             showDoctorStartupPrompt={showDoctorStartupPrompt}
             hasStartupIssue={hasStartupIssue}
             healthErrors={healthErrors}
