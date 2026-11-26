@@ -34,6 +34,10 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|webview| {
         let result = (|| unsafe {
             let settings = webview.controller().CoreWebView2()?.Settings()?;
+            #[cfg(not(debug_assertions))]
+            {
+                settings.SetAreDevToolsEnabled(false)?;
+            }
             settings.SetIsZoomControlEnabled(false)?;
             if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
                 settings5.SetIsPinchZoomEnabled(false)?;
