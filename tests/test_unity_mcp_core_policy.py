@@ -638,58 +638,49 @@ def test_uninstall_menu_stops_core_clears_only_owned_preference_and_removes_prod
     assert lifecycle.count("EditorPrefs.DeleteKey(") == 1
 
 
-def test_core_has_a_fixed_current_tool_contract_and_never_rediscoveres_at_invoke_time() -> None:
-    assert f"ToolCount = {EXPECTED_TOOL_COUNT + len(SCAN_SCOPE_TOOL_NAMES)}" in CONTRACT
-    assert CONTRACT.count('{ "vrc_') == EXPECTED_TOOL_COUNT + len(SCAN_SCOPE_TOOL_NAMES)
-    assert "SnapshotExact" in SERVER
-    assert "var registry = VRCForgeToolRegistry.DiscoverLoadedAssemblies();" not in SERVER
+def test_core_uses_the_owned_registry_and_never_rediscovers_at_invoke_time() -> None:
+    assert '["toolCount"] = tools.Length' in SERVER
+    assert "VRCForgeMcpToolContract.Snapshot(" in SERVER
+    assert "new Lazy<VRCForgeToolDescriptor[]>" in CONTRACT
     assert "ApprovedAppCoreTools" in SERVER
     assert '"When to use: " + whenToUse' in SERVER
     assert '"\\nWhen NOT to use: "' in SERVER
     assert '"Negative example: "' in SERVER
     assert '["negativeExample"]' in SERVER
-    assert 'ExpectedPlanningToolNames.Contains(descriptor.Name)' in SERVER
+    assert 'IsPlanningTool(descriptor)' in SERVER
     assert 'string.IsNullOrEmpty(exposureLayer) ? "planning" : exposureLayer' in SERVER
     assert '"vrcforge_apply_blendshapes"' not in SERVER
 
 
-def test_core_owned_discovery_excludes_foreign_commands_before_handler_inspection() -> None:
-    assert "DiscoverOwnedLoadedAssemblies" in TOOL_REGISTRY
-    owned_start = TOOL_REGISTRY.index("private static VRCForgeToolRegistry Discover(")
-    owned = TOOL_REGISTRY[owned_start : TOOL_REGISTRY.index("public VRCForgeToolDescriptor GetRequired", owned_start)]
-    assert "if (isOwned != null && !isOwned(type, attribute))" in owned
-    assert owned.index("isOwned != null") < owned.index("var handler = FindHandler(type);")
-    assert "VRCForgeExcludedToolDescriptor" in TOOL_REGISTRY
-    assert "VRCForgeToolRegistry.DiscoverOwnedLoadedAssemblies(" in SERVER
-    assert "VRCForgeMcpToolContract.IsExpectedDeclaration" in SERVER
-    assert '"callable"] = false' in SERVER
-    assert '"reason"] = "outside_owned_core_contract"' in SERVER
-
-
-def test_owned_declaration_identity_is_checked_against_the_single_contract_map() -> None:
-    assert "internal static bool IsExpectedDeclaration(Type toolType, VRCForgeCommandAttribute attribute)" in CONTRACT
-    declaration = CONTRACT[CONTRACT.index("internal static bool IsExpectedDeclaration") : CONTRACT.index("internal static bool IsExpectedDescriptor")]
-    assert "IsExpectedIdentity(toolType, attribute.ToolId)" in declaration
-    assert "private static bool IsExpectedIdentity(Type toolType, string toolName)" in CONTRACT
-    assert "ExpectedTypes.TryGetValue(toolName, out expectedType)" in CONTRACT
-    assert 'string.Equals(toolType.FullName, expectedType, StringComparison.Ordinal)' in CONTRACT
-
-
-def test_csharp_contract_exactly_matches_the_current_owned_tool_declarations() -> None:
-    contract = dict(re.findall(r'\{ "(vrc_[^"]+)", "([^"]+)" \}', CONTRACT))
-    declared: dict[str, str] = {}
+def _declared_core_commands() -> dict[str, tuple[str, str]]:
+    commands = {}
     for path in (ROOT / "Assets" / "VRCForge" / "Editor").rglob("*.cs"):
         source = path.read_text(encoding="utf-8-sig")
         namespace = re.search(r"namespace\s+([\w.]+)", source)
         for match in re.finditer(
-            r'\[VRCForgeCommand\(\s*toolId:\s*"([^"]+)"(?:(?!\)\])[\s\S])*\)\]\s*'
+            r'\[VRCForgeCommand\(\s*toolId:\s*"([^"]+)"((?:(?!\)\])[\s\S])*)\)\]\s*'
             r"(?:public|internal)\s+(?:static\s+)?class\s+(\w+)",
             source,
         ):
-            declared[match.group(1)] = f"{namespace.group(1)}.{match.group(2)}"
-    assert len(contract) == EXPECTED_TOOL_COUNT + len(SCAN_SCOPE_TOOL_NAMES)
-    assert set(contract) == EXPECTED_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES
-    assert contract == declared
+            name, declaration, implementation = match.groups()
+            assert name not in commands, f"Duplicate command: {name}"
+            access = re.search(r"Access\s*=\s*VRCForgeCommandAccess\.(\w+)", declaration)
+            assert access, f"Missing access declaration: {name}"
+            commands[name] = (f"{namespace.group(1)}.{implementation}", access.group(1))
+    return commands
+
+
+def test_core_catalogue_is_derived_from_its_own_assembly() -> None:
+    assert "typeof(VRCForgeMcpToolContract).Assembly" in CONTRACT
+    assert "Discover(new[] { assembly }, reportIssue)" in TOOL_REGISTRY
+    assert "AppDomain.CurrentDomain.GetAssemblies()" not in CONTRACT
+    assert "VRCForgeMcpToolContract.IsRegisteredTool" not in SERVER
+
+
+def test_csharp_command_declarations_match_python_contract() -> None:
+    declarations = _declared_core_commands()
+    assert len(declarations) == EXPECTED_TOOL_COUNT + len(SCAN_SCOPE_TOOL_NAMES)
+    assert set(declarations) == EXPECTED_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES
 
 
 def test_gesture_manager_adapter_is_reflection_only_and_enumerates_runtime_parameters() -> None:
@@ -754,26 +745,20 @@ def test_editor_state_atoms_select_with_readback_and_schedule_explicit_play_mode
     assert "AssetDatabase.SaveAssets" not in EDITOR_STATE_TOOLS
 
 
-def test_csharp_and_python_contracts_pin_the_same_exact_read_only_tools() -> None:
-    read_only_block = CONTRACT[
-        CONTRACT.index("private static readonly HashSet<string> ExpectedReadOnlyNames") :
-        CONTRACT.index("private static readonly HashSet<string> ExpectedPlanningNames")
-    ]
-    csharp_read_only = set(re.findall(r'"(vrc_[^"]+)"', read_only_block))
-
-    assert csharp_read_only == READ_ONLY_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES
-    assert "ExpectedReadOnlyNames.Contains(descriptor.Name)" in CONTRACT
-    assert "!readOnly.SetEquals(expectedReadOnly)" in SERVER
+def test_csharp_and_python_contracts_agree_on_read_only_tools() -> None:
+    declarations = _declared_core_commands()
+    assert {name for name, (_, access) in declarations.items() if access == "ReadOnly"} == (
+        READ_ONLY_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES
+    )
 
 
-def test_csharp_and_python_contracts_pin_the_same_planning_exposure_tools() -> None:
-    planning_block = CONTRACT[
-        CONTRACT.index("private static readonly HashSet<string> ExpectedPlanningNames") :
-        CONTRACT.index("internal static ISet<string> ExpectedToolNames")
-    ]
-    csharp_planning_additions = set(re.findall(r'"(vrc_[^"]+)"', planning_block))
-    assert READ_ONLY_TOOL_NAMES | csharp_planning_additions == PLANNING_TOOL_NAMES
-
+def test_csharp_and_python_contracts_agree_on_planning_exposure() -> None:
+    planning = SERVER[SERVER.index("private static bool IsPlanningTool("):SERVER.index("private static JObject ToolsListResult(")]
+    assert "descriptor.Permission == VRCForgeCommandAccess.ReadOnly" in planning
+    planning_additions = set(re.findall(r'case "(vrc_[^"]+)":', planning))
+    assert (READ_ONLY_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES | planning_additions) - SCAN_SCOPE_TOOL_NAMES == (
+        PLANNING_TOOL_NAMES - SCAN_SCOPE_TOOL_NAMES
+    )
 
 def test_fixed_lanes_derive_approved_write_without_stale_hardcoded_counts() -> None:
     preview_block = SERVER[SERVER.index("PreviewTools =") : SERVER.index("SafetyControlTools =")]
@@ -798,13 +783,10 @@ def test_fixed_lanes_derive_approved_write_without_stale_hardcoded_counts() -> N
     assert "readOnly.Count != 10 || preview.Count != 24 || safety.Count != 2" not in SERVER
     assert "approved.Count != 57" not in SERVER
     assert "approved.Count != 60" not in SERVER
-    assert "expectedAll.Except(all)" in SERVER
-    assert "expectedReadOnly.Except(readOnly)" in SERVER
-    assert "missingApprovedPreview" in SERVER
-    assert "readOnly.SetEquals(expectedReadOnly)" in SERVER
-    assert "readOnly.Overlaps(preview)" in SERVER
-    assert "preview.Overlaps(safety)" in SERVER
-    assert "preview.Except(approved)" in SERVER
+    assert "PreviewTools.Except(approved)" in SERVER
+    assert "descriptor.Permission == VRCForgeCommandAccess.RequiresApproval" in SERVER
+    assert "!SafetyControlTools.Contains(descriptor.Name)" in SERVER
+    assert "Tool lane configuration differs from registration" in SERVER
 
 
 def test_preview_lane_requires_a_strict_true_preview_flag_while_approved_write_keeps_preview_tools() -> None:

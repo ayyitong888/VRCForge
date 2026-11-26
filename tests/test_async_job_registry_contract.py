@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from test_unity_mcp_core_policy import _declared_core_commands
+
 import re
 from pathlib import Path
 
@@ -26,9 +28,6 @@ ROOT = Path(__file__).resolve().parents[1]
 EDITOR_STATE = (ROOT / "Assets" / "VRCForge" / "Editor" / "EditorStateTools.cs").read_text(
     encoding="utf-8-sig"
 )
-C_SHARP_CONTRACT = (
-    ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs"
-).read_text(encoding="utf-8-sig")
 
 
 def test_poll_job_is_a_fixed_read_only_core_tool() -> None:
@@ -39,8 +38,7 @@ def test_poll_job_is_a_fixed_read_only_core_tool() -> None:
     assert "When to use:" in declaration
     assert "When NOT to use:" in declaration
     assert 'public string job_id' in declaration
-    assert '{ "vrc_poll_job", "VRCForge.Editor.AsyncJobPollTool" }' in C_SHARP_CONTRACT
-    assert '"vrc_poll_job",' in C_SHARP_CONTRACT[C_SHARP_CONTRACT.index("ExpectedReadOnlyNames") :]
+    assert _declared_core_commands()["vrc_poll_job"] == ("VRCForge.Editor.AsyncJobPollTool", "ReadOnly")
     assert "vrc_poll_job" in unity_mcp_tool_contract.EXPECTED_TOOL_NAMES
     assert "vrc_poll_job" in unity_mcp_tool_contract.READ_ONLY_TOOL_NAMES
     assert "vrc_poll_job" in unity_mcp_tool_contract.PLANNING_TOOL_NAMES

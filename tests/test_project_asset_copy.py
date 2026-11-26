@@ -11,6 +11,7 @@ import dashboard_server
 from authoritative_unity_writes import prepare_authoritative_unity_write
 from agent_approval_transactions import _explicit_write_preconditions, _verify_prepared_write_preconditions
 from external_tool_result_contract import build_external_tool_error
+from test_unity_mcp_core_policy import _declared_core_commands
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
 
 from project_asset_copy import (
@@ -290,7 +291,6 @@ def test_invalid_apply_receipts_fail_closed(mutation: str) -> None:
 
 def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> None:
     root = Path(__file__).resolve().parents[1]
-    contract = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(encoding="utf-8")
     server = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8")
     dashboard = (root / "dashboard_server.py").read_text(encoding="utf-8")
     # Verify actual block membership after its definitions move to a leaf owner.
@@ -302,9 +302,10 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
 
     internal_reads = {"vrc_capture_scan_scope", "vrc_validate_scan_scope"}
     assert internal_reads.isdisjoint(EXPECTED_TOOL_NAMES)
-    assert all(f'{{ "{name}",' in contract for name in internal_reads)
-    assert f'internal const int ToolCount = {EXPECTED_TOOL_COUNT + len(internal_reads)};' in contract
-    assert f'{{ "{TOOL_NAME}", "VRCForge.Editor.DuplicateProjectAssetTool" }}' in contract
+    commands = _declared_core_commands()
+    assert internal_reads <= commands.keys()
+    assert len(commands) == EXPECTED_TOOL_COUNT + len(internal_reads)
+    assert commands[TOOL_NAME] == ("VRCForge.Editor.DuplicateProjectAssetTool", "RequiresApproval")
     assert f'"{TOOL_NAME}",' in server
     assert '"vrcforge_duplicate_project_asset"' in dashboard
     assert '"vrcforge_preview_project_asset_duplicate"' in gateway

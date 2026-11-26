@@ -203,7 +203,7 @@ namespace VRCForge.Editor
             {
                 foreach (var repair in repairs.OfType<JObject>())
                 {
-                    if (!VRCForgeMcpToolContract.IsExpectedToolName((string)repair["toolId"])) return "repair_tool_unknown";
+                    if (!VRCForgeMcpToolContract.IsRegisteredTool((string)repair["toolId"])) return "repair_tool_unknown";
                     if (!string.Equals((string)repair["coreVersion"], VRCForgeMcpToolContract.ProductVersion, StringComparison.Ordinal)
                         || !string.Equals((string)repair["toolContractVersion"], VRCForgeMcpToolContract.ToolContractVersion, StringComparison.Ordinal)) return "core_baseline_mismatch";
                 }

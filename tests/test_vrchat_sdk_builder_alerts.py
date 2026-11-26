@@ -1,29 +1,20 @@
 from __future__ import annotations
 
+from test_unity_mcp_core_policy import _declared_core_commands
+
 import re
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL_PATH = ROOT / "Assets" / "VRCForge" / "Editor" / "VrchatSdkBuilderAlertsTool.cs"
-CONTRACT_PATH = ROOT / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs"
 TOOL = TOOL_PATH.read_text(encoding="utf-8-sig")
-CONTRACT = CONTRACT_PATH.read_text(encoding="utf-8-sig")
 
 
 def test_sdk_builder_alert_atom_is_registered_as_an_exact_read_only_core_tool() -> None:
     assert 'toolId: "vrc_read_vrchat_sdk_builder_alerts"' in TOOL
     assert "Access = VRCForgeCommandAccess.ReadOnly" in TOOL
-    assert (
-        '{ "vrc_read_vrchat_sdk_builder_alerts", '
-        '"VRCForge.Editor.VrchatSdkBuilderAlertsTool" }'
-    ) in CONTRACT
-
-    read_only = CONTRACT[
-        CONTRACT.index("private static readonly HashSet<string> ExpectedReadOnlyNames") :
-        CONTRACT.index("private static readonly HashSet<string> ExpectedPlanningNames")
-    ]
-    assert '"vrc_read_vrchat_sdk_builder_alerts"' in read_only
+    assert _declared_core_commands()["vrc_read_vrchat_sdk_builder_alerts"] == ("VRCForge.Editor.VrchatSdkBuilderAlertsTool", "ReadOnly")
 
 
 def test_sdk_builder_alert_atom_reads_the_five_cached_collections_with_runtime_shape_checks() -> None:

@@ -22,7 +22,8 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
     from pathlib import Path
     core_contract = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text()
     assert f'ToolContractVersion = "{unity_mcp_tool_contract.TOOL_CONTRACT_VERSION}"' in core_contract
-    assert f"ToolCount = {len(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES | unity_mcp_tool_contract.SCAN_SCOPE_TOOL_NAMES)};" in core_contract
+    from test_unity_mcp_core_policy import _declared_core_commands
+    assert set(_declared_core_commands()) == unity_mcp_tool_contract.EXPECTED_TOOL_NAMES | unity_mcp_tool_contract.SCAN_SCOPE_TOOL_NAMES
     assert int(unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_CONTRACT_VERSION) < int(unity_mcp_tool_contract.TOOL_CONTRACT_VERSION)
     assert unity_mcp_tool_contract.EXPECTED_TOOL_NAMES - unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES == {"vrc_scan_avatar_reference_diagnostics"}
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.PREVIOUS_CORE_TOOL_NAMES

@@ -99,7 +99,7 @@ namespace VRCForge.Editor
             "vrc_reload_after_checkpoint_restore",
         };
         // This must use Core tool names, never AgentGateway handler names. It
-        // is derived only from the startup-verified immutable 76-tool snapshot.
+        // is derived from the registered Core descriptors.
         private static ISet<string> ApprovedAppCoreTools = new HashSet<string>(StringComparer.Ordinal);
 
         private enum InvocationLane
@@ -169,7 +169,6 @@ namespace VRCForge.Editor
         internal static Func<TcpClient, VRCForgeMcpPeerProcessEvidence> PeerScreenerOverrideForTesting;
         internal static bool SimulateIsCompilingForTesting;
         private static VRCForgeToolDescriptor[] tools = new VRCForgeToolDescriptor[0];
-        private static VRCForgeExcludedToolDescriptor[] excludedExternalTools = new VRCForgeExcludedToolDescriptor[0];
         private static SynchronizationContext editorSynchronizationContext;
         private static long editorUpdateTick;
 
@@ -697,70 +696,29 @@ namespace VRCForge.Editor
 
         private static VRCForgeToolDescriptor[] SnapshotTools()
         {
-            var registry = VRCForgeToolRegistry.DiscoverOwnedLoadedAssemblies(
-                VRCForgeMcpToolContract.IsExpectedDeclaration);
-            excludedExternalTools = registry.ExcludedTools.ToArray();
-            return VRCForgeMcpToolContract.SnapshotExact(registry.Tools);
+            return VRCForgeMcpToolContract.Snapshot(
+                issue => Debug.LogWarning("[VRCForge MCP] Tool registration: " + issue));
         }
 
         private static ISet<string> SnapshotApprovedWriteTools(IEnumerable<VRCForgeToolDescriptor> snapshot)
         {
-            var all = new HashSet<string>(StringComparer.Ordinal);
-            var readOnly = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var descriptor in snapshot ?? Enumerable.Empty<VRCForgeToolDescriptor>())
+            var approved = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var descriptor in snapshot)
             {
-                if (descriptor == null || !VRCForgeMcpToolContract.IsExpectedDescriptor(descriptor)
-                    || !all.Add(descriptor.Name))
+                if (descriptor.Permission == VRCForgeCommandAccess.RequiresApproval
+                    && !SafetyControlTools.Contains(descriptor.Name))
                 {
-                    throw new InvalidOperationException("The packaged VRCForge MCP tool contract is invalid.");
-                }
-                if (descriptor.Permission == VRCForgeCommandAccess.ReadOnly)
-                {
-                    readOnly.Add(descriptor.Name);
+                    approved.Add(descriptor.Name);
                 }
             }
-            var preview = new HashSet<string>(PreviewTools, StringComparer.Ordinal);
-            var safety = new HashSet<string>(SafetyControlTools, StringComparer.Ordinal);
-            var expectedAll = VRCForgeMcpToolContract.ExpectedToolNames;
-            var expectedReadOnly = VRCForgeMcpToolContract.ExpectedReadOnlyToolNames;
-            var laneProblems = new List<string>();
-            if (!all.SetEquals(expectedAll))
+            var missingPreview = PreviewTools.Except(approved).ToArray();
+            var missingSafety = SafetyControlTools.Except(snapshot
+                .Where(descriptor => descriptor.Permission == VRCForgeCommandAccess.RequiresApproval)
+                .Select(descriptor => descriptor.Name)).ToArray();
+            if (missingPreview.Length != 0 || missingSafety.Length != 0)
             {
-                laneProblems.Add("tool registry missing=[" + string.Join(",", expectedAll.Except(all).OrderBy(name => name, StringComparer.Ordinal).ToArray())
-                    + "] unexpected=[" + string.Join(",", all.Except(expectedAll).OrderBy(name => name, StringComparer.Ordinal).ToArray()) + "]");
-            }
-            if (!readOnly.SetEquals(expectedReadOnly))
-            {
-                laneProblems.Add("read-only missing=[" + string.Join(",", expectedReadOnly.Except(readOnly).OrderBy(name => name, StringComparer.Ordinal).ToArray())
-                    + "] unexpected=[" + string.Join(",", readOnly.Except(expectedReadOnly).OrderBy(name => name, StringComparer.Ordinal).ToArray()) + "]");
-            }
-            if (!all.IsSupersetOf(preview))
-            {
-                laneProblems.Add("preview tools absent from registry=[" + string.Join(",", preview.Except(all).OrderBy(name => name, StringComparer.Ordinal).ToArray()) + "]");
-            }
-            if (!all.IsSupersetOf(safety))
-            {
-                laneProblems.Add("safety tools absent from registry=[" + string.Join(",", safety.Except(all).OrderBy(name => name, StringComparer.Ordinal).ToArray()) + "]");
-            }
-            if (readOnly.Overlaps(preview) || readOnly.Overlaps(safety) || preview.Overlaps(safety))
-            {
-                laneProblems.Add("read-only, preview, and safety lanes overlap");
-            }
-            if (laneProblems.Count != 0)
-            {
-                throw new InvalidOperationException(
-                    "The VRCForge MCP tool lanes do not match the packaged contract: "
-                    + string.Join("; ", laneProblems.ToArray()));
-            }
-            var approved = new HashSet<string>(all, StringComparer.Ordinal);
-            approved.ExceptWith(readOnly);
-            approved.ExceptWith(safety);
-            var missingApprovedPreview = preview.Except(approved).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-            if (missingApprovedPreview.Length != 0)
-            {
-                throw new InvalidOperationException(
-                    "The VRCForge approved-write tool contract is invalid: preview tools missing from approved-write lane=["
-                    + string.Join(",", missingApprovedPreview) + "].");
+                Debug.LogWarning("[VRCForge MCP] Tool lane configuration differs from registration: preview=["
+                    + string.Join(",", missingPreview) + "] safety=[" + string.Join(",", missingSafety) + "]");
             }
             return approved;
         }
@@ -2012,8 +1970,7 @@ namespace VRCForge.Editor
             try
             {
                 var descriptor = FindTool(pending.ToolName);
-                if (!VRCForgeMcpToolContract.IsExpectedDescriptor(descriptor)
-                    || !IsInvocationStillAuthorized(pending, descriptor))
+                if (!IsInvocationStillAuthorized(pending, descriptor))
                 {
                     pending.Response = ToolError(
                         "invocation_revalidation_failed",
@@ -2110,7 +2067,7 @@ namespace VRCForge.Editor
 
         private static bool IsMcpWriteAuthorizedAtExecution(PendingInvocation pending, VRCForgeToolDescriptor descriptor)
         {
-            if (pending == null || descriptor == null || !VRCForgeMcpToolContract.IsExpectedDescriptor(descriptor)
+            if (pending == null || descriptor == null
                 || descriptor.Permission == VRCForgeCommandAccess.ReadOnly) return false;
             bool valid;
             if (pending.Lane == InvocationLane.ApprovedWrite)
@@ -2763,19 +2720,10 @@ namespace VRCForge.Editor
                 ["versionSource"] = "compiled_constant",
                 ["protocolRange"] = ProtocolRangeResult(),
                 ["toolContractVersion"] = VRCForgeMcpToolContract.ToolContractVersion,
-                ["toolCount"] = VRCForgeMcpToolContract.ToolCount,
+                ["toolCount"] = tools.Length,
                 ["supportsWriteOperationPolling"] = true,
                 ["sessionTokenActive"] = !string.IsNullOrEmpty(CurrentSessionToken),
-                ["excludedExternalTools"] = new JArray(excludedExternalTools
-                    .OrderBy(item => item.Name, StringComparer.Ordinal)
-                    .ThenBy(item => item.TypeName, StringComparer.Ordinal)
-                    .Select(item => new JObject
-                    {
-                        ["name"] = item.Name,
-                        ["type"] = item.TypeName,
-                        ["callable"] = false,
-                        ["reason"] = "outside_owned_core_contract",
-                    })),
+                ["excludedExternalTools"] = new JArray(),
                 ["instanceId"] = descriptorInstanceId,
                 ["processId"] = System.Diagnostics.Process.GetCurrentProcess().Id,
                 ["processStartTime"] = CurrentProcessStartTime(),
@@ -2791,6 +2739,29 @@ namespace VRCForge.Editor
             };
         }
 
+        private static bool IsPlanningTool(VRCForgeToolDescriptor descriptor)
+        {
+            if (descriptor.Permission == VRCForgeCommandAccess.ReadOnly)
+                return true;
+            switch (descriptor.Name)
+            {
+                case "vrc_capture_scene_view":
+                case "vrc_export_blendshapes":
+                case "vrc_scan_animation_bindings":
+                case "vrc_scan_avatar_controls":
+                case "vrc_scan_avatar_items":
+                case "vrc_scan_avatar_materials":
+                case "vrc_scan_avatar_parameters":
+                case "vrc_scan_avatar_performance":
+                case "vrc_scan_fx_animator":
+                case "vrc_scan_thry_avatar_performance":
+                case "vrc_scan_wardrobe":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static JObject ToolsListResult(bool modern, string exposureLayer)
         {
             var result = new JArray();
@@ -2799,7 +2770,7 @@ namespace VRCForge.Editor
             foreach (var descriptor in orderedTools)
             {
                 if (string.Equals(exposureLayer, "planning", StringComparison.Ordinal)
-                    && !VRCForgeMcpToolContract.ExpectedPlanningToolNames.Contains(descriptor.Name))
+                    && !IsPlanningTool(descriptor))
                 {
                     continue;
                 }
@@ -2813,7 +2784,7 @@ namespace VRCForge.Editor
                     annotations["destructiveHint"] = true;
                 }
                 var writeTool = descriptor.Permission != VRCForgeCommandAccess.ReadOnly;
-                var planningCapable = VRCForgeMcpToolContract.ExpectedPlanningToolNames.Contains(descriptor.Name);
+                var planningCapable = IsPlanningTool(descriptor);
                 var whenToUse = descriptor.Description;
                 var whenNotToUse = writeTool && planningCapable
                     ? "During planning, do not request an output path or any project mutation; output-producing variants require a managed execution lane."

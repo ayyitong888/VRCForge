@@ -1,4 +1,6 @@
 from pathlib import Path
+from test_unity_mcp_core_policy import _declared_core_commands
+
 import re
 
 import pytest
@@ -25,9 +27,8 @@ def read(path):
 def test_raw_core_tool_is_in_exact_contract_and_preview_lane():
     contract = read(CONTRACT)
     server = read(SERVER)
-    assert re.search(r' ToolCount = (?:9[5-9]|[1-9][0-9]{2,});', contract)
     assert re.search(r' ToolContractVersion = "[0-9]+";', contract)
-    assert '{ "vrc_set_renderer_material_slot", "VRCForge.Editor.RendererMaterialSlotTool" }' in contract
+    assert _declared_core_commands()["vrc_set_renderer_material_slot"] == ("VRCForge.Editor.RendererMaterialSlotTool", "RequiresApproval")
     assert '"vrc_set_renderer_material_slot"' in server
 
 

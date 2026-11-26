@@ -136,25 +136,15 @@ namespace VRCForge.Core.MCP
             return Discover(AppDomain.CurrentDomain.GetAssemblies());
         }
 
-        /// <summary>
-        /// Discover only commands selected by an owning contract. Commands that
-        /// are not selected are recorded for diagnostics and never inspected for
-        /// handlers or parameters, so foreign malformed commands cannot break the
-        /// owned registry.
-        /// </summary>
-        public static VRCForgeToolRegistry DiscoverOwnedLoadedAssemblies(
-            Func<Type, VRCForgeCommandAttribute, bool> isOwned)
-        {
-            if (isOwned == null)
-            {
-                throw new ArgumentNullException("isOwned");
-            }
-            return Discover(AppDomain.CurrentDomain.GetAssemblies(), isOwned);
-        }
-
         public static VRCForgeToolRegistry Discover(IEnumerable<Assembly> assemblies)
         {
             return Discover(assemblies, null);
+        }
+
+        /// <summary>Discover the built-in catalogue without inspecting other assemblies.</summary>
+        public static VRCForgeToolRegistry DiscoverOwned(Assembly assembly, Action<string> reportIssue)
+        {
+            return Discover(new[] { assembly }, reportIssue);
         }
 
         /// <summary>Build one descriptor with the same parameter-schema rules as discovery.</summary>
@@ -179,7 +169,7 @@ namespace VRCForge.Core.MCP
 
         private static VRCForgeToolRegistry Discover(
             IEnumerable<Assembly> assemblies,
-            Func<Type, VRCForgeCommandAttribute, bool> isOwned)
+            Action<string> reportIssue)
         {
             if (assemblies == null)
             {
@@ -188,6 +178,7 @@ namespace VRCForge.Core.MCP
 
             var result = new Dictionary<string, VRCForgeToolDescriptor>(StringComparer.Ordinal);
             var excluded = new List<VRCForgeExcludedToolDescriptor>();
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var assembly in assemblies.Where(item => item != null && !item.IsDynamic)
                 .OrderBy(item => item.FullName ?? string.Empty, StringComparer.Ordinal))
             {
@@ -199,23 +190,21 @@ namespace VRCForge.Core.MCP
                     {
                         continue;
                     }
-                    if (isOwned != null && !isOwned(type, attribute))
+                    try
+                    {
+                        if (!seenNames.Add(attribute.ToolId))
+                        {
+                            result.Remove(attribute.ToolId);
+                            throw new InvalidOperationException("Duplicate VRCForge tool name: " + attribute.ToolId);
+                        }
+                        var descriptor = Describe(type);
+                        result.Add(descriptor.Name, descriptor);
+                    }
+                    catch (Exception exception) when (reportIssue != null)
                     {
                         excluded.Add(new VRCForgeExcludedToolDescriptor(attribute.ToolId, type));
-                        continue;
+                        reportIssue((type.FullName ?? type.Name) + ": " + exception.Message);
                     }
-                    if (!IsValidToolName(attribute.ToolId))
-                    {
-                        throw new InvalidOperationException("A VRCForge tool has no valid name: " + (type.FullName ?? type.Name));
-                    }
-                    var handler = FindHandler(type);
-                    var parameters = DiscoverParameters(type);
-                    var descriptor = new VRCForgeToolDescriptor(type, handler, attribute, parameters);
-                    if (result.ContainsKey(descriptor.Name))
-                    {
-                        throw new InvalidOperationException("Duplicate VRCForge tool name: " + descriptor.Name);
-                    }
-                    result.Add(descriptor.Name, descriptor);
                 }
             }
             return new VRCForgeToolRegistry(result, excluded);

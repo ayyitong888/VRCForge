@@ -20,6 +20,7 @@ from scene_asset_duplicate import (
     compute_preview_digest,
     validate_apply_result,
 )
+from test_unity_mcp_core_policy import _declared_core_commands
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
 
 
@@ -258,9 +259,6 @@ def test_core_uses_asset_database_single_open_exact_readback_and_owned_rollback(
 
 def test_core_contract_gateway_and_package_manifest_register_scene_duplicate() -> None:
     root = Path(__file__).resolve().parents[1]
-    contract = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(
-        encoding="utf-8"
-    )
     server = (root / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(
         encoding="utf-8"
     )
@@ -276,9 +274,10 @@ def test_core_contract_gateway_and_package_manifest_register_scene_duplicate() -
 
     internal_reads = {"vrc_capture_scan_scope", "vrc_validate_scan_scope"}
     assert internal_reads.isdisjoint(EXPECTED_TOOL_NAMES)
-    assert all(f'{{ "{name}",' in contract for name in internal_reads)
-    assert f"internal const int ToolCount = {EXPECTED_TOOL_COUNT + len(internal_reads)};" in contract
-    assert '{ "vrc_duplicate_scene_asset", "VRCForge.Editor.SceneAssetDuplicateTool" }' in contract
+    commands = _declared_core_commands()
+    assert internal_reads <= commands.keys()
+    assert len(commands) == EXPECTED_TOOL_COUNT + len(internal_reads)
+    assert commands["vrc_duplicate_scene_asset"] == ("VRCForge.Editor.SceneAssetDuplicateTool", "RequiresApproval")
     assert '"vrc_duplicate_scene_asset",' in server
     assert '"vrcforge_preview_scene_asset_duplicate"' in dashboard
     assert '"vrcforge_duplicate_scene_asset"' in dashboard

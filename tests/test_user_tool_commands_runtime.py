@@ -35,6 +35,11 @@ using VRCForge.Core.MCP;
 namespace UnityEngine { public static class Application { public static string dataPath; } }
 
 namespace VRCForge.Editor {
+    [VRCForgeCommand("vrc_get_property", Access = VRCForgeCommandAccess.ReadOnly)]
+    public static class RegisteredTestRepairTarget {
+        public static object HandleCommand(JObject parameters) => new JObject();
+    }
+
     [VRCForgeCommand("user.echo", Summary = "echo")]
     public static class UserEchoTool {
         public const string VRCForgeUserToolPackageId = "com.example.user";

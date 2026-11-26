@@ -16,9 +16,6 @@ from stage1_atomic_writes import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = (ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(
-    encoding="utf-8-sig"
-)
 
 
 STAGE1_PUBLIC_TOOLS = {
@@ -50,8 +47,11 @@ def test_stage1_tools_are_registered_once_in_the_existing_lazy_tree() -> None:
 
 def test_stage1_core_contract_contains_real_handlers() -> None:
     assert STAGE1_CORE_TOOLS.keys() <= unity_mcp_tool_contract.EXPECTED_TOOL_NAMES
+    from test_unity_mcp_core_policy import _declared_core_commands
+
+    declarations = _declared_core_commands()
     for tool_name, type_name in STAGE1_CORE_TOOLS.items():
-        assert f'{{ "{tool_name}", "{type_name}" }}' in CONTRACT
+        assert declarations[tool_name] == (type_name, "RequiresApproval")
 
     for relative in (
         "Assets/VRCForge/Editor/Stage1SceneTools.cs",

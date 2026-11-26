@@ -15,6 +15,46 @@ using VRCForge.Editor;
 
 namespace VRCForge.Tests.EditMode
 {
+    public sealed class CoreStartupEditModeTests
+    {
+        [Test]
+        public void CoreCatalogueUsesOwnedDeclarationsAndReportsLiveCount()
+        {
+            VRCForgeMcpCoreServer.Start();
+            Assert.That(VRCForgeMcpCoreServer.IsReady, Is.True);
+            var server = typeof(VRCForgeMcpCoreServer);
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var catalogue = (JObject)server.GetMethod("ToolsListResult", flags)
+                .Invoke(null, new object[] { true, "execution" });
+            var rows = (JArray)catalogue["tools"];
+            var declarations = server.Assembly.GetTypes().Select(type => new
+            {
+                Type = type,
+                Command = (VRCForgeCommandAttribute)Attribute.GetCustomAttribute(
+                    type, typeof(VRCForgeCommandAttribute), false),
+            }).Where(item => item.Command != null && item.Command.IsDiscoverable).ToArray();
+            var registered = declarations.Where(item => item.Type.Name != "Section10BrokenCommand").ToArray();
+            Assert.That(rows.Select(row => (string)row["name"]),
+                Is.EquivalentTo(registered.Select(item => item.Command.ToolId)));
+            foreach (var item in registered)
+            {
+                var row = rows.Single(candidate => (string)candidate["name"] == item.Command.ToolId);
+                Assert.That((bool?)row["annotations"]["readOnlyHint"] == true,
+                    Is.EqualTo(item.Command.Access == VRCForgeCommandAccess.ReadOnly), item.Command.ToolId);
+            }
+            var info = (JObject)server.GetMethod("CoreInfoResult", flags).Invoke(null, null);
+            Assert.That((int)info["toolCount"], Is.EqualTo(rows.Count));
+            Assert.That(rows.Any(row => (string)row["name"] == "section10_external_command"), Is.False);
+        }
+    }
+
+    [VRCForgeCommand("section10_external_command")]
+    public static class Section10ExternalCommand
+    {
+        public static object HandleCommand(JObject args) => throw new InvalidOperationException("External command");
+    }
+
     public sealed class SceneMutationJournalEditModeTests
     {
         private string _tempAssetDir;

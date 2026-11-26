@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from test_unity_mcp_core_policy import _declared_core_commands
+
 import re
 
 
@@ -96,11 +98,10 @@ def test_tool_is_in_the_exact_supervised_core_contract_and_preview_lane() -> Non
     from unity_mcp_tool_contract import TOOL_CONTRACT_VERSION, EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, SCAN_SCOPE_TOOL_NAMES
 
     assert re.search(r'internal const string ToolContractVersion = "[0-9]+";', contract)
-    assert re.search(r"internal const int ToolCount = (?:9[5-9]|[1-9][0-9]{2,});", contract)
-    assert '{ "vrc_revert_removed_component", "VRCForge.Editor.RevertRemovedComponentTool" }' in contract
+    assert _declared_core_commands()["vrc_revert_removed_component"] == ("VRCForge.Editor.RevertRemovedComponentTool", "RequiresApproval")
     preview_block = server[server.index("PreviewTools =") : server.index("SafetyControlTools =")]
     assert '"vrc_revert_removed_component"' in preview_block
     assert f'ToolContractVersion = "{TOOL_CONTRACT_VERSION}";' in contract
-    assert f"ToolCount = {len(EXPECTED_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES)};" in contract
+    assert set(_declared_core_commands()) == EXPECTED_TOOL_NAMES | SCAN_SCOPE_TOOL_NAMES
     assert len(EXPECTED_TOOL_NAMES) == EXPECTED_TOOL_COUNT
     assert "vrc_revert_removed_component" in EXPECTED_TOOL_NAMES

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from test_unity_mcp_core_policy import _declared_core_commands
+
 import re
 from pathlib import Path
 
@@ -27,8 +29,8 @@ def test_avatar_reference_diagnostics_are_an_exact_read_only_planning_tool() -> 
     assert name in EXPECTED_TOOL_NAMES
     assert name in READ_ONLY_TOOL_NAMES
     assert name in PLANNING_TOOL_NAMES
-    assert EXPECTED_TOOL_COUNT == 103
-    assert re.search(rf'\{{ "{name}", "VRCForge\.Editor\.UnityAvatarReferenceDiagnostics" \}}', contract)
+    assert EXPECTED_TOOL_COUNT == len(EXPECTED_TOOL_NAMES)
+    assert _declared_core_commands()[name] == ("VRCForge.Editor.UnityAvatarReferenceDiagnostics", "ReadOnly")
     assert is_direct_read_call(name, {"avatarPath": "Avatar"})
     assert schema["required"] == ["avatarPath"]
     assert schema["additionalProperties"] is False
