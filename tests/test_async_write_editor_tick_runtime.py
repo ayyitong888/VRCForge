@@ -33,6 +33,9 @@ static class UnityAsyncJobRegistry {
  public static void MarkRunning(string id) { Snapshot["status"]="running"; }
  public static void CompleteMcpWrite(string id,JObject result) { Snapshot["status"]="done"; Snapshot["result"]=result; }
  public static void MarkMcpWriteUnknown(string id,string error) { throw new Exception(error); }
+ public static void AttachMcpWriteRestoreWarning(JObject result) {
+     throw new InvalidOperationException("The asynchronous submission used a synchronous receipt.");
+ }
 }
 class Probe {
  static bool SimulateIsCompilingForTesting;
@@ -55,7 +58,7 @@ class Probe {
  static void Check(bool value,string label) { Console.WriteLine((value?"PASS ":"FAIL ")+label);if(!value)failures++; }
  static int Main() {
    EnsureInvocationPumpRegistered();
-   var pending=new PendingInvocation { ToolName="write",Arguments=new JObject(),ExecutionContext=new JObject(),AsyncWrite=true,Modern=true,ExecutionId="exec" };
+   var pending=new PendingInvocation { ToolName="write",Arguments=new JObject(),ExecutionContext=new JObject(),Lane=InvocationLane.ApprovedWrite,AsyncWrite=true,Modern=true,ExecutionId="exec" };
    PendingInvocations.Enqueue(pending);
    EditorApplication.Tick();
    Check(calls==0 && (string)UnityAsyncJobRegistry.Snapshot["status"]=="queued","first editor tick acknowledges without executing");
