@@ -6,6 +6,7 @@ import type { AgentDesktopAction, AgentProgress, WorkspaceDiffSummary } from "..
 import type { ProjectType } from "../../lib/chat-types";
 import { runtimeAuthorizationLabelKey, runtimeAuthorizationMessageKey, type RuntimeAuthorizationStatus } from "../../lib/runtime-authorization-status";
 import { cn } from "../../lib/utils";
+import { InlineAlert } from "../ui/inline-alert";
 import { AgentTodoPanel } from "./agent-todo-panel";
 import { CoreVersionNotice } from "./core-version-notice";
 import { RuntimeAttentionRows, RuntimeInfoRow, StatusDot, type RuntimeAttentionRowsProps } from "./runtime-sidebar-ui";
@@ -134,7 +135,7 @@ export function RightRuntimeSidebar({
       </div>
 
       {workspaceProjectType === "unity" && unityRefreshError && !loadingUnityStatus ? (
-        <p role="alert" className="px-3 pt-2 text-xs text-muted-foreground" data-unity-refresh-error>{unityRefreshError}</p>
+        <InlineAlert tone="error" className="mx-3 mt-2" data-unity-refresh-error>{unityRefreshError}</InlineAlert>
       ) : null}
       <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto px-3 py-3">
         <RuntimePendingItems items={pendingItems} />

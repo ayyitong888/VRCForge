@@ -16,6 +16,7 @@ import { Button } from "../ui/button";
 import { SkillPackageManagerPanel } from "./skill-package-manager-panel";
 import { AppSelect } from "../ui/app-select";
 import { Checkbox } from "../ui/checkbox";
+import { EmptyState } from "../ui/empty-state";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 
@@ -248,7 +249,7 @@ export function SkillsWorkspace({
           </div>
           <div className="max-h-[calc(100vh-230px)] space-y-2 overflow-auto pr-1">
             {groupedSkills.length === 0 ? (
-              <div className="px-3 py-4 text-xs text-muted-foreground">{i18n.t("skills.noMatch")}</div>
+              <EmptyState icon={Search}>{i18n.t("skills.noMatch")}</EmptyState>
             ) : null}
             {groupedSkills.map((group) => {
               const collapsed = Boolean(collapsedGroups[group.domain]) && !query;

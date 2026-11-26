@@ -7,6 +7,8 @@ import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
+import { EmptyState } from "../ui/empty-state";
+import { InlineAlert } from "../ui/inline-alert";
 import { OutputBlock } from "../ui/output-block";
 
 export type AdjustmentCheckpointPreview = AgentCheckpointPreview & { adjustmentCheckpoint?: AdjustmentCheckpoint };
@@ -96,9 +98,9 @@ export function CheckpointWorkspace({
             </div>
             <div className="max-h-[24vh] space-y-2 overflow-auto pr-1">
               {interruptedRecoveries.length === 0 ? (
-                <div className="rounded-lg bg-muted/35 px-3 py-5 text-center text-xs text-muted-foreground">
+                <EmptyState icon={Archive}>
                   {i18n.t("checkpoint.noInterruptedWrites")}
-                </div>
+                </EmptyState>
               ) : null}
               {interruptedRecoveries.map((recovery) => {
                 const busy =
@@ -217,9 +219,9 @@ export function CheckpointWorkspace({
           <section className="mt-4 min-w-0">
             <div className="max-h-[34vh] space-y-2 overflow-auto pr-1">
               {checkpoints.length === 0 ? (
-                <div className="rounded-lg bg-muted/35 px-3 py-6 text-center text-xs text-muted-foreground">
+                <EmptyState icon={Archive}>
                   {i18n.t("checkpoint.noCheckpoints")}
-                </div>
+                </EmptyState>
               ) : null}
               {checkpoints.map((checkpoint) => (
                 <button
@@ -295,9 +297,9 @@ export function CheckpointWorkspace({
             </div>
             <div className="max-h-[40vh] space-y-2 overflow-auto pr-1">
               {adjustmentCheckpoints.length === 0 ? (
-                <div className="rounded-lg bg-muted/35 px-3 py-6 text-center text-xs text-muted-foreground">
+                <EmptyState icon={Archive}>
                   {i18n.t("checkpoint.noAdjustments")}
-                </div>
+                </EmptyState>
               ) : null}
               {adjustmentCheckpoints.map((checkpoint) => {
                 const slots = checkpoint.selectedSlots || (checkpoint.selectionSlot ? [checkpoint.selectionSlot] : []);
@@ -507,7 +509,7 @@ export function CheckpointWorkspace({
                     ) : null}
                   </div>
                 ) : null}
-                {preview.error ? <p role="alert" className="break-words text-sm text-destructive">{preview.error}</p> : null}
+                {preview.error ? <InlineAlert tone="error">{preview.error}</InlineAlert> : null}
                 <CheckpointScope preview={preview} />
                 {preview.checkpoint ? (
                   <details className="min-w-0 border-t border-border pt-2">
@@ -586,10 +588,10 @@ export function CheckpointWorkspace({
             )}
           </section> : null}
           {!recoveryPreview && !preview && !adjustmentPreview ? (
-            <section className="min-w-0 rounded-xl border border-dashed border-border bg-card px-5 py-7" data-vrcforge-checkpoint-detail>
-              <h2 className="text-sm font-semibold">{i18n.t("checkpoint.restorePreview")}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">{i18n.t("checkpoint.previewGuide")}</p>
-            </section>
+            <EmptyState icon={History} data-vrcforge-checkpoint-detail>
+              <h2 className="font-semibold text-foreground">{i18n.t("checkpoint.restorePreview")}</h2>
+              <p className="mt-1">{i18n.t("checkpoint.previewGuide")}</p>
+            </EmptyState>
           ) : null}
         </div>
       </div>

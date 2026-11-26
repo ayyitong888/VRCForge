@@ -7,6 +7,8 @@ import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
+import { EmptyState } from "../ui/empty-state";
+import { InlineAlert } from "../ui/inline-alert";
 import { OutputBlock } from "../ui/output-block";
 
 const doctorPriority: Record<string, number> = { error: 0, warning: 1, unknown: 2 };
@@ -94,15 +96,9 @@ export function DoctorWorkspace({
           ) : null}
           <div className="mt-5 space-y-3">
             {message ? (
-              <p
-                role="status"
-                className={cn(
-                  "min-w-0 whitespace-pre-wrap break-words text-sm leading-6 [overflow-wrap:anywhere]",
-                  messageTone === "danger" ? "text-destructive" : messageTone === "warn" ? "text-amber-800 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300",
-                )}
-              >
+              <InlineAlert tone={messageTone === "danger" ? "error" : messageTone === "warn" ? "warning" : "info"} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
                 {message}
-              </p>
+              </InlineAlert>
             ) : null}
             <div className="flex flex-wrap justify-end gap-2">
               <Button type="button" variant="outline" onClick={onOpenSettings}>
@@ -213,11 +209,10 @@ export function DoctorWorkspace({
         ) : null}
 
         <div className="grid gap-6">
-          {checks.length === 0 ? (
-            <div className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground shadow-panel">
-              {loading ? t("doctor.running") : t("doctor.noResults")}
-            </div>
-          ) : null}
+          {checks.length === 0 ? loading
+            ? <InlineAlert tone="info">{t("doctor.running")}</InlineAlert>
+            : <EmptyState icon={Wrench}>{t("doctor.noResults")}</EmptyState>
+            : null}
           {groupedChecks.map((group) => (
             <section key={group.id || group.name} className="grid gap-3">
               <div className="flex min-w-0 items-center gap-2 px-1">

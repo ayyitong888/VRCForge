@@ -7,6 +7,7 @@ import { resolveContextLimit } from "../../lib/context-compaction";
 import { providerCapabilities, providerNeedsApiKey } from "../../lib/provider-ui";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { InlineAlert } from "../ui/inline-alert";
 import { AppSelect } from "../ui/app-select";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
@@ -345,11 +346,9 @@ export function ProviderSetup({
                 ...supportedReasoningVariants.map((variant) => ({ value: variant.key, label: i18n.t(variant.displayKey) })),
               ]}
             />
-            <div className={`mt-1.5 text-xs ${hasUnsupportedReasoningVariant ? "text-destructive/80" : "text-muted-foreground"}`}>
-              {hasUnsupportedReasoningVariant
-                ? i18n.t("provider.reasoningUnsupportedHint")
-                : i18n.t("provider.reasoningEffortHint")}
-            </div>
+            {hasUnsupportedReasoningVariant
+              ? <InlineAlert tone="warning" className="mt-1.5">{i18n.t("provider.reasoningUnsupportedHint")}</InlineAlert>
+              : <div className="mt-1.5 text-xs text-muted-foreground">{i18n.t("provider.reasoningEffortHint")}</div>}
           </SettingsFieldLabel>
         ) : null}
       </div>

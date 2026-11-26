@@ -1,10 +1,11 @@
-import { AlertTriangle, Loader2, Moon, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Sun } from "lucide-react";
+import { Loader2, Moon, PanelLeft, PanelLeftClose, PanelRight, PanelRightClose, Sun } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ActiveView } from "../../lib/app-view";
 import type { ThemeMode } from "../../lib/app-preferences";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { HoverScrollText } from "../ui/hover-scroll-text";
+import { InlineAlert } from "../ui/inline-alert";
 
 export function WorkspaceHeader({
   hideWindowHeader = false,
@@ -141,60 +142,56 @@ export function WorkspaceHeader({
 
       {hasStartupIssue || showDoctorStartupPrompt ? (
         <div className="mx-auto mt-3 w-full max-w-4xl px-4">
-          <div
-            role={hasStartupIssue ? "alert" : "status"}
-            className={hasStartupIssue
-              ? "flex min-w-0 items-center gap-3 rounded-md border border-destructive/15 bg-destructive/5 px-3 py-2 text-xs text-destructive"
-              : "flex min-w-0 items-center gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-100"}
+          <InlineAlert
+            tone={hasStartupIssue ? "error" : "warning"}
+            action={<>
+              {activeView !== "doctor" && <Button variant="outline" size="xs" onClick={onOpenDoctor} disabled={loadingDoctor}>
+                {t("sidebar.doctor")}
+              </Button>}
+              <Button variant="ghost" size="xs" onClick={onRetryStartupOrHealth} disabled={loading}>
+                {loading ? t("doctor.retrying") : t("doctor.retry")}
+              </Button>
+              {!hasStartupIssue && <Button variant="ghost" size="xs" onClick={onDismissDoctorPrompt}>
+                {t("common.dismiss")}
+              </Button>}
+            </>}
           >
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="space-y-0.5">
               <div className="font-medium">{hasStartupIssue ? t("header.startupIssueDetected") : t("header.envNeedsAttention")}</div>
               <div className="break-words">
                 {hasStartupIssue ? t("header.startupIssueDesc") : t("header.envNeedsAttentionDesc", { errors: healthErrors, warnings: healthWarnings })}
               </div>
               {hasStartupIssue && developerOptionsEnabled ? <div className="break-words">{startupIssue}</div> : null}
             </div>
-            {activeView !== "doctor" && <Button variant="outline" size="xs" className="shrink-0" onClick={onOpenDoctor} disabled={loadingDoctor}>
-              {t("sidebar.doctor")}
-            </Button>}
-            <Button variant="ghost" size="xs" className="shrink-0" onClick={onRetryStartupOrHealth} disabled={loading}>
-              {loading ? t("doctor.retrying") : t("doctor.retry")}
-            </Button>
-            {!hasStartupIssue && <Button variant="ghost" size="xs" className="shrink-0" onClick={onDismissDoctorPrompt}>
-              {t("common.dismiss")}
-            </Button>}
-          </div>
+          </InlineAlert>
         </div>
       ) : null}
 
       {showErrorBanner ? (
         <div className="mx-auto mt-3 w-full max-w-4xl px-4">
-          <div className="flex items-center gap-3 px-3 py-1 text-xs text-muted-foreground" role="alert" data-workspace-error>
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="break-words">{error}</span>
-            {onDismissError && <Button variant="ghost" size="xs" className="ml-auto shrink-0" onClick={onDismissError}>
+          <InlineAlert tone="error" data-workspace-error
+            action={onDismissError && <Button variant="ghost" size="xs" onClick={onDismissError}>
               {t("common.dismiss")}
-            </Button>}
-          </div>
+            </Button>}>
+            {error}
+          </InlineAlert>
         </div>
       ) : null}
 
       {showChatStorageError ? (
         <div className="mx-auto mt-3 w-full max-w-4xl px-4">
-          <div className="flex items-center gap-3 rounded-md border border-destructive/15 bg-destructive/5 px-3 py-2 text-xs text-destructive/75" role="alert" data-workspace-chat-storage-error>
-            <span className="break-words">{chatStorageError}</span>
-            {(chatStorageNeedsDoctor ? activeView !== "doctor" : onRetryChatStorage) ? (
+          <InlineAlert tone="error" data-workspace-chat-storage-error
+            action={(chatStorageNeedsDoctor ? activeView !== "doctor" : onRetryChatStorage) ? (
               <Button
                 variant="ghost"
                 size="xs"
-                className="ml-auto shrink-0 text-destructive/80 hover:bg-destructive/10"
                 onClick={chatStorageNeedsDoctor ? onOpenDoctor : onRetryChatStorage}
               >
                 {t(chatStorageNeedsDoctor ? "sidebar.doctor" : "doctor.retry")}
               </Button>
-            ) : null}
-          </div>
+            ) : null}>
+            {chatStorageError}
+          </InlineAlert>
         </div>
       ) : null}
     </>
