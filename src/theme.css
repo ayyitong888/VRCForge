@@ -81,7 +81,7 @@
   }
 
   :root {
-    --background: 0 0% 98%;
+    --background: 210 40% 98%;
     --foreground: 223 26% 13%;
     --card: 0 0% 100%;
     --card-foreground: 223 26% 13%;
@@ -103,7 +103,7 @@
 
   html[data-theme="dark"],
   .dark {
-    --background: 228 24% 9%;
+    --background: 218.18 26.83% 8.04%;
     --foreground: 220 35% 96%;
     --card: 229 22% 13%;
     --card-foreground: 220 35% 96%;

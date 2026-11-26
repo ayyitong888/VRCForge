@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+const appTheme = await readFile(new URL("../src/theme.css", import.meta.url), "utf8");
 const url = "http://vrcforge-startup-fixture.test/";
 const browser = await chromium.launch({
   headless: true,
@@ -38,7 +39,32 @@ try {
     }, "the first document suppresses desktop browser controls while leaving the app context action reachable");
     await page.close();
   }
-  console.log("startup browser controls are suppressed in the app before any React code loads");
+  for (const [mode, customization, expected] of [
+    ["light", {}, "rgb(248, 250, 252)"],
+    ["dark", {}, "rgb(15, 19, 26)"],
+    ["dark", { palette: "sakura" }],
+    ["light", { palette: "forest" }],
+    ["dark", { palette: "custom", surfaceColor: "#663399" }],
+  ]) {
+    const page = await browser.newPage({ colorScheme: mode === "dark" ? "light" : "dark" });
+    await page.route("**/*", route => route.request().url() === url
+      ? route.fulfill({ contentType: "text/html", body: html })
+      : route.abort());
+    await page.addInitScript(({ mode, customization }) => {
+      localStorage.setItem("vrcforge_theme", mode);
+      localStorage.setItem("vrcforge_theme_customization", JSON.stringify(customization));
+    }, { mode, customization });
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    const shell = page.locator("main[data-vrcforge-startup-shell]");
+    const readBackground = () => shell.evaluate(element => getComputedStyle(element).backgroundColor);
+    assert.equal(await page.locator("html").getAttribute("data-theme"), mode);
+    const first = await readBackground();
+    if (expected) assert.equal(first, expected);
+    await page.addStyleTag({ content: appTheme });
+    assert.equal(await readBackground(), first, "the loaded app palette matches the first paint");
+    await page.close();
+  }
+  console.log("startup browser controls and saved light, dark, and custom palette first paint passed");
 } finally {
   await browser.close();
 }

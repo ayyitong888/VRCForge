@@ -5,6 +5,50 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VRCForge</title>
     <script>
+      (function applyStartupTheme() {
+        const root = document.documentElement;
+        let mode = "light";
+        let settings;
+        try {
+          if (localStorage.getItem("vrcforge_theme") === "dark") mode = "dark";
+          settings = JSON.parse(localStorage.getItem("vrcforge_theme_customization") || "{}");
+        } catch {
+          // Keep the saved mode when only the palette is unavailable.
+        }
+        root.dataset.theme = mode;
+        root.classList.toggle("dark", mode === "dark");
+
+        const palettes = {
+          default: ["210 40% 98%", "218.18 26.83% 8.04%"],
+          ocean: ["194 55% 98%", "202 34% 8%"],
+          violet: ["260 50% 98%", "262 27% 9%"],
+          sakura: ["345 65% 98%", "338 27% 9%"],
+          forest: ["150 45% 98%", "154 27% 8%"],
+          sunset: ["32 70% 98%", "24 31% 8%"],
+        };
+        const palette = settings?.palette;
+        if (Object.hasOwn(palettes, palette) && palette !== "default") root.dataset.vrcforgePalette = palette;
+        let background = (Object.hasOwn(palettes, palette) ? palettes[palette] : palettes.default)[mode === "dark" ? 1 : 0];
+        const surface = palette === "custom" && /^#[\da-f]{6}$/i.test(settings?.surfaceColor) ? settings.surfaceColor : "";
+        if (surface) {
+          const [red, green, blue] = surface.slice(1).match(/../g).map(channel => parseInt(channel, 16) / 255);
+          const high = Math.max(red, green, blue);
+          const low = Math.min(red, green, blue);
+          const delta = high - low;
+          const lightness = (high + low) / 2;
+          const hue = delta ? ((high === red ? (green - blue) / delta : high === green ? (blue - red) / delta + 2 : (red - green) / delta + 4) * 60 + 360) % 360 : 0;
+          const saturation = delta ? 100 * delta / (1 - Math.abs(2 * lightness - 1)) : 0;
+          const surfaceSaturation = saturation < 3 ? 0 : Math.min(50, Math.max(10, saturation));
+          const muted = surfaceSaturation ? Math.max(8, surfaceSaturation * 0.55) : 0;
+          root.dataset.vrcforgePalette = "custom";
+          root.dataset.vrcforgeCustomSurfaces = "active";
+          root.style.setProperty("--vrcforge-custom-surface-h", hue.toFixed(1));
+          root.style.setProperty("--vrcforge-custom-surface-s", surfaceSaturation.toFixed(1) + "%");
+          root.style.setProperty("--vrcforge-custom-surface-muted-s", muted.toFixed(1) + "%");
+          background = mode === "dark" ? `${hue.toFixed(1)} ${muted.toFixed(1)}% 9%` : `${hue.toFixed(1)} ${surfaceSaturation.toFixed(1)}% 98%`;
+        }
+        root.style.setProperty("--startup-background", background);
+      })();
       if ("__TAURI_INTERNALS__" in window) {
         // WebView2 context settings apply on the next navigation. The app owns
         // the first document's menu too, including before React mounts.
@@ -20,14 +64,29 @@
     <link rel="preload" as="image" href="/vrcforge-startup-registered-ink.webp" />
     <link rel="preload" as="image" href="/vrcforge-startup-portrait.webp" />
     <style>
-      html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #f5f6f8; }
+      :root {
+        --startup-background: 210 40% 98%;
+        --startup-card: 0 0% 100%;
+        --startup-foreground: 223 26% 13%;
+        --startup-border: 220 13% 91%;
+        color-scheme: light;
+      }
+      :root[data-theme="dark"] {
+        --startup-background: 218.18 26.83% 8.04%;
+        --startup-card: 229 22% 13%;
+        --startup-foreground: 220 35% 96%;
+        --startup-border: 224 16% 26%;
+        color-scheme: dark;
+      }
+      html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+      html { background: hsl(var(--background, var(--startup-background))); }
       main[data-vrcforge-startup-shell] {
         --startup-duration: 3550ms;
         position: fixed;
         inset: 0;
         z-index: 1000;
         overflow: hidden;
-        background: #fffafd;
+        background: hsl(var(--background, var(--startup-background)));
         animation: startup-camera var(--startup-duration) linear both;
         animation-play-state: paused;
       }
@@ -48,7 +107,7 @@
         position: absolute;
         inset: auto 1.5rem 1.25rem;
         margin: 0;
-        color: #654758;
+        color: hsl(var(--foreground, var(--startup-foreground)));
         text-align: center;
         font: 500 .8125rem/1.4 system-ui, sans-serif;
       }
@@ -56,7 +115,7 @@
         padding: .35rem .75rem;
         width: fit-content;
         margin-inline: auto;
-        background: #fffafd;
+        background: hsl(var(--card, var(--startup-card)));
         border-radius: .35rem;
       }
       .startup-failure {
@@ -66,21 +125,18 @@
         width: min(28rem, calc(100% - 3rem));
         padding: 1.5rem;
         box-sizing: border-box;
-        color: #372b34;
-        background: #fff;
-        border: 1px solid #eadce5;
+        color: hsl(var(--foreground, var(--startup-foreground)));
+        background: hsl(var(--card, var(--startup-card)));
+        border: 1px solid hsl(var(--border, var(--startup-border)));
         border-radius: .8rem;
         font: .875rem/1.5 system-ui, sans-serif;
       }
       [data-startup-phase="error"] .startup-sketch { visibility: hidden; }
       .startup-failure h1 { margin: 0; font-size: 1.1rem; }
       .startup-failure pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9rem; overflow: auto; }
-      .startup-failure button { padding: .4rem .85rem; border-radius: .35rem; border: 1px solid #785164; color: #fff; background: #785164; cursor: pointer; }
+      .startup-failure button { padding: .4rem .85rem; border-radius: .35rem; border: 1px solid hsl(var(--border, var(--startup-border))); color: inherit; background: hsl(var(--background, var(--startup-background))); cursor: pointer; }
       @media (prefers-reduced-motion: reduce) {
         main[data-vrcforge-startup-shell] { animation: none; }
-      }
-      @media (prefers-color-scheme: dark) {
-        html, body, #root { background: #111827; }
       }
     </style>
   </head>

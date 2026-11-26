@@ -34,6 +34,7 @@ export function dismissStartupSplash(): void {
   splash = undefined;
   document.querySelector("main[data-vrcforge-startup-shell]")?.remove();
   document.getElementById("root")?.removeAttribute("inert");
+  document.documentElement.style.removeProperty("--startup-background");
 }
 
 // The main stylesheet, React or the locale bundle may have failed to load.
