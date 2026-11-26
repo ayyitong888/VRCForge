@@ -624,6 +624,9 @@ def native_success_receipt(step: Mapping[str, Any]) -> dict[str, Any]:
     for key in ("references", "referencesTruncated", "readbackEvidence", "readback", "changed"):
         if key in outcome:
             fields[key] = deepcopy(outcome[key])
+    data = outcome.get("data")
+    if isinstance(data, Mapping) and data.get("journalWarnings"):
+        fields["journalWarnings"] = deepcopy(data["journalWarnings"])
     return fields
 
 
@@ -878,6 +881,12 @@ def normalize_agent_tool_result(
             bounded = _bounded_value(candidate)
             data = bounded if isinstance(bounded, dict) else {}
             break
+    if write:
+        for view in views:
+            warnings = view.get("journalWarnings")
+            if isinstance(warnings, list) and warnings:
+                data["journalWarnings"] = [_receipt_text(note, None) for note in warnings if isinstance(note, str)]
+                break
 
     result: dict[str, Any] = {}
     if status == "rollback_failed":

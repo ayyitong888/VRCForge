@@ -17,6 +17,31 @@ from runtime_planner_service import (
 )
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_unity_write_journal_warning_survives_app_and_external_receipts(monkeypatch, failure):
+    import dashboard_server
+    from test_parameter_bit_packing import apply_payload, bind_authoritative_preview, preview_payload, wrapper
+
+    args, _ = bind_authoritative_preview(wrapper(), preview_payload())
+    notice = "Some previous write receipts could not be restored."
+    result = {"success": True, "journalWarnings": [notice], "data": apply_payload(args["arguments"])}
+    if failure:
+        result.update(success=False, code="test_write_failed", error="test write did not run",
+                      data={"mutationStarted": False, "commitState": "not_started"})
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: None)
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs: dashboard_server.McpResult(
+        exit_code=int(failure), stdout="", stderr="",
+        payload={"structuredContent": result, "isError": failure},
+    ))
+    receipt = dashboard_server.unity_mcp_write_sync(args)
+    assert receipt["ok"] is not failure, receipt
+    status = "not_executed" if failure else "pending"
+    for surface in ("internal", "external"):
+        outcome = normalize_agent_tool_result(receipt, fallback_summary="write", write=True, surface=surface)
+        assert outcome["status"] == status, outcome
+        assert outcome["data"]["journalWarnings"] == [notice]
+
+
 def test_legacy_component_restore_carries_partial_and_order_guidance():
     from external_tool_result_contract import receipt_operation_status
 

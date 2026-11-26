@@ -22684,14 +22684,20 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
         arguments,
         preserve_tool_error=True,
     )
+    payload = extract_tool_result_payload(result)
+    envelope = result.payload if isinstance(result.payload, dict) else {}
+    structured = envelope.get("structuredContent")
+    warning_source = structured if isinstance(structured, dict) else payload
+    journal_warnings = warning_source.get("journalWarnings") if isinstance(warning_source, dict) else None
+    warning_fields = {"journalWarnings": journal_warnings} if isinstance(journal_warnings, list) and journal_warnings else {}
+    if warning_fields and isinstance(payload, dict) and "journalWarnings" in payload:
+        payload = dict(payload)
+        payload.pop("journalWarnings")
     scene_save = tool_name in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}
     if scene_save:
-        raw = extract_tool_result_payload(result)
-        if isinstance(raw, dict) and raw.get("status") == "partial" and raw.get("changed") is True:
-            return _scene_save_receipt(params, raw)
+        if isinstance(payload, dict) and payload.get("status") == "partial" and payload.get("changed") is True:
+            return {**_scene_save_receipt(params, payload), **warning_fields}
     if result.exit_code != 0:
-        payload = extract_tool_result_payload(result)
-        envelope = result.payload if isinstance(result.payload, dict) else {}
         if isinstance(payload, dict) and (
             envelope.get("isError") is True
             or payload.get("ok") is False
@@ -22711,6 +22717,7 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
             failure: dict[str, Any] = {
                 "ok": False,
                 "toolName": tool_name,
+                **warning_fields,
             }
             for key in ("schema", "operation", "failureLayer", "failurePhase"):
                 value = payload.get(key)
@@ -22767,6 +22774,7 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
             return {
                 "ok": False,
                 "toolName": tool_name,
+                **warning_fields,
                 "error": "The authoritative Unity write transport failed.",
                 "errorCode": "unity_tool_transport_failed",
                 "failureCause": _mcp_transport_failure_cause(result),
@@ -22781,12 +22789,12 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
         try:
             validated_payload = validate_authoritative_unity_write_result(
                 params,
-                extract_tool_result_payload(result),
+                payload,
             )
         except AuthoritativeUnityWriteError as exc:
-            return {"ok": False, "toolName": tool_name, "error": str(exc)}
+            return {"ok": False, "toolName": tool_name, "error": str(exc), **warning_fields}
         if scene_save and isinstance(validated_payload, dict) and isinstance(validated_payload.get("remainingDirtyAssets"), list):
-            return _scene_save_receipt(params, validated_payload)
+            return {**_scene_save_receipt(params, validated_payload), **warning_fields}
         if (
             tool_name == ASSET_SAVE_CORE_TOOL and isinstance(validated_payload, dict)
             and validated_payload.get("schema") == "vrcforge.asset_save.v1"
@@ -22800,12 +22808,14 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
         ):
             return {
                 **validated_payload, "toolName": tool_name, "result": serialize_result(result),
+                **warning_fields,
                 "readbackVerified": True,
                 "readback": {"assetPath": validated_payload["assetPath"], "dirty": False},
             }
         if strict_result:
             return {
                 **validated_unity_write_receipt_fields(validated_payload),
+                **warning_fields,
                 "ok": True,
                 "toolName": tool_name,
                 "result": {
@@ -22815,7 +22825,7 @@ def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
                     "payload": {"data": validated_payload},
                 },
             }
-    return {"ok": result.exit_code == 0, "toolName": tool_name, "result": serialize_result(result)}
+    return {"ok": result.exit_code == 0, "toolName": tool_name, "result": serialize_result(result), **warning_fields}
 
 
 def _scene_save_receipt(params, payload):
