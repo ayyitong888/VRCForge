@@ -11,7 +11,6 @@ allowed-tools:
   - vrcforge_read_text_file
   - vrcforge_list_avatars
   - vrcforge_list_execution_targets
-  - vrcforge_bind_execution_target
   - vrcforge_read_avatar_descriptor
   - vrcforge_scene_save
   - vrcforge_get_gameobject
@@ -110,7 +109,7 @@ support-files:
 
 ## 项目事实与用户意图
 
-每次领域调用携带用户选择工程的绝对 `projectPath`，保持同一场景、Avatar、ExecutionTarget 和 provenance。复用绑定入口返回的完整身份，不手抄 hash；遵循实际接口的身份和 readiness 契约。
+用 `vrcforge_list_execution_targets` 携带用户选择工程的绝对 `projectPath` 和 `scope: avatar`，从 `targets` 选出当前场景中头像 GlobalObjectId 一致的记录。后续调用以同一工程、场景和头像为准；工具接受 `executionTarget` 时就传返回的完整记录，其他调用使用各自 schema 的精确对象选择项。
 
 区分本地制作与 Build／上传目标。同步参数预算超限等 Build／上传问题应如实报告，但不能单独作为停止已获批准的本地创建或编辑的理由；不要擅自关闭同步、削减面捕或修改无关参数来消除它。用户要求 Build／上传时，再按相应检查结果判断是否可完成。实际工具错误、目标或批准方案不一致、待审批仍按原流程处理，不得绕过；未验证的上传或运行效果不得宣称通过。
 

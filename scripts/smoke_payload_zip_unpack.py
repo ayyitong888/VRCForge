@@ -22,7 +22,7 @@ REQUIRED_PAYLOAD_FILES = (
     "README.md",
     "USER_MANUAL.md",
     "DEPENDENCIES.md",
-    "installer/VRCForge_WebPayload.ps1",
+    "payload-integrity.json",
     "start_dashboard.cmd",
     "backend/vrcforge_backend.exe",
     "dashboard/index.html",

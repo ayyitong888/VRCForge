@@ -1,6 +1,6 @@
 [package]
 name = "vrcforge-setup"
-version = "1.11.2-rc"
+version = "1.12.0-next"
 edition = "2021"
 
 [build-dependencies]

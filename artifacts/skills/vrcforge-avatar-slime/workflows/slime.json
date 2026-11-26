@@ -38,7 +38,7 @@
       "tool": "vrcforge_scan_materials",
       "tools": [
         "vrcforge_list_avatars",
-        "vrcforge_bind_execution_target",
+        "vrcforge_list_execution_targets",
         "vrcforge_get_gameobject"
       ],
       "writes": false,

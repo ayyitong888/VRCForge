@@ -30,9 +30,11 @@ def test_recognition_is_separate_bounded_read_only_loop() -> None:
     assert loop["pageCursor"] == "independent_per_read_source"
     assert [stage["name"] for stage in loop["stages"]] == ["enter", "read", "analyze", "judge", "exit", "next"]
     assert set(loop["stages"][3]["outputs"]) == {"confirmed", "rejected", "undetermined"}
-    assert "prompts/get(identityLockUri, sessionContextUri)" in loop["identityReadiness"]["beforeDomainReads"]
-    assert loop["identityReadiness"]["requiredContextStatus"] == "ready_for_planning"
-    assert loop["identityReadiness"]["preserveFullExecutionTargetJson"] is True
+    target_read = loop["identityReadiness"]
+    assert target_read["beforeDomainReads"] == ["vrcforge_list_execution_targets"]
+    assert target_read["targetScope"] == "avatar" and target_read["selectFrom"] == "targets"
+    assert target_read["selectBy"] == "avatar.globalObjectId"
+    assert target_read["useFullExecutionTargetWhenAccepted"] is True
     assert loop["confirmationRequiresFxAndClipEvidence"] is True
     assert loop["scanWardrobeIsOptionalClue"] is True
     assert "先沿允许的只读路径继续识别" in guide

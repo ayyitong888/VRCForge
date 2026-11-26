@@ -23,13 +23,14 @@ def test_upload_budget_warning_does_not_block_approved_local_editing():
     assert "未验证的上传或运行效果不得宣称通过" in text
 
 
-def test_wardrobe_prompt_declares_identity_target_discovery_and_binding_tools():
+def test_wardrobe_prompt_uses_live_execution_target_discovery():
     skill_text = SKILL.read_text(encoding="utf-8")
     workflow_text = WORKFLOW_JSON.read_text(encoding="utf-8")
     assert "vrcforge_list_execution_targets" in skill_text
-    assert "vrcforge_bind_execution_target" in skill_text
+    assert "vrcforge_bind_execution_target" not in skill_text
     assert '"vrcforge_list_execution_targets"' in workflow_text
-    assert '"vrcforge_bind_execution_target"' in workflow_text
+    assert '"vrcforge_bind_execution_target"' not in workflow_text
+    assert "头像 GlobalObjectId 一致的记录" in skill_text
 
 
 def test_wardrobe_sequence_preserves_saved_clips_and_repairs_only_evidence_differences():

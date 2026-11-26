@@ -16,7 +16,7 @@
 
 ## 现有结构识别循环（只读）
 
-绑定用户选择的绝对 projectPath、场景和 Avatar，保留入口返回的 ExecutionTarget、资源身份与 provenance。不同接口的 readiness 要求以实际返回和说明为准。
+用 `vrcforge_list_execution_targets` 读取用户所选绝对 `projectPath` 下 `scope: avatar` 的 `targets`，按当前场景和头像 GlobalObjectId 选定一条记录。需要 `executionTarget` 的工具直接使用该记录，其他工具按各自 schema 传精确目标。对象变化后重新读目标。
 
 只维护当前问题相关的候选与未读页。页面 cursor 是读取位置，不是对象身份；引用发生变化时旧证据不能直接当作新证据。遇到局部缺失、环或不支持的数据，保留未决范围，不推出全局结论。需要时先沿允许的只读路径继续识别，不越权；证据仍不足时明确说明，不编造。
 

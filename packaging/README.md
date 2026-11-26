@@ -69,9 +69,7 @@ installation. uv is licensed `MIT OR Apache-2.0`; preserve:
 
 ## Commands
 
-The current source / target package is `1.9.1` (`v1.9.1`); `1.8.8` remains the latest published stable package recorded in this checkout until a newer publication is recorded. Check the [GitHub Releases page](https://github.com/ayyitong888/VRCForge/releases) for current publication status; do not infer publication from source or test status. The release manifest binds the desktop, backend and paired Core package to the release source commit. The v1.7.10 tag and Release remain
-available as release history. Check the GitHub Releases page before preparing
-any later build. The Avatar
+The current source / target package is `1.12.0-next` for local benchmarks. `1.11.1` remains the latest published stable package. Check the [GitHub Releases page](https://github.com/ayyitong888/VRCForge/releases) for publication status. The release manifest binds the desktop, backend and paired Core package to the release source commit. The Avatar
 Encryption / Anti-Rip addon remains a connector preview and is not bundled with
 the `v1.9.1` package. The public repo must not contain encryption
 implementation files; it may only expose connector/request interfaces for a
@@ -83,6 +81,10 @@ blocked for this feature.
 Do not describe implementation details in release notes; say only that the
 release includes Avatar Encryption / Anti-Rip connector request interfaces
 with approval, checkpoint, rollback, and proof gates.
+
+For a benchmark, the local build command takes `-Version 1.12.0-next`. The ZIP is available from local build output. `https://github.com/ayyitong888/VRCForge/releases/download/v1.12.0-next/VRCForge_Windows_x64_1.12.0-next.zip` illustrates the reserved publication path.
+
+Historical formal release command example:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_release.ps1 `

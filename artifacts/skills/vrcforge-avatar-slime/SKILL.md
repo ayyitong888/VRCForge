@@ -7,7 +7,7 @@ risk-level: high
 entrypoint-tool: vrcforge_list_avatars
 allowed-tools:
   - vrcforge_list_avatars
-  - vrcforge_bind_execution_target
+  - vrcforge_list_execution_targets
   - vrcforge_find_assets
   - vrcforge_get_asset_info
   - vrcforge_get_gameobject

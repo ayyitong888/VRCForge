@@ -57,22 +57,10 @@ def test_official_avatar_package_runtime_projection_preserves_declared_content(
         assert (target / relative).read_bytes() == (root / relative).read_bytes()
 
 
-class WardrobeReferencesRemovedBindingTool(AssertionError):
-    pass
-
-
 @pytest.mark.parametrize(
     "slug,package_id,title,read_only",
     [
-        pytest.param(
-            *case,
-            id=case[0],
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=WardrobeReferencesRemovedBindingTool,
-                reason="Wardrobe still lists the retired binding helper. Direct avatar and hierarchy reads remain available.",
-            ),
-        ) if case[0] == "vrcforge-avatar-wardrobe" else pytest.param(*case, id=case[0])
+        pytest.param(*case, id=case[0])
         for case in CASES
     ],
 )
@@ -163,9 +151,6 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
 
     allowed = set(skill["allowedTools"])
     missing = allowed - (internal_execution & external_execution)
-    if slug == "vrcforge-avatar-wardrobe" and missing == {"vrcforge_bind_execution_target"}:
-        assert {"vrcforge_list_avatars", "vrcforge_get_gameobject"} <= allowed - missing
-        raise WardrobeReferencesRemovedBindingTool(", ".join(sorted(missing)))
     assert not missing
 
 
@@ -174,7 +159,7 @@ def test_wardrobe_skill_preserves_capabilities_without_project_presets() -> None
     manifest = _json(root / "manifest.json")
     workflow = _json(root / manifest["entrypoints"]["workflow"])
     skill = parse_skill_markdown(root / "SKILL.md")
-    assert manifest["version"] == "1.1.36"
+    assert manifest["version"] == "1.1.37"
     assert {
         "vrcforge_setup_outfit", "vrcforge_add_wardrobe_outfit",
         "vrcforge_ensure_expression_parameter", "vrcforge_ensure_animator_state",

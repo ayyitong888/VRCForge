@@ -4,7 +4,7 @@
 
 ## 1. 确定范围，读正常状态
 
-- **工具与先读数据**：用 `vrcforge_list_avatars`、`vrcforge_bind_execution_target` 确定当前项目/场景/头像；已有有效绑定继续用。用 `vrcforge_scan_materials` 先取目录，再按实际 material IDs 取所需详情；`vrcforge_get_gameobject` 确认 Renderer、材质槽、对象显隐和共享引用。保存正常状态的材质、Shader、颜色/alpha、纹理变换、有效队列及用户已有外观。
+- **工具与先读数据**：用 `vrcforge_list_avatars` 和 `vrcforge_list_execution_targets` 确定当前项目、场景和头像，后者传绝对 `projectPath` 和 `scope: avatar`，从 `targets` 按头像 GlobalObjectId 选对象。用 `vrcforge_scan_materials` 先取目录，再按实际 material IDs 取所需详情；`vrcforge_get_gameobject` 确认 Renderer、材质槽、对象显隐和共享引用。保存正常状态的材质、Shader、颜色/alpha、纹理变换、有效队列及用户已有外观。
 - **怎样做**：从实际网格分出身体、头部皮肤、眼睫/口腔/备用表情、头发、耳和尾巴；只给用户要 Slime 化的表面建立正常/Slime 对应关系。不把服装、镜片或整个面部图集一起染色。
 - **起点与方向**：原正常状态就是恢复端点。透明度、颜色、部位与持续时间沿用已确认意图；缺少美术数值时可用 [参数试调表](parameter-tuning.md) 的有条件起点，不把某次头像路径或参数名当默认。
 - **完成怎么看**：每个要变的部位都能定位到具体 Renderer/slot；正常外观有完整恢复值，眼睛和面捕不在不明批量覆盖范围内。

@@ -845,6 +845,7 @@ def test_release_payload_bundles_public_docs_and_requires_all_license_notices() 
         "README.md",
         "USER_MANUAL.md",
         "DEPENDENCIES.md",
+        "payload-integrity.json",
         "VRCForge.png",
         "licenses/VRCForge-GPL-3.0.txt",
         "licenses/VRCForge-NOTICE.txt",

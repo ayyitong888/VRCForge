@@ -119,7 +119,7 @@
     "stages": [
       {
         "name": "enter",
-        "action": "bind_identity_resource_and_session_context",
+        "action": "read_current_execution_target",
         "readOnly": true
       },
       {
@@ -161,15 +161,11 @@
       "completeness"
     ],
     "identityReadiness": {
-      "beforeDomainReads": [
-        "bind",
-        "structuredContent.result.executionTarget",
-        "resources.identityLockUri",
-        "operationReceiptUri",
-        "prompts/get(identityLockUri, sessionContextUri)"
-      ],
-      "requiredContextStatus": "ready_for_planning",
-      "preserveFullExecutionTargetJson": true,
+      "beforeDomainReads": ["vrcforge_list_execution_targets"],
+      "targetScope": "avatar",
+      "selectFrom": "targets",
+      "selectBy": "avatar.globalObjectId",
+      "useFullExecutionTargetWhenAccepted": true,
       "preserveTargetAndProvenanceOnAlternative": true,
       "onReadRejection": "choose_allowed_read_alternative_preserving_target_and_provenance"
     },
@@ -386,7 +382,6 @@
       "tools": [
         "vrcforge_list_avatars",
         "vrcforge_list_execution_targets",
-        "vrcforge_bind_execution_target",
         "vrcforge_read_avatar_descriptor",
         "vrcforge_get_gameobject",
         "vrcforge_get_property",
@@ -414,7 +409,6 @@
       "tool": "vrcforge_list_avatars",
       "tools": [
         "vrcforge_list_execution_targets",
-        "vrcforge_bind_execution_target",
         "vrcforge_read_avatar_descriptor",
         "vrcforge_get_gameobject",
         "vrcforge_scan_wardrobe",
