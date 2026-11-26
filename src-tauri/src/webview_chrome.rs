@@ -1,5 +1,7 @@
 use tauri::WebviewWindow;
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Settings3, ICoreWebView2Settings5,
+};
 use windows_core::Interface;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -32,6 +34,10 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|webview| {
         let result = (|| unsafe {
             let settings = webview.controller().CoreWebView2()?.Settings()?;
+            settings.SetIsZoomControlEnabled(false)?;
+            if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
+                settings5.SetIsPinchZoomEnabled(false)?;
+            }
             // This preserves editing shortcuts such as Ctrl+A, Ctrl+Z and Ctrl+V.
             settings
                 .cast::<ICoreWebView2Settings3>()?
