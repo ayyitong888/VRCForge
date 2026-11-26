@@ -107,6 +107,23 @@ const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
   },
 };
 
+function scrollToMarkdownFragment(event: MouseEvent<HTMLAnchorElement>, href: string) {
+  event.preventDefault();
+  const target = document.getElementById(href.slice(1));
+  if (!target || !event.currentTarget.closest(".chat-markdown")?.contains(target)) return;
+  const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+  const targetBounds = target.getBoundingClientRect();
+  for (let pane = target.parentElement; pane; pane = pane.parentElement) {
+    if (pane.scrollHeight <= pane.clientHeight || !/^(auto|scroll)$/.test(window.getComputedStyle(pane).overflowY)) continue;
+    const top = pane.getBoundingClientRect().top + pane.clientTop;
+    const bottom = top + pane.clientHeight;
+    if (targetBounds.top < top) pane.scrollBy({ top: targetBounds.top - top, behavior });
+    else if (targetBounds.bottom > bottom) pane.scrollBy({ top: targetBounds.bottom - bottom, behavior });
+    return;
+  }
+  target.scrollIntoView({ block: "nearest", behavior });
+}
+
 function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): Components {
   const textClass = inverted ? "text-primary-foreground" : "text-foreground";
   const mutedClass = inverted ? "text-primary-foreground/80" : "text-muted-foreground";
@@ -133,10 +150,8 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
       }
       if (safeHref.startsWith("#")) {
         return <a className={linkClass} {...props} href={safeHref} target={undefined}
-          onClick={event => {
-            if (hasTauriInternals() && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) event.preventDefault();
-          }}
-          onAuxClick={event => { if (hasTauriInternals()) event.preventDefault(); }} />;
+          onClick={event => scrollToMarkdownFragment(event, safeHref)}
+          onAuxClick={event => event.preventDefault()} />;
       }
       if (hasTauriInternals() && safeHref.startsWith("/")) return <span>{props.children}</span>;
       return <ExternalChatLink className={linkClass} {...props} href={safeHref} />;

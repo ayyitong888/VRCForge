@@ -256,8 +256,7 @@ def test_main_window_restore_clears_native_minimized_state_before_showing() -> N
     setup_start = source.index(".setup(|app|")
     setup_end = source.index(".invoke_handler(", setup_start)
     setup = source[setup_start:setup_end]
-    assert 'app.get_webview_window("main")' in setup
-    assert "restore_main_window(&window)" in setup
+    assert setup.index("WebviewWindowBuilder::from_config") < setup.index("restore_main_window(&window)")
 
     show_start = source.index("fn show_main_window", helper_end)
     show_end = source.index("/// Acknowledge an app-local Quit request", show_start)
@@ -452,7 +451,7 @@ def test_native_setup_starts_the_owned_backend_before_webview_hydration() -> Non
     assert "begin_backend_start(&state)?" in helper
     assert "thread::spawn(move || run_backend_start_worker(app_handle))" in helper
     assert setup.index("start_managed_backend_early(app.handle())") < setup.index(
-        'app.get_webview_window("main")'
+        "WebviewWindowBuilder::from_config"
     )
     assert start_command.index("ready_backend_start_result(") < start_command.index(
         "claim_backend_start(&mut status, retry.unwrap_or(false))"

@@ -69,9 +69,12 @@ try {
   assert.equal(popups.length, 0, "desktop links must never create a WebView popup");
   assert.equal(page.url(), origin + "/");
   const jump = page.getByRole("link", { name: "Jump to note" });
+  const historyLength = await page.evaluate(() => history.length);
   await jump.click({ button: "middle" });
+  await jump.click({ modifiers: ["Control"] });
   await jump.click();
-  assert.equal(new URL(page.url()).hash, await jump.getAttribute("href"));
+  assert.equal(page.url(), origin + "/", "fragment clicks do not change the current URL");
+  assert.equal(await page.evaluate(() => history.length), historyLength, "fragment clicks leave browser history untouched");
   assert.equal(popups.length, 0);
 
   const transfers = await page.evaluate(() => {

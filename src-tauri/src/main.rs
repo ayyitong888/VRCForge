@@ -105,6 +105,16 @@ fn take_pending_vsk_paths(state: State<'_, PendingVskPaths>) -> Vec<String> {
     state.take()
 }
 
+fn allow_main_webview_navigation(url: &tauri::Url) -> bool {
+    match (url.scheme(), url.host_str(), url.port()) {
+        ("http" | "https", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None) => true,
+        ("about", None, None) => url.as_str() == "about:blank",
+        #[cfg(debug_assertions)]
+        ("http", Some("127.0.0.1" | "localhost"), Some(1420)) => true,
+        _ => false,
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     if let Some(exit_code) = capture_helper::try_run_from_args() {
@@ -137,18 +147,28 @@ fn main() {
         .manage(backend_state)
         .manage(vsk_paths)
         .setup(|app| {
-            let _ = app.emit(vsk_open::EVENT_NAME, ());
             start_managed_backend_early(app.handle()).map_err(std::io::Error::other)?;
-            if let Some(window) = app.get_webview_window("main") {
-                #[cfg(windows)]
-                {
-                    webview_chrome::configure(&window)?;
-                    let _ = bind_main_window_taskbar_icon(&window);
-                    install_restart_manager_window_hook(&window).map_err(std::io::Error::other)?;
-                }
-                restore_main_window(&window);
-                window.set_title(&app_window_title(&app.package_info().version.to_string()))?;
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .ok_or_else(|| std::io::Error::other("Main window configuration is missing"))?;
+            let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
+                .on_navigation(allow_main_webview_navigation)
+                // The Windows runtime marks NewWindowRequested handled for Deny.
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                .build()?;
+            let _ = app.emit(vsk_open::EVENT_NAME, ());
+            #[cfg(windows)]
+            {
+                webview_chrome::configure(&window)?;
+                let _ = bind_main_window_taskbar_icon(&window);
+                install_restart_manager_window_hook(&window).map_err(std::io::Error::other)?;
             }
+            restore_main_window(&window);
+            window.set_title(&app_window_title(&app.package_info().version.to_string()))?;
             let open_chat_item =
                 MenuItem::with_id(app, "open_chat", "前往对话", true, None::<&str>)?;
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -512,6 +532,34 @@ mod tests {
         thread,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn main_webview_navigation_allows_only_app_origins() {
+        let allowed = |url| super::allow_main_webview_navigation(&tauri::Url::parse(url).unwrap());
+        for url in [
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+            "tauri://localhost/index.html",
+            "about:blank",
+        ] {
+            assert!(allowed(url), "{url}");
+        }
+        for url in [
+            "https://example.test/",
+            "https://tauri.localhost.example.test/",
+            "http://tauri.localhost:1420/",
+            "tauri://example.test/",
+            "https://127.0.0.1:1420/",
+            "http://localhost:1421/",
+            "about:srcdoc",
+            "file:///fixture/report.html",
+        ] {
+            assert!(!allowed(url), "{url}");
+        }
+        for url in ["http://127.0.0.1:1420/", "http://localhost:1420/"] {
+            assert_eq!(allowed(url), cfg!(debug_assertions), "{url}");
+        }
+    }
 
     fn test_dir(label: &str) -> PathBuf {
         let nonce = SystemTime::now()

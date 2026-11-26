@@ -149,6 +149,7 @@ export function Composer({
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [dragDepth, setDragDepth] = useState(0);
+  const [nativeDragActive, setNativeDragActive] = useState(false);
   const [wideToolbar, setWideToolbar] = useState(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -229,7 +230,7 @@ export function Composer({
   useEffect(() => {
     setPaletteIndex((current) => Math.min(current, Math.max(0, paletteCommands.length - 1)));
   }, [actionMenuOpen, paletteCommands.length, slashQuery]);
-  const dragActive = dragDepth > 0;
+  const dragActive = nativeDragActive || dragDepth > 0;
   const hasDraggedFiles = (event: DragEvent) =>
     Array.from(event.dataTransfer.types || []).includes("Files") ||
     event.dataTransfer.files.length > 0 ||
@@ -273,12 +274,18 @@ export function Composer({
     let unlisten: (() => void) | undefined;
     void getCurrentWebview().onDragDropEvent(async (event: { payload: DragDropEvent }) => {
       const payload = event.payload;
-      if (disposed || payload.type !== "drop" || !composerRef.current) return;
+      if (disposed) return;
+      if (payload.type === "leave") {
+        setNativeDragActive(false);
+        return;
+      }
+      const bounds = composerRef.current?.getBoundingClientRect();
       const ratio = window.devicePixelRatio || 1;
-      const bounds = composerRef.current.getBoundingClientRect();
       const x = payload.position.x / ratio;
       const y = payload.position.y / ratio;
-      if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return;
+      const inside = !!bounds && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+      setNativeDragActive(payload.type !== "drop" && inside);
+      if (payload.type !== "drop" || !inside) return;
       const files: File[] = [];
       for (const path of payload.paths) {
         try {

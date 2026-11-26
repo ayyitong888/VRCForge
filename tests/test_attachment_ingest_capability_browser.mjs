@@ -123,19 +123,36 @@ const fixture = `
       paused = false;
       pending.forEach(register => register());
       await settle();
+      const form = host.querySelector("form");
+      const {x, y, right} = form.getBoundingClientRect();
+      const inside = {x: (x + 10) * devicePixelRatio, y: (y + 10) * devicePixelRatio};
+      const outside = {x: (right + 10) * devicePixelRatio, y: inside.y};
+      const paths = ["/fixture/Reference.png"];
+      const emit = async (kind, payload) => {
+        const event = "tauri://drag-" + kind;
+        for (const [id, name] of listeners) {
+          if (name === event) callbacks.get(id)({event, payload});
+        }
+        await settle();
+        return form.classList.contains("ring-primary/35");
+      };
+      const highlights = [
+        await emit("enter", {paths, position: outside}),
+        await emit("over", {position: inside}),
+        await emit("over", {position: outside}),
+        await emit("over", {position: inside}),
+        await emit("leave", {}),
+        await emit("enter", {paths, position: inside}),
+        await emit("drop", {paths, position: outside}),
+        await emit("enter", {paths, position: inside}),
+        await emit("drop", {paths, position: inside}),
+      ];
       const drops = [...listeners].filter(([, event]) => event === "tauri://drag-drop");
-      const {x, y} = host.querySelector("form").getBoundingClientRect();
-      for (const [id, event] of drops) {
-        callbacks.get(id)({event, payload: {
-          paths: ["D:\\\\Screenshots\\\\Reference.png"],
-          position: {x: (x + 10) * devicePixelRatio, y: (y + 10) * devicePixelRatio},
-        }});
-      }
       const deadline = performance.now() + 3000;
       while (accepted.length < drops.length && performance.now() < deadline) await settle();
       flushSync(() => composer.unmount());
       await settle();
-      return {dropListeners: drops.length, accepted, listenersAfterUnmount: listeners.size};
+      return {highlights, dropListeners: drops.length, accepted, listenersAfterUnmount: listeners.size};
     } finally {
       delete window.__TAURI_INTERNALS__;
       delete window.__TAURI_EVENT_PLUGIN_INTERNALS__;
@@ -179,10 +196,11 @@ let browser;
 const rows = [], failures = [];
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
-  const page = await browser.newPage();
+  const page = await browser.newPage({ deviceScaleFactor: 2 });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => typeof window.replay === "function");
   assert.deepEqual(await page.evaluate(() => window.replayNativeDrop()), {
+    highlights: [false, true, false, true, false, true, false, true, false],
     dropListeners: 1, accepted: [[7, "Reference.png"]], listenersAfterUnmount: 0,
   });
   const paste = (text, options = {}) => page.evaluate(

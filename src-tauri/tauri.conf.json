@@ -12,6 +12,7 @@
   "app": {
     "windows": [
       {
+        "create": false,
         "title": "VRCForge",
         "width": 1320,
         "height": 860,
