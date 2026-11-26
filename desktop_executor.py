@@ -465,6 +465,8 @@ class WindowsDesktopController:
                 results.append({"index": index + 1, "operation": step_operation, "result": result})
             return {"operation": operation, "stepCount": len(results), "steps": results, "summary": "Desktop sequence completed."}
         authorize = action.get("_authorizeApplication")
+        progress = action.get("_desktopProgress")
+        resolved_window = None
         if callable(authorize) and operation not in {"list_apps", "launch_app", "list_windows", "cursor_position", "wait"}:
             if operation == "read_snapshot":
                 snapshot = next((row for row in self._uia_snapshots.values()
@@ -474,10 +476,13 @@ class WindowsDesktopController:
                 params = {**params, "windowHandle": snapshot["windowHandle"], "processPath": snapshot["processPath"],
                           "processId": snapshot["processId"], "app": snapshot["processPath"], "_applicationId": snapshot.get("applicationId")}
             window = self._resolve_read_window(params)
+            resolved_window = window
             path = window["processPath"]
             app_id = window.get("applicationId", path)
             if not path or not app_id:
                 raise DesktopExecutorError("Cannot identify the application that owns this window. Hand control to the user.")
+            if callable(progress):
+                self._report_desktop_step(progress, operation, params, action, window)
             authorize(action, app_id, cancel_check)
             params = {**params, "windowHandle": window["windowHandle"], "processId": window["processId"],
                       "app": path, "_applicationId": app_id}
@@ -486,6 +491,8 @@ class WindowsDesktopController:
                 self._pixel_observation(params)
         self._raise_if_cancelled(cancel_check)
         self._validate_operation_params(operation, params)
+        if resolved_window is None and callable(progress):
+            self._report_desktop_step(progress, operation, params, action)
         if (callable(authorize) and action.get("requiredUnityProcessId") and operation in DESKTOP_INTERACTIVE_OPERATIONS
                 and operation != "focus_window" and not action.get("_inputCheckpoint")):
             action["_inputCheckpoint"] = action["_checkpointInput"](action)
@@ -514,6 +521,8 @@ class WindowsDesktopController:
             "wait": self._wait,
         }
         result = handlers[operation](params, action, cancel_check)
+        if resolved_window is None and callable(progress) and isinstance(result.get("window"), dict):
+            self._report_desktop_step(progress, operation, params, action, result["window"])
         if callable(authorize) and operation in DESKTOP_INTERACTIVE_OPERATIONS and params.get("windowHandle"):
             hwnd = int(params["windowHandle"])
             result.update(mutationApplied=True, readbackVerified=True, readback={
@@ -523,6 +532,31 @@ class WindowsDesktopController:
             for key in [key for key, frame in self._screenshot_snapshots.items() if frame["windowHandle"] == hwnd]:
                 del self._screenshot_snapshots[key]
         return result
+
+    @staticmethod
+    def _report_desktop_step(
+        progress: Callable[..., None],
+        operation: str,
+        params: dict[str, Any],
+        action: dict[str, Any],
+        window: dict[str, Any] | None = None,
+    ) -> None:
+        target = None
+        app_name = None
+        if window is not None:
+            target = int(window["windowHandle"])
+            title = str(window.get("title") or "")
+            process = window.get("applicationProcessPath") or window.get("processPath")
+            _, separator, suffix = title.rpartition(" - ")
+            app_name = suffix.strip() if separator else Path(process or "").stem
+        elif operation == "launch_app":
+            target = 0
+            app_name = Path(str(params.get("app") or params.get("name") or "")).stem
+        explicit_step = params.get("stepLabel") or params.get("prompt")
+        if not explicit_step and canonical_desktop_operation(canonical_desktop_params(action.get("params")).get("operation")) != "sequence":
+            explicit_step = action.get("promptSummary")
+        label = " ".join(str(explicit_step or operation.replace("_", " ").capitalize()).split())[:128]
+        progress(target_hwnd=target, app_name=app_name[:64] if app_name else None, step_label=label)
 
     @staticmethod
     def _bind_unity_scope(operation: str, params: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:

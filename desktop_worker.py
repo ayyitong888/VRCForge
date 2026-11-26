@@ -225,6 +225,8 @@ class EmbeddedDesktopWorker:
         result: dict[str, Any] = {}
         error = ""
         overlay = self._activity_overlay
+        current_app = ""
+        current_step = ""
         try:
             if self._controller is None:
                 raise DesktopExecutorError("Desktop controller is not initialized.")
@@ -232,11 +234,13 @@ class EmbeddedDesktopWorker:
                 action_params = action.get("params") or {}
                 visual_theme = str(action_params.get("_visualTheme") or "light")
                 visual_accent = str(action_params.get("_visualAccent") or "")
+                current_app = ntpath.splitext(ntpath.basename(str(action_params.get("app") or "")))[0]
                 overlay.show(
                     lambda: self._cancel_from_overlay(action),
                     theme=visual_theme,
                     accent=visual_accent,
                     appearance=action_params.get("_visualAppearance"),
+                    app_name=current_app,
                 )
                 overlay.update(state="running")
             native_action = dict(action)
@@ -245,14 +249,25 @@ class EmbeddedDesktopWorker:
                 native_action["_checkpointInput"] = self.broker.checkpoint_input
                 native_action["_captureGuard"] = lambda: self.broker.desktop_capture_lease(action_id)
                 if overlay is not None:
+                    def report_step(*, target_hwnd: int | None, app_name: str | None, step_label: str) -> None:
+                        nonlocal current_app, current_step
+                        if app_name is not None:
+                            current_app = app_name
+                        current_step = step_label
+                        overlay.update(
+                            state="running", target_hwnd=target_hwnd, app_name=app_name, step_label=step_label,
+                        )
+
                     def handoff(app: str, resume: Callable[[], None] | None) -> None:
                         overlay.update(
                             state="waiting_for_user" if resume is not None else "running",
-                            app_name=ntpath.splitext(ntpath.basename(app))[0],
+                            app_name=current_app or ntpath.splitext(ntpath.basename(app))[0],
+                            step_label="" if resume is not None else current_step,
                             confirm_callback=resume,
                         )
 
                     native_action["_desktopActivityHandoff"] = handoff
+                    native_action["_desktopProgress"] = report_step
             result = self._controller.execute(
                 native_action,
                 lambda: self._stop_event.is_set() or self.broker.desktop_action_cancel_requested(action_id),

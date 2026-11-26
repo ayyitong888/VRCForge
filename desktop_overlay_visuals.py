@@ -55,6 +55,7 @@ class DesktopOverlayCopy:
     end: str
     close: str
     app: str
+    permission_step: str
 
 
 _COPY = {
@@ -62,25 +63,25 @@ _COPY = {
         "Preparing {app}", "Locating the target window…", "Computer operation in progress",
         "Your turn in {app} · {step}", "Keyboard and mouse input is paused. Select Continue when ready.",
         "Computer operation completed", "Computer operation completed · {steps} steps", "Computer operation ended with an error",
-        "Stop", "Stopping", "Continue", "End operation", "Close", "your computer",
+        "Stop", "Stopping", "Continue", "End operation", "Close", "your computer", "confirm application access",
     ),
     "zh": DesktopOverlayCopy(
         "准备操作 {app}", "正在定位目标窗口…", "正在操作电脑",
         "轮到你了：请在「{app}」完成{step}", "AI 已暂停键鼠操作，完成后点右侧继续",
         "已完成电脑操作", "已完成电脑操作 · 共执行 {steps} 步", "电脑操作出错",
-        "停止", "正在停止", "我已完成，继续", "结束操作", "关闭", "电脑",
+        "停止", "正在停止", "我已完成，继续", "结束操作", "关闭", "电脑", "访问授权",
     ),
     "zh-tw": DesktopOverlayCopy(
         "準備操作 {app}", "正在定位目標視窗…", "正在操作電腦",
         "輪到你了：請在「{app}」完成{step}", "AI 已暫停鍵鼠操作，完成後點右側繼續",
         "已完成電腦操作", "已完成電腦操作 · 共執行 {steps} 步", "電腦操作出錯",
-        "停止", "正在停止", "我已完成，繼續", "結束操作", "關閉", "電腦",
+        "停止", "正在停止", "我已完成，繼續", "結束操作", "關閉", "電腦", "存取授權",
     ),
     "ja": DesktopOverlayCopy(
         "{app} の操作を準備中", "対象のウィンドウを探しています…", "コンピューターを操作中",
         "{app} で操作してください · {step}", "キーボードとマウスの操作を停止中です。完了後に続行を選択してください。",
         "コンピューターの操作が完了", "コンピューターの操作が完了 · {steps} ステップ", "コンピューターの操作でエラーが発生",
-        "停止", "停止中", "完了したので続行", "操作を終了", "閉じる", "コンピューター",
+        "停止", "停止中", "完了したので続行", "操作を終了", "閉じる", "コンピューター", "アプリへのアクセスを確認",
     ),
 }
 
@@ -258,7 +259,7 @@ def render_overlay_pill(
     _icon(draw, state, (left + dip(16), middle), max(2, dip(6)), state_color)
 
     if state == "waiting_for_user":
-        title = copy.handoff.format(app=app, step=step_label).rstrip(" ·")
+        title = copy.handoff.format(app=app, step=step_label or copy.permission_step)
         draw.text((text_x, middle - dip(8)), _fit(title, font, available), font=font,
                   fill=(*palette.text, 255), anchor="lm")
         draw.text((text_x, middle + dip(9)), _fit(copy.handoff_hint, small, available), font=small,

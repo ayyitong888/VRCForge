@@ -44,6 +44,32 @@ class FakeDesktopController:
 
 
 class DesktopExecutorTests(unittest.TestCase):
+    def test_step_progress_uses_each_resolved_window_before_authorization(self) -> None:
+        controller = WindowsDesktopController.__new__(WindowsDesktopController)
+        windows = {
+            11: {"windowHandle": 11, "processId": 4, "title": "Draft - Document Editor", "processPath": "fixture-editor.exe"},
+            22: {"windowHandle": 22, "processId": 5, "title": "Home - Sample Browser", "processPath": "fixture-browser.exe"},
+        }
+        controller._resolve_window = lambda params: windows[params["windowHandle"]]
+        controller._resolve_read_window = controller._resolve_window
+        events = []
+        action = {
+            "params": {"operation": "sequence", "steps": [
+                {"operation": "get_window", "windowHandle": 11, "prompt": "Locate the draft"},
+                {"operation": "get_window", "windowHandle": 22, "prompt": "Check the browser"},
+            ]},
+            "_authorizeApplication": lambda _action, app, _cancelled: events.append(("authorize", app)),
+            "_desktopProgress": lambda **detail: events.append(("progress", detail)),
+        }
+        result = controller.execute(action, lambda: False)
+        self.assertEqual(result["stepCount"], 2)
+        self.assertEqual(events, [
+            ("progress", {"target_hwnd": 11, "app_name": "Document Editor", "step_label": "Locate the draft"}),
+            ("authorize", "fixture-editor.exe"),
+            ("progress", {"target_hwnd": 22, "app_name": "Sample Browser", "step_label": "Check the browser"}),
+            ("authorize", "fixture-browser.exe"),
+        ])
+
     def test_host_window_permission_binds_the_packaged_application(self) -> None:
         with tempfile.TemporaryDirectory() as capture_dir:
             controller = WindowsDesktopController(Path(capture_dir))

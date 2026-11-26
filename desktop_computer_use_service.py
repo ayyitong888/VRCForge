@@ -934,7 +934,9 @@ class DesktopComputerUseService:
             raise self._error("Open the current Unity project in its Editor, then try Computer Use again.", 409)
         return process_id
 
-    def show_unity_desktop_confirmation(self, approval_id: str, detail: str, decide: Callable[[bool], None]) -> None:
+    def show_unity_desktop_confirmation(
+        self, approval_id: str, detail: str, decide: Callable[[bool], None], *, target_hwnd: int = 0,
+    ) -> None:
         """Expose the same approval on Windows without focusing the chat window."""
         context = self._runtime_computer_use_context
         overlay = WindowsDesktopActivityOverlay() if self._worker.status().get("nativeOverlay") else None
@@ -953,7 +955,7 @@ class DesktopComputerUseService:
             overlay.show(lambda: choose(False), detail, theme=getattr(context, "visual_theme", "light"),
                          accent=getattr(context, "visual_accent", ""),
                          appearance=getattr(context, "visual_appearance", {}),
-                         confirm_callback=lambda: choose(True))
+                         confirm_callback=lambda: choose(True), app_name="Unity Editor", target_hwnd=target_hwnd)
         except (DesktopOverlayError, OSError):
             # The App's existing approval surface still owns the pending decision.
             overlay.hide()

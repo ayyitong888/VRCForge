@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from ctypes import wintypes
+from types import SimpleNamespace
 
 from pathlib import Path
 from unittest.mock import patch
@@ -35,6 +36,76 @@ def test_overlay_frames_cover_all_states_and_respect_reduced_motion() -> None:
     assert _activity_frame("error", 0, True, False) == (0.18, 1, 32)
     assert _activity_frame("error", 0.4, True, False)[:2] == (0, 1)
     assert _activity_frame("error", 3.7, True, False) == (0, 0, None)
+
+
+@pytest.mark.parametrize("secondary", [
+    ((1920, -240, 5760, 1920), (1920, -180, 5760, 1920), 144),
+    ((-3840, -320, 0, 1840), (-3840, -240, 0, 1840), 144),
+    ((-3840, 0, 0, 2160), (-3780, 0, 0, 2160), 192),
+])
+def test_overlay_follows_the_target_monitor_and_work_area(secondary):
+    from desktop_overlay import WindowsDesktopActivityOverlay, _MONITORINFO, _RECT
+
+    primary = ((0, 0, 1920, 1080), (0, 0, 1920, 1040), 96)
+    monitors = {1: primary, 2: secondary}
+    selected = {21: 1, 28: 1}
+    calls = []
+
+    def get_monitor_info(monitor, raw_info):
+        info = ctypes.cast(raw_info, ctypes.POINTER(_MONITORINFO))[0]
+        screen, work, _ = monitors[monitor]
+        info.rcMonitor = _RECT(*screen)
+        info.rcWork = _RECT(*work)
+        return True
+
+    def monitor_from_window(hwnd, flags):
+        assert flags == 2
+        return selected[hwnd]
+
+    def get_monitor_dpi(monitor, mode, x, y):
+        assert mode == 0
+        ctypes.cast(x, ctypes.POINTER(wintypes.UINT))[0] = monitors[monitor][2]
+        ctypes.cast(y, ctypes.POINTER(wintypes.UINT))[0] = monitors[monitor][2]
+        return 0
+
+    overlay = WindowsDesktopActivityOverlay.__new__(WindowsDesktopActivityOverlay)
+    overlay.user32 = SimpleNamespace(
+        MonitorFromWindow=monitor_from_window, GetMonitorInfoW=get_monitor_info,
+        GetForegroundWindow=lambda: 21, IsWindow=lambda hwnd: hwnd in selected,
+    )
+    overlay.shcore = SimpleNamespace(GetDpiForMonitor=get_monitor_dpi)
+    overlay._state = "waiting_for_user"
+    overlay._banner_hwnd = 0
+    overlay._target_hwnd = 0
+    primary_geometry = overlay._display_geometry()
+    assert primary_geometry.glow == (0, 0, 1920, 1080)
+    assert primary_geometry.dpi == 96
+
+    overlay._target_hwnd = 28
+    overlay._target_hook = 7
+    overlay._visible = True
+    overlay._lock = threading.RLock()
+    overlay._geometry = primary_geometry
+    overlay._refresh = lambda: calls.append("refresh")
+    overlay._on_window_event(7, overlay.EVENT_OBJECT_LOCATIONCHANGE, 28, 0, 0, 1, 0)
+    assert not calls
+    selected[28] = 2
+    overlay._on_window_event(7, overlay.EVENT_OBJECT_LOCATIONCHANGE, 21, 0, 0, 1, 0)
+    assert not calls
+    overlay._on_window_event(7, overlay.EVENT_OBJECT_LOCATIONCHANGE, 28, 0, 0, 1, 0)
+    assert calls == ["refresh"]
+    geometry = overlay._display_geometry()
+    (left, top, right, bottom), (work_left, work_top, work_right, work_bottom), dpi = secondary
+    assert geometry.glow == (left, top, right - left, bottom - top)
+    assert geometry.dpi == dpi
+    assert geometry.scale == dpi / 96
+    x, y, width, height = geometry.banner
+    assert work_left <= x < x + width <= work_right
+    assert work_top <= y < y + height <= work_bottom
+    x_card, y_card, w_card, h_card = geometry.card
+    assert x + x_card + w_card // 2 == (work_left + work_right) // 2
+    assert y + y_card == work_top + round(12 * dpi / 96)
+    assert h_card == round(64 * dpi / 96)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Native overlay requires Win32")

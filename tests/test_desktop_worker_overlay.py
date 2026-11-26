@@ -32,6 +32,7 @@ def test_worker_updates_the_overlay_without_waiting_for_terminal_dwell(tmp_path)
         def execute(self, action, _cancelled):
             with action["_captureGuard"]():
                 pass
+            action["_desktopProgress"](target_hwnd=42, app_name="Fixture Editor", step_label="Open document")
             action["_desktopActivityHandoff"]("editor.exe", lambda: None)
             action["_desktopActivityHandoff"]("editor.exe", None)
             return {"stepCount": 2}
@@ -41,7 +42,7 @@ def test_worker_updates_the_overlay_without_waiting_for_terminal_dwell(tmp_path)
             events.append(("show", appearance["appearance"]))
 
         def update(self, *, state, **detail):
-            events.append((state, detail.get("steps")))
+            events.append((state, detail.get("steps"), detail.get("target_hwnd"), detail.get("app_name"), detail.get("step_label")))
 
     worker = EmbeddedDesktopWorker(Broker(), tmp_path)
     worker._controller = Controller()
@@ -50,6 +51,8 @@ def test_worker_updates_the_overlay_without_waiting_for_terminal_dwell(tmp_path)
         "_visualAppearance": {"card": "#112233"},
     }})
     assert events == [
-        ("show", {"card": "#112233"}), ("running", None), ("guard", "action"),
-        ("waiting_for_user", None), ("running", None), ("settled", "completed"), ("completed", 2),
+        ("show", {"card": "#112233"}), ("running", None, None, None, None), ("guard", "action"),
+        ("running", None, 42, "Fixture Editor", "Open document"),
+        ("waiting_for_user", None, None, "Fixture Editor", ""),
+        ("running", None, None, "Fixture Editor", "Open document"), ("settled", "completed"), ("completed", 2, None, None, None),
     ]

@@ -51,6 +51,15 @@ class _RECT(ctypes.Structure):
         ("bottom", wintypes.LONG),
     ]
 
+    def bounds(self) -> tuple[int, int, int, int]:
+        return self.left, self.top, self.right - self.left, self.bottom - self.top
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", wintypes.DWORD),
+    ]
+
 
 class _BITMAPINFOHEADER(ctypes.Structure):
     _fields_ = [
@@ -96,6 +105,10 @@ _WNDPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
     wintypes.UINT,
     wintypes.WPARAM,
     wintypes.LPARAM,
+)
+_WINEVENTPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+    None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG, wintypes.LONG,
+    wintypes.DWORD, wintypes.DWORD,
 )
 
 
@@ -182,6 +195,9 @@ class WindowsDesktopActivityOverlay:
     WM_REFRESH_PILL = 0x8001
     WM_MOUSEACTIVATE = 0x0021
     WM_NCHITTEST = 0x0084
+    WM_DISPLAYCHANGE = 0x007E
+    WM_DPICHANGED = 0x02E0
+    WM_SETTINGCHANGE = 0x001A
     WM_QUIT = 0x0012
     MA_NOACTIVATE = 3
     HTCLIENT = 1
@@ -197,11 +213,11 @@ class WindowsDesktopActivityOverlay:
     PULSE_TIMER_ID = 0x5647
     SPI_GETCLIENTAREAANIMATION = 0x1042
     WDA_EXCLUDEFROMCAPTURE = 0x00000011
-    SM_CXSCREEN = 0
-    SM_XVIRTUALSCREEN = 76
-    SM_YVIRTUALSCREEN = 77
-    SM_CXVIRTUALSCREEN = 78
-    SM_CYVIRTUALSCREEN = 79
+    MONITOR_DEFAULTTONEAREST = 2
+    MDT_EFFECTIVE_DPI = 0
+    EVENT_SYSTEM_FOREGROUND = 0x0003
+    EVENT_OBJECT_LOCATIONCHANGE = 0x800B
+    SPI_SETWORKAREA = 0x002F
 
     def __init__(self) -> None:
         if sys.platform != "win32" or not hasattr(ctypes, "WinDLL"):
@@ -209,6 +225,7 @@ class WindowsDesktopActivityOverlay:
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.shcore = ctypes.WinDLL("shcore", use_last_error=True)
         self._configure_signatures()
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
@@ -241,11 +258,15 @@ class WindowsDesktopActivityOverlay:
         self._last_glow_opacity: int | None = None
         self._hovered: str | None = None
         self._tracking_mouse = False
+        self._target_hwnd = 0
+        self._watched_target: int | None = None
+        self._target_hook = 0
         self._hotkey_available = False
         self._confirm_hotkey_available = False
         self._accent_custom = False
         self._class_name = f"VRCForgeDesktopOverlay_{os.getpid()}_{id(self)}"
         self._wnd_proc_callback = _WNDPROC(self._wnd_proc)
+        self._win_event_callback = _WINEVENTPROC(self._on_window_event)
 
     def _configure_signatures(self) -> None:
         self.kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
@@ -319,8 +340,28 @@ class WindowsDesktopActivityOverlay:
         self.user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
         self.user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
         self.user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(_RECT)]
-        self.user32.GetSystemMetrics.argtypes = [ctypes.c_int]
-        self.user32.GetSystemMetrics.restype = ctypes.c_int
+        self.user32.IsWindow.argtypes = [wintypes.HWND]
+        self.user32.IsWindow.restype = wintypes.BOOL
+        self.user32.GetForegroundWindow.restype = wintypes.HWND
+        self.user32.GetDesktopWindow.restype = wintypes.HWND
+        self.user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        self.user32.MonitorFromWindow.restype = wintypes.HANDLE
+        self.user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+        self.user32.GetMonitorInfoW.restype = wintypes.BOOL
+        self.shcore.GetDpiForMonitor.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.UINT),
+        ]
+        self.shcore.GetDpiForMonitor.restype = ctypes.c_long
+        self.user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+        self.user32.GetDpiForWindow.restype = wintypes.UINT
+        self.user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self.user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        self.user32.SetWinEventHook.argtypes = [
+            wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, _WINEVENTPROC, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+        ]
+        self.user32.SetWinEventHook.restype = wintypes.HANDLE
+        self.user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+        self.user32.UnhookWinEvent.restype = wintypes.BOOL
         if hasattr(self.user32, "GetDpiForSystem"):
             self.user32.GetDpiForSystem.restype = wintypes.UINT
         if hasattr(self.user32, "SetThreadDpiAwarenessContext"):
@@ -351,6 +392,7 @@ class WindowsDesktopActivityOverlay:
         appearance: dict[str, str | float] | None = None,
         confirm_callback: Callable[[], None] | None = None,
         app_name: str = "",
+        target_hwnd: int = 0,
     ) -> None:
         with self._lock:
             self._cancel_callback = cancel_callback
@@ -359,6 +401,7 @@ class WindowsDesktopActivityOverlay:
             self._confirm_requested = False
             self._detail_override = str(message or "").strip()
             self._app_name = app_name
+            self._target_hwnd = target_hwnd
             self._step_count = 0
             self._state = "waiting_for_user" if confirm_callback else "starting"
             self._state_since = time.monotonic()
@@ -387,6 +430,7 @@ class WindowsDesktopActivityOverlay:
         *,
         state: str,
         app_name: str | None = None,
+        target_hwnd: int | None = None,
         step_label: str | None = None,
         steps: int | None = None,
         confirm_callback: Callable[[], None] | None | object = _UNCHANGED,
@@ -401,6 +445,8 @@ class WindowsDesktopActivityOverlay:
                 self._state_since = time.monotonic()
             if app_name is not None:
                 self._app_name = app_name
+            if target_hwnd is not None:
+                self._target_hwnd = target_hwnd
             if step_label is not None:
                 self._detail_override = step_label
             if steps is not None:
@@ -439,6 +485,8 @@ class WindowsDesktopActivityOverlay:
                 "renderer": "win32-layered-pillow",
                 "visible": bool(thread and thread.is_alive() and self._visible),
                 "state": self._state,
+                "appName": self._app_name,
+                "targetHwnd": self._target_hwnd,
                 "theme": self._palette.theme,
                 "accent": "#{0:02x}{1:02x}{2:02x}".format(*self._palette.accent),
                 "accentSource": "custom" if self._accent_custom else "theme",
@@ -517,6 +565,12 @@ class WindowsDesktopActivityOverlay:
             if message == self.WM_REFRESH_PILL and int(hwnd) == self._banner_hwnd:
                 self._render_activity()
                 self._ready.set()
+                return 0
+            if int(hwnd) == self._banner_hwnd and (
+                message in {self.WM_DISPLAYCHANGE, self.WM_DPICHANGED}
+                or (message == self.WM_SETTINGCHANGE and int(wparam) == self.SPI_SETWORKAREA)
+            ):
+                self._refresh()
                 return 0
             if message == self.WM_NCHITTEST:
                 if int(hwnd) != int(self._banner_hwnd):
@@ -707,6 +761,7 @@ class WindowsDesktopActivityOverlay:
     def _dismiss(self) -> None:
         self._sync_timer(None)
         self._sync_hotkeys(stop=False, confirm=False)
+        self._unwatch_target()
         for hwnd in self._windows:
             self.user32.ShowWindow(hwnd, self.SW_HIDE)
         self._visible = False
@@ -731,17 +786,60 @@ class WindowsDesktopActivityOverlay:
         return True
 
     def _display_geometry(self) -> DesktopOverlayGeometry:
-        virtual_rect = (
-            int(self.user32.GetSystemMetrics(self.SM_XVIRTUALSCREEN)),
-            int(self.user32.GetSystemMetrics(self.SM_YVIRTUALSCREEN)),
-            int(self.user32.GetSystemMetrics(self.SM_CXVIRTUALSCREEN)),
-            int(self.user32.GetSystemMetrics(self.SM_CYVIRTUALSCREEN)),
+        target = self._target_hwnd
+        if not target or not self.user32.IsWindow(target):
+            target = self.user32.GetForegroundWindow() or self.user32.GetDesktopWindow()
+        monitor = self.user32.MonitorFromWindow(target, self.MONITOR_DEFAULTTONEAREST)
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not monitor or not self.user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            raise DesktopOverlayError(f"Could not locate the target display (Windows error {ctypes.get_last_error()}).")
+        dpi_x, dpi_y = wintypes.UINT(), wintypes.UINT()
+        result = self.shcore.GetDpiForMonitor(
+            monitor, self.MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x), ctypes.byref(dpi_y),
         )
-        primary_rect = (0, 0, int(self.user32.GetSystemMetrics(self.SM_CXSCREEN)),
-                        virtual_rect[1] + virtual_rect[3])
+        dpi = int(dpi_x.value) if result == 0 and dpi_x.value else self._dpi()
+        if (self._banner_hwnd and self.user32.MonitorFromWindow(
+                self._banner_hwnd, self.MONITOR_DEFAULTTONEAREST) == monitor):
+            # A Per-Monitor V2 window reports the effective DPI even when its
+            # host process uses a different default DPI-awareness context.
+            dpi = int(self.user32.GetDpiForWindow(self._banner_hwnd) or dpi)
         return resolve_desktop_overlay_geometry(
-            monitor_rect=virtual_rect, work_rect=primary_rect, dpi=self._dpi(), state=self._state,
+            monitor_rect=info.rcMonitor.bounds(), work_rect=info.rcWork.bounds(), dpi=dpi, state=self._state,
         )
+
+    def _unwatch_target(self) -> None:
+        if self._target_hook:
+            self.user32.UnhookWinEvent(self._target_hook)
+            self._target_hook = 0
+        self._watched_target = None
+
+    def _watch_target(self) -> None:
+        handle = self._target_hwnd
+        thread = self.user32.GetWindowThreadProcessId(handle, None) if handle else 0
+        target = handle if thread else 0
+        if target == self._watched_target:
+            return
+        self._unwatch_target()
+        # Out-of-context hooks deliver on this HWND thread. A bound target
+        # subscribes only to its GUI thread and the callback filters by HWND.
+        event = self.EVENT_OBJECT_LOCATIONCHANGE if target else self.EVENT_SYSTEM_FOREGROUND
+        self._target_hook = int(self.user32.SetWinEventHook(event, event, None, self._win_event_callback, 0, thread, 0) or 0)
+        self._watched_target = target
+        if not self._target_hook:
+            _LOG.warning("Could not watch the Computer Use target position (Windows error %s).", ctypes.get_last_error())
+
+    def _on_window_event(self, hook, event, hwnd, object_id, child_id, _thread, _time) -> None:
+        try:
+            with self._lock:
+                if not self._visible or hook != self._target_hook or object_id or child_id:
+                    return
+                if event == self.EVENT_OBJECT_LOCATIONCHANGE and int(hwnd or 0) != self._target_hwnd:
+                    return
+                if self._display_geometry() != self._geometry:
+                    self._refresh()
+        except (DesktopOverlayError, OSError) as exc:
+            _LOG.warning("Could not update the Computer Use target position: %s", exc)
 
     def _render_activity(self) -> None:
         with self._lock:
@@ -768,6 +866,10 @@ class WindowsDesktopActivityOverlay:
             old_geometry = self._geometry
             self._geometry = geometry
             terminal = self._state in {"completed", "error"}
+            if terminal:
+                self._unwatch_target()
+            else:
+                self._watch_target()
             self._sync_hotkeys(stop=not terminal, confirm=self._state == "waiting_for_user" and self._confirm_callback is not None)
             if not self._render_frame(pill_dirty=True):
                 return
@@ -819,6 +921,7 @@ class WindowsDesktopActivityOverlay:
             _LOG.warning("Desktop activity overlay closed: %s", exc)
             self._ready.set()
         finally:
+            self._unwatch_target()
             if self._timer_id and self._banner_hwnd:
                 self.user32.KillTimer(self._banner_hwnd, self._timer_id)
             if self._hotkey_available and self._banner_hwnd:
