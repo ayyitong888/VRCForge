@@ -264,7 +264,7 @@ export function SkillsWorkspace({
                   >
                     <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 transition-transform", collapsed ? "-rotate-90" : "")} />
                     <span className="min-w-0 flex-1 truncate">{group.domain}</span>
-                    <Badge tone="muted" className="h-5 shrink-0 px-1.5 text-[10px]">
+                    <Badge tone="muted" className="h-5 shrink-0 px-1.5 text-2xs">
                       {group.items.length}
                     </Badge>
                   </button>

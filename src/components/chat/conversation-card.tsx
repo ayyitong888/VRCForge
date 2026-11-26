@@ -211,7 +211,7 @@ export function ConversationCard({
       : item.queueStatus === "cancelled" ? t("chat.cancelled") : t("chat.queued");
     const deliveryMetadata = item.queueStatus ? (
       <span
-        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground/80"
+        className="inline-flex items-center gap-1 text-2xs text-muted-foreground/80"
         data-user-message-status={item.queueStatus}
         role="status"
         data-app-tooltip={deliveryLabel}
@@ -631,7 +631,7 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
   if (sourceChatId === undefined) return null;
   const title = sourceChatId && (lookupChatTitle?.(sourceChatId)?.trim() || sourceChatId);
   return (
-    <div className="flex w-full flex-wrap items-center justify-end gap-1.5 text-[11px] text-muted-foreground/80" data-forwarded-agent-attribution>
+    <div className="flex w-full flex-wrap items-center justify-end gap-1.5 text-2xs text-muted-foreground/80" data-forwarded-agent-attribution>
       <span>{t("chat.forwardedByAgent")}</span>
       {sourceChatId && onOpenChatById ? (
         <button
@@ -990,7 +990,7 @@ export function MessageDateSeparator({ timestamp }: { timestamp?: string | numbe
   const label = formatMessageDateSeparator(timestamp, i18n.language);
   if (!label) return null;
   return (
-    <div className="flex items-center gap-3 py-1 text-[11px] text-muted-foreground" data-chat-date-separator>
+    <div className="flex items-center gap-3 py-1 text-2xs text-muted-foreground" data-chat-date-separator>
       <div className="h-px flex-1 bg-border/60" />
       <time dateTime={typeof timestamp === "number" ? new Date(timestamp).toISOString() : timestamp} className="shrink-0 px-1" data-chat-message-date>
         {label}

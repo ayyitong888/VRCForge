@@ -710,7 +710,7 @@ export function buildDurableTimelineRows(
     rows.unshift(renderTurnElapsed(turnElapsed!));
   }
   if (options.providerLine && finalAssistant) {
-    rows.push(<div key="agent-turn-provider" className="mt-2 px-1 text-[10px] leading-relaxed text-muted-foreground/75">{options.providerLine}</div>);
+    rows.push(<div key="agent-turn-provider" className="mt-2 px-1 text-2xs leading-relaxed text-muted-foreground/75">{options.providerLine}</div>);
   }
   rows.push(...buildCaptureImageRows(steps, publicText, events));
   return rows;
@@ -952,7 +952,7 @@ function renderTurnProvider(providerLine: string): ReactNode {
     <div
       key="agent-turn-metadata"
       data-agent-turn-metadata
-      className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/60 px-1 pt-2 text-[10px] leading-relaxed text-muted-foreground"
+      className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/60 px-1 pt-2 text-2xs leading-relaxed text-muted-foreground"
     >
       <span className="text-muted-foreground/75">{providerLine}</span>
     </div>
@@ -988,8 +988,8 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
       data-agent-invocation-output-card
       className="min-w-0 overflow-hidden rounded-[10px] border border-border bg-muted/70"
     >
-      <div className="px-2 pb-1 pt-1.5 text-[13px] leading-5 text-muted-foreground">{title}</div>
-      <div className="app-scrollbar max-h-[208px] overflow-auto overscroll-contain px-2 py-2 font-mono text-[13px] leading-5 text-muted-foreground select-text">
+      <div className="px-2 pb-1 pt-1.5 text-chat-detail leading-5 text-muted-foreground">{title}</div>
+      <div className="app-scrollbar max-h-[208px] overflow-auto overscroll-contain px-2 py-2 font-mono text-chat-detail leading-5 text-muted-foreground select-text">
         <div className="whitespace-pre-wrap break-words">{invocation.label}</div>
         {danger ? (
           <>
@@ -1008,7 +1008,7 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
       </div>
       <div
         className={cn(
-          "flex items-center justify-end gap-1.5 px-2 py-1.5 text-[13px] leading-5",
+          "flex items-center justify-end gap-1.5 px-2 py-1.5 text-chat-detail leading-5",
           danger ? "text-destructive" : running ? "text-warning" : "text-muted-foreground",
         )}
       >
@@ -1518,7 +1518,7 @@ function renderPlanReplyRow(
     <div key={key} className="px-1 text-chat-body">
       <div data-chat-quote-content><ChatMarkdown text={answer} /></div>
       {questionActions}
-      {planLabel ? <div className="mt-2 text-[10px] leading-relaxed text-muted-foreground/75">{planLabel}</div> : null}
+      {planLabel ? <div className="mt-2 text-2xs leading-relaxed text-muted-foreground/75">{planLabel}</div> : null}
     </div>
   );
 }
@@ -1546,7 +1546,7 @@ function renderPlanIdentityRow(
     return null;
   }
   return (
-    <div key={key} className="px-1 text-[10px] text-muted-foreground">
+    <div key={key} className="px-1 text-2xs text-muted-foreground">
       <span>{planLabel}</span>
     </div>
   );

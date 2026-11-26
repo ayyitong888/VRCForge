@@ -133,7 +133,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
                   data-vrcforge-subagent-resume-question
                 />
                 <div className="mt-1 flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-muted-foreground">{t("subagent.resumeQuestionHint")}</span>
+                  <span className="text-2xs text-muted-foreground">{t("subagent.resumeQuestionHint")}</span>
                   <Button
                     type="submit"
                     variant="primary"

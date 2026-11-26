@@ -80,7 +80,7 @@ export function MarkdownCodeBlock({ code, language, inverted = false }: Markdown
   const button = inverted ? "border-white/30 text-white hover:bg-white/10" : "border-border text-muted-foreground hover:bg-background";
   return (
     <div className={`markdown-code-block my-3 overflow-hidden rounded-md border ${surface}`} data-language={normalizedLanguage || undefined}>
-      <div className="flex items-center justify-between border-b border-inherit px-3 py-1.5 text-[11px] opacity-80" data-chat-selection-excluded>
+      <div className="flex items-center justify-between border-b border-inherit px-3 py-1.5 text-2xs opacity-80" data-chat-selection-excluded>
         <span>{normalizedLanguage || "code"}</span>
         <button type="button" className={`rounded border px-2 py-0.5 ${button}`} onClick={copy} aria-label={t("chat.markdown.copy", { defaultValue: "复制代码" })}>
           {copyState === "copied" ? t("chat.copied", { defaultValue: "已复制" }) : copyState === "failed" ? t("chat.markdown.copyFailed", { defaultValue: "复制失败" }) : t("chat.markdown.copy", { defaultValue: "复制代码" })}

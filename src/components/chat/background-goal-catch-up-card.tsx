@@ -264,7 +264,7 @@ export function BackgroundGoalCatchUpCard({
                 <div className="text-sm font-medium">
                   {providerWarningLabel(warning.status || warning.warningKey, t)}
                 </div>
-                <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
                   <span>
                     {t("goal.backgroundProviderWarningEvidence", {
                       provider,
@@ -303,7 +303,7 @@ export function BackgroundGoalCatchUpCard({
               </span>
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium">{deliveryLabel(status, blockedKind, t)}</div>
-                <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
                   <span>{t("goal.backgroundPhaseLabel", { phase: phaseLabel(delivery.phase, t) })}</span>
                   {hasSemanticFailure ? (
                     <span>{t("goal.backgroundFailureLabel", { failure: failureLabel(delivery, t) })}</span>

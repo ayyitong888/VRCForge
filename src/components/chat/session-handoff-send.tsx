@@ -93,7 +93,7 @@ export function SessionHandoffSend({
           onChange={(event) => { setGoal(event.target.value); setStatus("idle"); }}
         />
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground" aria-live="polite">
+          <span className="text-2xs text-muted-foreground" aria-live="polite">
             {availableTargets.length === 0
               ? t("sessionHandoffSend.noTarget", { defaultValue: "No other chat is available in this scope." })
               : status === "sent"

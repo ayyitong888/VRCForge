@@ -423,7 +423,7 @@ export function SidebarChat({
         <HoverScrollText className="flex-1" text={title} />
         {unreadCount > 0 ? (
           <span
-            className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground"
+            className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold text-primary-foreground"
             data-background-goal-unread={unreadCount}
             aria-label={t("goal.backgroundUnread", { count: unreadCount })}
           >

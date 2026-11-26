@@ -13,7 +13,7 @@ export function SessionHandoffCard({ handoff, onAccept, onDismiss, onPause, onRe
     <section data-vrcforge-session-handoff={handoff.id} className="rounded-xl border border-border bg-muted/40 p-3">
       <div className="text-xs text-muted-foreground">{t("sessionHandoff.kindStatus", { kind, status })}</div>
       <p className="mt-1 text-sm">{summary}</p>
-      <div className="mt-1 text-[11px] text-muted-foreground">{t("sessionHandoff.revisionPair", { source: handoff.source_revision, target: handoff.target_revision })}</div>
+      <div className="mt-1 text-2xs text-muted-foreground">{t("sessionHandoff.revisionPair", { source: handoff.source_revision, target: handoff.target_revision })}</div>
       {!readOnly && <>
       {handoff.status === "pending_review" || handoff.status === "claimed" ? (
         <div className="mt-2 flex gap-2"><Button size="xs" disabled={busy} onClick={onAccept}>{t("sessionHandoff.accept")}</Button><Button size="xs" variant="outline" disabled={busy} onClick={onDismiss}>{t("sessionHandoff.dismiss")}</Button>{onPause ? <Button size="xs" variant="outline" disabled={busy} onClick={onPause}>{t("sessionHandoff.pause")}</Button> : null}</div>

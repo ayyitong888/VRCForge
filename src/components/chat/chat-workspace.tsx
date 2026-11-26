@@ -735,7 +735,7 @@ export function ChatWorkspace({
       className="mb-2 flex min-h-10 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-xl border border-border/80 bg-card/95 px-3 py-1.5 text-xs shadow-sm"
       data-chat-active-goal
     >
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-2xs font-medium text-primary">
         <span aria-hidden="true">◎</span>
         <span>{t("goal.inProgress")}</span>
       </span>

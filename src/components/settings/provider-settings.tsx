@@ -188,7 +188,7 @@ export function ProviderSetup({
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {capabilities.map((capability) => (
-              <Badge key={capability.label} tone={capability.tone} className="h-6 px-2 text-[10px]">
+              <Badge key={capability.label} tone={capability.tone} className="h-6 px-2 text-2xs">
                 {capability.label}
               </Badge>
             ))}

@@ -423,7 +423,7 @@ function ConnectorClientRow({
               {action.error ? <div className="break-words">{action.error}</div> : null}
               {handshake?.warning ? <div className="break-words">{handshake.warning}</div> : null}
               {action.suggestion || handshake?.suggestion ? <div className="break-words">{action.suggestion || handshake?.suggestion}</div> : null}
-              {action.backupPath ? <div className="truncate font-mono text-[11px]">Backup {action.backupPath}</div> : null}
+              {action.backupPath ? <div className="truncate font-mono text-2xs">Backup {action.backupPath}</div> : null}
             </div>
           ) : null}
         </div>
@@ -571,11 +571,11 @@ function GenericConnectorRow({
                 <span className="font-medium">{action.ok ? t(action.action === "uninstall" ? "connector.notInstalled" : "connector.selfTestPassed") : t("connector.selfTestFailed")}</span>
                 {handshake?.toolCount !== undefined ? <span>{handshake.toolCount} tools</span> : null}
               </div>
-              {action.configPath ? <div className="truncate font-mono text-[11px]">{action.configPath}</div> : null}
+              {action.configPath ? <div className="truncate font-mono text-2xs">{action.configPath}</div> : null}
               {action.error ? <div className="break-words">{action.error}</div> : null}
               {handshake?.warning ? <div className="break-words">{handshake.warning}</div> : null}
               {action.suggestion || handshake?.suggestion ? <div className="break-words">{action.suggestion || handshake?.suggestion}</div> : null}
-              {action.backupPath ? <div className="truncate font-mono text-[11px]">Backup {action.backupPath}</div> : null}
+              {action.backupPath ? <div className="truncate font-mono text-2xs">Backup {action.backupPath}</div> : null}
             </div>
           ) : null}
       </div>

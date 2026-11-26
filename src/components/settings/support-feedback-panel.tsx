@@ -141,7 +141,7 @@ export function SupportFeedbackPanel({ endpoint }: { endpoint: string }) {
       {bundlePreview.length ? (
         <div className="mt-3 grid gap-2" data-vrcforge-support-bundle-preview>
           <div className="text-xs font-medium">{t("settings.supportFeedbackBundleContents", { name: bundleName })}</div>
-          {bundleSha256 ? <div className="break-all text-[11px] text-muted-foreground">SHA-256: {bundleSha256}</div> : null}
+          {bundleSha256 ? <div className="break-all text-2xs text-muted-foreground">SHA-256: {bundleSha256}</div> : null}
           {bundlePreview.map((member) => (
             <details key={member.name} className="rounded-md border border-border bg-background p-2 text-xs">
               <summary className="cursor-pointer">{member.name} ({member.bytes} bytes){member.truncated ? ` — ${t("settings.supportFeedbackBundleTruncated")}` : ""}</summary>

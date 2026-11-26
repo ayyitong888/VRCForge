@@ -109,7 +109,7 @@ export function ScopedPendingApprovalCard({ approvals, actions, disabled, expand
                   <ChevronDown className="h-3.5 w-3.5" />
                   {t("approval.contextDetails")}
                 </summary>
-                <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+                <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
                   {formatApprovalSummary(presentation.technicalDetails)}
                 </pre>
               </details>

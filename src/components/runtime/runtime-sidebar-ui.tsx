@@ -143,7 +143,7 @@ export function RuntimeRunRow({
       </div>
       <span className="flex shrink-0 items-center gap-1">
         {run.approvalId || run.checkpointId || (run.approvalIds ?? []).length || (run.checkpointIds ?? []).length ? (
-          <span className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">
+          <span className="rounded border border-border px-1.5 py-0.5 text-2xs text-muted-foreground">
             {run.checkpointId || (run.checkpointIds ?? [])[0] ? i18n.t("workspace.proofShort") : i18n.t("workspace.approvalShort")}
           </span>
         ) : null}

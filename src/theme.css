@@ -8,7 +8,7 @@
     border-radius: 6px;
     background: hsl(var(--popover));
     color: hsl(var(--popover-foreground));
-    font-size: 12px;
+    font-size: 0.75rem;
     line-height: 1.4;
     overflow-wrap: anywhere;
     box-shadow: 0 2px 8px #0003;
@@ -24,7 +24,7 @@
     padding-left: 16px;
     background: transparent;
     color: hsl(var(--foreground));
-    font-size: 12px;
+    font-size: 0.75rem;
     user-select: none;
   }
 
@@ -45,7 +45,7 @@
     color: hsl(var(--muted-foreground));
   }
 
-  .desktop-titlebar-version { font-size: 11px; }
+  .desktop-titlebar-version { font-size: 0.6875rem; }
   .desktop-titlebar-space { flex: 1; align-self: stretch; }
   .desktop-titlebar-error { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: hsl(var(--destructive)); }
 

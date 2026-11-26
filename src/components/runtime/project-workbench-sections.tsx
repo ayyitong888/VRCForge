@@ -296,7 +296,7 @@ export function ProjectWorkbenchSections({
                 {runningDesktopActions.slice(0, 4).map((action) => (
                   <div
                     key={action.actionId || action.id || `${action.action || action.provider || "desktop-action"}-${action.createdAt || ""}`}
-                    className="rounded border border-border/70 px-2 py-1 text-[11px] text-muted-foreground"
+                    className="rounded border border-border/70 px-2 py-1 text-2xs text-muted-foreground"
                   >
                     <RuntimeInfoRow
                       icon={<Monitor className="h-3.5 w-3.5" />}
@@ -304,7 +304,7 @@ export function ProjectWorkbenchSections({
                       value={action.action || t("workspace.backgroundAction")}
                       suffix={<StatusDot status={desktopActionDot(action)} />}
                     />
-                    <div className="mt-0.5 text-right text-[10px] text-muted-foreground">{desktopActionStatusLabel(action, t)}</div>
+                    <div className="mt-0.5 text-right text-2xs text-muted-foreground">{desktopActionStatusLabel(action, t)}</div>
                   </div>
                 ))}
               </div>
@@ -496,8 +496,8 @@ export function ProjectWorkbenchSections({
                     </div>
                     {((onLocateUserAttachmentSource && source.messageId) || (onOpenUserAttachmentSource && source.attachment?.dataUrl && source.attachment.type.startsWith("image/"))) ? (
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {onLocateUserAttachmentSource && source.messageId ? <button type="button" className="rounded px-1.5 py-0.5 text-[11px] text-primary hover:bg-muted" onClick={() => onLocateUserAttachmentSource(source)}>{t("workspace.locateAttachment")}</button> : null}
-                        {onOpenUserAttachmentSource && source.attachment?.dataUrl && source.attachment.type.startsWith("image/") ? <button type="button" className="rounded px-1.5 py-0.5 text-[11px] text-primary hover:bg-muted" onClick={() => onOpenUserAttachmentSource(source)}>{t("workspace.openAttachment")}</button> : null}
+                        {onLocateUserAttachmentSource && source.messageId ? <button type="button" className="rounded px-1.5 py-0.5 text-2xs text-primary hover:bg-muted" onClick={() => onLocateUserAttachmentSource(source)}>{t("workspace.locateAttachment")}</button> : null}
+                        {onOpenUserAttachmentSource && source.attachment?.dataUrl && source.attachment.type.startsWith("image/") ? <button type="button" className="rounded px-1.5 py-0.5 text-2xs text-primary hover:bg-muted" onClick={() => onOpenUserAttachmentSource(source)}>{t("workspace.openAttachment")}</button> : null}
                       </div>
                     ) : null}
                   </div>

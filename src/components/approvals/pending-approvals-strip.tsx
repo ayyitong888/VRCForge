@@ -141,7 +141,7 @@ function ApprovalCard({
               <ChevronDown className="h-3.5 w-3.5 shrink-0" />
               {t("approval.contextDetails")}
             </summary>
-            <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] text-foreground">
+            <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-2xs text-foreground">
               {formatApprovalDetails(presentation.technicalDetails)}
             </pre>
           </details>

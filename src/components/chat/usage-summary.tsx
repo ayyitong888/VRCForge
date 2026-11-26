@@ -26,7 +26,7 @@ export function UsageSummary({ usage, compactionUsage }: { usage?: AgentContextU
     return complete === true ? rendered : `${rendered} (${t("chat.usageSummaryPartial", "Partial")})`;
   };
   return (
-    <details className="mt-1 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground" data-usage-summary>
+    <details className="mt-1 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-2xs text-muted-foreground" data-usage-summary>
       <summary className="cursor-pointer select-none font-medium text-foreground">
         {t("chat.usageSummaryTitle")} · {t(taskTotal ? "chat.usageSummaryTask" : "chat.usageSummaryRecorded")}
       </summary>
@@ -34,7 +34,7 @@ export function UsageSummary({ usage, compactionUsage }: { usage?: AgentContextU
         <span>{t("chat.usageSummaryInput")}</span><span>{tokenValue(input)}</span>
         <span>{t("chat.usageSummaryOutput")}</span><span>{tokenValue(output)}</span>
         <span>{t("chat.usageSummaryLastRequest")}</span><span>{tokenValue(usage?.lastInputTokens)}</span>
-        <span>{t("chat.usageSummaryCache")}</span><span>{cacheStatus} <span className="text-[10px]">({t("chat.usageSummaryIncluded")})</span></span>
+        <span>{t("chat.usageSummaryCache")}</span><span>{cacheStatus} <span className="text-2xs">({t("chat.usageSummaryIncluded")})</span></span>
         <span>{t("chat.usageSummaryCost")}</span><span>{t("chat.usageSummaryPricingNotConfigured")}</span>
       </div>
       {compactionUsage ? (
