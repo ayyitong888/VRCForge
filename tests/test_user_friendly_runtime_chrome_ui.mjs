@@ -5,10 +5,11 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 
-const [app, menu, sidebar, zhCN, zhTW, enUS, jaJP] = await Promise.all([
+const [app, menu, sidebar, authorization, zhCN, zhTW, enUS, jaJP] = await Promise.all([
   read("src/App.tsx"),
   read("src/components/common/text-edit-context-menu.tsx"),
   read("src/components/runtime/runtime-sidebar.tsx"),
+  read("src/lib/runtime-authorization-status.ts"),
   read("src/locales/zh-CN.json"),
   read("src/locales/zh-TW.json"),
   read("src/locales/en-US.json"),
@@ -17,8 +18,8 @@ const [app, menu, sidebar, zhCN, zhTW, enUS, jaJP] = await Promise.all([
 
 assert.ok(app.includes('import { TextEditContextMenu } from "./components/common/text-edit-context-menu";'));
 assert.ok(app.includes("const rightSidebarVisible = sidebarsVisible && activeView === \"chat\";"));
-assert.ok(app.includes("rightSidebarVisible ? workspaceGridColumnsWithRightSidebar : workspaceGridColumnsWithoutRightSidebar"));
-assert.ok(app.includes("{rightSidebarVisible ? ("), "The right splitter and status rail must render only in chat");
+assert.match(app, /const rightGridTrack = rightSidebarVisible && !rightSidebarCollapsed\s*\?/);
+assert.ok(app.includes("{rightSidebarVisible && !rightSidebarCollapsed ? ("), "The right splitter and status rail must render only in chat");
 assert.ok(app.includes("<TextEditContextMenu />"));
 assert.ok(!app.includes('window.addEventListener("contextmenu", handler)'), "App must not blanket-disable input context menus");
 
@@ -30,8 +31,8 @@ assert.ok(menu.includes("HTMLInputElement") && menu.includes("HTMLTextAreaElemen
 assert.ok(menu.includes("event.preventDefault()"), "Browser-specific menu must remain suppressed");
 
 assert.ok(sidebar.includes('data-vrcforge-status="external-agent"'));
-assert.ok(sidebar.includes('"workspace.externalAgent"'), "External Agent remains an explicit label for external sessions");
-assert.ok(sidebar.includes("runtimeAuthorizationLabelKey"), "Connection label follows the resolved authorization source");
+assert.match(authorization, /if \(status\.source === "external"\) return "workspace\.externalAgent";/);
+assert.ok(sidebar.includes("runtimeAuthorizationLabelKey(authorizationStatus)"), "Connection label follows the resolved authorization source");
 
 for (const locale of [zhCN, zhTW, enUS, jaJP]) {
   for (const key of ["cut", "copy", "paste", "selectAll"]) {

@@ -12,9 +12,11 @@ const fixture = `
   import { TextEditContextMenu } from "./src/components/common/text-edit-context-menu";
   import { Composer } from "./src/components/chat/composer";
   import { SupportFeedbackPanel } from "./src/components/settings/support-feedback-panel";
+  import { OutputBlock } from "./src/components/ui/output-block";
   await i18n.use(initReactI18next).init({ lng: "en-US", resources: { "en-US": { translation: en } } });
   const probe = window.probe = { webReads: 0, webWrites: 0, native: [], attached: [] };
   const clipboard = navigator.clipboard;
+  window.readClipboard = () => clipboard.readText();
   window.seedClipboard = async (type) => {
     if (type === "text") return clipboard.writeText("粘贴文字");
     const canvas = document.createElement("canvas");
@@ -27,6 +29,7 @@ const fixture = `
     writeText: async (text) => {
       probe.webWrites++;
       if (text === "Redacted fixture preview") throw new DOMException("Clipboard unavailable", "NotAllowedError");
+      await clipboard.writeText(text);
     },
   } });
   document.execCommand = () => false;
@@ -62,6 +65,12 @@ const fixture = `
     return <><TextEditContextMenu /><Composer input={input} setInput={setInput} attachments={[]}
       sending={false} onSubmit={() => {}} onSwitchMode={() => {}}
       onAttachFiles={files => probe.attached.push(...files.map(file => [file.name, file.type]))} />
+      <input aria-label="Editable field" defaultValue="Sample value" />
+      <div data-chat-quote-content>Chat selection</div>
+      <pre><code>Code selection</code></pre>
+      <OutputBlock label="Diagnostic output" value="Output selection" />
+      <button type="button">Ordinary button</button>
+      <div data-empty-surface style={{ height: 20 }} />
       <SupportFeedbackPanel endpoint={location.origin} /></>;
   }
   createRoot(document.getElementById("root")).render(<Fixture />);
@@ -99,7 +108,7 @@ try {
     });
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  await page.context().grantPermissions(["clipboard-write"], { origin });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   await page.goto(origin);
   const input = page.getByRole("textbox", { name: "Type anything" });
   await input.waitFor();
@@ -144,6 +153,39 @@ try {
   await page.waitForFunction(() => /粘贴文字/.test(document.querySelector("textarea").value));
   assert.equal(await page.evaluate(() => window.probe.webWrites), 0);
   console.log("Desktop context-menu text, image, file, copy and cut replay passed");
+
+  const menu = page.getByRole("menu");
+  await page.getByRole("textbox", { name: "Editable field" }).click({ button: "right" });
+  await menu.waitFor();
+  assert.deepEqual(await menu.getByRole("button").allTextContents(), [
+    "CutCtrl+X", "CopyCtrl+C", "PasteCtrl+V", "Select allCtrl+A",
+  ]);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+
+  for (const text of ["Chat selection", "Code selection", "Output selection"]) {
+    const surface = page.getByText(text, { exact: true });
+    const position = await surface.evaluate(element => {
+      const selection = window.getSelection();
+      selection.selectAllChildren(element);
+      const textRect = selection.getRangeAt(0).getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      return { x: textRect.left - rect.left + 5, y: textRect.top - rect.top + textRect.height / 2 };
+    });
+    await surface.click({ button: "right", position });
+    await menu.getByText("Copy", { exact: true }).waitFor();
+    assert.equal(await menu.getByRole("button").count(), 1);
+    await menu.getByText("Copy", { exact: true }).click();
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => window.readClipboard()), text);
+  }
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  for (const surface of [page.getByRole("button", { name: "Ordinary button" }), page.locator("[data-empty-surface]")]) {
+    await surface.click({ button: "right" });
+    assert.equal(await menu.count(), 0);
+  }
+  console.log("Read-only context-menu selection copy and empty-surface suppression passed");
+
   const support = page.locator("[data-vrcforge-support-feedback]");
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));

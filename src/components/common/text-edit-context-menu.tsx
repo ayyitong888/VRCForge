@@ -8,8 +8,10 @@ type TextField = HTMLInputElement | HTMLTextAreaElement;
 type MenuState = {
   x: number;
   y: number;
-  target: TextField;
-};
+} & (
+  | { kind: "field"; target: TextField }
+  | { kind: "selection"; target: Element; text: string }
+);
 
 const TEXT_INPUT_TYPES = new Set([
   "email",
@@ -44,7 +46,7 @@ function replaceSelection(target: TextField, value: string, inputType: string) {
   target.dispatchEvent(new InputEvent("input", { bubbles: true, inputType, data: value }));
 }
 
-async function writeClipboard(target: TextField, value: string): Promise<boolean> {
+async function writeClipboard(value: string, target?: TextField): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(value);
@@ -53,7 +55,7 @@ async function writeClipboard(target: TextField, value: string): Promise<boolean
   } catch {
     // Fall through to the WebView's editing command.
   }
-  target.focus();
+  target?.focus();
   return document.execCommand("copy");
 }
 
@@ -64,11 +66,27 @@ export function TextEditContextMenu() {
 
   useEffect(() => {
     const openMenu = (event: MouseEvent) => {
-      // Always suppress browser/WebView branding. Editable fields receive the
-      // app-native menu below; other surfaces keep their own scoped menus.
       event.preventDefault();
-      const target = editableTextField(event.target);
-      setMenu(target ? { x: event.clientX, y: event.clientY, target } : null);
+      const position = { x: event.clientX, y: event.clientY };
+      const field = editableTextField(event.target);
+      if (field) {
+        setMenu({ ...position, kind: "field", target: field });
+        return;
+      }
+      const target = event.target;
+      const selection = window.getSelection();
+      if (target instanceof Element
+        && !target.closest("button, [role='button'], [data-chat-selection-excluded]")
+        && target.closest("[data-chat-quote-content], pre, code, .select-text")
+        && selection && !selection.isCollapsed
+        && selection.getRangeAt(0).intersectsNode(target)) {
+        const text = selection.toString();
+        if (text.trim()) {
+          setMenu({ ...position, kind: "selection", target, text });
+          return;
+        }
+      }
+      setMenu(null);
     };
     const closeMenu = (event: PointerEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) {
@@ -115,14 +133,14 @@ export function TextEditContextMenu() {
     return null;
   }
 
-  const target = menu.target;
-  const { start, end } = selectionRange(target);
-  const hasSelection = end > start;
-  const mutable = !target.disabled && !target.readOnly;
+  const target = menu.kind === "field" ? menu.target : null;
+  const { start, end } = target ? selectionRange(target) : { start: 0, end: 0 };
+  const hasSelection = menu.kind === "selection" || end > start;
+  const mutable = target && !target.disabled && !target.readOnly;
   const close = () => setMenu(null);
   const useWebViewEditing = isTauri() && /Windows/.test(navigator.userAgent);
   const editWebView = async (action: "cut" | "copy" | "paste") => {
-    target.focus();
+    target?.focus();
     close();
     await invoke("edit_focused_webview", { action }).catch((error) => {
       console.error("WebView clipboard editing failed", error);
@@ -130,20 +148,27 @@ export function TextEditContextMenu() {
   };
 
   const copy = async () => {
+    if (menu.kind === "selection") {
+      await writeClipboard(menu.text);
+      close();
+      return;
+    }
     if (useWebViewEditing) return editWebView("copy");
-    target.setSelectionRange(start, end);
-    await writeClipboard(target, target.value.slice(start, end));
+    menu.target.setSelectionRange(start, end);
+    await writeClipboard(menu.target.value.slice(start, end), menu.target);
     close();
   };
   const cut = async () => {
+    if (!target) return;
     if (useWebViewEditing) return editWebView("cut");
     target.setSelectionRange(start, end);
-    if (await writeClipboard(target, target.value.slice(start, end))) {
+    if (await writeClipboard(target.value.slice(start, end), target)) {
       replaceSelection(target, "", "deleteByCut");
     }
     close();
   };
   const paste = async () => {
+    if (!target) return;
     if (useWebViewEditing) return editWebView("paste");
     try {
       if (navigator.clipboard?.readText) {
@@ -160,6 +185,7 @@ export function TextEditContextMenu() {
     }
   };
   const selectAll = () => {
+    if (!target) return;
     target.focus();
     target.setSelectionRange(0, target.value.length);
     close();
@@ -179,20 +205,22 @@ export function TextEditContextMenu() {
       }}
       onMouseDown={(event) => event.preventDefault()}
     >
-      <button type="button" className={itemClass} disabled={!mutable || !hasSelection} onClick={() => void cut()}>
+      {target && <button type="button" className={itemClass} disabled={!mutable || !hasSelection} onClick={() => void cut()}>
         <span>{t("contextMenu.cut")}</span><span className="text-xs text-muted-foreground">Ctrl+X</span>
-      </button>
+      </button>}
       <button type="button" className={itemClass} disabled={!hasSelection} onClick={() => void copy()}>
         <span>{t("contextMenu.copy")}</span><span className="text-xs text-muted-foreground">Ctrl+C</span>
       </button>
-      <button type="button" className={itemClass} disabled={!mutable} onClick={() => void paste()}>
-        <span>{t("contextMenu.paste")}</span><span className="text-xs text-muted-foreground">Ctrl+V</span>
-      </button>
-      <div className="my-1 border-t border-border" />
-      <button type="button" className={itemClass} disabled={target.value.length === 0} onClick={selectAll}>
-        <span>{t("contextMenu.selectAll")}</span><span className="text-xs text-muted-foreground">Ctrl+A</span>
-      </button>
+      {target && <>
+        <button type="button" className={itemClass} disabled={!mutable} onClick={() => void paste()}>
+          <span>{t("contextMenu.paste")}</span><span className="text-xs text-muted-foreground">Ctrl+V</span>
+        </button>
+        <div className="my-1 border-t border-border" />
+        <button type="button" className={itemClass} disabled={target.value.length === 0} onClick={selectAll}>
+          <span>{t("contextMenu.selectAll")}</span><span className="text-xs text-muted-foreground">Ctrl+A</span>
+        </button>
+      </>}
     </div>,
-    document.body,
+    menu.target.closest("dialog[open]") ?? document.body,
   );
 }
