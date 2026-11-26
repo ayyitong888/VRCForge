@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UnityProjectCreateRequest, UnityProjectCreateResult, UnityProjectTemplate } from "../../lib/api";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { defaultUnityProjectTemplate, UnityProjectTemplatePicker } from "./unity-project-template-picker";
 
 export type UnityProjectCreation = {
@@ -114,7 +115,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
             )}
             <label className="block space-y-1.5 text-sm font-medium">
               <span>{t("project.creation.name")}</span>
-              <input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={nameRef} className={fieldClass} value={name} disabled={submitting} onChange={(event) => setName(event.target.value)} required />
+              <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={nameRef} className={fieldClass} value={name} disabled={submitting} onChange={(event) => setName(event.target.value)} required />
             </label>
             <div className="space-y-1.5">
               <p className="text-sm font-medium">{t("project.creation.parentFolder")}</p>

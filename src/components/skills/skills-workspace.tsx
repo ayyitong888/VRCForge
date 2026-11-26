@@ -16,6 +16,8 @@ import { Button } from "../ui/button";
 import { SkillPackageManagerPanel } from "./skill-package-manager-panel";
 import { AppSelect } from "../ui/app-select";
 import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
 
 const SKILL_DOMAIN_RULES: Array<{ label: string; pattern: RegExp }> = [
   { label: i18n.t("skills.domains.roslyn"), pattern: /roslyn/i },
@@ -221,14 +223,14 @@ export function SkillsWorkspace({
             <div className="flex items-center gap-2">
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={skillQuery}
                   onChange={(event) => setSkillQuery(event.target.value)}
                   placeholder={i18n.t("skills.searchPlaceholder")}
-                  className="h-9 w-full rounded-md border border-border bg-background pl-9 pr-3 text-sm outline-none focus:border-primary"
+                  size="sm" className="w-full pl-9 pr-3"
                 />
               </div>
               <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={onCheck} disabled={saving}>
@@ -310,49 +312,49 @@ export function SkillsWorkspace({
           <div className="grid gap-4">
             <div className="grid gap-4" style={SKILL_FIELD_GRID}>
               <SkillFieldLabel label={i18n.t("skillForm.name")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={draft.name || ""}
                   onChange={(event) => onDraftChange({ ...draft, name: event.target.value })}
                   disabled={!editable || userSkillSelected}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.titleField")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={draft.title || ""}
                   onChange={(event) => onDraftChange({ ...draft, title: event.target.value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
             </div>
             <div className="grid gap-4" style={SKILL_COMPACT_FIELD_GRID}>
               <SkillFieldLabel label={i18n.t("skillForm.categoryField")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={draft.category || ""}
                   onChange={(event) => onDraftChange({ ...draft, category: event.target.value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.type")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={draft.skillType || "package"}
                   onChange={(event) => onDraftChange({ ...draft, skillType: event.target.value })}
                   disabled
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.permission")}>
@@ -429,7 +431,7 @@ export function SkillsWorkspace({
             </SkillFieldLabel>
             <div className="grid gap-4" style={SKILL_COMPACT_FIELD_GRID}>
               <SkillFieldLabel label={i18n.t("skillForm.allowedTools")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -439,77 +441,77 @@ export function SkillsWorkspace({
                     onDraftChange({ ...draft, tools, allowedTools: tools });
                   }}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.disallowedTools")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.disallowedTools || []).join(", ")}
                   onChange={(event) => onDraftChange({ ...draft, disallowedTools: splitList(event.target.value) })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.entrypoint")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={draft.entrypointTool || ""}
                   onChange={(event) => onDraftChange({ ...draft, entrypointTool: event.target.value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
             </div>
             <div className="grid gap-4" style={SKILL_FIELD_GRID}>
               <SkillFieldLabel label={i18n.t("skillForm.argumentHint")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={draft.argumentHint || ""}
                   onChange={(event) => onDraftChange({ ...draft, argumentHint: event.target.value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.testCommand")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={draft.testCommand || ""}
                   onChange={(event) => onDraftChange({ ...draft, testCommand: event.target.value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
             </div>
             <div className="grid gap-4" style={SKILL_FIELD_GRID}>
               <SkillFieldLabel label={i18n.t("skillForm.inputs")}>
-                <textarea
+                <Textarea
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.inputs || []).join("\n")}
                   onChange={(event) => onDraftChange({ ...draft, inputs: splitLines(event.target.value) })}
                   disabled={!editable}
-                  className="min-h-24 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="min-h-24 w-full resize-none py-2 disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.outputs")}>
-                <textarea
+                <Textarea
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.outputs || []).join("\n")}
                   onChange={(event) => onDraftChange({ ...draft, outputs: splitLines(event.target.value) })}
                   disabled={!editable}
-                  className="min-h-24 w-full resize-none rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="min-h-24 w-full resize-none py-2 disabled:bg-muted"
                 />
               </SkillFieldLabel>
             </div>
@@ -533,60 +535,60 @@ export function SkillsWorkspace({
             </div>
             <div className="grid gap-4" style={SKILL_COMPACT_FIELD_GRID}>
               <SkillFieldLabel label={i18n.t("skillForm.requiresEnv")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.requiresEnv || []).join(", ")}
                   onChange={(event) => onDraftChange({ ...draft, requiresEnv: splitList(event.target.value) })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.requiresBinaries")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.requiresBinaries || []).join(", ")}
                   onChange={(event) => onDraftChange({ ...draft, requiresBinaries: splitList(event.target.value) })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.supportedOs")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.supportedOs || []).join(", ")}
                   onChange={(event) => onDraftChange({ ...draft, supportedOs: splitList(event.target.value) })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
             </div>
             <div className="grid gap-4" style={SKILL_FIELD_GRID}>
               <SkillFieldLabel label={i18n.t("skillForm.supportFiles")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.supportFiles || []).join(", ")}
                   onChange={(event) => onDraftChange({ ...draft, supportFiles: splitList(event.target.value) })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.tags")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={(draft.tags || []).join(", ")}
                   onChange={(event) => onDraftChange({ ...draft, tags: splitList(event.target.value) })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+                  className="w-full disabled:bg-muted"
                 />
               </SkillFieldLabel>
             </div>

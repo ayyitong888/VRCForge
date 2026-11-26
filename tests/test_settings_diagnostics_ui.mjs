@@ -67,7 +67,7 @@ for (const key of ["aboutTitle", "aboutProduct", "aboutMcp", "aboutSafety", "abo
 assert.ok(!workspace.includes("onSetDebugLogging"));
 assert.ok(!workspace.includes("diagnosticsStatus?.logsDir"));
 assert.ok(panel.includes("data-vrcforge-diagnostics-settings"));
-assert.ok(panel.includes('type="range"'));
+assert.ok(panel.includes("<Slider"), "diagnostics uses the shared native slider control");
 assert.ok(panel.includes("developerOptionsEnabled: boolean"));
 assert.ok(panel.includes("availableDiagnosticLogLevels(developerOptionsEnabled)"));
 assert.ok(panel.includes("normalizeDiagnosticLogLevel("));

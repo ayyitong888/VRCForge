@@ -6,6 +6,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
 
 type ArchiveUsage = NonNullable<ExternalAgentConnectorStatus["gateway"]["checkpointArchiveUsage"]>;
 type ArchiveEntry = NonNullable<ArchiveUsage["archives"]>[number];
@@ -194,7 +195,7 @@ export function CheckpointStoragePanel({
       <div className="mt-5 flex min-w-0 flex-wrap items-end gap-3">
         <label className="min-w-48 flex-1 text-sm">
           <span className="mb-1 block font-medium">{t("settings.checkpointArchiveLimit")}</span>
-          <input
+          <Input
             spellCheck={false}
             type="number"
             min={0}
@@ -202,12 +203,12 @@ export function CheckpointStoragePanel({
             value={limitInput}
             onChange={(event) => onLimitInputChange(event.target.value)}
             disabled={disabled}
-            className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+            className="w-full min-w-0 disabled:bg-muted"
           />
         </label>
         <label className="min-w-48 flex-1 text-sm">
           <span className="mb-1 block font-medium">{t("settings.checkpointArchiveCountLimit")}</span>
-          <input
+          <Input
             spellCheck={false}
             type="number"
             min={0}
@@ -215,7 +216,7 @@ export function CheckpointStoragePanel({
             value={countInput}
             onChange={(event) => onCountInputChange(event.target.value)}
             disabled={disabled}
-            className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+            className="w-full min-w-0 disabled:bg-muted"
           />
         </label>
         <Button type="button" disabled={disabled} onClick={onSaveLimit}>
@@ -326,7 +327,7 @@ export function CheckpointStoragePanel({
         <label className="block text-sm">
           <span className="mb-1 block font-medium">{t("settings.checkpointArchiveNewDirectory")}</span>
           <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <input
+            <Input
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
@@ -335,7 +336,7 @@ export function CheckpointStoragePanel({
               onChange={(event) => setRelocateInput(event.target.value)}
               disabled={disabled}
               placeholder="D:\\VRCForge\\checkpoint-archives"
-              className="h-10 min-w-48 flex-1 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
+              className="min-w-48 flex-1 disabled:bg-muted"
             />
             <Button
               type="button"

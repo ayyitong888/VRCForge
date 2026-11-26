@@ -7,6 +7,8 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
 
 type PathToSkillCapturePanelProps = {
   initialSummary?: PathToSkillOperationSummary;
@@ -177,7 +179,7 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
       </div>
 
       <Field label={i18n.t("package.pathToSkill.operationSummary")}>
-        <textarea
+        <Textarea
           autoCorrect="off"
           autoCapitalize="off"
           data-vrcforge-path-to-skill-operation-summary
@@ -188,13 +190,13 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
           }}
           rows={8}
           spellCheck={false}
-          className="w-full resize-y rounded-md border border-border bg-card px-3 py-2 font-mono text-xs outline-none focus:border-primary"
+          className="w-full resize-y bg-card py-2 font-mono text-xs"
         />
       </Field>
 
       <div className="grid gap-3 md:grid-cols-3">
         <Field label={i18n.t("package.packageId")}>
-          <input
+        <Input
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -205,11 +207,11 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
               invalidatePreview();
             }}
             placeholder="community.path-to-skill.example"
-            className="h-10 w-full rounded-md border border-border bg-card px-3 font-mono text-xs outline-none focus:border-primary"
+            className="w-full bg-card font-mono text-xs"
           />
         </Field>
         <Field label={i18n.t("package.skillName")}>
-          <input
+        <Input
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -218,11 +220,11 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
               setSkillName(event.target.value);
               invalidatePreview();
             }}
-            className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+            className="w-full bg-card"
           />
         </Field>
         <Field label={i18n.t("package.pathToSkill.skillTitle")}>
-          <input
+        <Input
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -231,7 +233,7 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
               setTitle(event.target.value);
               invalidatePreview();
             }}
-            className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+            className="w-full bg-card"
           />
         </Field>
       </div>
@@ -299,7 +301,7 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
           <div className="grid gap-1">
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
               <Field label={i18n.t("package.pathToSkill.sourceOutput")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -308,7 +310,7 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
                     setSourceOutputPath(event.target.value);
                     invalidateConfirmation();
                   }}
-                  className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+                  className="w-full bg-card"
                 />
               </Field>
               <Button
@@ -329,7 +331,7 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
           <div className="grid gap-1">
             <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
               <Field label={i18n.t("package.pathToSkill.packageOutput")}>
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -339,7 +341,7 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
                     invalidateConfirmation();
                   }}
                   placeholder="example.vsk"
-                  className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+                  className="w-full bg-card"
                 />
               </Field>
               <Button

@@ -9,6 +9,8 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { AppSelect } from "../ui/app-select";
 import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
+import { Slider } from "../ui/slider";
 
 type ProviderSetupProps = {
   credentialsLocked?: boolean;
@@ -193,7 +195,7 @@ export function ProviderSetup({
         </SettingsFieldLabel>
         <SettingsFieldLabel label={i18n.t("provider.apiKey")} onboardingTarget="credentials">
           {providerNeedsApiKey(provider) ? (
-            <input
+            <Input
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
@@ -202,27 +204,27 @@ export function ProviderSetup({
               onChange={(event) => onApiKeyChange(event.target.value)}
               type="password"
               placeholder={keySaved ? i18n.t("provider.savedKeyHint") : i18n.t("provider.apiKeyPlaceholder")}
-              className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none placeholder:text-muted-foreground/60 focus:border-primary"
+              className="w-full"
               autoComplete="off"
             />
           ) : (
-            <input
+            <Input
               value={i18n.t("provider.noKeyNeeded")}
               readOnly
-              className="h-10 w-full rounded-md border border-border bg-muted px-3 text-sm text-muted-foreground outline-none"
+              className="w-full bg-muted text-muted-foreground"
             />
           )}
         </SettingsFieldLabel>
         {requiresBaseUrl ? (
           <SettingsFieldLabel label={i18n.t("provider.baseUrl")} onboardingTarget="endpoint">
-            <input
+            <Input
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
               value={baseUrl}
               disabled={credentialsLocked}
               onChange={(event) => onBaseUrlChange(event.target.value)}
-              className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+              className="w-full"
             />
           </SettingsFieldLabel>
         ) : null}
@@ -255,14 +257,14 @@ export function ProviderSetup({
                 ]}
               />
             ) : (
-              <input
+                <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={model === "deepseek-auto" ? "" : model}
                 onChange={(event) => onModelChange(event.target.value)}
                 placeholder={i18n.t("provider.modelPlaceholder")}
-                className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none placeholder:text-muted-foreground/60 focus:border-primary"
+                className="w-full min-w-0"
               />
             )}
             <Button
@@ -284,8 +286,7 @@ export function ProviderSetup({
         </SettingsFieldLabel>
         <SettingsFieldLabel label={i18n.t("provider.contextWindow")}>
           <div className="grid gap-2">
-            <input
-              type="range"
+            <Slider
               min={4}
               max={sliderMax}
               step={1}
@@ -296,7 +297,7 @@ export function ProviderSetup({
             />
             <div className="flex min-w-0 items-center gap-2">
               <div className="relative min-w-0 flex-1">
-                <input
+                <Input
                   spellCheck={false}
                   type="number"
                   min={4}
@@ -306,7 +307,7 @@ export function ProviderSetup({
                   onChange={(event) => onContextWindowChange(event.target.value)}
                   placeholder={i18n.t("provider.contextWindowAuto")}
                   aria-label={i18n.t("provider.contextWindowInput")}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 pr-10 text-sm outline-none placeholder:text-muted-foreground/60 focus:border-primary"
+                  className="w-full pr-10"
                 />
                 <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">K</span>
               </div>
@@ -442,7 +443,7 @@ export function VisionProfileSetup({
           <>
             <SettingsFieldLabel label={i18n.t("provider.apiKey")}>
               {providerNeedsApiKey(provider) ? (
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -450,38 +451,38 @@ export function VisionProfileSetup({
                   onChange={(event) => onApiKeyChange(event.target.value)}
                   type="password"
                   placeholder={keySaved ? i18n.t("provider.savedKeyHint") : i18n.t("provider.apiKeyPlaceholder")}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none placeholder:text-muted-foreground/60 focus:border-primary"
+                  className="w-full"
                   autoComplete="off"
                 />
               ) : (
-                <input
+                <Input
                   value={i18n.t("provider.noKeyNeeded")}
                   readOnly
-                  className="h-10 w-full rounded-md border border-border bg-muted px-3 text-sm text-muted-foreground outline-none"
+                  className="w-full bg-muted text-muted-foreground"
                 />
               )}
             </SettingsFieldLabel>
             {requiresBaseUrl ? (
               <SettingsFieldLabel label={i18n.t("provider.baseUrl")}>
-                <input
+              <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
                   value={baseUrl}
                   onChange={(event) => onBaseUrlChange(event.target.value)}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+                  className="w-full"
                 />
               </SettingsFieldLabel>
             ) : null}
             <SettingsFieldLabel label={i18n.t("provider.model")}>
-              <input
+              <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={model === "deepseek-auto" ? "" : model}
                 onChange={(event) => onModelChange(event.target.value)}
                 placeholder={i18n.t("provider.modelPlaceholder")}
-                className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none placeholder:text-muted-foreground/60 focus:border-primary"
+                className="w-full"
               />
             </SettingsFieldLabel>
           </>

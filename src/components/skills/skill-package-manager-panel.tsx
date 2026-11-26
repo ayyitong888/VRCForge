@@ -16,6 +16,7 @@ import type { PathToSkillDraftSeed } from "../../lib/path-to-skill-context";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
+import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
 import { PathToSkillCapturePanel } from "./path-to-skill-capture-panel";
 import { SkillPackageAuditList } from "./skill-package-audit-list";
@@ -509,13 +510,13 @@ export function SkillPackageManagerPanel({
           </div>
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto]">
           <SkillFieldLabel label={i18n.t("package.packagePath")}>
-            <input
+            <Input
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
               value={packagePath}
               onChange={(event) => setPackagePath(event.target.value)}
-              className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+              className="w-full"
             />
           </SkillFieldLabel>
           <Button type="button" variant="outline" className="self-end" disabled={loading || !packagePath.trim()} onClick={() => void runPreflight()}>
@@ -567,10 +568,10 @@ export function SkillPackageManagerPanel({
           <DataLine label={i18n.t("package.store")} value={packageStore || "-"} />
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
             <SkillFieldLabel label={i18n.t("package.reason")}>
-              <input
+            <Input
                 value={governanceReason}
                 onChange={(event) => setGovernanceReason(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+                className="w-full bg-card"
               />
             </SkillFieldLabel>
             <Button
@@ -586,13 +587,13 @@ export function SkillPackageManagerPanel({
           </div>
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto_auto]">
             <SkillFieldLabel label={i18n.t("package.signerFingerprint")}>
-              <input
+            <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={signerFingerprint}
                 onChange={(event) => setSignerFingerprint(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-card px-3 font-mono text-xs outline-none focus:border-primary"
+                className="w-full bg-card font-mono text-xs"
               />
             </SkillFieldLabel>
             <Button type="button" variant="outline" className="self-end" disabled={loading || !signerFingerprint.trim()} onClick={() => void runTrustSigner()}>
@@ -606,13 +607,13 @@ export function SkillPackageManagerPanel({
           </div>
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
             <SkillFieldLabel label={i18n.t("package.packageId")}>
-              <input
+            <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={blockPackageId}
                 onChange={(event) => setBlockPackageId(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+                className="w-full bg-card"
               />
             </SkillFieldLabel>
             <Button type="button" variant="danger" className="self-end" disabled={loading || !blockPackageId.trim()} onClick={() => void runBlockPackage()}>
@@ -628,19 +629,19 @@ export function SkillPackageManagerPanel({
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="grid gap-2">
                   <SkillFieldLabel label={i18n.t("package.officialKeyExportPath")}>
-                    <input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={officialKeyOutputPath} onChange={(event) => setOfficialKeyOutputPath(event.target.value)} className="h-9 w-full rounded-md border border-border bg-card px-3 text-xs outline-none focus:border-primary" />
+                    <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={officialKeyOutputPath} onChange={(event) => setOfficialKeyOutputPath(event.target.value)} size="sm" className="w-full bg-card text-xs" />
                   </SkillFieldLabel>
                   <SkillFieldLabel label={i18n.t("package.officialKeyPassphrase")}>
-                    <input spellCheck={false} autoCorrect="off" autoCapitalize="off" type="password" minLength={8} value={officialKeyExportPassphrase} onChange={(event) => setOfficialKeyExportPassphrase(event.target.value)} className="h-9 w-full rounded-md border border-border bg-card px-3 text-xs outline-none focus:border-primary" autoComplete="new-password" />
+                    <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" type="password" minLength={8} value={officialKeyExportPassphrase} onChange={(event) => setOfficialKeyExportPassphrase(event.target.value)} size="sm" className="w-full bg-card text-xs" autoComplete="new-password" />
                   </SkillFieldLabel>
                   <Button type="button" variant="outline" size="sm" className="w-fit" disabled={officialKeyBusy || officialKeyExportPassphrase.length < 8 || !officialKeyOutputPath.trim()} onClick={() => void runOfficialKeyExport()}>{i18n.t("package.officialKeyExport")}</Button>
                 </div>
                 <div className="grid gap-2">
                   <SkillFieldLabel label={i18n.t("package.officialKeyBackupPath")}>
-                    <input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={officialKeyBackupPath} onChange={(event) => setOfficialKeyBackupPath(event.target.value)} className="h-9 w-full rounded-md border border-border bg-card px-3 text-xs outline-none focus:border-primary" />
+                    <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={officialKeyBackupPath} onChange={(event) => setOfficialKeyBackupPath(event.target.value)} size="sm" className="w-full bg-card text-xs" />
                   </SkillFieldLabel>
                   <SkillFieldLabel label={i18n.t("package.officialKeyPassphrase")}>
-                    <input spellCheck={false} autoCorrect="off" autoCapitalize="off" type="password" minLength={8} value={officialKeyImportPassphrase} onChange={(event) => setOfficialKeyImportPassphrase(event.target.value)} className="h-9 w-full rounded-md border border-border bg-card px-3 text-xs outline-none focus:border-primary" autoComplete="current-password" />
+                    <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" type="password" minLength={8} value={officialKeyImportPassphrase} onChange={(event) => setOfficialKeyImportPassphrase(event.target.value)} size="sm" className="w-full bg-card text-xs" autoComplete="current-password" />
                   </SkillFieldLabel>
                   <Button type="button" variant="outline" size="sm" className="w-fit" disabled={officialKeyBusy || officialKeyImportPassphrase.length < 8 || !officialKeyBackupPath.trim()} onClick={() => void runOfficialKeyImport()}>{i18n.t("package.officialKeyImport")}</Button>
                 </div>
@@ -673,35 +674,35 @@ export function SkillPackageManagerPanel({
           <div className="mt-3 grid gap-3">
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <SkillFieldLabel label={i18n.t("package.skillName")}>
-              <input
+              <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={exportSkillName}
                 onChange={(event) => setExportSkillName(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+                className="w-full bg-card"
               />
             </SkillFieldLabel>
             <SkillFieldLabel label={i18n.t("package.outputPath")}>
-              <input
+              <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={exportPath}
                 onChange={(event) => setExportPath(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+                className="w-full bg-card"
               />
             </SkillFieldLabel>
           </div>
           <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
             <SkillFieldLabel label={i18n.t("package.privateKeyPath")}>
-              <input
+              <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={exportPrivateKeyPath}
                 onChange={(event) => setExportPrivateKeyPath(event.target.value)}
-                className="h-10 w-full rounded-md border border-border bg-card px-3 text-sm outline-none focus:border-primary"
+                className="w-full bg-card"
               />
             </SkillFieldLabel>
             <label className="flex h-10 min-w-0 items-center gap-2 self-end rounded-md border border-border px-3 text-sm text-muted-foreground">

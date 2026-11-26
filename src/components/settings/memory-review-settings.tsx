@@ -6,8 +6,8 @@ import {
   type MemoryReviewConfigDraft,
 } from "../../hooks/use-memory-review";
 import { MemoryReviewInbox } from "./memory-review-inbox";
+import { Switch } from "../ui/switch";
 import type { MemoryDreamingProposal } from "../../lib/api/memory-review";
-import { cn } from "../../lib/utils";
 
 function preferenceDraft(
   snapshot: MemoryReviewSnapshot,
@@ -57,27 +57,13 @@ function ToggleRow({
         <div className="font-medium text-foreground">{label}</div>
         <div className="mt-1 text-sm leading-6 text-muted-foreground">{description}</div>
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
+      <Switch
+        checked={checked}
         aria-label={label}
         data-memory-toggle={testId}
         disabled={disabled || busy}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          "inline-flex h-7 w-12 shrink-0 items-center rounded-full border px-[calc(0.25rem-1px)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          checked ? "border-primary bg-primary" : "border-border bg-muted",
-          (disabled || busy) && "cursor-not-allowed opacity-50",
-        )}
-      >
-        <span
-          className={cn(
-            "h-5 w-5 rounded-full bg-white shadow-sm transition-transform",
-            checked && "translate-x-5",
-          )}
-        />
-      </button>
+        onChange={(event) => onChange(event.currentTarget.checked)}
+      />
     </div>
   );
 }

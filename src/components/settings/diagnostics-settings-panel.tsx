@@ -6,6 +6,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { availableDiagnosticLogLevels, normalizeDiagnosticLogLevel } from "./diagnostic-log-levels";
 import { SupportFeedbackPanel } from "./support-feedback-panel";
+import { Slider } from "../ui/slider";
 
 function logLevelLabelKey(level: DiagnosticLogLevel) {
   return `settings.logLevel${level[0].toUpperCase()}${level.slice(1)}`;
@@ -151,8 +152,7 @@ export function DiagnosticsSettingsPanel({
           </Badge>
         </div>
 
-        <input
-          type="range"
+        <Slider
           min={0}
           max={availableLevels.length - 1}
           step={1}

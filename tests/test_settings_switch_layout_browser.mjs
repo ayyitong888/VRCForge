@@ -96,17 +96,16 @@ try {
   }
 
   const startup = page.getByRole("switch", { name: "Startup animation" });
-  const startupTrack = startup.locator("xpath=following-sibling::span");
   assert.equal(await startup.isChecked(), true);
-  await checkThumb(startupTrack, true, "Startup on");
+  await checkThumb(startup, true, "Startup on");
   await startup.press("Space");
   assert.equal(await startup.isChecked(), false);
-  await checkThumb(startupTrack, false, "Startup off");
+  await checkThumb(startup, false, "Startup off");
 
   const memory = page.locator('[data-memory-toggle="memory"]:enabled');
   const crossSession = page.locator('[data-memory-toggle="cross-session"]:enabled');
-  assert.equal(await memory.getAttribute("aria-checked"), "true");
-  assert.equal(await crossSession.getAttribute("aria-checked"), "false");
+  assert.equal(await memory.isChecked(), true);
+  assert.equal(await crossSession.isChecked(), false);
   await checkThumb(memory, true, "Memory on");
   await checkThumb(crossSession, false, "Cross-session memory off");
   await crossSession.focus();

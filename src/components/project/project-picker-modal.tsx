@@ -6,6 +6,7 @@ import type { ProjectType } from "../../lib/chat-types";
 import { normalizeProjectPathKey, projectKey, shortPath } from "../../lib/project-path";
 import { Button } from "../ui/button";
 import { HoverScrollText } from "../ui/hover-scroll-text";
+import { Input } from "../ui/input";
 import { UnityProjectCreationModal, type UnityProjectCreation } from "./unity-project-creation-modal";
 
 type ProjectEntry = NonNullable<ProjectSnapshot["projects"]>[number];
@@ -116,7 +117,7 @@ export function ProjectPickerModal({
             <div className="mb-2 flex gap-3" role="radiogroup" aria-label={t("project.chooseProjectType")}>
               {(["general", "unity"] as const).map((value) => (
                 <label key={value} className="flex items-center gap-1.5 text-xs">
-                  <input
+                  <Input
                     type="radio"
                     className="accent-primary"
                     name="project-type"
@@ -146,7 +147,7 @@ export function ProjectPickerModal({
                 )}
               </div>
             ) : <div className="flex gap-2">
-              <input
+              <Input
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
@@ -162,7 +163,7 @@ export function ProjectPickerModal({
                   }
                 }}
                 placeholder={t(projectType === "general" ? "project.generalPathPlaceholder" : "project.pathPlaceholder")}
-                className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+                size="sm" className="min-w-0 flex-1"
               />
               <Button type="button" disabled={saving || !newProjectPath.trim()} onClick={onAddProjectPath}>
                 {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
@@ -224,7 +225,7 @@ export function ProjectPickerModal({
                     </div>
                     {editingProjectPath === (project.path || "") ? (
                       <div className="ml-8 flex gap-2 px-2 pb-2">
-                        <input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={editProjectPathDraft} onChange={(event) => onEditProjectPathChange?.(event.target.value)} className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs" aria-label={t("project.editPath")} />
+                        <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" value={editProjectPathDraft} onChange={(event) => onEditProjectPathChange?.(event.target.value)} className="h-8 min-w-0 flex-1 px-2 text-xs" aria-label={t("project.editPath")} />
                         <Button type="button" size="sm" className="px-2" disabled={saving || !editProjectPathDraft.trim()} onClick={onSaveEditProject}>{t("common.save")}</Button>
                         <Button type="button" variant="ghost" size="sm" className="px-2" disabled={saving} onClick={onCancelEditProject}>{t("common.cancel")}</Button>
                       </div>

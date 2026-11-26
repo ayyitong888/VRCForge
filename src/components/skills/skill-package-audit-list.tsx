@@ -4,6 +4,7 @@ import i18n from "../../i18n";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { AppSelect } from "../ui/app-select";
+import { Input } from "../ui/input";
 
 const PAGE_SIZE = 10;
 
@@ -32,7 +33,7 @@ export function SkillPackageAuditList({ audit }: { audit: Array<Record<string, u
         <label className="relative min-w-0">
           <span className="sr-only">{i18n.t("package.auditView.searchLabel")}</span>
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-          <input
+          <Input
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -44,7 +45,7 @@ export function SkillPackageAuditList({ audit }: { audit: Array<Record<string, u
               setPage(0);
             }}
             placeholder={i18n.t("package.auditView.search")}
-            className="h-9 w-full rounded-md border border-border bg-card pl-9 pr-3 text-xs outline-none focus:border-primary"
+            size="sm" className="w-full bg-card pl-9 pr-3 text-xs"
           />
         </label>
         <label className="min-w-0">

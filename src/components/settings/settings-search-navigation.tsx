@@ -2,6 +2,7 @@ import { Search, X } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { searchSettings, SETTINGS_SECTION_LABELS, SETTINGS_SEARCH_CONTEXT_LABELS, type SettingsSearchEntry } from "../../lib/settings-search";
+import { Input } from "../ui/input";
 
 export function SettingsSearchNavigation({ developerOptionsEnabled, onSelect, children }: {
   developerOptionsEnabled: boolean;
@@ -18,8 +19,8 @@ export function SettingsSearchNavigation({ developerOptionsEnabled, onSelect, ch
     <div className="mt-4 min-w-0" data-settings-search>
       <div role="search" className="flex h-10 min-w-0 items-center gap-2 rounded-full bg-muted px-3 focus-within:ring-2 focus-within:ring-ring/60">
         <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={input} type="search" value={query} aria-label={t("settings.searchPlaceholder")} placeholder={t("settings.searchPlaceholder")}
-          className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+        <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={input} type="search" value={query} aria-label={t("settings.searchPlaceholder")} placeholder={t("settings.searchPlaceholder")}
+          className="min-w-0 flex-1 rounded-full border-0 bg-transparent px-0 [&::-webkit-search-cancel-button]:hidden"
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") { event.preventDefault(); setQuery(""); }

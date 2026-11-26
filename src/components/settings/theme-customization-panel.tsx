@@ -10,6 +10,7 @@ import {
 } from "../../lib/theme-customization";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { Slider } from "../ui/slider";
 import { ThemeColorEditor } from "./theme-color-editor";
 
 type ThemeCustomizationPanelProps = {
@@ -181,8 +182,7 @@ export function ThemeCustomizationPanel({ value, backgroundError = "", onChange,
               </fieldset>
               <label className="block text-xs text-muted-foreground">
                 {t("settings.themeBackgroundOpacity")}: {Math.round(value.backgroundOpacity * 100)}%
-                <input
-                  type="range"
+                <Slider
                   min="0"
                   max="1"
                   step="0.01"

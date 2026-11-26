@@ -6,6 +6,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
+import { Input } from "../ui/input";
 
 export function OutfitImportPanel({
   projectPath,
@@ -78,14 +79,14 @@ export function OutfitImportPanel({
       {open ? (
         <div className="space-y-3 border-t border-border px-3 py-3">
           <div className="flex min-w-0 gap-2">
-            <input
+            <Input
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
               value={packagePath}
               onChange={(event) => onPackagePathChange(event.target.value)}
               placeholder=".unitypackage / Booth folder / prefab folder"
-              className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
+              size="sm" className="min-w-0 flex-1"
             />
             <Button type="button" variant="ghost" size="sm" className="shrink-0" disabled={loading || !packagePath.trim()} onClick={onPlan}>
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}

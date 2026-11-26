@@ -10,6 +10,7 @@ import {
 } from "../../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 
 /**
  * Pure classification of the POST /api/app/settings/data-root response so the
@@ -115,7 +116,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
         </p>
       ) : null}
       <form onSubmit={saveDataRoot} className="mt-3">
-        <input
+        <Input
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
@@ -124,7 +125,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
           onChange={(event) => setDraftPath(event.target.value)}
           disabled={saving || loading}
           placeholder={t("settings.dataRootPlaceholder")}
-          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:border-primary disabled:bg-muted"
+          className="w-full py-2 disabled:bg-muted"
         />
         <div className="mt-3 flex items-center justify-end gap-2">
           <Button type="button" variant="outline" disabled={saving || loading} onClick={() => void loadDataRoot()}>

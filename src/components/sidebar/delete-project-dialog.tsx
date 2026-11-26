@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 
 export function DeleteProjectDialog({
   path,
@@ -62,7 +63,7 @@ export function DeleteProjectDialog({
         <p id="delete-project-description" className="mt-3 text-sm text-muted-foreground">{t("project.deleteProjectDescription")}</p>
         <p id="delete-project-path" className="mt-3 select-text break-all rounded-md bg-muted px-3 py-2 font-mono text-xs">{path}</p>
         <label htmlFor="delete-project-confirmation" className="mt-4 block text-sm">{t("project.deleteProjectPrompt")}</label>
-        <input
+        <Input
           autoCorrect="off"
           autoCapitalize="off"
           ref={inputRef}
@@ -72,7 +73,7 @@ export function DeleteProjectDialog({
           disabled={submitting}
           value={confirmation}
           onChange={(event) => setConfirmation(event.target.value)}
-          className="mt-2 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+          className="mt-2 w-full py-2 focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
         />
         {error ? <p role="alert" className="mt-3 break-words text-sm text-destructive">{error}</p> : null}
         <div className="mt-5 flex justify-end gap-2">

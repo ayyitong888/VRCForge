@@ -24,6 +24,12 @@ const configurationFiles = [
   "components/skills/skills-workspace.tsx",
   "components/ui/action-dialog.tsx",
 ];
+const controlFiles = [
+  ["components/ui/input.tsx", "Input"],
+  ["components/ui/textarea.tsx", "Textarea"],
+  ["components/ui/switch.tsx", "Switch"],
+  ["components/ui/slider.tsx", "Slider"],
+];
 const prose = new Set(["agentNotes", "governanceReason", "draft.whenToUse || \"\"", "draft.description || \"\"",
   "draft.sideEffects || \"\"", "draft.backupRestore || \"\"", "draft.instructions || \"\""]);
 const nonText = new Set(["checkbox", "file", "hidden", "radio", "range"]);
@@ -57,6 +63,10 @@ for (const file of configurationFiles) {
 }
 
 assert.deepEqual(failures, []);
+for (const [file, component] of controlFiles) {
+  const source = readFileSync(resolve(root, "src", file), "utf8");
+  assert.match(source, new RegExp(`export const ${component} = forwardRef`), `${file} keeps its forwarded native ref`);
+}
 assert.doesNotMatch(readFileSync(resolve(root, "src/components/chat/composer-link-input.tsx"), "utf8"), /spellCheck=\{false\}/,
   "chat prose keeps its normal spelling behavior");
 console.log("PASS configuration fields and chat prose spelling settings");

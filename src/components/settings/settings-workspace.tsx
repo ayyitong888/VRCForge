@@ -25,6 +25,8 @@ import { hasSavedProviderKey } from "../../lib/provider-key-state";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { BackgroundGoalSettings } from "./background-goal-settings";
 import { CheckpointStoragePanel } from "./checkpoint-storage-panel";
 import { DeveloperOptionsControl } from "./developer-options-control";
@@ -355,9 +357,7 @@ export function SettingsWorkspace({
                     {t("settings.startupAnimationDesc")}
                   </span>
                 </span>
-                <input
-                  type="checkbox"
-                  role="switch"
+                <Switch
                   aria-labelledby="settings-startup-animation-label"
                   aria-describedby="settings-startup-animation-description"
                   checked={startupAnimationEnabled}
@@ -366,11 +366,6 @@ export function SettingsWorkspace({
                     setStartupAnimationEnabled(enabled);
                     persistStartupAnimationEnabled(enabled);
                   }}
-                  className="peer sr-only"
-                />
-                <span
-                  aria-hidden="true"
-                  className="inline-flex h-7 w-12 shrink-0 items-center rounded-full border border-border bg-muted px-[calc(0.25rem-1px)] after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow-sm peer-checked:border-primary peer-checked:bg-primary peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2"
                 />
               </label>
             </section>
@@ -421,10 +416,9 @@ export function SettingsWorkspace({
                   <span id="settings-input-prediction-label" className="block text-sm font-medium">{t("settings.inputPrediction")}</span>
                   <span id="settings-input-prediction-description" className="mt-1 block text-xs text-muted-foreground">{t("settings.inputPredictionDesc")}</span>
                 </span>
-                <input type="checkbox" role="switch" className="peer sr-only"
+                <Switch
                   aria-labelledby="settings-input-prediction-label" aria-describedby="settings-input-prediction-description"
                   checked={inputPredictionEnabled} onChange={(event) => onInputPredictionChange(event.currentTarget.checked)} />
-                <span aria-hidden="true" className="inline-flex h-7 w-12 shrink-0 items-center rounded-full border border-border bg-muted px-[calc(0.25rem-1px)] after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow-sm peer-checked:border-primary peer-checked:bg-primary peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2" />
               </label>
               <div className="border-t border-border pt-4">
                 <label className="block text-sm font-medium" htmlFor="settings-running-enter-action">
@@ -710,7 +704,7 @@ export function SettingsWorkspace({
                   ]}
                 />
               ) : (
-                <input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
@@ -719,7 +713,7 @@ export function SettingsWorkspace({
                   value={inputPredictionModel}
                   onChange={(event) => onInputPredictionModelChange(event.currentTarget.value)}
                   placeholder={t("settings.inputPredictionModelDefault")}
-                  className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none placeholder:text-muted-foreground/60 focus:border-primary"
+                  className="w-full min-w-0"
                 />
               )}
               <label className="mb-2 mt-4 block text-sm font-medium" htmlFor="settings-input-prediction-reasoning">

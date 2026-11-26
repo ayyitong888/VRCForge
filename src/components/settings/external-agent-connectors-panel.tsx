@@ -9,6 +9,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { AppSelect } from "../ui/app-select";
+import { Input } from "../ui/input";
 
 const GENERIC_CONFIG_PATH_STORAGE_KEY = "vrcforge.genericMcpConfigPath";
 
@@ -230,7 +231,7 @@ export function ExternalAgentConnectorsPanel({
           {setupClient === "generic" ? (
             <label className="grid gap-1 text-xs font-medium text-muted-foreground" htmlFor="connector-agent-config-path">
               {t("connector.genericPathLabel")}
-              <input spellCheck={false} autoCorrect="off" autoCapitalize="off" id="connector-agent-config-path" type="text" value={genericConfigPath} disabled={loading} placeholder={t("connector.genericPathPlaceholder")} onChange={(event) => { setGenericConfigPath(event.target.value); storeGenericConfigPath(event.target.value.trim()); }} className="h-9 w-full min-w-0 rounded-md border border-border bg-card px-2 font-mono text-xs text-foreground" />
+              <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" id="connector-agent-config-path" type="text" value={genericConfigPath} disabled={loading} placeholder={t("connector.genericPathPlaceholder")} onChange={(event) => { setGenericConfigPath(event.target.value); storeGenericConfigPath(event.target.value.trim()); }} size="sm" className="w-full min-w-0 bg-card px-2 font-mono text-xs text-foreground" />
             </label>
           ) : null}
           {needsProject ? <div className="text-xs text-amber-700 dark:text-amber-300">{t("connector.needsProjectHint")}</div> : null}
@@ -529,7 +530,7 @@ function GenericConnectorRow({
           <label htmlFor="generic-mcp-config-path" className="font-medium text-foreground">
             {t("connector.genericPathLabel")}
           </label>
-          <input
+          <Input
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
@@ -542,7 +543,7 @@ function GenericConnectorRow({
               setConfigPath(event.target.value);
               storeGenericConfigPath(event.target.value.trim());
             }}
-            className="h-9 w-full min-w-0 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            size="sm" className="w-full min-w-0 px-2 font-mono text-xs text-foreground"
           />
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" disabled={loading || !trimmedPath} onClick={() => onInstall("generic", trimmedPath)}>

@@ -7,6 +7,8 @@ import {
   type ThemeColorFormat,
 } from "../../lib/theme-color";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Slider } from "../ui/slider";
 
 type EyeDropperApi = {
   open: () => Promise<{ sRGBHex: string }>;
@@ -138,8 +140,7 @@ export function ThemeColorEditor({
             return (
               <label key={channel} className="grid grid-cols-[1rem_minmax(0,1fr)_2rem] items-center gap-2 font-mono text-xs text-muted-foreground">
                 <span>{channel}</span>
-                <input
-                  type="range"
+                <Slider
                   min={0}
                   max={255}
                   value={channels[index]}
@@ -158,7 +159,7 @@ export function ThemeColorEditor({
         {FORMATS.map((format) => (
           <label key={format} className="grid grid-cols-[2.75rem_minmax(0,1fr)] items-center gap-2 text-xs text-muted-foreground">
             <span className="uppercase">{format}</span>
-            <input
+            <Input
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
@@ -176,7 +177,7 @@ export function ThemeColorEditor({
               }}
               aria-label={`${label} ${format.toUpperCase()}`}
               aria-invalid={invalidFormat === format}
-              className="min-w-0 rounded-md border border-input bg-card px-2 py-1.5 font-mono text-xs text-foreground outline-none focus:ring-2 focus:ring-ring"
+              className="min-w-0 bg-card px-2 py-1.5 font-mono text-xs text-foreground focus:ring-2 focus:ring-ring"
             />
           </label>
         ))}

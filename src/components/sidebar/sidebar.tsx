@@ -10,6 +10,7 @@ import type { SidebarChatActivity } from "../../lib/sidebar-view";
 import { normalizeProjectPathKey, projectKey } from "../../lib/project-path";
 import { cn } from "../../lib/utils";
 import { HoverScrollText } from "../ui/hover-scroll-text";
+import { Input } from "../ui/input";
 
 const SIDEBAR_PREVIEW_COUNT = 5;
 const SIDEBAR_DRAG_ACTIVATION = { delay: 200, tolerance: 6 };
@@ -259,7 +260,7 @@ export function SidebarProject({
   if (renaming) {
     return (
       <div className="flex h-11 w-full min-w-0 items-center rounded-md bg-muted px-2">
-        <input
+        <Input
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
@@ -276,7 +277,7 @@ export function SidebarProject({
               onRenameCommit?.(true);
             }
           }}
-          className="h-7 w-full min-w-0 rounded border border-primary/40 bg-background px-2 text-sm outline-none focus:border-primary"
+          className="h-7 w-full min-w-0 rounded border-primary/40 px-2"
         />
       </div>
     );
@@ -375,7 +376,7 @@ export function SidebarChat({
   if (renaming) {
     return (
       <div className={cn("flex h-9 w-full min-w-0 items-center rounded-md bg-muted px-2", indent ? "pl-9" : "")}>
-        <input
+        <Input
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
@@ -392,7 +393,7 @@ export function SidebarChat({
               onRenameCommit?.(true);
             }
           }}
-          className="h-7 w-full min-w-0 rounded border border-primary/40 bg-background px-2 text-sm outline-none focus:border-primary"
+          className="h-7 w-full min-w-0 rounded border-primary/40 px-2"
         />
       </div>
     );

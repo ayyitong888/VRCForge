@@ -72,9 +72,19 @@ const browser = await chromium.launch({ channel: "msedge", headless: true });
 const failures = [], errors = [];
 let states = 0;
 const measure = nodes => nodes.map(button => {
-  const track = button.getBoundingClientRect(), thumb = button.querySelector("span").getBoundingClientRect();
+  const track = button.getBoundingClientRect();
+  let thumb = button.querySelector("span")?.getBoundingClientRect();
+  if (!thumb) {
+    const border = getComputedStyle(button);
+    const style = getComputedStyle(button, "::after");
+    const width = parseFloat(style.width), height = parseFloat(style.height);
+    const translated = style.transform === "none" ? 0 : new DOMMatrix(style.transform).m41;
+    const left = track.left + parseFloat(border.borderLeftWidth) + parseFloat(style.left) + translated;
+    const top = track.top + (track.height - height) / 2;
+    thumb = { width, height, left, top, right: left + width, bottom: top + height };
+  }
   return {
-    id: button.closest("[data-case]").dataset.case, checked: button.getAttribute("aria-checked") === "true",
+    id: button.closest("[data-case]").dataset.case, checked: button instanceof HTMLInputElement ? button.checked : button.getAttribute("aria-checked") === "true",
     width: thumb.width, height: thumb.height,
     left: thumb.left - track.left, right: track.right - thumb.right,
     top: thumb.top - track.top, bottom: track.bottom - thumb.bottom,
@@ -112,7 +122,7 @@ try {
       const control = page.locator(`[data-case="${kind}-false-normal"]`).getByRole("switch");
       for (const checked of [true, false]) {
         await control.click();
-        assert.equal(await control.getAttribute("aria-checked"), String(checked), `${kind} click toggles its state`);
+        assert.equal(await control.isChecked(), checked, `${kind} click toggles its state`);
         await settle(page);
         check(await control.evaluateAll(measure), { dpr, theme: "dark", clicked: true });
       }
