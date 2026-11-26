@@ -4694,7 +4694,7 @@ class DashboardServerTests(unittest.TestCase):
                 "vrcforge_test_read",
                 "Read a bounded test value.",
                 "read/debug",
-                lambda _params: {"ok": True, "status": "ready"},
+                lambda _params: {"ok": True, "status": "ok"},
                 write=False,
             )
             prompts: list[str] = []
@@ -4765,8 +4765,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(len(compact_calls), 1)
         self.assertEqual(compact_calls[0][1]["phase"], "mid_turn")
         self.assertEqual(len(prompts), 2)
-        self.assertIn("OLD_HISTORY_0_", prompts[0])
-        self.assertNotIn("OLD_HISTORY_0_", prompts[1])
+        for entry in history:
+            if entry["role"] == "user":
+                self.assertIn(entry["text"], prompts[0])
+                self.assertIn(entry["text"], prompts[1])
         self.assertIn("VRCForge successor summary", prompts[1])
         self.assertTrue(response["contextCompaction"]["applied"])
         self.assertEqual(response["contextCompaction"]["phase"], "mid_turn")
