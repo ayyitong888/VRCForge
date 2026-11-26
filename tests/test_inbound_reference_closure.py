@@ -243,12 +243,18 @@ def test_tool_stays_on_the_read_only_atomic_surface() -> None:
     assert "vrc_scan_inbound_reference_closure" not in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
 
 
-def test_core_startup_lane_contract_counts_the_tenth_read_only_tool() -> None:
+def test_core_startup_uses_the_registered_read_only_access_for_inbound_reference_scan() -> None:
+    from test_unity_mcp_core_policy import _declared_core_commands
+
     server = (
         ROOT / "Assets/VRCForge/Editor/MCP/VRCForgeMcpCoreServer.cs"
     ).read_text(encoding="utf-8")
 
+    assert _declared_core_commands()["vrc_scan_inbound_reference_closure"] == (
+        "VRCForge.Editor.InboundReferenceClosureTool", "ReadOnly",
+    )
     assert "readOnly.Count != 10 || preview.Count != 24 || safety.Count != 2" not in server
     assert "approved.Count != 57" not in server
-    assert "expectedReadOnly.Except(readOnly)" in server
-    assert "missingApprovedPreview" in server
+    assert "descriptor.Permission == VRCForgeCommandAccess.RequiresApproval" in server
+    assert "var missingPreview = PreviewTools.Except(approved)" in server
+    assert "Tool lane configuration differs from registration" in server

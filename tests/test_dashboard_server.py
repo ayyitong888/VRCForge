@@ -15830,11 +15830,10 @@ class DashboardServerTests(unittest.TestCase):
                                  [("unity_open_project", "project_environment/assets_packages")] if visible else [])
 
     def test_discover_vrcforge_unity_tool_definitions_uses_core_registry_not_legacy_attributes(self) -> None:
+        from test_unity_mcp_core_policy import _declared_core_commands
+
         repo_root = Path(__file__).resolve().parents[1]
-        contract_text = (
-            repo_root / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpToolContract.cs"
-        ).read_text(encoding="utf-8-sig")
-        contract_names = set(re.findall(r'\{\s*"(vrc_[a-z0-9_]+)"\s*,\s*"VRCForge\.', contract_text))
+        contract_names = set(_declared_core_commands())
         internal_reads = {"vrc_capture_scan_scope", "vrc_validate_scan_scope"}
         public_names = set(dashboard_server.VRCFORGE_UNITY_TOOL_REGISTRY)
         self.assertTrue(internal_reads.isdisjoint(public_names))
