@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openAppReleaseUrl, type AppUpdatePromptState } from "../../lib/api/app-update";
 import { Button } from "./button";
 import { Checkbox } from "./checkbox";
+import { ModalShell } from "./modal-shell";
 
 export function AppUpdatePopup({
   prompt,
@@ -16,7 +17,6 @@ export function AppUpdatePopup({
   onDismiss: () => void;
 }) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLElement | null>(null);
   const [openingRelease, setOpeningRelease] = useState(false);
   const [openReleaseError, setOpenReleaseError] = useState("");
   const dismiss = useCallback(() => onDismiss(), [onDismiss]);
@@ -25,19 +25,6 @@ export function AppUpdatePopup({
     if (!prompt) return;
     setOpeningRelease(false);
     setOpenReleaseError("");
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialogRef.current?.querySelector<HTMLButtonElement>("[data-vrcforge-app-update-dismiss]")?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        dismiss();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      previousFocus?.focus();
-    };
   }, [prompt, dismiss]);
 
   if (!prompt) return null;
@@ -70,20 +57,8 @@ export function AppUpdatePopup({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-5"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="app-update-popup-title"
-      aria-describedby="app-update-popup-body"
-      data-vrcforge-app-update-popup="true"
-      onMouseDown={(event) => {
-        if (event.currentTarget === event.target) {
-          dismiss();
-        }
-      }}
-    >
-      <section ref={dialogRef} className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-panel">
+    <ModalShell open={Boolean(prompt)} onClose={dismiss} closeOnBackdrop labelledBy="app-update-popup-title" describedBy="app-update-popup-body"
+      dataAttributes={{ "data-vrcforge-app-update-popup": "true" }} className="w-full max-w-md">
         <h2 id="app-update-popup-title" className="text-base font-semibold">
           {t(titleKey)}
         </h2>
@@ -106,7 +81,7 @@ export function AppUpdatePopup({
           </p>
         ) : null}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="secondary" data-vrcforge-app-update-dismiss onClick={dismiss}>
+          <Button autoFocus type="button" variant="secondary" data-vrcforge-app-update-dismiss onClick={dismiss}>
             {t("common.dismiss")}
           </Button>
           {updateAvailable ? (
@@ -120,7 +95,6 @@ export function AppUpdatePopup({
             </Button>
           ) : null}
         </div>
-      </section>
-    </div>
+    </ModalShell>
   );
 }

@@ -25,7 +25,10 @@ assert.match(component, /fetchCheckpointArchiveUsage\(endpoint, abort.signal\)/)
 assert.match(component, /setTimeout\(\(\) => void check\(\), 60_000\)/);
 assert.match(component, /abort\.abort\(\)/);
 assert.match(component, /clearTimeout\(timer\)/);
-assert.match(component, /showModal\(\)/, "must be a visible modal, not a silent status field");
+assert.match(component, /<ModalShell open=\{Boolean\(notice\)\}/, "an overage opens the shared modal");
+const modal = await readFile(new URL("../src/components/ui/modal-shell.tsx", import.meta.url), "utf8");
+assert.match(modal, /<dialog\b/);
+assert.match(modal, /showModal\(\)/);
 assert.match(component, /acknowledged\.current = null/, "recovering under quota re-arms later overage");
 assert.match(component, /dismiss\(\); onManage\(\)/);
 assert.doesNotMatch(component, /deleteCheckpoint|loadConnectors|fetchExternalAgentConnectors/);

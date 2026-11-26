@@ -17,6 +17,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { Input } from "../ui/input";
+import { ModalShell } from "../ui/modal-shell";
 import { cn } from "../../lib/utils";
 import { PathToSkillCapturePanel } from "./path-to-skill-capture-panel";
 import { SkillPackageAuditList } from "./skill-package-audit-list";
@@ -82,14 +83,7 @@ export function SkillPackageManagerPanel({
   const [localError, setLocalError] = useState("");
   const [packageActionId, setPackageActionId] = useState("");
   const [uninstallPackage, setUninstallPackage] = useState<SkillPackageEntry | null>(null);
-  const uninstallDialog = useRef<HTMLDialogElement>(null);
   const uninstallTitleId = useId();
-  useEffect(() => {
-    const dialog = uninstallDialog.current;
-    if (!dialog) return;
-    if (uninstallPackage && !dialog.open) dialog.showModal();
-    if (!uninstallPackage && dialog.open) dialog.close();
-  }, [uninstallPackage]);
   const [governanceReason, setGovernanceReason] = useState("");
   const [signerFingerprint, setSignerFingerprint] = useState("");
   const [blockPackageId, setBlockPackageId] = useState("");
@@ -479,11 +473,11 @@ export function SkillPackageManagerPanel({
           })}
         </div>
 
-        <dialog
-          ref={uninstallDialog}
-          aria-labelledby={uninstallTitleId}
-          className="m-auto w-[min(28rem,90vw)] rounded-xl border border-border bg-card p-5 text-foreground shadow-panel backdrop:bg-black/50"
-          onCancel={(event) => { event.preventDefault(); setUninstallPackage(null); }}
+        <ModalShell
+          open={Boolean(uninstallPackage)}
+          labelledBy={uninstallTitleId}
+          className="w-[min(28rem,90vw)]"
+          onClose={() => setUninstallPackage(null)}
         >
           {uninstallPackage ? (
             <>
@@ -501,7 +495,7 @@ export function SkillPackageManagerPanel({
               </div>
             </>
           ) : null}
-        </dialog>
+        </ModalShell>
 
         <div ref={packageDropzoneRef} className={`grid gap-3 rounded-lg border p-3 transition-colors ${draggingPackage ? "border-primary bg-primary/5" : "border-border bg-background"}`} data-vrcforge-skill-dropzone>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">

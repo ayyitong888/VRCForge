@@ -110,7 +110,7 @@ assert.ok(dialog.includes("disabled={!ready}"));
 assert.ok(dialog.includes("data-vrcforge-developer-cancel"));
 assert.ok(dialog.includes("data-vrcforge-developer-confirm"));
 assert.ok(dialog.includes("data-vrcforge-developer-countdown"));
-assert.ok(dialog.includes('data-vrcforge-developer-warning="true"'));
+assert.match(dialog, /dataAttributes=\{\{ "data-vrcforge-developer-warning": "true" \}\}/);
 assert.ok(!dialog.includes("data-vrcforge-developer-warning={challengeId}"));
 const cancelButton = dialog.match(/<Button[\s\S]*?data-vrcforge-developer-cancel[\s\S]*?>/)?.[0] || "";
 assert.ok(cancelButton);

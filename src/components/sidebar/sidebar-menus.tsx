@@ -20,6 +20,7 @@ import type { ChatThread } from "../../lib/chat-types";
 import { normalizeProjectPathKey } from "../../lib/project-path";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { ModalShell } from "../ui/modal-shell";
 import { DeleteProjectDialog } from "./delete-project-dialog";
 
 export type ProjectMenuState = { projectPath: string; x: number; y: number };
@@ -425,24 +426,17 @@ function DeleteChatDialog({
   onConfirm: (chatId: string) => void;
 }) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current!;
-    dialog.showModal();
-    return () => {
-      dialog.close();
-      // Right-click menu items are gone by the time the dialog opens.
-      queueMicrotask(() => {
-        if (document.activeElement === document.body) {
-          document.querySelector<HTMLButtonElement>(`[data-vrcforge-chat-id="${CSS.escape(chatId)}"] button`)?.focus();
-        }
-      });
-    };
+  useLayoutEffect(() => () => {
+    // Right-click menu items are gone by the time the dialog opens.
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLButtonElement>(`[data-vrcforge-chat-id="${CSS.escape(chatId)}"] button`)?.focus();
+      }
+    });
   }, [chatId]);
   return (
-    <dialog ref={dialogRef} aria-labelledby="delete-chat-title" aria-describedby="delete-chat-description"
-      onCancel={(event) => { event.preventDefault(); onCancel(); }}
-      className="m-auto w-[min(24rem,calc(100vw-3rem))] rounded-lg border border-border bg-card p-5 text-foreground shadow-panel backdrop:bg-black/35">
+    <ModalShell open labelledBy="delete-chat-title" describedBy="delete-chat-description"
+      onClose={onCancel} className="w-[min(24rem,calc(100vw-3rem))]">
         <div className="flex min-w-0 items-center gap-2 text-destructive">
           <Trash2 className="h-4 w-4 shrink-0" />
           <h2 id="delete-chat-title" className="truncate text-base font-semibold">{t("deleteModal.title")}</h2>
@@ -456,7 +450,7 @@ function DeleteChatDialog({
             {t("contextMenu.permanentDelete")}
           </Button>
         </div>
-    </dialog>
+    </ModalShell>
   );
 }
 

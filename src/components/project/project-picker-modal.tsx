@@ -1,5 +1,5 @@
 import { Edit3, Eye, EyeOff, Folder, FolderPlus, Loader2, RefreshCw, Trash2, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProjectSnapshot } from "../../lib/api";
 import type { ProjectType } from "../../lib/chat-types";
@@ -7,6 +7,7 @@ import { normalizeProjectPathKey, projectKey, shortPath } from "../../lib/projec
 import { Button } from "../ui/button";
 import { HoverScrollText } from "../ui/hover-scroll-text";
 import { Input } from "../ui/input";
+import { ModalShell } from "../ui/modal-shell";
 import { UnityProjectCreationModal, type UnityProjectCreation } from "./unity-project-creation-modal";
 
 type ProjectEntry = NonNullable<ProjectSnapshot["projects"]>[number];
@@ -74,17 +75,6 @@ export function ProjectPickerModal({
 }) {
   const { t } = useTranslation();
   const [showCreation, setShowCreation] = useState(false);
-  const pickerRef = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const picker = pickerRef.current;
-    if (!open || !picker) return;
-    const opener = document.activeElement;
-    picker.showModal();
-    return () => {
-      picker.close();
-      if (document.activeElement === document.body && opener instanceof HTMLElement) opener.focus();
-    };
-  }, [open]);
   if (!open) {
     return null;
   }
@@ -95,10 +85,8 @@ export function ProjectPickerModal({
   const creating = showCreation && Boolean(creation);
   return (
     <>
-    <dialog ref={pickerRef} aria-labelledby="project-picker-title" aria-hidden={creating || undefined}
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
-      className={`m-auto w-[min(32rem,calc(100vw-3rem))] overflow-visible bg-transparent text-foreground ${creating ? "backdrop:bg-transparent" : "backdrop:bg-black/35"}`}>
-      <section className={`flex max-h-[80vh] w-full flex-col rounded-lg border border-border bg-card p-6 shadow-panel ${creating ? "opacity-0" : ""}`}>
+    <ModalShell open labelledBy="project-picker-title" covered={creating} canDismiss={!creating && !saving && !pickingProjectFolder}
+      onClose={onClose} className="flex max-h-[80vh] flex-col overflow-hidden p-6">
         <div className="flex min-w-0 items-center gap-2">
           <FolderPlus className="h-5 w-5 shrink-0 text-primary" />
           <h2 id="project-picker-title" className="truncate text-lg font-semibold">{t("project.selectProjectTitle")}</h2>
@@ -117,7 +105,7 @@ export function ProjectPickerModal({
             <div className="mb-2 flex gap-3" role="radiogroup" aria-label={t("project.chooseProjectType")}>
               {(["general", "unity"] as const).map((value) => (
                 <label key={value} className="flex items-center gap-1.5 text-xs">
-                  <Input
+                  <input
                     type="radio"
                     className="accent-primary"
                     name="project-type"
@@ -256,8 +244,7 @@ export function ProjectPickerModal({
             </div>
           ) : null}
         </div>
-      </section>
-    </dialog>
+    </ModalShell>
     {showCreation && creation ? <UnityProjectCreationModal
       creation={{ ...creation, select: (path) => { creation.select(path); closeCreation(); } }}
       onBack={() => setShowCreation(false)}

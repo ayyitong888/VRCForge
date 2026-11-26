@@ -7,6 +7,7 @@ import type { SkillPackageEntry, SkillPackagePreflight } from "../../lib/api";
 import { hasTauriInternals } from "../../lib/api/http";
 import { displayVskPath, vskPreviewIdentity } from "../../lib/vsk-open-presentation";
 import { Button } from "../ui/button";
+import { ModalShell } from "../ui/modal-shell";
 
 /** File-open requests are untrusted data, not permission to install a package. */
 export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
@@ -64,7 +65,6 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
     verifiedPath.current = "";
     setError("");
     setImported(false);
-    dialogRef.current?.showModal();
     dialogRef.current?.querySelector<HTMLButtonElement>("[data-vsk-cancel]")?.focus();
     // Read-only verification is the ONLY action performed by opening a file.
     void callbacks.current.onPreflight(path).then((result) => {
@@ -86,7 +86,6 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
   function dismiss() {
     if (busyRef.current) return;
     verifiedPath.current = "";
-    dialogRef.current?.close();
     setPaths((current) => current.slice(1));
   }
   async function confirmImport() {
@@ -120,9 +119,8 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
   const trustStatuses = new Set(["trusted", "untrusted", "revoked", "unsigned_dev"]);
   const signatureStatuses = new Set(["signed", "dev"]);
   return (
-    <dialog ref={dialogRef} aria-labelledby="vsk-open-title"
-      className="m-auto max-h-[85vh] w-[min(92vw,26rem)] overflow-y-auto rounded-xl border border-border bg-card p-5 text-foreground shadow-panel backdrop:bg-black/55"
-      onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+    <ModalShell ref={dialogRef} open={Boolean(path)} onClose={dismiss} canDismiss={() => !busyRef.current}
+      labelledBy="vsk-open-title" className="max-h-[85vh] w-[min(92vw,26rem)]">
       <h2 id="vsk-open-title" className="flex items-center gap-2 text-lg font-semibold" aria-live="polite">
         {imported && <CheckCircle2 className="size-5 text-primary" aria-hidden="true" />}
         {t(busy ? "vskOpen.importing" : imported ? "vskOpen.imported" : "vskOpen.title")}
@@ -169,6 +167,6 @@ export function VskOpenDialog({ ready, onPreflight, onImport, onManage }: {
           </div>
         </>
       )}
-    </dialog>
+    </ModalShell>
   );
 }

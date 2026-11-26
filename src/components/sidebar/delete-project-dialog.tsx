@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { ModalShell } from "../ui/modal-shell";
 
 export function DeleteProjectDialog({
   path,
@@ -13,19 +14,12 @@ export function DeleteProjectDialog({
   onConfirm: (confirmation: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
   const [confirmation, setConfirmation] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const confirmationMatches = confirmation === "DeLeTe";
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    dialog?.showModal();
-    return () => dialog?.close();
-  }, []);
 
   useEffect(() => {
     if (!submitting) inputRef.current?.focus();
@@ -48,15 +42,14 @@ export function DeleteProjectDialog({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="delete-project-title"
-      aria-describedby="delete-project-description delete-project-path"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!submittingRef.current) onCancel();
-      }}
-      className="m-auto max-h-[calc(100vh-2rem)] w-[min(28rem,90vw)] overflow-y-auto rounded-xl border border-border bg-card p-5 text-foreground shadow-panel backdrop:bg-black/40"
+    <ModalShell
+      open
+      labelledBy="delete-project-title"
+      describedBy="delete-project-description delete-project-path"
+      initialFocusRef={inputRef}
+      canDismiss={() => !submittingRef.current}
+      onClose={onCancel}
+      className="w-[min(28rem,90vw)]"
     >
       <form onSubmit={(event) => event.preventDefault()}>
         <h2 id="delete-project-title" className="text-base font-semibold text-destructive">{t("project.deleteProject")}</h2>
@@ -86,6 +79,6 @@ export function DeleteProjectDialog({
           </Button>
         </div>
       </form>
-    </dialog>
+    </ModalShell>
   );
 }

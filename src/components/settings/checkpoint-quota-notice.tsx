@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchCheckpointArchiveUsage } from "../../lib/api/connectors";
 import { Button } from "../ui/button";
+import { ModalShell } from "../ui/modal-shell";
 import { checkpointQuotaWarning, shouldShowCheckpointQuotaWarning } from "./checkpoint-quota-warning";
 import type { CheckpointQuotaWarning } from "./checkpoint-quota-warning";
 
@@ -16,7 +17,6 @@ export function CheckpointQuotaNotice({ endpoint, connected, refreshTrigger, onM
   const { t } = useTranslation();
   const [notice, setNotice] = useState<CheckpointQuotaWarning | null>(null);
   const acknowledged = useRef<CheckpointQuotaWarning | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     acknowledged.current = null;
@@ -55,11 +55,6 @@ export function CheckpointQuotaNotice({ endpoint, connected, refreshTrigger, onM
     };
   }, [endpoint, connected, refreshTrigger]);
 
-  useEffect(() => {
-    if (notice && !dialog.current?.open) dialog.current?.showModal();
-    if (!notice && dialog.current?.open) dialog.current.close();
-  }, [notice]);
-
   function dismiss() {
     acknowledged.current = notice;
     setNotice(null);
@@ -67,9 +62,8 @@ export function CheckpointQuotaNotice({ endpoint, connected, refreshTrigger, onM
 
   const size = (bytes: number) => `${(bytes / 1024 / 1024).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB`;
   return (
-    <dialog ref={dialog} aria-labelledby="checkpoint-quota-title" aria-describedby="checkpoint-quota-description"
-      onCancel={(event) => { event.preventDefault(); dismiss(); }}
-      className="m-auto w-[min(32rem,90vw)] rounded-xl border border-border bg-card p-6 text-foreground shadow-xl backdrop:bg-black/40">
+    <ModalShell open={Boolean(notice)} labelledBy="checkpoint-quota-title" describedBy="checkpoint-quota-description"
+      onClose={dismiss} className="p-6">
       {notice ? <>
         <h2 id="checkpoint-quota-title" className="text-lg font-semibold">{t("settings.checkpointQuotaTitle")}</h2>
         <p id="checkpoint-quota-description" className="mt-3 text-sm text-muted-foreground">
@@ -81,6 +75,6 @@ export function CheckpointQuotaNotice({ endpoint, connected, refreshTrigger, onM
           <Button onClick={() => { dismiss(); onManage(); }}>{t("settings.checkpointQuotaManage")}</Button>
         </div>
       </> : null}
-    </dialog>
+    </ModalShell>
   );
 }
