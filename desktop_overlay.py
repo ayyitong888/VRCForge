@@ -112,6 +112,13 @@ class _WNDCLASSW(ctypes.Structure):
     ]
 
 
+class _TRACKMOUSEEVENT(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+        ("hwndTrack", wintypes.HWND), ("dwHoverTime", wintypes.DWORD),
+    ]
+
+
 @dataclass
 class _LayeredSurface:
     hwnd: int
@@ -161,12 +168,13 @@ class WindowsDesktopActivityOverlay:
     BI_RGB = 0
     DIB_RGB_COLORS = 0
     SWP_NOACTIVATE = 0x0010
-    SWP_FRAMECHANGED = 0x0020
     SWP_SHOWWINDOW = 0x0040
     SW_HIDE = 0
     SW_SHOWNOACTIVATE = 4
     GWL_EXSTYLE = -20
+    WM_MOUSEMOVE = 0x0200
     WM_LBUTTONUP = 0x0202
+    WM_MOUSELEAVE = 0x02A3
     WM_TIMER = 0x0113
     WM_HOTKEY = 0x0312
     WM_REFRESH_PILL = 0x8001
@@ -176,6 +184,7 @@ class WindowsDesktopActivityOverlay:
     MA_NOACTIVATE = 3
     HTCLIENT = 1
     HTTRANSPARENT = -1
+    TME_LEAVE = 0x00000002
     MOD_CONTROL = 0x0002
     MOD_SHIFT = 0x0004
     MOD_NOREPEAT = 0x4000
@@ -229,6 +238,9 @@ class WindowsDesktopActivityOverlay:
         self._visible = False
         self._dismissed = False
         self._glow_key: tuple[Any, ...] | None = None
+        self._last_glow_opacity: int | None = None
+        self._hovered: str | None = None
+        self._tracking_mouse = False
         self._hotkey_available = False
         self._confirm_hotkey_available = False
         self._accent_custom = False
@@ -266,8 +278,8 @@ class WindowsDesktopActivityOverlay:
         self.user32.DefWindowProcW.restype = ctypes.c_ssize_t
         self.user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
         self.user32.SetWindowPos.restype = wintypes.BOOL
-        self.user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
-        self.user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        self.user32.TrackMouseEvent.argtypes = [ctypes.POINTER(_TRACKMOUSEEVENT)]
+        self.user32.TrackMouseEvent.restype = wintypes.BOOL
         self.user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
         self.user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
         self.user32.UpdateLayeredWindow.argtypes = [
@@ -351,6 +363,7 @@ class WindowsDesktopActivityOverlay:
             self._state = "waiting_for_user" if confirm_callback else "starting"
             self._state_since = time.monotonic()
             self._dismissed = False
+            self._hovered = None
             self._accent_custom = parse_overlay_accent(accent) is not None
             self._palette = resolve_desktop_overlay_palette(theme, accent=accent, appearance=appearance)
             self._error = ""
@@ -487,6 +500,18 @@ class WindowsDesktopActivityOverlay:
         left, top, width, height = self._geometry.approve or (0, 0, 0, 0)
         return left <= x < left + width and top <= y < top + height
 
+    def _button_at(self, x: int, y: int) -> str | None:
+        if self._point_in_approve(x, y):
+            return "approve"
+        if self._point_in_stop(x, y):
+            return "close" if self._state == "error" else "stop"
+        return None
+
+    def _set_hovered(self, button: str | None) -> None:
+        if self._hovered != button:
+            self._hovered = button
+            self._refresh()
+
     def _wnd_proc(self, hwnd: int, message: int, wparam: int, lparam: int) -> int:
         try:
             if message == self.WM_REFRESH_PILL and int(hwnd) == self._banner_hwnd:
@@ -497,19 +522,32 @@ class WindowsDesktopActivityOverlay:
                 if int(hwnd) != int(self._banner_hwnd):
                     return self.HTTRANSPARENT
                 window_rect = _RECT()
-                self.user32.GetWindowRect(hwnd, ctypes.byref(window_rect))
+                if not self.user32.GetWindowRect(hwnd, ctypes.byref(window_rect)):
+                    return self.HTTRANSPARENT
                 screen_x = self._signed_word(int(lparam))
                 screen_y = self._signed_word(int(lparam) >> 16)
                 local_x, local_y = screen_x - window_rect.left, screen_y - window_rect.top
-                return self.HTCLIENT if self._point_in_stop(local_x, local_y) or self._point_in_approve(local_x, local_y) else self.HTTRANSPARENT
+                button = self._button_at(local_x, local_y)
+                self._set_hovered(button)
+                return self.HTCLIENT if button else self.HTTRANSPARENT
+            if message == self.WM_MOUSEMOVE and int(hwnd) == self._banner_hwnd:
+                if not self._tracking_mouse:
+                    tracking = _TRACKMOUSEEVENT(ctypes.sizeof(_TRACKMOUSEEVENT), self.TME_LEAVE, hwnd, 0)
+                    self._tracking_mouse = bool(self.user32.TrackMouseEvent(ctypes.byref(tracking)))
+                return 0
+            if message == self.WM_MOUSELEAVE and int(hwnd) == self._banner_hwnd:
+                self._tracking_mouse = False
+                self._set_hovered(None)
+                return 0
             if message == self.WM_MOUSEACTIVATE:
                 return self.MA_NOACTIVATE
             if message == self.WM_LBUTTONUP and int(hwnd) == int(self._banner_hwnd):
                 local_x = self._signed_word(int(lparam))
                 local_y = self._signed_word(int(lparam) >> 16)
-                if self._point_in_approve(local_x, local_y):
+                button = self._button_at(local_x, local_y)
+                if button == "approve":
                     self._request_confirm()
-                elif self._point_in_stop(local_x, local_y):
+                elif button is not None:
                     self._request_cancel()
                 return 0
             if message == self.WM_TIMER and int(wparam) == int(self._timer_id):
@@ -569,7 +607,7 @@ class WindowsDesktopActivityOverlay:
 
     def _create_window(self, instance: int, *, title: str, rect: tuple[int, int, int, int], click_through: bool) -> int:
         left, top, width, height = rect
-        ex_style = self.WS_EX_TOPMOST | self.WS_EX_TOOLWINDOW | self.WS_EX_NOACTIVATE
+        ex_style = self.WS_EX_LAYERED | self.WS_EX_TOPMOST | self.WS_EX_TOOLWINDOW | self.WS_EX_NOACTIVATE
         if click_through:
             ex_style |= self.WS_EX_TRANSPARENT
         hwnd = self.user32.CreateWindowExW(ex_style, self._class_name, title, self.WS_POPUP, left, top, width, height, 0, 0, instance, None)
@@ -577,21 +615,22 @@ class WindowsDesktopActivityOverlay:
             raise DesktopOverlayError(f"CreateWindowExW failed with Windows error {ctypes.get_last_error()}.")
         self._windows.append(int(hwnd))
         _activity_window_handles.add(int(hwnd))
+        # User32 can reject affinity on an already-layered HWND with error 8.
+        # Apply it while the window is still hidden, then restore its layered style.
+        self._set_extended_style(hwnd, ex_style & ~self.WS_EX_LAYERED)
         if not self._set_capture_exclusion(int(hwnd)):
             raise DesktopOverlayError(
                 "The Computer Use overlay could not be excluded from desktop capture "
                 f"(errors: {self._capture_affinity_errors.get(int(hwnd))})."
             )
-        current_style = int(self.user32.GetWindowLongPtrW(hwnd, self.GWL_EXSTYLE))
-        ctypes.set_last_error(0)
-        previous_style = int(
-            self.user32.SetWindowLongPtrW(hwnd, self.GWL_EXSTYLE, current_style | self.WS_EX_LAYERED)
-        )
-        if not previous_style and ctypes.get_last_error():
-            raise DesktopOverlayError(
-                f"SetWindowLongPtrW failed with Windows error {ctypes.get_last_error()}."
-            )
+        self._set_extended_style(hwnd, ex_style)
         return int(hwnd)
+
+    def _set_extended_style(self, hwnd: int, style: int) -> None:
+        ctypes.set_last_error(0)
+        previous = self.user32.SetWindowLongPtrW(hwnd, self.GWL_EXSTYLE, style)
+        if not previous and ctypes.get_last_error():
+            raise DesktopOverlayError(f"SetWindowLongPtrW failed with Windows error {ctypes.get_last_error()}.")
 
     def _surface(self, kind: str) -> _LayeredSurface | None:
         return next((surface for surface in self._surfaces if surface.kind == kind), None)
@@ -692,7 +731,10 @@ class WindowsDesktopActivityOverlay:
         if not opacity:
             self._dismiss()
             return False
-        self._present_surface(self._surface("glow"), round(glow / 0.22 * 255))
+        glow_opacity = round(glow / 0.22 * 255)
+        if glow_opacity != self._last_glow_opacity:
+            self._present_surface(self._surface("glow"), glow_opacity)
+            self._last_glow_opacity = glow_opacity
         if pill_dirty or opacity < 1:
             self._present_surface(self._surface("pill"), round(opacity * 255))
         self._sync_timer(next_frame)
@@ -726,10 +768,11 @@ class WindowsDesktopActivityOverlay:
                 glow = render_overlay_glow(geometry, color=accent, peak_alpha=56)
                 self._draw_surface(self._glow_hwnd, geometry.glow, premultiplied_bgra(glow), "glow")
                 self._glow_key = glow_key
+                self._last_glow_opacity = None
             pill = render_overlay_pill(
                 geometry, self._palette, state=self._state, locale_name=self._locale,
                 app_name=self._app_name, step_label=self._detail_override, steps=self._step_count,
-                stopping=self._cancel_requested, approving=self._confirm_requested,
+                hovered=self._hovered, stopping=self._cancel_requested, approving=self._confirm_requested,
             )
             self._draw_surface(self._banner_hwnd, geometry.banner, premultiplied_bgra(pill), "pill")
             old_geometry = self._geometry
@@ -804,6 +847,8 @@ class WindowsDesktopActivityOverlay:
             self._glow_hwnd = 0
             self._visible = False
             self._glow_key = None
+            self._last_glow_opacity = None
+            self._tracking_mouse = False
             self._timer_interval = 0
             self._geometry = None
             self._timer_id = 0

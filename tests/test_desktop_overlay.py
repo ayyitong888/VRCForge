@@ -39,6 +39,50 @@ def test_overlay_frames_cover_all_states_and_respect_reduced_motion() -> None:
 
 @unittest.skipUnless(sys.platform == "win32", "Native overlay requires Win32")
 class WindowsDesktopOverlayTests(unittest.TestCase):
+    def test_pill_hit_testing_routes_buttons_and_hotkey_only(self) -> None:
+        from desktop_overlay import WindowsDesktopActivityOverlay, _RECT
+
+        overlay = WindowsDesktopActivityOverlay()
+        stopped = threading.Event()
+        confirmed = threading.Event()
+        try:
+            overlay.show(stopped.set, confirm_callback=confirmed.set)
+            hwnd = overlay._banner_hwnd
+            geometry = overlay._geometry
+            self.assertTrue(overlay.diagnostics()["hotkeyAvailable"])
+            user32 = overlay.user32
+            user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.SendMessageW.restype = ctypes.c_ssize_t
+
+            def packed(x: int, y: int) -> int:
+                return ((y & 0xffff) << 16) | (x & 0xffff)
+
+            awareness = user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+            try:
+                rect = _RECT()
+                self.assertTrue(user32.GetWindowRect(hwnd, ctypes.byref(rect)))
+
+                def hit(x: int, y: int, window: int = hwnd) -> int:
+                    return user32.SendMessageW(window, overlay.WM_NCHITTEST, 0, packed(rect.left + x, rect.top + y))
+
+                x, y, w, h = geometry.stop
+                self.assertEqual(hit(x + w // 2, y + h // 2), overlay.HTCLIENT)
+                self.assertEqual(overlay._hovered, "stop")
+                for px, py in ((x - 1, y), (x + w, y), (24, geometry.banner[3] // 2), (0, 0)):
+                    self.assertEqual(hit(px, py), overlay.HTTRANSPARENT)
+                self.assertIsNone(overlay._hovered)
+                self.assertEqual(hit(x, y, overlay._glow_hwnd), overlay.HTTRANSPARENT)
+                x, y, w, h = geometry.approve
+                self.assertEqual(hit(x + w // 2, y + h // 2), overlay.HTCLIENT)
+                user32.SendMessageW(hwnd, overlay.WM_LBUTTONUP, 0, packed(x + w // 2, y + h // 2))
+                self.assertTrue(confirmed.wait(1))
+                user32.SendMessageW(hwnd, overlay.WM_HOTKEY, overlay.HOTKEY_ID, 0)
+                self.assertTrue(stopped.wait(1))
+            finally:
+                user32.SetThreadDpiAwarenessContext(awareness)
+        finally:
+            overlay.hide()
+
     def test_state_updates_reuse_both_windows_and_reduce_motion_has_no_frame_timer(self) -> None:
         from desktop_overlay import WindowsDesktopActivityOverlay
 
