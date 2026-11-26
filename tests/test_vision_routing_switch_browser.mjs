@@ -1,3 +1,4 @@
+import { selectAppOption } from "./fixtures/app-select.mjs";
 // Browser contract for the real opt-in dedicated image-routing setting.
 // This mounts VisionProfileSetup and useProviderSettings; it is intentionally
 // not a checkbox-only fixture so the save payload and persisted config path are covered.
@@ -30,7 +31,7 @@ export const providerCapabilities = () => [];`,
   badge: `import React from "react"; export const Badge = ({ children, ...props }) => <span {...props}>{children}</span>;`,
   button: `import React from "react"; export const Button = ({ children, ...props }) => <button {...props}>{children}</button>;`,
   "lucide-react": `import React from "react"; const Icon = (props) => <span {...props} />;
-export const Check=Icon, Eye=Icon, Loader2=Icon, MessageSquare=Icon, RefreshCw=Icon;`,
+export const Check=Icon, ChevronDown=Icon, Eye=Icon, Loader2=Icon, MessageSquare=Icon, RefreshCw=Icon;`,
 };
 
 const plugin = {
@@ -98,17 +99,17 @@ try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}`);
-  const toggle = page.locator('input[type="checkbox"]');
+  const toggle = page.getByRole("checkbox");
   const state = () => page.locator("[data-state]").textContent();
   await page.waitForFunction(() => document.querySelector("[data-state]")?.textContent.includes('"enabled":false'));
   assert.equal(await toggle.isChecked(), false, "missing enabled defaults off in the real hook");
-  assert.equal(await page.locator("select").inputValue(), "", "dedicated switch remains visible before a provider is selected");
+  assert.equal(await page.getByRole("combobox").getAttribute("value"), "", "dedicated switch remains visible before a provider is selected");
   const save = page.getByRole("button", { name: "common.save" });
   const updates = () => page.evaluate(() => globalThis.__visionUpdates || []);
   await save.click();
   await page.waitForFunction(() => (globalThis.__visionUpdates || []).length === 1);
   assert.equal((await updates())[0].enabled, false, "off save persists enabled=false");
-  await page.locator("select").selectOption("openai");
+  await selectAppOption(page.getByRole("combobox"), "openai");
   await toggle.check();
   await save.click();
   await page.waitForFunction(() => (globalThis.__visionUpdates || []).length === 2);
@@ -124,7 +125,7 @@ try {
   await page.waitForFunction(() => document.querySelector("[data-state]")?.textContent.includes('"enabled":false'));
   assert.equal(await toggle.isChecked(), false, "reload preserves an existing enabled=false setting");
   await page.evaluate(() => globalThis.__reloadVision({ provider: "openai", model: "", enabled: false }));
-  await page.waitForFunction(() => document.querySelector("select")?.value === "openai");
+  await page.waitForFunction(() => document.querySelector('[role=combobox]')?.value === "openai");
   await save.click();
   await page.waitForFunction(() => (globalThis.__visionUpdates || []).length === 4);
   assert.deepEqual((await updates())[3], {

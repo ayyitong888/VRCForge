@@ -143,6 +143,6 @@ assert.ok(app.includes("initialOnboardingState.migrateLanguageGateCompletion"));
 assert.ok(app.includes("persistOnboardingLanguageGateCompletion();\n    setShowOnboardingLanguageGate(false);"));
 assert.ok(app.includes("setShowOnboardingLanguageGate(false);\n    setShowOnboarding(true);"));
 assert.ok(app.includes("open={showOnboarding && showOnboardingLanguageGate}"));
-assert.ok(app.includes("open={showOnboarding && !showOnboardingLanguageGate}"));
+assert.ok(app.includes("open={showOnboarding && !showOnboardingLanguageGate && !onboardingMinimized}"));
 
 console.log("onboarding checklist/language gate contract: ok");

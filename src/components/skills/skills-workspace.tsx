@@ -14,6 +14,8 @@ import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SkillPackageManagerPanel } from "./skill-package-manager-panel";
+import { AppSelect } from "../ui/app-select";
+import { Checkbox } from "../ui/checkbox";
 
 const SKILL_DOMAIN_RULES: Array<{ label: string; pattern: RegExp }> = [
   { label: i18n.t("skills.domains.roslyn"), pattern: /roslyn/i },
@@ -231,10 +233,9 @@ export function SkillsWorkspace({
               </Button>
             </div>
             <label className="mt-2 flex items-center gap-2 px-1 text-xs text-muted-foreground">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={showBuiltinSkills}
-                onChange={(event) => setShowBuiltinSkills(event.target.checked)}
+                onCheckedChange={(checked) => setShowBuiltinSkills(checked)}
                 data-vrcforge-show-builtin-skills
               />
               <span>{i18n.t("skills.showBuiltinTools")}</span>
@@ -340,57 +341,56 @@ export function SkillsWorkspace({
                 />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("skillForm.permission")}>
-                <select
+                <AppSelect
                   value={draft.permissionMode || "instruction_only"}
-                  onChange={(event) => onDraftChange({ ...draft, permissionMode: event.target.value })}
+                  onValueChange={(value) => onDraftChange({ ...draft, permissionMode: value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
-                >
-                  <option value="instruction_only">{i18n.t("skills.permissionInstruction")}</option>
-                  <option value="read_only">{i18n.t("skills.permissionReadOnly")}</option>
-                  <option value="preview">{i18n.t("skills.permissionPreview")}</option>
-                  <option value="approval_required">{i18n.t("skills.permissionApproval")}</option>
-                  <option value="advanced_power_mode">{i18n.t("skills.permissionAdvanced")}</option>
-                </select>
+                  className="w-full disabled:bg-muted"
+                  options={[
+                    { value: "instruction_only", label: i18n.t("skills.permissionInstruction") },
+                    { value: "read_only", label: i18n.t("skills.permissionReadOnly") },
+                    { value: "preview", label: i18n.t("skills.permissionPreview") },
+                    { value: "approval_required", label: i18n.t("skills.permissionApproval") },
+                    { value: "advanced_power_mode", label: i18n.t("skills.permissionAdvanced") },
+                  ]}
+                />
               </SkillFieldLabel>
               <SkillFieldLabel label={i18n.t("package.tableRisk")}>
-                <select
+                <AppSelect
                   value={draft.riskLevel || "low"}
-                  onChange={(event) => onDraftChange({ ...draft, riskLevel: event.target.value })}
+                  onValueChange={(value) => onDraftChange({ ...draft, riskLevel: value })}
                   disabled={!editable}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:bg-muted"
-                >
-                  <option value="low">{i18n.t("skills.riskLow")}</option>
-                  <option value="medium">{i18n.t("skills.riskMedium")}</option>
-                  <option value="high">{i18n.t("skills.riskHigh")}</option>
-                  <option value="critical">{i18n.t("skills.riskCritical")}</option>
-                </select>
+                  className="w-full disabled:bg-muted"
+                  options={[
+                    { value: "low", label: i18n.t("skills.riskLow") },
+                    { value: "medium", label: i18n.t("skills.riskMedium") },
+                    { value: "high", label: i18n.t("skills.riskHigh") },
+                    { value: "critical", label: i18n.t("skills.riskCritical") },
+                  ]}
+                />
               </SkillFieldLabel>
             </div>
             <div className="grid gap-4" style={SKILL_COMPACT_FIELD_GRID}>
               <label className="flex h-10 min-w-0 items-center gap-2 rounded-md border border-border bg-background px-3 text-sm text-muted-foreground">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={draft.enabled !== false}
-                  onChange={(event) => onDraftChange({ ...draft, enabled: event.target.checked })}
+                  onCheckedChange={(checked) => onDraftChange({ ...draft, enabled: checked })}
                   disabled={!editable}
                 />
                 <span className="truncate">{i18n.t("skills.enabled")}</span>
               </label>
               <label className="flex h-10 min-w-0 items-center gap-2 rounded-md border border-border bg-background px-3 text-sm text-muted-foreground">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={draft.userInvocable !== false}
-                  onChange={(event) => onDraftChange({ ...draft, userInvocable: event.target.checked })}
+                  onCheckedChange={(checked) => onDraftChange({ ...draft, userInvocable: checked })}
                   disabled={!editable}
                 />
                 <span className="truncate">{i18n.t("skills.slashCallable")}</span>
               </label>
               <label className="flex h-10 min-w-0 items-center gap-2 rounded-md border border-border bg-background px-3 text-sm text-muted-foreground">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={Boolean(draft.disableModelInvocation)}
-                  onChange={(event) => onDraftChange({ ...draft, disableModelInvocation: event.target.checked })}
+                  onCheckedChange={(checked) => onDraftChange({ ...draft, disableModelInvocation: checked })}
                   disabled={!editable}
                 />
                 <span className="truncate">{i18n.t("skills.manualOnly")}</span>

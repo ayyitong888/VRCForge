@@ -108,9 +108,9 @@ try {
   };
 
   await page.goto(`http://127.0.0.1:${server.address().port}/?verified=0&pending=0`);
-  await wait(async () => (await page.locator("select").first().inputValue()) === "current-account", "connected account selection");
+  await wait(async () => (await page.getByRole("combobox").first().getAttribute("value")) === "current-account", "connected account selection");
   const unverifiedBadge = page.locator("[data-chatgpt-active-badge]");
-  assert.equal(await page.locator("select").first().locator("option:checked").innerText(), "person@example.invalid");
+  assert.equal(await page.getByRole("combobox").first().innerText(), "person@example.invalid");
   assert.ok((await unverifiedBadge.innerText()).includes("person@example.invalid"));
   assert.equal(await page.getByText("ChatGPT account 2", {exact:false}).count(), 0);
   assert.ok((await unverifiedBadge.getAttribute("class")).includes("amber"), "configured but unverified state stays yellow");
@@ -146,7 +146,7 @@ try {
     for (const width of [900, 420]) {
       await page.setViewportSize({ width, height: 860 });
       const panel = await page.locator("[data-chatgpt-oauth-panel]").boundingBox();
-      const account = await page.locator("select").first().boundingBox();
+      const account = await page.getByRole("combobox").first().boundingBox();
       const refresh = await page.locator("[data-chatgpt-refresh]").boundingBox();
       const model = await page.locator("[data-chatgpt-model-select]").boundingBox();
       assert.ok(panel && account && refresh && model && model.width > 120, "model selector remains visible");

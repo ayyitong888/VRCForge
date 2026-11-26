@@ -1,7 +1,6 @@
 @import "./theme.css";
 @import "katex/dist/katex.min.css";
 @import "./components/chat/markdown-code-block.css";
-@import "./styles/app-select.css";
 
 @tailwind base;
 @tailwind components;
@@ -66,6 +65,12 @@ code,
 [data-chat-quote-content] {
   -webkit-user-select: text;
   user-select: text;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 img:not([draggable="true"]),

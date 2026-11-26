@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { configureTelegram, fetchTelegramStatus, openTelegramBotFather, startTelegram, stopTelegram, testTelegramConnection, type TelegramStatus } from "../../lib/api/telegram";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { AppSelect } from "../ui/app-select";
 
 const copy = {
   en: {
@@ -181,11 +182,17 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
       <p className="text-sm text-muted-foreground">{text.verifyGuide}</p>
       <label className="block space-y-1 text-sm">
         <span>{t("settings.telegramConnection")}</span>
-        <select className={inputClass} value={proxyMode} disabled={busy || status?.enabled} onChange={event => setProxyMode(event.target.value as typeof proxyMode)}>
-          <option value="environment">{text.environment}</option>
-          <option value="direct">{text.direct}</option>
-          <option value="custom">{text.custom}</option>
-        </select>
+        <AppSelect
+          className={inputClass}
+          value={proxyMode}
+          disabled={busy || status?.enabled}
+          onValueChange={(value) => setProxyMode(value as typeof proxyMode)}
+          options={[
+            { value: "environment", label: text.environment },
+            { value: "direct", label: text.direct },
+            { value: "custom", label: text.custom },
+          ]}
+        />
       </label>
       {proxyMode === "environment" && <p className="text-sm text-muted-foreground">{text.environmentHelp}</p>}
       {proxyMode === "custom" && <label className="block space-y-1 text-sm">

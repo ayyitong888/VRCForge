@@ -7,6 +7,8 @@ import { resolveContextLimit } from "../../lib/context-compaction";
 import { providerCapabilities, providerNeedsApiKey } from "../../lib/provider-ui";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { AppSelect } from "../ui/app-select";
+import { Checkbox } from "../ui/checkbox";
 
 type ProviderSetupProps = {
   credentialsLocked?: boolean;
@@ -140,21 +142,22 @@ export function ProviderSetup({
     return (
       <div className="rounded-xl border border-border bg-card p-4">
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")} heading onboardingTarget="connection">
-          <select
+          <AppSelect
             value={provider}
-            onChange={(event) => onProviderChange(event.target.value)}
-            className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-          >
-            <option value="gemini">Google AI Studio</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="openai">OpenAI</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="ollama">Ollama</option>
-            <option value="vertexai">Vertex AI</option>
-            <option value="custom">{i18n.t("provider.customEndpoint")}</option>
-            <option value="chatgpt">ChatGPT</option>
-          </select>
+            onValueChange={(value) => onProviderChange(value)}
+            className="w-full"
+            options={[
+              { value: "gemini", label: "Google AI Studio" },
+              { value: "anthropic", label: "Anthropic" },
+              { value: "openai", label: "OpenAI" },
+              { value: "deepseek", label: "DeepSeek" },
+              { value: "openrouter", label: "OpenRouter" },
+              { value: "ollama", label: "Ollama" },
+              { value: "vertexai", label: "Vertex AI" },
+              { value: "custom", label: i18n.t("provider.customEndpoint") },
+              { value: "chatgpt", label: "ChatGPT" },
+            ]}
+          />
         </SettingsFieldLabel>
       </div>
     );
@@ -164,21 +167,22 @@ export function ProviderSetup({
     <form onSubmit={onSubmit} className="rounded-xl border border-border bg-card p-4">
       <div className="grid gap-4">
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")} heading onboardingTarget="connection">
-          <select
+          <AppSelect
             value={provider}
-            onChange={(event) => onProviderChange(event.target.value)}
-            className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-          >
-            <option value="gemini">Google AI Studio</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="openai">OpenAI</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="ollama">Ollama</option>
-            <option value="vertexai">Vertex AI</option>
-            <option value="custom">{i18n.t("provider.customEndpoint")}</option>
-            <option value="chatgpt">ChatGPT</option>
-          </select>
+            onValueChange={(value) => onProviderChange(value)}
+            className="w-full"
+            options={[
+              { value: "gemini", label: "Google AI Studio" },
+              { value: "anthropic", label: "Anthropic" },
+              { value: "openai", label: "OpenAI" },
+              { value: "deepseek", label: "DeepSeek" },
+              { value: "openrouter", label: "OpenRouter" },
+              { value: "ollama", label: "Ollama" },
+              { value: "vertexai", label: "Vertex AI" },
+              { value: "custom", label: i18n.t("provider.customEndpoint") },
+              { value: "chatgpt", label: "ChatGPT" },
+            ]}
+          />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {capabilities.map((capability) => (
               <Badge key={capability.label} tone={capability.tone} className="h-6 px-2 text-[10px]">
@@ -219,12 +223,11 @@ export function ProviderSetup({
         {provider !== "chatgpt" ? (
           <div>
             <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-background px-3 py-3">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={protocolAutoNegotiation}
-                onChange={(event) => onProtocolAutoNegotiationChange(event.target.checked)}
+                onCheckedChange={(checked) => onProtocolAutoNegotiationChange(checked)}
                 aria-label={i18n.t("provider.protocolAutoNegotiation")}
-                className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+                className="mt-0.5"
               />
               <span className="min-w-0">
                 <span className="block text-sm font-medium text-foreground">{i18n.t("provider.protocolAutoNegotiation")}</span>
@@ -236,22 +239,15 @@ export function ProviderSetup({
         <SettingsFieldLabel label={i18n.t("provider.model")} onboardingTarget="model">
           <div className="flex min-w-0 items-center gap-2">
             {hasModelList ? (
-              <select
+              <AppSelect
                 value={model === "deepseek-auto" ? "" : model}
-                onChange={(event) => onModelChange(event.target.value)}
-                className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-              >
-                {!models.some((item) => item.id === model) ? (
-                  <option value={model === "deepseek-auto" ? "" : model} disabled={!model || model === "deepseek-auto"}>
-                    {model && model !== "deepseek-auto" ? model : i18n.t("provider.selectModel")}
-                  </option>
-                ) : null}
-                {models.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label || item.id}
-                  </option>
-                ))}
-              </select>
+                onValueChange={(value) => onModelChange(value)}
+                className="w-full"
+                options={[
+                  ...(!models.some((item) => item.id === model) ? [{ value: model === "deepseek-auto" ? "" : model, label: model && model !== "deepseek-auto" ? model : i18n.t("provider.selectModel"), disabled: !model || model === "deepseek-auto" }] : []),
+                  ...models.map((item) => ({ value: item.id, label: item.label || item.id })),
+                ]}
+              />
             ) : (
               <input
                 value={model === "deepseek-auto" ? "" : model}
@@ -318,36 +314,26 @@ export function ProviderSetup({
           </div>
         </SettingsFieldLabel>
         <SettingsFieldLabel label={i18n.t("provider.apiType")}>
-          <select
+          <AppSelect
             value={apiTypeOptions.includes(apiType) ? apiType : "auto"}
-            onChange={(event) => onApiTypeChange(event.target.value as ProviderApiType)}
-            className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-          >
-            {apiTypeOptions.map((option) => (
-              <option key={option} value={option}>{i18n.t(`provider.apiType_${option}`)}</option>
-            ))}
-          </select>
+            onValueChange={(value) => onApiTypeChange(value as ProviderApiType)}
+            className="w-full"
+            options={apiTypeOptions.map((option) => ({ value: option, label: i18n.t(`provider.apiType_${option}`) }))}
+          />
           <div className="mt-1.5 text-xs text-muted-foreground">{i18n.t("provider.apiTypeHint")}</div>
         </SettingsFieldLabel>
         {supportsReasoning || hasUnsupportedReasoningVariant ? (
           <SettingsFieldLabel label={i18n.t("provider.reasoningEffort")}>
-            <select
+            <AppSelect
               value={thinkingLevel}
-              onChange={(event) => onThinkingLevelChange(event.target.value)}
-              className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-            >
-              <option value="default">{i18n.t("provider.reasoning_default")}</option>
-              {hasUnsupportedReasoningVariant ? (
-                <option value={thinkingLevel} disabled>
-                  {i18n.t("provider.reasoningUnsupported", { level: thinkingLevel })}
-                </option>
-              ) : null}
-              {supportedReasoningVariants.map((variant) => (
-                <option key={variant.key} value={variant.key}>
-                  {i18n.t(variant.displayKey)}
-                </option>
-              ))}
-            </select>
+              onValueChange={(value) => onThinkingLevelChange(value)}
+              className="w-full"
+              options={[
+                { value: "default", label: i18n.t("provider.reasoning_default") },
+                ...(hasUnsupportedReasoningVariant ? [{ value: thinkingLevel, label: i18n.t("provider.reasoningUnsupported", { level: thinkingLevel }), disabled: true }] : []),
+                ...supportedReasoningVariants.map((variant) => ({ value: variant.key, label: i18n.t(variant.displayKey) })),
+              ]}
+            />
             <div className={`mt-1.5 text-xs ${hasUnsupportedReasoningVariant ? "text-destructive/80" : "text-muted-foreground"}`}>
               {hasUnsupportedReasoningVariant
                 ? i18n.t("provider.reasoningUnsupportedHint")
@@ -414,11 +400,10 @@ export function VisionProfileSetup({
     <form onSubmit={onSubmit} className="rounded-xl border border-border bg-card p-4">
       <div className="grid gap-4">
         <label className="flex cursor-pointer items-start gap-2 text-sm">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={enabled}
-            onChange={(event) => onEnabledChange(event.target.checked)}
-            className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
+            onCheckedChange={(checked) => onEnabledChange(checked)}
+            className="mt-0.5"
           />
           <span>
             <span className="block font-medium text-foreground">{i18n.t("vision.enabledLabel")}</span>
@@ -426,21 +411,22 @@ export function VisionProfileSetup({
           </span>
         </label>
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")}>
-          <select
+          <AppSelect
             value={provider}
-            onChange={(event) => onProviderChange(event.target.value)}
-            className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-          >
-            <option value="">{i18n.t("vision.notConfigured")}</option>
-            <option value="gemini">Google AI Studio</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="openai">OpenAI</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="ollama">Ollama</option>
-            <option value="vertexai">Vertex AI</option>
-            <option value="custom">{i18n.t("provider.customEndpoint")}</option>
-          </select>
+            onValueChange={(value) => onProviderChange(value)}
+            className="w-full"
+            options={[
+              { value: "", label: i18n.t("vision.notConfigured") },
+              { value: "gemini", label: "Google AI Studio" },
+              { value: "anthropic", label: "Anthropic" },
+              { value: "openai", label: "OpenAI" },
+              { value: "deepseek", label: "DeepSeek" },
+              { value: "openrouter", label: "OpenRouter" },
+              { value: "ollama", label: "Ollama" },
+              { value: "vertexai", label: "Vertex AI" },
+              { value: "custom", label: i18n.t("provider.customEndpoint") },
+            ]}
+          />
         </SettingsFieldLabel>
         {provider && enabled ? (
           <>

@@ -1,3 +1,4 @@
+import { selectAppOption } from "./fixtures/app-select.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -65,7 +66,7 @@ try {
   const preference = page.locator("#settings-running-enter-action");
   const calls = () => page.evaluate(() => window.calls);
   assert.equal(await input.getAttribute("title"), null, "running input has no floating shortcut hint");
-  assert.equal(await preference.inputValue(), "queue", "default preference queues ordinary Enter");
+  assert.equal(await preference.getAttribute("value"), "queue", "default preference queues ordinary Enter");
   await input.fill("正在执行时追加");
   await input.press("Enter");
   await input.press("Control+Enter");
@@ -87,12 +88,12 @@ try {
   assert.equal((await calls()).length, 3, "running input still honors its delivery gate");
 
   await page.evaluate(() => window.setAllowed(true));
-  await preference.selectOption("steer");
+  await selectAppOption(preference, "steer");
   await input.press("Enter");
   await input.press("Control+Enter");
   assert.deepEqual((await calls()).slice(-2), ["steer", "queue"], "changing Settings swaps the live mapping");
   await page.reload();
-  assert.equal(await preference.inputValue(), "steer", "the setting survives reload");
+  assert.equal(await preference.getAttribute("value"), "steer", "the setting survives reload");
   await input.press("Enter");
   await input.press("Control+Enter");
   assert.deepEqual(await calls(), ["steer", "queue"], "the restored setting controls the composer");

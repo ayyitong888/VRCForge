@@ -39,6 +39,7 @@ import { ChatGptOAuthSettings } from "../../features/chatgpt-oauth/settings";
 import type { ChatGptOAuthModel } from "../../features/chatgpt-oauth/api";
 import { TelegramSettingsPanel } from "./telegram-settings-panel";
 import { AgentQuestionNotificationSoundSettings } from "./agent-question-notification-sound";
+import { AppSelect } from "../ui/app-select";
 
 type SettingsWorkspaceProps = {
   activeSection: SettingsSection;
@@ -429,15 +430,16 @@ export function SettingsWorkspace({
                 <label className="block text-sm font-medium" htmlFor="settings-running-enter-action">
                   {t("settings.runningEnterAction")}
                 </label>
-                <select
+                <AppSelect
                   id="settings-running-enter-action"
-                  className="mt-3 max-w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="mt-3 max-w-full py-2"
                   value={runningEnterAction}
-                  onChange={(event) => onRunningEnterActionChange(event.target.value === "steer" ? "steer" : "queue")}
-                >
-                  <option value="queue">{t("settings.runningEnterQueue")}</option>
-                  <option value="steer">{t("settings.runningEnterSteer")}</option>
-                </select>
+                  onValueChange={(value) => onRunningEnterActionChange(value === "steer" ? "steer" : "queue")}
+                  options={[
+                    { value: "queue", label: t("settings.runningEnterQueue") },
+                    { value: "steer", label: t("settings.runningEnterSteer") },
+                  ]}
+                />
               </div>
             </section>
 
@@ -695,19 +697,18 @@ export function SettingsWorkspace({
               </p>
               <label className="mb-2 block text-sm font-medium" htmlFor="settings-input-prediction-model">{t("provider.model")}</label>
               {completionModelOptions.length ? (
-                <select
+                <AppSelect
                   id="settings-input-prediction-model"
                   aria-describedby="settings-input-prediction-model-description"
                   value={inputPredictionModel}
-                  onChange={(event) => onInputPredictionModelChange(event.currentTarget.value)}
-                  className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary"
-                >
-                  <option value="">{t("settings.inputPredictionModelDefault")}</option>
-                  {inputPredictionModel && !completionModelOptions.some((model) => model.id === inputPredictionModel) ? (
-                    <option value={inputPredictionModel}>{inputPredictionModel}</option>
-                  ) : null}
-                  {completionModelOptions.map((model) => <option key={model.id} value={model.id}>{model.label || model.id}</option>)}
-                </select>
+                  onValueChange={(value) => onInputPredictionModelChange(value)}
+                  className="w-full"
+                  options={[
+                    { value: "", label: t("settings.inputPredictionModelDefault") },
+                    ...(inputPredictionModel && !completionModelOptions.some((model) => model.id === inputPredictionModel) ? [{ value: inputPredictionModel, label: inputPredictionModel }] : []),
+                    ...completionModelOptions.map((model) => ({ value: model.id, label: model.label || model.id })),
+                  ]}
+                />
               ) : (
                 <input
                   id="settings-input-prediction-model"
@@ -721,18 +722,17 @@ export function SettingsWorkspace({
               <label className="mb-2 mt-4 block text-sm font-medium" htmlFor="settings-input-prediction-reasoning">
                 {t("provider.reasoningEffort")}
               </label>
-              <select
+              <AppSelect
                 id="settings-input-prediction-reasoning"
                 value={completionReasoningOptions.includes(inputPredictionReasoningEffort) ? inputPredictionReasoningEffort : ""}
-                onChange={(event) => onInputPredictionReasoningChange(event.currentTarget.value)}
+                onValueChange={(value) => onInputPredictionReasoningChange(value)}
                 disabled={!completionReasoningOptions.length}
-                className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-primary disabled:opacity-60"
-              >
-                <option value="">{t("settings.inputPredictionReasoningDefault")}</option>
-                {completionReasoningOptions.map((level) => (
-                  <option key={level} value={level}>{t(`provider.reasoning_${level}`, { defaultValue: level })}</option>
-                ))}
-              </select>
+                className="w-full"
+                options={[
+                  { value: "", label: t("settings.inputPredictionReasoningDefault") },
+                  ...completionReasoningOptions.map((level) => ({ value: level, label: t(`provider.reasoning_${level}`, { defaultValue: level }) })),
+                ]}
+              />
             </div>
           </details>
         </section>

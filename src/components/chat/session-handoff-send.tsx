@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { sendSessionHandoff } from "../../lib/api/session-handoff";
 import { Button } from "../ui/button";
+import { AppSelect } from "../ui/app-select";
 
 export type SessionHandoffTargetChat = {
   id: string;
@@ -70,16 +71,17 @@ export function SessionHandoffSend({
       <form className="mt-3 grid gap-2" onSubmit={submit}>
         <label className="grid gap-1 text-xs text-muted-foreground">
           {t("sessionHandoffSend.targetChat", { defaultValue: "Target chat" })}
-          <select
-            className="rounded border border-border bg-background px-2 py-1.5 text-foreground"
+          <AppSelect
+            className="rounded px-2 py-1.5"
             value={selectedTargetId}
             required
             disabled={status === "sending" || availableTargets.length === 0}
-            onChange={(event) => { setTargetChatId(event.target.value); setStatus("idle"); }}
-          >
-            <option value="">{t("sessionHandoffSend.chooseTarget", { defaultValue: "Choose a chat" })}</option>
-            {availableTargets.map((target) => <option key={target.id} value={target.id}>{target.title.slice(0, 120) || target.id.slice(0, 32)}</option>)}
-          </select>
+            onValueChange={(value) => { setTargetChatId(value); setStatus("idle"); }}
+            options={[
+              { value: "", label: t("sessionHandoffSend.chooseTarget", { defaultValue: "Choose a chat" }) },
+              ...availableTargets.map((target) => ({ value: target.id, label: target.title.slice(0, 120) || target.id.slice(0, 32) })),
+            ]}
+          />
         </label>
         <textarea
           className="min-h-16 resize-y rounded border border-border bg-background px-2 py-1.5 text-xs"

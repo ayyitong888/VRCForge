@@ -5,6 +5,7 @@ import type { ExternalAgentConnectorStatus } from "../../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
+import { Checkbox } from "../ui/checkbox";
 
 type ArchiveUsage = NonNullable<ExternalAgentConnectorStatus["gateway"]["checkpointArchiveUsage"]>;
 type ArchiveEntry = NonNullable<ArchiveUsage["archives"]>[number];
@@ -285,13 +286,12 @@ export function CheckpointStoragePanel({
                   key={id}
                   className="flex min-w-0 flex-wrap items-start gap-3 border-b border-border/60 px-3 py-2 last:border-b-0"
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={checked}
                     aria-label={localTime ? title + ", " + localTime : title}
                     disabled={disabled || isProtected}
-                    onChange={() => toggleOne(id)}
-                    className="h-4 w-4 shrink-0 accent-primary disabled:opacity-40"
+                    onCheckedChange={() => toggleOne(id)}
+                    className="disabled:opacity-40"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="break-words text-sm font-medium">{title}</div>

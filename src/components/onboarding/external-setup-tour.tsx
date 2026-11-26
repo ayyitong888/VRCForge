@@ -1,6 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { driver, type DriveStep, type PopoverDOM } from "driver.js";
+import { AppSelect } from "../ui/app-select";
 import "driver.js/dist/driver.css";
 import "./provider-setup-tour.css";
 
@@ -18,6 +20,16 @@ export function ExternalSetupTour({ open, onReturn, gatewayEnabled = false }: Ex
   const onReturnRef = useRef(onReturn);
   const gatewayEnabledRef = useRef(gatewayEnabled);
   const tourRef = useRef<ReturnType<typeof driver> | null>(null);
+  const [picker, setPicker] = useState<{
+    container: HTMLElement;
+    value: string;
+    options: { value: string; label: string }[];
+    onValueChange: (value: string) => void;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    if (open && picker) tourRef.current?.refresh();
+  }, [open, picker]);
 
   useEffect(() => {
     onReturnRef.current = onReturn;
@@ -103,31 +115,28 @@ export function ExternalSetupTour({ open, onReturn, gatewayEnabled = false }: Ex
           if (nextButton) nextButton.disabled = !gatewayEnabledRef.current;
         }
         if (options.driver.getActiveIndex() === 1) {
-          const available = clientOptions();
+          const available = clientOptions().map((row, index) => {
+            const value = row.dataset.onboardingClient || String(index);
+            return { value, label: row.dataset.onboardingClientLabel || value };
+          });
           if (available.length) {
             const label = document.createElement("label");
             label.className = "vrcforge-external-tour-client-picker";
             label.textContent = t("onboarding.externalTour.clientPicker");
-            const select = document.createElement("select");
-            select.className = "vrcforge-external-tour-client-select";
-            select.setAttribute("aria-label", t("onboarding.externalTour.clientPicker"));
-            available.forEach((row, index) => {
-              const value = row.dataset.onboardingClient || String(index);
-              const option = document.createElement("option");
-              option.value = value;
-              option.textContent = row.dataset.onboardingClientLabel || value;
-              option.selected = value === selectedClient || (!selectedClient && index === 0);
-              select.append(option);
-            });
-            selectedClient = select.value;
-            select.addEventListener("change", () => {
-              selectedClient = select.value;
-              tour.setConfig({ ...tour.getConfig(), steps: steps() });
-              tour.drive(1);
-            });
-            label.append(select);
             popover.description.append(label);
+            setPicker({
+              container: label,
+              value: selectedClient,
+              options: available,
+              onValueChange: (value) => {
+                selectedClient = value;
+                tour.setConfig({ ...tour.getConfig(), steps: steps() });
+                tour.drive(1);
+              },
+            });
           }
+        } else {
+          setPicker(null);
         }
         if (options.driver.isLastStep()) return;
         const returnButton = document.createElement("button");
@@ -153,6 +162,7 @@ export function ExternalSetupTour({ open, onReturn, gatewayEnabled = false }: Ex
         opts.driver.destroy();
       },
       onDestroyed: () => {
+        setPicker(null);
         if (!disposed) returnToOnboarding();
       },
     });
@@ -190,5 +200,8 @@ export function ExternalSetupTour({ open, onReturn, gatewayEnabled = false }: Ex
     };
   }, [open, t]);
 
-  return null;
+  return open && picker ? createPortal(
+    <AppSelect value={picker.value} options={picker.options} onValueChange={picker.onValueChange} />,
+    picker.container,
+  ) : null;
 }

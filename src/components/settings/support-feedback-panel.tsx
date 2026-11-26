@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openSupportFeedbackPage, previewLatestSupportBundle, previewSupportFeedback } from "../../lib/api";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 
 export function SupportFeedbackPanel({ endpoint }: { endpoint: string }) {
   const { t } = useTranslation();
@@ -111,7 +112,7 @@ export function SupportFeedbackPanel({ endpoint }: { endpoint: string }) {
         ))}
       </div>
       <label className="mt-3 flex items-start gap-2 text-xs text-muted-foreground">
-        <input type="checkbox" className="mt-px h-3.5 w-3.5 shrink-0 accent-primary" checked={bundleReady} onChange={(event) => { previewRequestSequence.current += 1; setBundleReady(event.currentTarget.checked); setPreview(""); }} />
+        <Checkbox className="mt-px h-3.5 w-3.5" checked={bundleReady} onCheckedChange={(checked) => { previewRequestSequence.current += 1; setBundleReady(checked); setPreview(""); }} />
         <span>{t("settings.supportFeedbackBundleReady")}</span>
       </label>
       <div className="mt-3 flex flex-wrap gap-2">

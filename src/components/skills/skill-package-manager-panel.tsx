@@ -20,6 +20,7 @@ import { cn } from "../../lib/utils";
 import { PathToSkillCapturePanel } from "./path-to-skill-capture-panel";
 import { SkillPackageAuditList } from "./skill-package-audit-list";
 import { hasTauriInternals } from "../../lib/api/http";
+import { Checkbox } from "../ui/checkbox";
 
 export function SkillPackageManagerPanel({
   packages,
@@ -686,7 +687,7 @@ export function SkillPackageManagerPanel({
               />
             </SkillFieldLabel>
             <label className="flex h-10 min-w-0 items-center gap-2 self-end rounded-md border border-border px-3 text-sm text-muted-foreground">
-              <input type="checkbox" checked={releaseExport} onChange={(event) => setReleaseExport(event.target.checked)} />
+              <Checkbox checked={releaseExport} onCheckedChange={(checked) => setReleaseExport(checked)} />
               <span className="truncate">{i18n.t("skills.signedRelease")}</span>
             </label>
           </div>

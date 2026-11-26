@@ -1,3 +1,4 @@
+import { appSelectOption, openAppSelect } from "./fixtures/app-select.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -70,11 +71,13 @@ try {
   ]) {
   await page.addInitScript((fixture) => { window.fixture=fixture; }, fixture);
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  const options = await page.locator("select").last().locator("option").evaluateAll((items) => items.map((item) => item.value));
+  const control = page.getByRole("combobox").last();
+  const listbox = await openAppSelect(control);
+  const options = await listbox.getByRole("option").evaluateAll((items) => items.map((item) => item.dataset.value));
   assert.deepEqual(options, fixture.options, `${fixture.provider}: catalog replaces stale variants, preserving provider order`);
-  assert.equal(await page.locator("select").last().inputValue(), fixture.selected, "metadata never auto-selects server default");
+  assert.equal(await control.getAttribute("value"), fixture.selected, "metadata never auto-selects server default");
   assert.equal(await page.locator('button[type="submit"]').isDisabled(), fixture.invalid, "invalid stored choice requires explicit selection");
-  if(fixture.invalid) assert.equal(await page.locator('select').last().locator(`option[value="${fixture.selected}"]`).evaluate((option)=>option.disabled),true, JSON.stringify(fixture));
+  if(fixture.invalid) assert.equal(await appSelectOption(listbox, fixture.selected).isDisabled(),true, JSON.stringify(fixture));
   }
   console.log("Provider catalog effort selectors (6 cases): ok");
 } finally {

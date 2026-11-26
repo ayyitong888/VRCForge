@@ -4993,12 +4993,20 @@ async function exerciseFirstRunLanguageGate(report, cdp) {
       }
       checks.gateDismissed = !document.querySelector('[data-vrcforge-onboarding-language-gate="true"]');
       checks.onboardingVisibleAfterContinue = Boolean(onboarding);
-      const onboardingLanguage = onboarding?.querySelector('select[data-vrcforge-onboarding-language]');
+      const onboardingLanguage = onboarding?.querySelector('[data-vrcforge-onboarding-language]');
+      onboardingLanguage?.click();
+      let languageList;
+      while (onboardingLanguage && Date.now() < continueDeadline) {
+        languageList = document.getElementById(onboardingLanguage.getAttribute('aria-controls'));
+        if (languageList) break;
+        await sleep(50);
+      }
       checks.selectedLanguageApplied = Boolean(
         onboardingLanguage
-        && onboardingLanguage.options.length === options.length
+        && languageList?.querySelectorAll('[role="option"]').length === options.length
         && onboardingLanguage.value === selectedCode,
       );
+      if (languageList) onboardingLanguage.click();
       try {
         checks.selectedLanguagePersisted = localStorage.getItem("vrcforge-locale") === selectedCode;
         checks.completionFlagPersisted = localStorage.getItem("vrcforge_onboarding_language_gate_completed") === "true";
@@ -5290,7 +5298,7 @@ async function exerciseAuditUi(
         return false;
       };
       const root = document.querySelector('[data-vrcforge-skill-audit="true"]');
-      const select = root?.querySelector('select[data-vrcforge-skill-audit-event-filter]');
+      const select = root?.querySelector('[data-vrcforge-skill-audit-event-filter]');
       const search = root?.querySelector('input[data-vrcforge-skill-audit-search]');
       const status = root?.querySelector('[data-vrcforge-skill-audit-status]');
       if (!select) return { ok: false, reason: "audit filter missing" };
@@ -5330,21 +5338,28 @@ async function exerciseAuditUi(
         && pageTwo.length > 0
         && JSON.stringify(pageOne) !== JSON.stringify(pageTwo);
 
-      const nativeSelectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
-      const importOption = [...select.options].find((option) => option.value === "skill_package_imported");
+      const chooseEvent = async (value) => {
+        select.click();
+        const listbox = () => document.getElementById(select.getAttribute('aria-controls'));
+        if (!await waitFor(listbox)) return false;
+        const option = [...listbox().querySelectorAll('[role="option"]')].find((item) => item.dataset.value === value);
+        if (!option) {
+          select.click();
+          return false;
+        }
+        option.click();
+        return true;
+      };
       const beforeFilterStatus = statusText();
-      if (importOption) {
-        nativeSelectSetter.call(select, importOption.value);
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      }
-      const filterLiveUpdated = Boolean(importOption)
+      const importOptionSelected = await chooseEvent("skill_package_imported");
+      const filterLiveUpdated = importOptionSelected
         && await waitFor(() => statusText()
           && statusText() !== beforeFilterStatus
           && eventValues().length === expectedGovernanceRows.length, 15000);
       const filteredTitles = eventValues();
       const filteredRows = rowSignatures();
       const filteredRowElements = rowElements();
-      const filterExercised = Boolean(importOption)
+      const filterExercised = importOptionSelected
         && filteredTitles.length > 0
         && filteredTitles.every((value) => value === "skill_package_imported")
         && JSON.stringify(filteredRows) !== JSON.stringify(pageOne);
@@ -5377,8 +5392,7 @@ async function exerciseAuditUi(
         && matchedGovernanceRows === filteredRows.length
         && unmatchedExpectedRows.length === 0;
 
-      nativeSelectSetter.call(select, "");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await chooseEvent("");
       await waitFor(() => rowElements().length === 10
         && eventValues().some((value) => value !== "skill_package_imported"), 15000);
       const nativeInputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
@@ -5492,7 +5506,7 @@ async function exercisePathToSkillUi(report, cdp) {
       const deadline = Date.now() + 45000;
       let checkbox;
       while (Date.now() < deadline) {
-        checkbox = panel.querySelector('input[data-vrcforge-path-to-skill-confirmation]');
+        checkbox = panel.querySelector('[data-vrcforge-path-to-skill-confirmation]');
         if (checkbox) break;
         await sleep(150);
       }
@@ -5500,8 +5514,8 @@ async function exercisePathToSkillUi(report, cdp) {
       if (!checkbox) return { ok: false, failureStage: "confirmation-render", checks };
       checkbox.click();
       const confirmationDeadline = Date.now() + 5000;
-      while (Date.now() < confirmationDeadline && checkbox.checked !== true) await sleep(50);
-      const confirmedBeforeChange = checkbox.checked === true;
+      while (Date.now() < confirmationDeadline && checkbox.getAttribute('aria-checked') !== 'true') await sleep(50);
+      const confirmedBeforeChange = checkbox.getAttribute('aria-checked') === 'true';
       checks.confirmationSelected = confirmedBeforeChange;
       const identity = panel.querySelector('input[data-vrcforge-path-to-skill-package-id]');
       checks.identityFieldFound = Boolean(identity);
@@ -5511,13 +5525,13 @@ async function exercisePathToSkillUi(report, cdp) {
       identity.dispatchEvent(new Event("input", { bubbles: true }));
       identity.dispatchEvent(new Event("change", { bubbles: true }));
       const invalidationDeadline = Date.now() + 5000;
-      let currentCheckbox = panel.querySelector('input[data-vrcforge-path-to-skill-confirmation]');
-      while (Date.now() < invalidationDeadline && currentCheckbox?.checked === true) {
+      let currentCheckbox = panel.querySelector('[data-vrcforge-path-to-skill-confirmation]');
+      while (Date.now() < invalidationDeadline && currentCheckbox?.getAttribute('aria-checked') === 'true') {
         await sleep(50);
-        currentCheckbox = panel.querySelector('input[data-vrcforge-path-to-skill-confirmation]');
+        currentCheckbox = panel.querySelector('[data-vrcforge-path-to-skill-confirmation]');
       }
       const confirmationInvalidated = confirmedBeforeChange
-        && (!currentCheckbox || currentCheckbox.checked === false);
+        && (!currentCheckbox || currentCheckbox.getAttribute('aria-checked') === 'false');
       checks.confirmationInvalidated = confirmationInvalidated;
       return {
         ok: confirmationInvalidated,

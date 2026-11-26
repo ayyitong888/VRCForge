@@ -8,6 +8,7 @@ import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
+import { AppSelect } from "../ui/app-select";
 
 const GENERIC_CONFIG_PATH_STORAGE_KEY = "vrcforge.genericMcpConfigPath";
 
@@ -210,11 +211,14 @@ export function ExternalAgentConnectorsPanel({
           <div className="flex flex-wrap items-end gap-2">
             <label className="grid min-w-0 flex-[1_1_14rem] gap-1 text-xs font-medium text-muted-foreground" htmlFor="connector-setup-client">
               {t("connector.chooseHost")}
-              <select id="connector-setup-client" value={setupClient} onChange={(event) => setSetupClient(event.target.value as ExternalAgentConnectorClient)} disabled={loading} className="h-10 min-w-0 rounded-md border border-border bg-card px-2 text-sm text-foreground">
-                {(["deepseekHarness", "codexApp", "codexCli", "claudeCode", "claudeCowork", "generic"] as const).map((client) => (
-                  <option key={client} value={client}>{t(`connector.hosts.${client}`)}</option>
-                ))}
-              </select>
+              <AppSelect
+                id="connector-setup-client"
+                value={setupClient}
+                onValueChange={(value) => setSetupClient(value as ExternalAgentConnectorClient)}
+                disabled={loading}
+                className="w-full bg-card px-2"
+                options={(["deepseekHarness", "codexApp", "codexCli", "claudeCode", "claudeCowork", "generic"] as const).map((client) => ({ value: client, label: t(`connector.hosts.${client}`) }))}
+              />
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" variant={gatewayState === "enabled" ? "primary" : "outline"} disabled={loading || !setupState || !installable || bindingConflict || (setupClient === "generic" && !genericPath)} onClick={() => onInstall(setupClient, setupClient === "generic" ? genericPath : undefined)}>

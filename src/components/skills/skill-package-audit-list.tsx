@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import i18n from "../../i18n";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { AppSelect } from "../ui/app-select";
 
 const PAGE_SIZE = 10;
 
@@ -45,21 +46,20 @@ export function SkillPackageAuditList({ audit }: { audit: Array<Record<string, u
         </label>
         <label className="min-w-0">
           <span className="sr-only">{i18n.t("package.auditView.eventFilterLabel")}</span>
-          <select
+          <AppSelect
             data-vrcforge-skill-audit-event-filter
             aria-label={i18n.t("package.auditView.eventFilterLabel")}
             value={eventFilter}
-            onChange={(event) => {
-              setEventFilter(event.target.value);
+            onValueChange={(value) => {
+              setEventFilter(value);
               setPage(0);
             }}
-            className="h-9 w-full min-w-0 rounded-md border border-border bg-card px-3 text-xs outline-none focus:border-primary"
-          >
-            <option value="">{i18n.t("package.auditView.allEvents")}</option>
-            {events.map((event) => (
-              <option key={event} value={event}>{event}</option>
-            ))}
-          </select>
+            className="h-9 w-full bg-card text-xs"
+            options={[
+              { value: "", label: i18n.t("package.auditView.allEvents") },
+              ...events.map((event) => ({ value: event, label: event })),
+            ]}
+          />
         </label>
       </div>
 

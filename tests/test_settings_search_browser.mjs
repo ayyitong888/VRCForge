@@ -1,5 +1,6 @@
 // Real sidebar + settings workspace. Loopback fixture data only; no live backend.
 import assert from 'node:assert/strict';
+import { appSelectOption, openAppSelect, selectAppOption } from './fixtures/app-select.mjs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { readFile, mkdir } from 'node:fs/promises';
@@ -69,7 +70,7 @@ function Fixture() {
 createRoot(document.getElementById('root')).render(<Fixture/>);
 `}, bundle:true,write:false,format:'esm',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});
 const css = await postcss([tailwindcss]).process('@tailwind base;\n@tailwind components;\n@tailwind utilities;', {from:'src/styles.css'});
-const appStyles = (await readFile('src/theme.css','utf8')) + (await readFile('src/styles/app-select.css','utf8'));
+const appStyles = await readFile('src/theme.css','utf8');
 const writes=[];
 const server=createServer((req,res)=>{
  if(req.method !== 'GET') writes.push(req.url);
@@ -115,8 +116,8 @@ try {
  await page.getByRole('option',{name:'Codex App',exact:true}).waitFor();
  await page.keyboard.press('ArrowDown');
  await page.keyboard.press('Enter');
- assert.equal(await targetAgent.inputValue(),'codexApp');
- await targetAgent.selectOption('deepseekHarness');
+ assert.equal(await targetAgent.getAttribute('value'),'codexApp');
+ await selectAppOption(targetAgent, 'deepseekHarness');
  if(process.env.VRCFORGE_SCREENSHOT_DIR){
   await mkdir(process.env.VRCFORGE_SCREENSHOT_DIR,{recursive:true});
   await page.screenshot({path:process.env.VRCFORGE_SCREENSHOT_DIR+'/settings-connectors-wide.png'});
@@ -228,21 +229,23 @@ try {
  // A live turn keeps credential edits locked and allows the next model selection in both provider panels.
  await page.evaluate(()=>{window.fixture.setRunning(true);window.fixture.setApiProvider('chatgpt');window.fixture.select(window.fixture.entries.find(e=>e.id==='account:chatgptOAuth.model'));});
  const model=page.locator('[data-chatgpt-model-select]');
- await model.locator('option[value="b-model"]').waitFor({state:'attached'});
+ await appSelectOption(await openAppSelect(model), 'b-model').waitFor();
+ await model.press('Escape');
  const completionPanel = page.locator('[data-settings-panel="input-prediction-model"]');
  assert.equal(await completionPanel.evaluate(panel=>panel.previousElementSibling?.getAttribute('data-settings-panel')),'vision');
  await selectResult('input-prediction-model:settings.inputPredictionModel');
- const completionModel=completionPanel.locator('select');
- await completionModel.locator('option[value="b-model"]').waitFor({state:'attached'});
- assert.equal(await completionModel.inputValue(),'','completion follows the main model by default');
- await completionModel.selectOption('b-model');
- assert.equal(await model.inputValue(),'a-model','completion selection does not change the main model');
+ const completionModel=completionPanel.locator('#settings-input-prediction-model[role=combobox]');
+ await appSelectOption(await openAppSelect(completionModel), 'b-model').waitFor();
+ await completionModel.press('Escape');
+ assert.equal(await completionModel.getAttribute('value'),'','completion follows the main model by default');
+ await selectAppOption(completionModel, 'b-model');
+ assert.equal(await model.getAttribute('value'),'a-model','completion selection does not change the main model');
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model'});
  await page.locator('[aria-controls="api-model-settings"]').click();
- assert.equal(await completionModel.inputValue(),'b-model','completion panel is shared between provider tabs');
+ assert.equal(await completionModel.getAttribute('value'),'b-model','completion panel is shared between provider tabs');
  await page.locator('[aria-controls="subscription-model-settings"]').click();
- await model.selectOption('b-model');
- await page.locator('[data-chatgpt-reasoning-select]').selectOption('high');
+ await selectAppOption(model, 'b-model');
+ await selectAppOption(page.locator('[data-chatgpt-reasoning-select]'), 'high');
  const activate=page.getByRole('button',{name:await page.evaluate(()=>window.fixture.label('chatgptOAuth.activate')),exact:true});
  assert.ok(await activate.isEnabled());
  assert.ok(await page.getByRole('button',{name:await page.evaluate(()=>window.fixture.label('chatgptOAuth.logout')),exact:true}).isDisabled());
@@ -253,13 +256,13 @@ try {
  assert.equal(activated.postDataJSON().thinking_level,'high');
  await page.evaluate(()=>{window.fixture.setApiProvider('openai');window.fixture.select(window.fixture.entries.find(e=>e.id==='api:provider.model'));});
  const api=page.locator('[data-settings-panel="api"]');
- assert.equal(await completionModel.inputValue(),'','a different provider defaults to its own main model');
- await completionModel.selectOption('api-fast');
+ assert.equal(await completionModel.getAttribute('value'),'','a different provider defaults to its own main model');
+ await selectAppOption(completionModel, 'api-fast');
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model',openai:'api-fast'});
- await completionModel.selectOption('');
+ await selectAppOption(completionModel, '');
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model'});
- await api.locator('[data-onboarding-provider="model"] select').selectOption('b-model');
- await api.locator('select').filter({has:page.locator('option[value="low"]')}).selectOption('low');
+ await selectAppOption(api.locator('[data-onboarding-provider="model"]').getByRole('combobox'), 'b-model');
+ await selectAppOption(api.getByRole('combobox',{name:await page.evaluate(()=>window.fixture.label('provider.reasoningEffort'))}), 'low');
  assert.ok(await api.locator('input[type=password]').isDisabled());
  assert.ok(await api.locator('[data-onboarding-provider="endpoint"] input').isDisabled());
  await api.locator('button[type="submit"]').click();
@@ -273,7 +276,7 @@ try {
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model',custom:'local-model-id'});
  assert.ok(await api.locator('button[type="submit"]').isDisabled());
  await api.getByText(await page.evaluate(()=>window.fixture.label('provider.chooseModelToSave')),{exact:true}).waitFor();
- await api.locator('[data-onboarding-provider="model"] select').selectOption('a-model');
+ await selectAppOption(api.locator('[data-onboarding-provider="model"]').getByRole('combobox'), 'a-model');
  assert.ok(await api.locator('button[type="submit"]').isEnabled());
  assert.deepEqual(errors,[]);
  console.log('PASS real sidebar/settings: '+entries.length+' ordinary landing targets, subscription/API tabs, vision disclosure, startup animation, developer visibility, label/help search, keyboard, clear, no result, 4 locales, Telegram disclosure, no mutations');

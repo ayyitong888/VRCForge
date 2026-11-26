@@ -1,3 +1,4 @@
+import { openAppSelect, selectAppOption } from "./fixtures/app-select.mjs";
 // Local UI-only fixture: no provider credentials, connector config, or external requests.
 // Test server is loopback-only, fixture-owned, and closed in finally.
 import assert from "node:assert/strict";
@@ -46,10 +47,13 @@ try {
   await page.evaluate(()=>window.fixture.enableGateway());
   await page.waitForFunction(()=>!document.querySelector(".driver-popover-next-btn")?.disabled);
   await page.locator(".driver-popover-next-btn").click();
-  await page.waitForSelector(".vrcforge-external-tour-client-picker select");
-  const clientSelect=page.locator(".vrcforge-external-tour-client-picker select");
-  assert.equal(await clientSelect.locator("option").count(),6);
-  await clientSelect.selectOption("deepseekHarness");
+  await page.waitForSelector('.vrcforge-external-tour-client-picker [role="combobox"]');
+  const clientSelect=page.locator('.vrcforge-external-tour-client-picker [role="combobox"]');
+  const listbox = await openAppSelect(clientSelect);
+  assert.equal(await listbox.getByRole("option").count(),6);
+  await clientSelect.press("Escape");
+  assert.equal(await listbox.count(),0,"Escape dismisses the picker without leaving the tour");
+  await selectAppOption(clientSelect, "deepseekHarness");
   await page.waitForFunction(()=>document.querySelector('[data-onboarding-client="deepseekHarness"]')?.classList.contains("driver-active-element"));
   assert.equal(await page.locator("#mutations").innerText(),"0","client selection must not install, click, or toggle anything");
   assert.equal(await page.locator(".driver-active-element").count(),1,"switching clients must clear the previous highlight");

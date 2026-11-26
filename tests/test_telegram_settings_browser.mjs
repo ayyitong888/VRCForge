@@ -1,3 +1,4 @@
+import { selectAppOption } from "./fixtures/app-select.mjs";
 // Real component, i18n, CSS and HTTP helper; only the loopback backend is a fixture.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -104,7 +105,7 @@ try {
   assert.deepEqual(requests.filter(row=>row.method==="PUT").at(-1).body.projects,[]);
   assert.equal(requests.filter(row=>row.method==="PUT").at(-1).body.token,"");
   assert.equal(await panel.getByRole("alert").count(),0);
-  await panel.getByRole("combobox").selectOption("custom");
+  await selectAppOption(panel.getByRole("combobox"), "custom");
   await panel.getByPlaceholder("http://127.0.0.1:7890").fill("http://127.0.0.1:18888");
   assert.ok(await panel.getByRole("button",{name:"Test connection",exact:true}).isDisabled());
   await panel.getByRole("button",{name:"Save configuration",exact:true}).click();await ready();
@@ -112,7 +113,7 @@ try {
   await panel.getByRole("button",{name:"Test connection",exact:true}).click();await ready();
   assert.ok(await panel.getByText("Bot API connection verified",{exact:true}).isVisible());
   assert.equal(requests.filter(row=>row.path.endsWith('/start')).length,0);
-  await panel.getByRole("combobox").selectOption("direct");
+  await selectAppOption(panel.getByRole("combobox"), "direct");
   assert.equal(await panel.getByText("Bot API connection verified",{exact:true}).count(),0);
   await panel.getByRole("button",{name:"Save configuration",exact:true}).click();await ready();
   await panel.getByRole("button",{name:"Connect",exact:true}).click();await ready();

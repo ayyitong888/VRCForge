@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { AppSelect } from "../../components/ui/app-select";
 
 const STATUS_POLL_INTERVAL_MS = 2000;
 const STATUS_POLL_LIMIT_MS = 5 * 60 * 1000;
@@ -393,19 +394,16 @@ export function ChatGptOAuthSettings({
       <div className="mt-4 grid gap-3">
         <label className="grid gap-2 text-sm font-medium text-muted-foreground">
           {t("chatgptOAuth.account")}
-          <select
+          <AppSelect
             value={selectedAccountId}
-            onChange={(event) => selectAccount(event.target.value)}
+            onValueChange={(value) => selectAccount(value)}
             disabled={!runtimeConnected || Boolean(busy && busy !== "models")}
-            className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm font-normal text-foreground outline-none focus:border-primary disabled:opacity-60"
-          >
-            {!status?.accounts.length ? <option value="">{t("chatgptOAuth.noAccounts")}</option> : null}
-            {status?.accounts.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.email || account.label || account.id}
-              </option>
-            ))}
-          </select>
+            className="w-full font-normal"
+            options={[
+              ...(!status?.accounts.length ? [{ value: "", label: t("chatgptOAuth.noAccounts") }] : []),
+              ...(status?.accounts.map((account) => ({ value: account.id, label: account.email || account.label || account.id })) ?? []),
+            ]}
+          />
         </label>
 
         <div className="grid min-w-0 gap-2 sm:grid-cols-2 md:grid-cols-3">
@@ -468,16 +466,16 @@ export function ChatGptOAuthSettings({
         <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
           <label className="grid min-w-0 flex-1 gap-2 text-sm font-medium text-muted-foreground">
             {t("chatgptOAuth.model")}
-            <select
+            <AppSelect
               value={selectedModel}
-              onChange={(event) => setSelectedModel(event.target.value)}
+              onValueChange={(value) => setSelectedModel(value)}
               disabled={Boolean(busy) || !modelChoicesAvailable}
               data-chatgpt-model-select
-              className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm font-normal text-foreground outline-none focus:border-primary disabled:opacity-60"
-            >
-              {!modelChoicesAvailable ? (
-                <option value="">
-                  {busy === "models"
+              className="w-full font-normal"
+              options={[
+                ...(!modelChoicesAvailable ? [{
+                  value: "",
+                  label: busy === "models"
                     ? t("chatgptOAuth.modelsLoading")
                     : !selectedAccount
                       ? t("chatgptOAuth.modelsNoAccount")
@@ -485,28 +483,27 @@ export function ChatGptOAuthSettings({
                         ? t("chatgptOAuth.modelsDisconnected")
                         : modelLoadFailed
                           ? t("chatgptOAuth.modelsLoadFailed")
-                          : t("chatgptOAuth.modelsNoResults")}
-                </option>
-              ) : null}
-              {activeModelOption ? <option value={activeModelOption.id}>{activeModelOption.name}</option> : null}
-              {displayedModels.map((model) => <option key={model.id} value={model.id}>{model.name || model.id}</option>)}
-            </select>
+                          : t("chatgptOAuth.modelsNoResults"),
+                }] : []),
+                ...(activeModelOption ? [{ value: activeModelOption.id, label: activeModelOption.name }] : []),
+                ...displayedModels.map((model) => ({ value: model.id, label: model.name || model.id })),
+              ]}
+            />
           </label>
           {reasoningLevels.length ? (
             <label className="grid min-w-0 gap-2 text-sm font-medium text-muted-foreground">
               {t("provider.reasoningEffort")}
-              <select
+              <AppSelect
                 value={thinkingLevel}
-                onChange={(event) => setThinkingLevel(event.target.value)}
+                onValueChange={(value) => setThinkingLevel(value)}
                 disabled={Boolean(busy) || !modelChoicesAvailable}
                 data-chatgpt-reasoning-select
-                className="h-10 w-full min-w-0 rounded-md border border-border bg-background px-3 text-sm font-normal text-foreground outline-none focus:border-primary"
-              >
-                <option value="">{t("chatgptOAuth.reasoningSelect")}</option>
-                {reasoningLevels.map((variant) => (
-                  <option key={variant.effort} value={variant.effort}>{t(`provider.reasoning_${variant.effort}`, variant.effort)}</option>
-                ))}
-              </select>
+                className="w-full font-normal"
+                options={[
+                  { value: "", label: t("chatgptOAuth.reasoningSelect") },
+                  ...reasoningLevels.map((variant) => ({ value: variant.effort, label: t(`provider.reasoning_${variant.effort}`, variant.effort) })),
+                ]}
+              />
             </label>
           ) : null}
           <Button

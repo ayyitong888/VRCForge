@@ -1,3 +1,4 @@
+import { selectAppOption } from "./fixtures/app-select.mjs";
 // Real settings components; no credentials, account endpoints, or external requests.
 // The loopback fixture and browser are owned here and released in finally.
 import assert from 'node:assert/strict';
@@ -42,7 +43,7 @@ try{
  await page.waitForSelector('.driver-active-element');
  assert.equal(await page.locator('.driver-active-element [data-chatgpt-oauth-panel]').count(),1,'OAuth card must be inside the active connection spotlight');
  await page.getByTestId('choose-api').click();
- await page.locator('[data-onboarding-provider="connection"]').last().locator('select').selectOption('openai');
+ await selectAppOption(page.locator('[data-onboarding-provider="connection"]').last().getByRole('combobox'), 'openai');
  await page.waitForFunction(()=>document.querySelector('[data-onboarding-provider="connection"]')?.classList.contains('driver-active-element'));
  assert.equal(await page.locator('[data-onboarding-provider="connection"]').count(),1,'API form must have one current connection anchor');
  await page.locator('.driver-popover-next-btn').click();

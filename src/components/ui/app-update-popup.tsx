@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openAppReleaseUrl, type AppUpdatePromptState } from "../../lib/api/app-update";
 import { Button } from "./button";
+import { Checkbox } from "./checkbox";
 
 export function AppUpdatePopup({
   prompt,
@@ -91,12 +92,10 @@ export function AppUpdatePopup({
         </p>
         {prompt.source === "startup" ? (
           <label className="mt-4 flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={!automaticCheckEnabled}
               data-vrcforge-disable-automatic-update-check
-              onChange={(event) => onAutomaticCheckEnabledChange(!event.currentTarget.checked)}
-              className="h-4 w-4 accent-primary"
+              onCheckedChange={(checked) => onAutomaticCheckEnabledChange(!checked)}
             />
             {t("appUpdate.disableAutomaticCheck")}
           </label>

@@ -1,3 +1,4 @@
+import { appSelectOption, openAppSelect } from "./fixtures/app-select.mjs";
 // Real React/browser regression for removing a disconnected ChatGPT account.
 // The before mode recreates the old connected-only button in the in-memory
 // bundle; it never edits product source and never contacts the OAuth provider.
@@ -120,7 +121,7 @@ try {
     assert.fail(`timed out: ${label}`);
   };
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  await wait(async () => (await page.locator("select").first().inputValue()) === "removed-account", "disconnected account selection");
+  await wait(async () => (await page.getByRole("combobox").first().getAttribute("value")) === "removed-account", "disconnected account selection");
   assert.equal(await page.getByRole("button", { name: "Remove account" }).count(), beforeFix ? 0 : 1);
 
   if (beforeFix) {
@@ -129,9 +130,10 @@ try {
     await page.getByRole("button", { name: "Remove account" }).click();
     await wait(() => logoutRequests.length === 1, "remove-account request");
     assert.deepEqual(logoutRequests[0], { account_id: "removed-account" });
-    await wait(async () => (await page.locator("select").first().inputValue()) === "kept-account", "remaining account selection");
-    assert.equal(await page.locator("option[value=removed-account]").count(), 0);
-    assert.equal(await page.locator("option[value=kept-account]").count(), 1);
+    await wait(async () => (await page.getByRole("combobox").first().getAttribute("value")) === "kept-account", "remaining account selection");
+    const listbox = await openAppSelect(page.getByRole("combobox").first());
+    assert.equal(await appSelectOption(listbox, "removed-account").count(), 0);
+    assert.equal(await appSelectOption(listbox, "kept-account").count(), 1);
   }
 
   console.log(`${beforeFix ? "pre-fix expected failure fixture" : "current source"}: disconnected-account removal contract passed`);

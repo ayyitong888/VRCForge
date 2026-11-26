@@ -18,7 +18,7 @@ assert.doesNotMatch(hook, /setApiThinkingLevel\(\(current\)/);
 assert.match(hook, /thinking_level: apiThinkingLevel === "default" \? "" : apiThinkingLevel/g);
 
 assert.match(settings, /reasoningVariants\?\.variants \?\? \[\]/);
-assert.match(settings, /<option value="default">/);
+assert.match(settings, /\{ value: "default", label: i18n\.t\("provider\.reasoning_default"\) \}/);
 assert.match(settings, /hasUnsupportedReasoningVariant/);
 assert.match(settings, /provider\.reasoningUnsupported/);
 assert.match(settings, /supportedReasoningVariants\.map\(\(variant\)/);

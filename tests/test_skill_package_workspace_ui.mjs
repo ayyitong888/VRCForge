@@ -72,7 +72,7 @@ assert.ok(!source.includes("grid-cols-[minmax(0,1fr)_76px_150px_minmax(300px,390
 assert.ok(source.includes("isInsidePackageDropzone"), "skill native drops must be scoped to the dropzone bounds");
 assert.ok(source.includes('i18n.t("package.dropHint")'), "skill drop copy must be localized");
 assert.ok(composer.includes("onDragDropEvent"), "Composer must retain native drag/drop support when Tauri native drops are enabled");
-assert.ok(composer.includes("composerRef.current.getBoundingClientRect"), "Composer native drops must be scoped to its bounds");
+assert.match(composer, /composerRef\.current\??\.getBoundingClientRect\(\)/, "Composer native drops must be scoped to its bounds");
 assert.ok(composer.includes("convertFileSrc(path)"), "native dropped files must use Tauri's exact dropped-path asset scope");
 assert.ok(composer.includes("onAttachFiles?.(files)"), "native dropped files must use the existing attachment ingest");
 for (const locale of locales) {

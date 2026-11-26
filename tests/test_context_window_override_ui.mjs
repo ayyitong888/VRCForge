@@ -38,6 +38,7 @@ test("DeepSeek remains selectable in both main and dedicated vision lanes", asyn
     read("src/locales/zh-CN.json"),
   ]);
 
-  assert.equal((settings.match(/<option value="deepseek">DeepSeek<\/option>/g) || []).length, 2);
+  // Both main-provider entry points and the dedicated vision lane use this option.
+  assert.equal((settings.match(/\{ value: "deepseek", label: "DeepSeek" \}/g) || []).length, 3);
   assert.doesNotMatch(zh, /主模型无法识图（如 DeepSeek）/);
 });

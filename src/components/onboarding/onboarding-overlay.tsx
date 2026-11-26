@@ -6,6 +6,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { onboardingChecklistItemState, onboardingChecklistVisualClasses } from "./onboarding-checklist-state";
 import type { ProjectType } from "../../lib/chat-types";
+import { AppSelect } from "../ui/app-select";
 
 export function OnboardingOverlay({
   open,
@@ -137,19 +138,14 @@ export function OnboardingOverlay({
           <label className="flex max-w-full items-center gap-2 text-xs text-muted-foreground">
             <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="sr-only">{t("settings.language")}</span>
-            <select
+            <AppSelect
               value={currentLanguage}
-              onChange={(event) => onLocaleChange(event.target.value as LocaleCode)}
+              onValueChange={(value) => onLocaleChange(value as LocaleCode)}
               aria-label={t("settings.language")}
               data-vrcforge-onboarding-language
-              className="min-w-0 max-w-44 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
-            >
-              {SUPPORTED_LOCALES.map((locale) => (
-                <option key={locale.code} value={locale.code}>
-                  {locale.label}
-                </option>
-              ))}
-            </select>
+              className="max-w-44 bg-card px-2 py-1 text-xs"
+              options={SUPPORTED_LOCALES.map((locale) => ({ value: locale.code, label: locale.label }))}
+            />
           </label>
         </div>
         <ol

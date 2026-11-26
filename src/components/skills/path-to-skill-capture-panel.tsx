@@ -6,6 +6,7 @@ import type { PathToSkillOperationSummary } from "../../lib/path-to-skill-contex
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
+import { Checkbox } from "../ui/checkbox";
 
 type PathToSkillCapturePanelProps = {
   initialSummary?: PathToSkillOperationSummary;
@@ -273,14 +274,13 @@ export function PathToSkillCapturePanel({ initialSummary, onPreview, onWrite }: 
       {previewIsCurrent ? (
         <>
           <label className="flex min-w-0 items-start gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-            <input
+            <Checkbox
               data-vrcforge-path-to-skill-confirmation
-              type="checkbox"
               className="mt-0.5"
               checked={confirmationIsCurrent}
-              onChange={(event) => {
-                setConfirmed(event.target.checked);
-                setConfirmationFingerprint(event.target.checked ? currentConfirmationFingerprint : "");
+              onCheckedChange={(checked) => {
+                setConfirmed(checked);
+                setConfirmationFingerprint(checked ? currentConfirmationFingerprint : "");
               }}
             />
             <span>{i18n.t("package.pathToSkill.confirmSanitized")}</span>

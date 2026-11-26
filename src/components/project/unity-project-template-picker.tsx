@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { UnityProjectTemplate } from "../../lib/api";
+import { AppSelect } from "../ui/app-select";
 
 const knownFamilies = ["avatar", "world", "base"];
 const versionOrder = new Intl.Collator("en", { numeric: true });
@@ -74,22 +75,20 @@ export function UnityProjectTemplatePicker({ templates, selected, disabled, onSe
         })}
       </div>
       {versions.length > 1 ? (
-        <select
+        <AppSelect
           aria-label={t("project.creation.unityVersion")}
           value={selected.path}
-          className="max-w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground focus-visible:outline-primary"
-          onChange={(event) => onSelect(event.target.value)}
-        >
-          {versions.map((template) => {
+          disabled={disabled}
+          className="max-w-full px-2 py-1.5 text-xs"
+          onValueChange={(value) => onSelect(value)}
+          options={versions.map((template) => {
             const sameVersion = versions.filter((item) => item.unityVersion === template.unityVersion);
             const sameSource = sameVersion.filter((item) => item.source === template.source);
             const source = sameVersion.length > 1 ? t(`project.creation.source.${template.source}`) : "";
             const ordinal = sameSource.length > 1 ? ` ${sameSource.indexOf(template) + 1}` : "";
-            return <option key={template.path} value={template.path}>
-              {source ? `${versionLabel(template)} · ${source}${ordinal}` : versionLabel(template)}
-            </option>;
+            return { value: template.path, label: source ? `${versionLabel(template)} · ${source}${ordinal}` : versionLabel(template) };
           })}
-        </select>
+        />
       ) : <p className="text-xs text-muted-foreground">{versionLabel(selected)}</p>}
       <details key={selected.path} className="text-xs text-muted-foreground">
         <summary className="w-fit cursor-pointer focus-visible:outline-primary">{t("project.creation.templateDetails")}</summary>

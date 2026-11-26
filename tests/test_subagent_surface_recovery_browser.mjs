@@ -1,3 +1,4 @@
+import { openAppSelect, selectAppOption } from "./fixtures/app-select.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer as createHttpServer } from "node:http";
@@ -631,14 +632,15 @@ try {
     await composer.press("Enter");
     await composer.press("Enter");
     const form = page.locator("[data-session-handoff-send][open] form");
-    const target = form.locator("select");
+    const target = form.getByRole("combobox");
     await target.waitFor();
-    const values = await target.locator("option").evaluateAll(options => options.map(option => option.value));
+    const listbox = await openAppSelect(target);
+    const values = await listbox.getByRole("option").evaluateAll(options => options.map(option => option.dataset.value));
     assert.ok(values.includes("handoff-1"), "existing first target is available");
     for (const id of ["surface-A", "surface-B", "surface-C"]) assert.ok(!values.includes(id), `out-of-scope or source chat ${id} is absent`);
     assert.ok(values.includes("handoff-33"), `33rd same-project target is missing from ${values.length - 1} choices`);
     assert.deepEqual(values.slice(1).sort(), handoffTargets.map(chat => chat.id).sort());
-    await target.selectOption("handoff-33");
+    await selectAppOption(target, "handoff-33");
     await form.locator("textarea").fill("Continue the isolated handoff");
     await form.getByRole("button", { name: "Send", exact: true }).click();
     await form.getByText("Handoff sent.").waitFor();
