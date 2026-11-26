@@ -204,11 +204,13 @@ class ChannelRuntimeRecovery:
     def _is_project_selection_run(run: dict[str, Any]) -> bool:
         status = str(run.get("status") or "").strip().lower().replace("-", "_")
         next_step = str(run.get("nextStep") or run.get("next_step") or "").strip().lower().replace("-", "_")
-        if status != "blocked" or next_step != "needs_user_action":
+        if status != "blocked" or next_step not in {"", "needs_user_action"}:
             return False
-        if str(run.get("skillTool") or run.get("skill_tool") or "") != "vrcforge_request_project_selection":
+        skill_tool = str(run.get("skillTool") or run.get("skill_tool") or "").strip()
+        if skill_tool and skill_tool != "vrcforge_request_project_selection":
             return False
-        if str(run.get("skillStatus") or run.get("skill_status") or "") != "needs_user_action":
+        skill_status = str(run.get("skillStatus") or run.get("skill_status") or "").strip().lower().replace("-", "_")
+        if skill_status and skill_status not in {"needs_user_action", "awaiting_approval"}:
             return False
         if run.get("approvalIds") not in (None, []):
             return False
@@ -218,12 +220,15 @@ class ChannelRuntimeRecovery:
         last = steps[-1]
         if str(last.get("tool") or "") != "vrcforge_request_project_selection":
             return False
-        if str(last.get("status") or "") != "needs_user_action":
+        last_status = str(last.get("status") or "").strip().lower().replace("-", "_")
+        if last_status not in {"needs_user_action", "awaiting_approval"}:
             return False
         outcome = last.get("outcome")
         result = last.get("result")
-        if isinstance(outcome, dict) and str(outcome.get("status") or "") != "needs_user_action":
-            return False
+        if isinstance(outcome, dict):
+            outcome_status = str(outcome.get("status") or "").strip().lower().replace("-", "_")
+            if outcome_status not in {"needs_user_action", "awaiting_approval"}:
+                return False
         if not isinstance(result, dict) or result.get("projectSelectionRequested") is not True:
             return False
         return True
