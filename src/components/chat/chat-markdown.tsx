@@ -129,7 +129,7 @@ function buildChatMarkdownComponents(inverted: boolean, allowImages: boolean): C
   const mutedClass = inverted ? "text-primary-foreground/80" : "text-muted-foreground";
   const borderClass = inverted ? "border-primary-foreground/35" : "border-border";
   const softBgClass = inverted ? "bg-primary-foreground/15" : "bg-muted/70";
-  const linkClass = inverted ? "text-primary-foreground underline underline-offset-2" : "text-blue-600 dark:text-blue-400 underline underline-offset-2";
+  const linkClass = inverted ? "text-primary-foreground underline underline-offset-2" : "text-primary underline decoration-primary/45 underline-offset-2 hover:decoration-primary";
   return {
     h1: ({ node: _node, ...props }) => <h1 className={cn("mb-3 mt-5 text-xl font-semibold leading-snug first:mt-0", textClass)} {...props} />,
     h2: ({ node: _node, ...props }) => <h2 className={cn("mb-3 mt-5 text-lg font-semibold leading-snug first:mt-0", textClass)} {...props} />,

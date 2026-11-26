@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import postcss from "postcss";
+import tailwindcss from "tailwindcss";
+
+const [theme, utilities] = await Promise.all([
+  readFile("src/theme.css", "utf8"),
+  postcss([tailwindcss]).process("@tailwind utilities;", { from: "src/styles.css" }),
+]);
 
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
   import React from "react";
@@ -46,6 +54,22 @@ try {
   page.on("popup", popup => popups.push(popup));
   await page.goto(origin);
   const link = page.getByRole("link", { name: "Browser reference" });
+  await page.addStyleTag({ content: `${theme}\n${utilities.css}` });
+  const linkColors = await link.evaluate((element) => {
+    const root = document.documentElement;
+    const probe = document.createElement("span");
+    probe.style.color = "hsl(var(--primary))";
+    root.append(probe);
+    root.style.setProperty("--vrcforge-custom-accent-h", "275");
+    root.style.setProperty("--vrcforge-custom-accent-s", "60%");
+    root.style.setProperty("--vrcforge-custom-accent-light-l", "42%");
+    return ["sakura", "forest", "violet", "sunset", "custom"].map((palette) => {
+      root.dataset.vrcforgePalette = palette;
+      return [getComputedStyle(element).color, getComputedStyle(probe).color];
+    });
+  });
+  assert.equal(new Set(linkColors.map(([actual]) => actual)).size, 5);
+  for (const [actual, primary] of linkColors) assert.equal(actual, primary);
   await link.hover();
   assert.equal(await link.getAttribute("data-app-tooltip"), origin + "/reference");
   const tooltip = page.locator(".app-tooltip[role=tooltip]");
