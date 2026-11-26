@@ -1550,6 +1550,7 @@ class AgentGateway:
                             "agent_name": agent_name,
                         },
                         internal_runtime=True,
+                        manual_without_review_model=True,
                     )
                 ),
             )

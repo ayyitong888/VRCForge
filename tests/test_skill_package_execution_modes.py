@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from agent_gateway import AgentGateway, AgentGatewayConfig, PROJECTED_SKILL_STATE_SCHEMA
+from approval_auto_review import review_auto_approval
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
+from runtime_planner_service import PlannerProviderNotConfiguredError
 from skill_packages import (
     ManifestValidationError,
     PackageIntegrityError,
@@ -316,10 +318,25 @@ def test_runtime_stops_before_write_without_bypassing_approval_or_checkpoint(
     assert calls == ["read"]
 
 
-@pytest.mark.parametrize("execution_mode", ["auto", "roslyn_full_auto"])
+@pytest.mark.parametrize(
+    ("execution_mode", "review_decision", "with_readback", "status"),
+    [
+        ("auto", "allow_auto", True, "executed"),
+        ("roslyn_full_auto", "allow_auto", True, "executed"),
+        ("auto", "manual", True, "awaiting_approval"),
+        ("auto", None, True, "awaiting_approval"),
+        ("auto", "not_configured", True, "awaiting_approval"),
+        ("auto", "failed", True, "blocked"),
+        ("auto", "allow_auto", False, "pending"),
+        ("roslyn_full_auto", "allow_auto", False, "pending"),
+    ],
+)
 def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkpoint(
     tmp_path: Path,
     execution_mode: str,
+    review_decision: str | None,
+    with_readback: bool,
+    status: str,
 ) -> None:
     project = tmp_path / "UnityProject"
     (project / "Assets").mkdir(parents=True)
@@ -343,7 +360,22 @@ def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkp
         ],
     )
     _, gateway, _ = install_signed(tmp_path, source)
-    gateway.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
+    reviews: list[str] = []
+
+    def review_request(prompt: str) -> str:
+        assert "vrcforge_write_target" in prompt and "signed" in prompt
+        assert gateway.approval_transactions.list_approvals() == []
+        reviews.append(prompt)
+        if review_decision == "not_configured":
+            raise PlannerProviderNotConfiguredError("No review model is configured.")
+        if review_decision == "failed":
+            raise RuntimeError("The configured review model did not respond.")
+        return json.dumps({"decision": review_decision})
+
+    if review_decision is not None:
+        gateway.approval_transactions.auto_approval_reviewer = lambda approval: review_auto_approval(
+            approval, review_request,
+        )
     gateway.save_config(
         AgentGatewayConfig(
             enabled=True,
@@ -362,21 +394,67 @@ def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkp
     gateway.approval_transactions.checkpoint_prepare_handler = (
         lambda _root: calls.append("checkpoint") or {"ok": True}
     )
+    written_file = project / "Assets" / "written-value.txt"
+
+    def write_and_read_back(arguments: dict[str, object]) -> dict[str, object]:
+        value = str(arguments["fixed"])
+        calls.append("WRITE:" + value)
+        written_file.write_text(value, encoding="utf-8")
+        if not with_readback:
+            return {"ok": True}
+        return {
+            "ok": True,
+            "changed": True,
+            "persistedReadback": True,
+            "readback": {"value": written_file.read_text(encoding="utf-8")},
+        }
+
     gateway.approval_transactions.register_write_handler(
-        "vrcforge_write_target", "Approved write.", "low",
-        lambda arguments: calls.append("WRITE:" + str(arguments["fixed"])) or {"ok": True},
+        "vrcforge_write_target", "Approved write.", "low", write_and_read_back,
     )
 
     result = gateway.runtime_skills.execute(
         "deterministic-skill", {"projectRoot": str(project), "fixed": "override"}, "test-agent"
     )
 
-    assert result["status"] == "executed"
-    assert calls == ["read-first", "checkpoint", "WRITE:signed", "read-second"]
-    assert result["approvalId"]
-    assert result["steps"][1]["result"]["autoApproved"] is True
+    assert result["status"] == status, result
+    assert len(reviews) == int(execution_mode == "auto" and review_decision is not None)
     approvals = gateway.approval_transactions.list_approvals()
+    if status == "blocked":
+        assert "reviewer did not return a decision" in result["error"]
+        assert approvals == []
+        assert calls == ["read-first"]
+        assert not written_file.exists()
+        return
+    assert len(approvals) == 1
+    assert approvals[0]["id"] == result["approvalId"]
     assert approvals[0]["targetTool"] == "vrcforge_write_target"
+    if status == "awaiting_approval":
+        assert approvals[0]["status"] == "pending"
+        assert result["requiresApproval"] is True
+        assert calls == ["read-first"]
+        assert not written_file.exists()
+        gateway.approval_transactions.approve(result["approvalId"])
+        applied = gateway.approval_transactions.apply_approved({"approvalId": result["approvalId"]})
+        assert applied["status"] == "done"
+        assert calls == ["read-first", "checkpoint", "WRITE:signed"]
+        assert written_file.read_text(encoding="utf-8") == "signed"
+        return
+    assert approvals[0]["status"] == "applied"
+    write_receipt = result["steps"][1]["result"]
+    assert write_receipt["autoApproved"] is True
+    assert written_file.read_text(encoding="utf-8") == "signed"
+    if status == "pending":
+        assert calls == ["read-first", "checkpoint", "WRITE:signed"]
+        assert result["requiresApproval"] is False
+        assert result["outcome"]["status"] == "pending"
+        assert result["next"] == write_receipt["outcome"]["next"]
+        assert result["next"]["action"] == "follow_instruction"
+        assert "read back" in result["next"]["instruction"].lower()
+        assert "do not repeat the write" in result["next"]["instruction"].lower()
+        return
+    assert calls == ["read-first", "checkpoint", "WRITE:signed", "read-second"]
+    assert write_receipt["outcome"]["readback"] == {"value": "signed"}
 
 
 def test_runtime_rejects_revoked_deterministic_signer(tmp_path: Path) -> None:

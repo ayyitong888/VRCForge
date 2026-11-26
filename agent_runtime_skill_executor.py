@@ -589,20 +589,24 @@ class AgentRuntimeSkillExecutor:
                 write_status = str(write_result.get("status") or "")
                 if write_status in {"executed", "done"} and write_result.get("ok") is not False:
                     continue
+                approval = write_result.get("approval") or {}
+                waiting_for_approval = approval.get("status") == "pending"
+                write_outcome = write_result.get("outcome") or {}
+                if write_status == "pending" and not waiting_for_approval and write_outcome:
+                    payload["outcome"] = write_outcome
                 payload.update(
                     {
                         "status": (
-                            "awaiting_approval"
-                            if write_status in {"pending", "needs_user_action", "awaiting_approval"}
-                            else "failed"
+                            "awaiting_approval" if waiting_for_approval
+                            else "pending" if write_status == "pending" else "failed"
                         ),
                         "failedStep": index,
                         "targetTool": tool_name,
-                        "requiresApproval": True,
+                        "requiresApproval": waiting_for_approval,
                         "checkpointRequired": True,
                         "rollbackRequiresSeparateApproval": True,
                         "summary": str(
-                            write_result.get("message")
+                            write_outcome.get("summary") or write_result.get("message")
                             or "Deterministic execution paused under the current write permission policy."
                         ),
                     }

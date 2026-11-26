@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from runtime_planner_service import redact_sensitive
+from runtime_planner_service import PlannerProviderNotConfiguredError, redact_sensitive
 from context_compaction import redact_context_text, redact_user_context_text
 from diagnostic_privacy import _is_secret_key
 
@@ -129,6 +129,8 @@ def review_auto_approval(
         return "unavailable"
     try:
         parsed = json.loads(request_text(prompt))
+    except PlannerProviderNotConfiguredError:
+        return "not_configured"
     except Exception:
         return "unavailable"
     if not isinstance(parsed, dict) or set(parsed) != {"decision"}:

@@ -1911,6 +1911,7 @@ class AgentApprovalTransactionService:
         include_arguments_digest: bool = False,
         task_context: Mapping[str, Any] | None = None,
         internal_runtime: bool = False,
+        manual_without_review_model: bool = False,
     ) -> dict[str, Any]:
         config = self._ports.ensure_config()
         target_tool = str(params.get("target_tool") or params.get("targetTool") or "").strip()
@@ -2117,6 +2118,7 @@ class AgentApprovalTransactionService:
             task_context=normalized_task_context,
             initial_status="approved" if directly_approved else "pending",
             review_before_publish=review_before_publish,
+            manual_without_review_model=manual_without_review_model,
         )
         if include_arguments_digest:
             approval["argumentsDigest"] = stable_hash(
@@ -2214,11 +2216,11 @@ class AgentApprovalTransactionService:
 
     def _review_write_approval(self, approval: dict[str, Any]) -> str:
         reviewer = self._auto_approval_reviewer
-        decision = "unavailable"
+        decision = "unavailable" if reviewer is not None else "not_configured"
         if reviewer is not None:
             try:
                 response = reviewer(approval)
-                if response in ("allow_auto", "manual"):
+                if response in ("allow_auto", "manual", "not_configured"):
                     decision = response
             except Exception:
                 pass
@@ -5270,6 +5272,7 @@ class AgentApprovalTransactionService:
         initial_status: str = "pending",
         approval_channel: str = "internal",
         review_before_publish: bool = False,
+        manual_without_review_model: bool = False,
     ) -> dict[str, Any]:
         normalized_status = str(initial_status or "pending").strip().casefold()
         if normalized_status not in {"pending", "approved"}:
@@ -5329,7 +5332,7 @@ class AgentApprovalTransactionService:
             approval["userConstraintsPath"] = str(user_constraints.path)
         if review_before_publish:
             decision = self._review_write_approval(copy.deepcopy(approval))
-            if decision == "unavailable":
+            if decision == "unavailable" or (decision == "not_configured" and not manual_without_review_model):
                 raise AgentGatewayError(
                     "The automatic approval reviewer did not return a decision.", status_code=503,
                     operation_kind="write", tool=target_tool, tool_routing_started=False,
