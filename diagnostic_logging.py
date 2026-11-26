@@ -284,6 +284,11 @@ class DiagnosticLogManager:
                 raise
         return self.status()
 
+    def downgrade_trace_for_startup(self) -> None:
+        with self.lock:
+            self._log_level = "debug"
+            self._write_config_locked()
+
     def status(self) -> dict[str, Any]:
         with self.lock:
             active = self._active_path

@@ -2357,12 +2357,20 @@ async def on_startup() -> None:
         await asyncio.to_thread(AGENT_GATEWAY.runtime_runs.recover_interrupted_runs)
     AGENT_GATEWAY.shell.start()
     BACKGROUND_GOAL_COORDINATOR.start()
-    PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
+    try:
+        PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+        emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
+                 {"failureClass": type(exc).__name__})
     # One-shot legacy data-root migration: marker-guarded inside the module,
     # and any failure is logged without blocking startup.
     await asyncio.to_thread(migrate_legacy_runtime_data_on_startup)
     await asyncio.to_thread(DIAGNOSTIC_LOGGER.cleanup)
-    await asyncio.to_thread(reconcile_diagnostic_trace_policy)
+    try:
+        await asyncio.to_thread(reconcile_diagnostic_trace_policy)
+    except OSError as exc:
+        emit_log("warn", "dashboard", "Diagnostic trace policy could not be saved at startup.",
+                 {"failureClass": type(exc).__name__, "effectiveLogLevel": DIAGNOSTIC_LOGGER.log_level})
     await emit_safety_posture_snapshot("startup")
     if BACKEND_OWNER_LEASE.owned:
         try:
@@ -9038,7 +9046,7 @@ def reconcile_diagnostic_trace_policy() -> bool:
     with ADVANCED_SETTINGS_TRANSITION_LOCK:
         if DIAGNOSTIC_LOGGER.log_level != "trace" or developer_options_enabled_for_diagnostics():
             return False
-        DIAGNOSTIC_LOGGER.update_config(log_level="debug")
+        DIAGNOSTIC_LOGGER.downgrade_trace_for_startup()
         return True
 
 

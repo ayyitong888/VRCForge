@@ -2,6 +2,9 @@
 import asyncio
 import hashlib
 import hmac
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -152,3 +155,72 @@ def test_recovery_failure_stops_listener_and_rejects_runtime_requests(managed_ru
         assert "fixture private exception" not in response.text
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("damaged_startup_state", ["project-cache", "diagnostic-config"])
+def test_optional_disk_state_does_not_stop_managed_startup(tmp_path, damaged_startup_state):
+    env = os.environ.copy()
+    for key, relative in {
+        "LOCALAPPDATA": "local",
+        "APPDATA": "roaming",
+        "VRCFORGE_USER_DATA_DIR": "user",
+        "VRCFORGE_CONFIG_DIR": "config",
+        "VRCFORGE_ARTIFACTS_DIR": "artifacts",
+        "VRCFORGE_DATA_DIR": "data",
+    }.items():
+        isolated = tmp_path / relative
+        isolated.mkdir()
+        env[key] = str(isolated)
+    program = """
+import asyncio
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import dashboard_server as dashboard
+
+case = sys.argv[1]
+if case == "project-cache":
+    path = dashboard.PROJECT_SNAPSHOT_SELECTION.cache_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "schema": "vrcforge.project_snapshot_cache.v1",
+        "snapshot": {},
+        "durationMs": "corrupt duration",
+    }), encoding="utf-8")
+    expected_warning = "Project snapshot cache could not be loaded at startup."
+else:
+    path = Path(sys.argv[2]) / "diagnostics.json"
+    path.write_text('{"logLevel":"trace"}', encoding="utf-8")
+    logger = dashboard.DIAGNOSTIC_LOGGER
+    dashboard.DIAGNOSTIC_LOGGER = type(logger)(logger.log_dir, path, logger.privacy)
+    assert dashboard.DIAGNOSTIC_LOGGER.log_level == "trace"
+    # A populated directory can't be replaced by a settings file on either platform.
+    path.unlink()
+    path.mkdir()
+    (path / "kept.txt").write_text("keep", encoding="utf-8")
+    expected_warning = "Diagnostic trace policy could not be saved at startup."
+
+async def main():
+    server = SimpleNamespace(should_exit=False)
+    dashboard.CURRENT_UVICORN_SERVER = server
+    assert await dashboard.initialize_managed_dashboard_runtime(server)
+    assert not server.should_exit
+    assert any(row["message"] == expected_warning for row in dashboard.DIAGNOSTIC_LOGGER.recent_entries)
+    if case == "project-cache":
+        assert dashboard.PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache() is None
+    else:
+        assert dashboard.DIAGNOSTIC_LOGGER.log_level == "debug"
+        assert (path / "kept.txt").read_text(encoding="utf-8") == "keep"
+
+asyncio.run(main())
+"""
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", program, damaged_startup_state, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -118,6 +118,7 @@ class ProjectSnapshotSelectionService:
         snapshot = payload.get("snapshot") if isinstance(payload.get("snapshot"), dict) else None
         if not isinstance(snapshot, dict):
             return None
+        duration_ms = int(payload.get("durationMs") or 0)
         cached = {
             "selectedProjectPath": str(snapshot.get("selectedProjectPath") or ""),
             "unityEditorPath": str(snapshot.get("unityEditorPath") or ""),
@@ -129,7 +130,7 @@ class ProjectSnapshotSelectionService:
             self._updated_at = str(payload.get("updatedAt") or "")
             self._started_at = ""
             self._last_error = ""
-            self._last_duration_ms = int(payload.get("durationMs") or 0)
+            self._last_duration_ms = duration_ms
             self._last_changes = {"addedProjects": [], "removedProjects": [], "addedCount": 0, "removedCount": 0}
             try:
                 updated_at = datetime.fromisoformat(self._updated_at.replace("Z", "+00:00"))
