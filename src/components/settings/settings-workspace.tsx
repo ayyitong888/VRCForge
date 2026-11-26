@@ -1,3 +1,4 @@
+import { Card } from "../ui/card";
 import { version as appVersion } from "../../../package.json";
 import { Check, ChevronDown, Eye, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import type { FormEvent } from "react";
@@ -347,7 +348,7 @@ export function SettingsWorkspace({
           <>
             <h1 className="text-xl font-semibold text-foreground">{t("settings.navGeneral")}</h1>
 
-            <section className="mt-6 rounded-xl border border-border bg-card p-4" data-settings-panel="startup-animation">
+            <Card as="section" className="mt-6 p-4" data-settings-panel="startup-animation">
               <label className="flex items-center justify-between gap-5">
                 <span className="min-w-0">
                   <span id="settings-startup-animation-label" className="block text-sm font-medium">
@@ -368,7 +369,7 @@ export function SettingsWorkspace({
                   }}
                 />
               </label>
-            </section>
+            </Card>
 
             <section className="mt-6" data-settings-panel="appearance">
               <ThemeCustomizationPanel
@@ -381,7 +382,7 @@ export function SettingsWorkspace({
 
             <section className="mt-6" data-settings-panel="language">
               <h2 className="text-base font-semibold">{t("settings.language")}</h2>
-              <div className="mt-3 rounded-xl border border-border bg-card p-4">
+              <Card className="mt-3 p-4">
                 <p className="text-sm text-muted-foreground">{t("settings.languageDesc")}</p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   {SUPPORTED_LOCALES.map((loc) => (
@@ -401,7 +402,7 @@ export function SettingsWorkspace({
                     </button>
                   ))}
                 </div>
-              </div>
+              </Card>
             </section>
 
           </>
@@ -410,7 +411,7 @@ export function SettingsWorkspace({
         {visibleSection === "chat" ? (
           <>
             <h1 className="text-xl font-semibold text-foreground">{t("settings.navChat")}</h1>
-            <section className="mt-6 space-y-5 rounded-xl border border-border bg-card p-4" data-settings-panel="enter">
+            <Card as="section" className="mt-6 space-y-5 p-4" data-settings-panel="enter">
               <label className="flex items-center justify-between gap-5">
                 <span className="min-w-0">
                   <span id="settings-input-prediction-label" className="block text-sm font-medium">{t("settings.inputPrediction")}</span>
@@ -435,7 +436,7 @@ export function SettingsWorkspace({
                   ]}
                 />
               </div>
-            </section>
+            </Card>
 
           </>
         ) : null}
@@ -464,7 +465,7 @@ export function SettingsWorkspace({
             <h1 className="text-xl font-semibold text-foreground">{t("settings.navAbout")}</h1>
             <section className="mt-6" data-vrcforge-about data-settings-panel="about">
               <h2 className="text-base font-semibold">{t("settings.aboutTitle")}</h2>
-              <div className="mt-4 rounded-xl border border-border bg-card p-4">
+              <Card className="mt-4 p-4">
                 <div className="text-sm font-semibold">{t("settings.aboutProduct", { version: appVersion })}</div>
                 <div className="mt-2 text-sm text-muted-foreground">{t("settings.aboutMcp")}</div>
                 <div className="mt-2 text-sm text-muted-foreground">{t("settings.aboutSafety")}</div>
@@ -479,7 +480,7 @@ export function SettingsWorkspace({
                     </Button>
                   </div>
                 </div>
-              </div>
+              </Card>
             </section>
 
             <section className="mt-6" data-settings-panel="diagnostics">
@@ -643,7 +644,7 @@ export function SettingsWorkspace({
               ) : null}
             </div>
           </div>
-          <details className="group mt-6 rounded-xl border border-border bg-card px-4" data-settings-panel="vision">
+          <Card as="details" className="group mt-6 px-4" data-settings-panel="vision">
             <summary className="flex min-w-0 cursor-pointer list-none flex-wrap items-center gap-2 rounded-md py-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
               <Eye className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>{t("settings.visionProfile")}</span>
@@ -673,8 +674,8 @@ export function SettingsWorkspace({
                 onClear={onClearVisionProfile}
               />
             </div>
-          </details>
-          <details className="group mt-3 rounded-xl border border-border bg-card px-4" data-settings-panel="input-prediction-model">
+          </Card>
+          <Card as="details" className="group mt-3 px-4" data-settings-panel="input-prediction-model">
             <summary className="flex min-w-0 cursor-pointer list-none flex-wrap items-center gap-2 rounded-md py-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
               <Sparkles className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>{t("settings.inputPredictionModel")}</span>
@@ -731,7 +732,7 @@ export function SettingsWorkspace({
                 ]}
               />
             </div>
-          </details>
+          </Card>
         </section>
         ) : null}
 
@@ -749,7 +750,7 @@ export function SettingsWorkspace({
             ) : null}
           </div>
           <p className="mt-1 text-sm text-muted-foreground">{t("settings.computerUseDesc")}</p>
-          <div className="mt-4 rounded-lg border border-border bg-card p-4">
+          <Card className="mt-4 p-4">
             <div className="flex min-w-0 flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium">{t("settings.computerUseExplicitOnly")}</div>
@@ -765,11 +766,11 @@ export function SettingsWorkspace({
                 {computerUseEnabled ? t("settings.turnOff") : t("settings.turnOn")}
               </Button>
             </div>
-          </div>
+          </Card>
           <div className="mt-6" data-settings-panel="identity">
             <DiagnosticIdentityMap status={diagnosticsStatus} />
           </div>
-          <div className="mt-6 rounded-lg border border-border bg-card p-4" data-settings-panel="compaction">
+          <Card className="mt-6 p-4" data-settings-panel="compaction">
             <div className="text-sm font-medium">{t("settings.compactDebugTitle")}</div>
             <div className="mt-1 text-xs text-muted-foreground">{t("settings.compactDebugDesc")}</div>
             <div className="mt-3 space-y-2">
@@ -788,7 +789,7 @@ export function SettingsWorkspace({
                 <div className="text-xs text-muted-foreground">{t("settings.compactDebugEmpty")}</div>
               )}
             </div>
-          </div>
+          </Card>
         </section>
         ) : null}
 
@@ -841,12 +842,12 @@ export function SettingsWorkspace({
             onUninstall={(client, configPath) => onRunConnectorAction(client, "uninstall", configPath)}
             onCopy={onCopyConnectorText}
           />
-          <details className="rounded-lg border border-border bg-card p-3" data-settings-panel="telegram">
+          <Card as="details" className="p-3" data-settings-panel="telegram">
             <summary className="cursor-pointer text-sm font-semibold">{t("connector.telegramRemoteAccess")}</summary>
             <div className="mt-4">
               <TelegramSettingsPanel endpoint={endpoint} selectedProjectPath={selectedProjectPath} />
             </div>
-          </details>
+          </Card>
         </section>
         ) : null}
 

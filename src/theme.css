@@ -5,7 +5,7 @@
     max-width: min(24rem, calc(100vw - 16px));
     padding: 5px 8px;
     border: 1px solid hsl(var(--border));
-    border-radius: 6px;
+    border-radius: var(--radius-md);
     background: hsl(var(--popover));
     color: hsl(var(--popover-foreground));
     font-size: 0.75rem;
@@ -81,6 +81,11 @@
   }
 
   :root {
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --radius-xl: 12px;
+    --radius: var(--radius-xl);
     --popover: var(--card);
     --popover-foreground: var(--card-foreground);
     --dark-background: 218.18 26.83% 8.04%;

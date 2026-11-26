@@ -986,7 +986,7 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
   return (
     <div
       data-agent-invocation-output-card
-      className="min-w-0 overflow-hidden rounded-[10px] border border-border bg-muted/70"
+      className="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/70"
     >
       <div className="px-2 pb-1 pt-1.5 text-chat-detail leading-5 text-muted-foreground">{title}</div>
       <div className="app-scrollbar max-h-[208px] overflow-auto overscroll-contain px-2 py-2 font-mono text-chat-detail leading-5 text-muted-foreground select-text">

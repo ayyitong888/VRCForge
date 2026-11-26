@@ -1,3 +1,4 @@
+import { Card } from "../ui/card";
 import { supportedApiTypeOptions } from "../../lib/provider-protocol-options";
 import { Check, Eye, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
@@ -143,7 +144,7 @@ export function ProviderSetup({
 
   if (providerPickerOnly) {
     return (
-      <div className="rounded-xl border border-border bg-card p-4">
+      <Card className="p-4">
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")} heading onboardingTarget="connection">
           <AppSelect
             value={provider}
@@ -162,12 +163,12 @@ export function ProviderSetup({
             ]}
           />
         </SettingsFieldLabel>
-      </div>
+      </Card>
     );
   }
 
   return (
-    <form onSubmit={onSubmit} className="rounded-xl border border-border bg-card p-4">
+    <Card as="form" onSubmit={onSubmit} className="p-4">
       <div className="grid gap-4">
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")} heading onboardingTarget="connection">
           <AppSelect
@@ -371,7 +372,7 @@ export function ProviderSetup({
           {i18n.t("common.save")}
         </Button>
       </div>
-    </form>
+    </Card>
   );
 }
 
@@ -407,7 +408,7 @@ export function VisionProfileSetup({
     !runtimeConnected || saving || Boolean(enabled && provider && (!model.trim() || (providerNeedsApiKey(provider) && !apiKey.trim() && !keySaved)));
 
   return (
-    <form onSubmit={onSubmit} className="rounded-xl border border-border bg-card p-4">
+    <Card as="form" onSubmit={onSubmit} className="p-4">
       <div className="grid gap-4">
         <label className="flex cursor-pointer items-start gap-2 text-sm">
           <Checkbox
@@ -498,7 +499,7 @@ export function VisionProfileSetup({
           {i18n.t("common.save")}
         </Button>
       </div>
-    </form>
+    </Card>
   );
 }
 

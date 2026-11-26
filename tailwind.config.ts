@@ -57,9 +57,10 @@ export default {
         workspace: "hsl(var(--workspace))",
       },
       borderRadius: {
-        lg: "8px",
-        md: "6px",
-        sm: "4px",
+        sm: "var(--radius-sm)",
+        md: "var(--radius-md)",
+        lg: "var(--radius-lg)",
+        xl: "var(--radius-xl)",
       },
       boxShadow: {
         panel: "0 1px 2px rgba(17, 24, 39, 0.04)",

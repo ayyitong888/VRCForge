@@ -1,3 +1,4 @@
+import { Card } from "../../components/ui/card";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Loader2, LogIn, LogOut, RefreshCw, UserPlus } from "lucide-react";
@@ -346,7 +347,7 @@ export function ChatGptOAuthSettings({
   }
 
   return (
-    <section className="rounded-xl border border-border bg-card p-4" data-chatgpt-oauth-panel>
+    <Card as="section" className="p-4" data-chatgpt-oauth-panel>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1 basis-40">
           <h3 className="truncate text-sm font-semibold leading-5 tracking-normal text-foreground">{t("chatgptOAuth.title")}</h3>
@@ -546,6 +547,6 @@ export function ChatGptOAuthSettings({
         {error ? <div role="alert" className="text-xs text-destructive/80">{error}</div> : null}
         {notice ? <div aria-live="polite" className="text-xs text-muted-foreground">{notice}</div> : null}
       </div>
-    </section>
+    </Card>
   );
 }

@@ -1,3 +1,4 @@
+import { Card } from "../ui/card";
 import { AlertTriangle, ChevronRight, Copy, Download, Loader2, RefreshCw, Settings, Shield, Wrench } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { ActionDialog } from "../ui/action-dialog";
@@ -69,7 +70,7 @@ export function DoctorWorkspace({
   return (
     <div className="min-h-0 flex-1 overflow-auto px-6 py-8">
       <div className="mx-auto max-w-6xl space-y-6">
-        <section className="rounded-xl border border-border bg-card p-5 shadow-panel">
+        <Card as="section" className="p-5">
           <div className="flex min-w-0 items-center gap-3">
             <Shield className="h-4 w-4 shrink-0 text-primary" />
             <div className="min-w-0 flex-1">
@@ -119,10 +120,10 @@ export function DoctorWorkspace({
               </Button>
             </div>
           </div>
-        </section>
+        </Card>
 
         {suggestedFixes.length > 0 ? (
-          <section className="rounded-xl border border-border bg-card p-5 shadow-panel">
+          <Card as="section" className="p-5">
             <div className="mb-4 flex min-w-0 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <h2 className="truncate text-sm font-semibold">{t("doctor.suggestedFixes")}</h2>
@@ -150,11 +151,11 @@ export function DoctorWorkspace({
                 </li>
               ))}
             </ul>
-          </section>
+          </Card>
         ) : null}
 
         {lastFixResult ? (
-          <section className="rounded-xl border border-border bg-card p-5 shadow-panel">
+          <Card as="section" className="p-5">
             <div className="mb-3 flex min-w-0 items-center gap-2">
               <Wrench className="h-4 w-4 shrink-0 text-primary" />
               <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("doctor.lastRepair")}</h2>
@@ -163,11 +164,11 @@ export function DoctorWorkspace({
               </Badge>
             </div>
             <OutputBlock label={t("doctor.phaseLog")} value={formatPayload(lastFixResult.phases)} />
-          </section>
+          </Card>
         ) : null}
 
         {chatPersistenceBlocked || chatRecoveries.length > 0 ? (
-          <section className="rounded-xl border border-warning/40 bg-card p-5 shadow-panel">
+          <Card as="section" className="border-warning/40 p-5">
             <div className="mb-3 flex min-w-0 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("doctor.sessionRecoveryTitle")}</h2>
@@ -205,7 +206,7 @@ export function DoctorWorkspace({
                 );
               })}
             </div>
-          </section>
+          </Card>
         ) : null}
 
         <div className="grid gap-6">

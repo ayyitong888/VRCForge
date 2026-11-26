@@ -1,6 +1,15 @@
-import type { HTMLAttributes } from "react";
+import { createElement, type ComponentPropsWithoutRef } from "react";
 import { cn } from "../../lib/utils";
 
-export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("rounded-lg border border-border bg-card text-card-foreground shadow-panel", className)} {...props} />;
+type CardElement = "div" | "section" | "article" | "details" | "form";
+
+export function Card<T extends CardElement = "div">({
+  as,
+  className,
+  ...props
+}: { as?: T } & ComponentPropsWithoutRef<T>) {
+  return createElement(as ?? "div", {
+    ...props,
+    className: cn("rounded-xl border border-border bg-card text-card-foreground shadow-panel", className),
+  });
 }

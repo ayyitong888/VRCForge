@@ -1,3 +1,4 @@
+import { Card } from "../ui/card";
 import { AlertTriangle, Archive, Check, ChevronDown, Download, Eye, History, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import i18n from "../../i18n";
 import { useState } from "react";
@@ -88,7 +89,7 @@ export function CheckpointWorkspace({
       {action && <ActionDialog action={action} onClose={() => setAction(null)} />}
       <div className="mx-auto grid max-w-6xl items-start gap-6" style={CHECKPOINT_WORKSPACE_GRID}>
         <div className="grid min-w-0 gap-6">
-          {interruptedRecoveries.length > 0 || recoveryPreview ? <section className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel">
+          {interruptedRecoveries.length > 0 || recoveryPreview ? <Card as="section" className="min-w-0 p-4">
             <div className="mb-4 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.interruptedWrites")}</div>
@@ -189,9 +190,9 @@ export function CheckpointWorkspace({
                 );
               })}
             </div>
-          </section> : null}
+          </Card> : null}
 
-          <details open className="group min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel" data-vrcforge-checkpoint-list>
+          <Card as="details" open className="group min-w-0 p-4" data-vrcforge-checkpoint-list>
             <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
               <History className="h-4 w-4 shrink-0 text-primary" />
               <div className="truncate text-sm font-semibold" data-app-tooltip={selectedProjectPath || undefined}>
@@ -261,9 +262,9 @@ export function CheckpointWorkspace({
               </Button>
             ) : null}
           </section>
-          </details>
+          </Card>
 
-          <details className="group min-w-0 rounded-xl border border-border bg-card p-4 shadow-panel">
+          <Card as="details" className="group min-w-0 p-4">
             <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
               <Sparkles className="h-4 w-4 shrink-0 text-primary" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.adjustmentTimeline")}</div>
@@ -424,11 +425,11 @@ export function CheckpointWorkspace({
               })}
             </div>
           </section>
-          </details>
+          </Card>
         </div>
 
         <div className="grid min-w-0 gap-6">
-          {recoveryPreview ? <section className="min-w-0 rounded-xl border border-border bg-card p-5 shadow-panel" data-vrcforge-checkpoint-detail>
+          {recoveryPreview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
             <div className="mb-5 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.recoveryPreview")}</div>
@@ -480,9 +481,9 @@ export function CheckpointWorkspace({
                 </div>
               </div>
             )}
-          </section> : null}
+          </Card> : null}
 
-          {!recoveryPreview && preview ? <section className="min-w-0 rounded-xl border border-border bg-card p-5 shadow-panel" data-vrcforge-checkpoint-detail>
+          {!recoveryPreview && preview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
             <div className="mb-5 flex items-center gap-2">
               <RotateCcw className="h-4 w-4 shrink-0 text-primary" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.restorePreview")}</div>
@@ -538,9 +539,9 @@ export function CheckpointWorkspace({
                 </div>
               </div>
             )}
-          </section> : null}
+          </Card> : null}
 
-          {!recoveryPreview && !preview && adjustmentPreview ? <section className="min-w-0 rounded-xl border border-border bg-card p-5 shadow-panel" data-vrcforge-checkpoint-detail>
+          {!recoveryPreview && !preview && adjustmentPreview ? <Card as="section" className="min-w-0 p-5" data-vrcforge-checkpoint-detail>
             <div className="mb-5 flex items-center gap-2">
               <Sparkles className="h-4 w-4 shrink-0 text-primary" />
               <div className="truncate text-sm font-semibold">{i18n.t("checkpoint.adjustmentPreview")}</div>
@@ -586,7 +587,7 @@ export function CheckpointWorkspace({
                 </div>
               </div>
             )}
-          </section> : null}
+          </Card> : null}
           {!recoveryPreview && !preview && !adjustmentPreview ? (
             <EmptyState icon={History} data-vrcforge-checkpoint-detail>
               <h2 className="font-semibold text-foreground">{i18n.t("checkpoint.restorePreview")}</h2>

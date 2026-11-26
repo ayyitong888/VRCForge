@@ -1,3 +1,4 @@
+import { Card } from "../ui/card";
 import { ChevronDown, Loader2, Search, Wrench } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import i18n from "../../i18n";
@@ -210,7 +211,7 @@ export function SkillsWorkspace({
           selectedUnityProjectPath={selectedUnityProjectPath}
           onRefreshApprovals={onRefreshApprovals}
         />
-        <details className="group order-last min-w-0 rounded-xl border border-border bg-card px-4 shadow-panel" data-vrcforge-skill-catalog>
+        <Card as="details" className="group order-last min-w-0 px-4" data-vrcforge-skill-catalog>
           <summary className="flex cursor-pointer list-none items-center gap-2 py-3.5 text-sm font-semibold [&::-webkit-details-marker]:hidden">
             <Wrench className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="truncate">{i18n.t("skills.title")}</span>
@@ -295,10 +296,10 @@ export function SkillsWorkspace({
             })}
           </div>
         </section>
-        </details>
+        </Card>
 
         <div className="grid min-w-0 gap-6">
-        <details className="group order-2 rounded-xl border border-border bg-card px-4 shadow-panel" data-vrcforge-skill-editor>
+        <Card as="details" className="group order-2 px-4" data-vrcforge-skill-editor>
           <summary className="flex cursor-pointer list-none items-center gap-2 py-3.5 text-sm font-semibold [&::-webkit-details-marker]:hidden">
             <span className="truncate">{i18n.t("skills.editorSection")}</span>
             <Badge tone={checkTone} className="ml-auto shrink-0">
@@ -626,7 +627,7 @@ export function SkillsWorkspace({
             </Button>
           </div>
         </form>
-        </details>
+        </Card>
         </div>
       </div>
     </div>

@@ -108,7 +108,7 @@ export function AgentQuestionCard({
 
   const content = (
     <section ref={cardRef} tabIndex={-1} data-chat-question-dock
-      className="app-scrollbar mb-2 max-h-[48vh] overflow-y-auto rounded-[1.25rem] border border-border bg-background px-3 py-3 outline-none"
+      className="app-scrollbar mb-2 max-h-[48vh] overflow-y-auto rounded-xl border border-border bg-background px-3 py-3 outline-none"
       aria-label={t("questionCard.label")}>
       <div className="mb-3 flex min-w-0 items-center gap-2 px-2 text-sm text-muted-foreground">
         <HelpCircle className="h-4 w-4 shrink-0" />
