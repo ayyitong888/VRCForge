@@ -280,6 +280,11 @@ namespace VRCForge.Editor
                 );
 
                 scopedRoots = new[] { StagingRoot, GeneratedRoot + "/" + outputCloneName, OutputKindRoot + "/" + outputCloneName };
+                foreach (var root in scopedRoots.Concat(new[] { GeneratedRoot, AuxiliaryGeneratedRoot, OutputRoot, OutputKindRoot }))
+                {
+                    RequireProjectWriteTarget(root);
+                    RequireProjectWriteTarget(root + ".meta");
+                }
                 outputSaves = NewSceneSaveAssets.RestrictSaves(IsOutput);
                 stableInputLeases = HoldStableInputs(beforeSource, beforeGenerated, beforeAuxiliary, beforeOutput, beforeProtected, beforeRoots);
                 {
@@ -1093,8 +1098,11 @@ namespace VRCForge.Editor
             var hooks = TypeCache.GetTypesDerivedFrom<IVRCSDKPreprocessAvatarCallback>()
                 .Where(type => !type.IsAbstract && type.FullName == RegisteredHookType
                     && type.Assembly.GetName().Name == CallbackAssemblyName).ToArray();
-            Require(hooks.Length == 1,
-                $"VRCFury {packageInfo.version}: found {hooks.Length} registered {RegisteredHookType} callbacks; one is required.");
+            if (hooks.Length != 1)
+            {
+                Debug.LogWarning(
+                    $"VRCFury {packageInfo.version}: found {hooks.Length} registered {RegisteredHookType} callbacks; the callback count is informational.");
+            }
             return new CapabilitySnapshot { Version = packageInfo.version, HookCount = hooks.Length };
         }
 
@@ -1927,20 +1935,19 @@ namespace VRCForge.Editor
                 var attributes = File.GetAttributes(path);
                 var isDirectory = (attributes & FileAttributes.Directory) != 0;
                 var identity = CaptureIdentity(path, isDirectory);
-                Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A protected project path is linked or reparsed.");
                 entries.Add(
                     relative,
                     new TreeEntry
                     {
                         RelativePath = relative,
-                        Kind = isDirectory ? "D" : "F",
-                        Length = isDirectory ? 0 : new FileInfo(path).Length,
-                        Digest = isDirectory || relative.StartsWith("Packages/" + PackageId + "/", StringComparison.OrdinalIgnoreCase)
+                        Kind = identity.IsReparsePoint ? "L" : isDirectory ? "D" : "F",
+                        Length = isDirectory || identity.IsReparsePoint ? 0 : new FileInfo(path).Length,
+                        Digest = isDirectory || identity.IsReparsePoint || relative.StartsWith("Packages/" + PackageId + "/", StringComparison.OrdinalIgnoreCase)
                             ? identity.Digest : Sha256File(path),
                         IdentityDigest = identity.Digest
                     }
                 );
-                if (isDirectory) CaptureProtectedDirectory(root, path, relativeRoot, entries);
+                if (isDirectory && !identity.IsReparsePoint) CaptureProtectedDirectory(root, path, relativeRoot, entries);
             }
         }
 
@@ -2557,7 +2564,7 @@ namespace VRCForge.Editor
             if (generatedTree.Exists) Add(AbsoluteProjectPath(GeneratedRoot), true);
             foreach (var entry in protectedTree.Entries.Values)
             {
-                Add(AbsoluteProjectPath(entry.RelativePath), entry.Kind == "D");
+                if (entry.Kind != "L") Add(AbsoluteProjectPath(entry.RelativePath), entry.Kind == "D");
             }
             if (outputTree.Exists)
             {
@@ -2575,6 +2582,10 @@ namespace VRCForge.Editor
             var leases = new List<IDisposable>();
             try
             {
+                foreach (var entry in protectedTree.Entries.Values.Where(entry => entry.Kind == "L"))
+                {
+                    leases.Add(OpenStableDirectoryHandle(AbsoluteProjectPath(entry.RelativePath)));
+                }
                 foreach (var path in paths)
                 {
                     if (path.Value)
@@ -2583,7 +2594,6 @@ namespace VRCForge.Editor
                     }
                     else
                     {
-                        RequireStableRegularFile(path.Key);
                         leases.Add(new FileStream(path.Key, FileMode.Open, FileAccess.Read, FileShare.Read));
                     }
                 }
@@ -2634,6 +2644,11 @@ namespace VRCForge.Editor
             Require(Directory.Exists(path), "A stable directory lease path is missing.");
             var identity = CaptureIdentity(path, true);
             Require(!identity.IsReparsePoint && identity.NumberOfLinks == 1, "A stable directory lease path is linked or reparsed.");
+            return OpenStableDirectoryHandle(path);
+        }
+
+        private static SafeFileHandle OpenStableDirectoryHandle(string path)
+        {
             var handle = CreateFile(
                 path,
                 0,
@@ -3312,6 +3327,48 @@ namespace VRCForge.Editor
             return full;
         }
 
+        private static void RequireProjectWriteTarget(string assetPath)
+        {
+            var root = ResolveExistingPath(CurrentProjectPath());
+            var existing = AbsoluteProjectPath(assetPath);
+            string resolved;
+            while ((resolved = ResolveExistingPath(existing)) == null)
+            {
+                existing = Path.GetDirectoryName(existing);
+                Require(!string.IsNullOrEmpty(existing), "The write target cannot be resolved.");
+            }
+            Require(root != null && (string.Equals(root, resolved, StringComparison.OrdinalIgnoreCase)
+                    || resolved.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)),
+                "The write target resolves outside the selected project: " + assetPath);
+        }
+
+        private static string ResolveExistingPath(string path)
+        {
+            using (var handle = CreateFile(path, 0, NativeFileShareRead | NativeFileShareWrite, IntPtr.Zero,
+                NativeOpenExisting, NativeFileFlagBackupSemantics, IntPtr.Zero))
+            {
+                if (handle.IsInvalid)
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    if (error != 2 && error != 3)
+                        throw new IOException("The project path could not be resolved (Windows error " + error + ").");
+                    using (var link = CreateFile(path, 0, NativeFileShareRead | NativeFileShareWrite, IntPtr.Zero,
+                        NativeOpenExisting, NativeFileFlagBackupSemantics | NativeFileFlagOpenReparsePoint, IntPtr.Zero))
+                        Require(link.IsInvalid, "The project path contains an unresolved link.");
+                    return null;
+                }
+                var buffer = new StringBuilder(512);
+                var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0);
+                if (length >= buffer.Capacity)
+                {
+                    buffer.EnsureCapacity(checked((int)length + 1));
+                    length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0);
+                }
+                Require(length != 0 && length < buffer.Capacity, "The project path cannot be resolved.");
+                return buffer.ToString().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+        }
+
         private static bool ProjectPathsEqual(string left, string right)
         {
             return string.Equals(
@@ -3608,6 +3665,9 @@ namespace VRCForge.Editor
             uint creationDisposition,
             uint flagsAndAttributes,
             IntPtr templateFile);
+
+        [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

@@ -792,8 +792,21 @@ def test_new_vrcfury_version_with_working_hook_is_accepted():
     assert approval["capability"]["packageVersion"] == "1.1335.0"
 
 
+@pytest.mark.parametrize("callback_count", [0, 2])
+def test_preview_and_apply_report_callback_count_without_using_it_as_a_gate(callback_count):
+    preview = preview_payload()
+    preview["capability"]["registeredHookCount"] = callback_count
+    canonical, approval = bind_authoritative_preview(wrapper(), preview)
+    applied_payload = apply_payload(canonical["arguments"])
+    applied_payload["capability"]["registeredHookCount"] = callback_count
+    applied = validate_apply_result(canonical["arguments"], applied_payload)
+    assert approval["capability"]["registeredHookCount"] == callback_count
+    assert applied["capability"]["registeredHookCount"] == callback_count
+    assert applied["callbacksInvoked"] is True
+
+
 @pytest.mark.parametrize(("field", "value"), [
-    ("packageId", "other"), ("registeredHookCount", 0), ("registeredHookCount", 2),
+    ("packageId", "other"),
     ("registeredHookType", "OtherHook"), ("callbackType", "OtherPipeline"),
     ("callbackSignature", "public static void Run()"),
 ])
@@ -826,7 +839,6 @@ def test_preview_reports_specific_incompatible_api(field, value):
         lambda p: p["capability"].update({"callbackAssemblySha256": "0" * 64}),
         lambda p: p["capability"].update({"callbackAssemblyPublicKeyToken": "unexpected"}),
         lambda p: p["capability"].update({"callbackSignature": "public static void Run()"}),
-        lambda p: p["capability"].update({"registeredHookCount": 2}),
         lambda p: p["capability"].update({"callbackRosterCount": 17}),
         lambda p: p["capability"].update({"callbackRosterDigest": "0" * 64}),
         lambda p: p["capability"].update({"capabilityDigest": "0" * 64}),
@@ -1749,6 +1761,13 @@ def test_parameter_saves_cover_callback_and_cleanup_and_read_back_outputs() -> N
     assert "original dirty value lost" in fixture
     assert "dirty guard disk bytes changed" in fixture and "verified saved output paths" in fixture
     assert "cache journal residue" in fixture
+
+
+def test_parameter_capability_does_not_lock_on_callback_quantity() -> None:
+    source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
+    capability = source[source.index("private static CapabilitySnapshot CaptureCapability()"):source.index("private static PreferenceSnapshot CapturePreferences()")]
+    assert "hooks.Length == 1" not in capability
+    assert "VRCBuildPipelineCallbacks.OnPreprocessAvatar" not in capability
 
 
 def test_disposable_fixture_keeps_dangerous_parameters_unsynced_and_checks_cleanup() -> None:

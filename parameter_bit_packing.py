@@ -1231,8 +1231,7 @@ def _source(value: Any) -> dict[str, Any]:
 def _capability(value: Any) -> dict[str, Any]:
     capability = _exact_dict(value, "capability", _CAPABILITY_KEYS)
     for key, value in (("packageId", PACKAGE_ID), ("callbackType", CALLBACK_TYPE),
-                       ("callbackSignature", CALLBACK_SIGNATURE), ("registeredHookType", REGISTERED_HOOK_TYPE),
-                       ("registeredHookCount", 1)):
+                       ("callbackSignature", CALLBACK_SIGNATURE), ("registeredHookType", REGISTERED_HOOK_TYPE)):
         if type(capability[key]) is not type(value) or capability[key] != value:
             raise ParameterBitPackingError(f"Parameter bit-packing reports an incompatible {key}: {capability[key]}")
     return dict(capability)
