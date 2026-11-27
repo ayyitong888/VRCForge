@@ -11,7 +11,8 @@ import {
   saveProjectPrefs,
 } from "../lib/api";
 import type { AppBootstrap, OutfitImportPlanResult, ProjectPrefs, ProjectRecycleResult, UnityProjectCreateRequest, UnityProjectTemplate } from "../lib/api";
-import type { ProjectType } from "../lib/chat-types";
+import type { ChatThread, ProjectType } from "../lib/chat-types";
+import { isUnstartedChat } from "../lib/chat-thread";
 import { isAbsoluteLocalPath, isTauriRuntime } from "../lib/app-runtime";
 import {
   COLLAPSED_PROJECTS_KEY,
@@ -21,16 +22,26 @@ import {
 } from "../lib/app-preferences";
 import { normalizeProjectPathKey, projectKey, shortPath } from "../lib/project-path";
 import { loadProjectPrefsCache, saveProjectPrefsCache } from "../lib/project-prefs-cache";
+import { sortSidebarProjects } from "../lib/sidebar-project-order";
 
 type ProjectEntry = NonNullable<NonNullable<AppBootstrap["health"]["projects"]>["projects"]>[number] & {
   activeMcp?: boolean;
 };
+
+export type ProjectDeleteDialogMode = "recycle" | "unregister";
+
+export function projectDeleteDialogMode(project?: ProjectEntry): ProjectDeleteDialogMode | undefined {
+  if (!project || project.projectType === "general" || !isAbsoluteLocalPath(project.path)) return;
+  if (project.directoryState === "unsafe" || project.directoryState === "unmounted") return;
+  return project.directoryState ? "unregister" : "recycle";
+}
 
 type UseProjectManagementParams = {
   endpoint: string;
   runtimeConnected: boolean;
   activeProjectPath: string;
   projects: ProjectEntry[];
+  projectCatalogueReady?: boolean;
   projectScanStartedAt?: string;
   refresh: (target?: string) => Promise<void>;
   refreshProjects?: (target?: string) => Promise<void>;
@@ -45,6 +56,7 @@ export function useProjectManagement({
   runtimeConnected,
   activeProjectPath,
   projects,
+  projectCatalogueReady,
   projectScanStartedAt,
   refresh,
   refreshProjects,
@@ -110,10 +122,12 @@ export function useProjectManagement({
         .map((project) => [normalizeProjectPathKey(project.path || ""), project]),
     );
     for (const [key, removedAt] of projectRemovedAt) {
-      // Only a completed scan that began after removal can rediscover this path.
-      if (!(scanStartedAt > removedAt)) byPath.delete(key);
+      // Rediscovery requires a later scan to find a complete project at this path.
+      if (!(scanStartedAt > removedAt) || byPath.get(key)?.directoryState) byPath.delete(key);
     }
     for (const customProject of projectPrefs.customProjects) {
+      // The discovered Unity catalogue is authoritative once available.
+      if (customProject.projectType === "unity" && projectCatalogueReady) continue;
       const key = normalizeProjectPathKey(customProject.path);
       if (!key || byPath.has(key) || projectRemovedAt.has(key)) {
         continue;
@@ -126,7 +140,7 @@ export function useProjectManagement({
       });
     }
     return [...byPath.values()];
-  }, [projectPrefs.customProjects, projects, projectRemovedAt, projectScanStartedAt]);
+  }, [projectCatalogueReady, projectPrefs.customProjects, projects, projectRemovedAt, projectScanStartedAt]);
   useEffect(() => {
     if (!projectRemovedAt.size || !projectScanStartedAt) return;
     const rediscoveredKeys = allProjectItems
@@ -154,6 +168,16 @@ export function useProjectManagement({
     () => allProjectItems.filter((project) => hiddenPathSet.has(normalizeProjectPathKey(project.path || ""))),
     [allProjectItems, hiddenPathSet],
   );
+  const sidebarProjectsForChats = useCallback((chats: readonly ChatThread[]) => {
+    const byPath = new Map(projectItems.map((project) => [normalizeProjectPathKey(project.path), project]));
+    for (const chat of chats) {
+      const path = chat.projectPath;
+      const key = normalizeProjectPathKey(path);
+      if (!key || byPath.has(key) || hiddenPathSet.has(key) || projectRemovedAt.has(key) || isUnstartedChat(chat)) continue;
+      byPath.set(key, { path, name: shortPath(path), projectType: chat.projectType, lastOpenedAt: projectUiPrefs.lastOpenedAt?.[key] });
+    }
+    return sortSidebarProjects([...byPath.values()], chats, pinnedProjectSet, projectOrder);
+  }, [projectItems, hiddenPathSet, projectRemovedAt, pinnedProjectSet, projectOrder, projectUiPrefs.lastOpenedAt]);
 
   const recordProjectOpen = useCallback((projectPath: string) => {
     const key = normalizeProjectPathKey(projectPath);
@@ -343,6 +367,7 @@ export function useProjectManagement({
       customPaths: [...current.customPaths.filter((item) => normalizeProjectPathKey(item) !== key), path],
       customProjects: [...current.customProjects.filter((item) => normalizeProjectPathKey(item.path) !== key), { path, projectType: "unity" }],
     }));
+    if (projectCatalogueReady) void refreshProjects?.().catch(() => undefined);
     return result;
   }
 
@@ -374,19 +399,11 @@ export function useProjectManagement({
     });
   }
 
-  function canRecycleProject(path: string) {
-    const key = normalizeProjectPathKey(path);
-    return projectItems.some((project) =>
-      project.projectType !== "general" && Boolean(project.path) &&
-      normalizeProjectPathKey(project.path) === key && isAbsoluteLocalPath(project.path || ""),
-    );
-  }
-
-  async function recycleProject(path: string, confirmation: string): Promise<ProjectRecycleResult> {
-    if (!canRecycleProject(path)) throw new Error(t("project.invalidProjectRoot"));
+  async function recycleProject(path: string, confirmation: string, unregisterOnly: boolean): Promise<ProjectRecycleResult> {
+    if (!isAbsoluteLocalPath(path)) throw new Error(t("project.invalidProjectRoot"));
     const target = runtimeConnected ? endpoint : await startRuntime();
     if (!target) throw new Error(t("project.runtimeRequired"));
-    const result = await recycleUnityProject(path, confirmation);
+    const result = await recycleUnityProject(path, confirmation, unregisterOnly);
     const keys = new Set([path, result.path].map(normalizeProjectPathKey));
     const keepPath = (value: string) => !keys.has(normalizeProjectPathKey(value));
     const withoutRecycledProject = (prefs: ProjectPrefs): ProjectPrefs => ({
@@ -652,12 +669,12 @@ export function useProjectManagement({
     resetProjectOrder,
     recordProjectOpen,
     projectItems,
+    sidebarProjectsForChats,
     hiddenProjects,
     addProjectPath,
     removeCustomProject,
     hideProject,
     unhideProject,
-    canRecycleProject,
     recycleProject,
     projectDisplayName,
     projectDisplayLabel,

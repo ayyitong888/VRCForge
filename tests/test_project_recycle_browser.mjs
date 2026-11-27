@@ -7,12 +7,15 @@ const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRI
 const projects = [
   { name: "Avatar", path: "D:/fixture/old/Avatar", projectType: "unity" },
   { name: "Avatar", path: "D:/fixture/keep/Avatar", projectType: "unity" },
+  { name: "Residual", path: "D:/fixture/Residual", projectType: "unity", directoryState: "incomplete" },
 ];
-const [target, retained] = projects;
-let projectRecycled = false;
+const [target, retained, residual] = projects;
+const orphan = { name: "Orphan", path: "D:/fixture/Orphan", projectType: "unity" };
+const staleCustomPath = "D:/fixture/RemovedCustomProject";
+const removedProjects = new Set();
 const requests = [];
 const chatWrites = [];
-const chats = projects.map((project, index) => ({
+const chats = [...projects, orphan].map((project, index) => ({
   id: `chat-${index}`, sessionId: `session-${index}`, title: `Conversation ${index}`,
   projectPath: project.path, projectType: "unity", items: [],
   createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
@@ -27,17 +30,19 @@ const bundle = await build({
       import i18n from "i18next";
       import {initReactI18next} from "react-i18next";
       import en from "./src/locales/en-US.json";
+      import {AppSidebar} from "./src/components/sidebar/app-sidebar";
       import {SidebarMenus} from "./src/components/sidebar/sidebar-menus";
-      import {useProjectManagement} from "./src/hooks/use-project-management";
+      import {projectDeleteDialogMode, useProjectManagement} from "./src/hooks/use-project-management";
       import {useChatSessions} from "./src/hooks/use-chat-sessions";
+      import {normalizeProjectPathKey} from "./src/lib/project-path";
       await i18n.use(initReactI18next).init({lng:"en-US",resources:{"en-US":{translation:en}}});
-      const projects = ${JSON.stringify(projects)};
+      const projects = window.fixtureProjects;
       const noop = () => {};
       function Fixture(){
         const [activeProjectPath,setActiveProjectPath] = useState(projects[0].path);
         const [projectScanStartedAt,setProjectScanStartedAt] = useState();
         const management = useProjectManagement({
-          endpoint:location.origin, runtimeConnected:true, activeProjectPath, projects, projectScanStartedAt,
+          endpoint:location.origin, runtimeConnected:true, activeProjectPath, projects, projectScanStartedAt, projectCatalogueReady:true,
           refresh:async()=>{}, startRuntime:async()=>null, setError:noop,
           onProjectAdded:noop, onActiveProjectHidden:noop,
         });
@@ -48,14 +53,20 @@ const bundle = await build({
           activeProjectPath, setActiveProjectPath, activeView:"chat", setActiveView:noop,
           setError:noop, expandProjectGroup:noop, initialChatState:{chats:[],activeChatId:"chat-0"},
         });
+        const sidebarProjects = management.sidebarProjectsForChats(sessions.sidebarChats);
         return <>
           <button onClick={()=>setProjectScanStartedAt(new Date(Date.now()+1000).toISOString())}>
             Refresh discovered projects
           </button>
           <button onClick={()=>setProjectScanStartedAt(undefined)}>Start next scan</button>
-          {management.projectItems.map(project=><button key={project.path} onClick={()=>management.setProjectMenu({
-            projectPath:project.path,x:20,y:window.innerHeight-20,
-          })}>Menu {project.path}</button>)}
+          <AppSidebar activeView="chat" activeChatId={sessions.activeChatId} activeProjectPath={activeProjectPath}
+            desktopWindow runtimeConnected projectItems={sidebarProjects} chatSidebar={sessions.chatSidebar}
+            backgroundGoalUnreadByChat={{}} collapsedProjects={management.collapsedProjects}
+            pinnedProjectSet={management.pinnedProjectSet} projectDisplayName={management.projectDisplayLabel}
+            onProjectMenu={(projectPath,event)=>{
+              event.stopPropagation();
+              management.setProjectMenu({projectPath,x:20,y:window.innerHeight-20});
+            }} />
           <div data-testid="active">{activeProjectPath}</div>
           <div data-testid="chats">{sessions.sidebarChats.map(chat=>chat.id).join(",")}</div>
           <SidebarMenus projectMenu={management.projectMenu} chatMenu={null} selectionMenu={null}
@@ -68,8 +79,10 @@ const bundle = await build({
             onAddSelectionToComposer={noop} onCloseChatMenu={noop} onTogglePinChat={noop}
             onToggleTestChat={noop} onStartRenameChat={noop} onDeleteChat={noop}
             onCancelDeleteChat={noop} onConfirmDeleteChat={noop}
-            canRecycleProject={management.canRecycleProject}
-            onRecycleProject={async(path,confirmation)=>{
+            getProjectDeleteDialogMode={path=>projectDeleteDialogMode(sidebarProjects.find(project=>
+              normalizeProjectPathKey(project.path) === normalizeProjectPathKey(path)
+            ))}
+            onRecycleProject={async(path,confirmation,unregisterOnly)=>{
               const result = await sessions.recycleProjectWithChats(path,()=>{
                 window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
                   if (command !== "recycle_project") throw new Error("Unexpected desktop command");
@@ -80,9 +93,9 @@ const bundle = await build({
                   if (!response.ok) throw new Error(payload.detail);
                   return payload;
                 } };
-                try { return management.recycleProject(path,confirmation); }
+                try { return management.recycleProject(path,confirmation,unregisterOnly); }
                 finally { delete window.__TAURI_INTERNALS__; }
-              });
+              },unregisterOnly);
               window.cleanupWarning = result.cleanupWarning;
             }}
           />
@@ -106,9 +119,11 @@ const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "text/javascript");
     res.end(bundle.outputFiles[0].text);
   } else if (url.pathname === "/api/app/projects/prefs") {
-    json(res, 200, { customPaths: [], customProjects: [], hiddenPaths: [] });
+    const customProjects = [{ path: staleCustomPath, projectType: "unity" }];
+    if (!removedProjects.has(residual.path)) customProjects.push({ path: residual.path, projectType: "unity" });
+    json(res, 200, { customPaths: customProjects.map(({ path }) => path), customProjects, hiddenPaths: [] });
   } else if (url.pathname === "/api/app/chats" && req.method === "GET") {
-    const visible = projectRecycled ? chats.slice(1) : chats;
+    const visible = chats.filter((chat) => !removedProjects.has(chat.projectPath));
     if (url.searchParams.get("catalog") === "1") {
       const entries = visible.map(({ items, ...chat }) => ({
         ...chat, sourceProjectPath: chat.projectPath, sourceStoreId: chat.id,
@@ -128,16 +143,20 @@ const server = createServer(async (req, res) => {
     requests.push(body);
     if (requests.length === 1) {
       json(res, 409, { detail: "Close Unity Editor before deleting this project." });
-    } else {
-      projectRecycled = true;
+    } else if (body.path === target.path) {
+      removedProjects.add(body.path);
       json(res, 200, { ok: true, path: body.path, deletionMode: "permanent", cleanupWarning: "Some staged files remain." });
+    } else {
+      removedProjects.add(body.path);
+      json(res, 200, { ok: true, path: body.path, deletionMode: "unregistered", cleanupWarning: "Files remaining in the folder were kept." });
     }
   } else if (url.pathname === "/api/app/chats/single" && req.method === "POST") {
     chatWrites.push(url.pathname);
     json(res, 500, { detail: "Unexpected chat write" });
   } else if (url.pathname === "/") {
     res.setHeader("Content-Type", "text/html");
-    res.end('<div id="root"></div><script type="module" src="/fixture.js"></script>');
+    const discovery = projects.filter((project) => !removedProjects.has(project.path));
+    res.end(`<div id="root"></div><script>window.fixtureProjects=${JSON.stringify(discovery)}</script><script type="module" src="/fixture.js"></script>`);
   } else {
     json(res, 404, {});
   }
@@ -150,8 +169,10 @@ try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.waitForFunction(() => document.querySelector('[data-testid="chats"]').textContent.includes("chat-1"));
-  const openDialog = async () => {
-    await page.getByRole("button", { name: `Menu ${target.path}` }).click();
+  const projectRow = (project) => page.locator(`[data-vrcforge-project-path="${project.path}"]`);
+  assert.equal(await projectRow({ path: staleCustomPath }).isVisible(), false);
+  const openDialog = async (project = target) => {
+    await projectRow(project).getByRole("button", { name: "Project menu" }).click({ timeout: 2000 });
     await page.getByRole("menuitem", { name: "Delete Project" }).click();
     await dialog.waitFor({ state: "visible" });
   };
@@ -184,21 +205,49 @@ try {
   await input.fill("DeLeTe");
   await confirm.click();
   await dialog.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: `Menu ${target.path}` }).waitFor({ state: "hidden" });
-  assert.equal(await page.getByRole("button", { name: `Menu ${retained.path}` }).isVisible(), true);
+  await projectRow(target).waitFor({ state: "hidden" });
+  assert.equal(await projectRow(retained).isVisible(), true);
   assert.equal(await page.getByTestId("active").textContent(), "");
-  assert.equal(await page.getByTestId("chats").textContent(), "chat-1");
+  assert.equal(await page.getByTestId("chats").textContent(), "chat-1,chat-2,chat-3");
   assert.equal(await page.evaluate(() => window.cleanupWarning), "Some staged files remain.");
   assert.deepEqual(requests, [
     { path: target.path, confirmation: "DeLeTe" }, { path: target.path, confirmation: "DeLeTe" },
   ]);
   assert.deepEqual(chatWrites, []);
   await page.getByRole("button", { name: "Refresh discovered projects" }).click();
-  await page.getByRole("button", { name: `Menu ${target.path}` }).waitFor({ state: "visible", timeout: 2000 });
+  await projectRow(target).waitFor({ state: "visible", timeout: 2000 });
   await page.getByRole("button", { name: "Start next scan" }).click();
-  assert.equal(await page.getByRole("button", { name: `Menu ${target.path}` }).isVisible(), true);
-  assert.equal(await page.getByTestId("chats").textContent(), "chat-1");
+  assert.equal(await projectRow(target).isVisible(), true);
+  assert.equal(await page.getByTestId("chats").textContent(), "chat-1,chat-2,chat-3");
   console.log("PASS project recycle dialog and rediscovery of a project recreated at the same path");
+
+  await openDialog(residual);
+  assert.match(await dialog.textContent(), /Any remaining files stay in place/);
+  await input.fill("DeLeTe");
+  await confirm.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.cleanupWarning), "Files remaining in the folder were kept.");
+  await page.getByRole("button", { name: "Refresh discovered projects" }).click();
+  assert.equal(await projectRow(residual).isVisible(), false);
+  assert.equal(await page.getByTestId("chats").textContent(), "chat-1,chat-3");
+
+  await projectRow(orphan).getByRole("button", { name: "Conversation 3" }).waitFor();
+  await openDialog(orphan);
+  await input.fill("DeLeTe");
+  await confirm.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await projectRow(orphan).isVisible(), false);
+  assert.equal(await page.getByTestId("chats").textContent(), "chat-1");
+  assert.deepEqual(requests.slice(2), [
+    { path: residual.path, confirmation: "DeLeTe", unregisterOnly: true }, { path: orphan.path, confirmation: "DeLeTe" },
+  ]);
+  assert.deepEqual(chatWrites, []);
+  await page.reload();
+  await projectRow(retained).waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-testid="chats"]').textContent === "chat-1");
+  assert.equal(await projectRow(residual).isVisible(), false);
+  assert.equal(await projectRow(orphan).isVisible(), false);
+  console.log("PASS residual and orphan project unregistration through the sidebar");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

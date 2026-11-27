@@ -364,7 +364,7 @@ export function useChatSessions({
       if (loaded) return loaded;
       const normalized = normalizeStoredChatSnapshot(result.chats);
       const chat = normalized.chats.find((record) => record.id === chatId);
-      if (!chat || !chatRestoreMountedRef.current || endpointRef.current !== endpoint) return undefined;
+      if (!chat || !chatRestoreMountedRef.current || endpointRef.current !== endpoint || chatDeletedIdsRef.current.has(chatId)) return undefined;
       if (!catalogRef.current.some((row) => row.id === chatId)) return undefined;
       const digests = chatDigestsFromPayload(result.chatDigests, [chat]);
       const shapes = chatMetadataShapesFromPayload(result.chatMetadataShapes, [chat]);
@@ -483,12 +483,8 @@ export function useChatSessions({
       return { status: "cancelled", chats: chatsRef.current, shouldPersist: false };
     }
     const sourceRevisions = sourceRevisionsFromPayload(payload.sources);
-    // The backend deliberately keeps ad-hoc, unindexed project paths out of
-    // `recoveries` and `writeBlocked`: a historical chat can retain a path
-    // whose project is no longer mounted without making the whole chat store
-    // read-only. Treat the backend recovery list as authoritative here;
-    // synthesizing a marker from `sources` re-blocks a healthy store whenever
-    // a refresh includes such a historical path.
+    // Missing and unmounted projects appear in sources for discovery only.
+    // The backend's recoveries determine whether chat storage is writable.
     const recoveries = payload.recoveries || [];
     const blockingRecoveries = recoveries.filter((recovery) => recovery.status !== "recovered");
     const blocked = payload.writeBlocked === true || blockingRecoveries.length > 0;
@@ -1149,18 +1145,16 @@ export function useChatSessions({
   }
 
   async function deleteChatPermanently(chatId: string) {
-    const removedSnapshot = await loadChat(chatId).catch((cause) => {
-      reportChatSaveError(cause);
-      return undefined;
-    });
-    if (!removedSnapshot) return;
-    const removedIndex = removedSnapshot ? chatsRef.current.indexOf(removedSnapshot) : -1;
+    const removedSnapshot = getChatById(chatId);
+    const removedEntry = catalogRef.current.find((entry) => entry.id === chatId);
+    const removed = removedSnapshot ?? removedEntry;
+    if (!removed || chatDeletedIdsRef.current.has(chatId)) return;
+    const removedIndex = chatsRef.current.findIndex((chat) => chat.id === chatId);
     chatDeletedIdsRef.current.add(chatId);
     markChatsDirty();
     const next = chatsRef.current.filter((chat) => chat.id !== chatId);
     chatsRef.current = next;
     setChats(next);
-    removeChatFromSidebarCache(chatId);
     if (activeChatId === chatId) {
       setActiveChatId("");
     }
@@ -1169,7 +1163,7 @@ export function useChatSessions({
     // The backend's runtime sessions are keyed by the session id echoed from
     // the agent run (chat.sessionId), not by the client chat id. A chat that
     // never ran has no runtime session and no native history to discard.
-    const runtimeSessionId = String(removedSnapshot?.sessionId || "").trim();
+    const runtimeSessionId = (removed.sessionId || "").trim();
     const deleteSaveVersion = chatsSaveVersionRef.current;
     let durableDeletionCommitted = false;
     try {
@@ -1183,17 +1177,20 @@ export function useChatSessions({
         reportChatSaveError(cause);
       }
       durableDeletionCommitted = true;
-      await removeChatTranscriptCache(endpoint, chatId, removedSnapshot.projectPath);
+      removeChatFromSidebarCache(chatId);
+      await removeChatTranscriptCache(endpoint, chatId, removed.projectPath);
       if (runtimeSessionId && ![...chatsRef.current, ...catalogRef.current].some((chat) => chat.sessionId.trim() === runtimeSessionId)) {
         const result = await deleteChatPermanentlyApi(endpoint, runtimeSessionId);
         if (result.ok !== true) throw new ApiError("Runtime cleanup did not return success.", 0);
       }
     } catch (cause: unknown) {
       const rollbackUnchangedSave = chatsSaveVersionRef.current === deleteSaveVersion;
-      if (!durableDeletionCommitted && removedSnapshot && removedIndex >= 0 && !chatsRef.current.some((chat) => chat.id === chatId)) {
+      if (!durableDeletionCommitted) {
         chatDeletedIdsRef.current.delete(chatId);
         const restored = [...chatsRef.current];
-        restored.splice(Math.min(removedIndex, restored.length), 0, removedSnapshot);
+        if (removedSnapshot && removedIndex >= 0 && !restored.some((chat) => chat.id === chatId)) {
+          restored.splice(Math.min(removedIndex, restored.length), 0, removedSnapshot);
+        }
         chatsRef.current = restored;
         setChats(restored);
         markChatsDirty();
@@ -1249,15 +1246,15 @@ export function useChatSessions({
     }
   }
 
-  async function recycleProjectWithChats(path: string, recycle: () => Promise<ProjectRecycleResult>) {
+  async function recycleProjectWithChats(path: string, recycle: () => Promise<ProjectRecycleResult>, unregisterOnly = false) {
     return enqueueChatStorageOperation(async () => {
-      // Drain chat writes before removing their project directory, then discard
-      // its loaded state before autosaves can resume.
-      if (chatsDirtyRef.current) {
+      // The queue drains in-flight writes. For unregister, leave remaining
+      // edits pending until the missing project's chats have been cleared.
+      if (!unregisterOnly && chatsDirtyRef.current) {
         await saveWithOneReconcileRetryWithinStorageOperation(
           filterPersistableChats(chatsRef.current), chatsSaveVersionRef.current, true,
         );
-      } else {
+      } else if (!unregisterOnly) {
         await settlePendingChatSave();
       }
       const result = await recycle();
@@ -1286,12 +1283,21 @@ export function useChatSessions({
       chatSourceRevisionsRef.current = chatSourceRevisionsRef.current.filter(
         (source) => !keys.has(normalizeProjectPathKey(source.projectPath)),
       );
+      if (result.sourceRevisions) mergeSourceRevisions(result.sourceRevisions);
+      const pending = pendingChatSaveRef.current;
+      if (pending && (ids.has(pending.chatId) || pending.snapshot.some(removed))) {
+        pendingChatSaveRef.current = null;
+      }
       setChats(chatsRef.current);
       setCatalog((current) => current?.filter(keep) ?? null);
       setSidebarCacheEntries((current) => current.filter(keep));
       if (keys.has(normalizeProjectPathKey(activeProjectPath)) || ids.has(activeChatId)) {
         newConversation("", "general");
       }
+      await Promise.allSettled([...ids].flatMap((id) => [
+        removeLocalChatInputs(endpoint, id),
+        removeChatTranscriptCache(endpoint, id, path),
+      ]));
       return result;
     }, "recycle-project");
   }

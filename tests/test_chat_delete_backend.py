@@ -86,7 +86,7 @@ def test_delete_keeps_indexed_project_reference(monkeypatch, tmp_path):
     assert store.load(session_id) is not None
 
 
-def test_delete_fails_closed_when_an_indexed_project_is_unavailable(monkeypatch, tmp_path):
+def test_delete_skips_project_removed_from_mounted_drive(monkeypatch, tmp_path):
     gateway = _isolated_gateway(monkeypatch, tmp_path)
     session_id = "unknown-project-owner"
     store = gateway.runtime_sessions._ports.native_history_store
@@ -94,9 +94,28 @@ def test_delete_fails_closed_when_an_indexed_project_is_unavailable(monkeypatch,
     dashboard_server.chat_project_index_path().write_text(
         json.dumps({"version": 1, "projectPaths": [str(tmp_path / "unavailable")]}), encoding="utf-8",
     )
-    with pytest.raises(HTTPException) as error:
-        _delete(session_id)
-    assert getattr(error.value, "status_code", None) == 409
+    assert _delete(session_id) == {"ok": True, "removed": True}
+    assert store.load(session_id) is None
+
+
+@pytest.mark.parametrize("state", ["unmounted", "unsafe"])
+def test_delete_retains_runtime_history_if_project_reference_cannot_be_checked(monkeypatch, tmp_path, state):
+    gateway = _isolated_gateway(monkeypatch, tmp_path)
+    session_id = "unknown-project-owner"
+    store = gateway.runtime_sessions._ports.native_history_store
+    store.save(session_id, {"binding": "fixture", "messages": []}, {})
+    project = tmp_path / "unavailable"
+    dashboard_server.chat_project_index_path().write_text(
+        json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8",
+    )
+    monkeypatch.setattr(dashboard_server, "classify_project_path", lambda _: state)
+
+    if state == "unsafe":
+        with pytest.raises(HTTPException) as error:
+            _delete(session_id)
+        assert error.value.status_code == 409
+    else:
+        assert _delete(session_id) == {"ok": True, "removed": False}
     assert store.load(session_id) is not None
 
 

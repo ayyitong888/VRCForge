@@ -1,7 +1,9 @@
 import hashlib
 import hmac
+import io
 import json
 import os
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -72,6 +74,7 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     for invalid in ("delete", "DELETE", "Delete", "DeLeTe "):
         assert client.post(url, headers=headers, json={"path": path, "confirmation": invalid}).status_code == 422
     assert client.post(url, json={"path": path, "confirmation": "DeLeTe"}).status_code == 401
+    assert client.post(url, headers=headers, json={**body, "unregisterOnly": True}).status_code == 409
     assert project.exists()
 
     def blocked(_path: Path):
@@ -94,6 +97,127 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     assert [row["path"] for row in json.loads(prefs.read_bytes())["customProjects"]] == [other_path]
     assert json.loads(selection.read_bytes())["selectedProjectPath"] == ""
     assert list(json.loads(hub.read_bytes())["data"]) == [other_path]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows project action")
+@pytest.mark.parametrize("registration", ["index", "prefs", "selection", "transcripts"])
+def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatch, registration):
+    import chat_transcript_archive as archive
+    from agent_gateway import AgentGateway
+    from chat_attachment_vault import ChatAttachmentVault
+
+    project = tmp_path / "removed-project"
+    path = project.as_posix()
+    survivor = tmp_path / "surviving-project"
+    survivor_path = survivor.as_posix()
+    index, prefs, selection, transcripts, hub = (
+        tmp_path / name for name in ("chat-projects.json", "prefs.json", "selection.json", "chat-transcripts.json", "hub.json")
+    )
+    residual = registration == "transcripts"
+    hub.write_text(json.dumps({"schema_version": "v1", "data": {survivor_path: {}, **({path: {}} if residual else {})}}))
+    if registration == "index":
+        index.write_text(json.dumps({"version": 1, "projectPaths": [path]}))
+    elif registration == "prefs":
+        prefs.write_text(json.dumps({"version": 2, "customProjects": [{"path": path, "projectType": "unity"}]}))
+    elif registration == "selection":
+        selection.write_text(json.dumps({"schema": server.PROJECT_SNAPSHOT_SELECTION.selection_schema, "selectedProjectPath": path}))
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", load_mcp_resources=False)
+    vault = ChatAttachmentVault(tmp_path / "vault")
+    if residual:
+        project.mkdir()
+        (project / "keep.txt").write_bytes(b"user data")
+        version = project / "ProjectSettings" / "ProjectVersion.txt"
+        version.parent.mkdir()
+        version.write_text("m_EditorVersion: 2022.3.22f1")
+        history = gateway.runtime_sessions._ports.native_history_store
+        for session_id in ("removed", "shared", "retained"):
+            history.save(session_id, {"binding": "fixture", "messages": []}, {})
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as zip_file:
+            zip_file.writestr("fixture.txt", "retained until its chat is deleted")
+        attachment = vault.ingest(data=payload.getvalue(), name="test.zip", declared_type="application/zip", chat_id="removed-chat")
+        digest = attachment["payloadHash"]
+        vault.retain_chat("removed-chat", {digest})
+        attachment_path = vault.root / "files" / f"{digest}.zip"
+        assert attachment_path.is_file()
+        residual_chat = {"id": "retained-chat", "projectPath": path, "sessionId": "retained",
+                         "items": [{"id": "ask", "type": "user", "text": "retained by the project file"}]}
+        residual_store = project / ".vrcforge" / "chat-transcripts.json"
+        residual_store.parent.mkdir()
+        residual_store.write_text(json.dumps({"version": 1, "chats": [residual_chat]}))
+        remaining_files = {file: file.read_bytes() for file in (project / "keep.txt", residual_store, version)}
+        records = [
+            {"id": "removed-chat", "projectPath": path, "sessionId": "removed", "items": [
+                {"id": "ask", "type": "user", "text": "open attachment",
+                 "attachments": [{**attachment, "id": "file", "payloadKind": "vault_file"}]},
+                {"id": "reply", "type": "agent", "response": {"steps": [{"result": "detail " * 12000}]}},
+            ]},
+            {"id": "shared-chat", "projectPath": path, "sessionId": "shared", "items": [{"id": "ask", "type": "user", "text": "shared"}]},
+            {"id": "survivor", "sessionId": "shared", "items": [{"id": "ask", "type": "user", "text": "keep"}]},
+            residual_chat,
+        ]
+        packed, pending = archive.encode_chats(records)
+        assert pending
+        transcripts.write_text(json.dumps({"version": 2, "chats": packed}))
+        for digest, entry in pending.items():
+            blob = archive.blob_path(transcripts, digest)
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            blob.write_bytes(entry["data"])
+
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server, "chat_project_index_path", lambda: index)
+    monkeypatch.setattr(server, "chat_transcripts_path", lambda: transcripts)
+    monkeypatch.setattr(server, "project_prefs_path", lambda: prefs)
+    monkeypatch.setattr(server, "CHAT_REQUESTED_PROJECT_PATHS", {})
+    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(selected_project_path="", unity_instance=""))
+    monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {})
+    monkeypatch.setattr(server, "discover_running_unity_projects", lambda: [])
+    monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
+        project_snapshot_payload=lambda **kw: {"projects": []},
+        schedule_project_snapshot_refresh=lambda **kw: None, selection_path=selection,
+        selection_schema=server.PROJECT_SNAPSHOT_SELECTION.selection_schema,
+    ))
+    monkeypatch.setattr(server, "PROJECT_CATALOG_REGISTRATIONS", ProjectCatalogRegistrationService(
+        receipts_dir=tmp_path / "receipts", catalog_paths={"unityHub": [hub]},
+    ))
+    manager_processes = ["alcom.exe", "Unity Hub.exe"]
+    monkeypatch.setattr(server, "_enumerate_windows_process_names", lambda **kw: [{"name": name} for name in manager_processes])
+    monkeypatch.setattr(server, "list_running_unity_processes", lambda **kw: pytest.fail("Must not check Unity for unregister-only"))
+    monkeypatch.setattr(server, "remove_project_folder", lambda *_: pytest.fail("Must preserve the project path"))
+    monkeypatch.setattr(server, "chat_attachment_vault_store", lambda: vault)
+    monkeypatch.setattr(server, "APP_SESSION_TOKEN", "recycle-test-token")
+    async def no_log(*args, **kwargs):
+        pass
+    monkeypatch.setattr(server, "emit_log_async", no_log)
+    url = "/api/projects/recycle"
+    proof = hmac.new(b"recycle-test-token", f"vrcforge.tauri-ipc-bridge.v1\nPOST\n{url}".encode(), hashlib.sha256).hexdigest()
+    headers = {"Authorization": "Bearer recycle-test-token", "X-VRCForge-Transport": "tauri-ipc-bridge", "X-VRCForge-Transport-Proof": proof}
+    client = TestClient(server.app, client=("127.0.0.1", 50000))
+    body = {"path": path, "confirmation": "DeLeTe", "unregisterOnly": True}
+    scan = {"sources": {source: {"projects": []} for source in ("vcc", "alcom", "unityHub")}}
+
+    before = server.discover_projects([tmp_path], include_external=True, catalogue_scan=scan)
+    if residual:
+        assert client.post(url, headers=headers, json=body).status_code == 409
+        manager_processes.remove("Unity Hub.exe")
+    response = client.post(url, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["deletionMode"] == "unregistered"
+    assert response.json()["catalogs"] == (["unityHub"] if residual else [])
+    assert [entry["directoryState"] for entry in before if entry["path"] == path] == ["incomplete" if residual else "missing"]
+    assert all(entry["path"] != path for entry in server.discover_projects([tmp_path], include_external=True, catalogue_scan=scan))
+    assert list(json.loads(hub.read_bytes())["data"]) == [survivor_path]
+    if residual:
+        assert response.json()["cleanupWarning"]
+        assert {file: file.read_bytes() for file in project.rglob("*") if file.is_file()} == remaining_files
+        assert [chat["id"] for chat in json.loads(transcripts.read_bytes())["chats"]] == ["survivor"]
+        assert all(not archive.blob_path(transcripts, digest).exists() for digest in pending)
+        assert not attachment_path.exists()
+        assert history.load("removed") is None
+        assert history.load("shared") is not None
+        assert history.load("retained") is not None
+    else:
+        assert not project.exists()
 
 
 def test_permanent_fallback_only_when_recycle_explicitly_unavailable(tmp_path, monkeypatch):

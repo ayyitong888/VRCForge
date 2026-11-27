@@ -18,6 +18,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ChatThread } from "../../lib/chat-types";
 import { normalizeProjectPathKey } from "../../lib/project-path";
+import type { ProjectDeleteDialogMode } from "../../hooks/use-project-management";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { ModalShell } from "../ui/modal-shell";
@@ -46,8 +47,8 @@ type SidebarMenusProps = {
   onArchiveProjectChats: (projectPath: string, archive: boolean) => void;
   onHideProject: (projectPath: string) => void;
   onRemoveCustomProject: (projectPath: string) => void;
-  canRecycleProject: (projectPath: string) => boolean;
-  onRecycleProject: (projectPath: string, confirmation: string) => Promise<void>;
+  getProjectDeleteDialogMode: (projectPath: string) => ProjectDeleteDialogMode | undefined;
+  onRecycleProject: (projectPath: string, confirmation: string, unregisterOnly: boolean) => Promise<void>;
   onAskInNewSession: (text: string) => void;
   onAddSelectionToComposer: (text: string) => void;
   onCloseChatMenu: () => void;
@@ -79,7 +80,7 @@ export function SidebarMenus({
   onArchiveProjectChats,
   onHideProject,
   onRemoveCustomProject,
-  canRecycleProject,
+  getProjectDeleteDialogMode,
   onRecycleProject,
   onAskInNewSession,
   onAddSelectionToComposer,
@@ -95,7 +96,8 @@ export function SidebarMenus({
   const { t } = useTranslation();
   const menuChat = chatMenu ? chats.find((chat) => chat.id === chatMenu.chatId) : null;
   const deleteTarget = deleteTargetId ? chats.find((chat) => chat.id === deleteTargetId) : null;
-  const [projectDeletePath, setProjectDeletePath] = useState("");
+  const [projectDelete, setProjectDelete] = useState<{ path: string; mode: ProjectDeleteDialogMode } | null>(null);
+  const projectDeleteMode = projectMenu && getProjectDeleteDialogMode(projectMenu.projectPath);
 
   return (
     <>
@@ -115,7 +117,7 @@ export function SidebarMenus({
           onArchiveProjectChats={onArchiveProjectChats}
           onHideProject={onHideProject}
           onRemoveCustomProject={onRemoveCustomProject}
-          onDeleteProject={canRecycleProject(projectMenu.projectPath) ? setProjectDeletePath : undefined}
+          onDeleteProject={projectDeleteMode ? (path) => setProjectDelete({ path, mode: projectDeleteMode }) : undefined}
         />,
         document.body,
       ) : null}
@@ -167,13 +169,14 @@ export function SidebarMenus({
           onConfirm={onConfirmDeleteChat}
         />
       ) : null}
-      {projectDeletePath ? (
+      {projectDelete ? (
         <DeleteProjectDialog
-          path={projectDeletePath}
-          onCancel={() => setProjectDeletePath("")}
+          path={projectDelete.path}
+          mode={projectDelete.mode}
+          onCancel={() => setProjectDelete(null)}
           onConfirm={async (confirmation) => {
-            await onRecycleProject(projectDeletePath, confirmation);
-            setProjectDeletePath("");
+            await onRecycleProject(projectDelete.path, confirmation, projectDelete.mode === "unregister");
+            setProjectDelete(null);
           }}
         />
       ) : null}

@@ -107,6 +107,100 @@ def test_catalog_and_pages_read_only_the_selected_page(chat_store):
     assert {path: path.read_bytes() for path in before} == before
 
 
+def test_missing_indexed_project_allows_delete_of_its_app_owned_chat(chat_store):
+    client, app_path, index_path, project, _, _ = chat_store
+    project.rmdir()
+    removed = {"id": "removed", "projectPath": str(project), "items": [agent("removed-item")]}
+    survivor = {"id": "survivor", "items": [user("survivor-item")]}
+    write_store(app_path, [removed, survivor])
+    index_path.write_text(json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8")
+
+    catalog = client.get("/api/app/chats", params={"catalog": "1"}).json()
+    assert not catalog["writeBlocked"]
+    assert catalog["recoveries"] == []
+    assert [(entry["id"], entry["sourceProjectPath"]) for entry in catalog["entries"]] == [
+        ("removed", ""), ("survivor", ""),
+    ]
+    selected = client.get("/api/app/chats", params={"chatId": "removed", "chatProjectPath": str(project), "full": "1"})
+    assert selected.json()["chats"] == [removed]
+
+    result = client.post("/api/app/chats/single", json={
+        "chatId": "removed", "projectPath": str(project), "delete": True, "sourceRevisions": catalog["sources"],
+    })
+    assert result.status_code == 200, result.text
+    assert result.json()["archiveCleanup"]["deletedCount"] == 1
+    assert json.loads(app_path.read_text(encoding="utf-8"))["chats"] == [survivor]
+    assert json.loads(index_path.read_text(encoding="utf-8"))["projectPaths"] == []
+    assert not project.exists()
+
+
+def test_missing_indexed_project_allows_whole_store_delete(chat_store):
+    client, app_path, index_path, project, _, _ = chat_store
+    project.rmdir()
+    write_store(app_path, [{"id": "removed", "projectPath": str(project), "items": [user("removed-item")]}])
+    index_path.write_text(json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8")
+
+    loaded = client.get("/api/app/chats").json()
+    assert not loaded["writeBlocked"]
+    result = client.post("/api/app/chats", json={"chats": [], "sourceRevisions": loaded["sources"]})
+    assert result.status_code == 200, result.text
+    assert json.loads(app_path.read_text(encoding="utf-8"))["chats"] == []
+    assert json.loads(index_path.read_text(encoding="utf-8"))["projectPaths"] == []
+    assert not project.exists()
+
+
+def test_single_delete_acknowledges_project_chat_already_removed_from_disk(chat_store):
+    client, app_path, index_path, project, project_path, _ = chat_store
+    write_store(project_path, [{"id": "gone", "items": [user("gone-item")]}])
+    index_path.parent.mkdir()
+    index_path.write_text(json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8")
+    before = client.get("/api/app/chats", params={"catalog": "1"}).json()
+    project_path.unlink()
+    project_path.parent.rmdir()
+    project.rmdir()
+
+    result = client.post("/api/app/chats/single", json={
+        "chatId": "gone", "projectPath": str(project), "delete": True, "sourceRevisions": before["sources"],
+    })
+    assert result.status_code == 200, result.text
+    assert json.loads(index_path.read_text(encoding="utf-8"))["projectPaths"] == []
+    assert not app_path.exists() and not project.exists()
+
+
+def test_unmounted_project_allows_healthy_writes_but_preserves_its_index_and_app_chat(chat_store, monkeypatch):
+    import dashboard_server as server
+
+    client, app_path, index_path, project, _, _ = chat_store
+    project.rmdir()
+    unmounted_chat = {"id": "offline", "projectPath": str(project), "items": [user("offline-item")]}
+    healthy_chat = {"id": "healthy", "items": [user("healthy-item")]}
+    scoped_chat = {"id": "scoped", "items": [user("scoped-item")]}
+    write_store(app_path, [unmounted_chat, healthy_chat, scoped_chat])
+    index_path.write_text(json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8")
+    real_classify = server.classify_project_path
+    monkeypatch.setattr(server, "classify_project_path", lambda path: "unmounted" if path == project else real_classify(path))
+    vault = Mock()
+    monkeypatch.setattr(server, "chat_attachment_vault_store", lambda: vault)
+
+    loaded = client.get("/api/app/chats").json()
+    assert not loaded["writeBlocked"]
+    assert any(source.get("reason") == "project_unmounted" and source["indexed"] for source in loaded["sources"])
+    assert client.post("/api/app/chats/single", json={
+        "chatId": "offline", "projectPath": str(project), "delete": True, "sourceRevisions": loaded["sources"],
+    }).status_code == 409
+    scoped = client.post("/api/app/chats/single", json={
+        "chatId": "scoped", "delete": True, "sourceRevisions": loaded["sources"],
+    })
+    assert scoped.status_code == 200, scoped.text
+    loaded = client.get("/api/app/chats").json()
+    result = client.post("/api/app/chats", json={"chats": [unmounted_chat], "sourceRevisions": loaded["sources"]})
+    assert result.status_code == 200, result.text
+    assert json.loads(app_path.read_text(encoding="utf-8"))["chats"] == [unmounted_chat]
+    assert json.loads(index_path.read_text(encoding="utf-8"))["projectPaths"] == [str(project)]
+    assert not project.exists()
+    assert vault.mock_calls == [], "unreadable project chat attachments must remain retained"
+
+
 def patch_request(loaded, *, title, project_path="", move_to=None):
     chat = loaded["chats"][0]
     operations = [{"op": "replace", "path": "/title", "value": title}]

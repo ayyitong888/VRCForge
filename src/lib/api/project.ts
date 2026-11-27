@@ -1,4 +1,5 @@
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
+import type { ChatSourceRevision } from "./notes-chats";
 
 export type ProjectPrefs = {
   customPaths: string[];
@@ -43,13 +44,14 @@ export function createUnityProject(request: UnityProjectCreateRequest): Promise<
 export type ProjectRecycleResult = {
   ok: boolean;
   path: string;
-  deletionMode: "recycle" | "permanent";
+  deletionMode: "recycle" | "permanent" | "unregistered";
   cleanupWarning?: string;
+  sourceRevisions?: ChatSourceRevision[];
 };
 
-export async function recycleUnityProject(path: string, confirmation: string): Promise<ProjectRecycleResult> {
+export async function recycleUnityProject(path: string, confirmation: string, unregisterOnly: boolean): Promise<ProjectRecycleResult> {
   const payload = await invokeTauriWithAbort<ProjectRecycleResult>("recycle_project", {
-    request: { path, confirmation },
+    request: { path, confirmation, ...(unregisterOnly ? { unregisterOnly } : {}) },
   });
   if (payload.ok !== true || !payload.path) throw new Error("VRCForge did not confirm the project removal.");
   return payload;

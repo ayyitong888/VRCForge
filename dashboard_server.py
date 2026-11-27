@@ -600,7 +600,13 @@ from path_to_skill_controller import (
     PathToSkillWriteService,
 )
 from project_catalog_discovery import ProjectCatalogDiscovery, ProjectCatalogDiscoveryPorts
-from project_recycle import remove_project_folder, validate_project as validate_project_for_recycle
+from project_recycle import (
+    ProjectRemoval,
+    classify_project_path,
+    inspect_project_for_removal,
+    project_directory_state,
+    remove_project_folder,
+)
 from project_catalog_registration_service import (
     ProjectCatalogRegistrationError,
     ProjectCatalogRegistrationService,
@@ -4489,25 +4495,32 @@ async def app_delete_agent_chat(chat_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Runtime session id is required.")
 
     def has_chat_reference() -> bool:
-        def referenced(path: Path, *, scope: str, project_path: str = "") -> bool:
-            target = chat_store_target(path, scope=scope, project_path=project_path)
+        def referenced(target: SessionStoreTarget, *, scope: str) -> bool:
             chats, _, recovery = load_chat_transcript_file(target, scope=scope)
             if recovery:
                 raise AgentGatewayError("Chat storage is unavailable; runtime history was kept.", status_code=409)
             return any(str(chat.get("sessionId") or "").strip() == session_id for chat in chats)
 
-        if referenced(chat_transcripts_path(), scope="app"):
+        if referenced(chat_store_target(chat_transcripts_path(), scope="app"), scope="app"):
             return True
         _, recovery, project_paths = _scan_chat_project_index()
         if recovery:
             raise AgentGatewayError("Chat project index is unavailable; runtime history was kept.", status_code=409)
+        unmounted_project = False
         for project_path in project_paths:
-            path = project_chat_transcripts_path(project_path)
-            if path is None:
-                raise AgentGatewayError("Chat project storage is unavailable; runtime history was kept.", status_code=409)
-            if referenced(path, scope="project", project_path=project_path):
+            try:
+                target, scope, _ = _chat_scope_target(project_path)
+            except HTTPException as exc:
+                reason = exc.detail.get("reason")
+                if reason == "project_missing":
+                    continue
+                if reason == "project_unmounted":
+                    unmounted_project = True
+                    continue
+                raise AgentGatewayError("Chat project storage is unsafe; runtime history was kept.", status_code=409) from exc
+            if referenced(target, scope=scope):
                 return True
-        return False
+        return unmounted_project
 
     sessions = getattr(AGENT_GATEWAY, "runtime_sessions", None)
     if sessions is not None:
@@ -5110,25 +5123,19 @@ def chat_project_index_path() -> Path:
     return AGENT_GATEWAY.user_constraints_path.parent / "chat-projects.json"
 
 
+def _chat_project_root_status(project_path: str) -> tuple[Path | None, str]:
+    try:
+        candidate = Path(str(project_path or "").strip()).expanduser()
+        state = classify_project_path(candidate)
+        if state == "present":
+            return candidate.resolve(strict=True), state
+        return None, state
+    except (OSError, RuntimeError, ValueError):
+        return None, "unsafe"
+
+
 def resolve_chat_project_root(project_path: str) -> Path | None:
-    raw = str(project_path or "").strip()
-    if not raw:
-        return None
-    try:
-        root = Path(raw).expanduser()
-    except (OSError, ValueError):
-        return None
-    if not root.is_absolute():
-        return None
-    try:
-        anchor = Path(root.anchor)
-        if not root.anchor or path_has_link_like_segment(root, anchor):
-            return None
-        if not root.exists() or not root.is_dir():
-            return None
-        return root.resolve()
-    except OSError:
-        return None
+    return _chat_project_root_status(project_path)[0]
 
 
 def project_chat_transcripts_path(project_path: str) -> Path | None:
@@ -5145,7 +5152,12 @@ def normalize_chat_project_key(project_path: str) -> str:
     root = resolve_chat_project_root(project_path)
     if root is None:
         return ""
-    return str(root).replace("/", "\\").lower()
+    return _chat_path_key(str(root))
+
+
+def _chat_path_key(project_path: str) -> str:
+    value = project_path.strip()
+    return str(Path(value)).replace("/", "\\").lower() if value else ""
 
 
 def remember_chat_project_path(project_path: str) -> None:
@@ -5265,7 +5277,7 @@ def restore_chat_storage_files(
 def chat_store_target(path: Path, *, scope: str, project_path: str = "") -> SessionStoreTarget:
     if scope == "project":
         project_root = resolve_chat_project_root(project_path) or path.parent.parent
-        project_key = normalize_chat_project_key(project_path) or str(project_root).lower()
+        project_key = _chat_path_key(str(project_root))
         suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
         return SessionStoreTarget(
             store_id=f"chat.project.{suffix}",
@@ -5475,13 +5487,19 @@ def _read_packed_chat_source(
 def _chat_scope_target(project_path: str) -> tuple[SessionStoreTarget, str, str]:
     if not project_path.strip():
         return chat_store_target(chat_transcripts_path(), scope="app"), "app", ""
-    root = resolve_chat_project_root(project_path)
-    if root is None:
-        raise HTTPException(status_code=409, detail={"code": "chat_store_project_unavailable"})
-    path = project_chat_transcripts_path(str(root))
-    if path is None:
-        raise HTTPException(status_code=409, detail={"code": "chat_store_project_unsafe"})
+    root, state = _chat_project_root_status(project_path)
+    if state in {"missing", "unmounted"}:
+        raise HTTPException(status_code=409, detail={"code": "chat_store_project_unavailable", "reason": f"project_{state}"})
+    if root is None or path_has_link_like_segment(path := root / ".vrcforge" / "chat-transcripts.json", root):
+        raise HTTPException(status_code=409, detail={"code": "chat_store_project_unsafe", "reason": "symlink_refused"})
     return chat_store_target(path, scope="project", project_path=str(root)), "project", str(root)
+
+
+def _unavailable_chat_source(project_path: str, indexed: bool, error: HTTPException) -> dict[str, Any]:
+    store_id = f"chat.unavailable.{hashlib.sha256(project_path.encode('utf-8', errors='replace')).hexdigest()[:16]}"
+    return {"storeId": store_id, "scope": "project", "projectPath": project_path,
+            "exists": False, "digest": "", "status": "unsupported", "reason": error.detail["reason"],
+            "unavailable": True, "indexed": indexed}
 
 
 def _owned_chat(record: dict[str, Any], project_path: str) -> dict[str, Any]:
@@ -5509,7 +5527,7 @@ def read_chat_catalog(requested_project_paths: list[str]) -> dict[str, Any]:
 
     index, index_source, index_recovery = _read_packed_chat_source(chat_project_index_target(), "app-index", self_heal=True)
     indexed_paths = index.get("projectPaths", [])
-    indexed_keys = {path.strip().casefold() for path in indexed_paths}
+    indexed_keys = {_chat_path_key(path) for path in indexed_paths}
     targets = [_chat_scope_target("")]
     sources = [index_source]
     recoveries = [index_recovery] if index_recovery else []
@@ -5520,14 +5538,9 @@ def read_chat_catalog(requested_project_paths: list[str]) -> dict[str, Any]:
         try:
             target = _chat_scope_target(project_path)
         except HTTPException as exc:
-            indexed = project_path.strip().casefold() in indexed_keys
-            store_id = f"chat.unavailable.{hashlib.sha256(project_path.encode('utf-8', errors='replace')).hexdigest()[:16]}"
-            reason = "project_unavailable" if exc.detail["code"] == "chat_store_project_unavailable" else "symlink_refused"
-            unavailable = {"storeId": store_id, "scope": "project", "projectPath": project_path,
-                           "exists": False, "digest": "", "status": "unsupported", "reason": reason,
-                           "unavailable": True, "indexed": indexed}
+            unavailable = _unavailable_chat_source(project_path, _chat_path_key(project_path) in indexed_keys, exc)
             sources.append(unavailable)
-            if indexed or reason == "symlink_refused":
+            if unavailable["reason"] == "symlink_refused":
                 recoveries.append(chat_recovery_marker(unavailable, scope="project"))
             continue
         if target[0].store_id not in seen_targets:
@@ -5581,10 +5594,18 @@ def read_single_chat(chat_id: str, project_path: str, *, before: str | None, ful
     from chat_transcript_pages import hydrate_chat, read_chat_page
     from chat_snapshot_transport import chat_metadata_shapes
 
-    target, scope, root = _chat_scope_target(project_path)
+    missing_project_key = ""
+    try:
+        target, scope, root = _chat_scope_target(project_path)
+    except HTTPException as exc:
+        if exc.detail.get("reason") != "project_missing":
+            raise
+        missing_project_key = _chat_path_key(project_path)
+        target, scope, root = _chat_scope_target("")
     document, source, recovery = _read_packed_chat_source(target, scope, root, self_heal=scope == "app")
     _chat_source_blocked(recovery)
-    record = next((chat for chat in document.get("chats", []) if chat["id"] == chat_id), None)
+    record = next((chat for chat in document.get("chats", []) if chat["id"] == chat_id
+                   and (not missing_project_key or _chat_path_key(str(chat.get("projectPath") or "")) == missing_project_key)), None)
     if record is None or is_empty_chat_transcript(chat := _owned_chat(record, root)):
         raise HTTPException(status_code=404, detail={"code": "chat_not_found"})
     end = len(chat["items"])
@@ -5688,60 +5709,21 @@ def read_chat_transcripts(request: Request) -> dict[str, Any]:
         conflicting_chat_ids: set[str] = set()
         for requested_project_path in requested_project_paths:
             remember_chat_project_path(requested_project_path)
-        indexed_project_values = {str(value).strip().casefold() for value in indexed_project_paths if str(value).strip()}
+        indexed_project_values = {_chat_path_key(value) for value in indexed_project_paths}
         project_sources = list(dict.fromkeys([*indexed_project_paths, *requested_project_paths]))
         for project_path in project_sources:
-            path = project_chat_transcripts_path(project_path)
-            if path is None:
-                project_root = resolve_chat_project_root(project_path)
-                if project_root is not None:
-                    unsafe_path = project_root / ".vrcforge" / "chat-transcripts.json"
-                    unsafe_target = chat_store_target(unsafe_path, scope="project", project_path=str(project_root))
-                    unsafe_scan = scan_session_store(unsafe_target)
-                    unsafe_source = {
-                        "storeId": unsafe_scan.get("storeId"),
-                        "scope": "project",
-                        "exists": unsafe_scan.get("exists"),
-                        "digest": unsafe_scan.get("digest"),
-                        "status": unsafe_scan.get("status"),
-                        "projectPath": project_path,
-                        "path": str(unsafe_path),
-                        "count": 0,
-                    }
-                    sources.append(unsafe_source)
-                    recoveries.append(chat_recovery_marker(unsafe_scan, scope="project"))
-                elif str(project_path or "").strip():
-                    unavailable_store_id = f"chat.unavailable.{hashlib.sha256(str(project_path).encode('utf-8', errors='replace')).hexdigest()[:16]}"
-                    unavailable_source = {
-                        "storeId": unavailable_store_id,
-                        "scope": "project",
-                        "exists": False,
-                        "digest": "",
-                        "status": "unsupported",
-                        "reason": "project_unavailable",
-                        "projectPath": project_path,
-                        "unavailable": True,
-                        "indexed": str(project_path).strip().casefold() in indexed_project_values,
-                        "count": 0,
-                    }
-                    sources.append(unavailable_source)
-                    if unavailable_source["indexed"]:
-                        recoveries.append(
-                            {
-                                "storeId": unavailable_store_id,
-                                "scope": "project",
-                                "status": "unsupported",
-                                "reason": "project_unavailable",
-                                "requiresApproval": False,
-                                "invalidCount": 0,
-                                "quarantinedCount": 0,
-                            }
-                        )
+            if not project_path.strip():
                 continue
-            target = chat_store_target(path, scope="project", project_path=project_path)
-            project_chats, project_source, project_recovery = load_chat_transcript_file(target, scope="project")
+            try:
+                target, scope, source_project_path = _chat_scope_target(project_path)
+            except HTTPException as exc:
+                unavailable = _unavailable_chat_source(project_path, _chat_path_key(project_path) in indexed_project_values, exc)
+                sources.append({**unavailable, "count": 0})
+                if unavailable["reason"] == "symlink_refused":
+                    recoveries.append(chat_recovery_marker(unavailable, scope="project"))
+                continue
+            project_chats, project_source, project_recovery = load_chat_transcript_file(target, scope=scope)
             added = 0
-            source_project_path = str(resolve_chat_project_root(project_path) or project_path)
             for chat in project_chats:
                 chat_id = str(chat.get("id") or "")
                 # A project-owned file is authoritative for its own scope. An
@@ -5773,7 +5755,7 @@ def read_chat_transcripts(request: Request) -> dict[str, Any]:
                 {
                     **project_source,
                     "projectPath": project_path,
-                    "path": str(path),
+                    "path": str(target.path),
                     "count": added,
                 }
             )
@@ -5801,14 +5783,7 @@ async def write_chat_transcripts(request: ChatTranscriptsRequest, background_tas
         with CHAT_TRANSCRIPTS_LOCK:
             if save_key is not None and save_key in CHAT_SAVE_RECEIPTS:
                 return CHAT_SAVE_RECEIPTS[save_key], None
-            storage_result, chats, automatic_groups = write_chat_transcripts_storage(request)
-            # Retention can delete attachment bodies. Keep it in commit order
-            # so an older live-reference snapshot cannot prune a newer save.
-            try:
-                vault_retention = chat_attachment_vault_store().retain(collect_vault_attachment_refs(chats))
-            except Exception:
-                vault_retention = {}
-            receipt = {**storage_result, "vaultRetention": vault_retention}
+            receipt, _, automatic_groups = write_chat_transcripts_storage(request, retain_vault=True)
             if save_key is not None:
                 CHAT_SAVE_RECEIPTS[save_key] = receipt
                 if len(CHAT_SAVE_RECEIPTS) > CHAT_SAVE_RECEIPT_LIMIT:
@@ -6061,6 +6036,7 @@ def _assert_no_current_chat_source_id_conflicts(
     app_path: Path,
     project_sources: list[tuple[Path, str]],
     *,
+    unavailable_app_projects: dict[str, str],
     _transaction: dict[str, Any] | None = None,
 ) -> None:
     """Fail before any write when durable sources disagree on one chat id."""
@@ -6091,6 +6067,10 @@ def _assert_no_current_chat_source_id_conflicts(
         app_chats, _source, app_recovery = load_chat_transcript_file(app_target, scope="app")
     if app_recovery:
         raise HTTPException(status_code=409, detail={"code": "chat_store_recovery_required", "recovery": app_recovery})
+    if unavailable_app_projects:
+        owned_paths = {chat["id"]: _chat_path_key(str(chat.get("projectPath") or "")) for chat in app_chats}
+        if any(owned_paths.get(chat_id) != key for chat_id, key in unavailable_app_projects.items()):
+            raise HTTPException(status_code=409, detail={"code": "chat_store_project_unavailable"})
     for chat in app_chats:
         admit(chat)
 
@@ -6121,11 +6101,20 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
     revisions = _chat_source_revision_map(request)
     chat_id = request.chat_id
     with CHAT_TRANSCRIPTS_LOCK:
-        origin_target, origin_scope, origin_root = _chat_scope_target(request.project_path)
+        missing_project_key = ""
+        try:
+            origin_target, origin_scope, origin_root = _chat_scope_target(request.project_path)
+        except HTTPException as exc:
+            if not request.delete or exc.detail.get("reason") != "project_missing":
+                raise
+            missing_project_key = _chat_path_key(request.project_path)
+            origin_target, origin_scope, origin_root = _chat_scope_target("")
         origin_document, origin_source, origin_recovery = _read_packed_chat_source(origin_target, origin_scope, origin_root)
         _chat_source_blocked(origin_recovery)
         origin_records = origin_document.get("chats", [])
         old_record = next((chat for chat in origin_records if chat["id"] == chat_id), None)
+        if missing_project_key and old_record is not None and _chat_path_key(str(old_record.get("projectPath") or "")) != missing_project_key:
+            raise HTTPException(status_code=409, detail={"code": "chat_store_snapshot_changed", "storeId": origin_target.store_id})
         previous_chat = _owned_chat(old_record, origin_root) if old_record is not None else None
         reuse = None
         if request.chat is not None:
@@ -6133,8 +6122,10 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 raise HTTPException(status_code=409, detail={"code": "chat_already_exists"})
             updated = request.chat
         else:
-            _assert_chat_source_revision(origin_source, revisions)
-            if previous_chat is None:
+            if previous_chat is not None:
+                _assert_chat_source_revision(origin_source, revisions)
+            elif not missing_project_key:
+                _assert_chat_source_revision(origin_source, revisions)
                 raise HTTPException(status_code=404, detail={"code": "chat_not_found"})
             updated = None
             if request.chat_patch is not None:
@@ -6157,13 +6148,19 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
         # or a rename forks them and a deletion resurrects the other source.
         copies = {origin_target.path: (origin_document, origin_source, old_record)} if old_record is not None else {}
         seen = {origin_target.store_id}
+        unmounted_project = False
         project_paths = [*load_chat_project_index_paths(), *CHAT_REQUESTED_PROJECT_PATHS.values(),
                          *(str(source.get("projectPath") or "") for source in revisions.values())]
         for project_path in ["", *project_paths]:
             try:
                 target, scope, root = _chat_scope_target(project_path)
-            except HTTPException:
-                continue
+            except HTTPException as exc:
+                reason = exc.detail.get("reason")
+                if reason == "project_unmounted":
+                    unmounted_project = True
+                if reason in {"project_missing", "project_unmounted"}:
+                    continue
+                raise
             if target.store_id in seen:
                 continue
             seen.add(target.store_id)
@@ -6175,6 +6172,8 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 raise HTTPException(status_code=409, detail={"code": "chat_already_exists"})
             _chat_source_blocked(recovery)
             _assert_chat_source_revision(source, revisions)
+            if previous_chat is None:
+                raise HTTPException(status_code=409, detail={"code": "chat_store_snapshot_changed", "storeId": target.store_id})
             candidate = _owned_chat(duplicate, root)
             if candidate != previous_chat and (
                 _hydrated_chat_fingerprint(candidate, target, source)
@@ -6225,9 +6224,15 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
             records = [*destination_document.get("chats", []), packed]
             documents[destination_target.path] = ({**destination_document, "chats": records}, destination_source)
 
-        emptied_projects = {normalize_chat_project_key(source["projectPath"])
+        emptied_projects = {_chat_path_key(source["projectPath"])
                             for document, source in documents.values()
                             if source["scope"] == "project" and not document["chats"]}
+        if request.delete and not missing_project_key and origin_scope == "app" and previous_chat is not None:
+            app_project_path = str(previous_chat.get("projectPath") or "")
+            if app_project_path and _chat_project_root_status(app_project_path)[1] == "missing":
+                missing_project_key = _chat_path_key(app_project_path)
+        if missing_project_key:
+            emptied_projects.add(missing_project_key)
         if (packed is not None and destination_root) or emptied_projects:
             index_target = chat_project_index_target()
             index_document, index_source, index_recovery = _read_packed_chat_source(index_target, "app-index")
@@ -6235,10 +6240,10 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
             project_paths = index_document.get("projectPaths", [])
             next_paths = list(project_paths)
             if emptied_projects:
-                next_paths = [path for path in next_paths if normalize_chat_project_key(path) not in emptied_projects]
+                next_paths = [path for path in next_paths if _chat_path_key(path) not in emptied_projects]
             if packed is not None and destination_root:
-                destination_key = normalize_chat_project_key(destination_root)
-                if all(normalize_chat_project_key(path) != destination_key for path in next_paths):
+                destination_key = _chat_path_key(destination_root)
+                if all(_chat_path_key(path) != destination_key for path in next_paths):
                     next_paths.append(destination_root)
             if next_paths != project_paths:
                 _assert_chat_source_revision(index_source, revisions)
@@ -6296,14 +6301,15 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
                 cleanup[key] += pruned[key]
         changed = [updated] if updated is not None else []
         vault_retention: dict[str, Any] = {}
-        try:
-            # Apply this chat's retention in commit order. A newer save must
-            # not have its references dropped by an earlier save finishing late.
-            vault_chat_id = chat_id.strip()
-            refs = collect_vault_attachment_refs(changed)
-            vault_retention = chat_attachment_vault_store().retain_chat(vault_chat_id, refs.get(vault_chat_id, set()))
-        except Exception:
-            pass
+        if not unmounted_project:
+            try:
+                # Keep retention in commit order. An offline project could
+                # still own a copy of this chat and reference its attachments.
+                vault_chat_id = chat_id.strip()
+                refs = collect_vault_attachment_refs(changed)
+                vault_retention = chat_attachment_vault_store().retain_chat(vault_chat_id, refs.get(vault_chat_id, set()))
+            except Exception:
+                pass
         return ({"ok": True, "sourceRevisions": source_revisions, "chatDigests": chat_digests(changed),
                  "chatMetadataShapes": chat_metadata_shapes(changed), "archiveCleanup": cleanup,
                  "vaultRetention": vault_retention}, updated, destination_root)
@@ -6312,6 +6318,7 @@ def write_single_chat_storage(request: SingleChatTranscriptRequest) -> tuple[dic
 def write_chat_transcripts_storage(
     request: ChatTranscriptsRequest,
     *,
+    retain_vault: bool = False,
     _transaction: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[tuple[MemoryScope, str, list[dict[str, Any]]]]]:
     # Delta requests are materialized from raw server records while holding
@@ -6352,17 +6359,15 @@ def write_chat_transcripts_storage(
                         project_paths.append(project_path)
             seen_projects: set[str] = set()
             for project_path in project_paths:
-                project_root = resolve_chat_project_root(project_path)
-                project_key = normalize_chat_project_key(project_path)
-                if project_root is None or not project_key or project_key in seen_projects:
-                    if project_root is None or not project_key:
-                        raise HTTPException(status_code=409, detail={"code": "chat_store_project_unavailable"})
+                try:
+                    project_target, _, source_project_path = _chat_scope_target(project_path)
+                except HTTPException as exc:
+                    if exc.detail.get("reason") in {"project_missing", "project_unmounted"}:
+                        continue
+                    raise
+                if project_target.store_id in seen_projects:
                     continue
-                seen_projects.add(project_key)
-                project_file = project_chat_transcripts_path(project_path)
-                if project_file is None:
-                    raise HTTPException(status_code=409, detail={"code": "chat_store_project_unsafe"})
-                project_target = chat_store_target(project_file, scope="project", project_path=str(project_root))
+                seen_projects.add(project_target.store_id)
                 delta_project_targets.append(project_target)
                 project_chats, _project_source, project_recovery = load_chat_transcript_file(
                     project_target,
@@ -6375,7 +6380,6 @@ def write_chat_transcripts_storage(
                         status_code=409,
                         detail={"code": "chat_store_recovery_required", "recovery": project_recovery},
                     )
-                source_project_path = str(project_root)
                 current_chats.extend({**chat, "projectPath": source_project_path} for chat in project_chats)
             try:
                 patch_payload = {
@@ -6421,6 +6425,7 @@ def write_chat_transcripts_storage(
                 ) from exc
             return write_chat_transcripts_storage(
                 ChatTranscriptsRequest(chats=materialized, sourceRevisions=request.source_revisions),
+                retain_vault=retain_vault,
                 _transaction=transaction,
             )
 
@@ -6444,19 +6449,22 @@ def write_chat_transcripts_storage(
     ]
     app_chats: list[dict[str, Any]] = []
     project_groups: dict[str, dict[str, Any]] = {}
+    unavailable_app_projects: dict[str, str] = {}
     for chat in chats:
         project_path = str(chat.get("projectPath") or "").strip()
-        project_key = normalize_chat_project_key(project_path)
-        project_file = project_chat_transcripts_path(project_path) if project_key else None
-        if project_path and not project_key:
-            raise HTTPException(status_code=422, detail="Chat project path is unavailable or invalid; no data was written.")
-        if project_key and project_file is None:
-            raise HTTPException(status_code=409, detail="Chat project storage path is unsafe; no data was written.")
-        if project_key and project_file is not None:
-            group = project_groups.setdefault(project_key, {"path": project_file, "projectPath": str(resolve_chat_project_root(project_path) or project_path), "chats": []})
-            group["chats"].append(chat)
-        else:
+        if not project_path:
             app_chats.append(chat)
+            continue
+        try:
+            target, _, root = _chat_scope_target(project_path)
+        except HTTPException as exc:
+            if exc.detail.get("reason") not in {"project_missing", "project_unmounted"}:
+                raise
+            unavailable_app_projects[chat["id"]] = _chat_path_key(project_path)
+            app_chats.append(chat)
+            continue
+        group = project_groups.setdefault(_chat_path_key(root), {"path": target.path, "projectPath": root, "chats": []})
+        group["chats"].append(chat)
     app_path = chat_transcripts_path()
     archive_writes: dict[Path, bytes] = {}
     archive_chats_by_store: dict[Path, list[dict[str, Any]]] = {}
@@ -6498,7 +6506,13 @@ def write_chat_transcripts_storage(
         revisions = _chat_source_revision_map(request)
         stale_project_sources: dict[str, tuple[str, Path]] = {}
         current_project_keys = set(project_groups.keys())
-        candidate_project_paths = list(load_chat_project_index_paths())
+        index_source, index_recovery, indexed_project_paths = _scan_chat_project_index()
+        _chat_source_blocked(index_recovery)
+        _assert_chat_source_revision(index_source, revisions)
+        candidate_project_paths = list(indexed_project_paths)
+        indexed_project_keys = {_chat_path_key(path) for path in indexed_project_paths}
+        retained_unmounted_projects: dict[str, str] = {}
+        unmounted_project = False
         for revision in revisions.values():
             if (
                 revision.get("scope") == "project"
@@ -6508,28 +6522,32 @@ def write_chat_transcripts_storage(
             ):
                 candidate_project_paths.append(str(revision["projectPath"]))
         for project_path in candidate_project_paths:
-            project_key = normalize_chat_project_key(project_path)
-            project_file = project_chat_transcripts_path(project_path)
-            if not project_key or project_key in current_project_keys or project_file is None:
+            try:
+                target, _, root = _chat_scope_target(project_path)
+            except HTTPException as exc:
+                reason = exc.detail.get("reason")
+                if reason == "project_unmounted":
+                    unmounted_project = True
+                    key = _chat_path_key(project_path)
+                    if key in indexed_project_keys:
+                        retained_unmounted_projects.setdefault(key, project_path)
+                if reason in {"project_missing", "project_unmounted"}:
+                    continue
+                raise
+            project_key = _chat_path_key(root)
+            if project_key in current_project_keys:
                 continue
-            target = chat_store_target(project_file, scope="project", project_path=project_path)
             revision = revisions.get(target.store_id)
             if revision is not None and str(revision.get("projectPath") or ""):
                 resolved_revision_root = resolve_chat_project_root(str(revision.get("projectPath") or ""))
                 if resolved_revision_root is None or normalize_chat_project_key(str(resolved_revision_root)) != project_key:
                     continue
-            stale_project_sources[project_key] = (project_path, project_file)
+            stale_project_sources[project_key] = (project_path, target.path)
         stale_project_files = list(stale_project_sources.values())
 
         _assert_chat_source_writable(
             chat_store_target(app_path, scope="app"),
             scope="app",
-            revisions=revisions,
-            _transaction=_transaction,
-        )
-        _assert_chat_source_writable(
-            chat_project_index_target(),
-            scope="app-index",
             revisions=revisions,
             _transaction=_transaction,
         )
@@ -6554,6 +6572,7 @@ def write_chat_transcripts_storage(
                 *[(group["path"], group["projectPath"]) for group in project_groups.values()],
                 *[(project_file, project_path) for project_path, project_file in stale_project_files],
             ],
+            unavailable_app_projects=unavailable_app_projects,
             _transaction=_transaction,
         )
 
@@ -6592,7 +6611,8 @@ def write_chat_transcripts_storage(
             storage_phase = "project_index_write"
             atomic_write_json(
                 index_path,
-                {"version": 1, "projectPaths": [str(group["projectPath"]) for group in project_groups.values()]},
+                {"version": 1, "projectPaths": [*[str(group["projectPath"]) for group in project_groups.values()],
+                                                *retained_unmounted_projects.values()]},
             )
         except OSError as exc:
             DIAGNOSTIC_LOGGER.emit(
@@ -6669,6 +6689,14 @@ def write_chat_transcripts_storage(
             )
             source_revisions.append(source)
 
+        vault_retention: dict[str, Any] = {}
+        if retain_vault and not unmounted_project:
+            try:
+                # The entire live-reference snapshot is required for safe pruning.
+                vault_retention = chat_attachment_vault_store().retain(collect_vault_attachment_refs(chats))
+            except Exception:
+                pass
+
     project_paths = [{"path": str(path), "count": count} for path, _payload, count in project_serialized]
     automatic_groups = [(MemoryScope("user", "user"), "", app_chats)]
     automatic_groups.extend(
@@ -6690,6 +6718,7 @@ def write_chat_transcripts_storage(
             "chatDigests": _chat_digests(stored_chats_for_digest),
             "chatMetadataShapes": _chat_metadata_shapes(stored_chats_for_digest),
             "archiveCleanup": archive_cleanup,
+            **({"vaultRetention": vault_retention} if retain_vault else {}),
         },
         chats,
         automatic_groups,
@@ -10886,51 +10915,101 @@ async def desktop_register_project_managers(request: Request, body: DesktopRegis
 class ProjectRecycleRequest(BaseModel):
     path: str
     confirmation: Literal["DeLeTe"]
+    unregisterOnly: bool = False
 
 
 _PROJECT_RECYCLE_LOCK = Lock()
+_PROJECT_MANAGER_PROCESS_NAMES = {
+    "unityHub": {"unity hub.exe"},
+    "vcc": {"creatorcompanion.exe", "vrchat creator companion.exe"},
+    "alcom": {"alcom.exe", "vrc-get.exe"},
+}
 
 
-def recycle_unity_project_sync(path: str) -> dict[str, Any]:
+def registered_project_paths() -> dict[str, str]:
+    prefs = load_project_prefs()
+    custom_projects = prefs.get("customProjects", [])
+    seen = {row["path"].casefold() for row in custom_projects if row.get("projectType") == "general"}
+    paths: dict[str, str] = {}
+
+    def add(path: Any, source: str) -> None:
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            return
+        normalized = normalize_path_string(path)
+        key = normalized.casefold()
+        if key not in seen:
+            seen.add(key)
+            paths[normalized] = source
+
+    for row in custom_projects:
+        add(row["path"], "custom")
+    selected_path = PROJECT_SNAPSHOT_SELECTION.selection_path
+    if not path_has_link_like_segment(selected_path, selected_path.parent):
+        try:
+            selection = load_strict_json(selected_path.read_text(encoding="utf-8-sig"))
+            if isinstance(selection, dict) and selection.get("schema") == PROJECT_SELECTION_SCHEMA:
+                add(selection.get("selectedProjectPath"), "manual")
+        except (OSError, ValueError):
+            pass
+    for project_path in load_chat_project_index_paths():
+        add(project_path, "chat-history")
+    app, _, _ = _read_packed_chat_source(chat_store_target(chat_transcripts_path(), scope="app"), "app")
+    for chat in app.get("chats", []):
+        if chat.get("projectType") != "general":
+            add(chat.get("projectPath"), "chat-history")
+    return paths
+
+
+def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> tuple[dict[str, Any], set[str]]:
     if os.name != "nt":
         raise ValueError("Project deletion is available on Windows only.")
     protected = (runtime_paths.ROOT_DIR, runtime_paths.USER_DATA_DIR, Path.home())
-    project = validate_project_for_recycle(path, protected)
-    identity = project.stat()
+    project, directory_state = inspect_project_for_removal(path, protected)
+    recycle_directory = directory_state == "complete"
+    if unregister_only and recycle_directory:
+        raise ValueError("This is now a complete Unity project. Refresh the project list and confirm folder deletion separately.")
+    identity = project.stat() if recycle_directory else None
     display = normalize_path_string(str(project))
     key = display.casefold()
-    chat_key = normalize_chat_project_key(display)
 
     def matches(value: Any) -> bool:
         return isinstance(value, str) and normalize_path_string(value).casefold() == key
 
-    def require_closed_managers() -> None:
-        manager_names = {"unity hub.exe", "creatorcompanion.exe", "vrchat creator companion.exe", "alcom.exe", "vrc-get.exe"}
+    def require_closed_managers(catalogs: set[str]) -> None:
+        if not catalogs:
+            return
+        manager_names = set().union(*(_PROJECT_MANAGER_PROCESS_NAMES[name] for name in catalogs))
         running = {row["name"].casefold() for row in _enumerate_windows_process_names(require_discovery_evidence=True)}
-        if running & manager_names:
-            raise ValueError("Exit Unity Hub, VCC and ALCOM completely before deleting a project. They may still be running in the tray.")
+        running_managers = sorted(running & manager_names)
+        if running_managers:
+            raise ValueError(f"Exit {', '.join(running_managers)} completely before deleting the project. Check the system tray.")
 
     with _PROJECT_RECYCLE_LOCK, CHAT_TRANSCRIPTS_LOCK:
         snapshot = PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
-        known_projects = [*snapshot.get("projects", []), *load_project_prefs().get("customProjects", [])]
-        if not any(matches(row.get("path")) and row.get("projectType", "unity") == "unity"
-                   for row in known_projects):
+        known = any(matches(row.get("path")) and row.get("projectType", "unity") == "unity"
+                    for row in snapshot.get("projects", []))
+        if not known and not any(matches(registered) for registered in registered_project_paths()):
             raise ValueError("Select a Unity project from the current project list.")
-        require_closed_managers()
-        for process in list_running_unity_processes(require_discovery_evidence=True):
-            opened = extract_unity_project_path_from_command_line(process["commandLine"])
-            if not opened or Path(opened).resolve().is_relative_to(project):
-                raise ValueError("Close the Unity Editor for this project before deleting it.")
+        if recycle_directory:
+            require_closed_managers(set(_PROJECT_MANAGER_PROCESS_NAMES))
+            for process in list_running_unity_processes(require_discovery_evidence=True):
+                opened = extract_unity_project_path_from_command_line(process["commandLine"])
+                if not opened or Path(opened).resolve().is_relative_to(project):
+                    raise ValueError("Close the Unity Editor for this project before deleting it.")
         runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=50, project_root=display, notification_only=True)["runs"]
         if any(row.get("status") in {"queued", "running", "stopping", "waiting_approval", "waiting_for_approval", "waiting_for_input"}
                for row in runs):
             raise ValueError("Stop the active Agent run for this project before deleting it.")
 
-        removal = None
+        removal = ProjectRemoval("unregistered", "The remaining folder and its files were kept because it is not a complete Unity project."
+                                 if directory_state == "incomplete" else "")
+        source_revisions: list[dict[str, Any]] = []
+        app_path = chat_transcripts_path()
+        removed_chats: list[dict[str, Any]] = []
+        kept_chats: list[dict[str, Any]] = []
 
         def commit() -> None:
             nonlocal removal
-            require_closed_managers()
             index = chat_project_index_path()
             prefs = project_prefs_path()
             selection = PROJECT_SNAPSHOT_SELECTION.selection_path
@@ -10952,31 +11031,101 @@ def recycle_unity_project_sync(path: str) -> dict[str, Any]:
                     updated["selectedProjectPath"] = ""
                 if updated != document:
                     changes[target] = (original, updated)
+            app_target = chat_store_target(app_path, scope="app")
+            app, app_source, recovery = _read_packed_chat_source(app_target, "app")
+            if recovery:
+                raise ValueError("App chat storage cannot be read safely. Run Doctor before removing the project.")
+            for chat in app.get("chats", []):
+                (removed_chats if matches(chat.get("projectPath")) else kept_chats).append(chat)
+            if removed_chats:
+                original = app_path.read_bytes()
+                if hashlib.sha256(original).hexdigest() != app_source["digest"]:
+                    raise OSError("VRCForge chat data changed during deletion. Try again.")
+                changes[app_path] = (original, {**app, "chats": kept_chats})
+
             written: dict[Path, bytes] = {}
             try:
                 for target, (original, updated) in changes.items():
                     if target.read_bytes() != original:
                         raise OSError("VRCForge project data changed during deletion. Try again.")
-                    atomic_write_json(target, updated)
+                    data = json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8")
+                    atomic_write_bytes(target, data)
                     written[target] = original
-                if validate_project_for_recycle(path, protected) != project or not os.path.samestat(project.stat(), identity):
+                    source = app_source if target == app_path else {
+                        "storeId": "chat.project-index", "scope": "app-index",
+                    } if target == index else None
+                    if source is not None:
+                        source_revisions.append({**source, "exists": True, "status": "ok", "digest": hashlib.sha256(data).hexdigest()})
+                if identity is not None:
+                    require_closed_managers(set(_PROJECT_MANAGER_PROCESS_NAMES))
+                if inspect_project_for_removal(path, protected) != (project, directory_state):
                     raise OSError("The project path changed during deletion.")
-                removal = remove_project_folder(project)
+                if identity is not None:
+                    if not os.path.samestat(project.stat(), identity):
+                        raise OSError("The project path changed during deletion.")
+                    removal = remove_project_folder(project)
             except Exception:
                 if not restore_chat_storage_files(written, {}):
                     raise OSError("Project deletion failed and VRCForge project metadata could not be fully restored.")
                 raise
 
-        catalogs = PROJECT_CATALOG_REGISTRATIONS.remove_project_from_catalogs(project, commit)
-        CHAT_REQUESTED_PROJECT_PATHS.pop(chat_key, None)
+        catalogs = PROJECT_CATALOG_REGISTRATIONS.remove_project_from_catalogs(
+            project, commit, unregister_only=not recycle_directory,
+            before_remove=None if recycle_directory else require_closed_managers,
+        )
+        CHAT_REQUESTED_PROJECT_PATHS.pop(_chat_path_key(display), None)
+        sessions: set[str] = set()
+        if removed_chats:
+            prune_chat_archive_blobs(app_path, removed_chats, kept_chats)
+            retained_chats = _residual_project_chats(display) if directory_state == "incomplete" else []
+            if retained_chats is not None:
+                _prune_recycled_project_chat_vault(removed_chats, [*kept_chats, *retained_chats])
+                sessions = _chat_session_ids(removed_chats) - _chat_session_ids([*kept_chats, *retained_chats])
         if matches(DASHBOARD_STATE.selected_project_path):
             DASHBOARD_STATE.selected_project_path = ""
             DASHBOARD_STATE.unity_instance = ""
     PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
-    result = {"ok": True, "path": display, "catalogs": catalogs, "deletionMode": removal.mode}
+    result = {"ok": True, "path": display, "catalogs": catalogs, "deletionMode": removal.mode,
+              "sourceRevisions": source_revisions}
     if removal.cleanup_warning:
         result["cleanupWarning"] = removal.cleanup_warning
-    return result
+    return result, sessions
+
+
+def _chat_session_ids(chats: list[dict[str, Any]]) -> set[str]:
+    return {str(chat.get("sessionId") or chat.get("session_id") or "").strip() for chat in chats} - {""}
+
+
+def _residual_project_chats(project_path: str) -> list[dict[str, Any]] | None:
+    path = project_chat_transcripts_path(project_path)
+    if path is None:
+        return None
+    document, _, recovery = _read_packed_chat_source(
+        chat_store_target(path, scope="project", project_path=project_path), "project",
+    )
+    return None if recovery else document.get("chats", [])
+
+
+def _prune_recycled_project_chat_vault(removed_chats: list[dict[str, Any]], kept_chats: list[dict[str, Any]]) -> None:
+    pending_ids = {chat["id"] for chat in removed_chats} - {chat["id"] for chat in kept_chats}
+    _, recovery, indexed_paths = _scan_chat_project_index()
+    if recovery:
+        return
+    for path in dict.fromkeys([*indexed_paths, *CHAT_REQUESTED_PROJECT_PATHS.values()]):
+        target = project_chat_transcripts_path(path)
+        if target is None:
+            if classify_project_path(Path(path)) != "missing":
+                return
+            continue
+        document, _, recovery = _read_packed_chat_source(chat_store_target(target, scope="project", project_path=path), "project")
+        if recovery:
+            return
+        pending_ids.difference_update(chat["id"] for chat in document.get("chats", []))
+    for chat_id in pending_ids:
+        try:
+            chat_attachment_vault_store().retain_chat(chat_id, set())
+        except (ChatAttachmentVaultError, OSError, ValueError):
+            continue
 
 
 @app.post("/api/projects/recycle", include_in_schema=False)
@@ -10987,9 +11136,17 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
     if request_transport_component(request) != "ipc":
         raise HTTPException(status_code=403, detail="Delete projects manually in the VRCForge desktop app.")
     try:
-        result = await asyncio.to_thread(recycle_unity_project_sync, body.path)
+        result, sessions = await asyncio.to_thread(recycle_unity_project_sync, body.path, unregister_only=body.unregisterOnly)
     except (ValueError, OSError, ProjectCatalogRegistrationError, UnityProcessDiscoveryUnavailable) as exc:
         raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
+    runtime_cleanup_failed = False
+    for session_id in sorted(sessions):
+        try:
+            await app_delete_agent_chat(session_id)
+        except (HTTPException, OSError):
+            runtime_cleanup_failed = True
+    if runtime_cleanup_failed:
+        result["cleanupWarning"] = (result.get("cleanupWarning", "") + " Some runtime history could not be cleared safely.").strip()
     await emit_log_async("warn" if result.get("cleanupWarning") else "info", "project",
                          result.get("cleanupWarning") or "Unity project removed.",
                          {"projectPath": result["path"], "deletionMode": result["deletionMode"]})
@@ -20988,6 +21145,7 @@ def discover_projects(
         source: str,
         active_instance: dict[str, Any] | None = None,
         project_type: Literal["general", "unity"] = "unity",
+        directory_state: str | None = None,
     ) -> None:
         normalized_path = normalize_path_string(path)
         display_name = name or (Path(normalized_path).name if normalized_path else "Active Unity Instance")
@@ -20998,9 +21156,17 @@ def discover_projects(
         project = projects_by_key.get(key)
         if project is None:
             project_path = Path(normalized_path) if normalized_path else None
-            version_file = project_path / "ProjectSettings" / "ProjectVersion.txt" if project_path else None
-            manifest_path = project_path / "Packages" / "manifest.json" if project_path else None
-            plugin_path = project_path / "Assets" / "VRCForge" / "Editor" if project_path else None
+            if directory_state is None and project_path is not None:
+                directory_state = project_directory_state(project_path)
+            if (project_path is not None and directory_state != "complete"
+                    and source in {"configured-root", "project-folder", "running-unity", "active-mcp"}):
+                # An incomplete folder needs a registration to remain listed
+                # after its project is unregistered and its files are kept.
+                return
+            readable = project_path is not None and directory_state in {"complete", "incomplete"}
+            version_file = project_path / "ProjectSettings" / "ProjectVersion.txt" if readable else None
+            manifest_path = project_path / "Packages" / "manifest.json" if readable else None
+            plugin_path = project_path / "Assets" / "VRCForge" / "Editor" if readable else None
             project = {
                 "name": display_name,
                 "path": normalized_path,
@@ -21014,9 +21180,11 @@ def discover_projects(
                 "sessionId": "",
                 "cliInstanceId": "",
                 "unityVersion": "",
-                "selectable": bool(normalized_path),
+                "selectable": bool(normalized_path) and directory_state in {"complete", "incomplete"},
                 "projectType": project_type,
             }
+            if directory_state and directory_state != "complete":
+                project["directoryState"] = directory_state
             projects_by_key[key] = project
             name_index[display_name.casefold()] = key
 
@@ -21066,21 +21234,14 @@ def discover_projects(
 
         if DASHBOARD_STATE.selected_project_path:
             selected = Path(DASHBOARD_STATE.selected_project_path)
-            upsert_project(name=selected.name, path=str(selected), source="manual")
+            if project_directory_state(selected) == "complete":
+                upsert_project(name=selected.name, path=str(selected), source="manual", directory_state="complete")
 
-        for custom_project in load_project_prefs().get("customProjects", []):
-            custom_path = str(custom_project.get("path") or "")
-            custom_type = str(custom_project.get("projectType") or "unity")
-            if custom_type == "general":
-                continue
-            candidate = Path(custom_path)
-            if candidate.is_dir():
-                upsert_project(
-                    name=candidate.name,
-                    path=str(candidate),
-                    source="custom",
-                    project_type="unity",
-                )
+        for registered_path, source in registered_project_paths().items():
+            candidate = Path(registered_path)
+            directory_state = project_directory_state(candidate)
+            if source != "chat-history" or directory_state != "complete":
+                upsert_project(name=candidate.name, path=registered_path, source=source, directory_state=directory_state)
 
         manager_roots = [
             *PROJECT_CATALOG_DISCOVERY.discover_vcc_project_roots(),
@@ -21100,9 +21261,10 @@ def discover_projects(
             except Exception:  # noqa: BLE001
                 status = None
         for instance in (status or {}).get("instances") or []:
+            instance_path = instance.get("projectPath") or ""
             upsert_project(
                 name=instance.get("project") or instance.get("projectName") or instance.get("sessionId") or "Active Unity Instance",
-                path=instance.get("projectPath") or "",
+                path=instance_path,
                 editor_version=instance.get("unityVersion") or "Unknown",
                 source="active-mcp",
                 active_instance=instance,

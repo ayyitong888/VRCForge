@@ -419,6 +419,8 @@ pub(crate) struct DesktopProjectPrefsRequest {
 pub(crate) struct DesktopRecycleProjectRequest {
     path: String,
     confirmation: String,
+    #[serde(default)]
+    unregister_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -1967,7 +1969,11 @@ pub async fn recycle_project(
         backend_json_request(
             "POST",
             "/api/projects/recycle".to_string(),
-            Some(serde_json::json!({ "path": request.path, "confirmation": request.confirmation })),
+            Some(serde_json::json!({
+                "path": request.path,
+                "confirmation": request.confirmation,
+                "unregisterOnly": request.unregister_only,
+            })),
             Some(120_000),
         )
         .map(sanitize_webview_response)

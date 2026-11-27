@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { ProjectDeleteDialogMode } from "../../hooks/use-project-management";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ModalShell } from "../ui/modal-shell";
 
 export function DeleteProjectDialog({
   path,
+  mode,
   onCancel,
   onConfirm,
 }: {
   path: string;
+  mode: ProjectDeleteDialogMode;
   onCancel: () => void;
   onConfirm: (confirmation: string) => Promise<void>;
 }) {
@@ -53,7 +56,9 @@ export function DeleteProjectDialog({
     >
       <form onSubmit={(event) => event.preventDefault()}>
         <h2 id="delete-project-title" className="text-base font-semibold text-destructive">{t("project.deleteProject")}</h2>
-        <p id="delete-project-description" className="mt-3 text-sm text-muted-foreground">{t("project.deleteProjectDescription")}</p>
+        <p id="delete-project-description" className="mt-3 text-sm text-muted-foreground">
+          {t(mode === "unregister" ? "project.unregisterProjectDescription" : "project.deleteProjectDescription")}
+        </p>
         <p id="delete-project-path" className="mt-3 select-text break-all rounded-md bg-muted px-3 py-2 font-mono text-xs">{path}</p>
         <label htmlFor="delete-project-confirmation" className="mt-4 block text-sm">{t("project.deleteProjectPrompt")}</label>
         <Input

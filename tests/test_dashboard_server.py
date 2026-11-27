@@ -972,20 +972,19 @@ class DashboardServerTests(unittest.TestCase):
             )
             tasks = dashboard_server.BackgroundTasks()
             with (
-                patch.object(dashboard_server, "write_chat_transcripts_storage", return_value=({"ok": True}, [], [])) as storage,
                 patch.object(dashboard_server, "chat_attachment_vault_store") as vault,
                 patch.object(dashboard_server, "capture_automatic_memory_after_chat_storage", return_value={}) as capture,
                 patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
             ):
                 receipt = await dashboard_server.write_chat_transcripts(request, tasks)
                 self.assertTrue(receipt["ok"])
-                storage.assert_called_once_with(request)
+                self.assertTrue(dashboard_server.chat_transcripts_path().is_file())
                 vault.return_value.retain.assert_called_once_with({})
                 broadcast.assert_not_awaited()
                 capture.assert_not_called()
                 await tasks()
                 broadcast.assert_awaited_once_with("chatStorageChanged", {"source": "app", "originId": request.chat_origin_id})
-                capture.assert_called_once_with([])
+                capture.assert_called_once_with([(dashboard_server.MemoryScope("user", "user"), "", [])])
 
         asyncio.run(save())
 
@@ -1221,7 +1220,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(blocked.json()["detail"]["code"], "chat_store_duplicate_id_conflict")
             self.assertEqual({path: path.read_bytes() for path in before}, before)
 
-    def test_unavailable_indexed_project_blocks_writes_but_ad_hoc_query_does_not(self) -> None:
+    def test_missing_project_is_reported_without_blocking_indexed_or_ad_hoc_reads(self) -> None:
         missing_project = str(Path(self.tuning_store_dir.name) / "missing-project")
         index_path = dashboard_server.chat_project_index_path()
         index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1229,15 +1228,18 @@ class DashboardServerTests(unittest.TestCase):
 
         with TestClient(dashboard_server.app) as client:
             indexed = client.get("/api/app/chats")
-            self.assertTrue(indexed.json()["writeBlocked"])
-            self.assertTrue(any(item.get("reason") == "project_unavailable" for item in indexed.json()["recoveries"]))
+            self.assertFalse(indexed.json()["writeBlocked"])
+            self.assertEqual(indexed.json()["recoveries"], [])
+            unavailable = [item for item in indexed.json()["sources"] if item.get("reason") == "project_missing"]
+            self.assertEqual(len(unavailable), 1)
+            self.assertTrue(unavailable[0]["indexed"])
 
             index_path.write_text(json.dumps({"version": 1, "projectPaths": []}), encoding="utf-8")
             ad_hoc = client.get("/api/app/chats", params=[("projectPath", missing_project)])
 
         self.assertEqual(ad_hoc.status_code, 200)
         self.assertFalse(ad_hoc.json()["writeBlocked"])
-        unavailable = [item for item in ad_hoc.json()["sources"] if item.get("reason") == "project_unavailable"]
+        unavailable = [item for item in ad_hoc.json()["sources"] if item.get("reason") == "project_missing"]
         self.assertEqual(len(unavailable), 1)
         self.assertFalse(unavailable[0]["indexed"])
         self.assertEqual(ad_hoc.json()["recoveries"], [])
@@ -15411,6 +15413,7 @@ class DashboardServerTests(unittest.TestCase):
                 (project / "Packages").mkdir()
                 (project / "ProjectSettings").mkdir()
                 (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
+                (project / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
                 empty_catalog = Path(temp_dir) / "empty-catalog"
                 with (
                     patch.dict(
@@ -15418,7 +15421,7 @@ class DashboardServerTests(unittest.TestCase):
                         {"APPDATA": str(empty_catalog), "LOCALAPPDATA": str(empty_catalog)},
                         clear=False,
                     ),
-                    patch("dashboard_server.load_project_prefs", return_value={"customPaths": [], "hiddenPaths": []}),
+                    patch("dashboard_server.registered_project_paths", return_value={}),
                     patch(
                         "dashboard_server.list_running_unity_processes",
                         return_value=[
@@ -18412,6 +18415,7 @@ namespace VRCForge.Editor
             (project_dir / "ProjectSettings").mkdir(parents=True)
             (project_dir / "Packages").mkdir(parents=True)
             (project_dir / "Assets").mkdir(parents=True)
+            (project_dir / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
             (project_dir / "ProjectSettings" / "ProjectVersion.txt").write_text(
                 "m_EditorVersion: 2022.3.22f1\n",
                 encoding="utf-8",
@@ -18441,7 +18445,7 @@ namespace VRCForge.Editor
                         clear=False,
                     ),
                     patch("dashboard_server.discover_running_unity_projects", return_value=[]),
-                    patch("dashboard_server.load_project_prefs", return_value={"customPaths": [], "hiddenPaths": []}),
+                    patch("dashboard_server.registered_project_paths", return_value={}),
                 ):
                     refreshed = dashboard_server.PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync()
                     cached = dashboard_server.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
@@ -18468,6 +18472,8 @@ namespace VRCForge.Editor
             root = Path(temp_dir)
             project_dir = root / "milltina"
             (project_dir / "ProjectSettings").mkdir(parents=True)
+            (project_dir / "Packages").mkdir()
+            (project_dir / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
             (project_dir / "Assets" / "VRCForge" / "Editor").mkdir(parents=True)
             (project_dir / "ProjectSettings" / "ProjectVersion.txt").write_text(
                 "m_EditorVersion: 2022.3.22f1\n",
@@ -18537,7 +18543,7 @@ namespace VRCForge.Editor
                 os.environ,
                 {"APPDATA": str(roaming_app_data), "LOCALAPPDATA": str(local_app_data)},
                 clear=False,
-            ), patch("dashboard_server.load_project_prefs", return_value={"customPaths": []}), patch(
+            ), patch("dashboard_server.registered_project_paths", return_value={}), patch(
                 "dashboard_server.discover_running_unity_projects", return_value=[]
             ):
                 projects = dashboard_server.discover_projects([], include_external=True)

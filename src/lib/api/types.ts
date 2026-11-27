@@ -1274,6 +1274,7 @@ export type ProjectSnapshot = {
     sources?: string[];
     activeMcp?: boolean;
     projectType?: "general" | "unity";
+    directoryState?: "unsafe" | "unmounted" | "missing" | "incomplete";
   }>;
   scan?: {
     status?: string;

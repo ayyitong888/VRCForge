@@ -86,7 +86,7 @@ import { useDoctorFixController } from "./hooks/use-doctor-fix-controller";
 import { useBackgroundGoalRuns } from "./hooks/use-background-goal-runs";
 import { useTaskbarUnreadBadge } from "./hooks/use-taskbar-unread-badge";
 import { parseGoalWakeDirective } from "./hooks/use-goal-wake";
-import { useProjectManagement } from "./hooks/use-project-management";
+import { projectDeleteDialogMode, useProjectManagement } from "./hooks/use-project-management";
 import { useProviderSettings } from "./hooks/use-provider-settings";
 import { useRuntimeWorkspace } from "./hooks/use-runtime-workspace";
 import { activeRuntimeTodoIds } from "./lib/runtime-todo-activity";
@@ -177,7 +177,6 @@ import { executionModeLabel, permissionVisualState } from "./lib/permission-ui";
 import { resolveComputerUseAccentHex, resolveComputerUseAppearance } from "./lib/computer-use-visuals";
 import { syncThemeAppearance } from "./lib/theme-background";
 import { normalizeProjectPathKey, projectKey, shortPath } from "./lib/project-path";
-import { sortSidebarProjects } from "./lib/sidebar-project-order";
 import { asRecord, getHealthDetailNumber } from "./lib/runtime-parsing";
 import { isVrcForgeUnityToolsReady } from "./lib/unity-readiness";
 import { buildEmptyProjectState, chatSidebarActivity } from "./lib/sidebar-view";
@@ -782,17 +781,16 @@ export default function App() {
     collapsedProjects,
     customPathSet,
     pinnedProjectSet,
-    projectOrder,
     reorderProjects,
     resetProjectOrder,
     recordProjectOpen,
     projectItems,
+    sidebarProjectsForChats,
     hiddenProjects,
     addProjectPath,
     removeCustomProject,
     hideProject,
     unhideProject,
-    canRecycleProject,
     recycleProject,
     projectDisplayLabel,
     togglePinProject,
@@ -816,6 +814,7 @@ export default function App() {
     runtimeConnected,
     activeProjectPath,
     projects,
+    projectCatalogueReady: Boolean(projectSnapshot?.projects && projectScan?.updatedAt),
     projectScanStartedAt: projectSnapshot?.projects && projectScan?.status === "ready" && !projectScan.refreshing
       ? projectScan.startedAt
       : undefined,
@@ -959,8 +958,8 @@ export default function App() {
     void replyToSessionHandoff(endpoint, card.targetChatId, card.sourceChatId, handoffId, text);
   };
   const sidebarProjectItems = useMemo(
-    () => sortSidebarProjects(projectItems, sidebarChats, pinnedProjectSet, projectOrder),
-    [sidebarChats, pinnedProjectSet, projectItems, projectOrder],
+    () => sidebarProjectsForChats(sidebarChats),
+    [sidebarChats, sidebarProjectsForChats],
   );
   chatSessionActionsRef.current = { selectProject, newConversation };
   useDashboardProjectSelection({
@@ -5150,12 +5149,15 @@ export default function App() {
         onArchiveProjectChats={archiveProjectChats}
         onHideProject={hideProject}
         onRemoveCustomProject={removeCustomProject}
-        canRecycleProject={(path) => isTauriRuntime() && canRecycleProject(path)}
-        onRecycleProject={async (path, confirmation) => {
-          const { cleanupWarning } = await recycleProjectWithChats(path, () => recycleProject(path, confirmation));
-          void refreshManagedProjectList().then(() => {
-            if (cleanupWarning) setError(cleanupWarning);
-          });
+        getProjectDeleteDialogMode={(path) => isTauriRuntime() ? projectDeleteDialogMode(sidebarProjectItems.find(
+          (project) => normalizeProjectPathKey(project.path) === normalizeProjectPathKey(path),
+        )) : undefined}
+        onRecycleProject={async (path, confirmation, unregisterOnly) => {
+          const { cleanupWarning } = await recycleProjectWithChats(
+            path, () => recycleProject(path, confirmation, unregisterOnly), unregisterOnly,
+          );
+          if (cleanupWarning) setError(cleanupWarning);
+          void refreshManagedProjectList();
         }}
         onAskInNewSession={askInNewSession}
         onAddSelectionToComposer={addSelectionToComposer}

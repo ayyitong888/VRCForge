@@ -78,14 +78,22 @@ class ProjectCatalogRegistrationService:
         self.alcom_helper_path = alcom_helper_path
         self._mutation_lock = RLock()
 
-    def remove_project_from_catalogs(self, project: Path, commit: Callable[[], None]) -> list[str]:
+    def remove_project_from_catalogs(
+        self,
+        project: Path,
+        commit: Callable[[], None],
+        *,
+        unregister_only: bool = False,
+        before_remove: Callable[[set[str]], None] | None = None,
+    ) -> list[str]:
         """Remove only the confirmed project, then commit its filesystem operation.
 
-        A failed filesystem operation compensates all catalogue writes. The caller
-        must keep external managers stopped so they cannot overwrite our changes.
+        A failed commit compensates all catalogue writes. The caller supplies an
+        already validated path for unregister-only operations and can check which
+        managers need to be stopped before any catalogue is written.
         """
         with self._mutation_lock:
-            target_project = self._project_path(str(project))
+            target_project = project if unregister_only else self._project_path(str(project))
             changes: list[tuple[str, Path, bytes, bytes]] = []
             processed: set[Path] = set()
             for catalog in ("vcc", "alcom", "unityHub"):
@@ -100,12 +108,19 @@ class ProjectCatalogRegistrationService:
                         changes.append((catalog, target, before, self._encode_payload(payload)))
             database_paths = self._present_database_files()
             for target in database_paths:
-                self._check_litedb_journal(target)
+                if not unregister_only:
+                    self._check_litedb_journal(target)
                 before = self._read_bytes(target)
                 after = self._prepare_litedb_removal(before, target_project)
                 if after is not None:
                     changes.append(("alcom", target, before, after))
 
+            catalogs = list(dict.fromkeys(catalog for catalog, *_ in changes))
+            if before_remove is not None:
+                managers = set(catalogs)
+                if any(target in database_paths for _, target, *_ in changes):
+                    managers.add("vcc")  # VCC and ALCOM share access to LiteDB.
+                before_remove(managers)
             written: list[tuple[Path, bytes, bytes]] = []
             try:
                 for _, target, before, after in changes:
@@ -138,7 +153,7 @@ class ProjectCatalogRegistrationService:
                         f"Project deletion failed: {exc}. Catalogue restoration needs attention: {'; '.join(restore_errors)}"
                     ) from exc
                 raise
-            return list(dict.fromkeys(catalog for catalog, *_ in changes))
+            return catalogs
 
     @staticmethod
     def _existing_catalog_file(path: Path) -> Path | None:
@@ -166,7 +181,7 @@ class ProjectCatalogRegistrationService:
         if not isinstance(value, str) or not value.strip():
             return False
         path = Path(value)
-        return path.is_absolute() and os.path.normcase(str(path.resolve())) == os.path.normcase(str(project))
+        return path.is_absolute() and os.path.normcase(os.path.normpath(path)) == os.path.normcase(str(project))
 
     def _remove_json_project(self, catalog: str, payload: dict[str, Any], project: Path) -> bool:
         def matches(path: Any) -> bool:

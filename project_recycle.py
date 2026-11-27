@@ -4,8 +4,10 @@ from __future__ import annotations
 import ctypes as c
 import os
 import shutil
+import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
 from session_store_integrity import path_has_link_like_segment
@@ -24,19 +26,57 @@ class ProjectRemoval:
     cleanup_warning: str = ""
 
 
-def validate_project(path: str, protected: tuple[Path, ...]) -> Path:
+def classify_project_path(candidate: Path) -> Literal["unsafe", "unmounted", "missing", "present"]:
+    anchor = Path(candidate.anchor)
+    if not candidate.is_absolute() or candidate == anchor or ".." in candidate.parts:
+        return "unsafe"
+    try:
+        if path_has_link_like_segment(candidate, anchor):
+            return "unsafe"
+        try:
+            anchor.stat()
+        except FileNotFoundError:
+            return "unmounted"
+        try:
+            return "present" if stat.S_ISDIR(candidate.stat().st_mode) else "unsafe"
+        except FileNotFoundError:
+            return "missing"
+    except (OSError, ValueError):
+        return "unsafe"
+
+
+def project_directory_state(candidate: Path) -> Literal["unsafe", "unmounted", "missing", "incomplete", "complete"]:
+    state = classify_project_path(candidate)
+    if state != "present":
+        return state
+    markers = (candidate / "Assets", candidate / "Packages", candidate / "ProjectSettings")
+    version = candidate / "ProjectSettings" / "ProjectVersion.txt"
+    manifest = candidate / "Packages" / "manifest.json"
+    if any(path_has_link_like_segment(path, candidate) for path in (*markers, version, manifest)):
+        return "unsafe"
+    if all(path.is_dir() for path in markers) and version.is_file() and manifest.is_file():
+        return "complete"
+    return "incomplete"
+
+
+def inspect_project_for_removal(path: str, protected: tuple[Path, ...]) -> tuple[Path, str]:
     candidate = Path(path)
     if not candidate.is_absolute() or candidate == Path(candidate.anchor) or ".." in candidate.parts:
         raise ValueError("Select an absolute Unity project folder.")
-    if path_has_link_like_segment(candidate, Path(candidate.anchor)):
-        raise ValueError("A linked Unity project folder cannot be deleted here.")
-    project = candidate.resolve(strict=True)
+    state = project_directory_state(candidate)
+    if state == "unsafe":
+        raise ValueError("symlink_refused: A linked or unsafe Unity project path cannot be deleted here.")
+    if state == "unmounted":
+        raise ValueError("Reconnect the drive before removing this project.")
+    project = candidate.resolve(strict=state != "missing")
     if any(root.resolve().is_relative_to(project) for root in protected):
         raise ValueError("This is a VRCForge program or data folder, or a parent of one.")
-    markers = (project / "Assets", project / "Packages", project / "ProjectSettings")
-    if (not all(p.is_dir() and not path_has_link_like_segment(p, project) for p in markers)
-            or not (project / "ProjectSettings" / "ProjectVersion.txt").is_file()
-            or not (project / "Packages" / "manifest.json").is_file()):
+    return project, state
+
+
+def validate_project(path: str, protected: tuple[Path, ...]) -> Path:
+    project, state = inspect_project_for_removal(path, protected)
+    if state != "complete":
         raise ValueError("The folder is not a complete Unity project.")
     return project
 
