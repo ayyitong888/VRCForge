@@ -45,9 +45,12 @@ import { TelegramSettingsPanel } from "./telegram-settings-panel";
 import { AgentQuestionNotificationSoundSettings } from "./agent-question-notification-sound";
 import { AppSelect } from "../ui/app-select";
 
+export type ModelSettingsPanel = "subscription" | "api";
+
 type SettingsWorkspaceProps = {
   activeSection: SettingsSection;
   searchSelection?: SettingsSearchSelection | null;
+  initialModelSettingsPanel?: ModelSettingsPanel;
   endpoint: string;
   developerOptionsEnabled: boolean;
   developerOptionsEverEnabled: boolean;
@@ -169,6 +172,7 @@ type SettingsWorkspaceProps = {
 export function SettingsWorkspace({
   activeSection,
   searchSelection,
+  initialModelSettingsPanel,
   endpoint,
   developerOptionsEnabled,
   developerOptionsEverEnabled,
@@ -289,7 +293,8 @@ export function SettingsWorkspace({
   const settingsRoot = useRef<HTMLDivElement>(null);
   const focusedSearchSelection = useRef<SettingsSearchSelection | null>(null);
   const [startupAnimationEnabled, setStartupAnimationEnabled] = useState(loadStartupAnimationEnabled);
-  const [providerPanel, setProviderPanel] = useState<"subscription" | "api" | null>(null);
+  const [providerPanel, setProviderPanel] = useState<ModelSettingsPanel | null>(initialModelSettingsPanel ?? null);
+  const previousProvider = useRef(apiProvider);
   const [activeChatGptModels, setActiveChatGptModels] = useState<ChatGptOAuthModel[]>([]);
   const completionProvider = inputPredictionProvider ?? apiProvider;
   const completionModelOptions = completionProvider === "chatgpt"
@@ -317,7 +322,11 @@ export function SettingsWorkspace({
       ? [...new Set([...(completionApiModel?.reasoningDisabledSupported ? ["none"] : []), ...completionCatalogEfforts])]
       : completionVariants?.scope === completionReasoningScope ? completionVariants.efforts : [];
   const visibleProvider = providerPanel ?? (apiProvider === "chatgpt" ? "subscription" : "api");
-  useEffect(() => setProviderPanel(null), [apiProvider]);
+  useEffect(() => {
+    if (previousProvider.current === apiProvider) return;
+    previousProvider.current = apiProvider;
+    setProviderPanel(null);
+  }, [apiProvider]);
   const currentPermissionVisual = permissionVisualState(permission);
   const visionKeySaved = hasSavedProviderKey(visionProvider, visionConfig);
   const visibleSection: SettingsSection = activeSection === "developer" && !developerOptionsEnabled ? "about" : activeSection;

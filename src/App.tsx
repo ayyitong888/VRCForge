@@ -46,8 +46,8 @@ import { DoctorWorkspace } from "./components/doctor/doctor-workspace";
 import { ComputerUseActivitySurface } from "./components/runtime/computer-use-activity-surface";
 import { CheckpointWorkspace } from "./components/checkpoints/checkpoint-workspace";
 import { RecoveryAttentionBanner } from "./components/checkpoints/recovery-attention-banner";
-import { SettingsWorkspace } from "./components/settings/settings-workspace";
-import { SETTINGS_SEARCH_ENTRIES, type SettingsSearchSelection } from "./lib/settings-search";
+import { SettingsWorkspace, type ModelSettingsPanel } from "./components/settings/settings-workspace";
+import type { SettingsSearchSelection } from "./lib/settings-search";
 import { CheckpointQuotaNotice } from "./components/settings/checkpoint-quota-notice";
 import { SidebarMenus } from "./components/sidebar/sidebar-menus";
 import { TransientFailureToast } from "./components/ui/transient-failure-toast";
@@ -370,6 +370,7 @@ export default function App() {
   const [reviewQuestionReveal, setReviewQuestionReveal] = useState<{ chatId: string; questionId: string } | null>(null);
   const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSection>("general");
   const [settingsSearchSelection, setSettingsSearchSelection] = useState<SettingsSearchSelection | null>(null);
+  const [initialModelSettingsPanel, setInitialModelSettingsPanel] = useState<ModelSettingsPanel>();
   const [runningEnterAction, setRunningEnterAction] = useState(loadRunningEnterAction);
   const [inputPredictionEnabled, setInputPredictionEnabled] = useState(loadInputPredictionEnabled);
   const [inputPredictionModels, setInputPredictionModels] = useState(loadInputPredictionModels);
@@ -3393,8 +3394,9 @@ export default function App() {
     });
   }
 
-  function openSettingsSection(section: SettingsSection = "general") {
+  function openSettingsSection(section: SettingsSection = "general", modelPanel?: ModelSettingsPanel) {
     setSettingsSearchSelection(null);
+    setInitialModelSettingsPanel(modelPanel);
     setActiveSettingsSection(section);
     if (activeView !== "settings") {
       void openSettings();
@@ -4672,6 +4674,7 @@ export default function App() {
             <SettingsWorkspace
               activeSection={activeSettingsSection}
               searchSelection={settingsSearchSelection}
+              initialModelSettingsPanel={initialModelSettingsPanel}
               endpoint={endpoint}
               developerOptionsEnabled={developerOptionsEnabled}
               developerOptionsEverEnabled={developerOptionsEverEnabled}
@@ -4884,12 +4887,7 @@ export default function App() {
               providerReasoningEndpoint={providerSnapshot.provider === "chatgpt" ? endpoint : undefined}
               providerReasoningLevel={apiConfig?.thinking_level || ""}
               onProviderReasoningActivated={() => refresh(endpoint)}
-              onOpenModelSettings={() => {
-                openSettingsSection("models");
-                const id = providerSnapshot.provider === "chatgpt" ? "account:chatgptOAuth.model" : "api:provider.model";
-                const entry = SETTINGS_SEARCH_ENTRIES.find(item => item.id === id);
-                if (entry) setSettingsSearchSelection({ entry, requestId: 1 });
-              }}
+              onOpenModelSettings={() => openSettingsSection("models", providerSnapshot.provider === "chatgpt" ? "subscription" : "api")}
               activeGoal={activeAgentGoal}
               onGoalChanged={upsertAgentGoal}
               goalEndpoint={endpoint}

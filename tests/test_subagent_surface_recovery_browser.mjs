@@ -212,6 +212,7 @@ async function waitFor(predicate, label) {
 const baselineModules = new Set([
   "src/App.tsx", "src/components/subagents/sub-agent-sidebar.tsx", "src/hooks/use-composer-draft.ts",
   "src/lib/api/sub-agents.ts", "src/lib/subagent-delegate.ts", "src/lib/subagent-state.ts",
+  ...(issue === "model-settings-entry" ? ["src/components/settings/settings-workspace.tsx"] : []),
   ...(["chat-links", "external-chat-link"].includes(issue) ? ["src/components/chat/chat-markdown.tsx", "src/components/sidebar/sidebar-menus.tsx", "src/hooks/use-chat-deep-links.ts"] : []),
   ...(issue === "composer-notification" ? ["src/components/chat/conversation-card.tsx", "src/components/ui/transient-failure-toast.tsx"] : []),
 ]);
@@ -257,11 +258,12 @@ try {
     page.on("console", (message) => {
       if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) console.error(message.text());
     });
-    await page.addInitScript(({ desktop, base, startupUrl, linkProjectPath, composerLinkFixture, noticeFixture, theme }) => {
+    await page.addInitScript(({ desktop, base, startupUrl, linkProjectPath, composerLinkFixture, noticeFixture, theme, palette }) => {
       localStorage.setItem("vrcforge_onboarded", "true");
       localStorage.setItem("vrcforge-locale", "en-US");
       localStorage.setItem("vrcforge_startup_animation", "false");
       if (theme) localStorage.setItem("vrcforge_theme", theme);
+      if (palette) localStorage.setItem("vrcforge_theme_customization", JSON.stringify({ palette }));
       if (!desktop) return;
       const callbacks = new Map();
       const listeners = new Map();
@@ -283,6 +285,7 @@ try {
           if (command === "start_backend") return { mode: "attached", started: true, endpoint: base, message: "fixture" };
           if (command === "take_pending_vsk_paths") return [];
           if (command === "plugin:deep-link|get_current") return startupUrl ? [startupUrl] : [];
+          if (command === "fetch_agent_memory_review") return { ok: true, runStatus: { state: "idle" }, candidates: [] };
           if (noticeFixture && command === "chatgpt_oauth_status") return {
             accounts: [{ id: "fixture-account", connected: true }], activeAccountId: "fixture-account", activeModel: "fixture",
           };
@@ -327,9 +330,9 @@ try {
           return (await fetch(base + path)).json();
         },
       };
-    }, { desktop, base, startupUrl, composerLinkFixture: issue === "chat-composer-link", noticeFixture: issue === "composer-notification",
+    }, { desktop, base, startupUrl, composerLinkFixture: issue === "chat-composer-link", noticeFixture: ["composer-notification", "model-settings-entry"].includes(issue),
       linkProjectPath: ["chat-links", "chat-composer-link", "app-tooltips"].includes(issue) ? chatC.projectPath : ["handoff-catalog", "sidebar"].includes(issue) ? chatA.projectPath : "",
-      theme: options.theme });
+      theme: options.theme, palette: options.palette });
     await page.route("**/*", async (route) => {
       const url = new URL(route.request().url());
       if (url.origin === origin || url.origin === base) return route.continue();
@@ -475,6 +478,29 @@ try {
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), done.task);
     assert.equal(await page.locator(".transient-failure-toast").count(), 0);
     await page.close();
+  }
+
+  if (issue === "model-settings-entry") {
+    for (const [provider, panel] of [["chatgpt", "account"], ["custom", "api"]]) {
+      bootstrap.apiConfig.provider = provider;
+      const page = await open(true, "", { palette: "sunset" });
+      const entry = page.getByRole("button", { name: /Change model, currently .*fixture/ });
+      await entry.click();
+      const providerPanel = page.locator(`[data-settings-panel="${panel}"]`);
+      await providerPanel.waitFor();
+      const outline = await providerPanel.evaluate(element => getComputedStyle(element).outlineStyle);
+      const screenshotDir = process.env.VRCFORGE_MODEL_SETTINGS_SCREENSHOT_DIR;
+      if (screenshotDir) {
+        await mkdir(screenshotDir, { recursive: true });
+        await page.screenshot({ path: resolve(screenshotDir, `composer-model-settings-${provider}.png`) });
+      }
+      assert.equal(outline, "none", `${provider}: the provider panel has no navigation outline`);
+      assert.equal(await page.locator("[data-settings-search-match]").count(), 0,
+        `${provider}: model navigation does not highlight a search result`);
+      await page.getByRole("button", { name: "Back to App" }).click();
+      await entry.waitFor();
+      await page.close();
+    }
   }
 
   if (issue === "app-tooltips") {
