@@ -93,7 +93,7 @@ export function RuntimeInfoRow({
 }) {
   return (
     <div
-      className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2 py-1 text-sm"
+      className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2 py-1.5 text-sm"
       data-app-tooltip={value ? `${label}: ${value}` : label}
     >
       <div className={cn("flex items-center justify-center", muted ? "text-muted-foreground/60" : "text-muted-foreground")}>{icon}</div>
@@ -231,7 +231,7 @@ export function RuntimeScheduleRow({ item }: { item: RuntimeScheduleItem }) {
 export function RuntimeDiffFileRow({ file }: { file: WorkspaceDiffSummary["files"][number] }) {
   const statusLabel = workspaceDiffStatusLabel(file.status);
   return (
-    <div className="grid min-w-0 grid-cols-[76px_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-1 py-1 text-xs hover:bg-muted/70">
+    <div className="grid min-w-0 grid-cols-[76px_minmax(0,1fr)_auto] items-center gap-2 px-1 py-2 text-xs hover:bg-muted/70">
       <span className="truncate text-muted-foreground" data-app-tooltip={file.status || statusLabel}>
         {statusLabel}
       </span>
@@ -267,7 +267,7 @@ function workspaceDiffStatusLabel(status?: string) {
 
 export function RuntimeFileReferenceRow({ file }: { file: RuntimeFileReference }) {
   return (
-    <div className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-1 py-1 text-xs hover:bg-muted/70">
+    <div className="grid min-w-0 grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2 px-1 py-2 text-xs hover:bg-muted/70">
       <FileText className="h-3.5 w-3.5 text-muted-foreground" />
       <span className="truncate font-mono" data-app-tooltip={file.path}>
         {file.path}
@@ -354,6 +354,7 @@ export function RuntimeSection({
   onToggle,
   className,
   contentClassName,
+  tone = "default",
   children,
   ...props
 }: HTMLAttributes<HTMLElement> & {
@@ -363,24 +364,29 @@ export function RuntimeSection({
   collapsed?: boolean;
   onToggle: () => void;
   contentClassName?: string;
+  tone?: "default" | "primary";
   children: ReactNode;
 }) {
   const titleId = useId();
   const contentId = useId();
+  const countId = useId();
   return (
     <section {...props} data-runtime-section aria-labelledby={titleId}
-      className={cn("overflow-hidden rounded-xl border border-border/80 bg-card shadow-panel", className)}>
+      className={cn("overflow-hidden rounded-xl border shadow-panel", tone === "primary" ? "border-primary/40 bg-primary/[0.03]" : "border-border/80 bg-card", className)}>
       <div className={cn("flex min-w-0 items-center", !collapsed && "border-b border-border/70")}>
         <h2 className="min-w-0 flex-1">
           <button type="button" aria-expanded={!collapsed} aria-controls={contentId} onClick={onToggle}
+            aria-labelledby={titleId} aria-describedby={count == null ? undefined : countId}
             className="flex min-h-10 w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
             <ChevronDown aria-hidden="true" className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out-quart", collapsed && "-rotate-90")} />
             <span id={titleId} className="min-w-0 truncate">{title}</span>
+            {count != null && <span id={countId} data-runtime-section-count className={cn(
+              "ml-auto inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-2xs font-medium tabular-nums",
+              tone === "primary" ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground",
+            )}>{count}</span>}
           </button>
         </h2>
-        {(action || count != null) && <div className="flex shrink-0 items-center gap-1 px-3 text-xs tabular-nums text-muted-foreground">
-          {action}{count}
-        </div>}
+        {action && <div className="flex shrink-0 items-center gap-1 pr-3 text-xs">{action}</div>}
       </div>
       <div id={contentId} hidden={collapsed} className={cn("px-3 py-2", contentClassName)}>{children}</div>
     </section>

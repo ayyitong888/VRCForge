@@ -1,4 +1,4 @@
-import { Bot, Box, Folder, ListChecks, Monitor, PlugZap, RefreshCw, Server, Wrench } from "lucide-react";
+import { Bot, Box, Folder, Monitor, PlugZap, RefreshCw, Server, Wrench } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -45,8 +45,8 @@ export function RightRuntimeSidebar({
   userAttachmentSources,
   onLocateUserAttachmentSource,
   onOpenUserAttachmentSource,
-  approvalsLoaded,
   pendingApprovals,
+  hasExternalPendingApprovals,
   approvalPanel,
   pendingItems = [],
   runtimeReview,
@@ -102,12 +102,8 @@ export function RightRuntimeSidebar({
     localizeHealthMessage,
     runtimeConnected ? t("workspace.online") : t("workspace.notLoaded"),
   );
-  const approvalStatus = !approvalsLoaded ? "unknown" : pendingApprovals > 0 ? "warning" : "ok";
-  const approvalValue = !approvalsLoaded
-    ? t("workspace.notLoaded")
-    : pendingApprovals > 0
-      ? t("workspace.pendingApprovals", { count: pendingApprovals })
-      : t("workspace.noPendingApprovals");
+  const listedApprovals = pendingItems.filter(item => item.kind === "approval").length;
+  const summaryCount = Math.max(pendingApprovals - listedApprovals, hasExternalPendingApprovals && pendingApprovals > 0 ? 1 : 0);
 
   return (
     <aside
@@ -136,7 +132,7 @@ export function RightRuntimeSidebar({
         <InlineAlert tone="error" className="mx-3 mt-2" data-unity-refresh-error>{unityRefreshError}</InlineAlert>
       ) : null}
       <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto space-y-3 p-3">
-        <RuntimePendingItems items={pendingItems} />
+        <RuntimePendingItems items={pendingItems} summaryCount={summaryCount} onOpenSummary={onOpenPendingApprovals} />
         {approvalPanel}
         {workspaceProjectType === "unity" ? (
           <CoreVersionNotice
@@ -166,20 +162,18 @@ export function RightRuntimeSidebar({
             userAttachmentSources={userAttachmentSources}
             onLocateUserAttachmentSource={onLocateUserAttachmentSource}
             onOpenUserAttachmentSource={onOpenUserAttachmentSource}
-            pendingApprovals={pendingApprovals}
             runtimeReview={runtimeReview}
             workspaceSummary={workspaceSummary}
             activeDesktopActions={activeDesktopActions}
             onTestAgentConnection={onTestAgentConnection}
             providerTestAttempted={providerTestAttempted}
-            onOpenPendingApprovals={onOpenPendingApprovals}
           />
         ) : (
           <>
             {subAgentPanel ? <div data-vrcforge-chat-sub-agents>{subAgentPanel}</div> : null}
             <AgentTodoPanel progress={agentProgress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
             <RuntimeSection title={t("workspace.environmentDetails")} collapsed={!environmentOpen}
-              onToggle={() => setEnvironmentOpen((current) => !current)}>
+              onToggle={() => setEnvironmentOpen((current) => !current)} contentClassName="divide-y divide-border/50">
                 <div data-vrcforge-status="project">
                   <RuntimeInfoRow
                     icon={<Folder className="h-4 w-4" />}
@@ -252,14 +246,6 @@ export function RightRuntimeSidebar({
                   </>
                 ) : null}
                 <RuntimeAttentionRows runtimeReview={runtimeReview} />
-                <button type="button" className="w-full text-left" data-vrcforge-status="approval" onClick={pendingApprovals > 0 ? onOpenPendingApprovals : undefined} disabled={pendingApprovals === 0}>
-                  <RuntimeInfoRow
-                    icon={<ListChecks className="h-4 w-4" />}
-                    label={t("workspace.pendingConfirmation")}
-                    value={approvalValue}
-                    suffix={<StatusDot status={approvalStatus} />}
-                  />
-                </button>
             </RuntimeSection>
           </>
         )}

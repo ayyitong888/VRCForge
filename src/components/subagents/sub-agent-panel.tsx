@@ -54,7 +54,7 @@ export function SubAgentPanel({
     <RuntimeSection title={title} collapsed={collapsed} onToggle={() => setCollapsed((value) => !value)}
       count={threads.length}>
       <button type="button" aria-label={`${title}, ${summary}`} onClick={onOpen}
-        className="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-h-10 w-full min-w-0 items-center gap-2 rounded-md px-1 py-1.5 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         data-vrcforge-open-subagent-surface>
         {marks.length ? <span className="flex shrink-0 -space-x-0.5">
           {marks.map(({ id }) => <SubAgentMark key={id} threadId={id} />)}

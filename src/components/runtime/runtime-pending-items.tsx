@@ -18,33 +18,50 @@ export type RuntimePendingItem = {
   onOpen: () => void;
 };
 
-export function RuntimePendingItems({ items }: { items: RuntimePendingItem[] }) {
+const rowClass = "flex h-12 w-full items-center gap-2 px-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+
+export function RuntimePendingItems({ items, summaryCount, onOpenSummary }: {
+  items: RuntimePendingItem[];
+  summaryCount: number;
+  onOpenSummary: () => void;
+}) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(true);
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
+  const count = items.length + summaryCount;
+  const collapsed = manualCollapsed ?? count === 0;
   return (
-    <RuntimeSection title={t("workspace.runtimePendingItems")} count={items.length}
-      collapsed={!open} onToggle={() => setOpen((current) => !current)} contentClassName="p-0">
+    <RuntimeSection title={t("workspace.runtimePendingItems")} count={count}
+      tone={count > 0 ? "primary" : "default"} collapsed={collapsed} onToggle={() => setManualCollapsed(!collapsed)} contentClassName="p-0">
       <ul className="app-scrollbar m-0 max-h-36 list-none overflow-y-auto overscroll-contain p-0" data-runtime-pending-list>
-        {!items.length ? <li className="px-3 py-2.5 text-xs text-muted-foreground">{t("workspace.noRuntimePendingItems")}</li> : null}
+        {!count ? <li className="px-3 py-2.5 text-xs text-muted-foreground">{t("workspace.noRuntimePendingItems")}</li> : null}
         {items.map((item) => {
           const { icon: Icon, label } = pendingKinds[item.kind];
           return (
             <li key={item.id}>
               <button type="button" onClick={item.onOpen}
-                data-vrcforge-status={item.kind !== "approval" ? "runtime-question" : undefined}
+                data-vrcforge-status={item.kind === "approval" ? "approval" : "runtime-question"}
                 data-runtime-pending-kind={item.kind}
-                className="flex h-12 w-full items-center gap-2 px-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className={rowClass}
                 data-app-tooltip={item.title}>
                 <Icon className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{item.title}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{t(label)} · {item.chatTitle}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {t(label)} · {item.chatTitle}
+                  </span>
                 </span>
               </button>
             </li>
           );
         })}
       </ul>
+      {summaryCount > 0 && <button type="button" className={rowClass} data-vrcforge-status="approval" onClick={onOpenSummary}>
+        <ShieldCheck className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{t("workspace.pendingConfirmation")}</span>
+          <span className="block truncate text-xs text-muted-foreground">{t("workspace.pendingApprovals", { count: summaryCount })}</span>
+        </span>
+      </button>}
     </RuntimeSection>
   );
 }

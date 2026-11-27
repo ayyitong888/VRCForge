@@ -7,7 +7,7 @@ import { formatCount } from "../../lib/utils";
 import type { AgentDesktopAction, AgentProgress, WorkspaceDiffSummary } from "../../lib/api";
 import type { ChatAttachment, ProjectType } from "../../lib/chat-types";
 import { runtimeAuthorizationLabelKey, runtimeAuthorizationMessageKey, type RuntimeAuthorizationStatus } from "../../lib/runtime-authorization-status";
-import { AgentTodoPanelEmbedded } from "./agent-todo-panel";
+import { AgentTodoPanelEmbedded, todoProgressCount } from "./agent-todo-panel";
 import { RuntimeAttentionRows, RuntimeDiffFileRow, RuntimeInfoRow, RuntimeSection, StatusDot, type RuntimeAttentionRowsProps } from "./runtime-sidebar-ui";
 import {
   Box,
@@ -39,18 +39,7 @@ const PROJECT_WORKBENCH_SECTIONS_KEY_GENERAL = `${PROJECT_WORKBENCH_SECTIONS_KEY
 const PROJECT_WORKBENCH_SECTIONS_KEY_UNITY = `${PROJECT_WORKBENCH_SECTIONS_KEY_PREFIX}_unity`;
 const MAX_WORKSPACE_FILE_LIST = 6;
 const MAX_WORKSPACE_ATTACHMENT_LIST = 6;
-const INITIAL_PROJECT_SECTIONS_UNITY: ProjectSectionState = {
-  todo: false,
-  desktopActions: false,
-  environment: false,
-  attachments: false,
-};
-const INITIAL_PROJECT_SECTIONS_GENERAL: ProjectSectionState = {
-  todo: true,
-  desktopActions: true,
-  environment: true,
-  attachments: false,
-};
+const ATTACHMENT_ACTION_CLASS = "rounded-md border border-border/80 bg-muted/35 px-2 py-0.5 text-2xs font-medium text-primary hover:bg-primary/10";
 
 const ACTION_STATUSES_RUNNING = new Set(["running", "claimed", "requested", "cancel_requested", "starting"]);
 const ACTION_STATUS_COMPLETED = new Set(["completed", "applied", "approved"]);
@@ -67,6 +56,14 @@ function isRunningDesktopAction(action: AgentDesktopAction): boolean {
 
 function workspaceSectionsKey(isUnityProject: boolean) {
   return isUnityProject ? PROJECT_WORKBENCH_SECTIONS_KEY_UNITY : PROJECT_WORKBENCH_SECTIONS_KEY_GENERAL;
+}
+
+function readSectionOverrides(key: string): Partial<ProjectSectionState> {
+  try {
+    return JSON.parse(window.localStorage.getItem(key) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
 }
 
 function splitWorkspaceFiles(files: WorkspaceDiffSummary["files"]) {
@@ -134,13 +131,11 @@ export function ProjectWorkbenchSections({
   userAttachmentSources,
   onLocateUserAttachmentSource,
   onOpenUserAttachmentSource,
-  pendingApprovals,
   runtimeReview,
   workspaceSummary,
   activeDesktopActions,
   onTestAgentConnection,
   providerTestAttempted,
-  onOpenPendingApprovals,
 }: {
   workspaceProjectLabel: string;
   projectType: ProjectType;
@@ -161,29 +156,18 @@ export function ProjectWorkbenchSections({
   userAttachmentSources: UserAttachmentSource[];
   onLocateUserAttachmentSource?: (source: UserAttachmentSource) => void;
   onOpenUserAttachmentSource?: (source: UserAttachmentSource) => void;
-  pendingApprovals: number;
   workspaceSummary: WorkspaceDiffSummary | null;
   activeDesktopActions: AgentDesktopAction[];
   onTestAgentConnection?: () => void | Promise<void>;
   providerTestAttempted: boolean;
-  onOpenPendingApprovals: () => void;
 } & RuntimeAttentionRowsProps) {
   const { t } = useTranslation();
   const isUnityProject = projectType === "unity";
-  const initialSections = isUnityProject ? INITIAL_PROJECT_SECTIONS_UNITY : INITIAL_PROJECT_SECTIONS_GENERAL;
   const sectionsStorageKey = workspaceSectionsKey(isUnityProject);
-  const [collapsedSections, setCollapsedSections] = useState<ProjectSectionState>(() => {
-    try {
-      const stored = window.localStorage.getItem(sectionsStorageKey);
-      if (!stored) {
-        return initialSections;
-      }
-      const restored = JSON.parse(stored) as Partial<ProjectSectionState>;
-      return { ...initialSections, ...restored };
-    } catch {
-      return initialSections;
-    }
-  });
+  const [sectionOverrides, setSectionOverrides] = useState(() => ({
+    [PROJECT_WORKBENCH_SECTIONS_KEY_GENERAL]: readSectionOverrides(PROJECT_WORKBENCH_SECTIONS_KEY_GENERAL),
+    [PROJECT_WORKBENCH_SECTIONS_KEY_UNITY]: readSectionOverrides(PROJECT_WORKBENCH_SECTIONS_KEY_UNITY),
+  }));
   const [unityEnvironmentExpanded, setUnityEnvironmentExpanded] = useState(false);
   const [showAllChangedFiles, setShowAllChangedFiles] = useState(false);
   const [showAllOutputFiles, setShowAllOutputFiles] = useState(false);
@@ -207,6 +191,13 @@ export function ProjectWorkbenchSections({
   const statusForDot =
     repoStatus === "changed" ? "warning" : repoStatus === "not_git" || repoStatus === "missing" || repoStatus === "error" ? "error" : "ok";
   const runningDesktopActions = (activeDesktopActions || []).filter(isRunningDesktopAction);
+  const collapsedSections: ProjectSectionState = {
+    todo: agentProgress.length === 0,
+    desktopActions: runningDesktopActions.length === 0,
+    environment: true,
+    attachments: false,
+    ...sectionOverrides[sectionsStorageKey],
+  };
   const showWorkspaceSummary = Boolean(repoSummary);
   const workspaceSectionTitle = isUnityProject ? t("workspace.environmentDetails") : (workspaceProjectLabel || t("workspace.workspace"));
 
@@ -222,45 +213,23 @@ export function ProjectWorkbenchSections({
     : workspaceOutputFiles;
 
   useEffect(() => {
-    const key = workspaceSectionsKey(isUnityProject);
-    const initial = isUnityProject ? INITIAL_PROJECT_SECTIONS_UNITY : INITIAL_PROJECT_SECTIONS_GENERAL;
-    try {
-      const stored = window.localStorage.getItem(key);
-      if (!stored) {
-        setCollapsedSections(initial);
-      } else {
-        const restored = JSON.parse(stored) as Partial<ProjectSectionState>;
-        setCollapsedSections({ ...initial, ...restored });
-      }
-    } catch {
-      setCollapsedSections(initial);
-    }
     setShowAllChangedFiles(false);
     setShowAllOutputFiles(false);
     setShowAllAttachmentSources(false);
   }, [isUnityProject]);
 
-  useEffect(() => {
-    window.localStorage.setItem(sectionsStorageKey, JSON.stringify(collapsedSections));
-  }, [collapsedSections, sectionsStorageKey]);
-
   const toggleSection = (section: keyof ProjectSectionState) => {
-    setCollapsedSections((current) => ({ ...current, [section]: !current[section] }));
+    const next = { ...sectionOverrides[sectionsStorageKey], [section]: !collapsedSections[section] };
+    setSectionOverrides(current => ({ ...current, [sectionsStorageKey]: next }));
+    try {
+      window.localStorage.setItem(sectionsStorageKey, JSON.stringify(next));
+    } catch {
+      // The current sidebar still remembers the user's choice.
+    }
   };
 
   return (
     <>
-      {pendingApprovals > 0 ? (
-        <button type="button" className="w-full rounded-xl border border-warning/30 bg-warning/10 px-3 text-left hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          data-vrcforge-status="approval" onClick={onOpenPendingApprovals}>
-          <RuntimeInfoRow
-            icon={<ListChecks className="h-4 w-4" />}
-            label={t("workspace.pendingConfirmation")}
-            value={t("workspace.pendingApprovals", { count: pendingApprovals })}
-            suffix={<StatusDot status="warning" />}
-          />
-        </button>
-      ) : null}
       <RuntimeAttentionRows runtimeReview={runtimeReview} />
       <RuntimeSection
         title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}
@@ -269,7 +238,7 @@ export function ProjectWorkbenchSections({
           toggleSection("todo");
           if (agentProgress[0]) onOpenTodo?.(agentProgress[0]);
         }}
-        count={<span className="text-xs tabular-nums text-muted-foreground">{formatCount(agentProgress.length)}</span>}
+        count={todoProgressCount(agentProgress)}
       >
         <div data-vrcforge-project-workbench-activity>
           {agentProgress.length ? (
@@ -283,24 +252,24 @@ export function ProjectWorkbenchSections({
       </RuntimeSection>
 
       {subAgentPanel ? <div data-vrcforge-project-sub-agents>{subAgentPanel}</div> : null}
-      {!isUnityProject ? (
+      {!isUnityProject || runningDesktopActions.length > 0 ? (
         <RuntimeSection
           title={t("workspace.desktopActions")}
           collapsed={Boolean(collapsedSections.desktopActions)}
           onToggle={() => toggleSection("desktopActions")}
-          count={runningDesktopActions.length > 0 ? <span className="text-xs tabular-nums text-muted-foreground">{formatCount(runningDesktopActions.length)}</span> : null}
+          count={formatCount(runningDesktopActions.length)}
         >
           <div className="text-xs" data-vrcforge-project-desktop-actions>
             {runningDesktopActions.length ? (
-              <div className="space-y-1 rounded-md border border-border bg-background/65 px-2 py-1.5">
+              <div className="divide-y divide-border/50">
                 {runningDesktopActions.slice(0, 4).map((action) => (
                   <div
                     key={action.actionId || action.id || `${action.action || action.provider || "desktop-action"}-${action.createdAt || ""}`}
-                    className="rounded border border-border/70 px-2 py-1 text-2xs text-muted-foreground"
+                    className="pb-1 text-2xs text-muted-foreground"
                   >
                     <RuntimeInfoRow
                       icon={<Monitor className="h-3.5 w-3.5" />}
-                      label={action.provider || t("workspace.desktopActionProviderUnknown")}
+                      label={action.appConsent || action.provider || t("workspace.desktopActionProviderUnknown")}
                       value={action.action || t("workspace.backgroundAction")}
                       suffix={<StatusDot status={desktopActionDot(action)} />}
                     />
@@ -321,12 +290,12 @@ export function ProjectWorkbenchSections({
         onToggle={() => isUnityProject ? setUnityEnvironmentExpanded((expanded) => !expanded) : toggleSection("environment")}
       >
         {!isUnityProject && !showWorkspaceSummary ? (
-          <div className="rounded-lg bg-muted/35 px-3 py-2.5 text-xs text-muted-foreground" data-vrcforge-project-environment>
+          <div className="py-1 text-xs text-muted-foreground" data-vrcforge-project-environment>
             {t("workspace.noWorkspaceSummary")}
           </div>
         ) : (
         <div>
-          <div data-vrcforge-project-environment>
+          <div className="divide-y divide-border/50" data-vrcforge-project-environment>
             {isUnityProject ? (
               <>
                 <div data-vrcforge-status="project">
@@ -423,9 +392,9 @@ export function ProjectWorkbenchSections({
                 </div>
                 <div className="mt-1 space-y-1">
                   {workspaceChangedFiles.length ? (
-                    <div className="rounded-md border border-border bg-background/65 px-2 py-1.5">
+                    <div>
                       <div className="text-xs font-medium text-muted-foreground">{t("workspace.changes")}</div>
-                      <div className="mt-1 space-y-1">
+                      <div className="mt-1 divide-y divide-border/50">
                         {visibleWorkspaceChangedFiles.map((file) => (
                           <RuntimeDiffFileRow key={`changed-${file.status}-${file.path}`} file={file} />
                         ))}
@@ -448,9 +417,9 @@ export function ProjectWorkbenchSections({
                     </div>
                   )}
                   {workspaceOutputFiles.length ? (
-                    <div className="rounded-md border border-border bg-background/65 px-2 py-1.5">
+                    <div>
                       <div className="text-xs font-medium text-muted-foreground">{t("workspace.outputs")}</div>
-                      <div className="mt-1 space-y-1">
+                      <div className="mt-1 divide-y divide-border/50">
                         {visibleWorkspaceOutputFiles.map((file) => (
                           <RuntimeDiffFileRow key={`outputs-${file.status}-${file.path}`} file={file} />
                         ))}
@@ -481,23 +450,23 @@ export function ProjectWorkbenchSections({
           title={t("workspace.sources")}
           collapsed={Boolean(collapsedSections.attachments)}
           onToggle={() => toggleSection("attachments")}
-          count={<span className="text-xs tabular-nums text-muted-foreground">{formatCount(attachmentCount)}</span>}
+          count={formatCount(attachmentCount)}
         >
-          <div className="space-y-2 text-xs">
+          <div className="divide-y divide-border/50 text-xs">
             {userAttachmentSources.length ? (
               <>
                 {visibleAttachmentSources.map((source) => (
-                  <div key={source.id} className="min-w-0 overflow-hidden rounded-md border border-border bg-background/65 px-2 py-1.5" data-vrcforge-user-attachment-source={source.id}>
+                  <div key={source.id} className="min-w-0 overflow-hidden px-1 py-2" data-vrcforge-user-attachment-source={source.id}>
                     <div className="break-words" data-app-tooltip={source.name || source.type || source.id}>
                       {source.name || source.type || source.id}
                     </div>
                     <div className="mt-0.5 text-muted-foreground">
-                    {formatAttachmentSize(source.size)} / {source.type || "-"}
+                      {formatAttachmentSize(source.size)} · {source.type || "-"}
                     </div>
                     {((onLocateUserAttachmentSource && source.messageId) || (onOpenUserAttachmentSource && source.attachment?.dataUrl && source.attachment.type.startsWith("image/"))) ? (
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {onLocateUserAttachmentSource && source.messageId ? <button type="button" className="rounded px-1.5 py-0.5 text-2xs text-primary hover:bg-muted" onClick={() => onLocateUserAttachmentSource(source)}>{t("workspace.locateAttachment")}</button> : null}
-                        {onOpenUserAttachmentSource && source.attachment?.dataUrl && source.attachment.type.startsWith("image/") ? <button type="button" className="rounded px-1.5 py-0.5 text-2xs text-primary hover:bg-muted" onClick={() => onOpenUserAttachmentSource(source)}>{t("workspace.openAttachment")}</button> : null}
+                        {onLocateUserAttachmentSource && source.messageId ? <button type="button" className={ATTACHMENT_ACTION_CLASS} onClick={() => onLocateUserAttachmentSource(source)}>{t("workspace.locateAttachment")}</button> : null}
+                        {onOpenUserAttachmentSource && source.attachment?.dataUrl && source.attachment.type.startsWith("image/") ? <button type="button" className={ATTACHMENT_ACTION_CLASS} onClick={() => onOpenUserAttachmentSource(source)}>{t("workspace.openAttachment")}</button> : null}
                       </div>
                     ) : null}
                   </div>

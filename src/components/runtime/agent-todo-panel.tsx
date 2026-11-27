@@ -75,16 +75,24 @@ function TodoItems({ progress, activeTodoIds, onOpenTodo }: TodoPanelProps) {
   );
 }
 
+export function todoProgressCount(progress: AgentProgress[]) {
+  if (!progress.length) return 0;
+  const completed = progress.filter(item => item.status?.trim().toLowerCase() === "completed").length;
+  return `${completed}/${progress.length}`;
+}
+
 export function AgentTodoPanel({ progress, activeTodoIds, onOpenTodo }: TodoPanelProps) {
   const { t } = useTranslation();
-  const [collapsed, setCollapsed] = useState(false);
-  if (!progress.length) return null;
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
+  const collapsed = manualCollapsed ?? progress.length === 0;
 
   return (
-    <RuntimeSection data-vrcforge-agent-todo title={t("workspace.todo")} count={progress.length}
-      collapsed={collapsed} onToggle={() => setCollapsed((current) => !current)}
+    <RuntimeSection data-vrcforge-agent-todo title={t("workspace.todo")} count={todoProgressCount(progress)}
+      collapsed={collapsed} onToggle={() => setManualCollapsed(!collapsed)}
       contentClassName="app-scrollbar max-h-72 overflow-y-auto">
-      <TodoItems progress={progress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
+      {progress.length
+        ? <TodoItems progress={progress} activeTodoIds={activeTodoIds} onOpenTodo={onOpenTodo} />
+        : <div className="py-1 text-xs text-muted-foreground">{t("workspace.noProgress")}</div>}
     </RuntimeSection>
   );
 }

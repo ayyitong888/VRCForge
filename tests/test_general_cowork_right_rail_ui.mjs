@@ -69,7 +69,7 @@ assert.doesNotMatch(sections, /\bcredential/i);
 // Background desktop actions only expose provider/action/status surface.
 assert.match(sections, /activeDesktopActions/);
 assert.match(sections, /runningDesktopActions/);
-assert.match(sections, /label=\{action\.provider \|\| t\("workspace\.desktopActionProviderUnknown"\)\}/);
+assert.match(sections, /label=\{action\.appConsent \|\| action\.provider \|\| t\("workspace\.desktopActionProviderUnknown"\)\}/);
 assert.match(sections, /value=\{action\.action \|\| t\("workspace\.backgroundAction"\)\}/);
 assert.match(sections, /t\("workspace\.noBackgroundActions"\)/);
 
@@ -82,7 +82,7 @@ assert.match(runtimeUi, /aria-expanded=\{!collapsed\} aria-controls=\{contentId\
 assert.match(runtimeUi, /id=\{contentId\} hidden=\{collapsed\}/);
 
 // Branch isolation uses two storage keys and the project type switch.
-assert.match(sections, /const key = workspaceSectionsKey\(isUnityProject\);/);
+assert.match(sections, /const sectionsStorageKey = workspaceSectionsKey\(isUnityProject\);/);
 assert.match(sections, /PROJECT_WORKBENCH_SECTIONS_KEY_GENERAL/);
 assert.match(sections, /PROJECT_WORKBENCH_SECTIONS_KEY_UNITY/);
 assert.match(sections, /isUnityProject \? t\("workspace\.todo"\) : t\("workspace\.progress"\)/);

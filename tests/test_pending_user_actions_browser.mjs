@@ -135,7 +135,7 @@ try {
     const header = page.getByRole("button", { name: "Todo", exact: true });
     await header.click();
     assert.equal(await header.getAttribute("aria-expanded"), "false");
-    assert.equal(await rows.count(), 0);
+    assert.equal(await rows.and(page.locator(":visible")).count(), 0);
     await header.click();
     assert.equal(await rows.count(), todos.length);
   }
