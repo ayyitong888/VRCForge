@@ -190,6 +190,7 @@ export function ChatWorkspace({
   providerLabel,
   model,
   providerReasoningEndpoint,
+  providerReasoningCredentialFingerprint,
   providerReasoningLevel,
   onProviderReasoningActivated,
   onOpenModelSettings,
@@ -308,6 +309,7 @@ export function ChatWorkspace({
   providerLabel: string;
   model: string;
   providerReasoningEndpoint?: string;
+  providerReasoningCredentialFingerprint?: string;
   providerReasoningLevel?: string;
   onProviderReasoningActivated?: () => void | Promise<void>;
   onOpenModelSettings?: () => void;
@@ -661,6 +663,7 @@ export function ChatWorkspace({
       providerLabel={providerLabel}
       model={model}
       providerReasoningEndpoint={providerReasoningEndpoint}
+      providerReasoningCredentialFingerprint={providerReasoningCredentialFingerprint}
       providerReasoningLevel={providerReasoningLevel}
       onProviderReasoningActivated={onProviderReasoningActivated}
       onOpenModelSettings={onOpenModelSettings}

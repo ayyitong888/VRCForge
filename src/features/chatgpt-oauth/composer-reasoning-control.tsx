@@ -4,28 +4,31 @@ import { Check, ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   activateChatGptOAuthModel,
-  fetchChatGptOAuthModels,
-  fetchChatGptOAuthStatus,
-  type ChatGptOAuthModel,
+  getCachedChatGptOAuthComposerCatalog,
+  loadChatGptOAuthComposerCatalog,
 } from "./api";
 
 export function ChatGptOAuthComposerReasoningControl({
   endpoint,
   model,
+  credentialFingerprint,
   thinkingLevel,
   disabled,
   onActivated,
 }: {
   endpoint: string;
   model: string;
+  credentialFingerprint: string;
   thinkingLevel: string;
   disabled: boolean;
   onActivated: () => void | Promise<void>;
 }) {
   const { t } = useTranslation();
-  const [levels, setLevels] = useState<NonNullable<ChatGptOAuthModel["supportedReasoningLevels"]>>([]);
-  const [accountId, setAccountId] = useState("");
-  const [loadState, setLoadState] = useState<"loading" | "ready" | "unavailable">("loading");
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof loadChatGptOAuthComposerCatalog>> | undefined>(
+    () => getCachedChatGptOAuthComposerCatalog(endpoint, credentialFingerprint),
+  );
+  const levels = catalog?.models.find(item => item.id === model)?.supportedReasoningLevels ?? [];
+  const loading = catalog === undefined;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [menuPosition, setMenuPosition] = useState<{ left: number; bottom: number } | null>(null);
@@ -59,44 +62,21 @@ export function ChatGptOAuthComposerReasoningControl({
   }, [disabled, saving]);
 
   useEffect(() => {
+    if (catalog !== undefined) return;
     const controller = new AbortController();
-    setLevels([]);
-    setAccountId("");
-    setLoadState("loading");
-    setError("");
-    setMenuPosition(null);
-    void (async () => {
-      try {
-        const status = await fetchChatGptOAuthStatus(endpoint, controller.signal);
-        const activeAccountId = status.activeAccountId || "";
-        if (!activeAccountId || status.activeModel !== model) {
-          setLoadState("unavailable");
-          return;
-        }
-        const account = status.accounts.find((item) => item.id === activeAccountId && item.connected);
-        if (!account) {
-          setLoadState("unavailable");
-          return;
-        }
-        const result = await fetchChatGptOAuthModels(endpoint, activeAccountId, controller.signal);
-        if (controller.signal.aborted) return;
-        const selectedModel = result.models.find((item) => item.id === model);
-        const supported = selectedModel?.supportedReasoningLevels ?? [];
-        setAccountId(activeAccountId);
-        setLevels(supported);
-        setLoadState(supported.length ? "ready" : "unavailable");
-      } catch {
-        if (!controller.signal.aborted) setLoadState("unavailable");
-      }
-    })();
+    const complete = (result: Awaited<ReturnType<typeof loadChatGptOAuthComposerCatalog>>) => {
+      if (!controller.signal.aborted) setCatalog(result);
+    };
+    void loadChatGptOAuthComposerCatalog(endpoint, model, credentialFingerprint, controller.signal)
+      .then(complete, () => complete(null));
     return () => controller.abort();
-  }, [endpoint, model]);
+  }, [catalog, credentialFingerprint, endpoint, model]);
 
-  if (loadState === "unavailable") return null;
+  if (!loading && !levels.length) return null;
 
   const selectedSupported = levels.some((item) => item.effort === thinkingLevel);
   const value = selectedSupported ? thinkingLevel : "";
-  const locked = disabled || saving || loadState === "loading";
+  const locked = disabled || saving || loading;
   const openMenu = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect || locked) return;
@@ -120,6 +100,7 @@ export function ChatGptOAuthComposerReasoningControl({
     }
   };
   const changeLevel = async (nextLevel: string) => {
+    const accountId = catalog?.accountId;
     if (!accountId || !nextLevel || nextLevel === value || !levels.some((item) => item.effort === nextLevel) || saving || disabled) return;
     setSaving(true);
     setError("");
@@ -152,7 +133,7 @@ export function ChatGptOAuthComposerReasoningControl({
         }}
         data-app-tooltip={error || t("provider.reasoningNextTurnHint")}
       >
-        <span>{value ? t(`provider.reasoning_${value}`, value) : t(loadState === "loading" ? "chatgptOAuth.reasoningLoading" : "chatgptOAuth.reasoningSelect")}</span>
+        <span>{value ? t(`provider.reasoning_${value}`, value) : t(loading ? "chatgptOAuth.reasoningLoading" : "chatgptOAuth.reasoningSelect")}</span>
         <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground/75" />
       </button>
       {menuPosition ? createPortal(

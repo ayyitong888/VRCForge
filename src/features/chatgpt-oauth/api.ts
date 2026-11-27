@@ -31,6 +31,31 @@ export type ChatGptOAuthLogoutResult = {
   revoked: boolean;
 };
 
+type ComposerCatalog = ChatGptOAuthModels & { accountId: string };
+let composerCatalog: (ComposerCatalog & { endpoint: string; credentialFingerprint: string }) | undefined;
+
+export function getCachedChatGptOAuthComposerCatalog(endpoint: string, credentialFingerprint: string) {
+  return credentialFingerprint && composerCatalog?.endpoint === endpoint
+    && composerCatalog.credentialFingerprint === credentialFingerprint ? composerCatalog : undefined;
+}
+
+export async function loadChatGptOAuthComposerCatalog(
+  endpoint: string,
+  model: string,
+  credentialFingerprint: string,
+  signal: AbortSignal,
+): Promise<ComposerCatalog | null> {
+  const status = await fetchChatGptOAuthStatus(endpoint, signal);
+  const accountId = status.activeAccountId;
+  if (!accountId || status.activeModel !== model || !status.accounts.some(account => account.id === accountId && account.connected)) {
+    return null;
+  }
+  const { models } = await fetchChatGptOAuthModels(endpoint, accountId, signal);
+  const catalog = { accountId, models };
+  if (credentialFingerprint && !signal.aborted) composerCatalog = { ...catalog, endpoint, credentialFingerprint };
+  return catalog;
+}
+
 export async function fetchChatGptOAuthStatus(
   endpoint: string,
   signal?: AbortSignal,
@@ -90,17 +115,18 @@ export async function logoutChatGptOAuthAccount(
   endpoint: string,
   accountId: string,
 ): Promise<ChatGptOAuthLogoutResult> {
-  if (hasTauriInternals()) {
-    return invokeTauriWithAbort("chatgpt_oauth_logout", {
+  const result = hasTauriInternals()
+    ? await invokeTauriWithAbort<ChatGptOAuthLogoutResult>("chatgpt_oauth_logout", {
       request: { accountId, timeoutMs: 15000 },
+    })
+    : await requestJson<ChatGptOAuthLogoutResult>(`${endpoint}/api/chatgpt/logout`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account_id: accountId }),
+      timeoutMs: 15000,
     });
-  }
-  return requestJson<ChatGptOAuthLogoutResult>(`${endpoint}/api/chatgpt/logout`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account_id: accountId }),
-    timeoutMs: 15000,
-  });
+  if (composerCatalog?.endpoint === endpoint && composerCatalog.accountId === accountId) composerCatalog = undefined;
+  return result;
 }
 
 export async function fetchChatGptOAuthModels(
@@ -108,18 +134,21 @@ export async function fetchChatGptOAuthModels(
   accountId: string,
   signal?: AbortSignal,
 ): Promise<ChatGptOAuthModels> {
-  if (hasTauriInternals()) {
-    return invokeTauriWithAbort("chatgpt_oauth_models", {
+  const result = hasTauriInternals()
+    ? await invokeTauriWithAbort<ChatGptOAuthModels>("chatgpt_oauth_models", {
       request: { accountId, timeoutMs: 30000 },
-    }, signal);
+    }, signal)
+    : await requestJson<ChatGptOAuthModels>(`${endpoint}/api/chatgpt/models`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account_id: accountId }),
+      signal,
+      timeoutMs: 30000,
+    });
+  if (!signal?.aborted && composerCatalog?.endpoint === endpoint && composerCatalog.accountId === accountId) {
+    composerCatalog = { ...composerCatalog, models: result.models };
   }
-  return requestJson<ChatGptOAuthModels>(`${endpoint}/api/chatgpt/models`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account_id: accountId }),
-    signal,
-    timeoutMs: 30000,
-  });
+  return result;
 }
 
 export async function activateChatGptOAuthModel(

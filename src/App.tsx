@@ -4885,6 +4885,7 @@ export default function App() {
               providerLabel={providerSnapshot.providerLabel}
               model={providerSnapshot.model}
               providerReasoningEndpoint={providerSnapshot.provider === "chatgpt" ? endpoint : undefined}
+              providerReasoningCredentialFingerprint={apiConfig?.credentialFingerprint}
               providerReasoningLevel={apiConfig?.thinking_level || ""}
               onProviderReasoningActivated={() => refresh(endpoint)}
               onOpenModelSettings={() => openSettingsSection("models", providerSnapshot.provider === "chatgpt" ? "subscription" : "api")}

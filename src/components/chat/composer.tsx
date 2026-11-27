@@ -85,6 +85,7 @@ export function Composer({
   providerLabel,
   model,
   providerReasoningEndpoint,
+  providerReasoningCredentialFingerprint = "",
   providerReasoningLevel,
   onProviderReasoningActivated,
   onOpenModelSettings,
@@ -129,6 +130,7 @@ export function Composer({
   providerLabel?: string;
   model?: string;
   providerReasoningEndpoint?: string;
+  providerReasoningCredentialFingerprint?: string;
   providerReasoningLevel?: string;
   onProviderReasoningActivated?: () => void | Promise<void>;
   onOpenModelSettings?: () => void;
@@ -637,8 +639,10 @@ export function Composer({
               ) : <span className="min-w-0 truncate text-sm text-muted-foreground">{providerModelLabel}</span>}
               {providerReasoningEndpoint && onProviderReasoningActivated ? (
                 <ChatGptOAuthComposerReasoningControl
+                  key={JSON.stringify([providerReasoningEndpoint, providerReasoningCredentialFingerprint, model])}
                   endpoint={providerReasoningEndpoint}
                   model={model || ""}
+                  credentialFingerprint={providerReasoningCredentialFingerprint}
                   thinkingLevel={providerReasoningLevel || ""}
                   disabled={editing}
                   onActivated={onProviderReasoningActivated}

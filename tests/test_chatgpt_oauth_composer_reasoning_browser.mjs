@@ -24,16 +24,19 @@ const fixtureSource = `
   function Fixture() {
     const [level, setLevel] = useState("");
     const [draft, setDraft] = useState("");
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [credentialFingerprint, setCredentialFingerprint] = useState("account-a-fingerprint");
+    window.setCredentialFingerprint = setCredentialFingerprint;
     const [updatePrompt, setUpdatePrompt] = useState(null);
     window.deliverStartupUpdate = () => setUpdatePrompt({ source: "startup", result: { status: "update_available" } });
     return <main className="relative flex h-screen flex-col overflow-hidden">
       <div className="flex-1" data-fixture-outside><button data-set-ultra onClick={() => setLevel("ultra")}>ultra fixture</button></div>
-      <Composer input={draft} setInput={setDraft} onOpenModelSettings={() => { window.openedModelSettings=true; }} sending={true} queueAllowed={true}
+      {settingsOpen ? <button type="button" onClick={() => setSettingsOpen(false)}>Back to chat</button> : <Composer input={draft} setInput={setDraft} onOpenModelSettings={() => setSettingsOpen(true)} sending={true} queueAllowed={true}
         onSubmit={() => {}} onSwitchMode={() => {}} providerLabel="ChatGPT" model="gpt-6.1-sol"
-        providerReasoningEndpoint={location.origin} providerReasoningLevel={level} onProviderReasoningActivated={async () => {
+        providerReasoningEndpoint={location.origin} providerReasoningCredentialFingerprint={credentialFingerprint} providerReasoningLevel={level} onProviderReasoningActivated={async () => {
           const status = await fetch('/api/chatgpt/status').then(r => r.json());
           setLevel(status.activeThinkingLevel);
-        }} />
+        }} />}
       <AppUpdatePopup prompt={updatePrompt} automaticCheckEnabled onAutomaticCheckEnabledChange={() => {}} onDismiss={() => setUpdatePrompt(null)} />
     </main>;
   }
@@ -50,12 +53,18 @@ const bundle = await build({
 
 const activations = [];
 let activeLevel = "";
+let activeAccountId = "oauth-a";
+let catalogRequests = 0;
+let statusRequests = 0;
 const server = createServer((req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (req.url === "/api/chatgpt/status" && req.method === "GET") {
-    res.end(JSON.stringify({ accounts: [{ id: "oauth-a", label: "OAuth", email: "", connected: true }], pending: false, error: "", activeAccountId: "oauth-a", activeModel: "gpt-6.1-sol", activeThinkingLevel: activeLevel }));
+    statusRequests += 1;
+    res.end(JSON.stringify({ accounts: [{ id: activeAccountId, label: "OAuth", email: "", connected: true }], pending: false, error: "", activeAccountId, activeModel: "gpt-6.1-sol", activeThinkingLevel: activeLevel }));
   } else if (req.url === "/api/chatgpt/models" && req.method === "POST") {
-    res.end(JSON.stringify({ models: [{ id: "gpt-6.1-sol", name: "GPT 6.1 Sol", supportedReasoningLevels: [{ effort: "low" }, { effort: "high" }, { effort: "ultra" }], defaultReasoningLevel: "high" }] }));
+    catalogRequests += 1;
+    const efforts = activeAccountId === "oauth-a" ? ["low", "high", "ultra"] : ["low", "high"];
+    res.end(JSON.stringify({ models: [{ id: "gpt-6.1-sol", name: "GPT 6.1 Sol", supportedReasoningLevels: efforts.map(effort => ({ effort })), defaultReasoningLevel: "high" }] }));
   } else if (req.url === "/api/chatgpt/activate" && req.method === "POST") {
     let body = "";
     req.on("data", (chunk) => { body += chunk; });
@@ -97,8 +106,12 @@ try {
   assert.match(await trigger.getAttribute("data-app-tooltip"), /next model request/);
   const draft=page.getByRole("textbox").first();
   await draft.fill("unsent draft");
-  await page.getByRole("button",{name:"Change model, currently ChatGPT · gpt-6.1-sol"}).click();
-  assert.ok(await page.evaluate(()=>window.openedModelSettings));
+  const openModelSettings = page.getByRole("button",{name:"Change model, currently ChatGPT · gpt-6.1-sol"});
+  await openModelSettings.click();
+  assert.equal(await trigger.count(), 0, "settings unmounts the chat input");
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  assert.equal(await trigger.isDisabled(), false, "returning to chat immediately reuses reasoning options");
+  assert.deepEqual({ statusRequests, catalogRequests }, { statusRequests: 1, catalogRequests: 1 });
   assert.equal(await draft.inputValue(),"unsent draft");
   assert.match(await trigger.getAttribute("class"), /border-0/);
   assert.match(await trigger.getAttribute("class"), /bg-transparent/);
@@ -120,6 +133,10 @@ try {
   await wait(() => activations.length === 1, "selected level activated through existing API");
   assert.deepEqual(activations[0], { account_id: "oauth-a", model: "gpt-6.1-sol", thinking_level: "high" });
   await wait(async () => (await trigger.getAttribute("data-reasoning-value")) === "high", "refreshed composer shows active level");
+  await openModelSettings.click();
+  await page.getByRole("button", { name: "Back to chat" }).click();
+  assert.equal(await trigger.getAttribute("data-reasoning-value"), "high", "saved effort is displayed immediately after returning");
+  assert.deepEqual({ statusRequests, catalogRequests }, { statusRequests: 2, catalogRequests: 1 });
   await trigger.click();
   assert.equal(await menu.getByRole("menuitemradio", { checked: true }).innerText(), "High");
   await page.locator("[data-fixture-outside]").click();
@@ -142,7 +159,16 @@ try {
   await page.keyboard.press("Enter");
   assert.equal(await update.count(), 0, "keyboard input acts on the update dialog");
   assert.equal(activations.length, 1, "the open menu cannot change a model setting after the modal takes focus");
-  console.log("ChatGPT OAuth composer reasoning: no silent default, server levels displayed, selected level activated and reflected");
+  activeAccountId = "oauth-b";
+  await page.evaluate(() => window.setCredentialFingerprint("account-b-fingerprint"));
+  await wait(() => catalogRequests === 2, "new account fetches its own catalog for the same model");
+  await trigger.click();
+  await menu.waitFor();
+  assert.equal(await menu.getByRole("menuitemradio", { name: "Ultra" }).count(), 0, "old account options are not reused");
+  await menu.getByRole("menuitemradio", { name: "Low" }).click();
+  await wait(() => activations.length === 2, "changed account accepts explicit effort selection");
+  assert.equal(activations[1].account_id, "oauth-b");
+  console.log("ChatGPT OAuth composer reasoning: cached on return, preserved saved effort, isolated account catalogs and explicit activation");
 } finally {
   if (browser) await browser.close();
   await new Promise((resolve) => server.close(resolve));
