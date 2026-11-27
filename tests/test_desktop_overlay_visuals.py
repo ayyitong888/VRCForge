@@ -1,4 +1,8 @@
-from PIL import Image, ImageDraw
+import re
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageColor, ImageDraw
 
 from desktop_overlay_visuals import (
     premultiplied_bgra,
@@ -101,3 +105,88 @@ def test_edge_glow_fades_inward_with_antialiased_corners():
     assert 39 <= edge <= 42
     assert edge > halfway > inner == 0
     assert glow.getpixel((0, 0))[3] == 0
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+@pytest.mark.parametrize("name", ["default", "ocean", "violet", "sakura", "forest", "sunset"])
+def test_native_preset_matches_the_web_theme(mode, name):
+    css = (Path(__file__).resolve().parents[1] / "src" / "theme.css").read_text(encoding="utf-8")
+
+    def tokens(selector):
+        block = css.split(selector + " {", 1)[1].split("}", 1)[0]
+        return dict(re.findall(r"--([a-z-]+):\s*([^;]+);", block))
+
+    expected = tokens(":root")
+    if mode == "dark":
+        expected.update(tokens('html[data-theme="dark"],\n  .dark'))
+    if name != "default":
+        selector = f'[data-vrcforge-palette="{name}"]'
+        expected.update(tokens("html" + selector))
+        if mode == "dark":
+            expected.update(tokens("html.dark" + selector))
+    palette = resolve_desktop_overlay_palette(mode, appearance={"palette": name})
+    for css_name, attribute in {
+        "primary": "accent", "primary-foreground": "primary_foreground", "card": "surface", "border": "border",
+        "muted": "muted_surface", "foreground": "text", "muted-foreground": "muted_text", "warning": "warning",
+        "success": "success", "destructive": "destructive", "destructive-foreground": "destructive_foreground",
+    }.items():
+        color = ImageColor.getrgb(f"hsl({','.join(expected[css_name].split())})")
+        assert getattr(palette, attribute) == pytest.approx(color, abs=1), css_name
+    accent = "#{:02x}{:02x}{:02x}".format(*palette.accent)
+    assert resolve_desktop_overlay_palette(mode, accent) == palette
+    other_mode = "dark" if mode == "light" else "light"
+    assert resolve_desktop_overlay_palette(other_mode, accent).surface == resolve_desktop_overlay_palette(
+        other_mode, appearance={"palette": name},
+    ).surface
+
+
+@pytest.fixture
+def label_colors(monkeypatch):
+    original = ImageDraw.ImageDraw.text
+    labels = {}
+
+    def draw_text(draw, xy, label, *args, **kwargs):
+        labels[label] = kwargs.get("fill")
+        return original(draw, xy, label, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw_text)
+    return labels
+
+
+@pytest.mark.parametrize("mode,card,text,border,muted_surface", [
+    ("light", "#fffaf4", "#30251f", "#e5d1bc", "#f3e6d9"),
+    ("dark", "#2d2119", "#f7eadf", "#5b4637", "#413227"),
+])
+def test_custom_palette_renders_card_buttons_and_text(label_colors, mode, card, text, border, muted_surface):
+    palette = resolve_desktop_overlay_palette(mode, appearance={
+        "palette": "custom", "accent": "#14b8a6", "background": "#e6d1be", "card": card,
+        "foreground": text, "border": border, "mutedSurface": muted_surface,
+        "warning": "#edb35f", "success": "#64bf8d", "destructive": "#bd4057",
+        "primaryForeground": "#141414", "muted": "#957768", "radius": 6,
+    })
+    assert (palette.warning, palette.success, palette.destructive, palette.muted_text, palette.radius) == (
+        (237, 179, 95), (100, 191, 141), (189, 64, 87), (149, 119, 104), 6,
+    )
+    geometry = resolve_desktop_overlay_geometry(monitor_rect=(0, 0, 900, 500), state="waiting_for_user")
+    image = render_overlay_pill(geometry, palette, state="waiting_for_user")
+    assert palette.surface == ImageColor.getrgb(card)
+    assert palette.text == ImageColor.getrgb(text)
+    assert palette.border == ImageColor.getrgb(border)
+    assert label_colors["Continue Ctrl+Shift+Enter"] == (20, 20, 20, 255)
+    x, y, width, height = geometry.stop
+    assert image.getpixel((x + width // 2, y + height - 4))[:3] == pytest.approx(ImageColor.getrgb(muted_surface), abs=2)
+    assert image.getpixel((x + width // 2, y + height - 1))[:3] == pytest.approx(ImageColor.getrgb(border), abs=8)
+
+
+@pytest.mark.parametrize("name,accent", [("ocean", None), ("sakura", None), ("sunset", None), ("forest", None), ("custom", "#39ff14")])
+def test_bright_dark_buttons_use_readable_dark_text(label_colors, name, accent):
+    palette = resolve_desktop_overlay_palette("dark", accent, {"palette": name})
+    geometry = resolve_desktop_overlay_geometry(monitor_rect=(0, 0, 900, 500), state="waiting_for_user")
+    render_overlay_pill(geometry, palette, state="waiting_for_user")
+    ink = label_colors["Continue Ctrl+Shift+Enter"][:3]
+
+    def luminance(rgb):
+        return sum(weight * (channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4)
+                   for weight, channel in zip((0.2126, 0.7152, 0.0722), (value / 255 for value in rgb)))
+
+    assert (luminance(palette.accent) + 0.05) / (luminance(ink) + 0.05) >= 4.5

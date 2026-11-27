@@ -13,6 +13,8 @@ from typing import Any, Callable
 
 from desktop_overlay_visuals import (
     DesktopOverlayGeometry,
+    load_managed_theme_appearance,
+    managed_theme_appearance_path,
     parse_overlay_accent,
     premultiplied_bgra,
     render_overlay_glow,
@@ -224,6 +226,7 @@ class WindowsDesktopActivityOverlay:
     HOTKEY_ID = 0x5646
     CONFIRM_HOTKEY_ID = 0x5648
     PULSE_TIMER_ID = 0x5647
+    MANAGED_THEME_TIMER_ID = 0x5649
     SPI_GETCLIENTAREAANIMATION = 0x1042
     WDA_EXCLUDEFROMCAPTURE = 0x00000011
     MONITOR_DEFAULTTONEAREST = 2
@@ -278,6 +281,10 @@ class WindowsDesktopActivityOverlay:
         self._hotkey_available = False
         self._confirm_hotkey_available = False
         self._accent_custom = False
+        self._managed_theme_path = None
+        self._managed_appearance: dict[str, Any] = {}
+        self._managed_signature: tuple[int, int, int] | None = None
+        self._managed_timer_id = 0
         self._class_name = f"VRCForgeDesktopOverlay_{os.getpid()}_{id(self)}"
         self._wnd_proc_callback = _WNDPROC(self._wnd_proc)
         self._win_event_callback = _WINEVENTPROC(self._on_window_event)
@@ -414,6 +421,7 @@ class WindowsDesktopActivityOverlay:
         theme: str = "light",
         accent: str = "",
         appearance: dict[str, str | float] | None = None,
+        lock_appearance: bool = False,
         confirm_callback: Callable[[], None] | None = None,
         open_app_callback: Callable[[], None] | None = None,
         app_name: str = "",
@@ -433,8 +441,11 @@ class WindowsDesktopActivityOverlay:
             self._state_since = time.monotonic()
             self._dismissed = False
             self._hovered = None
-            self._accent_custom = parse_overlay_accent(accent) is not None
-            self._palette = resolve_desktop_overlay_palette(theme, accent=accent, appearance=appearance)
+            self._managed_theme_path = None if lock_appearance else managed_theme_appearance_path()
+            self._managed_appearance = {}
+            self._managed_signature = None
+            initial_appearance = {**(self._read_changed_appearance() or {}), **(appearance or {})}
+            self._apply_appearance(initial_appearance, theme=theme, accent=accent)
             self._error = ""
             self._ready.clear()
             if self._thread is not None and self._thread.is_alive():
@@ -485,6 +496,36 @@ class WindowsDesktopActivityOverlay:
     def _refresh(self) -> None:
         if self._banner_hwnd:
             self.user32.PostMessageW(self._banner_hwnd, self.WM_REFRESH_PILL, 0, 0)
+
+    def _read_changed_appearance(self) -> dict[str, Any] | None:
+        path = self._managed_theme_path
+        if path is None:
+            return None
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        if signature == self._managed_signature:
+            return None
+        appearance = load_managed_theme_appearance(path.parent.parent)
+        if not appearance:
+            return None
+        self._managed_signature = signature
+        if appearance == self._managed_appearance:
+            return None
+        self._managed_appearance = appearance
+        return appearance
+
+    def _apply_appearance(self, appearance: dict[str, Any], *, theme: str = "light", accent: str = "") -> None:
+        selected_theme = str(appearance.get("theme") or theme)
+        selected_accent = str(appearance.get("accent") or accent)
+        self._accent_custom = appearance.get("palette") == "custom" or (
+            not appearance.get("palette") and parse_overlay_accent(selected_accent) is not None
+        )
+        self._palette = resolve_desktop_overlay_palette(
+            selected_theme, accent=selected_accent, appearance=appearance,
+        )
 
     def hide(self) -> None:
         with self._lock:
@@ -676,6 +717,9 @@ class WindowsDesktopActivityOverlay:
                 elif button is not None:
                     self._request_cancel()
                 return 0
+            if message == self.WM_TIMER and int(wparam) == self._managed_timer_id:
+                self._render_activity(theme_change_only=True)
+                return 0
             if message == self.WM_TIMER and int(wparam) == int(self._timer_id):
                 with self._lock:
                     self._render_frame()
@@ -832,6 +876,9 @@ class WindowsDesktopActivityOverlay:
 
     def _dismiss(self) -> None:
         self._sync_timer(None)
+        if self._managed_timer_id:
+            self.user32.KillTimer(self._banner_hwnd, self._managed_timer_id)
+            self._managed_timer_id = 0
         self._sync_hotkeys(stop=False, confirm=False)
         self._unwatch_target()
         for hwnd in self._windows:
@@ -914,9 +961,14 @@ class WindowsDesktopActivityOverlay:
         except (DesktopOverlayError, OSError) as exc:
             _LOG.warning("Could not update the Computer Use target position: %s", exc)
 
-    def _render_activity(self) -> None:
+    def _render_activity(self, *, theme_change_only: bool = False) -> None:
         with self._lock:
             if self._dismissed:
+                return
+            appearance = self._read_changed_appearance()
+            if appearance is not None:
+                self._apply_appearance(appearance)
+            elif theme_change_only:
                 return
             geometry = self._display_geometry()
             accent = self._palette.accent
@@ -944,6 +996,11 @@ class WindowsDesktopActivityOverlay:
             else:
                 self._watch_target()
             self._sync_hotkeys(stop=not terminal, confirm=self._state == "waiting_for_user" and self._confirm_callback is not None)
+            if self._managed_theme_path is not None and not self._managed_timer_id:
+                self._managed_timer_id = int(self.user32.SetTimer(self._banner_hwnd, self.MANAGED_THEME_TIMER_ID, 500, None) or 0)
+            elif self._managed_theme_path is None and self._managed_timer_id:
+                self.user32.KillTimer(self._banner_hwnd, self._managed_timer_id)
+                self._managed_timer_id = 0
             if not self._render_frame(pill_dirty=True):
                 return
             if not self._visible or geometry != old_geometry:
@@ -997,6 +1054,8 @@ class WindowsDesktopActivityOverlay:
             self._unwatch_target()
             if self._timer_id and self._banner_hwnd:
                 self.user32.KillTimer(self._banner_hwnd, self._timer_id)
+            if self._managed_timer_id and self._banner_hwnd:
+                self.user32.KillTimer(self._banner_hwnd, self._managed_timer_id)
             if self._hotkey_available and self._banner_hwnd:
                 self.user32.UnregisterHotKey(self._banner_hwnd, self.HOTKEY_ID)
             if self._confirm_hotkey_available and self._banner_hwnd:
@@ -1018,6 +1077,7 @@ class WindowsDesktopActivityOverlay:
             self._timer_interval = 0
             self._geometry = None
             self._timer_id = 0
+            self._managed_timer_id = 0
             self._hotkey_available = False
             self._confirm_hotkey_available = False
             if registered:

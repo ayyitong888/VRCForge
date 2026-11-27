@@ -14,7 +14,8 @@ from desktop_executor import DesktopActionCancelled, DesktopExecutorError
 from desktop_worker import DesktopActionBrokerError
 
 
-def test_overlay_theme_tokens_are_validated_and_scoped_to_the_runtime_turn(tmp_path):
+def test_overlay_theme_tokens_are_validated_and_scoped_to_the_runtime_turn(tmp_path, monkeypatch):
+    monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
     service = _enabled_gateway(tmp_path).desktop
     params = {
         "_computerUseVisualTheme": "dark",
@@ -23,9 +24,58 @@ def test_overlay_theme_tokens_are_validated_and_scoped_to_the_runtime_turn(tmp_p
     }
     with service.runtime_turn_context(params):
         context = service._runtime_computer_use_context
-        assert (context.visual_theme, context.visual_accent, context.visual_appearance) == (
-            "dark", "#eeccdd", {"card": "#112233", "border": "#456789", "radius": 14},
-        )
+        assert context.visual_appearance == {
+            "theme": "dark", "accent": "#eeccdd", "card": "#112233", "border": "#456789", "radius": 14,
+        }
+    assert context.visual_appearance == {}
+
+
+def test_managed_appearance_merges_turn_overrides_and_updates_unity_confirmation(tmp_path, monkeypatch):
+    service = _enabled_gateway(tmp_path).desktop
+    theme_dir = tmp_path / "theme"
+    theme_dir.mkdir(exist_ok=True)
+    snapshot = theme_dir / "active-appearance.json"
+    stored = {
+        "theme": "dark", "palette": "custom", "background": "#2a1f19", "accent": "#14b8a6",
+        "card": "#30251f", "border": "#554433", "mutedSurface": "#4e3c32", "foreground": "#fff6ee",
+        "muted": "#b29a8c", "primaryForeground": "#101010", "warning": "#e49f45", "success": "#7fc6a4",
+        "destructive": "#ed738f", "destructiveForeground": "#221011", "radius": 6,
+    }
+    snapshot.write_text(json.dumps(stored), encoding="utf-8")
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path))
+    context = service._runtime_computer_use_context
+    with service.runtime_turn_context({"_computerUseVisualTheme": "", "_computerUseVisualAccent": ""}):
+        assert context.visual_appearance == stored
+
+    calls = []
+
+    class Overlay:
+        def show(self, _cancel, _detail, **kwargs):
+            calls.append(kwargs)
+
+        def hide(self):
+            pass
+
+    monkeypatch.setattr("desktop_computer_use_service.WindowsDesktopActivityOverlay", Overlay)
+    monkeypatch.setattr(service._worker, "status", lambda: {"nativeOverlay": True})
+    monkeypatch.setattr(service, "computer_use_turn_active", lambda: True)
+    with service.runtime_turn_context({
+        "_computerUseVisualTheme": "light", "_computerUseVisualAccent": "#abc",
+        "_computerUseVisualAppearance": {"palette": "forest", "border": "#234", "radius": 0, "muted": ""},
+    }):
+        overrides = {"theme": "light", "accent": "#aabbcc", "palette": "forest", "border": "#223344", "radius": 0}
+        assert context.visual_appearance == {**stored, **overrides}
+        request, _ = service._turn_desktop_request({"params": {"operation": "window_state", "_visualAccent": "#ffffff"}})
+        assert request["params"] == {
+            "operation": "window_state", "_visualTheme": "light", "_visualAccent": "#aabbcc", "_visualAppearance": overrides,
+        }
+        newer = {**stored, "card": "#decdbb", "muted": "#635546"}
+        snapshot.write_text(json.dumps(newer), encoding="utf-8")
+        service.show_unity_desktop_confirmation("theme", "Confirm input", lambda _: None)
+        try:
+            assert calls[0]["appearance"] == {**newer, **overrides}
+        finally:
+            assert service.dismiss_unity_desktop_confirmation("theme")
     assert context.visual_appearance == {}
 
 

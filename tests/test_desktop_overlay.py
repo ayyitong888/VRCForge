@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 import threading
 import time
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from desktop_overlay import _activity_frame
+from desktop_overlay_visuals import load_managed_theme_appearance
 
 
 def test_native_overlay_uses_one_layered_bitmap_per_window() -> None:
@@ -36,6 +38,70 @@ def test_overlay_frames_cover_all_states_and_respect_reduced_motion() -> None:
     assert _activity_frame("error", 0, True, False) == (0.18, 1, 32)
     assert _activity_frame("error", 0.4, True, False)[:2] == (0, 1)
     assert _activity_frame("error", 3.7, True, False) == (0, 0, None)
+
+
+def test_managed_appearance_does_not_read_the_implicit_windows_profile(tmp_path, monkeypatch):
+    profile = tmp_path / "VRCForge"
+    theme = profile / "theme"
+    theme.mkdir(parents=True)
+    appearance = {"theme": "dark", "palette": "sakura"}
+    (theme / "active-appearance.json").write_text(json.dumps(appearance), encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
+    assert load_managed_theme_appearance() == {}
+    assert load_managed_theme_appearance(profile) == appearance
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(profile))
+    assert load_managed_theme_appearance() == appearance
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native overlay requires Win32")
+def test_visible_static_overlay_updates_theme_and_keeps_explicitly_locked_appearance(tmp_path, monkeypatch):
+    from desktop_overlay import WindowsDesktopActivityOverlay
+
+    theme = tmp_path / "theme"
+    theme.mkdir()
+    snapshot = theme / "active-appearance.json"
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(tmp_path))
+
+    def save(**appearance):
+        pending = theme / "appearance.tmp"
+        pending.write_text(json.dumps(appearance), encoding="utf-8")
+        pending.replace(snapshot)
+
+    def settled(predicate):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.02)
+        assert predicate()
+
+    save(theme="light", palette="ocean", accent="#147c93", card="#f3fbfb")
+    overlay = WindowsDesktopActivityOverlay()
+    monkeypatch.setattr(overlay, "_client_animations_enabled", lambda: False)
+    try:
+        overlay.show(lambda: None, appearance={"accent": "#aabbcc"})
+        assert overlay.diagnostics()["accent"] == "#aabbcc"
+        overlay.update(state="running")
+        settled(lambda: overlay._timer_id == 0 and overlay._managed_timer_id != 0)
+        windows = tuple(overlay._windows)
+        save(theme="dark", palette="custom", accent="#14b8a6", card="#32221b", primaryForeground="#141414")
+        settled(lambda: overlay.diagnostics()["accent"] == "#14b8a6")
+        assert overlay.diagnostics()["theme"] == "dark"
+        assert overlay.diagnostics()["visible"]
+        assert overlay._palette.surface == (50, 34, 27)
+        assert overlay._palette.primary_foreground == (20, 20, 20)
+        assert tuple(overlay._windows) == windows
+        assert overlay._timer_id == 0
+
+        overlay.show(lambda: None, appearance={"theme": "light", "accent": "#be2775"}, lock_appearance=True)
+        save(theme="dark", palette="sunset", accent="#ffa74c")
+        overlay.update(state="waiting_for_user")
+        assert overlay._managed_timer_id == 0
+        assert overlay.diagnostics()["accent"] == "#be2775"
+    finally:
+        overlay.hide()
+    assert overlay._managed_timer_id == 0
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Window enumeration uses the Win32 callback ABI")

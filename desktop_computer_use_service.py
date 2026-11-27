@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterator
 from agent_browser_service import BrowserService
 from desktop_executor import DesktopActionCancelled, DesktopController, DesktopExecutorError
 from desktop_overlay import DesktopOverlayError, WindowsDesktopActivityOverlay
+from desktop_overlay_visuals import load_managed_theme_appearance
 from desktop_operations import (
     DESKTOP_INTERACTIVE_OPERATIONS,
     DESKTOP_REPLAY_SAFE_OPERATIONS,
@@ -196,7 +197,17 @@ class DesktopComputerUseService:
     def normalize_visual_appearance(cls, value: Any) -> dict[str, str | float]:
         source = _ensure_dict(value)
         result: dict[str, str | float] = {}
-        for key in ("card", "border", "foreground", "muted"):
+        for key, choices in (
+            ("theme", {"light", "dark"}),
+            ("palette", {"default", "ocean", "violet", "sakura", "forest", "sunset", "custom"}),
+        ):
+            value_text = str(source.get(key) or "").strip().lower()
+            if value_text in choices:
+                result[key] = value_text
+        for key in (
+            "background", "accent", "primaryForeground", "card", "border", "mutedSurface", "foreground",
+            "muted", "warning", "success", "destructive", "destructiveForeground",
+        ):
             color = cls.normalize_visual_accent(source.get(key))
             if color:
                 result[key] = color
@@ -218,9 +229,8 @@ class DesktopComputerUseService:
             "enabled": bool(getattr(context, "enabled", False)),
             "unity_scope": bool(getattr(context, "unity_scope", False)),
             "user_instruction": str(getattr(context, "user_instruction", "")),
-            "visual_theme": str(getattr(context, "visual_theme", "light")),
-            "visual_accent": str(getattr(context, "visual_accent", "")),
             "visual_appearance": getattr(context, "visual_appearance", {}),
+            "visual_overrides": getattr(context, "visual_overrides", {}),
             "session_id": str(getattr(context, "session_id", "")),
             "turn_id": str(getattr(context, "turn_id", "")),
             "client_turn_id": str(getattr(context, "client_turn_id", "")),
@@ -263,10 +273,13 @@ class DesktopComputerUseService:
         context.browser_adult_confirmed = browser_adult_confirmed
         context.browser_click_target = browser_click_target
         context.browser_click_approved = browser_click_approved
-        visual_theme = str(params.get("_computerUseVisualTheme") or "light").strip().lower()
-        context.visual_theme = visual_theme if visual_theme in {"light", "dark"} else "light"
-        context.visual_accent = self.normalize_visual_accent(params.get("_computerUseVisualAccent"))
-        context.visual_appearance = self.normalize_visual_appearance(params.get("_computerUseVisualAppearance"))
+        managed = self.normalize_visual_appearance(load_managed_theme_appearance())
+        explicit = self.normalize_visual_appearance(params.get("_computerUseVisualAppearance"))
+        scalar_overrides = self.normalize_visual_appearance({
+            "theme": params.get("_computerUseVisualTheme"), "accent": params.get("_computerUseVisualAccent"),
+        })
+        context.visual_overrides = {**explicit, **scalar_overrides}
+        context.visual_appearance = {**managed, **context.visual_overrides}
         context.session_id = str(params.get("session_id") or params.get("sessionId") or "")
         context.turn_id = ""
         context.client_turn_id = str(params.get("client_turn_id") or params.get("clientTurnId") or "")
@@ -916,9 +929,11 @@ class DesktopComputerUseService:
             )
         action_params = {key: value for key, value in _ensure_dict(request_params.get("params")).items()
                          if isinstance(key, str) and not key.startswith("_")}
-        action_params["_visualTheme"] = str(getattr(context, "visual_theme", "light"))
-        action_params["_visualAccent"] = str(getattr(context, "visual_accent", ""))
-        action_params["_visualAppearance"] = dict(getattr(context, "visual_appearance", {}))
+        appearance = getattr(context, "visual_appearance", {})
+        action_params["_visualTheme"] = appearance.get("theme", "light")
+        action_params["_visualAccent"] = appearance.get("accent", "")
+        # The worker reads the current snapshot when the overlay actually opens.
+        action_params["_visualAppearance"] = dict(getattr(context, "visual_overrides", {}))
         request_params["params"] = action_params
         return request_params, turn_id
 
@@ -952,10 +967,14 @@ class DesktopComputerUseService:
                 decide(approved)
 
         try:
-            overlay.show(lambda: choose(False), detail, theme=getattr(context, "visual_theme", "light"),
-                         accent=getattr(context, "visual_accent", ""),
-                         appearance=getattr(context, "visual_appearance", {}),
-                         confirm_callback=lambda: choose(True), app_name="Unity Editor", target_hwnd=target_hwnd)
+            appearance = {
+                **self.normalize_visual_appearance(load_managed_theme_appearance()),
+                **getattr(context, "visual_overrides", {}),
+            }
+            overlay.show(
+                lambda: choose(False), detail, appearance=appearance,
+                confirm_callback=lambda: choose(True), app_name="Unity Editor", target_hwnd=target_hwnd,
+            )
         except (DesktopOverlayError, OSError):
             # The App's existing approval surface still owns the pending decision.
             overlay.hide()

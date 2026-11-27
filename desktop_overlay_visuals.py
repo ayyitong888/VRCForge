@@ -1,7 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import colorsys
+import json
+import os
+from dataclasses import dataclass, replace
 from functools import lru_cache
+from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -22,6 +27,9 @@ class DesktopOverlayPalette:
     success: Rgb = (22, 163, 74)
     destructive: Rgb = (185, 44, 65)
     banner_alpha: int = 242
+    primary_foreground: Rgb | None = None
+    muted_surface: Rgb | None = None
+    destructive_foreground: Rgb | None = None
 
     @property
     def glow_peak_alpha(self) -> int:
@@ -107,23 +115,125 @@ def parse_overlay_accent(value: str) -> Rgb | None:
         return None
 
 
+def _hsl(h: float, s: float, l: float) -> Rgb:
+    r, g, b = colorsys.hls_to_rgb(h / 360, l / 100, s / 100)
+    return int(r * 255 + 0.5), int(g * 255 + 0.5), int(b * 255 + 0.5)
+
+
+# Presets inherit the mode's foregrounds and semantic status colors, as in src/theme.css.
+_DEFAULT_PALETTES = {
+    "light": DesktopOverlayPalette(
+        "light", _hsl(221, 83, 53), _hsl(0, 0, 100), _hsl(220, 13, 91),
+        _hsl(223, 26, 13), _hsl(220, 12, 42), 12,
+        primary_foreground=(255, 255, 255), muted_surface=_hsl(220, 14, 96),
+        warning=_hsl(28, 79, 30), success=_hsl(158, 75, 27), destructive=_hsl(349, 74, 44),
+        destructive_foreground=(255, 255, 255),
+    ),
+    "dark": DesktopOverlayPalette(
+        "dark", _hsl(221, 83, 62), _hsl(229, 22, 13), _hsl(224, 16, 26),
+        _hsl(220, 35, 96), _hsl(220, 14, 70), 12,
+        primary_foreground=(255, 255, 255), muted_surface=_hsl(226, 18, 18),
+        warning=_hsl(39, 91, 68), success=_hsl(156, 61, 62), destructive=_hsl(350, 83, 62),
+        destructive_foreground=_hsl(228, 24, 9),
+    ),
+}
+_DESKTOP_PALETTES = {
+    "default": _DEFAULT_PALETTES,
+    "ocean": {
+        "light": replace(_DEFAULT_PALETTES["light"], accent=_hsl(190, 90, 36), surface=_hsl(190, 60, 99),
+                         border=_hsl(190, 28, 86), muted_surface=_hsl(192, 35, 94)),
+        "dark": replace(_DEFAULT_PALETTES["dark"], accent=_hsl(188, 86, 53), surface=_hsl(200, 31, 12),
+                        border=_hsl(196, 24, 25), muted_surface=_hsl(198, 27, 17), primary_foreground=_hsl(202, 34, 8)),
+    },
+    "violet": {
+        "light": replace(_DEFAULT_PALETTES["light"], accent=_hsl(263, 70, 52), surface=_hsl(260, 60, 99),
+                         border=_hsl(260, 25, 87), muted_surface=_hsl(260, 30, 94)),
+        "dark": replace(_DEFAULT_PALETTES["dark"], accent=_hsl(265, 86, 70), surface=_hsl(262, 25, 13),
+                        border=_hsl(262, 21, 27), muted_surface=_hsl(262, 22, 18), primary_foreground=_hsl(262, 27, 9)),
+    },
+    "sakura": {
+        "light": replace(_DEFAULT_PALETTES["light"], accent=_hsl(336, 74, 47), surface=_hsl(345, 70, 99),
+                         border=_hsl(342, 28, 87), muted_surface=_hsl(345, 35, 94)),
+        "dark": replace(_DEFAULT_PALETTES["dark"], accent=_hsl(336, 88, 68), surface=_hsl(338, 24, 13),
+                        border=_hsl(338, 22, 27), muted_surface=_hsl(340, 22, 18), primary_foreground=_hsl(338, 27, 9)),
+    },
+    "forest": {
+        "light": replace(_DEFAULT_PALETTES["light"], accent=_hsl(156, 72, 32), surface=_hsl(148, 55, 99),
+                         border=_hsl(150, 24, 85), muted_surface=_hsl(148, 25, 94)),
+        "dark": replace(_DEFAULT_PALETTES["dark"], accent=_hsl(151, 66, 54), surface=_hsl(154, 24, 12),
+                        border=_hsl(151, 21, 25), muted_surface=_hsl(154, 22, 17), primary_foreground=_hsl(154, 27, 8)),
+    },
+    "sunset": {
+        "light": replace(_DEFAULT_PALETTES["light"], accent=_hsl(22, 88, 48), surface=_hsl(35, 80, 99),
+                         border=_hsl(32, 32, 84), muted_surface=_hsl(35, 40, 93)),
+        "dark": replace(_DEFAULT_PALETTES["dark"], accent=_hsl(32, 95, 60), surface=_hsl(25, 27, 12),
+                        border=_hsl(27, 23, 26), muted_surface=_hsl(25, 24, 17), primary_foreground=_hsl(24, 31, 8)),
+    },
+}
+
+
+def managed_theme_appearance_path(user_data_dir: Path | str | None = None) -> Path | None:
+    root = user_data_dir if user_data_dir is not None else os.environ.get("VRCFORGE_USER_DATA_DIR", "").strip()
+    return Path(root) / "theme" / "active-appearance.json" if root else None
+
+
+def load_managed_theme_appearance(user_data_dir: Path | str | None = None) -> dict[str, Any]:
+    path = managed_theme_appearance_path(user_data_dir)
+    if path is None:
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def resolve_desktop_overlay_palette(
     theme: str,
     accent: str | None = None,
-    appearance: dict[str, str | float] | None = None,
+    appearance: dict[str, Any] | None = None,
 ) -> DesktopOverlayPalette:
-    dark = str(theme).strip().lower() == "dark"
+    mode = "dark" if str(theme).strip().lower() == "dark" else "light"
     appearance = appearance if isinstance(appearance, dict) else {}
+    name = str(appearance.get("palette") or "").strip().lower()
+    accent_rgb = parse_overlay_accent(accent or appearance.get("accent", ""))
+    if name not in _DESKTOP_PALETTES and accent_rgb and not any(appearance.get(key) for key in ("card", "border")):
+        name = next((name for name, variants in _DESKTOP_PALETTES.items()
+                     if any(preset.accent == accent_rgb for preset in variants.values())), name)
+    base = _DESKTOP_PALETTES.get(name, _DEFAULT_PALETTES)[mode]
+    if not appearance and accent_rgb is None:
+        # Keep the overlay-only defaults for standalone callers without an App snapshot.
+        if mode == "dark":
+            base = replace(base, accent=(110, 158, 255), surface=(26, 31, 41), border=(50, 59, 75),
+                           text=(240, 242, 247), muted_text=(153, 165, 182), primary_foreground=None)
+        else:
+            base = replace(base, accent=(37, 99, 235), border=(226, 232, 240), text=(15, 23, 42), muted_text=(100, 116, 139))
+
+    foreground = base.primary_foreground if accent_rgb is None or accent_rgb == base.accent else None
     radius = appearance.get("radius")
-    return DesktopOverlayPalette(
-        theme="dark" if dark else "light",
-        accent=parse_overlay_accent(accent or "") or ((110, 158, 255) if dark else (37, 99, 235)),
-        surface=parse_overlay_accent(appearance.get("card", "")) or ((26, 31, 41) if dark else (255, 255, 255)),
-        border=parse_overlay_accent(appearance.get("border", "")) or ((50, 59, 75) if dark else (226, 232, 240)),
-        text=parse_overlay_accent(appearance.get("foreground", "")) or ((240, 242, 247) if dark else (15, 23, 42)),
-        muted_text=parse_overlay_accent(appearance.get("muted", "")) or ((153, 165, 182) if dark else (100, 116, 139)),
-        radius=float(radius) if type(radius) in {int, float} and 0 <= radius <= 24 else 12,
+    return replace(
+        base,
+        accent=accent_rgb or base.accent,
+        surface=parse_overlay_accent(appearance.get("card", "")) or base.surface,
+        border=parse_overlay_accent(appearance.get("border", "")) or base.border,
+        text=parse_overlay_accent(appearance.get("foreground", "")) or base.text,
+        muted_text=parse_overlay_accent(appearance.get("muted", "")) or base.muted_text,
+        radius=float(radius) if type(radius) in {int, float} and 0 <= radius <= 24 else base.radius,
+        primary_foreground=parse_overlay_accent(appearance.get("primaryForeground", "")) or foreground,
+        muted_surface=parse_overlay_accent(appearance.get("mutedSurface", "")) or base.muted_surface,
+        warning=parse_overlay_accent(appearance.get("warning", "")) or base.warning,
+        success=parse_overlay_accent(appearance.get("success", "")) or base.success,
+        destructive=parse_overlay_accent(appearance.get("destructive", "")) or base.destructive,
+        destructive_foreground=parse_overlay_accent(appearance.get("destructiveForeground", "")) or base.destructive_foreground,
     )
+
+
+def _contrasting_foreground(rgb: Rgb) -> Rgb:
+    channels = (value / 255 for value in rgb)
+    red, green, blue = (channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+                        for channel in channels)
+    luminance = red * 0.2126 + green * 0.7152 + blue * 0.0722
+    return (255, 255, 255) if 1.05 / (luminance + 0.05) >= (luminance + 0.05) / 0.05 else (0, 0, 0)
 
 
 def resolve_desktop_overlay_geometry(
@@ -313,12 +423,19 @@ def render_overlay_pill(
         x1, y1, x2, y2 = box(rect)
         destructive = hovered == kind and kind == "stop"
         primary = kind in {"approve", "open_app"}
-        fill = palette.destructive if destructive else palette.accent if primary else palette.border
-        foreground = palette.text
-        if primary or destructive:
-            luminance = sum(value * weight for value, weight in zip(fill, (0.2126, 0.7152, 0.0722)))
-            foreground = (12, 17, 25) if luminance > 160 else (255, 255, 255)
-        draw.rounded_rectangle((x1, y1, x2, y2), radius=dip(6), fill=(*fill, 255))
+        outline = None
+        if destructive:
+            fill = palette.destructive
+            foreground = palette.destructive_foreground or _contrasting_foreground(fill)
+        elif primary:
+            fill = palette.accent
+            foreground = palette.primary_foreground or _contrasting_foreground(fill)
+        else:
+            fill = palette.muted_surface or palette.border
+            foreground = palette.text
+            outline = (*palette.border, 255)
+        draw.rounded_rectangle((x1, y1, x2, y2), radius=dip(6), fill=(*fill, 255),
+                               outline=outline, width=max(1, dip(1)))
         extent = dip(7) if icon else 0
         gap = dip(4) if icon else 0
         label = _fit(caption, label_font, x2 - x1 - extent - gap - dip(8))
