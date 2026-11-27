@@ -4115,6 +4115,7 @@ export default function App() {
         : []);
     }
     clearSelectionMenu();
+    document.querySelector<HTMLTextAreaElement>("[data-chat-composer-dock] textarea:enabled")?.focus();
   }
 
   async function openSelectionInSubAgent(text: string) {
@@ -5163,7 +5164,7 @@ export default function App() {
         onConfirmDeleteChat={deleteChatPermanently}
       />
 
-      <TextEditContextMenu />
+      <TextEditContextMenu onQuoteSelection={addSelectionToComposer} />
 
       <CheckpointQuotaNotice
         endpoint={endpoint}

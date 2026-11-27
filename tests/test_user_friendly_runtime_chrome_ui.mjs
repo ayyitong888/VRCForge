@@ -20,7 +20,7 @@ assert.ok(app.includes('import { TextEditContextMenu } from "./components/common
 assert.ok(app.includes("const rightSidebarVisible = sidebarsVisible && activeView === \"chat\";"));
 assert.match(app, /const rightGridTrack = rightSidebarVisible && !rightSidebarCollapsed\s*\?/);
 assert.ok(app.includes("{rightSidebarVisible && !rightSidebarCollapsed ? ("), "The right splitter and status rail must render only in chat");
-assert.ok(app.includes("<TextEditContextMenu />"));
+assert.ok(app.includes("<TextEditContextMenu onQuoteSelection={addSelectionToComposer} />"));
 assert.ok(!app.includes('window.addEventListener("contextmenu", handler)'), "App must not blanket-disable input context menus");
 
 for (const key of ["contextMenu.cut", "contextMenu.copy", "contextMenu.paste", "contextMenu.selectAll"]) {

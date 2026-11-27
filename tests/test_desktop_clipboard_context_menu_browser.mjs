@@ -13,6 +13,7 @@ const fixture = `
   import { Composer } from "./src/components/chat/composer";
   import { SupportFeedbackPanel } from "./src/components/settings/support-feedback-panel";
   import { OutputBlock } from "./src/components/ui/output-block";
+  import { selectedTextAttachment } from "./src/lib/conversation-utils";
   await i18n.use(initReactI18next).init({ lng: "en-US", resources: { "en-US": { translation: en } } });
   const probe = window.probe = { webReads: 0, webWrites: 0, native: [], attached: [] };
   const clipboard = navigator.clipboard;
@@ -62,11 +63,17 @@ const fixture = `
   }
   function Fixture() {
     const [input, setInput] = useState("Original draft");
-    return <><TextEditContextMenu /><Composer input={input} setInput={setInput} attachments={[]}
+    const [quotes, setQuotes] = useState([]);
+    return <><TextEditContextMenu onQuoteSelection={(text) => {
+      setQuotes(current => [...current, selectedTextAttachment(text)]);
+      window.getSelection()?.removeAllRanges();
+      document.querySelector("[data-vrcforge-composer-dropzone] textarea")?.focus();
+    }} /><Composer input={input} setInput={setInput} attachments={quotes}
       sending={false} onSubmit={() => {}} onSwitchMode={() => {}}
       onAttachFiles={files => probe.attached.push(...files.map(file => [file.name, file.type]))} />
       <input aria-label="Editable field" defaultValue="Sample value" />
       <div data-chat-quote-content>Chat selection</div>
+      <div data-chat-quote-content><span data-chat-selection-excluded>Excluded text</span></div>
       <pre><code>Code selection</code></pre>
       <OutputBlock label="Diagnostic output" value="Output selection" />
       <button type="button">Ordinary button</button>
@@ -163,7 +170,7 @@ try {
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
 
-  for (const text of ["Chat selection", "Code selection", "Output selection"]) {
+  async function openSelectedMenu(text) {
     const surface = page.getByText(text, { exact: true });
     const position = await surface.evaluate(element => {
       const selection = window.getSelection();
@@ -173,12 +180,23 @@ try {
       return { x: textRect.left - rect.left + 5, y: textRect.top - rect.top + textRect.height / 2 };
     });
     await surface.click({ button: "right", position });
+  }
+  for (const text of ["Chat selection", "Code selection", "Output selection"]) {
+    await openSelectedMenu(text);
     await menu.getByText("Copy", { exact: true }).waitFor();
-    assert.equal(await menu.getByRole("button").count(), 1);
+    assert.equal(await menu.getByRole("button").count(), text === "Chat selection" ? 2 : 1);
     await menu.getByText("Copy", { exact: true }).click();
     await menu.waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(() => window.readClipboard()), text);
   }
+  await openSelectedMenu("Excluded text");
+  assert.equal(await menu.count(), 0);
+  await openSelectedMenu("Chat selection");
+  await menu.getByRole("button", { name: "Quote in composer" }).click();
+  await menu.waitFor({ state: "hidden" });
+  await page.locator("[data-composer-selected-text-chip]").waitFor();
+  await page.waitForFunction(() => document.activeElement?.matches("[data-vrcforge-composer-dropzone] textarea"));
+  assert.equal(await page.evaluate(() => window.readClipboard()), "Output selection");
   await page.evaluate(() => window.getSelection().removeAllRanges());
   for (const surface of [page.getByRole("button", { name: "Ordinary button" }), page.locator("[data-empty-surface]")]) {
     await surface.click({ button: "right" });

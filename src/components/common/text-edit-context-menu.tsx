@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { conversationQuoteFromSelection } from "../../lib/chat-selection-quote";
 
 type TextField = HTMLInputElement | HTMLTextAreaElement;
 
@@ -10,7 +11,7 @@ type MenuState = {
   y: number;
 } & (
   | { kind: "field"; target: TextField }
-  | { kind: "selection"; target: Element; text: string }
+  | { kind: "selection"; target: Element; text: string; quote?: string }
 );
 
 const TEXT_INPUT_TYPES = new Set([
@@ -59,7 +60,7 @@ async function writeClipboard(value: string, target?: TextField): Promise<boolea
   return document.execCommand("copy");
 }
 
-export function TextEditContextMenu() {
+export function TextEditContextMenu({ onQuoteSelection }: { onQuoteSelection?: (text: string) => void }) {
   const { t } = useTranslation();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -78,11 +79,17 @@ export function TextEditContextMenu() {
       if (target instanceof Element
         && !target.closest("button, [role='button'], [data-chat-selection-excluded]")
         && target.closest("[data-chat-quote-content], pre, code, .select-text")
-        && selection && !selection.isCollapsed
+        && selection && selection.rangeCount === 1 && !selection.isCollapsed
         && selection.getRangeAt(0).intersectsNode(target)) {
         const text = selection.toString();
         if (text.trim()) {
-          setMenu({ ...position, kind: "selection", target, text });
+          const range = selection.getRangeAt(0);
+          const quoteRoot = target.closest("[data-chat-quote-content]");
+          const quote = quoteRoot?.contains(range.commonAncestorContainer)
+            && !Array.from(quoteRoot.querySelectorAll("[data-chat-selection-excluded]")).some(node => range.intersectsNode(node))
+            ? conversationQuoteFromSelection(selection)?.text
+            : undefined;
+          setMenu({ ...position, kind: "selection", target, text, quote });
           return;
         }
       }
@@ -134,6 +141,7 @@ export function TextEditContextMenu() {
   }
 
   const target = menu.kind === "field" ? menu.target : null;
+  const quote = menu.kind === "selection" ? menu.quote : undefined;
   const { start, end } = target ? selectionRange(target) : { start: 0, end: 0 };
   const hasSelection = menu.kind === "selection" || end > start;
   const mutable = target && !target.disabled && !target.readOnly;
@@ -211,6 +219,14 @@ export function TextEditContextMenu() {
       <button type="button" className={itemClass} disabled={!hasSelection} onClick={() => void copy()}>
         <span>{t("contextMenu.copy")}</span><span className="text-xs text-muted-foreground">Ctrl+C</span>
       </button>
+      {quote && onQuoteSelection && (
+        <button type="button" className={itemClass} onClick={() => {
+          close();
+          onQuoteSelection(quote);
+        }}>
+          {t("contextMenu.quoteToComposer")}
+        </button>
+      )}
       {target && <>
         <button type="button" className={itemClass} disabled={!mutable} onClick={() => void paste()}>
           <span>{t("contextMenu.paste")}</span><span className="text-xs text-muted-foreground">Ctrl+V</span>

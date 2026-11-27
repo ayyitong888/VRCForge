@@ -830,7 +830,9 @@ export function ChatWorkspace({
           ref={historyScrollRef}
           className="app-scrollbar h-full overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
           data-chat-history-scroll
-          onMouseUp={readOnlyHistory || sessionReadOnly ? undefined : onConversationMouseUp}
+          onMouseUp={readOnlyHistory || sessionReadOnly ? undefined : event => {
+            if (event.button === 0) onConversationMouseUp();
+          }}
           onScroll={(event) => onConversationScroll(event.currentTarget)}
           onWheel={(event) => {
             if (event.deltaY < 0 && event.currentTarget.scrollTop === 0) onConversationScroll(event.currentTarget, true);
