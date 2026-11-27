@@ -127,10 +127,10 @@ assert.ok(!overlay.includes('"h-1.5 flex-1 rounded-full transition-colors"'));
 assert.ok(!overlay.includes("total: 68"));
 assert.ok(!overlay.includes("/ 68"));
 
-assert.ok(languageGate.includes('role="dialog"'));
-assert.ok(languageGate.includes('aria-modal="true"'));
+assert.match(languageGate, /<ModalShell open canDismiss=\{false\} closeOnBackdrop=\{false\}/);
+assert.match(overlay, /<ModalShell open canDismiss=\{false\} closeOnBackdrop=\{false\}/);
 assert.ok(languageGate.includes("SUPPORTED_LOCALES.map"));
-assert.ok(languageGate.includes('data-vrcforge-onboarding-language-gate="true"'));
+assert.match(languageGate, /"data-vrcforge-onboarding-language-gate": "true"/);
 assert.ok(languageGate.includes("data-vrcforge-onboarding-language-option={locale.code}"));
 assert.ok(languageGate.includes("data-vrcforge-onboarding-language-continue"));
 assert.ok(languageGate.includes("data-state={selectionState}"));
