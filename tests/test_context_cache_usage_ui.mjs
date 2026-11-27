@@ -89,7 +89,6 @@ test("complete cache uses cumulative input and preserves peak context occupancy"
   assert.equal(nodes(meter).find((node) => "data-context-value" in node.props).props.strokeDasharray, "30 100");
   assert.match(meter.props["aria-label"], /Cache hit rate \(all requests\): 25%/);
   assert.equal(meter.props.title, undefined, "custom hover must not also request a native tooltip");
-  assert.match(nodes(meter).find((node) => "data-context-cache-hit-rate" in node.props).props.children, /25%/);
 });
 
 test("explicit zero is a valid rate", () => {

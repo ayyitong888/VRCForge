@@ -13,6 +13,10 @@
     pointer-events: none;
   }
 
+  .app-tooltip.app-tooltip-with-heading {
+    @apply w-52 rounded-lg bg-card px-3 py-2 text-center leading-4 text-foreground shadow-panel;
+  }
+
   .desktop-titlebar {
     display: flex;
     align-items: center;

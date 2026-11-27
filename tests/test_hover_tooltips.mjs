@@ -30,6 +30,7 @@ const bundle = await build({ stdin: {resolveDir:root,loader:"tsx",contents:`
 import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Composer,AttachmentStrip} from './src/components/chat/composer';
+import {AppTooltipLayer} from './src/components/ui/app-tooltip';
 import {buildChatContextUsage} from './src/lib/conversation-utils';
 import i18n from './src/i18n';
 import {initReactI18next} from 'react-i18next';
@@ -50,8 +51,12 @@ function MeterFixture(){
      providerLabel="ChatGPT" model="gpt-5.6-terra" contextUsage={usage}/>
  </div>;
 }
-createRoot(document.getElementById('root')).render(<main style={{padding:'180px 80px'}}>
-<MeterFixture/>
+createRoot(document.getElementById('root')).render(<main style={{paddingTop:180}}>
+<AppTooltipLayer/>
+<div data-split-panes style={{display:'grid',gridTemplateColumns:'minmax(0, 1fr) min(30vw, 270px)'}}>
+  <div data-center-pane style={{overflow:'hidden',paddingTop:120}}><MeterFixture/></div>
+  <aside aria-label="Runtime sidebar" style={{background:'hsl(var(--sidebar))'}}/>
+</div>
 {[false,true].map(compact=><section key={String(compact)} data-variant={String(compact)} style={{marginTop:80}}><AttachmentStrip compact={compact} attachments={[selected,regular]} onRemove={()=>{}}/></section>)}
 </main>);`},bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic'});
 const css=(await postcss([tailwindcss(resolve(root,'tailwind.config.ts'))]).process(
@@ -71,24 +76,47 @@ try {
  await page.evaluate(()=>window.setMeterStage('before'));
  await meter.waitFor();
  await meter.hover();
- const visible=page.locator('[data-context-cache-hit-rate]:visible');
- assert.equal(await visible.count(),1,'one custom usage popup on hover');
- assert.match(await visible.innerText(),/71.99%/);
+ const popup=page.getByText('上下文窗口',{exact:true}).locator('..');
+ await popup.waitFor();
+ assert.equal(await popup.count(),1,'one custom usage popup on hover');
+ assert.match(await popup.innerText(),/71.99%/);
+ const initial=await popup.evaluate(element=>new Promise(resolve=>{
+   const observer=new IntersectionObserver(([entry])=>{
+     observer.disconnect();
+     resolve({visibleWidth:entry.intersectionRect.width,width:entry.boundingClientRect.width,right:entry.boundingClientRect.right,
+       paneRight:document.querySelector('[data-center-pane]').getBoundingClientRect().right});
+   });
+   observer.observe(element);
+ }));
+ assert.ok(initial.right>initial.paneRight,'usage popup crosses the split pane boundary');
+ assert.equal(initial.visibleWidth,initial.width,'right sidebar boundary cannot crop any part of the usage popup');
  const screenshot=process.env.VRCFORGE_TOOLTIP_SCREENSHOT;
  if(screenshot){mkdirSync(resolve(screenshot,'..'),{recursive:true});await page.screenshot({path:screenshot});}
  const titles=await meter.evaluate(el=>{const values=[];for(let node=el;node;node=node.parentElement) if(node.getAttribute('title')) values.push(node.getAttribute('title'));return values});
  assert.deepEqual(titles,[],'hover target and ancestors must not also supply native title');
  assert.match(await meter.getAttribute('aria-label'),/30,297/);
  await page.mouse.move(880,780);
- assert.equal(await visible.count(),0);
+ await popup.waitFor({state:'hidden'});
  await meter.focus();
- assert.equal(await visible.count(),1,'keyboard focus retains one custom popup');
+ await popup.waitFor();
  await page.evaluate(()=>window.setMeterStage('compacted'));
  await page.waitForFunction(()=>document.querySelector('[data-context-meter]')?.getAttribute('data-context-percent')==='10');
  assert.match(await meter.getAttribute('aria-label'),/压缩后估算已用 10%/);
  await page.evaluate(()=>window.setMeterStage('measured'));
  await page.waitForFunction(()=>document.querySelector('[data-context-meter]')?.getAttribute('data-context-percent')==='24');
  assert.match(await meter.getAttribute('aria-label'),/24% 已用/);
+ assert.match(await popup.innerText(),/24% 已用/);
+ await page.keyboard.press('Escape');
+ await popup.waitFor({state:'hidden'});
+ await page.evaluate(()=>document.querySelector('[data-split-panes]').style.gridTemplateColumns='minmax(0, 1fr)');
+ await page.setViewportSize({width:360,height:800});
+ await meter.hover();
+ await popup.waitFor();
+ const viewport=await popup.evaluate(element=>{
+   const {left,right}=element.getBoundingClientRect();
+   return {left,right,width:document.documentElement.clientWidth};
+ });
+ assert.ok(viewport.left>=8 && viewport.right<=viewport.width-8,'usage popup stays inside a narrow viewport');
  for(const variant of ['false','true']) {
   const section=page.locator(`[data-variant="${variant}"]`);
   const remove=section.getByRole('button',{name:'移除',exact:true});

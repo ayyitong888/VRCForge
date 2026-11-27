@@ -684,9 +684,11 @@ export function ContextUsageMeter({ usage, className = "" }: { usage: ContextUsa
   const accessibleLabel = [tooltipTitle, tooltipDetail, cacheDetail].filter(Boolean).join("\n");
   return (
     <div
-      className={cn("group relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
       tabIndex={0}
       aria-label={accessibleLabel}
+      data-app-tooltip={accessibleLabel}
+      data-app-tooltip-heading={i18n.t("chat.contextMeterTitle")}
       data-context-meter="true"
       data-context-percent={knownRatio ? String(percent) : "unknown"}
     >
@@ -704,12 +706,6 @@ export function ContextUsageMeter({ usage, className = "" }: { usage: ContextUsa
             strokeDasharray={`${progress} 100`} strokeLinecap="round" transform="rotate(-90 10 10)" data-context-value />
         ) : null}
       </svg>
-      <div className="pointer-events-none absolute bottom-full left-1/2 z-40 mb-2 hidden w-52 -translate-x-1/2 rounded-lg border border-border bg-card px-3 py-2 text-center text-xs text-foreground shadow-panel group-hover:block group-focus:block">
-        <div className="font-medium">{i18n.t("chat.contextMeterTitle")}</div>
-        <div className="mt-1 text-muted-foreground">{tooltipTitle}</div>
-        {tooltipDetail ? <div className="mt-1 text-muted-foreground">{tooltipDetail}</div> : null}
-        <div className="mt-1 text-muted-foreground" data-context-cache-hit-rate>{cacheDetail}</div>
-      </div>
     </div>
   );
 }

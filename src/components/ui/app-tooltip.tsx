@@ -1,6 +1,7 @@
 import { useEffect, useId } from "react";
 
 const tooltipAttribute = "data-app-tooltip";
+const headingAttribute = "data-app-tooltip-heading";
 const cursorPlacement = '[data-app-tooltip-placement="cursor"]';
 
 function tooltipTarget(target: EventTarget | null) {
@@ -20,6 +21,8 @@ export function AppTooltipLayer() {
     document.body.append(tooltip);
     let active: Element | null = null;
     let cursor: Pick<PointerEvent, "clientX" | "clientY"> | undefined;
+    let renderedLabel: string | undefined;
+    let renderedHeading: string | undefined;
 
     const hide = () => {
       if (active) {
@@ -41,7 +44,26 @@ export function AppTooltipLayer() {
         hide();
         return;
       }
-      if (tooltip.textContent !== label) tooltip.textContent = label;
+      const heading = active.getAttribute(headingAttribute)?.trim();
+      if (renderedLabel !== label || renderedHeading !== heading) {
+        renderedLabel = label;
+        renderedHeading = heading;
+        tooltip.classList.toggle("app-tooltip-with-heading", Boolean(heading));
+        if (heading) {
+          const title = document.createElement("div");
+          title.className = "font-medium";
+          title.textContent = heading;
+          const details = label.split("\n").map(line => {
+            const row = document.createElement("div");
+            row.className = "mt-1 text-muted-foreground";
+            row.textContent = line;
+            return row;
+          });
+          tooltip.replaceChildren(title, ...details);
+        } else {
+          tooltip.textContent = label;
+        }
+      }
       tooltip.hidden = false;
       const { clientWidth, clientHeight } = document.documentElement;
       const margin = 8;
@@ -94,7 +116,7 @@ export function AppTooltipLayer() {
       if (active !== target) return;
       const description = target.getAttribute("aria-describedby");
       target.setAttribute("aria-describedby", description ? `${description} ${tooltipId}` : tooltipId);
-      mutations.observe(target, { attributes: true, attributeFilter: [tooltipAttribute] });
+      mutations.observe(target, { attributes: true, attributeFilter: [tooltipAttribute, headingAttribute] });
       mutations.observe(document.body, { subtree: true, childList: true });
       resize.observe(target);
     };
