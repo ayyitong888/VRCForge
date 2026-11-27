@@ -83,6 +83,7 @@ import { chatInputPredictionOwner, predictionTurnForChat, recentPredictionInputs
 import { useConversationScroll } from "./hooks/use-conversation-scroll";
 import { useContextCompactionController } from "./hooks/use-context-compaction-controller";
 import { useDoctorFixController } from "./hooks/use-doctor-fix-controller";
+import { useDoctorStartupPrompt } from "./hooks/use-doctor-startup-prompt";
 import { useBackgroundGoalRuns } from "./hooks/use-background-goal-runs";
 import { useTaskbarUnreadBadge } from "./hooks/use-taskbar-unread-badge";
 import { parseGoalWakeDirective } from "./hooks/use-goal-wake";
@@ -464,7 +465,6 @@ export default function App() {
   const [doctorMessage, setDoctorMessage] = useState("");
   const [doctorMessageTone, setDoctorMessageTone] = useState<"ok" | "warn" | "danger">("ok");
   const [startupIssue, setStartupIssue] = useState("");
-  const [dismissedDoctorPromptSignature, setDismissedDoctorPromptSignature] = useState("");
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
   const persistChatsNowRef = useRef<() => Promise<void>>(async () => undefined);
   const quitRequestedRef = useRef(false);
@@ -515,9 +515,8 @@ export default function App() {
   const apiConfig = bootstrap?.apiConfig;
   const visionConfig = bootstrap?.visionConfig;
   const healthComponents = bootstrap?.health.components ?? {};
-  const healthErrors = Object.values(healthComponents).filter((item) => item.status === "error").length;
-  const healthWarnings = Object.values(healthComponents).filter((item) => item.status === "warning").length;
   const runtimeConnected = Boolean(bootstrap?.ok);
+  const { healthErrors, healthWarnings, showDoctorPrompt, dismissDoctorPrompt } = useDoctorStartupPrompt(endpoint, runtimeConnected, bootstrap?.health);
   const showStartupUpdate = useCallback((result: AppUpdateResult) => {
     setAppUpdatePrompt({ source: "startup", result });
   }, []);
@@ -688,14 +687,8 @@ export default function App() {
     healthComponents.vrcForgeUnityTools,
   );
   const hasStartupIssue = startupIssue.trim().length > 0;
-  const hasEnvironmentAttention = runtimeConnected && healthErrors > 0;
-  const doctorPromptSignature = hasStartupIssue
-    ? `startup:${startupIssue.trim()}`
-    : `health:${Object.entries(healthComponents)
-        .map(([id, component]) => `${id}:${component.status}:${component.message}`)
-        .join("|")}`;
   const showDoctorStartupPrompt =
-    activeView !== "doctor" && dismissedDoctorPromptSignature !== doctorPromptSignature && (hasStartupIssue || hasEnvironmentAttention);
+    activeView !== "doctor" && (hasStartupIssue || showDoctorPrompt);
   const unityBoundChat = activeProjectType === "unity";
   const slashCommands = useMemo(() => {
     const list: Array<{ name: string; title: string }> = [
@@ -4545,7 +4538,7 @@ export default function App() {
             onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
             onOpenDoctor={() => void openDoctor()}
             onRetryStartupOrHealth={() => void retryStartupOrHealth()}
-            onDismissDoctorPrompt={() => setDismissedDoctorPromptSignature(doctorPromptSignature)}
+            onDismissDoctorPrompt={dismissDoctorPrompt}
             onDismissError={() => error ? setError("") : setChatRunError("", activeChatId)}
             onRetryChatStorage={() => { void reloadChatStorageState().catch(() => undefined); }}
           />
