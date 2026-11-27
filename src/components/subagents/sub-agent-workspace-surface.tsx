@@ -118,7 +118,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
                 </label>
                 <textarea
                   id="subagent-resume-question"
-                  className="app-scrollbar min-h-20 w-full resize-none bg-transparent px-1 text-sm outline-none placeholder:text-muted-foreground"
+                  className="composite-text-input app-scrollbar min-h-20 w-full resize-none bg-transparent px-1 text-sm placeholder:text-muted-foreground"
                   value={resumeQuestion}
                   onChange={(event) => setResumeQuestion(event.target.value)}
                   placeholder={t("subagent.resumeQuestionPlaceholder")}

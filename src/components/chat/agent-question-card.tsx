@@ -252,7 +252,7 @@ export function AgentQuestionCard({
                 }
               }}
               maxLength={2000}
-              className="h-6 min-w-0 flex-1 bg-transparent text-base leading-6 outline-none placeholder:text-muted-foreground"
+              className="composite-text-input h-6 min-w-0 flex-1 bg-transparent text-base leading-6 placeholder:text-muted-foreground"
               placeholder={t("questionCard.customPlaceholder")}
               aria-label={t("questionCard.customPlaceholder")}
               disabled={Boolean(busyChoice) || continuationActive || continuationSettled}

@@ -16,7 +16,7 @@
 }
 
 @layer base {
-  :where(a[href], button, input, textarea, summary, [tabindex], [contenteditable="true"]):focus-visible {
+  :where(a[href], button, summary, [tabindex]):focus-visible {
     @apply outline-none ring-2 ring-ring ring-offset-1 ring-offset-background;
   }
 
@@ -48,6 +48,16 @@
 }
 
 @layer components {
+  :is(input, textarea).composite-text-input {
+    @apply outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 shadow-none;
+  }
+
+  :is(input, textarea).composite-text-input:focus {
+    /* Tailwind's reset utilities leave a transparent outline and zero-size shadows. */
+    outline: none;
+    box-shadow: none;
+  }
+
   .chat-composer-shell {
     @apply rounded-3xl bg-muted/70 shadow-composer;
   }

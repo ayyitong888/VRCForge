@@ -234,7 +234,7 @@ export function ConversationCard({
                 event.preventDefault();
                 if (!event.repeat && !editSaveDisabledReason) onEditItemSave?.();
               }}
-              className="min-h-[90px] w-full resize-none rounded-2xl border border-muted bg-muted px-3 py-2 text-sm outline-none"
+              className="composite-text-input min-h-[90px] w-full resize-none rounded-2xl border border-muted bg-muted px-3 py-2 text-sm"
             />
             {imageAttachments.length ? (
               <div className="flex max-w-full flex-wrap justify-end gap-2">

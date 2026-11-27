@@ -107,7 +107,7 @@ export function ProjectPickerModal({
                 <label key={value} className="flex items-center gap-1.5 text-xs">
                   <input
                     type="radio"
-                    className="accent-primary"
+                    className="accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
                     name="project-type"
                     value={value}
                     checked={projectType === value}

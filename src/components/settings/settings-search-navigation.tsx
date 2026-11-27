@@ -20,7 +20,7 @@ export function SettingsSearchNavigation({ developerOptionsEnabled, onSelect, ch
       <div role="search" className="flex h-10 min-w-0 items-center gap-2 rounded-full bg-muted px-3 focus-within:ring-2 focus-within:ring-ring/60">
         <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={input} type="search" value={query} aria-label={t("settings.searchPlaceholder")} placeholder={t("settings.searchPlaceholder")}
-          className="min-w-0 flex-1 rounded-full border-0 bg-transparent px-0 [&::-webkit-search-cancel-button]:hidden"
+          className="composite-text-input min-w-0 flex-1 rounded-full border-0 bg-transparent px-0 [&::-webkit-search-cancel-button]:hidden"
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") { event.preventDefault(); setQuery(""); }

@@ -165,7 +165,7 @@ export function ComposerLinkInput({ inputRef, value, className, suggestion, onDi
   return <div className={className}>
     <div className="relative">
       <textarea {...props} ref={inputRef} value={text}
-        className={`app-scrollbar block min-h-7 w-full resize-none bg-transparent outline-none placeholder:text-muted-foreground ${textLayout} ${projected ? "text-transparent caret-foreground" : ""}`}
+        className={`composite-text-input app-scrollbar block min-h-7 w-full resize-none bg-transparent placeholder:text-muted-foreground ${textLayout} ${projected ? "text-transparent caret-foreground" : ""}`}
         placeholder={suffix ? undefined : props.placeholder}
         aria-label={props["aria-label"] ?? (suffix ? props.placeholder : undefined)}
         onScroll={scrollOverlays}
