@@ -731,12 +731,12 @@ function SelectedTextQuoteChip({
   };
   return (
     <div
-      className="relative inline-flex min-w-0 max-w-full items-center"
+      className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-full border border-border/70 bg-background/75 px-2 py-1 text-xs text-foreground shadow-sm"
       data-composer-selected-text-chip
     >
       <SelectedTextHoverPreview text={selectedPreview}>
         <span
-          className="flex min-w-0 max-w-full cursor-default items-center gap-2 overflow-hidden rounded-full border border-border/70 bg-background/75 px-3 py-1.5 pr-9 text-left text-xs text-foreground shadow-sm"
+          className="flex min-w-0 max-w-full cursor-default items-center gap-2 overflow-hidden"
           data-composer-selected-text-trigger
         >
           <MessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -748,7 +748,7 @@ function SelectedTextQuoteChip({
       {onRemove ? (
         <button
           type="button"
-          className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           onClick={removeSelectedText}
           data-app-tooltip={t("attachments.remove")}
           aria-label={t("attachments.remove")}
@@ -817,19 +817,20 @@ export function AttachmentStrip({
   if (!attachments.length) {
     return null;
   }
-  if (!compact) {
-    return (
-      <div className={cn("flex min-w-0 flex-wrap gap-2", inComposer && "items-start")}>
-        {attachments.map((attachment, index) => {
-          const isSelectedText = isSelectedTextAttachment(attachment);
-          if (inComposer && isSelectedText) {
-            const previous = attachments[index - 1];
-            if (previous && isSelectedTextAttachment(previous)) return null;
-            let end = index + 1;
-            while (end < attachments.length && isSelectedTextAttachment(attachments[end])) end++;
-            return <SelectedTextQuoteChip key={attachment.id} attachments={attachments.slice(index, end)} onRemove={onRemove} />;
-          }
-          const isImage = Boolean(attachment.dataUrl && attachment.type.startsWith("image/"));
+  return (
+    <div className={cn("flex min-w-0 flex-wrap gap-2", compact && "mt-2", inComposer && "items-start")}>
+      {attachments.map((attachment, index) => {
+        const isSelectedText = isSelectedTextAttachment(attachment);
+        if (inComposer && isSelectedText) {
+          const previous = attachments[index - 1];
+          if (previous && isSelectedTextAttachment(previous)) return null;
+          let end = index + 1;
+          while (end < attachments.length && isSelectedTextAttachment(attachments[end])) end++;
+          return <SelectedTextQuoteChip key={attachment.id} attachments={attachments.slice(index, end)} onRemove={onRemove} />;
+        }
+        const isImage = Boolean(attachment.dataUrl && attachment.type.startsWith("image/"));
+        const useCompactCard = compact || (inComposer && !isImage);
+        if (!useCompactCard) {
           const isVaultFile = attachment.payloadKind === "vault_file" || Boolean(attachment.vaultPayloadHash);
           const metadataOnly = attachment.payloadKind === "metadata"
             || (attachment.payloadKind === "data_url" && !isImage);
@@ -888,14 +889,7 @@ export function AttachmentStrip({
           return isSelectedText && selectedPreview
             ? <SelectedTextHoverPreview key={attachment.id} text={attachment.text || ""}>{attachmentCard}</SelectedTextHoverPreview>
             : <Fragment key={attachment.id}>{attachmentCard}</Fragment>;
-        })}
-      </div>
-    );
-  }
-  return (
-    <div className={cn("flex min-w-0 flex-wrap gap-2", compact ? "mt-2" : "")}>
-      {attachments.map((attachment) => {
-        const isSelectedText = isSelectedTextAttachment(attachment);
+        }
         const isVaultFile = attachment.payloadKind === "vault_file" || Boolean(attachment.vaultPayloadHash);
         const metadataOnly = attachment.payloadKind === "metadata"
           || (attachment.payloadKind === "data_url" && !attachment.type.toLowerCase().startsWith("image/"));

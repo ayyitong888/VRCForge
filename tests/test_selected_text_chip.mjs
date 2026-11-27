@@ -34,20 +34,23 @@ const compiled = await build({
       import {Composer,AttachmentStrip} from './src/components/chat/composer';
       import i18n from './src/i18n';
       import {initReactI18next} from 'react-i18next';
-      import messages from './src/locales/en-US.json';
-      i18n.use(initReactI18next).init({lng:'en-US',resources:{'en-US':{translation:messages}},interpolation:{escapeValue:false}});
+      import messages from './src/locales/zh-CN.json';
+      i18n.use(initReactI18next).init({lng:'zh-CN',resources:{'zh-CN':{translation:messages}},interpolation:{escapeValue:false}});
       const selected = {id:'selection-bound-1',name:'Selected text',size:${quote.length},type:'text/plain',text:${JSON.stringify(quote)},payloadKind:'text'};
       const selected2 = {id:'selection-bound-2',name:'Selected text',size:${quote2.length},type:'text/plain',text:${JSON.stringify(quote2)},payloadKind:'text'};
       const regular = {id:'file-bound-1',name:'notes.txt',size:12,type:'text/plain',text:'notes',payloadKind:'text'};
+      const image = {id:'image-bound-1',name:'preview.png',size:68,type:'image/png',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLXEAAAAASUVORK5CYII=',payloadKind:'data_url'};
       window.removed = [];
       window.edited = [];
       window.originalQuote = selected.text;
       function Fixture() {
         const [variant,setVariant] = useState('composer');
+        const [withImage,setWithImage] = useState(false);
         window.setVariant = setVariant;
+        window.showImage = setWithImage;
         if (variant !== 'composer') return <main data-history-quote style={{padding:'600px 16px 16px'}}><AttachmentStrip attachments={[selected]} compact={variant === 'compact'} /></main>;
         return <main style={{width:'100%', padding:'220px 16px 16px'}}><div data-chat-composer-dock className="bg-workspace/95"><Composer input="draft" setInput={()=>{}} sending={false}
-          onSubmit={()=>{}} onSwitchMode={()=>{}} attachments={[selected,selected2,regular]}
+          onSubmit={()=>{}} onSwitchMode={()=>{}} attachments={withImage ? [selected,selected2,regular,image] : [selected,selected2,regular]}
           onRemoveAttachment={id=>window.removed.push(id)} /></div></main>;
       }
       createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -158,6 +161,8 @@ try {
   });
   await page.waitForTimeout(250);
   assert.equal(await regular.count(), 1, "regular attachment remains in the attachment strip");
+  const fileChip = regular.locator('..');
+  assert.match(await fileChip.innerText(), /12 B/, "file chip shows size beside the name");
   for (const width of [375, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     const geometry = await chip.evaluate(element => {
@@ -171,7 +176,22 @@ try {
       };
     });
     assert.deepEqual(geometry, { aboveTextarea: true, oneLine: true, fitsViewport: true }, `selected text chip layout at ${width}px`);
+    const quoteBox = await chip.boundingBox();
+    const fileBox = await fileChip.boundingBox();
+    assert.ok(quoteBox.height <= 30 && fileBox.height <= 30, `quote and file use compact chips at ${width}px`);
+    if (width === 375) assert.equal(quoteBox.y, fileBox.y, "quote and file share a row at a narrow desktop width");
   }
+  const attachmentScreenshot = process.env.VRCFORGE_COMPOSER_ATTACHMENTS_SCREENSHOT;
+  if (attachmentScreenshot) {
+    await page.setViewportSize({ width: 768, height: 900 });
+    mkdirSync(resolve(attachmentScreenshot, ".."), { recursive: true });
+    await page.locator(".chat-composer-frame").screenshot({ path: attachmentScreenshot });
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+  await page.evaluate(() => window.showImage(true));
+  const imageBox = await page.getByRole("img", { name: "preview.png" }).locator("..").boundingBox();
+  assert.equal(imageBox.height, 112, "image attachments keep the full thumbnail in Composer");
+  await page.evaluate(() => window.showImage(false));
   const label = page.locator("[data-composer-selected-text-trigger]");
   await label.hover();
   const preview = chip.locator('[aria-hidden="true"]');
@@ -217,6 +237,8 @@ try {
   assert.equal(await preview.count(), 0, "moving away dismisses the preview");
   await page.locator("[data-composer-selected-text-remove]").click();
   assert.deepEqual(await page.evaluate(() => window.removed), ["selection-bound-1", "selection-bound-2"], "inline remove targets both selected-text attachments");
+  await fileChip.getByRole("button").click();
+  assert.equal(await page.evaluate(() => window.removed.at(-1)), "file-bound-1", "file remove targets only that attachment");
   for (const variant of ['compact', 'full']) {
     await page.evaluate(variant => window.setVariant(variant), variant);
     const historyLabel = page.locator('[data-history-quote] .inline-flex').first();
