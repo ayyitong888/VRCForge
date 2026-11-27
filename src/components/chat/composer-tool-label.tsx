@@ -9,7 +9,7 @@ export function ComposerToolLabel({ tool, className, onClick, ...buttonProps }: 
   const { t } = useTranslation();
   const label = t(tool === "desktop" ? "settings.computerUse" : `composerAction.${tool}`);
   const Icon = tool === "desktop" ? MousePointer2 : tool === "plan" ? ClipboardList : Camera;
-  const style = cn("inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium text-blue-700 dark:text-blue-300", className);
+  const style = cn("inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm font-medium text-primary", className);
   const content = (
     <>
       <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -20,7 +20,7 @@ export function ComposerToolLabel({ tool, className, onClick, ...buttonProps }: 
   return onClick ? (
     <button
       type="button"
-      className={cn(style, "hover:bg-blue-600/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500")}
+      className={cn(style, "hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")}
       aria-label={`${t("attachments.remove")} ${label}`}
       onClick={onClick}
       {...buttonProps}

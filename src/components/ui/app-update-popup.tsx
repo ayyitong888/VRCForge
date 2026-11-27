@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openAppReleaseUrl, type AppUpdatePromptState } from "../../lib/api/app-update";
 import { Button } from "./button";
@@ -19,6 +19,7 @@ export function AppUpdatePopup({
   const { t } = useTranslation();
   const [openingRelease, setOpeningRelease] = useState(false);
   const [openReleaseError, setOpenReleaseError] = useState("");
+  const dismissRef = useRef<HTMLButtonElement>(null);
   const dismiss = useCallback(() => onDismiss(), [onDismiss]);
 
   useEffect(() => {
@@ -57,7 +58,7 @@ export function AppUpdatePopup({
   };
 
   return (
-    <ModalShell open={Boolean(prompt)} onClose={dismiss} closeOnBackdrop labelledBy="app-update-popup-title" describedBy="app-update-popup-body"
+    <ModalShell open={Boolean(prompt)} onClose={dismiss} closeOnBackdrop initialFocusRef={dismissRef} labelledBy="app-update-popup-title" describedBy="app-update-popup-body"
       dataAttributes={{ "data-vrcforge-app-update-popup": "true" }} className="w-full max-w-md">
         <h2 id="app-update-popup-title" className="text-base font-semibold">
           {t(titleKey)}
@@ -81,7 +82,7 @@ export function AppUpdatePopup({
           </p>
         ) : null}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button autoFocus type="button" variant="secondary" data-vrcforge-app-update-dismiss onClick={dismiss}>
+          <Button ref={dismissRef} type="button" variant="secondary" data-vrcforge-app-update-dismiss onClick={dismiss}>
             {t("common.dismiss")}
           </Button>
           {updateAvailable ? (

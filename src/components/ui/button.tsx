@@ -25,9 +25,10 @@ const sizeClasses: Record<ButtonSize, string> = {
   icon: "h-9 w-9 px-0",
 };
 
-export function Button({ className, variant = "primary", size = "md", ...props }: ButtonProps) {
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button({ className, variant = "primary", size = "md", ...props }, ref) {
   return (
     <button
+      ref={ref}
       className={cn(
         "inline-flex items-center justify-center rounded-md font-medium transition-[color,background-color,border-color,transform] motion-safe:active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50",
         sizeClasses[size],
@@ -37,4 +38,4 @@ export function Button({ className, variant = "primary", size = "md", ...props }
       {...props}
     />
   );
-}
+});
