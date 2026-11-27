@@ -13,9 +13,8 @@ from agent_mcp_2026 import PROTOCOL_VERSION
 from avatar_composition_workflow_skills import AVATAR_COMPOSITION_WORKFLOW_SKILLS
 
 
-def test_idle_stdio_host_reconnects_after_backend_restart_without_tool_calls(tmp_path: Path) -> None:
+def test_idle_stdio_host_keeps_presence_and_reconnects_after_backend_restart(tmp_path: Path) -> None:
     import threading
-    import time
     import uvicorn
     from agent_mcp_2026 import Mcp2026Router, create_asgi_app
     from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
@@ -23,10 +22,16 @@ def test_idle_stdio_host_reconnects_after_backend_restart_without_tool_calls(tmp
     config = tmp_path / "gateway.json"
     config.write_text(json.dumps({"enabled": True, "token": "connection-test-token"}), encoding="utf-8")
     servers = []
+    disconnected = threading.Event()
 
     def start_backend(port=0):
+        def on_connection_changed():
+            if not app.state.mcp_connection_status()["connected"]:
+                disconnected.set()
+
         app = create_asgi_app(Mcp2026Router(lambda _: [], lambda *_: {}),
-                              bearer_validator=lambda token: token == "connection-test-token", route_path="/mcp")
+                              bearer_validator=lambda token: token == "connection-test-token", route_path="/mcp",
+                              on_connection_changed=on_connection_changed)
         listener = socket.socket()
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", port))
@@ -50,6 +55,7 @@ def test_idle_stdio_host_reconnects_after_backend_restart_without_tool_calls(tmp
         with bridge.connected_host():
             wait_for(lambda: first.state.mcp_connection_status()["bridgeConnectionCount"] == 1)
             assert first.state.mcp_connection_status()["sessionCount"] == 0
+            assert not disconnected.wait(timeout=3), "an idle presence socket disconnected before backend shutdown"
             server.should_exit = True
             thread.join(timeout=4)
             assert not thread.is_alive()

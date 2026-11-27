@@ -354,6 +354,8 @@ class VRCForgeBridge:
                     # never follows system proxy settings. Both contexts close
                     # their resources on handshake failure or host shutdown.
                     with socket.create_connection((address.hostname, address.port or (443 if address.scheme == "https" else 80)), timeout=2) as transport:
+                        # The preconnected socket otherwise carries its TCP connect timeout into idle reads.
+                        transport.settimeout(None)
                         with connect_websocket(
                             url, sock=transport,
                             additional_headers={"Authorization": f"Bearer {self.require_token()}"},
