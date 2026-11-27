@@ -1,3 +1,4 @@
+import { Textarea } from "../ui/textarea";
 import { Check, Clock3, Loader2, Pencil, RotateCcw, ShieldX, Trash2, X } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useEffect, useState } from "react";
@@ -140,11 +141,11 @@ export function MemoryReviewInbox({
                 <label className="text-xs font-medium text-muted-foreground" htmlFor={`memory-review-edit-${candidate.candidateId}`}>
                   {t("settings.memoryReviewEditLabel")}
                 </label>
-                <textarea
+                <Textarea spellCheck
                   id={`memory-review-edit-${candidate.candidateId}`}
                   value={editedText}
                   onChange={(event) => setEditedText(event.target.value)}
-                  className="mt-1 min-h-24 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-primary"
+                  className="mt-1 min-h-24 w-full resize-y rounded-lg"
                   maxLength={2_000}
                 />
               </div>

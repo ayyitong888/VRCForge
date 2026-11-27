@@ -1,3 +1,4 @@
+import { Textarea } from "../ui/textarea";
 import { ExternalLink, FileText, Loader2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -98,7 +99,7 @@ export function SupportFeedbackPanel({ endpoint }: { endpoint: string }) {
         ] as const).map(([field, value, setter]) => (
           <label key={field} className="grid gap-1 text-xs">
             <span className="font-medium">{t(`settings.supportFeedback${field[0].toUpperCase()}${field.slice(1)}`)}</span>
-            <textarea
+            <Textarea spellCheck
               value={value}
               onChange={(event) => {
                 previewRequestSequence.current += 1;
@@ -106,7 +107,7 @@ export function SupportFeedbackPanel({ endpoint }: { endpoint: string }) {
                 setPreview("");
               }}
               rows={field === "summary" ? 2 : 3}
-              className="min-h-0 rounded-md border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/40"
+              className="min-h-0"
             />
           </label>
         ))}

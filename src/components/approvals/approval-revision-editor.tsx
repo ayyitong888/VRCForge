@@ -1,3 +1,4 @@
+import { Textarea } from "../ui/textarea";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui/button";
@@ -43,8 +44,8 @@ export function ApprovalRevisionEditor({
       </label>
       <label className="flex flex-col gap-1">
         <span className="font-medium text-foreground">{t("approval.revisionReasonPrompt")}</span>
-        <textarea
-          className="min-h-20 w-full resize-y rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+        <Textarea spellCheck
+          className="min-h-20 w-full resize-y px-2 py-1.5 text-xs"
           value={reason}
           disabled={disabled}
           onChange={(event) => setReason(event.target.value)}

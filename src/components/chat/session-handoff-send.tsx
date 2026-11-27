@@ -1,3 +1,4 @@
+import { Textarea } from "../ui/textarea";
 import { useMemo, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { sendSessionHandoff } from "../../lib/api/session-handoff";
@@ -83,8 +84,8 @@ export function SessionHandoffSend({
             ]}
           />
         </label>
-        <textarea
-          className="min-h-16 resize-y rounded border border-border bg-background px-2 py-1.5 text-xs"
+        <Textarea spellCheck
+          className="min-h-16 resize-y px-2 py-1.5 text-xs"
           value={goal}
           maxLength={2000}
           required

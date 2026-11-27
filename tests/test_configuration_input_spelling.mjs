@@ -34,6 +34,16 @@ const prose = new Set(["agentNotes", "governanceReason", "draft.whenToUse || \"\
   "draft.sideEffects || \"\"", "draft.backupRestore || \"\"", "draft.instructions || \"\""]);
 const nonText = new Set(["checkbox", "file", "hidden", "radio", "range"]);
 const failures = [];
+const sharedProseFields = new Map([
+  ["components/skills/skills-workspace.tsx", ["draft.whenToUse", "draft.description", "draft.sideEffects", "draft.backupRestore", "draft.instructions"]],
+  ["components/settings/settings-workspace.tsx", ["agentNotes"]],
+  ["components/settings/support-feedback-panel.tsx", ["value"]],
+  ["components/settings/memory-settings.tsx", ["draftText"]],
+  ["components/settings/memory-review-inbox.tsx", ["editedText"]],
+  ["components/chat/session-handoff-card.tsx", ["reply"]],
+  ["components/chat/session-handoff-send.tsx", ["goal"]],
+  ["components/approvals/approval-revision-editor.tsx", ["reason"]],
+]);
 
 for (const file of configurationFiles) {
   const path = resolve(root, "src", file);
@@ -63,6 +73,31 @@ for (const file of configurationFiles) {
 }
 
 assert.deepEqual(failures, []);
+for (const [file, fields] of sharedProseFields) {
+  const path = resolve(root, "src", file);
+  const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+  const found = new Set();
+  function visit(node) {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(source);
+      if (["input", "textarea", "Input", "Textarea"].includes(tag)) {
+        const attributes = node.attributes.properties.filter(ts.isJsxAttribute);
+        const value = attributes.find(attr => attr.name.getText(source) === "value")?.initializer?.expression?.getText(source);
+        const field = fields.find(name => value === name || value?.startsWith(name + " ||"));
+        if (field) {
+          assert.ok(["Input", "Textarea"].includes(tag), `${file} ${field} uses a shared control`);
+          const spellCheck = attributes.find(attr => attr.name.getText(source) === "spellCheck");
+          assert.ok(spellCheck && (!spellCheck.initializer || spellCheck.initializer.getText(source) === "{true}"),
+            `${file} ${field} explicitly keeps spelling suggestions`);
+          found.add(field);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.deepEqual([...found].sort(), [...fields].sort(), file);
+}
 for (const [file, component] of controlFiles) {
   const source = readFileSync(resolve(root, "src", file), "utf8");
   assert.match(source, new RegExp(`export const ${component} = forwardRef`), `${file} keeps its forwarded native ref`);

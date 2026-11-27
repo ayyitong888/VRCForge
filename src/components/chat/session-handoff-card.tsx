@@ -1,3 +1,4 @@
+import { Input } from "../ui/input";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui/button";
@@ -19,7 +20,7 @@ export function SessionHandoffCard({ handoff, onAccept, onDismiss, onPause, onRe
         <div className="mt-2 flex gap-2"><Button size="xs" disabled={busy} onClick={onAccept}>{t("sessionHandoff.accept")}</Button><Button size="xs" variant="outline" disabled={busy} onClick={onDismiss}>{t("sessionHandoff.dismiss")}</Button>{onPause ? <Button size="xs" variant="outline" disabled={busy} onClick={onPause}>{t("sessionHandoff.pause")}</Button> : null}</div>
       ) : null}
       {handoff.status === "paused" && onResume ? <div className="mt-2 flex gap-2"><Button size="xs" disabled={busy} onClick={onResume}>{t("sessionHandoff.resume")}</Button></div> : null}
-      {handoff.kind === "question" && onReply ? <div className="mt-2 flex gap-2"><input className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs" value={reply} maxLength={2000} disabled={busy} onChange={(event) => setReply(event.target.value)} placeholder={t("sessionHandoff.replyPlaceholder")} /><Button size="xs" disabled={busy || !reply.trim()} onClick={() => { onReply(reply.trim()); setReply(""); }}>{t("sessionHandoff.reply")}</Button></div> : null}
+      {handoff.kind === "question" && onReply ? <div className="mt-2 flex items-center gap-2"><Input spellCheck size="sm" className="flex-1" value={reply} maxLength={2000} disabled={busy} onChange={(event) => setReply(event.target.value)} placeholder={t("sessionHandoff.replyPlaceholder")} /><Button size="xs" disabled={busy || !reply.trim()} onClick={() => { onReply(reply.trim()); setReply(""); }}>{t("sessionHandoff.reply")}</Button></div> : null}
       </>}
     </section>
   );

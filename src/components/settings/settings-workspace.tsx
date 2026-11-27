@@ -1,3 +1,4 @@
+import { Textarea } from "../ui/textarea";
 import { Card } from "../ui/card";
 import { version as appVersion } from "../../../package.json";
 import { Check, ChevronDown, Eye, Loader2, RefreshCw, Sparkles } from "lucide-react";
@@ -864,12 +865,12 @@ export function SettingsWorkspace({
           <p className="mt-1 text-sm text-muted-foreground">{t("settings.customInstructionsDesc")}</p>
           {agentNotesPath ? <p className="mt-1 truncate text-xs text-muted-foreground/70">{agentNotesPath}</p> : null}
           <form onSubmit={onSaveNotes} className="mt-4">
-            <textarea
+            <Textarea spellCheck
               value={agentNotes}
               onChange={(event) => onAgentNotesChange(event.target.value)}
               disabled={!agentNotesLoaded}
               placeholder={agentNotesLoaded ? t("settings.customInstructionsPlaceholder") : t("settings.customInstructionsDisabled")}
-              className="min-h-56 w-full resize-y rounded-xl border border-border bg-background px-4 py-3 text-sm leading-relaxed focus:border-primary disabled:bg-muted"
+              className="min-h-56 w-full resize-y rounded-xl px-4 py-3 leading-relaxed disabled:bg-muted"
             />
             <div className="mt-3 flex justify-end">
               <Button type="submit" disabled={savingNotes || !agentNotesLoaded}>
