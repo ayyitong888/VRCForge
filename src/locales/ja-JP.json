@@ -972,6 +972,7 @@
     "contextUsageUnavailableTitle": "provider は前回リクエストの token usage を返しませんでした。VRCForge は推定値を表示しません。",
     "contextLimitUnknown": "上限不明",
     "contextMeterTitle": "コンテキストウィンドウ",
+    "contextMeterNoUsageYet": "使用量データはまだありません",
     "imagePreview": "画像プレビュー",
     "imageUnavailable": "画像を利用できません",
     "closeImagePreview": "画像プレビューを閉じる",

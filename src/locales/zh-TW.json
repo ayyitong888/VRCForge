@@ -972,6 +972,7 @@
     "contextUsageUnavailableTitle": "provider 沒有回傳上次請求的 token usage。VRCForge 不顯示估算值。",
     "contextLimitUnknown": "未知上限",
     "contextMeterTitle": "上下文視窗",
+    "contextMeterNoUsageYet": "尚無用量資料",
     "imagePreview": "圖片預覽",
     "imageUnavailable": "圖片目前無法使用",
     "closeImagePreview": "關閉圖片預覽",

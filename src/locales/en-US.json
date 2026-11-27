@@ -974,6 +974,7 @@
     "contextUsageUnavailableTitle": "The provider did not return token usage for the last sent request. VRCForge is not showing an estimate.",
     "contextLimitUnknown": "unknown limit",
     "contextMeterTitle": "Context window",
+    "contextMeterNoUsageYet": "No usage data yet",
     "imagePreview": "Image preview",
     "imageUnavailable": "Image unavailable",
     "closeImagePreview": "Close image preview",

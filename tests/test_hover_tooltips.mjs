@@ -45,8 +45,8 @@ function MeterFixture(){
  const received={exact:true,inputTokens:120000,lastInputTokens:120000};
  const usage=stage==='empty' ? undefined : stage==='before'
   ? {source:'provider_usage',limitKnown:true,exact:true,ratio:30297/272000,used:30297,limit:272000,label:'',cacheHitRatio:0.7199,cacheUsageStatus:'complete'}
-  : buildChatContextUsage(stage==='measured'?received:undefined,stage==='capacity'?null:chat,'fixture','fixture',{contextWindow:500000},i18n.t);
- return <div data-meter-stage={stage}>
+  : buildChatContextUsage(stage==='measured'?received:undefined,chat,'fixture','fixture',{contextWindow:500000},i18n.t);
+ return <div>
    <Composer input="" setInput={()=>{}} sending={false} onSubmit={()=>{}} onSwitchMode={()=>{}}
      providerLabel="ChatGPT" model="gpt-5.6-terra" contextUsage={usage}/>
  </div>;
@@ -69,10 +69,6 @@ try {
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  const meter=page.locator('[data-context-meter]');
  await page.locator('textarea').waitFor();
- assert.equal(await meter.count(),0,'an empty chat shows no context indicator');
- await page.evaluate(()=>window.setMeterStage('capacity'));
- await page.locator('[data-meter-stage="capacity"]').waitFor();
- assert.equal(await meter.count(),0,'model capacity alone shows no context indicator');
  await page.evaluate(()=>window.setMeterStage('before'));
  await meter.waitFor();
  await meter.hover();

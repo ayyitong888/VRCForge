@@ -593,9 +593,7 @@ export function Composer({
             "flex shrink-0 items-center gap-2",
             questionPromptVisible ? "contents" : wideToolbar ? "col-start-3 row-start-1" : "col-start-2 row-start-1",
           )}>
-            {contextUsage && contextUsage.source !== "unavailable" ? (
-              <ContextUsageMeter usage={contextUsage} className={questionPromptVisible ? `col-start-6 ${questionInputRow}` : ""} />
-            ) : null}
+            <ContextUsageMeter usage={contextUsage} className={questionPromptVisible ? `col-start-6 ${questionInputRow}` : ""} />
             {editing && !sending ? (
               <>
                 <Button type="button" variant="outline" className="rounded-md" onClick={onCancelEdit} data-app-tooltip={t("chat.cancelEdit")}>
@@ -656,35 +654,42 @@ export function Composer({
 
 
 
-export function ContextUsageMeter({ usage, className = "" }: { usage: ContextUsage; className?: string }) {
-  const estimated = usage.source === "compaction_estimate";
-  const knownRatio = usage.limitKnown && (usage.exact || estimated);
+export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUsage; className?: string }) {
+  const estimated = usage?.source === "compaction_estimate";
+  const measured = usage?.source === "provider_usage" && usage.exact;
+  const knownRatio = usage?.limitKnown && (measured || estimated);
   const progress = knownRatio ? Math.min(1, Math.max(0, usage.ratio)) * 100 : 0;
   const percent = Math.round(progress);
+  const reportedValue = measured ? (knownRatio ? `${percent}%` : formatCount(usage.used)) : "";
   const usageTone = !knownRatio ? "unknown" : percent >= 90 ? "high" : percent >= 60 ? "medium" : "low";
-  const tooltipTitle = estimated
-    ? knownRatio ? i18n.t("chat.contextMeterEstimatedPercent", { percent }) : usage.label
-    : usage.cached
-    ? i18n.t("chat.contextUsageCached", { value: knownRatio ? `${percent}%` : usage.label })
-    : knownRatio
-      ? i18n.t("chat.contextMeterPercentUsed", { percent })
-      : i18n.t("chat.contextUsageUnavailable");
+  let tooltipTitle;
+  if (estimated) {
+    tooltipTitle = knownRatio ? i18n.t("chat.contextMeterEstimatedPercent", { percent }) : usage.label;
+  } else if (usage?.cached) {
+    tooltipTitle = i18n.t("chat.contextUsageCached", { value: knownRatio ? `${percent}%` : usage.label });
+  } else if (knownRatio) {
+    tooltipTitle = i18n.t("chat.contextMeterPercentUsed", { percent });
+  } else if (measured) {
+    tooltipTitle = i18n.t("chat.contextMeterUsed", { value: usage.label });
+  } else if (usage?.limitKnown) {
+    tooltipTitle = i18n.t("chat.contextMeterCapacityDetail", { limit: formatCount(usage.limit) });
+  } else {
+    tooltipTitle = i18n.t("chat.contextMeterNoUsageYet");
+  }
   const tooltipDetail = knownRatio
     ? i18n.t("chat.contextMeterTokenDetail", { used: formatCount(usage.used), limit: formatCount(usage.limit) })
-    : usage.limitKnown
-      ? i18n.t("chat.contextMeterCapacityDetail", { limit: formatCount(usage.limit) })
-      : "";
-  const cacheRatio = usage.cacheHitRatio;
-  const cacheKnown = usage.cacheUsageStatus === "complete" && typeof cacheRatio === "number"
+    : "";
+  const cacheRatio = usage?.cacheHitRatio;
+  const cacheKnown = usage?.cacheUsageStatus === "complete" && typeof cacheRatio === "number"
     && Number.isFinite(cacheRatio) && cacheRatio >= 0 && cacheRatio <= 1;
-  const cacheDetail = cacheKnown
+  const cacheDetail = !usage ? "" : cacheKnown
     ? i18n.t("chat.contextCacheHitRate", { percent: Number((cacheRatio * 100).toFixed(2)) })
     : i18n.t(usage.cacheUsageStatus === "incomplete" || usage.cacheUsageStatus === "complete"
       ? "chat.contextCacheHitRateIncomplete" : "chat.contextCacheHitRateUnknown");
   const accessibleLabel = [tooltipTitle, tooltipDetail, cacheDetail].filter(Boolean).join("\n");
   return (
     <div
-      className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      className={cn("flex h-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", reportedValue ? "gap-1 px-1" : "w-8", className)}
       tabIndex={0}
       aria-label={accessibleLabel}
       data-app-tooltip={accessibleLabel}
@@ -694,7 +699,7 @@ export function ContextUsageMeter({ usage, className = "" }: { usage: ContextUsa
     >
       <svg
         aria-hidden="true"
-        className={cn("h-5 w-5", usageTone === "low" && "text-primary", usageTone === "high" && "text-destructive", usageTone === "medium" && "text-warning")}
+        className={cn("h-5 w-5 shrink-0", usageTone === "low" && "text-primary", usageTone === "high" && "text-destructive", usageTone === "medium" && "text-warning")}
         viewBox="0 0 20 20"
         fill="none"
         strokeWidth={2.5}
@@ -706,6 +711,7 @@ export function ContextUsageMeter({ usage, className = "" }: { usage: ContextUsa
             strokeDasharray={`${progress} 100`} strokeLinecap="round" transform="rotate(-90 10 10)" data-context-value />
         ) : null}
       </svg>
+      {reportedValue ? <span aria-hidden="true" className="text-xs tabular-nums text-muted-foreground">{reportedValue}</span> : null}
     </div>
   );
 }
