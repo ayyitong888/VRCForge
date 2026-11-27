@@ -107,6 +107,14 @@ a:not([draggable="true"]) {
   -webkit-user-drag: none;
 }
 
+input::selection,
+textarea::selection,
+pre::selection,
+code::selection,
+pre *::selection,
+code *::selection,
+[contenteditable="true"]::selection,
+[contenteditable="true"] *::selection,
 [data-chat-quote-content]::selection,
 [data-chat-quote-content] *::selection {
   background-color: hsl(var(--primary) / 0.28);

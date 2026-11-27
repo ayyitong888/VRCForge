@@ -88,14 +88,14 @@ try {
     document.documentElement.dataset.vrcforgeWallpaperScope = "workspace";
     const dock = document.querySelector("[data-chat-composer-dock]");
     const dropzone = document.querySelector("[data-vrcforge-composer-dropzone]");
-    const card = dropzone?.querySelector(":scope > .rounded-3xl");
+    const card = dropzone?.querySelector(":scope > .chat-composer-frame");
     return {
       dropzoneMatched: Boolean(dropzone),
       cardMatched: Boolean(card),
       light: card ? getComputedStyle(card).backgroundColor : "",
       rootTheme: document.documentElement.dataset.theme || "light",
       palette: document.documentElement.dataset.vrcforgePalette || "default",
-      cardSelector: Boolean(card?.matches("[data-vrcforge-composer-dropzone] > .rounded-3xl")),
+      cardSelector: Boolean(card?.matches("[data-vrcforge-composer-dropzone] > .chat-composer-frame")),
       cardClasses: card?.className || "",
       dock: dock ? getComputedStyle(dock).backgroundColor : "",
     };
@@ -115,7 +115,7 @@ try {
   const darkSurface = await page.evaluate(() => {
     const dock = document.querySelector("[data-chat-composer-dock]");
     const dropzone = document.querySelector("[data-vrcforge-composer-dropzone]");
-    const card = document.querySelector("[data-vrcforge-composer-dropzone] > .rounded-3xl");
+    const card = document.querySelector("[data-vrcforge-composer-dropzone] > .chat-composer-frame");
     return {
       rootClass: document.documentElement.className,
       theme: document.documentElement.dataset.theme,
@@ -132,6 +132,17 @@ try {
   assert.notEqual(darkSurface.dropzone, "rgba(0, 0, 0, 0)", "dark wallpaper dropzone has a computed surface");
   assert.notEqual(darkSurface.card, "rgba(0, 0, 0, 0)", "dark wallpaper composer card retains a readable translucent surface");
   assert.notEqual(darkSurface.card, wallpaperSurface.light, "dark palette changes the card surface after its transition");
+  const selection = await textarea.evaluate((input) => {
+    const sample = document.createElement("pre");
+    sample.innerHTML = "<code><span>sample</span></code>";
+    sample.style.backgroundColor = "hsl(var(--primary) / 0.28)";
+    document.body.append(sample);
+    const colors = [getComputedStyle(sample).backgroundColor, getComputedStyle(input, "::selection").backgroundColor,
+      getComputedStyle(sample.querySelector("span"), "::selection").backgroundColor];
+    sample.remove();
+    return colors;
+  });
+  assert.deepEqual(selection.slice(1), [selection[0], selection[0]], "input and highlighted code text use the selected palette");
   console.log(JSON.stringify({ wallpaperSurface, darkSurface }));
   const darkScreenshot = process.env.VRCFORGE_SELECTED_TEXT_CHIP_DARK_SCREENSHOT;
   if (darkScreenshot) {

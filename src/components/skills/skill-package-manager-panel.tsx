@@ -741,8 +741,8 @@ function SkillSwitch({ checked, busy, label, onChange }: { checked: boolean; bus
       )}
     >
       <span className={cn(
-        "absolute left-[3px] top-1/2 h-5 w-5 -translate-y-1/2 rounded-full bg-white shadow-sm transition-transform",
-        checked ? "translate-x-5" : "translate-x-0",
+        "absolute left-[3px] top-1/2 h-5 w-5 -translate-y-1/2 rounded-full shadow-sm transition-transform",
+        checked ? "translate-x-5 bg-primary-foreground" : "translate-x-0 bg-white",
       )} />
     </button>
   );

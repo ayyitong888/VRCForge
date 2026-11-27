@@ -11,6 +11,7 @@ const preference = read("src/lib/theme-customization.ts");
 const background = read("src/lib/theme-background.ts");
 const hook = read("src/hooks/use-theme-customization.ts");
 const css = read("src/theme.css");
+const styles = read("src/styles.css");
 const layoutSplitter = read("src/components/workspace/layout-splitter.tsx");
 const rust = read("src-tauri/src/theme_background.rs");
 const backend = read("src-tauri/src/backend.rs");
@@ -56,6 +57,15 @@ assert.doesNotMatch(themeColor, /rgba|hsla/);
 assert.match(css, /data-vrcforge-palette="custom"\]\[data-vrcforge-custom-surfaces="active"\]/);
 assert.match(css, /--vrcforge-custom-accent-light-foreground/);
 assert.match(hook, /readableForegroundForHsl/);
+for (const palette of ["ocean", "violet", "sakura", "forest", "sunset"]) {
+  const rule = css.match(new RegExp(`html\\.dark\\[data-vrcforge-palette="${palette}"\\]\\s*\\{([^}]+)\\}`))?.[1] ?? "";
+  const foreground = { violet: "262 27% 9%", sakura: "338 27% 9%" }[palette] ?? "[\\d.]+ [\\d.]+% [\\d.]+%";
+  assert.match(rule, new RegExp(`--primary-foreground: ${foreground};`), `${palette} dark primary foreground`);
+}
+const selection = styles.match(/([^{}]+)\{\s*background-color: hsl\(var\(--primary\) \/ 0\.28\);\s*\}/)?.[1].trim().split(/,\s*/) ?? [];
+for (const selector of ["input", "textarea", "pre", "code", "pre *", "code *", "[contenteditable=\"true\"]", "[contenteditable=\"true\"] *", "[data-chat-quote-content]", "[data-chat-quote-content] *"]) {
+  assert.ok(selection.includes(`${selector}::selection`), `${selector} selection uses the theme primary`);
+}
 
 // New backgrounds are selected and copied by the native App. localStorage
 // contains only a managed path and preferences, never the selected image.

@@ -63,9 +63,9 @@ assert.ok(workspace.includes("data-vrcforge-show-builtin-skills"), "built-in vis
 assert.ok(workspace.indexOf("<SkillPackageManagerPanel") < workspace.indexOf("data-vrcforge-skill-catalog"), "installed VSK panel must be the first workspace card in the DOM");
 assert.ok(workspace.includes('data-vrcforge-skill-catalog'), "skill catalog must be a collapsible card");
 assert.ok(workspace.includes('data-vrcforge-skill-editor'), "skill editor must be a collapsible card");
-assert.match(workspace, /<details className="[^"]*" data-vrcforge-skill-catalog>/, "the skill catalog must be collapsed initially");
-assert.match(workspace, /<details className="[^"]*\border-last\b[^"]*" data-vrcforge-skill-catalog>/, "the skill catalog must remain the last workspace card");
-assert.match(workspace, /<details className="[^"]*" data-vrcforge-skill-editor>/, "the skill editor must be collapsed initially");
+assert.match(workspace, /<Card as="details" className="[^"]*" data-vrcforge-skill-catalog>/, "the skill catalog must be collapsed initially");
+assert.match(workspace, /<Card as="details" className="[^"]*\border-last\b[^"]*" data-vrcforge-skill-catalog>/, "the skill catalog must remain the last workspace card");
+assert.match(workspace, /<Card as="details" className="[^"]*" data-vrcforge-skill-editor>/, "the skill editor must be collapsed initially");
 assert.ok(source.indexOf("packages.map") < source.indexOf('package.governance'), "installed package cards must precede governance");
 assert.ok(source.indexOf("packages.map") < source.indexOf('data-vrcforge-skill-dropzone'), "installed package cards must precede import dropzone");
 assert.ok(!source.includes("grid-cols-[minmax(0,1fr)_76px_150px_minmax(300px,390px)]"), "installed packages must not use the wide table layout");
