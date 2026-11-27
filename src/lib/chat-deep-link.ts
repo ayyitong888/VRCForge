@@ -3,7 +3,7 @@ import { createContext } from "react";
 export const OpenChatLinkContext = createContext<((chatId: string) => void) | null>(null);
 export const ChatLinkTitlesContext = createContext<ReadonlyMap<string, string> | null>(null);
 
-export const CHAT_LINK_CLASS = "text-blue-600 dark:text-blue-400 underline underline-offset-2";
+export const CHAT_LINK_CLASS = "text-primary underline decoration-primary/45 underline-offset-2 hover:decoration-primary";
 
 const CHAT_LINK_SOURCE = String.raw`(?<![^\s(<\[{"“‘：，。！？、（【「『])vrcforge:\/\/chat\/[a-z\d._~%-]+(?![a-z\d._~%/?#-])`;
 

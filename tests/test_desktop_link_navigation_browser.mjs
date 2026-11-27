@@ -70,6 +70,11 @@ try {
   });
   assert.equal(new Set(linkColors.map(([actual]) => actual)).size, 5);
   for (const [actual, primary] of linkColors) assert.equal(actual, primary);
+  const internalLink = page.getByRole("link", { name: "Local chat" });
+  for (const token of ["text-primary", "underline", "decoration-primary/45", "underline-offset-2", "hover:decoration-primary"]) {
+    assert.ok((await internalLink.getAttribute("class")).split(" ").includes(token), token);
+  }
+  assert.equal(await internalLink.evaluate(element => getComputedStyle(element).color), linkColors.at(-1)[0]);
   await link.hover();
   assert.equal(await link.getAttribute("data-app-tooltip"), origin + "/reference");
   const tooltip = page.locator(".app-tooltip[role=tooltip]");
