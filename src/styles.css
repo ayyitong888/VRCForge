@@ -48,6 +48,23 @@
 }
 
 @layer components {
+  button.project-delete-menu-item:is(:hover, :focus-visible) {
+    @apply bg-destructive text-destructive-foreground;
+  }
+
+  .project-delete-confirm:enabled:hover {
+    background-color: color-mix(in srgb, hsl(var(--destructive)), hsl(var(--foreground)) 20%);
+  }
+
+  button.project-delete-menu-item:active,
+  .project-delete-confirm:enabled:active,
+  .project-delete-confirm:disabled[aria-busy="true"] {
+    @apply text-destructive-foreground;
+    background-color: color-mix(in srgb, hsl(var(--destructive)), hsl(var(--foreground)) 38%);
+    opacity: 1;
+    transition-duration: 0s;
+  }
+
   :is(input, textarea).composite-text-input {
     @apply outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 shadow-none;
   }

@@ -326,6 +326,7 @@ function ProjectContextMenu({
         {onDeleteProject ? (
           <MenuButton
             destructive
+            className="project-delete-menu-item"
             icon={<Trash2 className="h-4 w-4 shrink-0" />}
             label={t("project.deleteProject")}
             onClick={() => {
@@ -474,11 +475,13 @@ function MenuButton({
   icon,
   label,
   destructive = false,
+  className,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
   destructive?: boolean;
+  className?: string;
   onClick: () => void;
 }) {
   return (
@@ -488,6 +491,7 @@ function MenuButton({
       className={cn(
         "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors",
         destructive ? "text-destructive hover:bg-destructive/10" : "hover:bg-muted",
+        className,
       )}
       onClick={onClick}
     >

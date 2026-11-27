@@ -76,7 +76,8 @@ export function DeleteProjectDialog({
         {error ? <p role="alert" className="mt-3 break-words text-sm text-destructive">{error}</p> : null}
         <div className="mt-5 flex justify-end gap-2">
           <Button type="button" variant="outline" disabled={submitting} onClick={onCancel}>{t("deleteModal.cancel")}</Button>
-          <Button type="submit" variant="danger" disabled={submitting || !confirmationMatches}
+          <Button type="submit" variant="danger" className="project-delete-confirm" aria-busy={submitting || undefined}
+            disabled={submitting || !confirmationMatches}
             onClick={(event) => {
               if (event.nativeEvent.isTrusted) void submit();
             }}>
