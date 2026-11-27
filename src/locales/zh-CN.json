@@ -331,6 +331,7 @@
     "defaultDetail": "VRCForge 正在执行一个可见、可取消的桌面操作。",
     "cancel": "停止",
     "cancelling": "停止中",
+    "openApp": "回 VRCForge 查看",
     "disabled": "Computer Use 已关闭。请先在设置 > 开发者选项中开启。",
     "taskRequired": "请在 /desktop 后说明需要 VRCForge 完成的任务。",
     "unityCue": "如有需要，请使用当前 Unity 窗口。"

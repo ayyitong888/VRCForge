@@ -331,6 +331,7 @@
     "defaultDetail": "VRCForge が表示中のキャンセル可能なデスクトップ操作を実行しています。",
     "cancel": "停止",
     "cancelling": "停止中",
+    "openApp": "VRCForge を開く",
     "disabled": "Computer Use はオフです。設定 > 開発者オプションで先に有効にしてください。",
     "taskRequired": "/desktop の後に VRCForge に実行させる内容を入力してください。",
     "unityCue": "必要なら現在の Unity ウィンドウを使用してください。"

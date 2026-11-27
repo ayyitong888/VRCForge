@@ -27,6 +27,17 @@ _UNCHANGED = object()
 _LOG = logging.getLogger(__name__)
 
 
+def _tauri_process_pid() -> int:
+    """The owning shell passes its PID when it launches this backend."""
+    try:
+        configured = int(os.environ.get("VRCFORGE_TAURI_PID", "0"))
+        if configured > 0:
+            return configured
+    except ValueError:
+        pass
+    return os.getpid()
+
+
 def is_activity_window(handle: int) -> bool:
     return handle in _activity_window_handles
 
@@ -185,8 +196,10 @@ class WindowsDesktopActivityOverlay:
     SWP_NOACTIVATE = 0x0010
     SWP_SHOWWINDOW = 0x0040
     SW_HIDE = 0
+    SW_RESTORE = 9
     SW_SHOWNOACTIVATE = 4
     GWL_EXSTYLE = -20
+    GW_OWNER = 4
     WM_MOUSEMOVE = 0x0200
     WM_LBUTTONUP = 0x0202
     WM_MOUSELEAVE = 0x02A3
@@ -238,6 +251,7 @@ class WindowsDesktopActivityOverlay:
         self._error = ""
         self._cancel_callback: Callable[[], None] | None = None
         self._confirm_callback: Callable[[], None] | None = None
+        self._open_app_callback: Callable[[], None] | None = None
         self._cancel_requested = False
         self._confirm_requested = False
         self._detail_override = ""
@@ -356,6 +370,16 @@ class WindowsDesktopActivityOverlay:
         self.user32.GetDpiForWindow.restype = wintypes.UINT
         self.user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         self.user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        self.user32.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
+        self.user32.EnumWindows.restype = wintypes.BOOL
+        self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        self.user32.IsWindowVisible.restype = wintypes.BOOL
+        self.user32.IsIconic.argtypes = [wintypes.HWND]
+        self.user32.IsIconic.restype = wintypes.BOOL
+        self.user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        self.user32.GetWindow.restype = wintypes.HWND
+        self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        self.user32.SetForegroundWindow.restype = wintypes.BOOL
         self.user32.SetWinEventHook.argtypes = [
             wintypes.DWORD, wintypes.DWORD, wintypes.HMODULE, _WINEVENTPROC, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
         ]
@@ -391,12 +415,14 @@ class WindowsDesktopActivityOverlay:
         accent: str = "",
         appearance: dict[str, str | float] | None = None,
         confirm_callback: Callable[[], None] | None = None,
+        open_app_callback: Callable[[], None] | None = None,
         app_name: str = "",
         target_hwnd: int = 0,
     ) -> None:
         with self._lock:
             self._cancel_callback = cancel_callback
             self._confirm_callback = confirm_callback
+            self._open_app_callback = open_app_callback
             self._cancel_requested = False
             self._confirm_requested = False
             self._detail_override = str(message or "").strip()
@@ -502,6 +528,7 @@ class WindowsDesktopActivityOverlay:
                 "stopping": self._cancel_requested,
                 "confirmationMode": self._confirm_callback is not None,
                 "confirmHotkeyAvailable": self._confirm_hotkey_available,
+                "openAppAvailable": self._state == "error",
                 "bannerSize": list(geometry.banner[2:]) if geometry else [],
                 "stopHitTargetSize": list(geometry.stop[2:]) if geometry and geometry.stop else [],
                 "approveHitTargetSize": list(geometry.approve[2:]) if geometry and geometry.approve else [],
@@ -526,7 +553,7 @@ class WindowsDesktopActivityOverlay:
 
     def _request_confirm(self) -> None:
         with self._lock:
-            if self._confirm_requested or self._confirm_callback is None:
+            if self._state != "waiting_for_user" or self._confirm_requested or self._confirm_callback is None:
                 return
             self._confirm_requested = True
             callback = self._confirm_callback
@@ -536,6 +563,49 @@ class WindowsDesktopActivityOverlay:
         if callback is not None:
             callback()
 
+    def _request_open_app(self) -> None:
+        with self._lock:
+            if self._state != "error" or self._dismissed:
+                return
+            self._dismissed = True
+            try:
+                if self._open_app_callback is not None:
+                    self._open_app_callback()
+                else:
+                    self._restore_tauri_window()
+            except Exception:
+                _LOG.exception("Could not open VRCForge from the activity overlay.")
+            finally:
+                self._dismiss()
+
+    def _restore_tauri_window(self) -> bool:
+        pid = _tauri_process_pid()
+        found = 0
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def pick_window(hwnd: int, _param: int) -> bool:
+            nonlocal found
+            if self._window_belongs_to_process(hwnd, pid):
+                found = hwnd
+                return False
+            return True
+
+        self.user32.EnumWindows(pick_window, 0)
+        if not found or not self._window_belongs_to_process(found, pid):
+            return False
+        if self.user32.IsIconic(found):
+            self.user32.ShowWindow(found, self.SW_RESTORE)
+        return bool(self.user32.SetForegroundWindow(found))
+
+    def _window_belongs_to_process(self, hwnd: int, pid: int) -> bool:
+        if not self.user32.IsWindowVisible(hwnd) or is_activity_window(int(hwnd)):
+            return False
+        if self.user32.GetWindow(hwnd, self.GW_OWNER) or self.user32.GetWindowLongPtrW(hwnd, self.GWL_EXSTYLE) & self.WS_EX_TOOLWINDOW:
+            return False
+        process_id = wintypes.DWORD()
+        self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id))
+        return int(process_id.value) == pid
+
     def _point_in_stop(self, x: int, y: int) -> bool:
         if self._geometry is None:
             return False
@@ -543,14 +613,14 @@ class WindowsDesktopActivityOverlay:
         return left <= x < left + width and top <= y < top + height
 
     def _point_in_approve(self, x: int, y: int) -> bool:
-        if self._geometry is None or self._confirm_callback is None:
+        if self._geometry is None or (self._state != "error" and self._confirm_callback is None):
             return False
         left, top, width, height = self._geometry.approve or (0, 0, 0, 0)
         return left <= x < left + width and top <= y < top + height
 
     def _button_at(self, x: int, y: int) -> str | None:
         if self._point_in_approve(x, y):
-            return "approve"
+            return "open_app" if self._state == "error" else "approve"
         if self._point_in_stop(x, y):
             return "close" if self._state == "error" else "stop"
         return None
@@ -601,6 +671,8 @@ class WindowsDesktopActivityOverlay:
                 button = self._button_at(local_x, local_y)
                 if button == "approve":
                     self._request_confirm()
+                elif button == "open_app":
+                    self._request_open_app()
                 elif button is not None:
                     self._request_cancel()
                 return 0
@@ -768,6 +840,7 @@ class WindowsDesktopActivityOverlay:
         self._dismissed = True
         self._cancel_callback = None
         self._confirm_callback = None
+        self._open_app_callback = None
 
     def _render_frame(self, *, pill_dirty: bool = False) -> bool:
         glow, opacity, next_frame = _activity_frame(
@@ -954,4 +1027,5 @@ class WindowsDesktopActivityOverlay:
             with self._lock:
                 self._thread_id = 0
                 self._cancel_callback = None
+                self._open_app_callback = None
                 self._confirm_callback = None

@@ -38,6 +38,61 @@ def test_overlay_frames_cover_all_states_and_respect_reduced_motion() -> None:
     assert _activity_frame("error", 3.7, True, False) == (0, 0, None)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Window enumeration uses the Win32 callback ABI")
+def test_error_buttons_restore_only_the_visible_owning_window(monkeypatch) -> None:
+    from desktop_overlay import WindowsDesktopActivityOverlay
+    from desktop_overlay_visuals import resolve_desktop_overlay_geometry
+
+    overlay = WindowsDesktopActivityOverlay.__new__(WindowsDesktopActivityOverlay)
+    overlay._lock = threading.RLock()
+    overlay._dismissed = False
+    overlay._confirm_callback = None
+    overlay._open_app_callback = None
+    overlay._state = "error"
+    overlay._geometry = resolve_desktop_overlay_geometry(monitor_rect=(0, 0, 900, 500), state="error")
+    calls = []
+    monkeypatch.setenv("VRCFORGE_TAURI_PID", "42")
+    monkeypatch.setattr("desktop_overlay.is_activity_window", lambda hwnd: hwnd == 11)
+
+    def enumerate_windows(callback, param):
+        for hwnd in range(10, 16):
+            if not callback(hwnd, param):
+                break
+
+    def get_pid(hwnd, output):
+        ctypes.cast(output, ctypes.POINTER(wintypes.DWORD))[0] = 99 if hwnd == 10 else 42
+
+    overlay.user32 = SimpleNamespace(
+        EnumWindows=enumerate_windows,
+        IsWindowVisible=lambda hwnd: hwnd != 12,
+        GetWindow=lambda hwnd, _: 1 if hwnd == 13 else 0,
+        GetWindowLongPtrW=lambda hwnd, _: overlay.WS_EX_TOOLWINDOW if hwnd == 14 else 0,
+        GetWindowThreadProcessId=get_pid,
+        IsIconic=lambda hwnd: True,
+        ShowWindow=lambda hwnd, mode: calls.append(("restore", hwnd, mode)),
+        SetForegroundWindow=lambda hwnd: calls.append(("focus", hwnd)) or True,
+    )
+    overlay._dismiss = lambda: calls.append(("dismiss",))
+    x, y, w, h = overlay._geometry.approve
+    assert overlay._button_at(x, y) == "open_app"
+    assert overlay._button_at(x + w, y + h - 1) is None
+    x, y, _, _ = overlay._geometry.stop
+    assert overlay._button_at(x, y) == "close"
+    overlay._state = "running"
+    overlay._request_open_app()
+    assert calls == []
+    overlay._state = "error"
+    overlay._request_open_app()
+    overlay._request_open_app()
+    assert calls == [("restore", 15, overlay.SW_RESTORE), ("focus", 15), ("dismiss",)]
+
+    calls.clear()
+    overlay._dismissed = False
+    overlay._open_app_callback = lambda: calls.append(("callback",))
+    overlay._request_open_app()
+    assert calls == [("callback",), ("dismiss",)]
+
+
 @pytest.mark.parametrize("secondary", [
     ((1920, -240, 5760, 1920), (1920, -180, 5760, 1920), 144),
     ((-3840, -320, 0, 1840), (-3840, -240, 0, 1840), 144),

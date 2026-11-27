@@ -1,14 +1,17 @@
 import { AlertCircle, Check, LoaderCircle, MonitorUp, Pause, Square, X } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { ThemeMode } from "../../lib/app-preferences";
 import type { AgentDesktopAction } from "../../lib/api";
+import { hasTauriInternals } from "../../lib/api/http";
 import {
   resolveComputerUseVisualTokens,
   type ComputerUseVisualPhase,
 } from "../../lib/computer-use-visuals";
 import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
 
 type ComputerUseActivitySurfaceProps = {
   actions: AgentDesktopAction[];
@@ -16,6 +19,7 @@ type ComputerUseActivitySurfaceProps = {
   cancellingActionIds: string[];
   theme: ThemeMode;
   onChooseApp?: (actionId: string, app: string, choice: string) => void;
+  onOpenApp?: (actionId: string) => void | Promise<void>;
   onCancel: (actionId: string) => void | Promise<void>;
 };
 
@@ -77,11 +81,12 @@ export function ComputerUseActivitySurface({
   recentActions = NO_ACTIONS,
   cancellingActionIds,
   theme,
-  onCancel, onChooseApp,
+  onCancel, onChooseApp, onOpenApp,
 }: ComputerUseActivitySurfaceProps) {
   const { t } = useTranslation();
   const active = activeDesktopAction(actions);
   const activeId = active?.actionId || active?.id || "";
+  const consentApp = active?.status !== "cancel_requested" ? active?.appConsent : undefined;
   const [lastActiveId, setLastActiveId] = useState("");
   const terminal = !active && lastActiveId
     ? recentActions.find(item => (item.actionId || item.id) === lastActiveId
@@ -95,6 +100,17 @@ export function ComputerUseActivitySurface({
     const timeout = window.setTimeout(() => setLastActiveId(""), terminal.status === "completed" ? 1400 : 3500);
     return () => window.clearTimeout(timeout);
   }, [terminal?.actionId, terminal?.status]);
+  useEffect(() => {
+    if (!consentApp || !onChooseApp) return;
+    const confirmOnce = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.key !== "Enter"
+        || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      onChooseApp(activeId, consentApp, "once");
+    };
+    window.addEventListener("keydown", confirmOnce);
+    return () => window.removeEventListener("keydown", confirmOnce);
+  }, [activeId, consentApp, onChooseApp]);
 
   const action = active || terminal;
   if (!action || typeof document === "undefined") {
@@ -115,6 +131,16 @@ export function ComputerUseActivitySurface({
   const Icon = phase === "completed" ? Check : phase === "error" ? AlertCircle
     : waiting ? Pause : phase === "starting" ? LoaderCircle : MonitorUp;
   const visuals = resolveComputerUseVisualTokens(theme, phase);
+  const openApp = async () => {
+    try {
+      if (onOpenApp) await onOpenApp(actionId);
+      else if (hasTauriInternals()) await getCurrentWindow().setFocus();
+    } catch (error) {
+      console.error("Could not focus VRCForge from the Computer Use banner.", error);
+    } finally {
+      setLastActiveId(current => current === actionId ? "" : current);
+    }
+  };
 
   return createPortal(
     <div
@@ -134,8 +160,8 @@ export function ComputerUseActivitySurface({
       />
 
       <div
-        className={cn("computer-use-banner absolute left-1/2 top-3 flex w-[min(560px,calc(100vw-36px))] -translate-x-1/2 items-center gap-2 rounded-[var(--radius)] px-2",
-          waiting ? "min-h-16" : "min-h-10")}
+        className={cn("computer-use-banner absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-2 rounded-[var(--radius)] px-2",
+          waiting ? "min-h-16 w-[min(760px,calc(100vw-36px))]" : "min-h-10 w-[min(560px,calc(100vw-36px))]")}
         data-vrcforge-computer-use-banner
       >
         <div className="computer-use-icon grid h-6 w-6 shrink-0 place-items-center rounded-md">
@@ -154,12 +180,27 @@ export function ComputerUseActivitySurface({
             </div>
           </>}
         </div>
-        {action.appConsent && <div className="flex shrink-0 items-center gap-1">
-          {(["once", "always", "deny"] as const).map((choice) => <button key={choice} type="button" className="pointer-events-auto m-1 underline"
-            onClick={() => onChooseApp?.(actionId, action.appConsent!, choice)}>{t(`computerUse.${choice}`)}</button>)}
+        {consentApp && onChooseApp && <div className="flex shrink-0 items-center gap-1">
+          {(["once", "always", "deny"] as const).map((choice) => (
+            <Button key={choice} type="button" size="xs" variant={choice === "once" ? "primary" : "ghost"}
+              className="pointer-events-auto" aria-keyshortcuts={choice === "once" ? "Control+Shift+Enter" : undefined}
+              onClick={() => onChooseApp(actionId, consentApp, choice)}>
+              {t(`computerUse.${choice}`)}
+              {choice === "once" && <kbd aria-hidden="true" className="ml-1 text-2xs" data-vrcforge-computer-use-handoff-hotkey>Ctrl+Shift+Enter</kbd>}
+            </Button>
+          ))}
         </div>}
-        {phase === "error" && <button type="button" className="pointer-events-auto rounded-md p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={t("common.close")} onClick={() => setLastActiveId("")}><X className="h-4 w-4" /></button>}
+        {phase === "error" && <>
+          <Button type="button" size="xs" className="pointer-events-auto shrink-0"
+            data-vrcforge-computer-use-open-app onClick={() => void openApp()}>
+            {t("computerUse.openApp")}
+          </Button>
+          <Button type="button" size="xs" variant="outline" className="pointer-events-auto shrink-0"
+            onClick={() => setLastActiveId("")}>
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("common.close")}
+          </Button>
+        </>}
         {phase !== "completed" && phase !== "error" && <button
           type="button"
           className="computer-use-stop pointer-events-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-55"

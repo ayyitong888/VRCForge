@@ -37,6 +37,7 @@ class DesktopOverlayGeometry:
     card: Rect
     stop: Rect | None
     approve: Rect | None
+    stacked_actions: bool = False
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class DesktopOverlayCopy:
     close: str
     app: str
     permission_step: str
+    open_app: str
 
 
 _COPY = {
@@ -63,25 +65,25 @@ _COPY = {
         "Preparing {app}", "Locating the target window…", "Computer operation in progress",
         "Your turn in {app} · {step}", "Keyboard and mouse input is paused. Select Continue when ready.",
         "Computer operation completed", "Computer operation completed · {steps} steps", "Computer operation ended with an error",
-        "Stop", "Stopping", "Continue", "End operation", "Close", "your computer", "confirm application access",
+        "Stop", "Stopping", "Continue  Ctrl+Shift+Enter", "End operation", "Close", "your computer", "confirm application access", "Open VRCForge",
     ),
     "zh": DesktopOverlayCopy(
         "准备操作 {app}", "正在定位目标窗口…", "正在操作电脑",
         "轮到你了：请在「{app}」完成{step}", "AI 已暂停键鼠操作，完成后点右侧继续",
         "已完成电脑操作", "已完成电脑操作 · 共执行 {steps} 步", "电脑操作出错",
-        "停止", "正在停止", "我已完成，继续", "结束操作", "关闭", "电脑", "访问授权",
+        "停止", "正在停止", "我已完成，继续  Ctrl+Shift+Enter", "结束操作", "关闭", "电脑", "访问授权", "回 VRCForge 查看",
     ),
     "zh-tw": DesktopOverlayCopy(
         "準備操作 {app}", "正在定位目標視窗…", "正在操作電腦",
         "輪到你了：請在「{app}」完成{step}", "AI 已暫停鍵鼠操作，完成後點右側繼續",
         "已完成電腦操作", "已完成電腦操作 · 共執行 {steps} 步", "電腦操作出錯",
-        "停止", "正在停止", "我已完成，繼續", "結束操作", "關閉", "電腦", "存取授權",
+        "停止", "正在停止", "我已完成，繼續  Ctrl+Shift+Enter", "結束操作", "關閉", "電腦", "存取授權", "回 VRCForge 查看",
     ),
     "ja": DesktopOverlayCopy(
         "{app} の操作を準備中", "対象のウィンドウを探しています…", "コンピューターを操作中",
         "{app} で操作してください · {step}", "キーボードとマウスの操作を停止中です。完了後に続行を選択してください。",
         "コンピューターの操作が完了", "コンピューターの操作が完了 · {steps} ステップ", "コンピューターの操作でエラーが発生",
-        "停止", "停止中", "完了したので続行", "操作を終了", "閉じる", "コンピューター", "アプリへのアクセスを確認",
+        "停止", "停止中", "完了したので続行  Ctrl+Shift+Enter", "操作を終了", "閉じる", "コンピューター", "アプリへのアクセスを確認", "VRCForge を開く",
     ),
 }
 
@@ -137,26 +139,30 @@ def resolve_desktop_overlay_geometry(
     shadow = min(pixels(8), max(0, (width - 1) // 16), max(0, (height - 1) // 16))
     inset = min(pixels(12), max(0, height - 1))
     margin = min(pixels(18), max(0, (width - 1) // 8))
-    card_width = min(pixels(560), max(1, width - margin * 2))
-    card_height = min(pixels(64 if state == "waiting_for_user" else 40), max(1, height - inset - shadow))
+    waiting = state == "waiting_for_user"
+    error = state == "error"
+    card_width = min(pixels(792 if waiting else 640 if error else 560), max(1, width - margin * 2))
+    stacked_actions = (waiting and card_width < pixels(760)) or (error and card_width < pixels(400))
+    ideal_height = (104 if stacked_actions else 64) if waiting else 68 if stacked_actions else 40
+    card_height = min(pixels(ideal_height), max(1, height - inset - shadow))
     x = left + (width - card_width) // 2 - shadow
     y = top + inset - shadow
     card = (shadow, shadow, card_width, card_height)
     banner = (x, y, card_width + 2 * shadow, card_height + 2 * shadow)
     button_height = min(pixels(26), card_height)
-    button_y = shadow + (card_height - button_height) // 2
+    button_y = shadow + (max(0, card_height - button_height - pixels(8)) if stacked_actions else (card_height - button_height) // 2)
     right = shadow + card_width - min(pixels(8), card_width // 12)
     gap = min(pixels(6), card_width // 24)
     stop = approve = None
     if state != "completed":
-        stop_width = min(pixels(88 if state == "waiting_for_user" else 60 if state == "error" else 130),
+        stop_width = min(pixels(94 if waiting else 72 if error else 130),
                          max(1, card_width // 3))
         stop = (right - stop_width, button_y, stop_width, button_height)
-        if state == "waiting_for_user":
-            approve_width = min(pixels(116), max(1, card_width // 3))
+        if waiting or error:
+            approve_width = min(pixels(220 if waiting else 142), max(1, card_width - stop_width - gap - pixels(16)))
             approve = (stop[0] - gap - approve_width, button_y, approve_width, button_height)
 
-    return DesktopOverlayGeometry(dpi, scale, monitor_rect, banner, card, stop, approve)
+    return DesktopOverlayGeometry(dpi, scale, monitor_rect, banner, card, stop, approve, stacked_actions)
 
 
 @lru_cache(maxsize=48)
@@ -253,17 +259,34 @@ def render_overlay_pill(
     label_font = _font(locale, max(1, dip(11)), True)
     middle = (top + bottom) // 2
     text_x = left + dip(32)
-    text_end = min((rect[0] * factor - dip(9) for rect in (geometry.stop, geometry.approve) if rect), default=right - dip(10))
+    text_end = right - dip(10)
+    if geometry.stacked_actions and geometry.stop:
+        middle = (top + geometry.stop[1] * factor) // 2
+    else:
+        text_end = min((rect[0] * factor - dip(9) for rect in (geometry.stop, geometry.approve) if rect), default=text_end)
     available = text_end - text_x
     app = app_name or copy.app
     _icon(draw, state, (left + dip(16), middle), max(2, dip(6)), state_color)
 
     if state == "waiting_for_user":
         title = copy.handoff.format(app=app, step=step_label or copy.permission_step)
-        draw.text((text_x, middle - dip(8)), _fit(title, font, available), font=font,
+        hint = copy.handoff_hint
+        hint_tail = ""
+        if geometry.stacked_actions and small.getlength(hint) > available:
+            split = len(hint)
+            while split and small.getlength(hint[:split]) > available:
+                split -= 1
+            word_break = hint.rfind(" ", 0, split + 1)
+            if word_break >= split // 2:
+                split = word_break
+            hint, hint_tail = hint[:split].rstrip(), hint[split:].lstrip()
+        draw.text((text_x, middle - dip(15 if hint_tail else 8)), _fit(title, font, available), font=font,
                   fill=(*palette.text, 255), anchor="lm")
-        draw.text((text_x, middle + dip(9)), _fit(copy.handoff_hint, small, available), font=small,
+        draw.text((text_x, middle + dip(2 if hint_tail else 9)), _fit(hint, small, available), font=small,
                   fill=(*palette.muted_text, 255), anchor="lm")
+        if hint_tail:
+            draw.text((text_x, middle + dip(16)), _fit(hint_tail, small, available), font=small,
+                      fill=(*palette.muted_text, 255), anchor="lm")
     else:
         if state == "running" and app_name:
             badge = _fit(app_name, label_font, min(dip(122), available // 3))
@@ -289,9 +312,10 @@ def render_overlay_pill(
             return
         x1, y1, x2, y2 = box(rect)
         destructive = hovered == kind and kind == "stop"
-        fill = palette.destructive if destructive else palette.accent if kind == "approve" else palette.border
+        primary = kind in {"approve", "open_app"}
+        fill = palette.destructive if destructive else palette.accent if primary else palette.border
         foreground = palette.text
-        if kind == "approve" or destructive:
+        if primary or destructive:
             luminance = sum(value * weight for value, weight in zip(fill, (0.2126, 0.7152, 0.0722)))
             foreground = (12, 17, 25) if luminance > 160 else (255, 255, 255)
         draw.rounded_rectangle((x1, y1, x2, y2), radius=dip(6), fill=(*fill, 255))
@@ -299,8 +323,13 @@ def render_overlay_pill(
         gap = dip(4) if icon else 0
         label = _fit(caption, label_font, x2 - x1 - extent - gap - dip(8))
         center_y = (y1 + y2) // 2
-        left = round((x1 + x2 - label_font.getlength(label) - extent - gap) / 2)
         ink = (*foreground, 255)
+        if kind == "approve" and label.endswith("…") and "  " in caption:
+            for shift, line in zip((-6, 6), caption.split("  ", 1)):
+                draw.text(((x1 + x2) // 2, center_y + dip(shift)), _fit(line, label_font, x2 - x1 - dip(8)),
+                          fill=ink, font=label_font, anchor="mm")
+            return
+        left = round((x1 + x2 - label_font.getlength(label) - extent - gap) / 2)
         top = center_y - extent // 2
         if icon == "play":
             draw.polygon(((left, top), (left + extent, center_y), (left, top + extent)), fill=ink)
@@ -315,6 +344,7 @@ def render_overlay_pill(
         button(geometry.approve, copy.continue_action, "approve", None if approving else "play")
         button(geometry.stop, copy.end, "stop", "stop")
     elif state == "error":
+        button(geometry.approve, copy.open_app, "open_app", "play")
         button(geometry.stop, copy.close, "close", "close")
     elif state != "completed":
         button(geometry.stop, copy.stopping if stopping else f"{copy.stop}  Ctrl+Shift+F12", "stop", "stop")

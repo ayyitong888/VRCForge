@@ -1287,6 +1287,7 @@ pub(crate) fn start_backend_in_background(
             user_data.join("config").join("settings.json"),
         )
         .env("VRCFORGE_APP_SESSION_TOKEN", &app_session_token)
+        .env("VRCFORGE_TAURI_PID", std::process::id().to_string())
         .env("VRCFORGE_CAPTURE_HELPER", &capture_helper)
         .arg("--host")
         .arg(BACKEND_HOST)

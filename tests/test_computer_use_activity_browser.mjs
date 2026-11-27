@@ -19,7 +19,9 @@ const bundle = await build({
         const action = { actionId: "fixture", action: "computer_use", status, ...extra };
         const terminal = status === "completed" || status === "failed";
         root.render(<ComputerUseActivitySurface theme="dark" actions={terminal ? [] : [action]}
-          recentActions={terminal ? [action] : []} cancellingActionIds={[]} onCancel={() => {}} />);
+          recentActions={terminal ? [action] : []} cancellingActionIds={[]} onCancel={() => {}}
+          onChooseApp={(...choice) => { window.handoffChoice = choice; }}
+          onOpenApp={() => { window.openAppCalled = true; }} />);
       };
       window.readAppearance = () => resolveComputerUseAppearance("dark");
     });
@@ -63,12 +65,23 @@ try {
   await show("claimed", "waiting_for_user", { appConsent: "Editor" });
   assert.equal(Math.round((await banner.boundingBox()).height), 64);
   assert.match(await banner.textContent(), /keyboard and mouse/i);
+  assert.match(await banner.textContent(), /Ctrl\+Shift\+Enter/);
+  const continueButton = banner.locator('[aria-keyshortcuts="Control+Shift+Enter"]');
+  assert.match(await continueButton.textContent(), /Ctrl\+Shift\+Enter/);
+  await page.keyboard.press("Control+Shift+Enter");
+  assert.deepEqual(await page.evaluate(() => window.handoffChoice), ["fixture", "Editor", "once"]);
   assert.doesNotMatch(await banner.textContent(), /screenshot|screen capture/i);
   await show("completed", "completed");
   assert.equal(await page.locator("[data-vrcforge-computer-use-cancel]").count(), 0);
   await show("running", "running");
   await show("failed", "error", { error: "The target window closed." });
   assert.match(await banner.textContent(), /target window closed/);
+  assert.equal(await banner.locator("[data-vrcforge-computer-use-open-app]").evaluate((node) => node.tagName), "BUTTON");
+  await banner.getByRole("button", { name: "Open VRCForge" }).click();
+  await activity.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => window.openAppCalled), true);
+  await show("running", "running");
+  await show("failed", "error", { error: "The target window closed." });
   await banner.getByRole("button", { name: "Close" }).click();
   await activity.waitFor({ state: "hidden" });
   console.log("PASS Computer Use five states, theme tokens, reduced motion, and accurate handoff copy");

@@ -333,6 +333,7 @@
     "defaultDetail": "A visible desktop action is running under VRCForge control.",
     "cancel": "Stop",
     "cancelling": "Stopping",
+    "openApp": "Open VRCForge",
     "disabled": "Computer Use is off. Enable it under Settings > Developer Options first.",
     "taskRequired": "Describe what VRCForge should do after /desktop.",
     "unityCue": "Use the current Unity window if needed."

@@ -1,4 +1,4 @@
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from desktop_overlay_visuals import (
     premultiplied_bgra,
@@ -6,6 +6,7 @@ from desktop_overlay_visuals import (
     render_overlay_pill,
     resolve_desktop_overlay_geometry,
     resolve_desktop_overlay_palette,
+    _COPY,
 )
 
 
@@ -17,8 +18,46 @@ def test_geometry_is_dpi_scaled_and_state_buttons_are_explicit():
     assert g.glow == (100, 50, 2560, 1440)
     assert g.card[3] == 96
     assert g.stop and g.approve
+    assert resolve_desktop_overlay_geometry(monitor_rect=(0, 0, 900, 500), state="error").approve
     assert g.stop[0] + g.stop[2] < g.banner[2]
     assert resolve_desktop_overlay_geometry(monitor_rect=(0, 0, 1920, 1080), dpi=96, state="completed").stop is None
+
+
+def test_error_has_an_open_app_action_and_a_separate_close_button():
+    g = resolve_desktop_overlay_geometry(monitor_rect=(0, 0, 900, 500), state="error")
+    image = render_overlay_pill(g, resolve_desktop_overlay_palette("light"), state="error",
+                                step_label="The target window closed.")
+    assert image.size == g.banner[2:]
+    assert g.approve and g.stop
+    assert g.approve[0] + g.approve[2] + 6 <= g.stop[0]
+
+
+def test_localized_overlay_buttons_keep_full_captions_at_multiple_scales(monkeypatch):
+    captions = []
+    original = ImageDraw.ImageDraw.text
+
+    def record_caption(draw, xy, text, *args, **kwargs):
+        captions.append(text)
+        return original(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record_caption)
+    for dpi in (96, 144, 192):
+        for logical_width in (320, 640, 900):
+            for locale, copy in _COPY.items():
+                monitor = (0, 0, round(logical_width * dpi / 96), 900)
+                for state in ("waiting_for_user", "error"):
+                    captions.clear()
+                    geometry = resolve_desktop_overlay_geometry(monitor_rect=monitor, dpi=dpi, state=state)
+                    render_overlay_pill(geometry, resolve_desktop_overlay_palette("light"),
+                                        state=state, locale_name=locale, app_name="Editor")
+                    if state == "error":
+                        assert copy.open_app in captions and copy.close in captions
+                    else:
+                        assert copy.end in captions
+                        full_caption = " ".join(copy.continue_action.split())
+                        if full_caption not in captions:
+                            assert all(part in captions for part in copy.continue_action.split("  ", 1))
+                    assert geometry.approve[0] + geometry.approve[2] <= geometry.stop[0]
 
 
 def test_renderer_is_2x_downsampled_straight_rgba_with_exact_card_alpha():
