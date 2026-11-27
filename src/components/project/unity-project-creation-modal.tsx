@@ -75,7 +75,7 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
             <X className="h-4 w-4" />
           </Button>
         </div>
-        <div className="app-scrollbar mt-4 min-h-0 flex-1 overflow-y-auto pr-1">
+        <div className="app-scrollbar -ml-1 mt-4 min-h-0 flex-1 overflow-y-auto px-1">
           <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
             {selectedTemplate ? (
               <UnityProjectTemplatePicker

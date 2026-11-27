@@ -99,7 +99,7 @@ export function ProjectPickerModal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="app-scrollbar mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
+        <div className="app-scrollbar -ml-1 mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto px-1">
           <div>
             <div className="mb-2 text-xs font-medium text-muted-foreground">{t("project.addProjectFolder")}</div>
             <div className="mb-2 flex gap-3" role="radiogroup" aria-label={t("project.chooseProjectType")}>

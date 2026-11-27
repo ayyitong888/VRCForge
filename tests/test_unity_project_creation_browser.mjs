@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import postcss from "postcss";
+import tailwindcss from "tailwindcss";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const projectPath = "D:/fixture/projects/Avatar demo";
+const theme = await readFile("src/theme.css", "utf8");
+const styles = (await readFile("src/styles.css", "utf8")).replace(/^@import .*;\r?$/gm, "");
+const { css } = await postcss([tailwindcss]).process(`${theme}\n${styles}`, { from: "src/styles.css" });
 const fixture = await build({
   stdin: {
     resolveDir: process.cwd(),
@@ -72,6 +78,17 @@ try {
   page.on("pageerror", (error) => console.error(error));
   page.setDefaultTimeout(5000);
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await page.addStyleTag({ content: css });
+  const focusRingSpace = (field) => field.evaluate((element) => {
+    let scrollport = element.parentElement;
+    while (scrollport && getComputedStyle(scrollport).overflowY !== "auto") scrollport = scrollport.parentElement;
+    const viewport = scrollport.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    return {
+      left: bounds.left - viewport.left - scrollport.clientLeft,
+      right: viewport.left + scrollport.clientLeft + scrollport.clientWidth - bounds.right,
+    };
+  });
   const launcher = page.getByRole("button", { name: "Open project picker" });
   await launcher.click();
   const picker = page.getByRole("dialog");
@@ -83,6 +100,7 @@ try {
   assert.ok(await launcher.evaluate(el => el === document.activeElement), "picker restores its opener");
 
   await launcher.click();
+  const pickerRingSpace = await focusRingSpace(picker.getByRole("radio").first());
   const createUnity = page.getByRole("button", { name: "Create Unity Project" });
   await createUnity.click();
   assert.equal(await page.locator("dialog:modal").count(), 2, "Unity creation is the top modal");
@@ -90,7 +108,13 @@ try {
   assert.equal(await page.locator("dialog:modal").count(), 1, "Escape returns to picker from creation");
   assert.ok(await createUnity.evaluate(el => el === document.activeElement), "picker focuses the nested launcher again");
   await createUnity.click();
-  await page.getByRole("textbox", { name: "Project name" }).fill("Avatar demo");
+  const name = page.getByRole("textbox", { name: "Project name" });
+  assert.ok(await name.evaluate(el => el === document.activeElement), "project name starts focused");
+  const nameRingSpace = await focusRingSpace(name);
+  // The shared controls draw a 2px ring with a 1px offset beyond the border.
+  assert.ok(nameRingSpace.left >= 3 && nameRingSpace.right >= 3, `project name ring is clipped: ${JSON.stringify(nameRingSpace)}`);
+  assert.ok(pickerRingSpace.left >= 3, `project type ring is clipped: ${JSON.stringify(pickerRingSpace)}`);
+  await name.fill("Avatar demo");
   await page.getByRole("button", { name: "Choose Folder" }).click();
   const create = page.getByRole("button", { name: "Create Project", exact: true });
   await create.click();
