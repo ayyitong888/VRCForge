@@ -104,10 +104,10 @@ export function ProjectPickerModal({
             <div className="mb-2 text-xs font-medium text-muted-foreground">{t("project.addProjectFolder")}</div>
             <div className="mb-2 flex gap-3" role="radiogroup" aria-label={t("project.chooseProjectType")}>
               {(["general", "unity"] as const).map((value) => (
-                <label key={value} className="flex items-center gap-1.5 text-xs">
+                <label key={value} className="group/project-type flex items-center gap-1.5 text-xs">
                   <input
                     type="radio"
-                    className="accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+                    className="accent-primary ring-ring ring-offset-1 ring-offset-background focus-visible:outline-none focus-visible:ring-2 group-hover/project-type:[&:not(:checked):enabled]:ring-2"
                     name="project-type"
                     value={value}
                     checked={projectType === value}

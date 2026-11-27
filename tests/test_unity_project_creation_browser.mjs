@@ -38,13 +38,14 @@ const fixture = await build({
       function Fixture() {
         const [open, setOpen] = useState(false);
         const [selected, setSelected] = useState("");
+        const [projectType, setProjectType] = useState("unity");
         return <>
           <button type="button" onClick={() => setOpen(true)}>Open project picker</button>
           <button type="button" data-background>Background action</button>
           <output aria-label="Selected project">{selected}</output>
           <ProjectPickerModal
             open={open} projects={[]} hiddenProjects={[]} customPathSet={new Set()} saving={false}
-            newProjectPath="" error="" projectType="unity" onClose={() => setOpen(false)}
+            newProjectPath="" error="" projectType={projectType} onProjectTypeChange={setProjectType} onClose={() => setOpen(false)}
             onSelectProject={noop} onRemoveCustomProject={noop} onRestoreProject={noop}
             onNewProjectPathChange={noop} onClearError={noop} onAddProjectPath={noop} onBrowseProjectFolder={noop}
             creation={{
@@ -100,7 +101,20 @@ try {
   assert.ok(await launcher.evaluate(el => el === document.activeElement), "picker restores its opener");
 
   await launcher.click();
-  const pickerRingSpace = await focusRingSpace(picker.getByRole("radio").first());
+  const general = picker.getByRole("radio", { name: "General project" });
+  const unity = picker.getByRole("radio", { name: "Unity project" });
+  const hasRing = (radio) => radio.evaluate((element) => getComputedStyle(element).boxShadow !== "none");
+  assert.equal(await hasRing(general), false, "unchecked project type has no pointer highlight at rest");
+  await picker.getByText("General project", { exact: true }).hover();
+  assert.equal(await general.isChecked(), false, "hover does not select the project type");
+  assert.equal(await hasRing(general), true, "hover over the label highlights the unchecked radio");
+  const pickerRingSpace = await focusRingSpace(general);
+  await picker.getByText("General project", { exact: true }).click();
+  assert.equal(await general.isChecked(), true, "click selects the project type");
+  assert.equal(await hasRing(general), false, "mouse selection shows the native selected style without the hover ring");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await unity.isChecked(), true, "keyboard navigation still selects the next option");
+  assert.equal(await hasRing(unity), true, "the keyboard retains a visible focus indicator");
   const createUnity = page.getByRole("button", { name: "Create Unity Project" });
   await createUnity.click();
   assert.equal(await page.locator("dialog:modal").count(), 2, "Unity creation is the top modal");
