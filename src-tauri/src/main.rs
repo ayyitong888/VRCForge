@@ -155,15 +155,24 @@ fn main() {
                 .iter()
                 .find(|window| window.label == "main")
                 .ok_or_else(|| std::io::Error::other("Main window configuration is missing"))?;
-            let window = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
+            let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
                 .on_navigation(allow_main_webview_navigation)
                 // The Windows runtime marks NewWindowRequested handled for Deny.
-                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-                .build()?;
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+            #[cfg(windows)]
+            let background = saved_theme_background().unwrap_or((0x0f, 0x13, 0x1a));
+            #[cfg(windows)]
+            let builder = builder.background_color(tauri::window::Color(
+                background.0,
+                background.1,
+                background.2,
+                255,
+            ));
+            let window = builder.build()?;
             let _ = app.emit(vsk_open::EVENT_NAME, ());
             #[cfg(windows)]
             {
-                webview_chrome::configure(&window)?;
+                webview_chrome::configure(&window, background)?;
                 let _ = bind_main_window_taskbar_icon(&window);
                 install_restart_manager_window_hook(&window).map_err(std::io::Error::other)?;
             }
@@ -250,6 +259,7 @@ fn main() {
             check_skills,
             clear_agent_memory,
             clear_theme_background,
+            sync_theme_appearance,
             authorize_theme_background,
             cancel_agent_desktop_action,
             cancel_agent_memory_review,

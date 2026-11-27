@@ -1,7 +1,17 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "./app-runtime";
+import type { ComputerUseAppearance } from "./computer-use-visuals";
 
 const LEGACY_DATA_URL_PATTERN = /^data:image\/(png|jpeg|webp|gif);base64,/i;
+let appearanceSync = Promise.resolve();
+
+export async function syncThemeAppearance(appearance: ComputerUseAppearance): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const sync = () => invoke<void>("sync_theme_appearance", { appearance });
+  // Keep rapid palette changes in selection order even when an earlier write fails.
+  appearanceSync = appearanceSync.then(sync, sync);
+  await appearanceSync;
+}
 
 export async function pickThemeBackground(): Promise<string | null> {
   if (!isTauriRuntime()) {

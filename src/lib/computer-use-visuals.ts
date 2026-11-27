@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import type { ThemeMode } from "./app-preferences";
+import { parseThemeColor } from "./theme-color";
 
 export type ComputerUseVisualPhase =
   | "starting"
@@ -11,51 +12,59 @@ export type ComputerUseVisualPhase =
 
 type ComputerUseVisualProperties = CSSProperties & Record<`--computer-use-${string}`, string>;
 
-function themeToken(element: Element, name: string): string {
-  return getComputedStyle(element).getPropertyValue(name).trim();
-}
-
-function hslTokenToHex(token: string): string {
-  const match = token.match(/^(-?[\d.]+)(?:deg)?[,\s]+([\d.]+)%[,\s]+([\d.]+)%$/);
-  if (!match) return "";
-  const hue = ((Number(match[1]) % 360) + 360) % 360 / 60;
-  const saturation = Math.min(1, Math.max(0, Number(match[2]) / 100));
-  const lightness = Math.min(1, Math.max(0, Number(match[3]) / 100));
-  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
-  const secondary = chroma * (1 - Math.abs((hue % 2) - 1));
-  const base = lightness - chroma / 2;
-  const channels = hue < 1 ? [chroma, secondary, 0] : hue < 2 ? [secondary, chroma, 0]
-    : hue < 3 ? [0, chroma, secondary] : hue < 4 ? [0, secondary, chroma]
-      : hue < 5 ? [secondary, 0, chroma] : [chroma, 0, secondary];
-  return "#" + channels.map((value) => Math.round((value + base) * 255).toString(16).padStart(2, "0")).join("");
-}
-
 export function resolveComputerUseAccentHex(): string {
   if (typeof document === "undefined") return "";
-  return hslTokenToHex(themeToken(document.documentElement, "--primary"));
+  return parseThemeColor(getComputedStyle(document.documentElement).getPropertyValue("--primary")) ?? "";
 }
 
-/** Resolve CSS tokens to the native overlay's hex colors and device-independent radius. */
-export function resolveComputerUseAppearance(theme: ThemeMode) {
+export type ComputerUseAppearance = {
+  theme: ThemeMode;
+  palette: string;
+  background: string;
+  accent: string;
+  primaryForeground: string;
+  card: string;
+  border: string;
+  mutedSurface: string;
+  foreground: string;
+  muted: string;
+  warning: string;
+  success: string;
+  destructive: string;
+  destructiveForeground: string;
+  radius: number;
+};
+
+/** Resolve CSS tokens to the native overlay's fully-resolved appearance snapshot. */
+export function resolveComputerUseAppearance(theme: ThemeMode, palette?: string): ComputerUseAppearance {
   const root = typeof document === "undefined" ? null : document.documentElement;
   const style = root ? getComputedStyle(root) : null;
-  const color = (name: string) => hslTokenToHex(style?.getPropertyValue(name).trim() || "");
-  const radius = style?.getPropertyValue("--radius").trim().match(/^([\d.]+)(px|rem)$/);
+  const color = (name: string) => parseThemeColor(style?.getPropertyValue(name) ?? "") ?? "#000000";
+  const radius = style?.getPropertyValue("--radius").trim().match(/^(-?\d*\.?\d+)(px|rem)$/);
+  const radiusPx = radius ? Number(radius[1]) * (radius[2] === "rem" ? Number.parseFloat(style?.fontSize || "16px") : 1) : 12;
   return {
     theme,
+    palette: palette || root?.dataset.vrcforgePalette || "default",
+    background: color("--background"),
     accent: color("--primary"),
+    primaryForeground: color("--primary-foreground"),
     card: color("--card"),
     border: color("--border"),
+    mutedSurface: color("--muted"),
     foreground: color("--foreground"),
     muted: color("--muted-foreground"),
-    radius: radius ? Number(radius[1]) * (radius[2] === "rem" ? (Number.parseFloat(style?.fontSize || "16") || 16) : 1) : undefined,
+    warning: color("--warning"),
+    success: color("--success"),
+    destructive: color("--destructive"),
+    destructiveForeground: color("--destructive-foreground"),
+    radius: Math.min(24, Math.max(0, radiusPx)),
   };
 }
 
 export function resolveComputerUseVisualTokens(theme: ThemeMode, phase: ComputerUseVisualPhase) {
   const phaseColor = {
-    waiting_for_user: "#d97706",
-    completed: "#16a34a",
+    waiting_for_user: "hsl(var(--warning))",
+    completed: "hsl(var(--success))",
     error: "hsl(var(--destructive))",
   } as const;
   const style: ComputerUseVisualProperties = {

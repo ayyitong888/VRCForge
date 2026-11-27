@@ -1,7 +1,7 @@
 use tauri::WebviewWindow;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Controller2, ICoreWebView2Settings3, ICoreWebView2Settings4,
-    ICoreWebView2Settings5, ICoreWebView2Settings6, COREWEBVIEW2_COLOR,
+    ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Settings3,
+    ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6, COREWEBVIEW2_COLOR,
 };
 use windows_core::Interface;
 use windows_sys::Win32::{
@@ -12,7 +12,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
+pub fn configure(window: &WebviewWindow, background: (u8, u8, u8)) -> tauri::Result<()> {
     if let Ok(hwnd) = window.hwnd() {
         let state = Box::into_raw(Box::new(ImeResize {
             window: window.clone(),
@@ -32,19 +32,12 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
             unsafe { drop(Box::from_raw(state)) };
         }
     }
-    window.with_webview(|webview| {
+    window.with_webview(move |webview| {
         let result = (|| unsafe {
             let controller = webview.controller();
             let settings = controller.CoreWebView2()?.Settings()?;
             settings.SetIsBuiltInErrorPageEnabled(false)?;
-            if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
-                controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-                    A: 0xff,
-                    R: 0x0f,
-                    G: 0x13,
-                    B: 0x1a,
-                })?;
-            }
+            update_background_color(&controller, background.0, background.1, background.2)?;
             settings.SetIsStatusBarEnabled(false)?;
             #[cfg(not(debug_assertions))]
             {
@@ -71,6 +64,38 @@ pub fn configure(window: &WebviewWindow) -> tauri::Result<()> {
             eprintln!("Could not configure WebView2 browser controls: {error}");
         }
     })
+}
+
+pub fn set_default_background_color(
+    window: &WebviewWindow,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> tauri::Result<()> {
+    window.with_webview(move |webview| {
+        if let Err(error) = update_background_color(&webview.controller(), r, g, b) {
+            eprintln!("Could not update WebView2 background: {error}");
+        }
+    })
+}
+
+fn update_background_color(
+    controller: &ICoreWebView2Controller,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> windows_core::Result<()> {
+    if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+        unsafe {
+            controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                A: 255,
+                R: r,
+                G: g,
+                B: b,
+            })?
+        };
+    }
+    Ok(())
 }
 
 struct ImeResize {

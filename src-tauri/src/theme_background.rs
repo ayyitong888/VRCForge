@@ -1,4 +1,5 @@
 use crate::backend::user_data_dir;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -10,8 +11,125 @@ use tauri::Manager;
 
 const THEME_BACKGROUND_DIRECTORY: &str = "theme";
 const THEME_BACKGROUND_PREFIX: &str = "background-";
+const THEME_APPEARANCE_FILE: &str = "active-appearance.json";
 const SUPPORTED_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 static THEME_BACKGROUND_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThemeAppearanceSnapshot {
+    theme: String,
+    palette: String,
+    background: String,
+    accent: String,
+    primary_foreground: String,
+    card: String,
+    border: String,
+    muted_surface: String,
+    foreground: String,
+    muted: String,
+    warning: String,
+    success: String,
+    destructive: String,
+    destructive_foreground: String,
+    radius: f64,
+}
+
+#[tauri::command]
+pub(crate) async fn sync_theme_appearance(
+    app: tauri::AppHandle,
+    appearance: ThemeAppearanceSnapshot,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = theme_background_lock()?;
+        let (r, g, b) = persist_theme_appearance(&user_data_dir()?, &appearance)?;
+        #[cfg(windows)]
+        if let Some(window) = app.get_webview_window("main") {
+            crate::webview_chrome::set_default_background_color(&window, r, g, b).map_err(
+                |error| format!("Unable to dispatch WebView background update: {error}"),
+            )?;
+        }
+        #[cfg(not(windows))]
+        let _ = (app, r, g, b);
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("VRCForge theme appearance worker failed: {error}"))?
+}
+
+fn persist_theme_appearance(
+    user_data: &Path,
+    appearance: &ThemeAppearanceSnapshot,
+) -> Result<(u8, u8, u8), String> {
+    let background = validate_theme_appearance(appearance)?;
+    let theme_dir = theme_background_directory_at(user_data)?;
+    let destination = theme_dir.join(THEME_APPEARANCE_FILE);
+    let pending = theme_dir.join(format!(".active-appearance-{}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec(appearance)
+        .map_err(|error| format!("Unable to encode theme appearance: {error}"))?;
+    fs::write(&pending, bytes)
+        .and_then(|_| fs::rename(&pending, &destination))
+        .map_err(|error| {
+            let _ = fs::remove_file(&pending);
+            format!("Unable to save theme appearance: {error}")
+        })?;
+    Ok(background)
+}
+
+#[cfg(windows)]
+pub(crate) fn saved_theme_background() -> Option<(u8, u8, u8)> {
+    let path = user_data_dir()
+        .ok()?
+        .join(THEME_BACKGROUND_DIRECTORY)
+        .join(THEME_APPEARANCE_FILE);
+    let appearance = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    validate_theme_appearance(&appearance).ok()
+}
+
+fn parse_hex_color(value: &str) -> Option<(u8, u8, u8)> {
+    let digits = value.strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rgb = u32::from_str_radix(digits, 16).ok()?;
+    Some(((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
+}
+
+fn validate_theme_appearance(appearance: &ThemeAppearanceSnapshot) -> Result<(u8, u8, u8), String> {
+    if !matches!(appearance.theme.as_str(), "light" | "dark") {
+        return Err("Theme must be light or dark.".to_string());
+    }
+    if !matches!(
+        appearance.palette.as_str(),
+        "default" | "ocean" | "violet" | "sakura" | "forest" | "sunset" | "custom"
+    ) {
+        return Err("Theme palette is not supported.".to_string());
+    }
+    let background =
+        parse_hex_color(&appearance.background).ok_or("Invalid theme background color.")?;
+    if [
+        &appearance.accent,
+        &appearance.primary_foreground,
+        &appearance.card,
+        &appearance.border,
+        &appearance.muted_surface,
+        &appearance.foreground,
+        &appearance.muted,
+        &appearance.warning,
+        &appearance.success,
+        &appearance.destructive,
+        &appearance.destructive_foreground,
+    ]
+    .iter()
+    .any(|color| parse_hex_color(color).is_none())
+    {
+        return Err("Theme colors must use #rrggbb.".to_string());
+    }
+    if !(0.0..=24.0).contains(&appearance.radius) {
+        return Err("Theme radius must be between 0 and 24 pixels.".to_string());
+    }
+    Ok(background)
+}
 
 /// Opens a user-owned native picker and copies the selected image into the
 /// VRCForge-owned theme directory. The local Tauri WebView is the only caller;
@@ -405,13 +523,66 @@ mod tests {
         assert!(!first.exists());
 
         let theme_dir = theme_background_directory_at(&root).expect("theme dir");
+        let snapshot = theme_dir.join(THEME_APPEARANCE_FILE);
+        fs::write(&snapshot, b"snapshot").expect("appearance snapshot");
         let user_named_file = theme_dir.join("holiday.png");
         fs::write(&user_named_file, b"\x89PNG\r\n\x1a\n-user-owned")
             .expect("user-named background");
         remove_managed_backgrounds(&theme_dir, None).expect("clear");
         assert!(!second.exists());
         assert!(user_named_file.exists());
+        assert_eq!(fs::read(&snapshot).expect("snapshot"), b"snapshot");
         fs::remove_dir_all(&root).expect("remove temp root");
+    }
+
+    #[test]
+    fn replaces_the_appearance_snapshot_and_preserves_it_after_rejected_input() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vrcforge-appearance-{}-{nonce}",
+            std::process::id()
+        ));
+        let mut appearance: ThemeAppearanceSnapshot = serde_json::from_value(serde_json::json!({
+            "theme": "light", "palette": "sakura", "radius": 12,
+            "background": "#f8fafc", "accent": "#2563eb", "primaryForeground": "#ffffff",
+            "card": "#ffffff", "border": "#e2e8f0", "mutedSurface": "#f1f5f9",
+            "foreground": "#0f172a", "muted": "#64748b", "warning": "#a05b10",
+            "success": "#178548", "destructive": "#b91c1c", "destructiveForeground": "#ffffff"
+        }))
+        .unwrap();
+        assert_eq!(
+            persist_theme_appearance(&root, &appearance).unwrap(),
+            (248, 250, 252)
+        );
+        appearance.theme = "dark".into();
+        appearance.background = "#0f131a".into();
+        assert_eq!(
+            persist_theme_appearance(&root, &appearance).unwrap(),
+            (15, 19, 26)
+        );
+        let snapshot = root
+            .join(THEME_BACKGROUND_DIRECTORY)
+            .join(THEME_APPEARANCE_FILE);
+        let saved = fs::read(&snapshot).unwrap();
+        let active: ThemeAppearanceSnapshot = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(active.theme, "dark");
+        assert_eq!(active.background, "#0f131a");
+        appearance.theme = "system".into();
+        assert!(persist_theme_appearance(&root, &appearance).is_err());
+        appearance.theme = "dark".into();
+        appearance.palette = "unknown".into();
+        assert!(persist_theme_appearance(&root, &appearance).is_err());
+        appearance.palette = "custom".into();
+        appearance.card = "#fff".into();
+        assert!(persist_theme_appearance(&root, &appearance).is_err());
+        appearance.card = "#ffffff".into();
+        appearance.radius = 24.1;
+        assert!(persist_theme_appearance(&root, &appearance).is_err());
+        assert_eq!(fs::read(snapshot).unwrap(), saved);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

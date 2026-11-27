@@ -174,7 +174,8 @@ import { thinkingTraceLabel } from "./lib/provider-ui";
 import { questionAnswerItem } from "./lib/question-answer";
 import type { ChatAttachment, ComposerAction, ComposerActionId, ContextUsage, ConversationItem } from "./lib/chat-types";
 import { executionModeLabel, permissionVisualState } from "./lib/permission-ui";
-import { resolveComputerUseAccentHex } from "./lib/computer-use-visuals";
+import { resolveComputerUseAccentHex, resolveComputerUseAppearance } from "./lib/computer-use-visuals";
+import { syncThemeAppearance } from "./lib/theme-background";
 import { normalizeProjectPathKey, projectKey, shortPath } from "./lib/project-path";
 import { sortSidebarProjects } from "./lib/sidebar-project-order";
 import { asRecord, getHealthDetailNumber } from "./lib/runtime-parsing";
@@ -2134,6 +2135,14 @@ export default function App() {
     }
   }, [theme]);
 
+  const { palette, accentColor, surfaceColor } = themeCustomization;
+  useLayoutEffect(() => {
+    if (!isTauriRuntime()) return;
+    void syncThemeAppearance(resolveComputerUseAppearance(theme, palette)).catch((error) => {
+      console.warn("Could not sync native theme appearance", error);
+    });
+  }, [theme, palette, accentColor, surfaceColor]);
+
   useEffect(() => {
     setSelectionMenu(null);
     window.getSelection()?.removeAllRanges();
@@ -3667,8 +3676,8 @@ export default function App() {
       contextLimit: turnContextLimit.known ? turnContextLimit.limit : undefined,
       computerUseRequested,
       unityCaptureRequested,
-      computerUseVisualTheme: computerUseRequested ? theme : undefined,
-      computerUseVisualAccent: computerUseRequested ? resolveComputerUseAccentHex() || undefined : undefined,
+      computerUseVisualTheme: computerUseRequested || activeProjectType === "unity" ? theme : undefined,
+      computerUseVisualAccent: computerUseRequested || activeProjectType === "unity" ? resolveComputerUseAccentHex() || undefined : undefined,
       onCompletedReply: inputPredictionEnabled
         ? (reply, sessionId, agentItemId) => {
             const chat = getChatById(ownerChatId);
