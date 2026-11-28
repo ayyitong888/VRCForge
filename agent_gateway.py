@@ -6571,6 +6571,18 @@ class AgentGateway:
                                    **({"pollTarget": target} if target else {})},
             }
 
+        def timed_out_tool_observation(outcome: Mapping[str, Any]) -> dict[str, Any]:
+            prior_why = str(outcome.get("why") or "").strip()
+            return {
+                **outcome,
+                "what": outcome.get("what") or "The runtime wait ended before the original operation was verified.",
+                "why": "tool_poll_timeout: the wait budget expired." + (f" Last observation: {prior_why}" if prior_why else ""),
+                "next": {"action": "follow_instruction", "instruction": (
+                    "Use the last observation to choose whether to recheck the original operation, use another read tool, "
+                    "or ask the user. Do not treat the timeout as an operation failure or repeat the original write."
+                )},
+            }
+
         def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
             return task_loop.gate_terminal(plan, read_continuation_allowed=read_continuation_allowed)
 
@@ -7174,6 +7186,7 @@ class AgentGateway:
             return None
 
         poll_times: dict[tuple[str, str], tuple[float, float]] = {}
+        timed_out_owned_polls: set[str] = set()
         shell_scope_denials = 0
         recoverable_failure_refeeds = 0
         shell_payload: dict[str, Any] | None = None
@@ -8180,6 +8193,12 @@ class AgentGateway:
             poll_target = completion_gate.get("pollTarget") if completion_gate.get("reason") == "tool_poll_required" else None
             if poll_route := owned_poll_route(poll_target):
                 poll_tool, poll_arguments, shell_poll = poll_route
+                route_key = canonical_action_id("skill", poll_tool, poll_arguments)
+                if route_key in timed_out_owned_polls:
+                    # The model has already received the last observation. A
+                    # final reply does not restart a host-owned wait window.
+                    last_plan = observation_unconfirmed(plan, "tool_poll_timeout", poll_target)
+                    break
                 owner = self._runtime_shell_owner(turn_id, client_turn_id, session_id)
                 self._emit_runtime_status(
                     "running_tool", session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
@@ -8223,9 +8242,21 @@ class AgentGateway:
                 if poll_state != "input":
                     if poll_state != "terminal":
                         if poll_state == "pending":
-                            steps.append({"index": len(steps), "kind": "skill", "tool": poll_tool,
-                                          "status": "pending", "result": observed.get("result"),
-                                          "outcome": observed.get("outcome")})
+                            outcome = ensure_dict(observed.get("outcome"))
+                            if expired:
+                                outcome = timed_out_tool_observation(outcome)
+                            row = {"kind": "skill", "tool": poll_tool, "status": "pending",
+                                   "result": observed.get("result"), "outcome": outcome}
+                            steps.append({**row, "index": len(steps)})
+                            if expired:
+                                timed_out_owned_polls.add(route_key)
+                                loop_state.append(row)
+                                if native_binding:
+                                    native_turn.append_hidden(
+                                        "Runtime status observation (data): "
+                                        + self.runtime_planner.complete_model_information(row, native_contract=True)
+                                    )
+                                continue
                         last_plan = observation_unconfirmed(
                             plan, "tool_poll_timeout" if expired else "tool_observation_unavailable", poll_target,
                         )
@@ -8565,9 +8596,15 @@ class AgentGateway:
                 started, previous = poll_times.get(poll_key, (now, now - 1.0))
                 delay = max(0.0, previous + 1.0 - now)
                 if now + delay - started >= RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS:
-                    last_plan = {**plan, "nextStep": "waiting_for_tool", "continueLoop": False,
-                                 "reason": "tool_poll_timeout", "reply": "等待工具状态超时，任务结果仍待确认。"}
-                    break
+                    poll_times.pop(poll_key, None)
+                    timed_out_owned_polls.add(canonical_action_id("skill", planned_tool, execution_arguments))
+                    row = {"kind": action_kind, "tool": planned_tool, "status": "not_executed",
+                           "result": {"code": "tool_poll_timeout"},
+                           "outcome": timed_out_tool_observation({"status": "not_executed", "toolRoutingStarted": False})}
+                    loop_state.append(row)
+                    steps.append({**row, "index": len(steps)})
+                    native_turn.settle_tool_poll_timeout()
+                    continue
                 if delay and not self._wait_for_provider_retry(
                     delay, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
                 ):
@@ -9087,6 +9124,10 @@ class AgentGateway:
                     self._selection_recorded.reset(selection_token)
                     if material_capture_token is not None:
                         self._material_scan_capture_context.reset(material_capture_token)
+                if tool_wait_timed_out:
+                    step_payload["outcome"] = timed_out_tool_observation(ensure_dict(step_payload.get("outcome")))
+                    if poll_route := owned_poll_route(tool_wait_target):
+                        timed_out_owned_polls.add(canonical_action_id("skill", poll_route[0], poll_route[1]))
                 if material_capture_state is not None:
                     candidate = material_capture_state.get("payload")
                     if isinstance(candidate, dict):
@@ -9717,12 +9758,6 @@ class AgentGateway:
                 last_plan = cancelled_runtime_plan()
                 break
 
-            if tool_wait_timed_out:
-                last_plan = observation_unconfirmed(
-                    plan, "tool_poll_timeout", tool_wait_target,
-                )
-                break
-
             if step_waits_for_approval:
                 self._emit_runtime_status(
                     "waiting_for_approval",
@@ -9749,6 +9784,11 @@ class AgentGateway:
                         # Only a blocking question parks this turn. Async answers
                         # can still reach the original loop during independent work.
                         plan["continueLoop"] = False
+            elif tool_wait_timed_out:
+                # Preserve the completed read receipt and give the model the
+                # next decision. Cancellation and live user input still win.
+                native_turn.settle_tool_poll_timeout()
+                continue
             if action_kind == "write" and not plan.get("continueLoop"):
                 break
             if not plan.get("continueLoop"):

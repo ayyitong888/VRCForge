@@ -51,6 +51,7 @@ def test_pending_approval_still_requires_user():
 
 @pytest.mark.parametrize("ending", ["completed", "failed", "unavailable", "timeout"])
 def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, ending):
+    import json
     import agent_gateway
     from agent_tool_wait import await_tool_observation
     from tests.test_native_runtime_gateway import call, setup_gateway
@@ -61,10 +62,17 @@ def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, e
     start, poll = "vrcforge_start_runtime_observation", "vrcforge_get_runtime_observation"
     arguments = {"projectPath": str(project), "jobId": "a" * 32, "avatarPath": "Avatar"}
     target = {"tool": poll, "arguments": arguments}
+
+    def review_poll_result(request):
+        if ending == "timeout":
+            history = json.dumps(request["messages"])
+            assert "tool_poll_timeout" in history and arguments["jobId"] in history
+        return {"role": "assistant", "content": "Checked the job result."}
+
     gateway, model, _ = setup_gateway(tmp_path, [
         call("start", start, {"projectPath": str(project), "avatarPath": "Avatar"}),
         {"role": "assistant", "content": "The job is complete."},
-        {"role": "assistant", "content": "Checked the job result."},
+        review_poll_result,
     ])
     _set_mode(gateway, "roslyn_full_auto")
     calls = []
@@ -111,7 +119,7 @@ def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, e
         assert gate["status"] == "unknown" and gate["pollTarget"] == target
         assert gate["why"] and gate["next"]["instruction"]
         assert gate["reason"] == ("tool_poll_timeout" if ending == "timeout" else "tool_observation_unavailable")
-        assert len(model.requests) == 2
+        assert len(model.requests) == (3 if ending == "timeout" else 2)
     else:
         assert len(model.requests) == 3
         launched = next(action for action in result["task"]["actions"] if action["tool"] == start)

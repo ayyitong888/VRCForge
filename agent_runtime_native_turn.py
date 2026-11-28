@@ -652,6 +652,11 @@ class NativeRuntimeTurn:
                 self.on_call_settled(call, "not_executed", reason)
         self._queued_calls = remaining
 
+    def settle_tool_poll_timeout(self) -> None:
+        """Return the timed-out observation before dispatching further proposals."""
+        self.settle(flush_steers=False)
+        self._settle_unexecuted("tool_poll_timeout")
+
     def settle(self, terminal: Mapping[str, Any] | None = None, *, flush_steers: bool = True) -> None:
         """Settle native calls only after all canonical observations are final."""
         if not self._binding:

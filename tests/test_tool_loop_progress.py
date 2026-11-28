@@ -99,15 +99,23 @@ def test_marked_poll_uses_wait_interval_without_loop_count(tmp_path, monkeypatch
     assert "loopPause" not in result["plan"]
 
 
-def test_marked_poll_stops_at_wait_deadline_without_reexecuting(tmp_path, monkeypatch):
+def test_marked_poll_reports_expired_wait_before_model_selects_another_read(tmp_path, monkeypatch):
+    import json
     import time
     from types import SimpleNamespace
     import agent_gateway
-    from tests.test_native_runtime_gateway import call, run, setup_gateway
+    from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
+
+    def choose_alternate(request):
+        latest_result = next(message for message in reversed(request["messages"]) if message["role"] == "tool")
+        assert "tool_poll_timeout" in json.dumps(latest_result)
+        return call("check-other", "vrcforge_read_text_file", {"path": "other.txt"})
 
     gateway, model, invoked = setup_gateway(tmp_path, [
         call("poll-1", "vrcforge_read_text_file", {"path": "job.txt"}),
         call("poll-2", "vrcforge_read_text_file", {"path": "job.txt"}),
+        choose_alternate,
+        finish,
     ])
     clock = [0.0]
     monkeypatch.setattr(agent_gateway, "time", SimpleNamespace(
@@ -123,9 +131,48 @@ def test_marked_poll_stops_at_wait_deadline_without_reexecuting(tmp_path, monkey
 
     tool.handler = poll
     result = run(gateway, tmp_path, maxAgenticTurns=8)
-    assert result["plan"]["nextStep"] == "waiting_for_tool"
-    assert result["plan"]["reason"] == "tool_poll_timeout"
-    assert len(invoked) == 1 and len(model.requests) == 2
+    assert result["plan"]["nextStep"] == "done"
+    assert [item["path"] for item in invoked] == ["job.txt", "other.txt"]
+    assert len(model.requests) == 4
+
+
+def test_core_observation_receipt_reaches_model_before_next_queued_call(tmp_path, monkeypatch):
+    import json
+    from core_upgrade_readiness import await_core_upgrade_snapshot
+    from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
+
+    name = "vrcforge_core_upgrade_status"
+    arguments = {"projectPath": str(tmp_path)}
+    target = {"tool": "unity_core_upgrade_status", "arguments": arguments}
+    batch = call("core-status", name, arguments)
+    batch["tool_calls"].extend(call("queued", "vrcforge_read_text_file", {"path": "queued.txt"})["tool_calls"])
+
+    def inspect_then_choose(request):
+        receipts = {message["tool_call_id"]: json.loads(message["content"])
+                    for message in request["messages"] if message["role"] == "tool"}
+        observation = receipts["core-status"]["observations"][0]
+        assert "tool_poll_timeout" in observation["why"]
+        assert observation["next"]["action"] == "follow_instruction"
+        assert "waiting_for_core_read" in json.dumps(observation)
+        assert receipts["queued"]["status"] == "not_executed"
+        return call("alternate", "vrcforge_read_text_file", {"path": "alternate.txt"})
+
+    gateway, model, invoked = setup_gateway(tmp_path, [batch, inspect_then_choose, finish])
+    clock = [0.0]
+
+    def wait(seconds, **_):
+        clock[0] += seconds
+        return True
+
+    gateway.register_tool(name, "Check Core readiness.", "read/debug", lambda _: {
+        "schema": "vrcforge.core_upgrade_status.v1", "ok": True, "ready": False,
+        "status": "waiting_for_core_read", "toolExecutionStatus": "ok", "nextAction": target,
+    }, await_observation=lambda read, wait: await_core_upgrade_snapshot(read, wait, timeout=1, clock=lambda: clock[0]), write=False)
+    monkeypatch.setattr(gateway, "_wait_for_provider_retry", wait)
+    response = run(gateway, tmp_path)
+    assert [item["path"] for item in invoked] == ["alternate.txt"]
+    assert len(model.requests) == 3
+    assert response["steps"][0]["result"]["status"] == "waiting_for_core_read"
 
 
 def test_native_batch_delivers_reminder_after_pairing_results_and_settles_remaining_calls(tmp_path):
