@@ -26,6 +26,13 @@ DEFAULT_MAX_FILES = 5_000
 DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 
 
+def loose_outfit_target_folder(value: str) -> PurePosixPath:
+    folder = PurePosixPath(value.replace("\\", "/").strip())
+    if folder.is_absolute() or len(folder.parts) < 2 or folder.parts[0] != "Assets" or ".." in folder.parts:
+        raise ValueError("Loose outfit targetFolder must name a folder under Assets/.")
+    return folder
+
+
 def _walk_regular_files(root: Path, _seen_dirs: set[tuple[int, int]] | None = None) -> Iterable[Path]:
     """Walk source files, following directory symlinks/junctions with cycle protection."""
     capture_directory(root, label="Loose outfit source root")
@@ -88,13 +95,10 @@ def prepare_loose_outfit_import(
     project = Path(os.path.abspath(project_root.expanduser()))
     if max_files < 1 or max_total_bytes < 1:
         raise ValueError("Loose outfit import limits must be positive.")
+    normalized_folder = loose_outfit_target_folder(target_folder)
     source_identity = capture_directory(source, label="Loose outfit source root")
     project_identity = capture_directory(project, label="Unity project")
     assets_identity = capture_directory(project / "Assets", label="Unity Assets")
-    normalized_folder = PurePosixPath(target_folder.replace("\\", "/").strip().strip("/"))
-    if (normalized_folder.is_absolute() or len(normalized_folder.parts) < 2
-            or normalized_folder.parts[0] != "Assets" or any(part in {"", ".", ".."} for part in normalized_folder.parts)):
-        raise ValueError("Loose outfit target folder must be under Assets/.")
     selected = loose_outfit_files(source)
     if not selected:
         raise ValueError("Loose outfit import source folder has no files.")

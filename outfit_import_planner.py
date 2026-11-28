@@ -11,7 +11,7 @@ from typing import Any
 
 from outfit_material_dependencies import installed_material_guids, prefab_material_references
 from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package, is_single_fbx_folder
-from prepared_loose_outfit_import import loose_outfit_files
+from prepared_loose_outfit_import import loose_outfit_files, loose_outfit_target_folder
 
 
 IMPORT_PLAN_SCHEMA = "vrcforge.outfit_import_plan.v1"
@@ -263,7 +263,8 @@ def build_outfit_import_plan(
     source = inspection.get("source") if isinstance(inspection.get("source"), dict) else {}
     source_path = Path(str(source.get("path") or package_path)).expanduser().resolve()
     project_root = Path(project_path).expanduser().resolve() if project_path else None
-    target_root = normalize_asset_folder(target_folder or default_target_folder(source_path))
+    requested_target = target_folder or default_target_folder(source_path)
+    target_root = normalize_asset_folder(requested_target)
     warnings = list(inspection.get("warnings") or [])
     explicit_selected_package = bool((selected_unitypackage or "").strip())
     explicit_selected_prefab = bool((selected_prefab or "").strip())
@@ -355,6 +356,16 @@ def build_outfit_import_plan(
     elif selected_loose_entry or (
         source_type == "folder" and not explicit_selected_package and not explicit_selected_prefab
     ):
+        try:
+            target_root = loose_outfit_target_folder(requested_target).as_posix()
+        except ValueError as exc:
+            return {
+                "ok": False, "schema": IMPORT_PLAN_SCHEMA, "preview": True,
+                "error": str(exc), "inspection": inspection, "privacy": privacy_policy(),
+                "plan": {"kind": "loose_prefab_copy", "readyToApply": False,
+                         "targetFolder": requested_target, "expectedAssetPaths": [],
+                         "writeTarget": "", "warnings": [str(exc)]},
+            }
         plan = build_loose_prefab_plan(
             source_path=source_path,
             selected_prefab=selected_loose_entry or {},

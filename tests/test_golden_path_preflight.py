@@ -211,12 +211,26 @@ def test_outfit_zip_helper_refuses_materialization_when_temp_space_is_low(
     assert not list(temp_root.iterdir())
 
 
-def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path) -> None:
+@pytest.mark.parametrize("target", ["Assets/../ProjectSettings", "D:/Outside", "/Assets/External", "Assets"])
+def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target: str) -> None:
+    from dashboard_api_models import OutfitImportPlanRequest
+    from prepared_loose_outfit_import import prepare_loose_outfit_import
+
     project = tmp_path / "milltina"
     make_project(project)
+    loose = tmp_path / "LooselyPacked"
+    loose.mkdir()
+    (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
 
-    with pytest.raises(dashboard_server.AgentGatewayError, match="targetFolder"):
-        dashboard_server._resolve_import_target_folder(project, "Assets/../ProjectSettings")
+    preview = dashboard_server.app_outfit_import_plan(OutfitImportPlanRequest(
+        packagePath=str(loose), projectPath=str(project), targetFolder=target,
+    ))
+    assert preview["ok"] is False
+    assert preview["plan"]["readyToApply"] is False
+    assert preview["plan"]["expectedAssetPaths"] == []
+    assert "targetFolder" in preview["error"]
+    with pytest.raises(ValueError, match="targetFolder"):
+        prepare_loose_outfit_import(source_root=loose, project_root=project, target_folder=target)
 
 
 def _legacy_outfit_import_handler_skips_installed_shader_support_package(tmp_path: Path, monkeypatch) -> None:
