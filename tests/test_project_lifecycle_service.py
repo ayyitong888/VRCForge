@@ -50,6 +50,8 @@ def test_create_project_is_staged_registered_and_rollback_is_recoverable(tmp_pat
     assert preview["mutationStarted"] is False
     assert preview["backend"] == "installed_template"
 
+    old_prefs = {"version": 2, "customProjects": [], "hiddenPaths": [str(target)]}
+    service._write_prefs(old_prefs)
     created = service.create_project(prepared)
 
     assert created["ok"] is True
@@ -60,6 +62,7 @@ def test_create_project_is_staged_registered_and_rollback_is_recoverable(tmp_pat
     assert not list(target.parent.glob(".*.vrcforge-create-*"))
     prefs = json.loads((tmp_path / "state" / "custom-projects.json").read_text(encoding="utf-8"))
     assert prefs["customProjects"] == [{"path": str(target), "projectType": "unity"}]
+    assert prefs["hiddenPaths"] == []
 
     rolled_back = service.rollback({"receiptId": created["rollback"]["receiptId"]})
 
@@ -71,7 +74,7 @@ def test_create_project_is_staged_registered_and_rollback_is_recoverable(tmp_pat
     assert recovery_path.is_dir()
     assert recovery_path.name.startswith("VRCForge_Rollback_Sapphy Manuka Dogfood_")
     prefs_after = json.loads((tmp_path / "state" / "custom-projects.json").read_text(encoding="utf-8"))
-    assert prefs_after["customProjects"] == []
+    assert prefs_after == old_prefs
 
 
 def test_create_project_refuses_existing_target_without_mutation(tmp_path: Path) -> None:
@@ -108,7 +111,7 @@ def test_create_keeps_directory_that_appears_during_staging(tmp_path: Path) -> N
     assert not list(tmp_path.glob(".*.vrcforge-create-*"))
 
 
-def test_create_failure_removes_staging_and_leaves_target_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_create_receipt_failure_restores_hidden_project_and_cleans_staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     template = _unity_project(tmp_path / "templates" / "Avatar")
     service = _service(tmp_path)
     target = tmp_path / "projects" / "Failure"
@@ -118,13 +121,18 @@ def test_create_failure_removes_staging_and_leaves_target_absent(tmp_path: Path,
         None,
     )
 
-    def fail_registration(_project_path: Path) -> dict[str, object]:
-        raise OSError("injected prefs failure")
+    old_prefs = {"version": 2, "customProjects": [], "hiddenPaths": [str(target)]}
+    service._write_prefs(old_prefs)
 
-    monkeypatch.setattr(service, "_register_project", fail_registration)
-    with pytest.raises(ProjectLifecycleError, match="injected prefs failure"):
+    def fail_receipt(_receipt):
+        assert service._load_prefs()["hiddenPaths"] == []
+        raise OSError("injected receipt failure")
+
+    monkeypatch.setattr(service, "_write_receipt", fail_receipt)
+    with pytest.raises(ProjectLifecycleError, match="injected receipt failure"):
         service.create_project(prepared)
 
+    assert service._load_prefs() == old_prefs
     assert not target.exists()
     assert not list(target.parent.glob(".*.vrcforge-create-*"))
 

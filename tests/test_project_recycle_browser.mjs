@@ -12,6 +12,9 @@ const projects = [
 const [target, retained, residual] = projects;
 const orphan = { name: "Orphan", path: "D:/fixture/Orphan", projectType: "unity" };
 const staleCustomPath = "D:/fixture/RemovedCustomProject";
+const rebuilt = { name: "internal test", path: "E:/fixture/projects/internal test", projectType: "unity" };
+const otherHidden = { ...rebuilt, path: "D:/fixture/internal test" };
+let rebuiltRegistered = false;
 const removedProjects = new Set();
 const requests = [];
 const chatWrites = [];
@@ -40,9 +43,10 @@ const bundle = await build({
       const noop = () => {};
       function Fixture(){
         const [activeProjectPath,setActiveProjectPath] = useState(projects[0].path);
+        const [discovery,setDiscovery] = useState(projects);
         const [projectScanStartedAt,setProjectScanStartedAt] = useState();
         const management = useProjectManagement({
-          endpoint:location.origin, runtimeConnected:true, activeProjectPath, projects, projectScanStartedAt, projectCatalogueReady:true,
+          endpoint:location.origin, runtimeConnected:true, activeProjectPath, projects:discovery, projectScanStartedAt, projectCatalogueReady:true,
           refresh:async()=>{}, startRuntime:async()=>null, setError:noop,
           onProjectAdded:noop, onActiveProjectHidden:noop,
         });
@@ -59,10 +63,25 @@ const bundle = await build({
             Refresh discovered projects
           </button>
           <button onClick={()=>setProjectScanStartedAt(undefined)}>Start next scan</button>
+          <button onClick={async()=>{
+            window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+              if (command !== "create_unity_project") throw new Error("Unexpected desktop command");
+              const response = await fetch("/mock-desktop-create", {method:"POST", body:JSON.stringify(args.request)});
+              return response.json();
+            } };
+            try {
+              const {projectPath} = await management.createProjectFromTemplate({name:"internal test",parentPath:"E:/fixture/projects",templatePath:"D:/templates/Avatar"});
+              setActiveProjectPath(projectPath);
+            } finally { delete window.__TAURI_INTERNALS__; }
+          }}>Rebuild hidden project</button>
+          <button onClick={()=>{
+            setDiscovery([...discovery,window.fixtureRebuiltProject]);
+            setProjectScanStartedAt(new Date(Date.now()+1000).toISOString());
+          }}>Finish rebuild scan</button>
           <AppSidebar activeView="chat" activeChatId={sessions.activeChatId} activeProjectPath={activeProjectPath}
             desktopWindow runtimeConnected projectItems={sidebarProjects} chatSidebar={sessions.chatSidebar}
             backgroundGoalUnreadByChat={{}} collapsedProjects={management.collapsedProjects}
-            pinnedProjectSet={management.pinnedProjectSet} projectDisplayName={management.projectDisplayLabel}
+            pinnedProjectSet={management.pinnedProjectSet} projectDisplayName={management.projectDisplayName}
             onProjectMenu={(projectPath,event)=>{
               event.stopPropagation();
               management.setProjectMenu({projectPath,x:20,y:window.innerHeight-20});
@@ -121,7 +140,9 @@ const server = createServer(async (req, res) => {
   } else if (url.pathname === "/api/app/projects/prefs") {
     const customProjects = [{ path: staleCustomPath, projectType: "unity" }];
     if (!removedProjects.has(residual.path)) customProjects.push({ path: residual.path, projectType: "unity" });
-    json(res, 200, { customPaths: customProjects.map(({ path }) => path), customProjects, hiddenPaths: [] });
+    if (rebuiltRegistered) customProjects.push({ path: rebuilt.path, projectType: "unity" });
+    const hiddenPaths = rebuiltRegistered ? [otherHidden.path] : [rebuilt.path, otherHidden.path];
+    json(res, 200, { customPaths: customProjects.map(({ path }) => path), customProjects, hiddenPaths });
   } else if (url.pathname === "/api/app/chats" && req.method === "GET") {
     const visible = chats.filter((chat) => !removedProjects.has(chat.projectPath));
     if (url.searchParams.get("catalog") === "1") {
@@ -150,13 +171,20 @@ const server = createServer(async (req, res) => {
       removedProjects.add(body.path);
       json(res, 200, { ok: true, path: body.path, deletionMode: "unregistered", cleanupWarning: "Files remaining in the folder were kept." });
     }
+  } else if (url.pathname === "/mock-desktop-create" && req.method === "POST") {
+    let raw = "";
+    for await (const data of req) raw += data;
+    const { name, parentPath } = JSON.parse(raw);
+    assert.equal(parentPath + "/" + name, rebuilt.path);
+    rebuiltRegistered = true;
+    json(res, 200, { ok: true, projectPath: rebuilt.path, catalogs: [] });
   } else if (url.pathname === "/api/app/chats/single" && req.method === "POST") {
     chatWrites.push(url.pathname);
     json(res, 500, { detail: "Unexpected chat write" });
   } else if (url.pathname === "/") {
     res.setHeader("Content-Type", "text/html");
-    const discovery = projects.filter((project) => !removedProjects.has(project.path));
-    res.end(`<div id="root"></div><script>window.fixtureProjects=${JSON.stringify(discovery)}</script><script type="module" src="/fixture.js"></script>`);
+    const discovery = [...projects, otherHidden, ...(rebuiltRegistered ? [rebuilt] : [])].filter((project) => !removedProjects.has(project.path));
+    res.end(`<div id="root"></div><script>window.fixtureProjects=${JSON.stringify(discovery)};window.fixtureRebuiltProject=${JSON.stringify(rebuilt)}</script><script type="module" src="/fixture.js"></script>`);
   } else {
     json(res, 404, {});
   }
@@ -248,6 +276,22 @@ try {
   assert.equal(await projectRow(residual).isVisible(), false);
   assert.equal(await projectRow(orphan).isVisible(), false);
   console.log("PASS residual and orphan project unregistration through the sidebar");
+
+  assert.equal(await projectRow(rebuilt).count(), 0);
+  assert.equal(await projectRow(otherHidden).count(), 0);
+  await page.getByRole("button", { name: "Rebuild hidden project" }).click();
+  await projectRow(rebuilt).waitFor({ timeout: 2000 });
+  assert.equal(await projectRow(otherHidden).count(), 0);
+  await page.waitForFunction((otherPath) => {
+    const cached = JSON.parse(localStorage.getItem("vrcforge_project_prefs_cache") || "{}");
+    return cached.hiddenPaths?.length === 1 && cached.hiddenPaths[0] === otherPath;
+  }, otherHidden.path);
+  await page.getByRole("button", { name: "Finish rebuild scan" }).click();
+  assert.equal(await projectRow(rebuilt).count(), 1);
+  await page.reload();
+  await projectRow(rebuilt).waitFor();
+  assert.equal(await projectRow(otherHidden).count(), 0);
+  console.log("PASS confirmed template rebuild appears before scan and after reload without revealing another same-name folder");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

@@ -36,6 +36,10 @@ class ProjectPathExistsError(ProjectLifecycleError):
     pass
 
 
+def _project_path_key(path: str) -> str:
+    return path.strip().replace("/", "\\").rstrip("\\").lower()
+
+
 def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
@@ -297,7 +301,6 @@ class ProjectLifecycleService:
         staging = target.parent / f".{target.name}.vrcforge-create-{receipt_id}"
         if staging.exists() or os.path.lexists(staging):
             raise ProjectLifecycleError("Project creation staging path already exists.")
-        registration: dict[str, Any] | None = None
         published = False
         try:
             shutil.copytree(template, staging, symlinks=True, copy_function=shutil.copy2)
@@ -332,8 +335,7 @@ class ProjectLifecycleService:
             if (not _is_unity_project(target)
                     or self._read_json(target / ".vrcforge" / "project-creation.json").get("receiptId") != receipt_id):
                 raise ProjectLifecycleError("Published project readback did not match the staged project.")
-            registration = self._register_project(target)
-            receipt = {
+            self._register_created_project(target, {
                 "schema": PROJECT_LIFECYCLE_RECEIPT_SCHEMA,
                 "receiptId": receipt_id,
                 "kind": "create_project",
@@ -341,18 +343,9 @@ class ProjectLifecycleService:
                 "createdAt": _utc_now(),
                 "projectPath": str(target),
                 "createdIdentity": created_identity,
-                "prefsBefore": registration["prefsBefore"],
-                "prefsBeforeSha256": registration["prefsBeforeSha256"],
-                "prefsAfterSha256": registration["prefsAfterSha256"],
-            }
-            self._write_receipt(receipt)
+            })
         except Exception as exc:  # noqa: BLE001 - transaction cleanup is part of the contract.
             cleanup_errors: list[str] = []
-            if registration and registration.get("changed"):
-                try:
-                    self._remove_failed_registration(registration["entry"])
-                except Exception as cleanup_exc:  # noqa: BLE001
-                    cleanup_errors.append(f"catalog restore failed: {cleanup_exc}")
             cleanup_target = target if published else staging
             if cleanup_target.exists() or os.path.lexists(cleanup_target):
                 try:
@@ -649,7 +642,6 @@ class ProjectLifecycleService:
                 str(item.get("path") or "").casefold() != normalized.casefold()
                 for item in before["customProjects"]
             )
-            after = before
             if changed:
                 after = {**before, "customProjects": [*before["customProjects"], entry]}
                 self._write_prefs(after)
@@ -668,10 +660,44 @@ class ProjectLifecycleService:
         return {
             "changed": changed,
             "entry": entry,
-            "prefsBefore": before,
-            "prefsBeforeSha256": _sha256_bytes(_canonical_json_bytes(before)),
-            "prefsAfterSha256": _sha256_bytes(_canonical_json_bytes(after)),
         }
+
+    def _register_created_project(self, project_path: Path, receipt: dict[str, Any]) -> None:
+        path = str(project_path)
+        key = _project_path_key(path)
+        entry = {"path": path, "projectType": "unity"}
+        with self.prefs_lock:
+            had_prefs = self.prefs_path.is_file()
+            before = self._load_prefs()
+            after = {
+                **before,
+                "customProjects": [
+                    *(item for item in before["customProjects"] if _project_path_key(str(item.get("path") or "")) != key),
+                    entry,
+                ],
+                "hiddenPaths": [item for item in before["hiddenPaths"] if _project_path_key(item) != key],
+            }
+            if after != before:
+                self._write_prefs(after)
+            try:
+                if self._load_prefs() != after:
+                    raise ProjectLifecycleError("Created project catalogue readback failed.")
+                self._write_receipt({
+                    **receipt,
+                    "prefsBefore": before,
+                    "prefsBeforeSha256": _sha256_bytes(_canonical_json_bytes(before)),
+                    "prefsAfterSha256": _sha256_bytes(_canonical_json_bytes(after)),
+                })
+            except (OSError, ProjectLifecycleError) as exc:
+                if after != before:
+                    try:
+                        if had_prefs:
+                            self._write_prefs(before)
+                        else:
+                            self.prefs_path.unlink(missing_ok=True)
+                    except OSError as cleanup_exc:
+                        raise ProjectLifecycleError(f"{exc}; catalogue restore failed: {cleanup_exc}") from exc
+                raise
 
     def _remove_failed_registration(self, entry: dict[str, str]) -> None:
         with self.prefs_lock:

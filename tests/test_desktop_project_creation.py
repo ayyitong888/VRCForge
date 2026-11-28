@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import shutil
 from pathlib import Path
 
@@ -58,6 +59,15 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     assert choices[0]["unityVersion"] == "2022.3.22f1"
     assert choices[0]["source"] == "local"
     body = {"name": "Avatar demo", "parentPath": str(tmp_path), "templatePath": choices[0]["path"]}
+    project = tmp_path / "Avatar demo"
+    other = _avatar_template(tmp_path / "other").rename(tmp_path / "other" / project.name)
+    old_path = project.as_posix().upper()
+    old_prefs = {
+        "version": 2,
+        "customProjects": [{"path": str(other), "projectType": "unity"}, {"path": old_path, "projectType": "unity"}],
+        "hiddenPaths": [old_path, str(other)],
+    }
+    prefs.write_text(json.dumps(old_prefs), encoding="utf-8")
     headers = desktop_headers("POST", create)
     assert client.post(create, headers=auth, json=body).status_code == 403
     assert client.post(create, headers=headers, json={**body, "name": "other/escape"}).status_code == 409
@@ -65,16 +75,18 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     response = client.post(create, headers=headers, json=body)
     assert response.status_code == 200, response.text
     result = response.json()
-    project = tmp_path / "Avatar demo"
     assert Path(result["projectPath"]) == project
     assert result["catalogs"] == [{"catalog": "alcom", "status": "manual_required"}]
     assert result["registeredInVRCForge"] and result["readbackVerified"]
+    saved = json.loads(prefs.read_text(encoding="utf-8"))
+    assert saved == {**old_prefs, "customProjects": [old_prefs["customProjects"][0], {"path": str(project), "projectType": "unity"}], "hiddenPaths": [str(other)]}
     marker_path = project / ".vrcforge" / "project-creation.json"
     marker = marker_path.read_bytes()
     conflict = client.post(create, headers=headers, json=body)
     assert conflict.status_code == 409
     assert conflict.json()["detail"]["code"] == "project_path_exists"
     assert marker_path.read_bytes() == marker
+    assert json.loads(prefs.read_text(encoding="utf-8")) == saved
     retry_headers = desktop_headers("POST", retry)
     assert client.post(retry, headers=retry_headers, json={"projectPath": str(tmp_path)}).status_code == 409
     retry_result = client.post(retry, headers=retry_headers, json={"projectPath": str(project)}).json()

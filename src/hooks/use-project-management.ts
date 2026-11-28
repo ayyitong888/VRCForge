@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createUnityProject,
@@ -77,10 +77,12 @@ export function useProjectManagement({
   });
   const [projectPrefs, setProjectPrefs] = useState<ProjectPrefs>(() => loadProjectPrefsCache());
   const [projectPrefsReady, setProjectPrefsReady] = useState(false);
+  const projectPrefsRevision = useRef(0);
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [projectListError, setProjectListError] = useState("");
   const [projectMenu, setProjectMenu] = useState<{ projectPath: string; x: number; y: number } | null>(null);
   const [projectRemovedAt, setProjectRemovedAt] = useState<Map<string, number>>(() => new Map());
+  const [projectsAwaitingScan, setProjectsAwaitingScan] = useState<Map<string, { path: string; confirmedAt: number }>>(() => new Map());
   const [projectUiPrefs, setProjectUiPrefs] = useState<ProjectUiPrefs>(() => loadProjectUiPrefs());
   const [renamingProjectPath, setRenamingProjectPath] = useState("");
   const [projectRenameDraft, setProjectRenameDraft] = useState("");
@@ -125,6 +127,12 @@ export function useProjectManagement({
       // Rediscovery requires a later scan to find a complete project at this path.
       if (!(scanStartedAt > removedAt) || byPath.get(key)?.directoryState) byPath.delete(key);
     }
+    for (const [key, { path, confirmedAt }] of projectsAwaitingScan) {
+      // A creation receipt is newer evidence than a missing row from an earlier scan.
+      const discovered = byPath.get(key);
+      if (projectRemovedAt.has(key) || scanStartedAt > confirmedAt || (discovered && !discovered.directoryState)) continue;
+      byPath.set(key, { name: shortPath(path), path, projectType: "unity", sources: ["custom"] });
+    }
     for (const customProject of projectPrefs.customProjects) {
       // The discovered Unity catalogue is authoritative once available.
       if (customProject.projectType === "unity" && projectCatalogueReady) continue;
@@ -140,7 +148,15 @@ export function useProjectManagement({
       });
     }
     return [...byPath.values()];
-  }, [projectCatalogueReady, projectPrefs.customProjects, projects, projectRemovedAt, projectScanStartedAt]);
+  }, [projectCatalogueReady, projectPrefs.customProjects, projects, projectRemovedAt, projectsAwaitingScan, projectScanStartedAt]);
+  useEffect(() => {
+    if (!projectsAwaitingScan.size || !projectScanStartedAt) return;
+    const scanStartedAt = Date.parse(projectScanStartedAt);
+    setProjectsAwaitingScan((current) => {
+      const pending = new Map([...current].filter(([, project]) => scanStartedAt <= project.confirmedAt));
+      return pending.size === current.size ? current : pending;
+    });
+  }, [projectsAwaitingScan.size, projectScanStartedAt]);
   useEffect(() => {
     if (!projectRemovedAt.size || !projectScanStartedAt) return;
     const rediscoveredKeys = allProjectItems
@@ -214,13 +230,21 @@ export function useProjectManagement({
 
   async function fetchProjectPrefsOnce() {
     try {
-      const prefs = await fetchProjectPrefs(endpoint);
+      let revision: number;
+      let prefs: ProjectPrefs;
+      do {
+        revision = projectPrefsRevision.current;
+        prefs = await fetchProjectPrefs(endpoint);
+      } while (revision !== projectPrefsRevision.current);
       setProjectPrefs(prefs);
-      saveProjectPrefsCache(prefs);
     } finally {
       setProjectPrefsReady(true);
     }
   }
+
+  useEffect(() => {
+    if (projectPrefsReady) saveProjectPrefsCache(projectPrefs);
+  }, [projectPrefs, projectPrefsReady]);
 
   async function persistProjectPrefs(next: ProjectPrefs): Promise<ProjectPrefs | null> {
     setSavingProjectPrefs(true);
@@ -235,8 +259,8 @@ export function useProjectManagement({
         targetEndpoint = readyEndpoint;
       }
       const saved = await saveProjectPrefs(targetEndpoint, next);
+      projectPrefsRevision.current += 1;
       setProjectPrefs(saved);
-      saveProjectPrefsCache(saved);
       return saved;
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -356,16 +380,20 @@ export function useProjectManagement({
     if (!result.ok || !result.projectPath) throw new Error(t("project.creation.unconfirmed"));
     const path = result.projectPath;
     const key = normalizeProjectPathKey(path);
+    const confirmedAt = Date.now();
+    setProjectsAwaitingScan((current) => new Map(current).set(key, { path, confirmedAt }));
     setProjectRemovedAt((current) => {
       if (!current.has(key)) return current;
       const next = new Map(current);
       next.delete(key);
       return next;
     });
+    projectPrefsRevision.current += 1;
     setProjectPrefs((current) => ({
       ...current,
       customPaths: [...current.customPaths.filter((item) => normalizeProjectPathKey(item) !== key), path],
       customProjects: [...current.customProjects.filter((item) => normalizeProjectPathKey(item.path) !== key), { path, projectType: "unity" }],
+      hiddenPaths: current.hiddenPaths.filter((item) => normalizeProjectPathKey(item) !== key),
     }));
     if (projectCatalogueReady) void refreshProjects?.().catch(() => undefined);
     return result;
@@ -417,8 +445,8 @@ export function useProjectManagement({
       for (const key of keys) next.set(key, removedAt);
       return next;
     });
+    projectPrefsRevision.current += 1;
     setProjectPrefs(withoutRecycledProject);
-    saveProjectPrefsCache(withoutRecycledProject(projectPrefs));
     return result;
   }
 
