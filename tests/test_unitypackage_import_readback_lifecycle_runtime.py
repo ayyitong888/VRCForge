@@ -14,7 +14,7 @@ STUBS = r'''
 namespace UnityEditor {
  public class InitializeOnLoadAttribute:System.Attribute {}
  [System.Flags] public enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
- public static class EditorApplication {public static bool isCompiling,isUpdating; public static string applicationContentsPath=>throw new System.InvalidOperationException("Polling must not prepare another native import.");}
+ public static class EditorApplication {public static bool isCompiling,isUpdating; public static string applicationContentsPath=>System.Environment.GetEnvironmentVariable("VRCFORGE_ARCHIVE_TEST_CONTENTS")??throw new System.InvalidOperationException("Polling must not prepare another native import.");}
  public static class SessionState {
   public static System.Collections.Generic.Dictionary<string,string> Values=new System.Collections.Generic.Dictionary<string,string>();
   public static void SetString(string k,string v)=>Values[k]=v;
@@ -53,12 +53,60 @@ namespace VRCForge.Editor {
 }
 '''
 
+ARCHIVE_CLOSE_FAILURE = r'''
+using System;
+using System.IO;
+using System.Text;
+namespace ICSharpCode.SharpZipLib.Tar {
+ public class TarHeader { public byte TypeFlag => (byte)'0'; }
+ public class TarEntry {
+  public string Name {get;set;}
+  public long Size {get;set;}
+  public TarHeader TarHeader {get;} = new TarHeader();
+  public static TarEntry CreateTarEntry(string name) => new TarEntry {Name=name};
+ }
+ public class TarInputStream : MemoryStream {
+  private bool entryReturned;
+  public TarInputStream(Stream raw, Encoding encoding)
+   :base(encoding.GetBytes(raw.ReadByte()==1?"Assets/Other.asset":"Assets/Fixture.asset")) {}
+  public TarEntry GetNextEntry() {
+   if(entryReturned)return null;
+   entryReturned=true;
+   return new TarEntry {Name="fixture/pathname", Size=Length};
+  }
+ }
+ public class TarOutputStream : MemoryStream {
+  public TarOutputStream(Stream raw, Encoding encoding) {}
+  public void PutNextEntry(TarEntry entry) {}
+  public void CloseEntry() {}
+  protected override void Dispose(bool disposing) {
+   if(disposing)throw new IOException("fixture failed while closing tar output");
+  }
+ }
+}
+'''
+
 RUNNER = r'''
 class Runner {
  static System.Type T=typeof(VRCForge.Editor.UnityPackageImporterTool);
  static System.Reflection.BindingFlags Flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
  static object Call(string name,params object[] args)=>T.GetMethod(name,Flags).Invoke(null,args);
  static object Get(object job,string name)=>job.GetType().GetProperty(name).GetValue(job);
+ static void ArchiveCloseFailure(string mode) {
+  var source=System.IO.Path.Combine(UnityEditorProjectRoot(), "fixture.unitypackage");
+  using(var file=System.IO.File.Create(source))
+  using(var encoded=new System.IO.Compression.GZipStream(file,System.IO.Compression.CompressionMode.Compress))
+   encoded.WriteByte(mode=="archive_primary_error"?(byte)1:(byte)0);
+  var receipt=((VRCForgeToolResult)VRCForge.Editor.UnityPackageImporterTool.HandleCommand(new JObject {
+   ["unityPackagePath"]=source,["expectedAssetPaths"]=new JArray("Assets/Fixture.asset")
+  })).ToStructuredContent();
+  var reason=mode=="archive_primary_error"?"UnityPackage asset targets changed since approval: fixture/pathname => Assets/Other.asset.":"fixture failed while closing tar output";
+  Check((string)receipt["code"]=="unitypackage_archive_preparation_failed"&&(string)receipt["why"]==reason, "wrong archive failure: "+receipt);
+  Check((string)receipt["data"]["rootCause"]["message"]==reason,"structured root cause must retain the primary failure");
+  Check((string)receipt["data"]["commitState"]=="not_started"&&!(bool)receipt["data"]["mutationStarted"]&&Active=="","failed preparation must release the job without affecting Unity");
+  var staging=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"VRCForge-import-"+(string)receipt["data"]["jobId"]);
+  Check(!System.IO.Directory.Exists(staging)&&System.IO.File.Exists(source),"cleanup must preserve the source and remove only staging");
+ }
  static void Put(object job,string name,object value)=>job.GetType().GetProperty(name).SetValue(job,value);
  static string Id(object job)=>(string)Get(job,"jobId");
  static void Check(bool ok,string message){if(!ok)throw new System.Exception(message);}
@@ -75,7 +123,7 @@ class Runner {
  static Newtonsoft.Json.Linq.JObject Poll(object j){Put(j,"readbackAttemptedUtc",System.DateTime.UtcNow.AddSeconds(-3));return(Newtonsoft.Json.Linq.JObject)Call("PollJob",Id(j));}
  static void Reload(){Jobs.Clear();T.GetField("activeJobId",Flags).SetValue(null,"");Call("RestorePersistedActiveJob");}
  static void Exhaust(object j){for(int i=0;i<5&&Get(j,"result")==null;i++)Poll(j);}
- static int Main(string[] args){try{Reset();var j=Job();switch(args[0]){
+ static int Main(string[] args){try{Reset();if(args[0].StartsWith("archive_")){ArchiveCloseFailure(args[0]);Check(UnityEditor.AssetDatabase.Imports==0,"failed preparation must not import into Unity");return 0;}var j=Job();switch(args[0]){
   case "permanent":
    WriteFixtureAsset();Call("OnImportCompleted","fixture");Exhaust(j);var r=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
    Check(r!=null,"completed import with permanent missing asset must terminate");Check(!(bool)r["ok"]&&!(bool)r["pending"],"failure must be terminal");Check((string)r["commitState"]=="unknown"&&(bool)r["checkpointRecoveryRequired"]&&!(bool)r["retryable"],"failure must preserve unknown recovery");Check(r["committed"].Type==Newtonsoft.Json.Linq.JTokenType.Null,"commit must not be fabricated");Check(Active=="","matching active lock must release");Check(UnityEditor.AssetDatabase.Reads==3,"exactly three failed idle reads");break;
@@ -196,4 +244,34 @@ def importer_probe(tmp_path_factory):
 def test_import_readback_lifecycle(importer_probe, case):
     dotnet, dll = importer_probe
     result = subprocess.run([str(dotnet), str(dll), case], capture_output=True, text=True, timeout=30, env=os.environ.copy())
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.fixture(scope="module")
+def archive_close_fixture(importer_probe):
+    dotnet, probe = importer_probe
+    toolchain = dotnet.parent
+    compiler = sorted((toolchain / "sdk").glob("*/Roslyn/bincore/csc.dll"))[-1]
+    references = sorted((toolchain / "packs/Microsoft.NETCore.App.Ref").glob("*/ref/net8.0"))[-1]
+    editor_contents = probe.parent / "EditorContents"
+    assembly = editor_contents / "Resources/PackageManager/Server/bin/ICSharpCode.SharpZipLib.dll"
+    assembly.parent.mkdir(parents=True)
+    source = probe.parent / "ArchiveCloseFailure.cs"
+    source.write_text(ARCHIVE_CLOSE_FAILURE, encoding="utf-8")
+    command = [str(dotnet), str(compiler), "-nologo", "-target:library", f"-out:{assembly}",
+               *[f"-r:{path}" for path in references.glob("*.dll")], str(source)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return editor_contents
+
+
+@pytest.mark.parametrize("case", ["archive_primary_error", "archive_close_error"])
+def test_archive_close_failure_preserves_first_error(importer_probe, archive_close_fixture, tmp_path, case):
+    dotnet, dll = importer_probe
+    environment = {
+        **os.environ,
+        "VRCFORGE_ARCHIVE_TEST_CONTENTS": str(archive_close_fixture),
+        **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(tmp_path)),
+    }
+    result = subprocess.run([str(dotnet), str(dll), case], capture_output=True, text=True, timeout=30, env=environment)
     assert result.returncode == 0, result.stdout + result.stderr

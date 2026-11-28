@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
@@ -145,9 +146,21 @@ namespace VRCForge.Editor
                         try { PrepareImportArchive(packagePath, staged, expectedAssetPaths); }
                         catch (Exception exception)
                         {
-                            if (!Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(staged)).Any())
-                                Directory.Delete(Path.GetDirectoryName(staged));
-                            CompleteFailedJob(job, "unitypackage_archive_preparation_failed", exception.Message);
+                            var cleanupError = exception.Data["temporaryArchiveCleanupError"] as string;
+                            if (cleanupError == null)
+                            {
+                                try
+                                {
+                                    var stagingDirectory = Path.GetDirectoryName(staged);
+                                    if (!Directory.EnumerateFileSystemEntries(stagingDirectory).Any())
+                                        Directory.Delete(stagingDirectory);
+                                }
+                                catch (Exception cleanup) when (cleanup is IOException || cleanup is UnauthorizedAccessException)
+                                {
+                                    cleanupError = cleanup.Message;
+                                }
+                            }
+                            CompleteFailedJob(job, "unitypackage_archive_preparation_failed", exception.Message, cleanupError);
                             return VRCForgeToolResult.FailedWithException("unitypackage_archive_preparation_failed", exception.Message, exception, job.result);
                         }
                         job.ownsImportArchive = true;
@@ -416,9 +429,9 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void CompleteFailedJob(ImportJob job, string reason, string message)
+        private static void CompleteFailedJob(ImportJob job, string reason, string message, string archiveCleanupError = null)
         {
-            CompleteJob(job, "error", new JObject
+            var result = new JObject
             {
                 ["ok"] = false,
                 ["pending"] = false,
@@ -431,7 +444,9 @@ namespace VRCForge.Editor
                 ["committed"] = job.mutationStarted,
                 ["commitState"] = job.mutationStarted ? "unknown" : "not_started",
                 ["checkpointRecoveryRequired"] = job.mutationStarted,
-            });
+            };
+            if (archiveCleanupError != null) result["temporaryArchiveCleanupError"] = archiveCleanupError;
+            CompleteJob(job, "error", result);
         }
 
         private static void CompleteJob(ImportJob job, string status, JObject result)
@@ -725,6 +740,15 @@ namespace VRCForge.Editor
             var assets = new HashSet<string>(StringComparer.Ordinal);
             var buffer = new byte[65536];
             var created = false;
+            ExceptionDispatchInfo failure = null;
+            // Exception filters run before using scopes dispose their streams.
+            bool RememberFailure(Exception exception)
+            {
+                failure ??= ExceptionDispatchInfo.Capture(exception is TargetInvocationException invocation
+                    && invocation.InnerException != null ? invocation.InnerException : exception);
+                return true;
+            }
+
             try
             {
                 using (var decoded = new FileStream(destination + ".tar", FileMode.CreateNew, FileAccess.ReadWrite,
@@ -788,15 +812,19 @@ namespace VRCForge.Editor
                                 }
                                 closeEntry.Invoke(output, null);
                             }
+                            if (!assets.SetEquals(approved)) throw new InvalidDataException("Approved UnityPackage assets are missing.");
                         }
                     }
                 }
-                if (!assets.SetEquals(approved)) throw new InvalidDataException("Approved UnityPackage assets are missing.");
             }
-            catch
+            catch (Exception exception) when (RememberFailure(exception))
             {
-                if (created) File.Delete(destination);
-                throw;
+                try { if (created) File.Delete(destination); }
+                catch (Exception cleanup) when (cleanup is IOException || cleanup is UnauthorizedAccessException)
+                {
+                    failure.SourceException.Data["temporaryArchiveCleanupError"] = cleanup.Message;
+                }
+                failure.Throw();
             }
         }
 
