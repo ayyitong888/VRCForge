@@ -708,7 +708,7 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
         strokeWidth={2.5}
         data-context-segment={usageTone}
       >
-        <circle cx="10" cy="10" r="7.5" className="stroke-muted-foreground/35" strokeDasharray={knownRatio ? undefined : "2 2"} />
+        <circle cx="10" cy="10" r="7.5" className="stroke-muted-foreground/35" />
         {progress > 0 ? (
           <circle cx="10" cy="10" r="7.5" pathLength={100} className="stroke-current"
             strokeDasharray={`${progress} 100`} strokeLinecap="round" transform="rotate(-90 10 10)" data-context-value />

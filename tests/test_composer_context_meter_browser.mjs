@@ -45,11 +45,14 @@ try {
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.locator("form textarea").waitFor();
   const meter = page.locator("[data-context-meter]");
+  const ringTrack = meter.locator("svg circle").first();
   const click = (name) => page.getByRole("button", { name, exact: true }).click();
 
   assert.equal(await meter.isVisible(), true, "a new conversation always displays the context ring");
   assert.equal(await meter.getAttribute("data-context-percent"), "unknown");
   assert.equal(await meter.textContent(), "");
+  assert.equal(await ringTrack.getAttribute("stroke-dasharray"), null, "the empty track is continuous");
+  assert.equal(await meter.locator("[data-context-value]").count(), 0, "the empty ring has no filled arc");
 
   await click("capacity only");
   assert.equal(await meter.isVisible(), true);
@@ -73,6 +76,7 @@ try {
   await click("unknown capacity");
   assert.equal(await meter.getAttribute("data-context-percent"), "unknown");
   assert.equal(await meter.textContent(), "", "unknown capacity stays ring-only");
+  assert.equal(await ringTrack.getAttribute("stroke-dasharray"), null, "unknown capacity also has a continuous track");
 
   await click("new model");
   assert.equal(await meter.isVisible(), true);
