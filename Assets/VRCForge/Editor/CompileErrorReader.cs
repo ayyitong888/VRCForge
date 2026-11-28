@@ -359,9 +359,11 @@ namespace VRCForge.Editor
                 string.Equals(item.Value<string>("severity"), "warning", StringComparison.OrdinalIgnoreCase)
             ).ToList();
 
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
             return new
             {
                 ok = true,
+                unityProcessId = process.Id,
                 isCompiling = EditorApplication.isCompiling,
                 captureComplete,
                 hasErrors = errors.Count > 0,

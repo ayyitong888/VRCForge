@@ -424,6 +424,8 @@ def probe_unity_mcp_core_diagnostics(
         },
         "coreInfo": None,
         "compileResult": None,
+        "compileReplyReceived": False,
+        "handshakeVerified": False,
         "transportError": "",
         "transportErrorCauseCode": "",
         "transportErrorRetryable": False,
@@ -457,6 +459,7 @@ def probe_unity_mcp_core_diagnostics(
                         if isinstance(data, dict) and isinstance(data.get("coreInfo"), dict):
                             result["coreInfo"] = data["coreInfo"]
                     return result
+                result["handshakeVerified"] = isinstance(discover_message, dict) and isinstance(discover_message.get("result"), dict)
 
                 compile_response = _probe_core_request(
                     connection,
@@ -473,6 +476,7 @@ def probe_unity_mcp_core_diagnostics(
                     },
                 )
                 compile_message = compile_response.get("message") if isinstance(compile_response, dict) else None
+                result["compileReplyReceived"] = True
                 if isinstance(compile_message, dict):
                     result["compileResult"] = compile_message.get("result")
     except (OSError, UnicodeError, json.JSONDecodeError, UnityMcpCoreError) as exc:

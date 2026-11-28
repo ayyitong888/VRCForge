@@ -23,23 +23,34 @@ def await_core_upgrade_snapshot(read, wait, *, timeout=180.0, clock=monotonic):
     return await_tool_observation(read, wait, is_pending=is_pending, timeout=timeout, interval=3.0, clock=clock)
 
 
-def compile_snapshot_is_fresh(snapshot, installed_at):
+def _aware_timestamp(value):
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        if parsed.utcoffset() is not None:
+            return parsed
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def snapshot_captured_after(snapshot, boundary):
+    if not isinstance(snapshot, dict):
+        return None
+    captured = _aware_timestamp(snapshot.get("capturedAt"))
+    started = _aware_timestamp(boundary)
+    return captured >= started if captured is not None and started is not None else None
+
+
+def compile_snapshot_is_fresh(snapshot, boundary):
     if not isinstance(snapshot, dict) or snapshot.get("source") != "compilation_pipeline":
         return False
     if snapshot.get("captureComplete") is not True or snapshot.get("isCompiling") is not False:
         return False
     if type(snapshot.get("errorCount")) is not int or snapshot["errorCount"] < 0:
         return False
-    try:
-        captured = datetime.fromisoformat(str(snapshot.get("capturedAt") or "").replace("Z", "+00:00"))
-        if captured.utcoffset() is None:
-            return False
-        if not installed_at:
-            return True  # Health query without an installation freshness boundary.
-        installed = datetime.fromisoformat(installed_at.replace("Z", "+00:00"))
-        return installed.utcoffset() is not None and captured >= installed
-    except (ValueError, TypeError, OverflowError):
-        return False
+    if not boundary:
+        return _aware_timestamp(snapshot.get("capturedAt")) is not None
+    return snapshot_captured_after(snapshot, boundary) is True
 
 def editor_process_receipt(result):
     """The OS confirmed this launch or discovery; Core connectivity is a separate read."""

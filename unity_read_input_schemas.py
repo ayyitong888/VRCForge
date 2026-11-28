@@ -1079,6 +1079,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_core_upgrade_status'] = {
     'properties': {
         'projectPath': {'type': 'string', 'description': 'Exact Unity project root to inspect.'},
         'installedAt': {'type': ['string', 'null'], 'default': '', 'description': 'Optional installation timestamp included in the status comparison.'},
+        'refreshedAt': {'type': ['string', 'null'], 'description': 'Optional exact AssetDatabase refresh completion timestamp from its receipt. If absent, whether the compile snapshot followed the refresh is unknown.'},
     },
 }
 UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_project_catalog_registration_status'] = {

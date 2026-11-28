@@ -11929,7 +11929,7 @@ def _unity_core_status_retry(project_path: str, status_args: dict[str, Any]) -> 
             "tool": "unity_core_upgrade_status",
             "arguments": {
                 "projectPath": project_path,
-                **{key: status_args[key] for key in ("installedAt", "timeoutSeconds", "maxErrors") if key in status_args},
+                **{key: status_args[key] for key in ("installedAt", "refreshedAt", "timeoutSeconds", "maxErrors") if key in status_args},
             },
         },
     }
@@ -11942,6 +11942,7 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     if not project_value:
         raise AgentGatewayError("projectPath is required for Core upgrade status.", status_code=400)
     project_path = resolve_target_project(project_value)
+    refreshed_at = str((params or {}).get("refreshedAt") or "").strip()
     expected = _unity_core_compiled_identity(_resolve_install_source_assets())
     descriptor_path = Path(project_path) / "Library" / "VRCForge" / "mcp-core.json"
     if not descriptor_path.is_file():
@@ -11967,6 +11968,12 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
             "status": status,
             "toolExecutionStatus": "ok",
             "ready": False,
+            "coreConnected": False,
+            "handshakeVerified": False,
+            "compileReplyReceived": False,
+            "processIdentityStatus": "unknown",
+            "compileSnapshotAfterRefresh": None,
+            "refreshedAt": refreshed_at,
             **(
                 _unity_core_startup_route(project_path, expected, params, startup_failed=unscoped_startup_failure)
                 if source_present
@@ -12007,18 +12014,34 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     compile_result = diagnostics.get("compileResult")
     live_read = _compile_snapshot_payload(compile_result)
     process_id = (core_info or {}).get("processId")
-    # Diagnostics may copy a compileResult from Core info before the actual tool call.
-    live_tool_answered = (
-        isinstance(compile_result, dict)
-        and compile_result.get("isError") is False
-        and live_read is not None
-        and live_read.get("ok") is True
-        and type(process_id) is int and process_id > 0
-        and live_read.get("unityProcessId") == process_id
+    compile_process_id = (live_read or {}).get("unityProcessId")
+    # The speculative compile snapshot copied from Core info has no tool envelope.
+    tool_is_error = (compile_result or {}).get("isError") if isinstance(compile_result, dict) else None
+    compile_reply_received = diagnostics.get("compileReplyReceived") is True or type(tool_is_error) is bool
+    handshake_verified = not diagnostics.get("handshakeError") and (
+        diagnostics.get("handshakeVerified") is True or type(tool_is_error) is bool
     )
+    process_identity = "unknown"
+    missing_fields = []
+    if compile_reply_received and tool_is_error is not True:
+        if type(process_id) is not int or process_id <= 0:
+            missing_fields.append("coreInfo.processId")
+        if type(compile_process_id) is not int or compile_process_id <= 0:
+            missing_fields.append("compileResult.unityProcessId")
+        if not missing_fields:
+            process_identity = "matched" if compile_process_id == process_id else "mismatch"
+        if tool_is_error is not False or (live_read or {}).get("ok") is not True:
+            missing_fields.append("compileResult.success")
+        if type((live_read or {}).get("isCompiling")) is not bool:
+            missing_fields.append("compileResult.isCompiling")
+    live_tool_answered = handshake_verified and compile_reply_received and tool_is_error is False and not missing_fields and process_identity == "matched"
     compile_snapshot = (core_info or {}).get("compileSnapshot")
     if (not installed_at_value and live_tool_answered) or not isinstance(compile_snapshot, dict):
         compile_snapshot = live_read
+    if core_info:
+        missing_fields.extend(f"coreInfo.{key}" for key in (
+            "coreIdentity", "coreVersion", "toolContractVersion", "protocolRange", "versionSource",
+        ) if not core_info.get(key))
     identity_matches = bool(
         core_info
         and core_info.get("coreIdentity") == expected["coreIdentity"]
@@ -12027,33 +12050,33 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         and core_info.get("protocolRange") == expected["protocolRange"]
         and core_info.get("versionSource") == "compiled_constant"
     )
-    error_count = int((compile_snapshot or {}).get("errorCount") or 0)
+    error_count = (compile_snapshot or {}).get("errorCount")
+    error_count = error_count if type(error_count) is int and error_count >= 0 else None
     is_compiling = (compile_snapshot or {}).get("isCompiling") is True
     capture_complete = (compile_snapshot or {}).get("captureComplete") is True
-    from core_upgrade_readiness import compile_snapshot_is_fresh
-    snapshot_fresh = compile_snapshot_is_fresh(compile_snapshot, installed_at_value)
-    captured_at_value = str((compile_snapshot or {}).get("capturedAt") or "").strip()
-    capture_matches_install = not installed_at_value
-    if installed_at_value and captured_at_value:
-        try:
-            installed_at = datetime.fromisoformat(installed_at_value.replace("Z", "+00:00"))
-            captured_at = datetime.fromisoformat(captured_at_value.replace("Z", "+00:00"))
-            capture_matches_install = (captured_at.utcoffset() is not None and installed_at.utcoffset() is not None
-                                       and captured_at >= installed_at)
-        except (ValueError, TypeError):
-            capture_matches_install = False
-    if error_count and capture_matches_install:
+    from core_upgrade_readiness import compile_snapshot_is_fresh, snapshot_captured_after
+    after_install = snapshot_captured_after(compile_snapshot, installed_at_value)
+    after_refresh = snapshot_captured_after(compile_snapshot, refreshed_at)
+    freshness_boundary = installed_at_value or refreshed_at
+    snapshot_fresh = bool(freshness_boundary) and compile_snapshot_is_fresh(compile_snapshot, freshness_boundary)
+    if error_count and (after_install is True or (not installed_at_value and after_refresh is True)):
         status = "compile_failed_old_assembly_retained" if not identity_matches else "compile_failed"
-    elif is_compiling:
-        status = "compiling"
-    elif diagnostics.get("transportError"):
+    elif diagnostics.get("transportError") and (not handshake_verified or compile_reply_received):
         status = "core_unreachable"
-    elif not identity_matches:
-        status = "waiting_for_domain_reload"
     elif diagnostics.get("handshakeError"):
         status = "core_unreachable"
+    elif tool_is_error is True:
+        status = "core_read_failed"
+    elif process_identity == "mismatch":
+        status = "core_process_mismatch"
+    elif missing_fields or (compile_reply_received and not live_tool_answered):
+        status = "core_read_incomplete"
+    elif installed_at_value and is_compiling:
+        status = "compiling"
+    elif not identity_matches:
+        status = "waiting_for_domain_reload"
     elif not installed_at_value:
-        status = "ready" if live_tool_answered and live_read.get("isCompiling") is False else "waiting_for_core_read"
+        status = ("compiling" if live_read.get("isCompiling") else "ready") if live_tool_answered else "waiting_for_core_read"
     elif not capture_complete:
         status = "waiting_for_console_snapshot"
     elif not snapshot_fresh:
@@ -12067,6 +12090,22 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         startup_route = _unity_core_startup_route(project_path, expected, params)
     elif status == "waiting_for_core_read":
         startup_route = _unity_core_status_retry(project_path, params)
+    elif status == "core_read_incomplete":
+        startup_route = {
+            "missingFields": missing_fields,
+            "reason": "Core replied but the receipt cannot confirm the live compile read for this editor process.",
+            "recommendedAction": "Inspect the missing fields and the installed Core identity before choosing another read or updating Core.",
+        }
+    elif status == "core_process_mismatch":
+        startup_route = {
+            "reason": "The compile reply and Core info identify different editor processes.",
+            "recommendedAction": "Check the exact project's active editor before retrying the status read.",
+        }
+    elif status == "core_read_failed":
+        startup_route = {
+            "reason": "Core returned a tool error from the live compile read.",
+            "recommendedAction": "Inspect diagnostics.compileResult before choosing another read.",
+        }
     elif status in {"compiling", "waiting_for_console_snapshot", "waiting_for_post_install_compile"}:
         startup_route = {
             "recommendedAction": "recheck_core_after_compilation",
@@ -12078,6 +12117,10 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         "projectPath": project_path,
         "status": status,
         "ready": status == "ready",
+        "coreConnected": bool(core_info),
+        "handshakeVerified": handshake_verified,
+        "compileReplyReceived": compile_reply_received,
+        "processIdentityStatus": process_identity,
         "toolExecutionStatus": "failed" if status.startswith("compile_failed") else "ok",
         **({"errorCode": status,
             "error": f"Unity compilation reported {error_count} error(s). See console.errors for diagnostics."}
@@ -12089,11 +12132,13 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         "console": compile_snapshot,
         "consoleErrorCount": (
             error_count
-            if capture_matches_install and compile_snapshot and (installed_at_value or capture_complete or error_count)
+            if compile_snapshot and (after_refresh if refreshed_at else after_install) is True
             else None
         ),
         "consoleCaptureComplete": capture_complete,
         "compileSnapshotFresh": snapshot_fresh,
+        "compileSnapshotAfterRefresh": after_refresh,
+        "refreshedAt": refreshed_at,
         "installedAt": installed_at_value,
         "diagnostics": diagnostics,
     }
@@ -29696,7 +29741,7 @@ def register_agent_gateway_tools() -> None:
 
     AGENT_GATEWAY.register_tool(
         "vrcforge_core_upgrade_status",
-        "When to use: check Core connectivity after opening the matching Editor, or verify compilation after a Core installation. For an existing installation, omit installedAt and use the live Core read in the ready receipt. After installing or updating Core, use projectPath and installedAt from the install receipt and wait for ready=true with fresh compilation evidence. When NOT to use: do not reinstall or restart the Editor solely because a reload is pending. Negative example: do not check Core startup again before ordinary scene edits when the current connection already works.",
+        "When to use: check Core connectivity after opening the matching Editor, or verify compilation after a Core installation. For an existing installation, omit installedAt and use the live Core read in the ready receipt. After installing or updating Core, use projectPath and installedAt from the install receipt. To date compilation evidence after an AssetDatabase refresh, pass the refresh time as refreshedAt. If compileSnapshotAfterRefresh is null, the receipt does not establish whether that refresh was followed by a compilation. When NOT to use: do not reinstall or restart the Editor solely because a reload is pending. Negative example: do not check Core startup again before ordinary scene edits when the current connection already works.",
         "read/debug",
         core_upgrade_status_sync,
         await_observation=await_core_upgrade_snapshot,

@@ -24,8 +24,8 @@ def status(monkeypatch, tmp_path):
     monkeypatch.setattr(ds, "_unity_core_compiled_identity", lambda _: expected)
     monkeypatch.setattr(ds, "probe_unity_mcp_core_diagnostics", lambda *args, **kwargs: diagnostic)
     monkeypatch.setattr(ds, "_signal_installed_unity_core_refresh", lambda *args: pytest.fail("read status must not refresh"))
-    def call(installed="2026-09-06T09:40:51+09:00"):
-        return ds.core_upgrade_status_sync({"projectPath": str(project), "installedAt": installed})
+    def call(installed="2026-09-06T09:40:51+09:00", **options):
+        return ds.core_upgrade_status_sync({"projectPath": str(project), "installedAt": installed, **options})
     return diagnostic, call
 
 
@@ -76,6 +76,42 @@ def test_health_query_without_install_boundary_preserves_existing_ready(status):
     assert call("")["ready"] is True
 
 
+@pytest.mark.parametrize("field", ["coreInfo.processId", "compileResult.unityProcessId", "compileResult.isCompiling"])
+def test_received_incomplete_read_is_reported_immediately(status, field):
+    diagnostics, call = status
+    section, key = field.split(".")
+    payload = diagnostics[section] if section == "coreInfo" else diagnostics[section]["structuredContent"]["data"]
+    payload.pop(key)
+    receipt = call("")
+    assert receipt["status"] == "core_read_incomplete" and receipt["ready"] is False
+    assert receipt["coreConnected"] and receipt["handshakeVerified"] and receipt["compileReplyReceived"]
+    assert field in receipt["missingFields"]
+    assert "nextAction" not in receipt and receipt["recommendedAction"]
+
+
+def test_missing_reply_keeps_the_waiting_state(status):
+    diagnostics, call = status
+    diagnostics["compileResult"] = {"structuredContent": {"data": diagnostics["coreInfo"]["compileSnapshot"]}}
+    receipt = call("")
+    assert receipt["status"] == "waiting_for_core_read"
+    assert receipt["compileReplyReceived"] is False and receipt["nextAction"]
+
+
+@pytest.mark.parametrize(("refresh", "relation", "count"), [
+    ("", None, None),
+    ("invalid", None, None),
+    ("2026-09-06T09:50:00+09:00", False, None),
+    ("2026-09-06T09:40:00+09:00", True, 0),
+])
+def test_health_reply_attributes_compile_count_to_refresh(status, refresh, relation, count):
+    _, call = status
+    receipt = call("", refreshedAt=refresh)
+    assert receipt["ready"] is True
+    assert receipt["console"]["capturedAt"] == "2026-09-06T09:41:00+09:00"
+    assert receipt["compileSnapshotAfterRefresh"] is relation
+    assert receipt["consoleErrorCount"] == count
+
+
 @pytest.mark.parametrize("console_readable", [True, False])
 def test_existing_core_with_live_read_is_ready_without_a_new_compile(status, console_readable):
     from core_upgrade_readiness import ready_process_binding
@@ -91,7 +127,8 @@ def test_existing_core_with_live_read_is_ready_without_a_new_compile(status, con
     receipt = call("")
     assert receipt["status"] == "ready" and receipt["ready"] is True
     assert receipt["compileSnapshotFresh"] is False
-    assert receipt["consoleErrorCount"] == (0 if console_readable else None)
+    assert receipt["consoleErrorCount"] is None
+    assert receipt["console"]["errorCount"] == 0
     assert ready_process_binding(receipt)["processId"] == 25008
     assert call()["ready"] is False
 
@@ -162,18 +199,13 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
     args = {"projectPath": str(tmp_path / "project"), "installedAt": "2026-09-06T09:40:51+09:00"}
     reads = []
     clock = [0.0]
-    pending = {}
-
     def read(params):
         reads.append((params["projectPath"], params["installedAt"]))
         waiting = ending in {"timeout", "cancel"} or len(reads) == 1
         diagnostics["coreInfo"]["compileSnapshot"].update(
             isCompiling=waiting, errorCount=int(not waiting and ending == "compile_failed")
         )
-        receipt = read_status(params["installedAt"])
-        if waiting:
-            pending.update(receipt)
-        return receipt
+        return read_status(params["installedAt"])
 
     gateway, model, _ = setup_gateway(tmp_path, [
         call("status", name, args), {"role": "assistant", "content": "Checked."},
@@ -196,14 +228,14 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
     result = run(gateway, tmp_path / "project")
     assert len(set(reads)) == 1 and reads[0][1] == args["installedAt"]
     assert [step["tool"] for step in result["steps"]] == [name]
-    if ending in {"timeout", "cancel"}:
+    if ending == "cancel":
         assert len(model.requests) == 1
-        assert len(reads) == (3 if ending == "timeout" else 1)
-        assert result["plan"]["nextStep"] == ("waiting_for_tool" if ending == "timeout" else "cancelled")
-        if ending == "timeout":
-            assert result["plan"]["reason"] == "tool_poll_timeout"
-            gate = result["plan"]["completionGate"]
-            assert gate["status"] == "unknown" and gate["pollTarget"] == pending["nextAction"]
+        assert len(reads) == 1
+        assert result["plan"]["nextStep"] == "cancelled"
+    elif ending == "timeout":
+        assert len(model.requests) == 2 and len(reads) == 3
+        tool_history = "\n".join(message["content"] for message in model.requests[-1]["messages"] if message["role"] == "tool")
+        assert "tool_poll_timeout" in tool_history and args["installedAt"] in tool_history
     else:
         assert len(model.requests) == 2 and len(reads) == 2
         assert result["steps"][0]["result"]["status"] == ending
