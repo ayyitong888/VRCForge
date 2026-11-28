@@ -611,7 +611,7 @@ from project_catalog_registration_service import (
     ProjectCatalogRegistrationError,
     ProjectCatalogRegistrationService,
 )
-from project_lifecycle_service import ProjectLifecycleError, ProjectLifecycleService
+from project_lifecycle_service import ProjectLifecycleError, ProjectLifecycleService, ProjectPathExistsError
 from project_manager_registration import register_project_managers, resolve_template_packages
 from project_snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
 from provider_model_catalog_service import (
@@ -10885,6 +10885,8 @@ async def desktop_create_unity_project(request: Request, body: DesktopCreateProj
             PROJECT_LIFECYCLES.create_installed_project, body.name, body.parentPath, body.templatePath,
             resolve_packages=lambda project: resolve_template_packages(project, PACKAGE_MANAGER_DISCOVERY.locate()),
         )
+    except ProjectPathExistsError as exc:
+        raise runtime_http_error("project_path_exists", 409, exc, message="The project destination is already in use.") from exc
     except (ProjectLifecycleError, OSError, ValueError) as exc:
         raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
     project = Path(result["projectPath"])

@@ -32,6 +32,10 @@ class ProjectLifecycleError(RuntimeError):
     pass
 
 
+class ProjectPathExistsError(ProjectLifecycleError):
+    pass
+
+
 def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
@@ -240,8 +244,8 @@ class ProjectLifecycleService:
         if _PREPARED_KEY in values:
             raise ProjectLifecycleError("Caller may not provide prepared project lifecycle evidence.")
         target = self._target_path(values)
-        if target.exists() or os.path.lexists(target):
-            raise ProjectLifecycleError(f"Target project already exists: {target}")
+        if os.path.lexists(target):
+            raise ProjectPathExistsError(f"Target project already exists: {target}")
         if not target.parent.is_dir():
             raise ProjectLifecycleError("Target project parent directory does not exist.")
         template = self._resolve_template(values)
@@ -287,8 +291,8 @@ class ProjectLifecycleService:
             evidence = values[_PREPARED_KEY]
         target = Path(str(evidence.get("targetPath") or ""))
         template = Path(str(evidence.get("templatePath") or ""))
-        if target.exists() or os.path.lexists(target):
-            raise ProjectLifecycleError(f"Target project already exists: {target}")
+        if os.path.lexists(target):
+            raise ProjectPathExistsError(f"Target project already exists: {target}")
         receipt_id = f"project_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:8]}"
         staging = target.parent / f".{target.name}.vrcforge-create-{receipt_id}"
         if staging.exists() or os.path.lexists(staging):
@@ -316,7 +320,14 @@ class ProjectLifecycleService:
             marker_identity, marker_digest = capture_regular_file(marker_path, label="Project creation marker")
             staged_entries[marker_path.relative_to(staging).as_posix()] = (marker_identity["size"], bytes.fromhex(marker_digest))
             created_identity = _directory_digest(staged_entries)
-            os.replace(staging, target)
+            if os.path.lexists(target):
+                raise ProjectPathExistsError(f"Target project already exists: {target}")
+            try:
+                os.rename(staging, target)
+            except OSError as exc:
+                if os.path.lexists(target):
+                    raise ProjectPathExistsError(f"Target project already exists: {target}") from exc
+                raise
             published = True
             if (not _is_unity_project(target)
                     or self._read_json(target / ".vrcforge" / "project-creation.json").get("receiptId") != receipt_id):
@@ -351,6 +362,8 @@ class ProjectLifecycleService:
             message = str(exc)
             if cleanup_errors:
                 message += "; " + "; ".join(cleanup_errors)
+            elif isinstance(exc, ProjectPathExistsError):
+                raise
             raise ProjectLifecycleError(message) from exc
         return {
             "ok": True,
@@ -588,7 +601,7 @@ class ProjectLifecycleService:
         target = Path(raw).expanduser()
         if not target.is_absolute():
             raise ProjectLifecycleError("projectPath must be absolute.")
-        target = target.resolve(strict=False)
+        target = target.parent.resolve(strict=False) / target.name
         requested_name = _normalize_project_name(str(values.get("projectName") or target.name))
         if target.name.casefold() != requested_name.casefold():
             raise ProjectLifecycleError("projectName must match the final projectPath directory name.")

@@ -14,12 +14,13 @@ export class ApiError extends Error {
     message: string,
     status: number,
     detail?: unknown,
+    code?: string,
   ) {
     const schema = runtimeErrorSchema(detail);
     super(schema ? schema.message || `HTTP ${status}` : message);
     this.status = status;
     this.detail = detail;
-    if (schema?.code) this.code = schema.code;
+    this.code = schema?.code ?? code;
   }
 }
 
@@ -133,6 +134,7 @@ type BackendJsonErrorEnvelope = {
   errorType: "backendJsonError";
   status: number;
   detail: string;
+  code?: string;
 };
 
 function parseBackendJsonErrorEnvelope(cause: unknown): BackendJsonErrorEnvelope | null {
@@ -159,7 +161,9 @@ function parseBackendJsonErrorEnvelope(cause: unknown): BackendJsonErrorEnvelope
     return null;
   }
   const detail = envelope.detail.trim().slice(0, 500) || "VRCForge runtime request failed.";
-  return { errorType: "backendJsonError", status: envelope.status, detail };
+  const code = typeof envelope.code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(envelope.code)
+    ? envelope.code : undefined;
+  return { errorType: "backendJsonError", status: envelope.status, detail, code };
 }
 
 export function normalizeTauriInvokeError(cause: unknown): unknown {
@@ -170,7 +174,7 @@ export function normalizeTauriInvokeError(cause: unknown): unknown {
   if (!envelope) {
     return cause;
   }
-  return new ApiError(envelope.detail, envelope.status, envelope.detail);
+  return new ApiError(envelope.detail, envelope.status, envelope.detail, envelope.code);
 }
 
 export function invokeTauriWithAbort<T>(command: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {

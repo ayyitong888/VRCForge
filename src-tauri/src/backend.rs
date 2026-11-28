@@ -207,6 +207,8 @@ pub(crate) struct BackendJsonErrorEnvelope {
     error_type: &'static str,
     status: u16,
     detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
 }
 
 impl BackendJsonErrorEnvelope {
@@ -215,6 +217,7 @@ impl BackendJsonErrorEnvelope {
             error_type: "backendJsonError",
             status: 0,
             detail: bounded_backend_error_detail(detail.as_ref()),
+            code: None,
         }
     }
 }
@@ -223,10 +226,23 @@ pub(crate) fn backend_json_error_from_response(
     status: u16,
     body: &serde_json::Value,
 ) -> BackendJsonErrorEnvelope {
+    let code = body
+        .get("detail")
+        .filter(|detail| detail["schema"] == "vrcforge.runtime_error.v1")
+        .and_then(|detail| detail["code"].as_str())
+        .filter(|code| {
+            code.len() <= 64
+                && code.starts_with(|first: char| first.is_ascii_lowercase())
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+        .map(str::to_owned);
     BackendJsonErrorEnvelope {
         error_type: "backendJsonError",
         status,
         detail: bounded_backend_error_detail(&webview_error_message(body)),
+        code,
     }
 }
 
@@ -400,8 +416,8 @@ where
 
 /// Status-preserving variant used only by typed IPC surfaces that need to
 /// distinguish a stale revision or a missing resource from transport failure.
-/// The error envelope contains a bounded, sanitized `detail` string rather
-/// than the backend response body.
+/// The error envelope contains a bounded, sanitized `detail` string and an
+/// optional runtime error code.
 pub(crate) fn backend_json_request_with_error_envelope(
     method: &str,
     path: String,
@@ -478,6 +494,21 @@ mod memory_review_backend_error_tests {
         assert_eq!(serialized["status"], 409);
         assert_eq!(serialized["detail"], "stale revision");
         assert!(!serialized.to_string().contains("must-not-cross-ipc"));
+    }
+
+    #[test]
+    fn project_conflict_error_envelope_preserves_code_after_redaction() {
+        let body = serde_json::json!({
+            "detail": {
+                "schema": "vrcforge.runtime_error.v1",
+                "code": "project_path_exists",
+                "message": r"Target project already exists: D:\private\project"
+            }
+        });
+        let serialized = serde_json::to_value(backend_json_error_from_response(409, &body))
+            .expect("error envelope should serialize");
+        assert_eq!(serialized["code"], "project_path_exists");
+        assert!(!serialized["detail"].to_string().contains("private"));
     }
 
     #[test]

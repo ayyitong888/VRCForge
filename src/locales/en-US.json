@@ -1350,7 +1350,8 @@
       "chooseFolder": "Choose Folder",
       "submit": "Create Project",
       "creating": "Creating project…",
-      "unconfirmed": "VRCForge could not confirm that the project was created."
+      "unconfirmed": "VRCForge could not confirm that the project was created.",
+      "pathExists": "This folder already exists. If it contains a Unity project, go back and select it. To create a new project, choose a different folder or name."
     },
     "generalProject": "General project",
     "unityProject": "Unity project",

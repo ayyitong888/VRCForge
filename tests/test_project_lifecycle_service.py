@@ -91,6 +91,23 @@ def test_create_project_refuses_existing_target_without_mutation(tmp_path: Path)
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
+def test_create_keeps_directory_that_appears_during_staging(tmp_path: Path) -> None:
+    template = _unity_project(tmp_path / "templates" / "Avatar")
+    service = _service(tmp_path)
+    target = tmp_path / "Racing project"
+
+    def external_create(_staging: Path) -> bool:
+        target.mkdir()
+        return False
+
+    with pytest.raises(ProjectLifecycleError, match="already exists"):
+        service.create_installed_project(target.name, str(tmp_path), str(template), resolve_packages=external_create)
+
+    assert target.is_dir() and not list(target.iterdir())
+    assert not service.prefs_path.exists()
+    assert not list(tmp_path.glob(".*.vrcforge-create-*"))
+
+
 def test_create_failure_removes_staging_and_leaves_target_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     template = _unity_project(tmp_path / "templates" / "Avatar")
     service = _service(tmp_path)

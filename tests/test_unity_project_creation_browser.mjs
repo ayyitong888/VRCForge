@@ -7,7 +7,7 @@ import postcss from "postcss";
 import tailwindcss from "tailwindcss";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
-const projectPath = "D:/fixture/projects/Avatar demo";
+const projectPath = "D:/fixture/Avatar demo";
 const theme = await readFile("src/theme.css", "utf8");
 const styles = (await readFile("src/styles.css", "utf8")).replace(/^@import .*;\r?$/gm, "");
 const { css } = await postcss([tailwindcss]).process(`${theme}\n${styles}`, { from: "src/styles.css" });
@@ -25,9 +25,10 @@ const fixture = await build({
       import { createUnityProject } from "./src/lib/api/project";
 
       await i18n.use(initReactI18next).init({ lng: "en-US", resources: { "en-US": { translation: en } } });
+      window.projectParentPath = "D:/fixture/projects";
       window.__TAURI_INTERNALS__ = {
         async invoke(command) {
-          if (command === "select_folder") return "D:/fixture/projects";
+          if (command === "select_folder") return window.projectParentPath;
           if (command === "create_unity_project") {
             return new Promise((resolve, reject) => { window.creationResponse = { resolve, reject }; });
           }
@@ -133,8 +134,19 @@ try {
   const create = page.getByRole("button", { name: "Create Project", exact: true });
   await create.click();
   await page.waitForFunction(() => window.creationResponse);
-  await page.evaluate(() => window.creationResponse.reject(new Error("Project folder already exists.")));
-  await page.getByRole("alert").getByText("Project folder already exists.").waitFor();
+  await page.evaluate(() => window.creationResponse.reject({
+    errorType: "backendJsonError", status: 409, code: "project_path_exists", detail: "[redacted]",
+  }));
+  const conflict = page.getByRole("alert");
+  await conflict.getByText(/This folder already exists.*go back and select it.*choose a different folder or name/).waitFor();
+  assert.equal(await page.getByLabel("Selected project").textContent(), "", "a conflict cannot select the occupied path");
+
+  await page.evaluate(() => { window.projectParentPath = null; });
+  await page.getByRole("button", { name: /Choose Folder/ }).click();
+  await conflict.waitFor({ state: "visible" });
+  await page.evaluate(() => { window.projectParentPath = "D:/fixture"; });
+  await page.getByRole("button", { name: /Choose Folder/ }).click();
+  await conflict.waitFor({ state: "hidden" });
 
   await create.click();
   await page.getByRole("button", { name: "Creating project…" }).waitFor();

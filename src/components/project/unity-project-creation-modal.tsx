@@ -3,6 +3,7 @@ import { ArrowLeft, Folder, FolderPlus, Loader2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { UnityProjectCreateRequest, UnityProjectCreateResult, UnityProjectTemplate } from "../../lib/api";
+import { ApiError } from "../../lib/api/http";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ModalShell } from "../ui/modal-shell";
@@ -35,10 +36,12 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
 
   async function chooseFolder() {
     setPickingFolder(true);
-    setError("");
     try {
       const path = await invoke<string | null>("select_folder", { initialPath: parentPath || undefined });
-      if (path) setParentPath(path);
+      if (path && path !== parentPath) {
+        setParentPath(path);
+        setError("");
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -54,7 +57,9 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
       const { projectPath } = await creation.create({ name: name.trim(), parentPath, templatePath: selectedTemplate.path });
       creation.select(projectPath);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(cause instanceof ApiError && cause.code === "project_path_exists"
+        ? t("project.creation.pathExists")
+        : cause instanceof Error ? cause.message : String(cause));
     } finally {
       setSubmitting(false);
     }
@@ -102,7 +107,11 @@ export function UnityProjectCreationModal({ creation, onBack, onClose }: {
             )}
             <label className="block space-y-1.5 text-sm font-medium">
               <span>{t("project.creation.name")}</span>
-              <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={nameRef} size="sm" className="w-full" value={name} disabled={submitting} onChange={(event) => setName(event.target.value)} required />
+              <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" ref={nameRef} size="sm" className="w-full" value={name} disabled={submitting} onChange={(event) => {
+                const nextName = event.target.value;
+                if (nextName.trim() !== name.trim()) setError("");
+                setName(nextName);
+              }} required />
             </label>
             <div className="space-y-1.5">
               <p className="text-sm font-medium">{t("project.creation.parentFolder")}</p>

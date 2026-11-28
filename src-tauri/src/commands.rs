@@ -1928,9 +1928,9 @@ pub async fn fetch_project_create_options(
 #[tauri::command]
 pub async fn create_unity_project(
     request: DesktopCreateUnityProjectRequest,
-) -> Result<serde_json::Value, String> {
-    blocking_backend_json_request(move || {
-        backend_json_request(
+) -> Result<serde_json::Value, BackendJsonErrorEnvelope> {
+    blocking_backend_json_request_with_error_envelope(move || {
+        backend_json_request_with_error_envelope(
             "POST",
             "/api/projects/create".to_string(),
             Some(serde_json::json!({

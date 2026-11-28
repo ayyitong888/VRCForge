@@ -69,7 +69,12 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     assert Path(result["projectPath"]) == project
     assert result["catalogs"] == [{"catalog": "alcom", "status": "manual_required"}]
     assert result["registeredInVRCForge"] and result["readbackVerified"]
-    assert client.post(create, headers=headers, json=body).status_code == 409
+    marker_path = project / ".vrcforge" / "project-creation.json"
+    marker = marker_path.read_bytes()
+    conflict = client.post(create, headers=headers, json=body)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "project_path_exists"
+    assert marker_path.read_bytes() == marker
     retry_headers = desktop_headers("POST", retry)
     assert client.post(retry, headers=retry_headers, json={"projectPath": str(tmp_path)}).status_code == 409
     retry_result = client.post(retry, headers=retry_headers, json={"projectPath": str(project)}).json()

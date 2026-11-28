@@ -1343,7 +1343,8 @@
       "chooseFolder": "選擇資料夾",
       "submit": "建立專案",
       "creating": "正在建立專案…",
-      "unconfirmed": "無法確認專案是否已建立。"
+      "unconfirmed": "無法確認專案是否已建立。",
+      "pathExists": "目標資料夾已存在。如果裡面有 Unity 專案，可以返回上一步選取它。若要建立新專案，請更換儲存位置或專案名稱。"
     },
     "generalProject": "一般專案",
     "unityProject": "Unity 專案",

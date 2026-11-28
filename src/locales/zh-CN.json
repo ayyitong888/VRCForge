@@ -1348,7 +1348,8 @@
       "chooseFolder": "选择文件夹",
       "submit": "创建工程",
       "creating": "正在创建工程…",
-      "unconfirmed": "无法确认工程是否已创建。"
+      "unconfirmed": "无法确认工程是否已创建。",
+      "pathExists": "目标文件夹已存在。如果里面有 Unity 工程，可以返回上一步选择它。要创建新工程，请更换保存位置或工程名称。"
     },
     "generalProject": "普通项目",
     "unityProject": "Unity 项目",
