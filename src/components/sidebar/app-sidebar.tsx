@@ -73,6 +73,7 @@ type AppSidebarProps = {
   projectItems: SidebarProjectItem[];
   chatSidebar: SidebarChatGroupsWithTimes;
   backgroundGoalUnreadByChat: Record<string, number>;
+  runtimeReviewUnreadChatIds?: ReadonlySet<string>;
   emptyProjectState?: { name?: string; meta?: string } | null;
   collapsedProjects: Record<string, boolean>;
   temporaryChatsCollapsed: boolean;
@@ -121,6 +122,7 @@ export function AppSidebar({
   projectItems,
   chatSidebar: unorderedChatSidebar,
   backgroundGoalUnreadByChat,
+  runtimeReviewUnreadChatIds,
   emptyProjectState,
   collapsedProjects,
   temporaryChatsCollapsed,
@@ -158,6 +160,9 @@ export function AppSidebar({
   const { t } = useTranslation();
   const { orderedGroups: chatSidebar, reorderChats, resetChatOrder, manualChatIds } = useSidebarChatOrder(unorderedChatSidebar);
   const projectGroups = groupSidebarProjects(projectItems);
+  const hasUnreadChat = (chatId: string) => chatSidebar.activityByChat.get(chatId) === "completed"
+    || Boolean(runtimeReviewUnreadChatIds?.has(chatId));
+  const hasUnreadProjectChat = (chat: ChatThread) => hasUnreadChat(chat.id) || backgroundGoalUnreadByChat[chat.id] > 0;
   if (activeView === "settings") {
     const settingsNavigation = SETTINGS_NAV_GROUPS.map((group) => (
       <nav key={group.label} aria-label={t(group.label)} className={collapsed ? "mt-3 space-y-0.5" : "mt-4 space-y-0.5"}>
@@ -259,6 +264,7 @@ export function AppSidebar({
                     active={activeView === "chat" && normalizeProjectPathKey(key) === normalizeProjectPathKey(activeProjectPath)}
                     collapsed={projectCollapsed}
                     hasChats={projectChats.length > 0}
+                    unread={projectChats.some(hasUnreadProjectChat)}
                     pinned={pinnedProjectSet.has(normalizeProjectPathKey(key))}
                     renaming={renamingProjectPath === key}
                     renameDraft={projectRenameDraft}
@@ -283,6 +289,7 @@ export function AppSidebar({
                         meta={chatSidebar.times.get(chat.id) || ""}
                         activity={chatSidebar.activityByChat.get(chat.id)}
                         active={activeView === "chat" && chat.id === activeChatId}
+                        unread={hasUnreadChat(chat.id)}
                         unreadCount={backgroundGoalUnreadByChat[chat.id] || 0}
                         indent
                         pinned={chat.pinned}
@@ -337,6 +344,7 @@ export function AppSidebar({
                     active={activeView === "chat" && normalizeProjectPathKey(key) === normalizeProjectPathKey(activeProjectPath)}
                     collapsed={projectCollapsed}
                     hasChats={projectChats.length > 0}
+                    unread={projectChats.some(hasUnreadProjectChat)}
                     pinned={pinnedProjectSet.has(normalizeProjectPathKey(key))}
                     renaming={renamingProjectPath === key}
                     renameDraft={projectRenameDraft}
@@ -361,6 +369,7 @@ export function AppSidebar({
                         meta={chatSidebar.times.get(chat.id) || ""}
                         activity={chatSidebar.activityByChat.get(chat.id)}
                         active={activeView === "chat" && chat.id === activeChatId}
+                        unread={hasUnreadChat(chat.id)}
                         unreadCount={backgroundGoalUnreadByChat[chat.id] || 0}
                         indent
                         pinned={chat.pinned}
@@ -399,6 +408,7 @@ export function AppSidebar({
                 meta={chatSidebar.times.get(chat.id) || ""}
                 activity={chatSidebar.activityByChat.get(chat.id)}
                 active={activeView === "chat" && chat.id === activeChatId}
+                unread={hasUnreadChat(chat.id)}
                 unreadCount={backgroundGoalUnreadByChat[chat.id] || 0}
                 pinned={chat.pinned}
                 renaming={renamingChatId === chat.id}
@@ -431,6 +441,7 @@ export function AppSidebar({
               meta={chatSidebar.times.get(chat.id) || ""}
               activity={chatSidebar.activityByChat.get(chat.id)}
               active={activeView === "chat" && chat.id === activeChatId}
+              unread={hasUnreadChat(chat.id)}
               unreadCount={backgroundGoalUnreadByChat[chat.id] || 0}
               pinned={chat.pinned}
               renaming={renamingChatId === chat.id}

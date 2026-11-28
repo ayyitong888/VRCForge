@@ -2,6 +2,7 @@ import type { AgentApproval, AgentProgress, AgentQuestion, AgentRuntimeRun } fro
 import type { ChatThread, ConversationItem } from "./chat-types";
 import { normalizeProjectPathKey } from "./project-path";
 import { approvalIdFromResponse } from "./runtime-parsing";
+import { chatReplyMarker } from "./chat-unread";
 import { matchesParentTurn } from "./runtime-run-status";
 
 export type RuntimeScope = {
@@ -194,6 +195,9 @@ export function runtimeReviewTargets(chats: ChatThread[], runs: AgentRuntimeRun[
     // Catalog-only histories use the durable notification projection. Old rows
     // without a completion reason need their matching chat receipt to qualify.
     if (!item && !run.completionReason && run.reason !== "tool_poll_timeout") return [];
-    return [{ chat, run, kind: runtimeReviewKind(reason), }];
+    const marker = item ? chatReplyMarker(item) : run.completedAt || run.updatedAt;
+    const viewed = chat.lastViewedAt;
+    const alreadyViewed = Boolean(viewed && (viewed === marker || Date.parse(viewed) >= Date.parse(marker || "")));
+    return [{ chat, run, kind: runtimeReviewKind(reason), unread: !alreadyViewed }];
   });
 }

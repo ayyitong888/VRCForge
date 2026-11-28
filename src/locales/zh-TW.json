@@ -74,6 +74,7 @@
     "manage": "管理技能"
   },
   "sidebar": {
+    "unread": "未讀",
     "tempChat": "臨時對話",
     "newProject": "新專案",
     "doctor": "體檢",

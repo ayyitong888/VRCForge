@@ -74,6 +74,7 @@
     "manage": "Manage Skills"
   },
   "sidebar": {
+    "unread": "Unread",
     "tempChat": "Quick Chat",
     "newProject": "New Project",
     "doctor": "Doctor",

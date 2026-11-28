@@ -74,6 +74,7 @@
     "manage": "スキルを管理"
   },
   "sidebar": {
+    "unread": "未読",
     "tempChat": "一時チャット",
     "newProject": "新規プロジェクト",
     "doctor": "診断",

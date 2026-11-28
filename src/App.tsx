@@ -1234,6 +1234,9 @@ export default function App() {
   );
   const runtimeReviews = useMemo(() => runtimeReviewTargets(activityOwners, runtimeAttention, agentQuestions),
     [activityOwners, runtimeAttention, agentQuestions]);
+  const runtimeReviewUnreadChatIds = useMemo(() => new Set(runtimeReviews.filter(({ chat, unread }) => unread
+    && !(activeView === "chat" && chatContentVisible && chat.id === displayChat?.id)).map(({ chat }) => chat.id)),
+  [activeView, chatContentVisible, displayChat?.id, runtimeReviews]);
   const openQuestionReview = (chat: ChatThread, questionId: string) => {
     openRuntimeChat(chat);
     setDismissedQuestionIds((current) => {
@@ -4384,6 +4387,7 @@ export default function App() {
           projectItems={sidebarProjectItems}
           chatSidebar={runtimeAwareChatSidebar}
           backgroundGoalUnreadByChat={backgroundGoalState?.unreadByChat || {}}
+          runtimeReviewUnreadChatIds={runtimeReviewUnreadChatIds}
           emptyProjectState={emptyProjectState}
           collapsedProjects={collapsedProjects}
           temporaryChatsCollapsed={Boolean(collapsedProjects[TEMP_CHATS_COLLAPSE_KEY])}

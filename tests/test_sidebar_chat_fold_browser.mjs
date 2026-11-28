@@ -44,7 +44,7 @@ const bundle = await build({
       const chatSidebar = {
         temporaryChats,testChats,
         projectChatsByPath:new Map([[normalizeProjectPathKey(projectPath),projectChats],[normalizeProjectPathKey(unityProjects[0].path),unityProjectChats]]),
-        times:new Map(),activityByChat:new Map(),
+        times:new Map(),activityByChat:new Map([["test-3", "completed"]]),
       };
       const noop=()=>{};
       const asyncNoop=async()=>{};
@@ -93,6 +93,8 @@ const bundle = await build({
       callbacks.onDeleteChat=(id)=>{(window.__deleteChatClicks ||= []).push(id);};
       function Fixture(){
         const [activeProjectPath,setActiveProjectPath]=React.useState(generalProjects.at(-1).path);
+        const [reviewUnread, setReviewUnread] = React.useState(new Set(["project-5", "unity-project-0"]));
+        const [collapsedProjects, setCollapsedProjects] = React.useState({});
         return <>
         <button onClick={()=>setActiveProjectPath(generalProjects.at(-1).path)}>Select older general fixture</button>
         <button onClick={()=>setActiveProjectPath(unityProjects.at(-1).path)}>Select older Unity fixture</button>
@@ -102,7 +104,13 @@ const bundle = await build({
         collapsed={false} activeView="chat" activeSettingsSection="general" developerOptionsEnabled={false}
         temporaryChatActive={false} activeProjectPath={activeProjectPath} activeChatId="temporary-7"
         runtimeConnected={false} loadingProjects={false} projectItems={projectItems} chatSidebar={chatSidebar}
-        backgroundGoalUnreadByChat={{}} collapsedProjects={{}} temporaryChatsCollapsed={false}
+        backgroundGoalUnreadByChat={{"temporary-0": 2}} runtimeReviewUnreadChatIds={reviewUnread}
+        collapsedProjects={collapsedProjects} temporaryChatsCollapsed={false}
+        onToggleProjectCollapse={(path) => setCollapsedProjects(previous => ({...previous, [path]:!previous[path]}))}
+        onOpenChat={(chat) => {
+          callbacks.onOpenChat(chat);
+          setReviewUnread(previous => new Set([...previous].filter(id => id !== chat.id)));
+        }}
         pinnedProjectSet={new Set()} renamingProjectPath="" projectRenameDraft=""
         renamingChatId="" renameDraft="" projectDisplayName={item=>item.name}/>
         </div>
@@ -388,6 +396,25 @@ try {
     assert.deepEqual((await visibleChatIds(prefix)).slice(0, 5), [0, 1, 2, 3, 4].map((index) => prefix + "-" + index), prefix + " resets independently to its original conversation order");
   }
   assert.deepEqual(await readChatOrder(), [], "resetting every chat group clears the custom order");
+  const unreadDot = '[data-sidebar-unread-dot]';
+  const generalProject = generalSection.getByRole("button", { name: "General fixture Delta", exact: true });
+  const unityProject = unitySection.getByRole("button", { name: "Unity fixture Zulu", exact: true });
+  assert.equal(await foldSidebar.locator('[data-vrcforge-chat-id="project-5"]').count(), 0);
+  assert.equal(await generalProject.locator(unreadDot).count(), 1, "an unread chat in the folded tail marks its project");
+  assert.equal(await unityProject.locator(unreadDot).count(), 1);
+  const unityReview = foldSidebar.locator('[data-vrcforge-chat-id="unity-project-0"]').getByRole("button", { name: "unity-project conversation 0", exact: true });
+  assert.equal(await unityReview.locator(unreadDot).count(), 1);
+  assert.equal(await foldSidebar.locator('[data-vrcforge-chat-id="test-3"]').locator(unreadDot).count(), 1, "an unread ordinary reply still has a dot");
+  assert.equal(await foldSidebar.locator('[data-vrcforge-chat-id="test-2"]').locator(unreadDot).count(), 0, "a read chat has no dot");
+  assert.equal(await foldSidebar.locator('[data-background-goal-unread="2"]').count(), 1, "background goal count remains available");
+  await unitySection.getByRole("button", { name: "Collapse Chats", exact: true }).click();
+  assert.equal(await unityReview.count(), 0);
+  assert.equal(await unityProject.locator(unreadDot).count(), 1, "collapsing a project retains its unread mark");
+  await unitySection.getByRole("button", { name: "Expand Chats", exact: true }).click();
+  await unityReview.click();
+  assert.equal(await unityReview.locator(unreadDot).count(), 0);
+  assert.equal(await unityProject.locator(unreadDot).count(), 0, "viewing the last unread chat clears its project mark");
+  assert.equal(await generalProject.locator(unreadDot).count(), 1, "another project's unread mark stays visible");
   assert.deepEqual(unexpectedRequests, [], "offline hook persistence makes no API, provider, asset, or WebSocket requests");
   assert.deepEqual(errors, []);
   console.log("PASS: last-used project order after selection and reload, project/chat folding, pointer and keyboard drag, reset, pinned boundary and selected older chat; no API/provider requests.");
