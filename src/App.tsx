@@ -90,6 +90,7 @@ import { parseGoalWakeDirective } from "./hooks/use-goal-wake";
 import { projectDeleteDialogMode, useProjectManagement } from "./hooks/use-project-management";
 import { useProviderSettings } from "./hooks/use-provider-settings";
 import { useRuntimeWorkspace } from "./hooks/use-runtime-workspace";
+import { useScopedUnityReadiness } from "./hooks/use-scoped-unity-readiness";
 import { activeRuntimeTodoIds } from "./lib/runtime-todo-activity";
 import { projectAgentQuestionContinuation, questionContinuationCancelTarget, questionContinuationDisplay, questionContinuationStatus, runtimeContinuationKey, type RuntimeTurnEvent, useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from "./hooks/use-runtime-turn-continuation";
 import { useSettingsWorkspaceController } from "./hooks/use-settings-workspace-controller";
@@ -530,8 +531,8 @@ export default function App() {
   );
   const authoritativeSelectedProjectPath = (
     bootstrap?.health.state?.selectedProjectPath
-    || bootstrap?.health.projects?.selectedProjectPath
-    || ""
+    ?? bootstrap?.health.projects?.selectedProjectPath
+    ?? ""
   ).trim();
   const {
     apiProvider,
@@ -958,11 +959,16 @@ export default function App() {
     [sidebarChats, sidebarProjectsForChats],
   );
   chatSessionActionsRef.current = { selectProject, newConversation };
+  const workspaceChat = displayChat ?? activeChat ?? previewChat;
+  const workspaceProjectPath = (workspaceChat ? workspaceChat.projectPath || "" : activeProjectPath).trim();
+  const workspaceProjectType: ProjectType = workspaceChat
+    ? workspaceChat.projectType || (workspaceProjectPath ? "unity" : "general")
+    : activeProjectType;
   useDashboardProjectSelection({
     endpoint,
     runtimeConnected,
-    projectPath: activeProjectPath,
-    projectType: activeProjectType,
+    projectPath: workspaceProjectPath,
+    projectType: workspaceProjectType,
     activeChatId,
     confirmedProjectPath: authoritativeSelectedProjectPath,
     onConfirmedProjectPath: (projectPath) => chatSessionActionsRef.current?.selectProject(projectPath, "unity"),
@@ -1975,16 +1981,21 @@ export default function App() {
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
   };
-  const workspaceProjectPath = activeChat?.projectPath || activeProjectPath;
-  const workspaceProjectType: ProjectType = activeChat?.projectType || activeProjectType;
-  const selectedProjectComponent = workspaceProjectType === "general"
-    ? { status: workspaceProjectPath ? "ok" : "unknown" }
-    : healthComponents.selectedUnityProject;
+  const hasScopedUnityProject = workspaceProjectType === "unity" && Boolean(workspaceProjectPath);
+  const probeSidebarUnity = hasScopedUnityProject && runtimeConnected && rightSidebarVisible && !rightSidebarCollapsed && !subAgentSidebarActive;
+  const scopedUnityReadiness = useScopedUnityReadiness(endpoint, hasScopedUnityProject ? workspaceProjectPath : "", probeSidebarUnity);
+  const unboundWorkspace = !workspaceProjectPath && (!activeChatPending || Boolean(workspaceChat));
+  const sidebarProjectPath = unboundWorkspace ? authoritativeSelectedProjectPath : workspaceProjectPath;
+  const sidebarProjectType = unboundWorkspace && sidebarProjectPath ? "unity" : workspaceProjectType;
+  const unityHealthComponents = hasScopedUnityProject ? scopedUnityReadiness.components : unboundWorkspace ? healthComponents : {};
+  const selectedProjectComponent = sidebarProjectType === "general"
+    ? { status: sidebarProjectPath ? "ok" : "unknown" }
+    : unityHealthComponents.selectedUnityProject;
   const backendComponent = healthComponents.backend;
-  const mcpPackageComponent = healthComponents.mcpPackageConfigured;
-  const unityBridgeComponent = healthComponents.unityMcpBridgeReachable;
-  const unityInstanceComponent = healthComponents.unityMcpInstance;
-  const unityToolsComponent = healthComponents.vrcForgeUnityTools;
+  const mcpPackageComponent = unityHealthComponents.mcpPackageConfigured;
+  const unityBridgeComponent = unityHealthComponents.unityMcpBridgeReachable;
+  const unityInstanceComponent = unityHealthComponents.unityMcpInstance;
+  const unityToolsComponent = unityHealthComponents.vrcForgeUnityTools;
   const externalAgentComponent = healthComponents.externalAgentConnection;
   const authorizationStatus = resolveRuntimeAuthorizationStatus({
     runtimeConnected,
@@ -2003,10 +2014,10 @@ export default function App() {
       (project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(authoritativeSelectedProjectPath),
     ),
   );
-  const workspaceProjectLabel = workspaceProjectPath
+  const workspaceProjectLabel = sidebarProjectPath
     ? projectDisplayLabel(projectItems.find(
-        (project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(workspaceProjectPath),
-      )) || shortPath(workspaceProjectPath)
+        (project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(sidebarProjectPath),
+      )) || shortPath(sidebarProjectPath)
     : t("workspace.noProjectSelected");
   async function loadQuestionOwner(question: AgentQuestion) {
     const ownerSessionId = question.runtimeContinuation?.sessionId || question.sessionId;
@@ -2342,7 +2353,8 @@ export default function App() {
     previousChatRunSendingRef.current = runtimeConnected ? { endpoint, sending: chatRunSending } : null;
     const wasSending = previous?.endpoint === endpoint && previous.sending;
     if (runtimeConnected && chatRunSending !== wasSending) void refreshSilently();
-  }, [chatRunSending, runtimeConnected, endpoint]);
+    if (probeSidebarUnity && wasSending && !chatRunSending) scopedUnityReadiness.refresh();
+  }, [chatRunSending, runtimeConnected, endpoint, probeSidebarUnity, scopedUnityReadiness.refresh]);
 
   useEffect(() => {
     if (!runtimeConnected || !isTauriRuntime() || initialGlobalQuestionFetchRef.current) {
@@ -2380,7 +2392,7 @@ export default function App() {
       "agentRuntimeRuns",
       "agentRuntimeTurn",
     ]);
-    const bootstrapEvents = new Set(["advancedSettings", "agentApprovals", "agentPermission", "agentQuestions", "agentRuntimeCancel", "agentRuntimeTurn", "config", "hello", "projects", "unity_status"]);
+    const bootstrapEvents = new Set(["advancedSettings", "agentApprovals", "agentPermission", "agentQuestions", "agentRuntimeCancel", "agentRuntimeTurn", "config", "hello", "projects", "state", "unity_status"]);
     const scheduleBootstrapRefresh = () => {
       if (desktopEventBootstrapTimerRef.current !== null) {
         window.clearTimeout(desktopEventBootstrapTimerRef.current);
@@ -4446,10 +4458,10 @@ export default function App() {
       <SidebarMountTracker side="right" onMounted={markRightSidebarMounted}>
         {subAgentSidebarActive ? subAgentWorkspaceSurface : <AsyncRightRuntimeSidebar
           runtimeConnected={runtimeConnected}
-          loadingUnityStatus={loadingUnityStatus}
-          unityRefreshError={unityRefreshError}
+          loadingUnityStatus={hasScopedUnityProject ? scopedUnityReadiness.loading : loadingUnityStatus}
+          unityRefreshError={hasScopedUnityProject ? scopedUnityReadiness.error : unityRefreshError}
           workspaceProjectLabel={workspaceProjectLabel}
-          workspaceProjectType={workspaceProjectType}
+          workspaceProjectType={sidebarProjectType}
           selectedProjectComponent={selectedProjectComponent}
           backendComponent={backendComponent}
           mcpPackageComponent={mcpPackageComponent}
@@ -4485,7 +4497,7 @@ export default function App() {
           pendingItems={pendingRuntimeItems}
           workspaceSummary={workspaceDiff}
           activeDesktopActions={activeDesktopActions}
-          refreshUnityStatus={refreshUnityStatus}
+          refreshUnityStatus={hasScopedUnityProject ? scopedUnityReadiness.refresh : refreshUnityStatus}
           onTestAgentConnection={() => void runProviderTest("text")}
           providerTestAttempted={Boolean(providerTestMessage.trim())}
           onOpenPendingApprovals={() => {

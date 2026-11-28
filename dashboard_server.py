@@ -2981,10 +2981,16 @@ def read_app_runtime_snapshot(
 
 
 @app.post("/api/app/unity/readiness/refresh")
-async def refresh_app_unity_readiness() -> dict[str, Any]:
+async def refresh_app_unity_readiness(request: ProjectActionRequest | None = None) -> dict[str, Any]:
     global CURRENT_UNITY_STATUS
     global LAST_STATUS_CONNECTED
     global LAST_STATUS_FINGERPRINT
+
+    if request is not None and request.project_path is not None:
+        project_path = request.project_path.strip()
+        if not project_path or not Path(project_path).is_absolute():
+            raise runtime_http_error("invalid_project_path", 422, message="An absolute Unity project path is required.")
+        return await asyncio.to_thread(build_scoped_unity_readiness, Path(project_path))
 
     snapshot = await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot)
     fingerprint = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
@@ -2998,6 +3004,31 @@ async def refresh_app_unity_readiness() -> dict[str, Any]:
         "schema": "vrcforge.unity_readiness_refresh.v1",
         "unityStatus": snapshot,
         "health": health,
+    }
+
+
+def build_scoped_unity_readiness(project_root: Path) -> dict[str, Any]:
+    snapshot = UNITY_STATUS.build_unity_status_snapshot(project_root=project_root)
+    valid_project = is_unity_project_path(project_root)
+    core_installed = valid_project and vrcforge_mcp_core_installed(project_root)
+    return {
+        "ok": True,
+        "schema": "vrcforge.unity_readiness_refresh.v1",
+        "projectPath": str(project_root),
+        "components": {
+            "selectedUnityProject": health_component(
+                "ok" if valid_project else "error",
+                "Selected Unity project root is valid." if valid_project else "Selected Unity project is missing required files.",
+                {"path": str(project_root)},
+            ),
+            "mcpPackageConfigured": health_component(
+                "ok" if core_installed else "error" if valid_project else "unknown",
+                "VRCForge MCP Core is bundled with the plugin." if core_installed
+                else "VRCForge MCP Core is missing from the plugin install." if valid_project
+                else "VRCForge MCP Core status is unknown until a project is selected.",
+            ),
+            **build_bootstrap_unity_connection_components(snapshot),
+        },
     }
 
 
@@ -8760,6 +8791,57 @@ def build_agentic_app_health() -> dict[str, Any]:
     return payload
 
 
+def build_bootstrap_unity_connection_components(unity_status: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    components: dict[str, dict[str, Any]] = {}
+    if isinstance(unity_status, dict):
+        connected = bool(unity_status.get("connected"))
+        core_version_matched = bool(unity_status.get("coreVersionMatched"))
+        dependency_preflight = unity_status.get("dependencyPreflight")
+        dependency_blocked = (
+            not connected
+            and isinstance(dependency_preflight, dict)
+            and dependency_preflight.get("status") == "error"
+        )
+        bridge_message = (
+            str(dependency_preflight.get("message") or "Unity project dependencies are missing.")
+            if dependency_blocked
+            else "Unity MCP bridge is reachable." if connected else "Unity MCP bridge is not reachable."
+        )
+        components["unityMcpBridgeReachable"] = health_component(
+            "error" if dependency_blocked else "ok" if connected else "warning",
+            bridge_message,
+            unity_status if connected else unity_status.get("error") or unity_status,
+        )
+        components["unityMcpInstance"] = health_component(
+            "ok" if unity_status.get("unityInstanceRegistered") else "warning",
+            "Unity instance is registered with MCP." if unity_status.get("unityInstanceRegistered") else "Selected Unity project is not connected.",
+            {
+                "activeInstance": unity_status.get("activeInstance"),
+                "activeInstanceCount": unity_status.get("activeInstanceCount"),
+                "selectedInstanceMatched": unity_status.get("selectedInstanceMatched"),
+            },
+        )
+        unity_readiness = unity_status.get("readiness") if isinstance(unity_status.get("readiness"), dict) else UNITY_STATUS.readiness(unity_status)
+        components["vrcForgeUnityTools"] = health_component(
+            "ok" if unity_readiness.get("ready") is True else "warning",
+            "VRCForge Unity tools are ready."
+            if unity_readiness.get("ready") is True
+            else "VRCForge Unity tools are not ready.",
+            {
+                "coreVersion": unity_status.get("coreVersion"),
+                "coreVersionMatched": core_version_matched,
+                "readiness": unity_readiness,
+                "dependencyPreflight": dependency_preflight,
+                "inspectionMode": (unity_status.get("tools") or {}).get("inspectionMode"),
+            },
+        )
+    else:
+        components["unityMcpBridgeReachable"] = health_component("unknown", "Unity MCP bridge status is refreshing.", "")
+        components["unityMcpInstance"] = health_component("unknown", "Unity instance status is refreshing.", "")
+        components["vrcForgeUnityTools"] = health_component("unknown", "VRCForge Unity tool status is refreshing.", "")
+    return components
+
+
 def build_bootstrap_app_health(
     *,
     refresh_projects: bool = False,
@@ -8824,52 +8906,7 @@ def build_bootstrap_app_health(
         ),
         "externalAgentConnection": build_external_agent_connection_component(),
     }
-    if isinstance(unity_status, dict):
-        connected = bool(unity_status.get("connected"))
-        core_version_matched = bool(unity_status.get("coreVersionMatched"))
-        dependency_preflight = unity_status.get("dependencyPreflight")
-        dependency_blocked = (
-            not connected
-            and isinstance(dependency_preflight, dict)
-            and dependency_preflight.get("status") == "error"
-        )
-        bridge_message = (
-            str(dependency_preflight.get("message") or "Unity project dependencies are missing.")
-            if dependency_blocked
-            else "Unity MCP bridge is reachable." if connected else "Unity MCP bridge is not reachable."
-        )
-        components["unityMcpBridgeReachable"] = health_component(
-            "error" if dependency_blocked else "ok" if connected else "warning",
-            bridge_message,
-            unity_status if connected else unity_status.get("error") or unity_status,
-        )
-        components["unityMcpInstance"] = health_component(
-            "ok" if unity_status.get("unityInstanceRegistered") else "warning",
-            "Unity instance is registered with MCP." if unity_status.get("unityInstanceRegistered") else "Selected Unity project is not connected.",
-            {
-                "activeInstance": unity_status.get("activeInstance"),
-                "activeInstanceCount": unity_status.get("activeInstanceCount"),
-                "selectedInstanceMatched": unity_status.get("selectedInstanceMatched"),
-            },
-        )
-        unity_readiness = unity_status.get("readiness") if isinstance(unity_status.get("readiness"), dict) else UNITY_STATUS.readiness(unity_status)
-        components["vrcForgeUnityTools"] = health_component(
-            "ok" if unity_readiness.get("ready") is True else "warning",
-            "VRCForge Unity tools are ready."
-            if unity_readiness.get("ready") is True
-            else "VRCForge Unity tools are not ready.",
-            {
-                "coreVersion": unity_status.get("coreVersion"),
-                "coreVersionMatched": core_version_matched,
-                "readiness": unity_readiness,
-                "dependencyPreflight": dependency_preflight,
-                "inspectionMode": (unity_status.get("tools") or {}).get("inspectionMode"),
-            },
-        )
-    else:
-        components["unityMcpBridgeReachable"] = health_component("unknown", "Unity MCP bridge status is refreshing.", "")
-        components["unityMcpInstance"] = health_component("unknown", "Unity instance status is refreshing.", "")
-        components["vrcForgeUnityTools"] = health_component("unknown", "VRCForge Unity tool status is refreshing.", "")
+    components.update(build_bootstrap_unity_connection_components(unity_status))
 
     return {
         "ok": not any(component["status"] == "error" for component in components.values()),

@@ -10,12 +10,13 @@ const bundle = await build({
     import { createRoot } from "react-dom/client";
     import { RightRuntimeSidebar } from "./src/components/runtime/runtime-sidebar";
     import { AgentQuestionCard } from "./src/components/chat/agent-question-card";
+    import { useScopedUnityReadiness } from "./src/hooks/use-scoped-unity-readiness";
     import { pendingQuestionReviewTargets, filterQuestionsForRuntimeScope, runtimeReviewTargets, runtimeTurnItemForChat } from "./src/lib/runtime-scope";
     import { initializeI18n, setLocale } from "./src/i18n";
     const root = createRoot(document.getElementById("root"));
     const ready = initializeI18n();
     window.setStatusLocale = setLocale;
-    window.showSidebar = async (state, pendingApprovals = 0, projectType = "unity", hasExternalPendingApprovals = false, reviewFixture) => {
+    window.showSidebar = async (state, pendingApprovals = 0, projectType = "unity", hasExternalPendingApprovals = false, reviewFixture, projectPath = "") => {
       await ready;
       window.approvalsOpened = false;
       window.reviewItemOpened = undefined;
@@ -28,12 +29,13 @@ const bundle = await build({
         const review = pendingQuestionReviewTargets(chats, questions, active);
         const currentChat = chats.find((chat) => chat.id === active);
         const runtimeReviews = runtimeReviewTargets(chats, runtimeAttention, questions);
+        const scoped = useScopedUnityReadiness(location.origin, projectPath, Boolean(projectPath));
         return <><RightRuntimeSidebar
-        runtimeConnected loadingUnityStatus={state === "checking"} workspaceProjectLabel="VRCForge"
+        runtimeConnected loadingUnityStatus={projectPath ? scoped.loading : state === "checking"} workspaceProjectLabel={projectPath || "VRCForge"}
         workspaceProjectType={projectType} projectWorkspace
         selectedProjectComponent={{status:"ok"}} backendComponent={{status:"ok"}} mcpPackageComponent={{status:"ok"}}
-        unityBridgeComponent={{status:bridge}} unityInstanceComponent={{status:bridge}}
-        unityToolsComponent={{status:tools, message:state === "ready" ? "Avatar tools are ready" : undefined, detail:state === "checking" ? undefined : {readiness:{
+        unityBridgeComponent={projectPath ? scoped.components.unityMcpBridgeReachable : {status:bridge}} unityInstanceComponent={{status:bridge}}
+        unityToolsComponent={projectPath ? scoped.components.vrcForgeUnityTools : {status:tools, message:state === "ready" ? "Avatar tools are ready" : undefined, detail:state === "checking" ? undefined : {readiness:{
           ready:state === "ready", blockerCode:state === "offline" ? "unity_core_connection_failed" : "unknown",
         }}}}
         authorizationStatus={{source:"none",status:"unknown"}} agentProgress={[]}
@@ -49,7 +51,7 @@ const bundle = await build({
               setActive(chat.id);
               window.reviewItemOpened = runtimeTurnItemForChat(chat, run)?.id;
             }}))]}
-        activeDesktopActions={[]} refreshUnityStatus={() => {}} providerTestAttempted={false}
+        activeDesktopActions={[]} refreshUnityStatus={scoped.refresh} providerTestAttempted={false}
         onHideSidebar={() => {}} onOpenPendingApprovals={() => window.approvalsOpened = true}
         localizeHealthMessage={(message) => message || ""} />
         <output data-review-owner>{active}</output>
@@ -243,6 +245,42 @@ try {
     await page.locator("[data-review-owner]").getByText("original").waitFor();
     assert.equal(await review.count(), 0, "the original answered Milltina question cannot keep the review badge active");
   }
+  await page.evaluate(() => {
+    window.unityRequests = [];
+    window.__TAURI_INTERNALS__ = { invoke: (command, { request }) => new Promise((resolve, reject) => {
+      window.unityRequests.push({ command, path: request.projectPath, resolve, reject });
+    }) };
+    window.resolveUnityRequest = (index, ready, resultProjectPath = window.unityRequests[index].path) => {
+      window.unityRequests[index].resolve({ ok: true, projectPath: resultProjectPath, components: {
+        unityMcpBridgeReachable: { status: ready ? "ok" : "warning" },
+        vrcForgeUnityTools: { status: ready ? "ok" : "warning", detail: { readiness: {
+          ready, blockerCode: ready ? "" : "unity_core_package_incomplete",
+        } } },
+      } });
+    };
+  });
+  const firstProject = "E:/fixture/projects/internal test";
+  const secondProject = "D:/fixture/projects/internal test";
+  await show("offline", 0, "unity", false, null, firstProject);
+  await page.waitForFunction(() => window.unityRequests.length === 1);
+  await page.locator('[data-unity-readiness="checking"]').waitFor();
+  await page.evaluate(() => window.resolveUnityRequest(0, true));
+  await page.locator("[data-unity-readiness]").waitFor({ state: "detached" });
+  await page.getByRole("button", {name: "Refresh Unity tools"}).click({ timeout: 3000 });
+  await page.waitForFunction(() => window.unityRequests.length === 2);
+
+  await show("ready", 0, "unity", false, null, secondProject);
+  await page.waitForFunction(() => window.unityRequests.length === 3);
+  await page.evaluate(() => window.resolveUnityRequest(2, false));
+  await unavailable.getByText(/Core is missing or incomplete/i).waitFor({ timeout: 3000 });
+  await page.evaluate(() => window.resolveUnityRequest(1, true));
+  assert.equal(await unavailable.count(), 1, "a late ready response for the first project must not clear the second project's blocker");
+  assert.deepEqual(await page.evaluate(() => window.unityRequests.map(({command, path}) => [command, path])), [
+    ["refresh_unity_readiness", firstProject], ["refresh_unity_readiness", firstProject], ["refresh_unity_readiness", secondProject],
+  ]);
+  await show("ready");
+  await page.locator("[data-unity-readiness]").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => window.unityRequests.length), 3, "an unbound session uses the supplied global health");
   console.log("Unity readiness, approval access and pending review navigation passed");
 } finally {
   await browser?.close();

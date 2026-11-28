@@ -1345,6 +1345,12 @@ export type UnityReadinessRefresh = {
   health: AppHealth;
 };
 
+export type ScopedUnityReadiness = {
+  ok: boolean;
+  projectPath: string;
+  components: AppHealth["components"];
+};
+
 export type AppSessionHandshake = {
   ok: boolean;
   authRequired?: boolean;

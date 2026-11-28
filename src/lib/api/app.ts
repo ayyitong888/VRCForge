@@ -1,5 +1,5 @@
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
-import type { AdvancedSettingsState, ApiConfig, AppBootstrap, AppHealth, AppSessionHandshake, DeveloperOptionsChallenge, DiagnosticLogLevel, DiagnosticsStatus, DoctorFixMode, DoctorFixResult, DoctorReport, PermissionState, ProjectSelectionState, ProjectSnapshot, ProviderApiType, ProviderCapabilityKey, ProviderModelInfo, SupportBundlePreview, SupportBundleResult, SupportFeedbackPreview, UnityMcpRepairResult, UnityReadinessRefresh, VisionConfig, WorkspaceDiffSummary } from "./types";
+import type { AdvancedSettingsState, ApiConfig, AppBootstrap, AppHealth, AppSessionHandshake, DeveloperOptionsChallenge, DiagnosticLogLevel, DiagnosticsStatus, DoctorFixMode, DoctorFixResult, DoctorReport, PermissionState, ProjectSelectionState, ProjectSnapshot, ProviderApiType, ProviderCapabilityKey, ProviderModelInfo, ScopedUnityReadiness, SupportBundlePreview, SupportBundleResult, SupportFeedbackPreview, UnityMcpRepairResult, UnityReadinessRefresh, VisionConfig, WorkspaceDiffSummary } from "./types";
 
 export async function fetchBootstrap(
   endpoint: string,
@@ -55,13 +55,25 @@ export async function selectUnityProject(endpoint: string, projectPath: string):
   });
 }
 
-export async function refreshUnityReadiness(endpoint: string): Promise<UnityReadinessRefresh> {
+function requestUnityReadiness<T>(endpoint: string, projectPath?: string, signal?: AbortSignal): Promise<T> {
+  const scope = projectPath === undefined ? undefined : { projectPath };
   if (hasTauriInternals()) {
-    return invokeTauriWithAbort<UnityReadinessRefresh>("refresh_unity_readiness", {
-      request: { timeoutMs: 20000 },
-    });
+    return invokeTauriWithAbort<T>("refresh_unity_readiness", { request: { ...scope, timeoutMs: 20000 } }, signal);
   }
-  return requestJson<UnityReadinessRefresh>(`${endpoint}/api/app/unity/readiness/refresh`, { method: "POST", timeoutMs: 20000 });
+  return requestJson<T>(`${endpoint}/api/app/unity/readiness/refresh`, {
+    method: "POST",
+    ...(scope && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(scope) }),
+    timeoutMs: 20000,
+    signal,
+  });
+}
+
+export function refreshUnityReadiness(endpoint: string): Promise<UnityReadinessRefresh> {
+  return requestUnityReadiness<UnityReadinessRefresh>(endpoint);
+}
+
+export function fetchScopedUnityReadiness(endpoint: string, projectPath: string, signal: AbortSignal): Promise<ScopedUnityReadiness> {
+  return requestUnityReadiness<ScopedUnityReadiness>(endpoint, projectPath, signal);
 }
 
 export async function fetchAppSession(endpoint: string): Promise<AppSessionHandshake> {

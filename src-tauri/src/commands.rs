@@ -356,6 +356,13 @@ pub(crate) struct DesktopProjectSelectionRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DesktopUnityReadinessRequest {
+    project_path: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopWorkspaceDiffRequest {
     root: Option<String>,
@@ -1702,13 +1709,13 @@ pub async fn select_unity_project(
 
 #[tauri::command]
 pub async fn refresh_unity_readiness(
-    request: DesktopTimeoutRequest,
+    request: DesktopUnityReadinessRequest,
 ) -> Result<serde_json::Value, String> {
     blocking_backend_json_request(move || {
         backend_json_request(
             "POST",
             "/api/app/unity/readiness/refresh".to_string(),
-            None,
+            request.project_path.map(|path| serde_json::json!({"projectPath": path})),
             request.timeout_ms.or(Some(20_000)),
         )
         .map(sanitize_webview_response)

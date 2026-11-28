@@ -1570,6 +1570,41 @@ class DashboardServerTests(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_app_unity_readiness_can_check_a_chat_project_without_changing_global_status(self) -> None:
+        project = Path.cwd() / "Conversation project"
+        global_status = {"projectPath": "", "connected": False, "blockerCode": "unity_project_not_selected"}
+        scoped_status = {
+            "projectPath": str(project),
+            "connected": True,
+            "unityInstanceRegistered": True,
+            "selectedInstanceMatched": True,
+            "readiness": {"ready": True, "blockerCode": ""},
+        }
+        with (
+            patch.multiple(dashboard_server, CURRENT_UNITY_STATUS=global_status,
+                           LAST_STATUS_FINGERPRINT="global", LAST_STATUS_CONNECTED=False),
+            patch.object(dashboard_server.DASHBOARD_STATE, "selected_project_path", ""),
+            patch.object(type(dashboard_server.UNITY_STATUS), "build_unity_status_snapshot", return_value=scoped_status) as probe,
+            patch.object(dashboard_server, "is_unity_project_path", return_value=True),
+            patch.object(dashboard_server, "vrcforge_mcp_core_installed", return_value=True),
+            patch.object(dashboard_server, "build_bootstrap_app_health", side_effect=AssertionError("scoped probe built global health")),
+            patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
+        ):
+            client = TestClient(dashboard_server.app)
+            response = client.post("/api/app/unity/readiness/refresh", json={"projectPath": str(project)})
+            self.assertEqual(response.status_code, 200, response.text)
+            payload = response.json()
+            self.assertEqual(Path(payload["projectPath"]), project)
+            self.assertEqual(payload["components"]["selectedUnityProject"]["status"], "ok")
+            self.assertEqual(payload["components"]["mcpPackageConfigured"]["status"], "ok")
+            self.assertEqual(payload["components"]["unityMcpBridgeReachable"]["status"], "ok")
+            self.assertEqual(payload["components"]["vrcForgeUnityTools"]["status"], "ok")
+            self.assertIs(dashboard_server.CURRENT_UNITY_STATUS, global_status)
+            self.assertEqual(dashboard_server.LAST_STATUS_FINGERPRINT, "global")
+            self.assertEqual(dashboard_server.DASHBOARD_STATE.selected_project_path, "")
+            probe.assert_called_once_with(project_root=project)
+            broadcast.assert_not_awaited()
+
     def test_app_bootstrap_degrades_when_agent_surfaces_fail(self) -> None:
         with (
             patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest", side_effect=RuntimeError("manifest broken")),
