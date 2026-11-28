@@ -931,6 +931,8 @@ export function ChatWorkspace({
             return (
               <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
                 {...historyInteraction}
+                tabIndex={item.type === "agent" ? -1 : undefined}
+                className={item.type === "agent" ? "rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" : undefined}
                 data-chat-task={taskId} data-chat-task-continuation={taskContinuation || undefined}
                 style={taskContinuation ? { marginTop: "0.75rem" } : undefined}>
                 {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}

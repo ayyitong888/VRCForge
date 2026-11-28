@@ -8,7 +8,7 @@ import type { AgentDesktopAction, AgentProgress, WorkspaceDiffSummary } from "..
 import type { ChatAttachment, ProjectType } from "../../lib/chat-types";
 import { runtimeAuthorizationLabelKey, runtimeAuthorizationMessageKey, type RuntimeAuthorizationStatus } from "../../lib/runtime-authorization-status";
 import { AgentTodoPanelEmbedded, todoProgressCount } from "./agent-todo-panel";
-import { RuntimeAttentionRows, RuntimeDiffFileRow, RuntimeInfoRow, RuntimeSection, StatusDot, type RuntimeAttentionRowsProps } from "./runtime-sidebar-ui";
+import { RuntimeDiffFileRow, RuntimeInfoRow, RuntimeSection, StatusDot } from "./runtime-sidebar-ui";
 import {
   Box,
   Bot,
@@ -131,7 +131,6 @@ export function ProjectWorkbenchSections({
   userAttachmentSources,
   onLocateUserAttachmentSource,
   onOpenUserAttachmentSource,
-  runtimeReview,
   workspaceSummary,
   activeDesktopActions,
   onTestAgentConnection,
@@ -160,7 +159,7 @@ export function ProjectWorkbenchSections({
   activeDesktopActions: AgentDesktopAction[];
   onTestAgentConnection?: () => void | Promise<void>;
   providerTestAttempted: boolean;
-} & RuntimeAttentionRowsProps) {
+}) {
   const { t } = useTranslation();
   const isUnityProject = projectType === "unity";
   const sectionsStorageKey = workspaceSectionsKey(isUnityProject);
@@ -230,7 +229,6 @@ export function ProjectWorkbenchSections({
 
   return (
     <>
-      <RuntimeAttentionRows runtimeReview={runtimeReview} />
       <RuntimeSection
         title={isUnityProject ? t("workspace.todo") : t("workspace.progress")}
         collapsed={Boolean(collapsedSections.todo)}

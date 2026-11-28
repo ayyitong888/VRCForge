@@ -9,7 +9,7 @@ import { cn } from "../../lib/utils";
 import { InlineAlert } from "../ui/inline-alert";
 import { AgentTodoPanel } from "./agent-todo-panel";
 import { CoreVersionNotice } from "./core-version-notice";
-import { RuntimeAttentionRows, RuntimeInfoRow, RuntimeSection, StatusDot, type RuntimeAttentionRowsProps } from "./runtime-sidebar-ui";
+import { RuntimeInfoRow, RuntimeSection, StatusDot } from "./runtime-sidebar-ui";
 import { RuntimePendingItems, type RuntimePendingItem } from "./runtime-pending-items";
 import { ProjectWorkbenchSections, type UserAttachmentSource } from "./project-workbench-sections";
 
@@ -49,7 +49,6 @@ export function RightRuntimeSidebar({
   hasExternalPendingApprovals,
   approvalPanel,
   pendingItems = [],
-  runtimeReview,
   workspaceSummary,
   activeDesktopActions,
   refreshUnityStatus,
@@ -93,7 +92,7 @@ export function RightRuntimeSidebar({
   onHideSidebar?: () => void;
   onOpenPendingApprovals: () => void;
   localizeHealthMessage: (message?: string) => string;
-} & RuntimeAttentionRowsProps) {
+}) {
   const { t } = useTranslation();
   const [environmentOpen, setEnvironmentOpen] = useState(true);
   const backendStatus = backendComponent?.status || "unknown";
@@ -162,7 +161,6 @@ export function RightRuntimeSidebar({
             userAttachmentSources={userAttachmentSources}
             onLocateUserAttachmentSource={onLocateUserAttachmentSource}
             onOpenUserAttachmentSource={onOpenUserAttachmentSource}
-            runtimeReview={runtimeReview}
             workspaceSummary={workspaceSummary}
             activeDesktopActions={activeDesktopActions}
             onTestAgentConnection={onTestAgentConnection}
@@ -245,7 +243,6 @@ export function RightRuntimeSidebar({
                     </div>
                   </>
                 ) : null}
-                <RuntimeAttentionRows runtimeReview={runtimeReview} />
             </RuntimeSection>
           </>
         )}

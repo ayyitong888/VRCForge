@@ -44,7 +44,9 @@ export function latestRuntimeAttentionCandidates(runs: AgentRuntimeRun[]): Agent
   for (const run of runs) {
     if (!run.sessionId || !run.clientTurnId || !run.turnId) continue;
     const prior = latest.get(run.sessionId);
-    if (!prior || time(run) > time(prior)) latest.set(run.sessionId, run);
+    if (!prior || time(run) > time(prior) || (time(run) === time(prior) && (run.updatedAt || "") > (prior.updatedAt || ""))) {
+      latest.set(run.sessionId, run);
+    }
   }
   return runtimeAttentionCandidates([...latest.values()]);
 }

@@ -181,11 +181,11 @@ try {
   await reopened.close();
   const empty=await open({sessionId:identity.sessionId,selectedSessionId:'',snapshot:{runs:{runs:[run]}},receipt:{...identity,ok:true,status:'missing'}});
   await empty.waitForFunction(()=>window.calls.some(c=>c.command==='show_background_goal_notification'));
-  assert.equal(await empty.evaluate(()=>window.state.runtimeAttention.length),0,'empty new-task view still notifies without a sidebar review for another chat');
+  assert.equal(await empty.evaluate(()=>window.state.runtimeAttention.length),1,'blocked reviews are available from an empty new-task view');
   await empty.evaluate(()=>window.selectSession('session'));
   await empty.waitForFunction(()=>window.state.runtimeAttention.length===1);
   await empty.evaluate(()=>{window.selectSession('other-chat');window.tick();});
-  await empty.waitForFunction(()=>window.state.runtimeAttention.length===0);
+  await empty.waitForFunction(()=>window.state.runtimeAttention.length===1);
   assert.equal(await empty.evaluate(()=>window.calls.filter(c=>c.command==='show_background_goal_notification').length),1,'scope switching does not duplicate app-wide notification');
   assert.deepEqual(
     await empty.evaluate(()=>window.calls.find(c=>c.ledger)?.ledger[1]),

@@ -81,5 +81,18 @@ export function useConversationScroll({ chatKey, endRef, loadOlder }: {
     setPinned(true);
   }, [chatKey]);
 
-  return { pinned, onScroll, scrollToBottom };
+  const revealItem = useCallback((itemId: string) => {
+    const current = active.current;
+    if (!current || current.key !== chatKey) return false;
+    const target = current.node.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(itemId)}"]`);
+    if (!target) return false;
+    current.pinned = false;
+    target.scrollIntoView({ block: "center" });
+    target.focus({ preventScroll: true });
+    positions.current.set(chatKey, { top: current.node.scrollTop, pinned: false });
+    setPinned(false);
+    return true;
+  }, [chatKey]);
+
+  return { pinned, onScroll, scrollToBottom, revealItem };
 }

@@ -22,6 +22,24 @@ const date = "2026-10-28T10:00:00Z";
 const chatA = { id: "surface-A", sessionId: "surface-session-A", title: "Surface A", projectPath: "", projectType: "general", createdAt: date, updatedAt: date, revision: 0, items: [] };
 const chatB = { ...chatA, id: "surface-B", sessionId: "surface-session-B", title: "Surface B" };
 const chatC = { ...chatB, id: "surface-C", sessionId: "surface-session-C", title: "Surface C", projectPath: "E:/fixtures/other-project", projectType: "unity" };
+const reviewReplay = issue === "runtime-review" && process.env.VRCFORGE_RUNTIME_REVIEW_REPLAY
+  ? JSON.parse(await readFile(process.env.VRCFORGE_RUNTIME_REVIEW_REPLAY, "utf8")) : null;
+const reviewRun = {
+  clientTurnId: "review-client", turnId: "review-turn", status: "blocked", shellStatus: "none", nextStep: "waiting_for_tool",
+  reason: "tool_poll_timeout", completionReason: "tool_poll_timeout", startedAt: date, updatedAt: date,
+  ...reviewReplay?.run, sessionId: chatB.sessionId,
+};
+if (issue === "runtime-review") {
+  chatA.items = [{ id: "foreground-message", type: "user", text: "Foreground conversation", createdAt: date }];
+  chatB.items = [
+    { id: "review-user", type: "user", createdAt: date, text: "Resume the original operation.", clientTurnId: reviewRun.clientTurnId },
+    { id: "review-reply", type: "agent", createdAt: date, response: {
+      ok: true, status: "blocked", sessionId: chatB.sessionId, turnId: reviewRun.turnId, clientTurnId: reviewRun.clientTurnId,
+      plan: { nextStep: "waiting_for_tool", reply: "The operation still needs verification.",
+        completionGate: { reason: reviewRun.completionReason, status: "unknown" } },
+    } },
+  ];
+}
 if (issue === "composer-notification") {
   chatA.items = [
     { id: "copy-source", type: "user", text: "Review the draft before sending.", createdAt: date },
@@ -122,7 +140,8 @@ let holdPost = false;
 let postFailure = true;
 let listFailure = false;
 let missingDetail = false;
-let catalogOnly = false;
+let catalogOnly = issue === "runtime-review";
+let reviewHistoryReads = 0;
 const backend = createHttpServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   const respond = (body, status = 200) => {
@@ -130,11 +149,16 @@ const backend = createHttpServer(async (req, res) => {
     res.end(JSON.stringify(body));
   };
   if (url.pathname === "/api/app/bootstrap") return respond(bootstrap);
+  if (issue === "runtime-review" && url.pathname === "/api/app/agent/runs") return respond({ ok: true, runs: [reviewRun] });
   if (url.pathname === "/api/app/chats") {
     if (req.method === "GET") {
       if (url.searchParams.get("catalog")) return respond({ ok: true, entries: catalog, sources: [], recoveries: [],
         pendingChatIds: catalogOnly ? [] : fixtureChats.map((chat) => chat.id) });
       const selected = url.searchParams.get("chatId");
+      if (issue === "runtime-review" && selected === chatB.id) {
+        reviewHistoryReads += 1;
+        await new Promise(done => setTimeout(done, 150));
+      }
       return respond({ ok: true, chats: selected ? fixtureChats.filter((chat) => chat.id === selected) : fixtureChats,
         sources: [], recoveries: [], pendingChatIds: [], chatDigests, chatMetadataShapes });
     }
@@ -213,6 +237,11 @@ const baselineModules = new Set([
   "src/App.tsx", "src/components/subagents/sub-agent-sidebar.tsx", "src/hooks/use-composer-draft.ts",
   "src/lib/api/sub-agents.ts", "src/lib/subagent-delegate.ts", "src/lib/subagent-state.ts",
   ...(issue === "model-settings-entry" ? ["src/components/settings/settings-workspace.tsx"] : []),
+  ...(issue === "runtime-review" ? [
+    "src/components/runtime/runtime-sidebar.tsx", "src/components/runtime/runtime-sidebar-ui.tsx",
+    "src/components/runtime/runtime-pending-items.tsx", "src/components/runtime/project-workbench-sections.tsx",
+    "src/hooks/use-runtime-workspace.ts", "src/lib/runtime-attention.ts", "src/lib/runtime-scope.ts",
+  ] : []),
   ...(["chat-links", "external-chat-link"].includes(issue) ? ["src/components/chat/chat-markdown.tsx", "src/components/sidebar/sidebar-menus.tsx", "src/hooks/use-chat-deep-links.ts"] : []),
   ...(issue === "composer-notification" ? ["src/components/chat/conversation-card.tsx", "src/components/ui/transient-failure-toast.tsx"] : []),
 ]);
@@ -310,6 +339,7 @@ try {
           if (command === "refresh_unity_readiness") return { ok: true, health: { ok: true, components: {} } };
           let path;
           if (command === "fetch_app_bootstrap") path = "/api/app/bootstrap";
+          else if (command === "fetch_agent_runs" && request.scope === "notifications") path = "/api/app/agent/runs";
           else if (command === "fetch_chats") {
             const query = new URLSearchParams();
             if (request.catalog) query.set("catalog", "1");
@@ -501,6 +531,26 @@ try {
       await entry.waitFor();
       await page.close();
     }
+  }
+
+  if (issue === "runtime-review") {
+    const page = await open(true, "", { palette: "sunset" });
+    await page.getByText("Foreground conversation", { exact: true }).waitFor();
+    const pendingSection = page.locator("[data-runtime-pending-list]");
+    const review = pendingSection.getByRole("button", { name: /Task needs review.*Surface B/s });
+    await review.waitFor();
+    assert.equal(reviewHistoryReads, 0, "an inactive chat can be listed from the ledger without loading its history");
+    assert.equal(await page.locator('[data-vrcforge-status="runtime-attention"]').count(), 1);
+    assert.equal(await pendingSection.getByText("No pending actions").count(), 0);
+    const screenshot = process.env.VRCFORGE_RUNTIME_REVIEW_SCREENSHOT;
+    if (screenshot) await page.screenshot({ path: screenshot });
+    await review.click();
+    const reply = page.locator('[data-conversation-item-id="review-reply"]');
+    await reply.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("data-conversation-item-id") === "review-reply");
+    assert.ok(reviewHistoryReads > 0);
+    await review.waitFor();
+    await page.close();
   }
 
   if (issue === "app-tooltips") {

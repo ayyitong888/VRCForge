@@ -2,6 +2,7 @@ import type { AgentApproval, AgentProgress, AgentQuestion, AgentRuntimeRun } fro
 import type { ChatThread, ConversationItem } from "./chat-types";
 import { normalizeProjectPathKey } from "./project-path";
 import { approvalIdFromResponse } from "./runtime-parsing";
+import { matchesParentTurn } from "./runtime-run-status";
 
 export type RuntimeScope = {
   sessionId: string;
@@ -127,15 +128,22 @@ export function pendingQuestionReviewTargets(chats: ChatThread[], questions: Age
   };
 }
 
-export function runtimeReviewItemForChat(
+export function runtimeTurnItemForChat(chat: ChatThread | undefined, run: Pick<AgentRuntimeRun, "clientTurnId" | "turnId">) {
+  return chat?.items.find((item): item is Extract<ConversationItem, { type: "agent" }> => item.type === "agent"
+    && matchesParentTurn({ clientTurnId: item.response.clientTurnId, turnId: item.response.turnId || item.response.turn_id },
+      run.clientTurnId, run.turnId));
+}
+
+function runtimeReviewItemForChat(
   chat: ChatThread | undefined,
   runtimeAttention: AgentRuntimeRun[],
   questions: AgentQuestion[] = [],
 ) {
   return chat?.items.find((item): item is Extract<ConversationItem, { type: "agent" }> => {
-    if (item.type !== "agent" || !runtimeAttention.some((run) =>
-      (run.clientTurnId && item.response.clientTurnId === run.clientTurnId)
-      || (run.turnId && (item.response.turnId || item.response.turn_id) === run.turnId))) return false;
+    if (item.type !== "agent" || !runtimeAttention.some(run => matchesParentTurn(
+      { clientTurnId: item.response.clientTurnId, turnId: item.response.turnId || item.response.turn_id },
+      run.clientTurnId, run.turnId,
+    ))) return false;
     const reason = item.response.plan?.completionGate?.reason;
     if (reason === "visual_checkpoint_pending") return false;
     if (reason !== "question_pending") {
@@ -158,11 +166,34 @@ export function runtimeReviewItemForChat(
   });
 }
 
-export function runtimeReviewKind(item: Extract<ConversationItem, { type: "agent" }>) {
-  switch (item.response.plan?.completionGate?.reason) {
+export type RuntimeReviewKind = "review" | "projectSelection" | "verificationRequired" | "verificationFailed";
+
+function runtimeReviewKind(reason?: string): RuntimeReviewKind {
+  switch (reason) {
     case "question_pending": return "projectSelection";
     case "verification_required": return "verificationRequired";
     case "verification_failed": return "verificationFailed";
     default: return "review";
   }
+}
+
+export function runtimeReviewTargets(chats: ChatThread[], runs: AgentRuntimeRun[], questions: AgentQuestion[]) {
+  return runs.flatMap((run) => {
+    if (run.status !== "blocked" || !run.sessionId || !run.clientTurnId || !run.turnId) return [];
+    const candidates = chats.filter(chat => !chat.archived && !chat.sessionReadOnly && chat.sessionId === run.sessionId
+      && (!run.projectRoot || sameProject(chat.projectPath, run.projectRoot)));
+    const exact = candidates.filter(chat => runtimeTurnItemForChat(chat, run));
+    const owners = exact.length ? exact : candidates;
+    if (owners.length !== 1) return [];
+    const chat = owners[0];
+    const item = runtimeTurnItemForChat(chat, run);
+    const reason = item?.response.plan?.completionGate?.reason || run.completionReason || run.reason;
+    if (item && !runtimeReviewItemForChat(chat, [run], questions)) return [];
+    if (run.notificationQuestionId || reason === "visual_checkpoint_pending"
+      || (reason === "question_pending" && !run.projectSelectionRequested && !item)) return [];
+    // Catalog-only histories use the durable notification projection. Old rows
+    // without a completion reason need their matching chat receipt to qualify.
+    if (!item && !run.completionReason && run.reason !== "tool_poll_timeout") return [];
+    return [{ chat, run, kind: runtimeReviewKind(reason), }];
+  });
 }

@@ -641,6 +641,7 @@ def test_notification_runs_preserve_lifecycle_without_history_payload(tmp_path: 
             "messageSummary": "Inspect the wardrobe",
             "notificationPreview": notifications["runs"][0]["notificationPreview"],
             "startedAt": start,
+            "completedAt": full["runs"][0]["completedAt"],
             "createdAt": full["runs"][0]["createdAt"],
             "updatedAt": full["runs"][0]["updatedAt"],
         }],
@@ -672,6 +673,7 @@ def test_pending_question_owns_its_notification(tmp_path, gate, status, expected
     })
     projected = ledger.list_runs(notification_only=True)["runs"][0]
     assert projected.get("notificationQuestionId") == expected
+    assert projected.get("completionReason") == (gate["reason"] if status == "blocked" else None)
 
 
 def test_run_listing_does_not_fold_distinct_owners_reusing_client_id(tmp_path: Path) -> None:

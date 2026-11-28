@@ -803,6 +803,8 @@ export type AgentRuntimeRun = RuntimeTurnLineage & {
   messageSummary?: string;
   notificationPreview?: string;
   notificationQuestionId?: string;
+  completionReason?: string;
+  projectSelectionRequested?: boolean;
   provider?: string;
   providerLabel?: string;
   model?: string;

@@ -19,7 +19,7 @@ from agent_runtime_event_projection import project_runtime_turn_event, capture_t
 _COMPLETED_RUN_STATUSES = frozenset({"completed", "failed", "denied", "cancelled"})
 _RUN_NOTIFICATION_FIELDS = (
     "sessionId", "clientTurnId", "turnId", "status", "startedAt", "createdAt", "updatedAt",
-    "agent", "nextStep", "reason", "cancellationReason", "messageSummary",
+    "agent", "projectRoot", "completedAt", "nextStep", "reason", "cancellationReason", "messageSummary", "shellStatus",
 )
 _RUN_NOTIFICATION_FLAGS = ("dispatchStopped", "unityWriteMayHaveExecuted")
 
@@ -880,17 +880,22 @@ class AgentRuntimeRunLedger:
             "count": len(runs),
         }
 
-    def _notification_details(self, run: dict[str, Any]) -> dict[str, str]:
+    def _notification_details(self, run: dict[str, Any]) -> dict[str, Any]:
         receipt = _ensure_dict(run.get("continuationEvent"))
         plan = _ensure_dict(receipt.get("plan"))
         details = {}
         gate = _ensure_dict(plan.get("completionGate"))
+        if run.get("status") == "blocked" and isinstance(gate.get("reason"), str):
+            details["completionReason"] = gate["reason"]
         if run.get("status") == "blocked" and gate.get("reason") == "question_pending":
             question_notifications = {}
             for step in run.get("steps") or []:
                 if not isinstance(step, dict) or step.get("historical"):
                     continue
-                question = _ensure_dict(_ensure_dict(step.get("result")).get("question"))
+                result = _ensure_dict(step.get("result"))
+                if step.get("tool") == "vrcforge_request_project_selection" and result.get("projectSelectionRequested") is True:
+                    details["projectSelectionRequested"] = True
+                question = _ensure_dict(result.get("question"))
                 candidate_id = question.get("questionId")
                 if isinstance(candidate_id, str) and candidate_id:
                     question_notifications[candidate_id] = question.get(

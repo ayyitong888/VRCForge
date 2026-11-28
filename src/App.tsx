@@ -99,8 +99,8 @@ import { useTransientFailureNotice } from "./hooks/use-transient-failure-notice"
 import { useThemeCustomization } from "./hooks/use-theme-customization";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView, type SettingsSection } from "./lib/app-view";
 import { presentApproval } from "./lib/approval-presentation";
-import type { RuntimePendingItem } from "./components/runtime/runtime-pending-items";
-import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewItemForChat, runtimeReviewKind } from "./lib/runtime-scope";
+import type { RuntimePendingItem, RuntimePendingItemTarget } from "./components/runtime/runtime-pending-items";
+import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
 import { replyToSessionHandoff } from "./lib/api/session-handoff";
 import { flushChatsBeforeQuit } from "./lib/app-quit";
 import {
@@ -368,6 +368,7 @@ export default function App() {
   const revealedExternalApprovalIds = useRef(new Set<string>());
   const [approvalReveal, setApprovalReveal] = useState<{ chatId: string; approvalId: string } | null>(null);
   const [reviewQuestionReveal, setReviewQuestionReveal] = useState<{ chatId: string; questionId: string } | null>(null);
+  const [reviewTurnReveal, setReviewTurnReveal] = useState<{ chatId: string; clientTurnId?: string; turnId?: string } | null>(null);
   const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSection>("general");
   const [settingsSearchSelection, setSettingsSearchSelection] = useState<SettingsSearchSelection | null>(null);
   const [initialModelSettingsPanel, setInitialModelSettingsPanel] = useState<ModelSettingsPanel>();
@@ -1033,6 +1034,13 @@ export default function App() {
     endRef: conversationEndRef,
     loadOlder: hasOlderChatMessages ? loadOlderChatMessages : undefined,
   });
+  const reviewTargetId = reviewTurnReveal && reviewTurnReveal.chatId === displayChat?.id
+    ? runtimeTurnItemForChat(displayChat, reviewTurnReveal)?.id : undefined;
+  useLayoutEffect(() => {
+    if (!reviewTurnReveal) return;
+    if (activeView !== "chat" || reviewTurnReveal.chatId !== activeChatId
+      || (reviewTargetId && conversationScroll.revealItem(reviewTargetId))) setReviewTurnReveal(null);
+  }, [activeChatId, activeView, conversationScroll.revealItem, reviewTargetId, reviewTurnReveal]);
   const sessionId = displayChat?.sessionId ?? "";
   const activeRuntimeProjectPath = displayChat?.projectPath || activeProjectPath;
   const activityOwners = useMemo(() => !activeChat && displayChat
@@ -1224,8 +1232,8 @@ export default function App() {
     () => pendingQuestionReviewTargets(activityOwners, runtimeConnected ? agentQuestions : [], activeChatId),
     [activityOwners, runtimeConnected, agentQuestions, activeChatId],
   );
-  const runtimeReviewChat = activeChat ?? displayChat;
-  const runtimeReviewItem = runtimeReviewItemForChat(runtimeReviewChat || undefined, runtimeAttention, scopedAgentQuestions);
+  const runtimeReviews = useMemo(() => runtimeReviewTargets(activityOwners, runtimeAttention, agentQuestions),
+    [activityOwners, runtimeAttention, agentQuestions]);
   const openQuestionReview = (chat: ChatThread, questionId: string) => {
     openRuntimeChat(chat);
     setDismissedQuestionIds((current) => {
@@ -1247,7 +1255,7 @@ export default function App() {
     if (owner) openRuntimeChat(owner);
   };
   const pendingItemsByChat = new Map<string, RuntimePendingItem[]>();
-  const addPendingItem = (chat: ChatThread, item: Omit<RuntimePendingItem, "chatTitle">) => {
+  const addPendingItem = (chat: ChatThread, item: RuntimePendingItemTarget) => {
     const items = pendingItemsByChat.get(chat.id) ?? [];
     items.push({ ...item, chatTitle: chat.title || t("header.currentSession") });
     pendingItemsByChat.set(chat.id, items);
@@ -1264,6 +1272,16 @@ export default function App() {
     if (owner && !owner.archived && !owner.sessionReadOnly) addPendingItem(owner, {
       id: `approval:${approval.id}`, kind: "approval", title: presentApproval(approval, t).title,
       onOpen: () => openPendingApprovalOwner(approval),
+    });
+  }
+  for (const { chat, run, kind } of runtimeReviews) {
+    addPendingItem(chat, {
+      id: `review:${chat.id}:${run.turnId}`, kind: "runtimeReview", reviewKind: kind,
+      onOpen: () => {
+        openRuntimeChat(chat);
+        setReviewTurnReveal({ chatId: chat.id, clientTurnId: run.clientTurnId, turnId: run.turnId });
+        if (!runtimeTurnItemForChat(chat, run)) void loadChat(chat.id).catch(reportChatSaveError);
+      },
     });
   }
   const pendingRuntimeItems = [...pendingItemsByChat.values()].flat();
@@ -4460,14 +4478,6 @@ export default function App() {
             />
           ) : undefined}
           pendingItems={pendingRuntimeItems}
-          runtimeReview={runtimeReviewItem && runtimeReviewChat ? {
-            kind: runtimeReviewKind(runtimeReviewItem),
-            onOpen: () => {
-              openRuntimeChat(runtimeReviewChat);
-              window.requestAnimationFrame(() => document.querySelector(`[data-conversation-item-id="${CSS.escape(runtimeReviewItem.id)}"]`)
-                ?.scrollIntoView({ block: "center" }));
-            },
-          } : undefined}
           workspaceSummary={workspaceDiff}
           activeDesktopActions={activeDesktopActions}
           refreshUnityStatus={refreshUnityStatus}

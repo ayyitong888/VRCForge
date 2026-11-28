@@ -32,7 +32,7 @@ import { playNotificationSoundOnce } from "../lib/notification-sound-delivery";
 import { isProjectWorkbenchSmokeMode, markdownSmokeGoals, markdownSmokeMemories, markdownSmokeProgress, markdownSmokeRuns } from "../lib/markdown-smoke";
 import { normalizeProjectPathKey } from "../lib/project-path";
 import { fetchAgentRuns } from "../lib/api/agent-runtime";
-import { createRuntimeAttentionDelivery, latestRuntimeAttentionCandidates, normalizeRuntimeNotificationText, runtimeAttentionCandidates, runtimeAttentionFromRun, type RuntimeAttention } from "../lib/runtime-attention";
+import { createRuntimeAttentionDelivery, latestRuntimeAttentionCandidates, normalizeRuntimeNotificationText, runtimeAttentionCandidates, runtimeAttentionFromRun } from "../lib/runtime-attention";
 
 type UseRuntimeWorkspaceParams = {
   endpoint: string;
@@ -112,7 +112,6 @@ export function useRuntimeWorkspace({
   const agentQuestionNotificationIdsRef = useRef<Set<string>>(loadAgentQuestionNotificationIds());
   const agentQuestionNotificationInflightRef = useRef<Set<string>>(new Set());
   const agentQuestionNotificationStatusRef = useRef(new Map<string, string>());
-  const [verifiedAttention, setVerifiedAttention] = useState<RuntimeAttention[]>([]);
   const chatLookupRef = useRef(chatForSessionId);
   chatLookupRef.current = chatForSessionId;
   const deliverAttention = useRef(createRuntimeAttentionDelivery());
@@ -154,18 +153,17 @@ export function useRuntimeWorkspace({
     return () => { current = false; window.clearInterval(timer); };
   }, [endpoint, runtimeConnected]);
   const attentionCandidates = useMemo(() => runtimeAttentionCandidates(notificationRuns), [notificationRuns]);
-  const runtimeAttention = runtimeConnected ? verifiedAttention.filter(item => item.status === "blocked" && item.sessionId === sessionId && latestRuntimeAttentionCandidates(runtimeRuns).some(run =>
-    run.sessionId === item.sessionId && run.clientTurnId === item.clientTurnId && run.turnId === item.turnId)) : [];
+  const runtimeAttention = useMemo(() => runtimeConnected
+    ? latestRuntimeAttentionCandidates([...notificationRuns, ...runtimeRuns]).filter(run => run.status === "blocked")
+    : [], [notificationRuns, runtimeConnected, runtimeRuns]);
 
   useEffect(() => {
     let current = true;
     if (!runtimeConnected) return;
     const native = isTauriRuntime();
-    const attention: RuntimeAttention[] = [];
     for (const run of attentionCandidates) {
       const item = runtimeAttentionFromRun(run);
       if (!item) continue;
-      attention.push(item);
       // The question observer owns the clickable notification for this blocked turn.
       if (!native || (item.status === "blocked" && run.notificationQuestionId)) continue;
       const kind = item.status === "blocked" ? "Blocked" : item.status === "completed" ? "Completed" : item.status === "failed" ? "Failed" : "Stopped";
@@ -180,8 +178,6 @@ export function useRuntimeWorkspace({
         if (current) setRuntimeNotice(t("workspace.notificationSendFailed") + String(cause instanceof Error ? cause.message : cause));
       });
     }
-    setVerifiedAttention(attention);
-
     return () => { current = false; };
   }, [endpoint, runtimeConnected, attentionCandidates, t]);
 

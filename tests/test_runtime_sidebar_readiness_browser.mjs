@@ -10,7 +10,7 @@ const bundle = await build({
     import { createRoot } from "react-dom/client";
     import { RightRuntimeSidebar } from "./src/components/runtime/runtime-sidebar";
     import { AgentQuestionCard } from "./src/components/chat/agent-question-card";
-    import { pendingQuestionReviewTargets, filterQuestionsForRuntimeScope, runtimeReviewItemForChat, runtimeReviewKind } from "./src/lib/runtime-scope";
+    import { pendingQuestionReviewTargets, filterQuestionsForRuntimeScope, runtimeReviewTargets, runtimeTurnItemForChat } from "./src/lib/runtime-scope";
     import { initializeI18n, setLocale } from "./src/i18n";
     const root = createRoot(document.getElementById("root"));
     const ready = initializeI18n();
@@ -27,9 +27,7 @@ const bundle = await build({
         const { chats = [], questions = [], runtimeAttention = [] } = reviewFixture || {};
         const review = pendingQuestionReviewTargets(chats, questions, active);
         const currentChat = chats.find((chat) => chat.id === active);
-        const scopedQuestions = currentChat ? filterQuestionsForRuntimeScope(questions,
-          {sessionId: currentChat.sessionId, projectRoot: currentChat.projectPath}) : [];
-        const runtimeReview = runtimeReviewItemForChat(currentChat, runtimeAttention, scopedQuestions);
+        const runtimeReviews = runtimeReviewTargets(chats, runtimeAttention, questions);
         return <><RightRuntimeSidebar
         runtimeConnected loadingUnityStatus={state === "checking"} workspaceProjectLabel="VRCForge"
         workspaceProjectType={projectType} projectWorkspace
@@ -42,13 +40,15 @@ const bundle = await build({
         subAgentTaskCount={0} subAgentRunningTaskCount={0} subAgentCompletedTaskCount={0}
         userAttachmentSources={[]} approvalsLoaded pendingApprovals={pendingApprovals} workspaceSummary={null}
         hasExternalPendingApprovals={hasExternalPendingApprovals}
-        pendingItems={review.targets.map(({chat, question}) => ({id:question.questionId, kind:"question",
+        pendingItems={[...review.targets.map(({chat, question}) => ({id:question.questionId, kind:"question",
           title:question.question, chatTitle:chat.title || chat.id, onOpen: () => {
             setActive(chat.id);
             setReveal({questionId:question.questionId});
-          }}))}
-        runtimeReview={runtimeReview && { kind: runtimeReviewKind(runtimeReview),
-          onOpen: () => { window.reviewItemOpened = runtimeReview.id; } }}
+          }})), ...runtimeReviews.map(({chat, run, kind}) => ({id:run.turnId, chatTitle:chat.title || chat.id,
+            kind:"runtimeReview", reviewKind:kind, onOpen: () => {
+              setActive(chat.id);
+              window.reviewItemOpened = runtimeTurnItemForChat(chat, run)?.id;
+            }}))]}
         activeDesktopActions={[]} refreshUnityStatus={() => {}} providerTestAttempted={false}
         onHideSidebar={() => {}} onOpenPendingApprovals={() => window.approvalsOpened = true}
         localizeHealthMessage={(message) => message || ""} />
@@ -193,12 +193,16 @@ try {
   assert.equal(await page.evaluate(() => window.reviewItemOpened), blockedReply.id);
 
   blockedReply.response.plan.completionGate.reason = "verification_failed";
-  const combined = { ...stale, chats: [...stale.chats, owner], questions: [...stale.questions, pending] };
+  const combined = { ...stale, activeChatId: owner.id, chats: [...stale.chats, owner], questions: [...stale.questions, pending] };
   await show("ready", 1, "unity", false, combined);
   await questionRow.waitFor();
   await approval.waitFor();
-  await page.getByRole("button", { name: /Task check did not pass/ }).click();
+  const pendingList = page.locator("[data-runtime-pending-list]");
+  const verification = pendingList.getByRole("button", { name: /Task check did not pass/ });
+  assert.match(await verification.innerText(), /review-chat/);
+  await verification.click();
   assert.equal(await page.evaluate(() => window.reviewItemOpened), blockedReply.id);
+  assert.equal(await page.locator("[data-review-owner]").textContent(), "review-chat");
 
   blockedReply.response.plan.completionGate.reason = "question_pending";
   blockedReply.response.steps = [{ tool: "vrcforge_request_project_selection", result: { projectSelectionRequested: true } }];
