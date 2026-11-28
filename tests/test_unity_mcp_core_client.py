@@ -479,6 +479,43 @@ def test_pre_handshake_diagnostics_returns_compiled_identity_and_compile_failure
     assert result["handshakeError"]["code"] == -32022
 
 
+@pytest.mark.parametrize("mismatch", [None, "projectId", "instanceId"])
+def test_diagnostic_read_requires_discovery_to_confirm_the_binding(core_files, mismatch):
+    project, descriptor_path, descriptor = core_files
+
+    def diagnostic_handler(connection, seen):
+        def request_and_reply(result):
+            request = _read_line(connection)
+            seen.append(request)
+            assert request["authorization"] == "Bearer " + descriptor["authToken"]
+            message = request["message"]
+            _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+                "jsonrpc": "2.0", "id": message["id"], "result": result,
+            }})
+
+        binding = {key: descriptor[key] for key in ("projectId", "instanceId")}
+        request_and_reply({"schema": "vrcforge.core_info.v1", **binding})
+        if mismatch:
+            binding[mismatch] = "different"
+        request_and_reply(binding)
+        if not mismatch:
+            request_and_reply(_successful_tool_result())
+
+    server = FakeCore(diagnostic_handler)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    try:
+        result = probe_unity_mcp_core_diagnostics(project)
+    finally:
+        server.close()
+
+    methods = [entry["message"]["method"] for entry in server.seen]
+    assert result["handshakeVerified"] is (mismatch is None)
+    assert result["compileReplyReceived"] is (mismatch is None)
+    assert methods[:2] == ["server/core-info", "server/discover"]
+    assert methods[2:] == ([] if mismatch else ["tools/call"])
+    assert bool(result["handshakeError"]) is (mismatch is not None)
+
+
 def test_probe_diagnostics_preserves_structured_retryable_queue_timeout(monkeypatch, core_files):
     project, descriptor_path, descriptor = core_files
     _write_descriptor(descriptor_path, descriptor, 1)

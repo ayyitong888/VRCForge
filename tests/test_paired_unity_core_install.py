@@ -485,8 +485,10 @@ def test_core_upgrade_status_distinguishes_reload_wait_from_compile_failure(
                 "coreVersion": runtime_version,
             },
             "compileResult": {
+                "isError": False,
                 "structuredContent": {
                     "data": {
+                        "ok": True,
                         "isCompiling": is_compiling,
                         "captureComplete": not is_compiling,
                         "errorCount": error_count,
@@ -500,6 +502,8 @@ def test_core_upgrade_status_distinguishes_reload_wait_from_compile_failure(
             },
             "transportError": "",
             "handshakeError": None,
+            "handshakeVerified": True,
+            "compileReplyReceived": True,
         },
     )
 

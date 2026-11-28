@@ -12017,27 +12017,27 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     compile_process_id = (live_read or {}).get("unityProcessId")
     # The speculative compile snapshot copied from Core info has no tool envelope.
     tool_is_error = (compile_result or {}).get("isError") if isinstance(compile_result, dict) else None
-    compile_reply_received = diagnostics.get("compileReplyReceived") is True or type(tool_is_error) is bool
-    handshake_verified = not diagnostics.get("handshakeError") and (
-        diagnostics.get("handshakeVerified") is True or type(tool_is_error) is bool
-    )
+    compile_reply_received = diagnostics.get("compileReplyReceived") is True
+    handshake_verified = diagnostics.get("handshakeVerified") is True and not diagnostics.get("handshakeError")
     process_identity = "unknown"
     missing_fields = []
     if compile_reply_received and tool_is_error is not True:
-        if type(process_id) is not int or process_id <= 0:
-            missing_fields.append("coreInfo.processId")
-        if type(compile_process_id) is not int or compile_process_id <= 0:
-            missing_fields.append("compileResult.unityProcessId")
-        if not missing_fields:
+        if not handshake_verified:
+            missing_fields.append("handshakeVerified")
+        elif (type(process_id) is int and process_id > 0
+              and type(compile_process_id) is int and compile_process_id > 0):
             process_identity = "matched" if compile_process_id == process_id else "mismatch"
         if tool_is_error is not False or (live_read or {}).get("ok") is not True:
             missing_fields.append("compileResult.success")
         if type((live_read or {}).get("isCompiling")) is not bool:
             missing_fields.append("compileResult.isCompiling")
-    live_tool_answered = handshake_verified and compile_reply_received and tool_is_error is False and not missing_fields and process_identity == "matched"
+    live_tool_answered = (
+        handshake_verified and compile_reply_received and tool_is_error is False
+        and not missing_fields and process_identity != "mismatch"
+    )
     compile_snapshot = (core_info or {}).get("compileSnapshot")
     if (not installed_at_value and live_tool_answered) or not isinstance(compile_snapshot, dict):
-        compile_snapshot = live_read
+        compile_snapshot = live_read if live_tool_answered else None
     if core_info:
         missing_fields.extend(f"coreInfo.{key}" for key in (
             "coreIdentity", "coreVersion", "toolContractVersion", "protocolRange", "versionSource",
@@ -12059,7 +12059,9 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     after_refresh = snapshot_captured_after(compile_snapshot, refreshed_at)
     freshness_boundary = installed_at_value or refreshed_at
     snapshot_fresh = bool(freshness_boundary) and compile_snapshot_is_fresh(compile_snapshot, freshness_boundary)
-    if error_count and (after_install is True or (not installed_at_value and after_refresh is True)):
+    if process_identity == "mismatch":
+        status = "core_process_mismatch"
+    elif error_count and (after_install is True or (not installed_at_value and after_refresh is True)):
         status = "compile_failed_old_assembly_retained" if not identity_matches else "compile_failed"
     elif diagnostics.get("transportError") and (not handshake_verified or compile_reply_received):
         status = "core_unreachable"
@@ -12067,16 +12069,16 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         status = "core_unreachable"
     elif tool_is_error is True:
         status = "core_read_failed"
-    elif process_identity == "mismatch":
-        status = "core_process_mismatch"
     elif missing_fields or (compile_reply_received and not live_tool_answered):
         status = "core_read_incomplete"
     elif installed_at_value and is_compiling:
         status = "compiling"
     elif not identity_matches:
         status = "waiting_for_domain_reload"
+    elif not live_tool_answered:
+        status = "waiting_for_core_read"
     elif not installed_at_value:
-        status = ("compiling" if live_read.get("isCompiling") else "ready") if live_tool_answered else "waiting_for_core_read"
+        status = "compiling" if is_compiling else "ready"
     elif not capture_complete:
         status = "waiting_for_console_snapshot"
     elif not snapshot_fresh:
@@ -12093,7 +12095,7 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     elif status == "core_read_incomplete":
         startup_route = {
             "missingFields": missing_fields,
-            "reason": "Core replied but the receipt cannot confirm the live compile read for this editor process.",
+            "reason": "Core replied but the receipt cannot verify a successful live compile read for the selected project.",
             "recommendedAction": "Inspect the missing fields and the installed Core identity before choosing another read or updating Core.",
         }
     elif status == "core_process_mismatch":

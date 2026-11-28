@@ -20,7 +20,8 @@ def status(monkeypatch, tmp_path):
                               "compileSnapshot": deepcopy(snapshot)},
                   "compileResult": {"isError": False, "structuredContent": {"success": True,
                                     "data": {**snapshot, "unityProcessId": 25008, "ok": True}}},
-                  "transportError": "", "handshakeError": None}
+                  "transportError": "", "handshakeError": None,
+                  "handshakeVerified": True, "compileReplyReceived": True}
     monkeypatch.setattr(ds, "resolve_target_project", lambda _: str(project))
     monkeypatch.setattr(ds, "_resolve_install_source_assets", lambda: tmp_path / "source")
     monkeypatch.setattr(ds, "_unity_core_compiled_identity", lambda _: expected)
@@ -138,25 +139,44 @@ class Probe {
     assert receipt["ready"] is True and receipt["processIdentityStatus"] == "matched"
 
 
-@pytest.mark.parametrize("field", ["coreInfo.processId", "compileResult.unityProcessId", "compileResult.isCompiling"])
-def test_received_incomplete_read_is_reported_immediately(status, field):
+@pytest.mark.parametrize("field", ["coreInfo.processId", "compileResult.unityProcessId"])
+def test_verified_live_read_can_be_ready_without_both_pids(status, field):
     diagnostics, call = status
     section, key = field.split(".")
     payload = diagnostics[section] if section == "coreInfo" else diagnostics[section]["structuredContent"]["data"]
     payload.pop(key)
+
+    for receipt in (call(""), call()):
+        assert receipt["status"] == "ready" and receipt["ready"] is True
+        assert receipt["coreConnected"] and receipt["handshakeVerified"] and receipt["compileReplyReceived"]
+        assert receipt["processIdentityStatus"] == "unknown" and "nextAction" not in receipt
+
+
+def test_received_incomplete_read_is_reported_immediately(status):
+    diagnostics, call = status
+    diagnostics["compileResult"]["structuredContent"]["data"].pop("isCompiling")
     receipt = call("")
     assert receipt["status"] == "core_read_incomplete" and receipt["ready"] is False
     assert receipt["coreConnected"] and receipt["handshakeVerified"] and receipt["compileReplyReceived"]
-    assert field in receipt["missingFields"]
+    assert "compileResult.isCompiling" in receipt["missingFields"]
     assert "nextAction" not in receipt and receipt["recommendedAction"]
+
+
+def test_tool_envelope_does_not_prove_the_handshake(status):
+    diagnostics, call = status
+    diagnostics["handshakeVerified"] = False
+    for receipt in (call(""), call()):
+        assert receipt["ready"] is False and receipt["handshakeVerified"] is False
+        assert receipt["status"] == "core_read_incomplete" and "nextAction" not in receipt
 
 
 def test_missing_reply_keeps_the_waiting_state(status):
     diagnostics, call = status
     diagnostics["compileResult"] = {"structuredContent": {"data": diagnostics["coreInfo"]["compileSnapshot"]}}
-    receipt = call("")
-    assert receipt["status"] == "waiting_for_core_read"
-    assert receipt["compileReplyReceived"] is False and receipt["nextAction"]
+    diagnostics["compileReplyReceived"] = False
+    for receipt in (call(""), call()):
+        assert receipt["status"] == "waiting_for_core_read"
+        assert receipt["ready"] is False and receipt["compileReplyReceived"] is False and receipt["nextAction"]
 
 
 @pytest.mark.parametrize(("refresh", "relation", "count"), [

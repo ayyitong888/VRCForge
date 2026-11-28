@@ -459,7 +459,15 @@ def probe_unity_mcp_core_diagnostics(
                         if isinstance(data, dict) and isinstance(data.get("coreInfo"), dict):
                             result["coreInfo"] = data["coreInfo"]
                     return result
-                result["handshakeVerified"] = isinstance(discover_message, dict) and isinstance(discover_message.get("result"), dict)
+                discover_info = discover_message.get("result") if isinstance(discover_message, dict) else None
+                if (not isinstance(discover_info, dict)
+                        or discover_info.get("projectId") != project_id
+                        or discover_info.get("instanceId") != instance_id):
+                    result["handshakeError"] = {
+                        "message": "Core discovery did not confirm the selected project and instance.",
+                    }
+                    return result
+                result["handshakeVerified"] = True
 
                 compile_response = _probe_core_request(
                     connection,
