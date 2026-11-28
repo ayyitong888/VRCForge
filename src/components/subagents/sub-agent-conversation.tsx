@@ -28,10 +28,12 @@ type TurnTimeline = {
 export type SubAgentTimelineCache = Map<string, TurnTimeline>;
 const RUNNING = new Set(["queued", "running", "cancelling"]);
 const BUDGET_STOP = "model_turn_budget_exhausted";
+const PAUSED_EVIDENCE_HEADING = "Tool evidence excerpts (quoted tool data):";
 
 // Older runtime receipts appended instructions for the main chat to the model's reply.
 function childBudgetReply(text: string): string {
-  return text.replace(/\s*（已暂停：达到本轮显式配置的 \d+ 次模型轮次上限，任务尚未完成。已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）\s*$/, "");
+  return text.split(PAUSED_EVIDENCE_HEADING, 1)[0]
+    .replace(/\s*（已暂停：达到本轮显式配置的 \d+ 次模型轮次上限，任务尚未完成。已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）\s*$/, "").trim();
 }
 
 function recordedResponse(turn: SubAgentTask): AgentRuntimeResponse | undefined {
@@ -66,23 +68,25 @@ function turnItems(turn: SubAgentTask, t: TFunction, timeline?: TurnTimeline): C
   }
   const completedAt = recorded?.completedAt || turn.stoppedAt;
   const finalReport = typeof turn.result?.finalReport === "string" ? turn.result.finalReport.trim() : "";
-  const pausedReport = turn.status === "paused" && finalReport;
   const legacyBudgetStop = turn.status === "failed" && recorded?.plan.reason === BUDGET_STOP;
+  const paused = turn.status === "paused";
+  const publicSummary = typeof turn.result?.summaryText === "string" ? turn.result.summaryText.trim() : "";
+  const pausedSummary = childBudgetReply(publicSummary || finalReport || subAgentResultSummaryText(turn));
   const issueStatus = turn.status === "failed" || turn.status === "cancelled" || turn.status === "interrupted";
-  const responseText = pausedReport || recorded?.plan.reply || finalReport || subAgentInspectionConclusion(turn, t)
-    || (!issueStatus ? subAgentResultSummaryText(turn) : "");
+  const responseText = paused ? pausedSummary : (recorded?.plan.reply || finalReport || subAgentInspectionConclusion(turn, t)
+    || (!issueStatus ? subAgentResultSummaryText(turn) : ""));
   const reply = legacyBudgetStop ? childBudgetReply(responseText) : responseText;
   const responseEvents = legacyBudgetStop ? events.flatMap((event) => {
     if (!isFinalAssistantTimelineEvent(event) || !event.payload.summary) return [event];
     const summary = childBudgetReply(event.payload.summary);
     return summary ? [{ ...event, payload: { ...event.payload, summary } }] : [];
   }) : events;
-  const responseTimeline = pausedReport && events.length ? [
+  const responseTimeline = paused && events.length ? [
     ...events.filter((event) => !isFinalAssistantTimelineEvent(event)),
-    {
+    ...(pausedSummary ? [{
       id: `${turn.id}:paused-report`, sequence: events.length, timestamp: completedAt || "",
-      kind: "assistant" as const, payload: { phase: "final_answer", summary: pausedReport },
-    },
+      kind: "assistant" as const, payload: { phase: "final_answer", summary: pausedSummary },
+    }] : []),
   ] : responseEvents;
   const elapsed = (Date.parse(completedAt || "") - Date.parse(startedAt || "")) / 1000;
   const response: AgentRuntimeResponse = {

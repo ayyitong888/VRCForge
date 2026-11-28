@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import secrets
 import threading
@@ -28,6 +29,7 @@ SUB_AGENT_LOG_SCHEMA = "vrcforge.sub_agent_lifecycle.v2"
 SUB_AGENT_RESULT_SCHEMA = "vrcforge.sub_agent_result.v1"
 _RECOVERY_CHECKPOINT_SCHEMA = "vrcforge.sub_agent_recovery.v1"
 _RECOVERY_BOUNDARY_BYTES = 64
+logger = logging.getLogger(__name__)
 SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT = 5
 DEFAULT_SUB_AGENT_ROLE = "llm_readonly"
 
@@ -127,7 +129,7 @@ class SubAgentTaskRegistry:
         reconcile_on_init: bool = True,
         lane_budget: RuntimeLaneBudget | None = None,
         task_finished: Callable[[dict[str, Any]], None] | None = None,
-        worker_terminal: Callable[[], None] | None = None,
+        task_status_changed: Callable[[dict[str, Any]], None] | None = None,
         parent_delivery_settled: Callable[[], None] | None = None,
         wait_parent_idle: Callable[..., bool] | None = None,
         defer_projection_load: bool = False,
@@ -138,7 +140,7 @@ class SubAgentTaskRegistry:
         self.max_concurrent = max(1, min(int(max_concurrent), SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT))
         self._lane_budget = lane_budget
         self._task_finished = task_finished or (lambda _event: None)
-        self._worker_terminal = worker_terminal
+        self._task_status_changed = task_status_changed
         self._parent_delivery_settled = parent_delivery_settled
         self._wait_parent_idle = wait_parent_idle
         self._tasks: dict[str, SubAgentTask] = {}
@@ -802,11 +804,7 @@ class SubAgentTaskRegistry:
                 self._run_task_body(task_id, handler_done, release_execution, finish_lifecycle)
             finally:
                 finish_lifecycle()
-            try:
-                if self._worker_terminal is not None:
-                    self._worker_terminal()
-            finally:
-                self._notify_task_finished(task_id)
+            self._notify_task_finished(task_id)
         finally:
             # A terminal watchdog report can precede handler exit. Keep the
             # coordinator joinable so shutdown still accounts for that handler.
@@ -1424,6 +1422,17 @@ class SubAgentTaskRegistry:
         }
         self._append_event_locked(entry)
         self._tasks[next_task.id] = next_task
+        if self._task_status_changed is not None and (current is None or current.status != next_task.status):
+            try:
+                self._task_status_changed({
+                    "taskId": next_task.id,
+                    "parentChatId": next_task.parent_chat_id,
+                    "status": next_task.status,
+                    "revision": next_task.revision,
+                })
+            except Exception:
+                # List invalidation is best effort. The durable task is already committed.
+                logger.exception("Could not notify the desktop of a sub-agent status change.")
         return next_task
 
     def _append_event_locked(self, entry: dict[str, Any]) -> None:

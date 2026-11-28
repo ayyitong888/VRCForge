@@ -32,6 +32,7 @@ def _readonly_role() -> SubAgentRole:
 def test_resume_reuses_child_history_with_new_turn_and_does_not_redeliver_parent(tmp_path):
     calls: list[dict] = []
     parent_events: list[dict] = []
+    status_events: list[dict] = []
     resume_entered = threading.Event()
     release_resume = threading.Event()
 
@@ -52,11 +53,13 @@ def test_resume_reuses_child_history_with_new_turn_and_does_not_redeliver_parent
         roles=[_readonly_role()],
         handlers={"custom_reviewer": handler},
         task_finished=parent_events.append,
+        task_status_changed=status_events.append,
     )
     created = registry.create_task(
         role="custom_reviewer",
         task="First task",
         display_name="Rin",
+        parent_chat_id="parent-chat",
         parent_session_id="parent-session",
         params={
             "model": "frozen-model",
@@ -92,6 +95,13 @@ def test_resume_reuses_child_history_with_new_turn_and_does_not_redeliver_parent
     assert resumed["childSessionId"] == source["childSessionId"]
     assert resumed["task"] == "Continue using the saved findings."
     assert resume_entered.wait(1)
+    assert [event["status"] for event in status_events if event["taskId"] == source_id] == [
+        "queued", "running", "completed",
+    ]
+    assert [event["status"] for event in status_events if event["taskId"] == resumed["id"]] == [
+        "queued", "running",
+    ]
+    assert status_events[-1]["parentChatId"] == "parent-chat"
 
     second_payload = calls[1]
     assert second_payload["isResume"] is True

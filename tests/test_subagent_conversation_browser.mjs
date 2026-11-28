@@ -307,9 +307,20 @@ try {
     await surface.locator('[data-vrcforge-subagent-back]').click();
   }
   assert.equal(await page.locator('[data-vrcforge-open-subagent-thread="child-a"]').count(),1,"resume turns must share one sidebar row");
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1050, height: 570 });
   await page.locator('[data-vrcforge-open-subagent-thread="child-a"]').click();
   await surface.getByText("Full original report beyond page 200.",{exact:true}).waitFor();
-  await surface.getByText("Full second-turn report.",{exact:true}).waitFor();
+  const latestReply = surface.getByText("Full second-turn report.",{exact:true});
+  await latestReply.waitFor();
+  assert.equal(await latestReply.evaluate(node => {
+    const text = node.getBoundingClientRect();
+    const scroll = node.closest('[data-vrcforge-subagent-conversation-scroll]').getBoundingClientRect();
+    const input = document.querySelector('[data-vrcforge-subagent-resume-question]').getBoundingClientRect();
+    return text.top >= scroll.top && text.bottom <= scroll.bottom && scroll.bottom <= input.top;
+  }), true, 'the latest conclusion is visible above the resume field on first open');
+  if (evidence) await surface.screenshot({ path: resolve(evidence, "conversation-narrow.png") });
+  await page.setViewportSize(originalViewport);
   const parentCard = page.locator("[data-parent-parity] [data-vrcforge-agent-client-turn]");
   const childCard = surface.locator('[data-vrcforge-agent-client-turn="first"]');
   assert.equal(await childCard.locator("[data-user-message-author]").count(), 0);
@@ -357,7 +368,7 @@ try {
     },mode);
     await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-main-composer] .chat-composer-frame')).backgroundColor===getComputedStyle(document.querySelector('[data-vrcforge-subagent-resume-question]').closest('.chat-composer-frame')).backgroundColor);
     const colors=await page.evaluate(()=>{
-      const read=node=>{const c=getComputedStyle(node);return {background:c.backgroundColor,font:c.fontSize}};
+      const read=node=>{const c=getComputedStyle(node);return {background:c.backgroundColor,font:c.fontSize,height:node.getBoundingClientRect().height}};
       return {main:read(document.querySelector('[data-main-composer] .chat-composer-shell')),child:read(document.querySelector('[data-vrcforge-subagent-resume-question]').closest('form')),
         mainFrame:read(document.querySelector('[data-main-composer] .chat-composer-frame')),childFrame:read(document.querySelector('[data-vrcforge-subagent-resume-question]').closest('.chat-composer-frame')),
         mainInput:read(document.querySelector('[data-main-composer] textarea')),childInput:read(document.querySelector('[data-vrcforge-subagent-resume-question]'))};
@@ -366,6 +377,7 @@ try {
     assert.equal(colors.mainFrame.background,colors.childFrame.background,mode+' editor frame colors must match');
     assert.equal(colors.mainInput.background,colors.childInput.background,mode+' textarea colors must match');
     assert.equal(colors.mainInput.font,colors.childInput.font,mode+' textarea font sizes must match');
+    assert(Math.abs(colors.mainInput.height-colors.childInput.height)<=2,mode+' empty child textarea must match the main input height');
   }
   await page.evaluate(()=>{document.documentElement.dataset.theme='light';delete document.documentElement.dataset.vrcforgeWallpaper});
   assert.equal(await surface.locator('[data-subagent-user-message]').count(),2);

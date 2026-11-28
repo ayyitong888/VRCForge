@@ -1613,8 +1613,8 @@ def broadcast_runtime_status(payload: dict[str, Any]) -> None:
         telegram_service.observe_runtime_status(payload)
 
 
-def _publish_sub_agent_worker_terminal() -> None:
-    EVENT_BUS.broadcast_from_sync("subAgentTasks", {})
+def _publish_sub_agent_task_status(payload: dict[str, Any]) -> None:
+    EVENT_BUS.broadcast_from_sync("subAgentTasks", payload)
 
 
 def _sub_agent_task_finished(event: dict[str, Any]) -> None:
@@ -2118,7 +2118,7 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
         build_roles=lambda: _SUB_AGENT_ROLES,
         build_handlers=lambda gateway: build_sub_agent_role_handlers(gateway, _SUB_AGENT_ROLES),
         task_finished=_sub_agent_task_finished,
-        worker_terminal=_publish_sub_agent_worker_terminal,
+        task_status_changed=_publish_sub_agent_task_status,
         parent_delivery_settled=_notify_cross_session_runtime_available,
         defer_projection_load=True,
     )
@@ -8682,7 +8682,6 @@ async def app_create_sub_agent(request: SubAgentCreateRequest) -> dict[str, Any]
         )
     except (RuntimeError, ValueError) as exc:
         raise runtime_http_error("sub_agent_request_failed", 400, exc) from exc
-    await EVENT_BUS.broadcast("subAgentTasks", SUB_AGENT_COLLABORATION.list_tasks())
     return payload
 
 
@@ -8699,7 +8698,6 @@ async def app_cancel_sub_agent(task_id: str) -> dict[str, Any]:
     payload = SUB_AGENT_COLLABORATION.cancel_task(task_id)
     if not payload.get("ok"):
         raise HTTPException(status_code=404, detail=payload.get("error") or "Sub-agent task was not found.")
-    await EVENT_BUS.broadcast("subAgentTasks", SUB_AGENT_COLLABORATION.list_tasks())
     return payload
 
 
@@ -8708,7 +8706,6 @@ async def app_retry_sub_agent(task_id: str) -> dict[str, Any]:
     payload = SUB_AGENT_COLLABORATION.retry_task(task_id)
     if not payload.get("ok"):
         raise HTTPException(status_code=404, detail=payload.get("error") or "Sub-agent task was not found.")
-    await EVENT_BUS.broadcast("subAgentTasks", SUB_AGENT_COLLABORATION.list_tasks())
     return payload
 
 
@@ -8722,7 +8719,6 @@ async def app_resume_sub_agent(task_id: str, request: SubAgentResumeRequest) -> 
         raise runtime_http_error("sub_agent_request_failed", 400, exc) from exc
     if not payload.get("ok"):
         raise HTTPException(status_code=409, detail=payload.get("error") or "Sub-agent could not be resumed.")
-    await EVENT_BUS.broadcast("subAgentTasks", SUB_AGENT_COLLABORATION.list_tasks())
     return payload
 
 

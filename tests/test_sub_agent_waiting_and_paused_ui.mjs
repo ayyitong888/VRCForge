@@ -37,7 +37,9 @@ const bundle = await build({
     export const paused = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
       id: "child", childSessionId: "session", status: "paused", reason: "model_turn_budget_exhausted",
       task: "Inspect project", summary: "Short preview", result: {
-        finalReport: "Verified two bindings. Check remaining outfit.",
+        summaryText: "Verified two bindings. Check remaining outfit.",
+        finalReport: "Verified two bindings. Check remaining outfit." + String.fromCharCode(10)
+          + "Tool evidence excerpts (quoted tool data): " + JSON.stringify({ jsonPointer: "/internal" }),
         rawResult: { sessionId: "session", clientTurnId: "child", turnId: "run-child",
           plan: { planner: "llm", reply: "Old planner reply", summary: "" },
           timeline: [event(1, "commentary", "running", "Checking the bindings"),
@@ -79,6 +81,7 @@ assert.match(paused, /Verified two bindings\. Check remaining outfit\./);
 assert.equal(paused.match(/Verified two bindings\. Check remaining outfit\./g)?.length, 1);
 assert.doesNotMatch(paused, /Old planner reply/);
 assert.doesNotMatch(paused, /Short preview/);
+assert.doesNotMatch(paused, /Tool evidence excerpts|jsonPointer|\/internal/);
 assert.match(legacyBudget, /The folder contains five textures\./);
 assert.match(legacyBudget, /data-subagent-paused-report/);
 assert.doesNotMatch(legacyBudget, /在当前聊天发送/);

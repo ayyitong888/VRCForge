@@ -8,7 +8,7 @@ from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgent
 from sub_agent_delegate import build_sub_agent_roles
 
 
-def test_manual_worker_publishes_terminal_state_after_initial_running_response(tmp_path, monkeypatch):
+def test_subagent_publishes_durable_running_state_before_work_finishes(tmp_path, monkeypatch):
     release = Event()
     started = Event()
 
@@ -23,7 +23,7 @@ def test_manual_worker_publishes_terminal_state_after_initial_running_response(t
         artifact_dir=tmp_path, gateway=None, lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=lambda _: {"llm_readonly": run_manual_worker},
         task_finished=server._sub_agent_task_finished,
-        worker_terminal=server._publish_sub_agent_worker_terminal,
+        task_status_changed=server._publish_sub_agent_task_status,
     ))
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     client = TestClient(server.app)
@@ -32,12 +32,20 @@ def test_manual_worker_publishes_terminal_state_after_initial_running_response(t
             "role": "llm_readonly", "task": "Review the note.", "parentChatId": "manual-chat",
         }).json()["task"]
         assert started.wait(5)
-        assert client.get(f"/api/app/sub-agents/{initial['id']}").json()["task"]["status"] == "running"
+        running = client.get(f"/api/app/sub-agents/{initial['id']}").json()["task"]
+        assert running["status"] == "running"
+        assert [payload["status"] for name, payload in events if name == "subAgentTasks"] == ["queued", "running"]
+        assert events[-1][1] == {
+            "taskId": running["id"], "parentChatId": "manual-chat",
+            "status": "running", "revision": running["revision"],
+        }
         release.set()
         service._registry._threads[initial["id"]].join(5)
         task = client.get(f"/api/app/sub-agents/{initial['id']}").json()["task"]
         assert task["status"] == "completed", task
-        assert any(event == "subAgentTasks" for event, _ in events), events
+        assert [payload["status"] for name, payload in events if name == "subAgentTasks"] == [
+            "queued", "running", "completed",
+        ]
     finally:
         release.set()
         service.shutdown()
