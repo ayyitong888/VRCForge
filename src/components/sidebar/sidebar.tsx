@@ -236,6 +236,7 @@ function SidebarRowTitle({ text, unread }: { text: string; unread: boolean }) {
 export function SidebarProject({
   name,
   meta,
+  location,
   active = false,
   collapsed = false,
   hasChats = false,
@@ -253,6 +254,7 @@ export function SidebarProject({
 }: {
   name: string;
   meta?: string;
+  location?: { path: string; parentPath: string };
   active?: boolean;
   collapsed?: boolean;
   hasChats?: boolean;
@@ -309,12 +311,18 @@ export function SidebarProject({
         {...(dragHandle && !dragHandle.disabled ? dragHandle.attributes : {})}
         {...(dragHandle && !dragHandle.disabled ? dragHandle.listeners : {})}
         data-vrcforge-project-drag-row={dragHandle && !dragHandle.disabled ? name : undefined}
+        data-app-tooltip={location?.path}
         aria-describedby={unread ? unreadLabelId : undefined}
         onClick={onClick} disabled={!onClick}
         className="flex min-h-10 min-w-0 flex-1 touch-pan-y select-none items-center gap-2.5 rounded-md px-3 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
       >
         <Folder className="h-4 w-4 shrink-0" />
-        <SidebarRowTitle text={name} unread={unread} />
+        {location ? (
+          <span className="min-w-0 flex-1">
+            <SidebarRowTitle text={name} unread={unread} />
+            <span className="block truncate text-xs text-muted-foreground">{location.parentPath}</span>
+          </span>
+        ) : <SidebarRowTitle text={name} unread={unread} />}
         {pinned ? <Pin className="h-3.5 w-3.5 shrink-0 text-primary/60" /> : null}
         {!onClick && meta === "wait" ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden="true" /> : null}
         {!onClick && meta && !["wait", "retry", "empty"].includes(meta) ? <span className="max-w-[78px] shrink-0 truncate text-xs text-muted-foreground">{meta}</span> : null}

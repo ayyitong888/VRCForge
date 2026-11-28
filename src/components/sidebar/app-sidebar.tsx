@@ -210,6 +210,27 @@ export function AppSidebar({
     );
   }
 
+  const firstPathByName = new Map<string, string>();
+  const duplicateNames = new Set<string>();
+  for (const project of projectItems) {
+    const pathKey = normalizeProjectPathKey(project.path);
+    if (!pathKey) continue;
+    const name = projectDisplayName(project).toLowerCase();
+    const firstPath = firstPathByName.get(name);
+    if (!firstPath) firstPathByName.set(name, pathKey);
+    else if (firstPath !== pathKey) duplicateNames.add(name);
+  }
+
+  function projectLocation(project: SidebarProjectItem, name: string) {
+    if (!project.path || !duplicateNames.has(name.toLowerCase())) return undefined;
+    const path = project.path.replace(/[\\/]+$/, "");
+    const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    // Preserve the separator for a filesystem root (for example C:\ or /).
+    const rootSeparator = separator === 0 || (separator === 2 && path[1] === ":");
+    const parentPath = separator < 0 ? path : path.slice(0, separator + Number(rootSeparator));
+    return { path: project.path, parentPath };
+  }
+
   return (
     <aside
       data-app-tooltip-placement="right"
@@ -254,12 +275,14 @@ export function AppSidebar({
         ) : undefined}>
           <SidebarProjectList projects={projectGroups.general} activeProjectPath={activeProjectPath} pinnedProjectSet={pinnedProjectSet} onReorderProjects={onReorderProjects} renderProject={(project, index, dragHandle: DragHandleProps) => {
               const key = projectKey(project) || `project-${index}`;
+              const name = projectDisplayName(project);
               const projectChats = chatSidebar.projectChatsByPath.get(normalizeProjectPathKey(key)) || [];
               const projectCollapsed = Boolean(collapsedProjects[key]);
               return (
                 <div key={key} className="min-w-0">
                   <SidebarProject
-                    name={projectDisplayName(project)}
+                    name={name}
+                    location={projectLocation(project, name)}
                     meta={project.editorVersion || project.unityVersion || (project.sources ?? []).join("+")}
                     active={activeView === "chat" && normalizeProjectPathKey(key) === normalizeProjectPathKey(activeProjectPath)}
                     collapsed={projectCollapsed}
@@ -334,12 +357,14 @@ export function AppSidebar({
           {projectGroups.unity.length > 0 ? (
             <SidebarProjectList projects={projectGroups.unity} activeProjectPath={activeProjectPath} pinnedProjectSet={pinnedProjectSet} onReorderProjects={onReorderProjects} renderProject={(project, index, dragHandle: DragHandleProps) => {
               const key = projectKey(project) || `project-unity-${index}`;
+              const name = projectDisplayName(project);
               const projectChats = chatSidebar.projectChatsByPath.get(normalizeProjectPathKey(key)) || [];
               const projectCollapsed = Boolean(collapsedProjects[key]);
               return (
                 <div key={key} className="min-w-0">
                   <SidebarProject
-                    name={projectDisplayName(project)}
+                    name={name}
+                    location={projectLocation(project, name)}
                     meta={project.editorVersion || project.unityVersion || (project.sources ?? []).join("+")}
                     active={activeView === "chat" && normalizeProjectPathKey(key) === normalizeProjectPathKey(activeProjectPath)}
                     collapsed={projectCollapsed}

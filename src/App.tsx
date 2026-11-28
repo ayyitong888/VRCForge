@@ -787,6 +787,7 @@ export default function App() {
     hideProject,
     unhideProject,
     recycleProject,
+    projectDisplayName,
     projectDisplayLabel,
     togglePinProject,
     startRenameProject,
@@ -4396,7 +4397,7 @@ export default function App() {
           projectRenameDraft={projectRenameDraft}
           renamingChatId={renamingChatId}
           renameDraft={renameDraft}
-          projectDisplayName={projectDisplayLabel}
+          projectDisplayName={projectDisplayName}
           desktopWindow={desktopWindow}
           onNewTemporaryChat={openTemporaryChat}
           onOpenProjectPicker={() => {

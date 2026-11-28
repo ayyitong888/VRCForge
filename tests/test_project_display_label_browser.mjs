@@ -1,6 +1,4 @@
-// Regression for the production projectDisplayLabel hook behavior.
-// Two projects deliberately share a display name; the fixture never supplies
-// its own label formatter, so suffixes must come from useProjectManagement.
+// Exercises project labels and path-specific actions with the production sidebar and hook.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
@@ -25,6 +23,7 @@ const bundle = await build({
       import i18n from "i18next";
       import { initReactI18next } from "react-i18next";
       import en from "./src/locales/en-US.json";
+      import { AppSidebar } from "./src/components/sidebar/app-sidebar";
       import { SidebarChat, SidebarProject } from "./src/components/sidebar/sidebar";
       import { AppTooltipLayer } from "./src/components/ui/app-tooltip";
       import { useProjectManagement } from "./src/hooks/use-project-management";
@@ -33,6 +32,8 @@ const bundle = await build({
         {name:"VRCForge",path:"C:/fixture/left/VRCForge",projectType:"unity",sources:["fixture"]},
         {name:"VRCForge",path:"C:/fixture/right/VRCForge",projectType:"unity",sources:["fixture"]},
       ];
+      const savedChat = {id:"external",title:"Saved chat",items:[],projectPath:"D:/backup/VRCForge",projectType:"unity"};
+      const emptyChats = {temporaryChats:[],testChats:[],projectChatsByPath:new Map(),times:new Map(),activityByChat:new Map()};
       const noop = () => {};
       window.projectIndexRequests = 0;
       const request = window.fetch.bind(window);
@@ -43,10 +44,12 @@ const bundle = await build({
         return request(url, options);
       };
       function Fixture(){
+        const [activeProjectPath, setActiveProjectPath] = React.useState(projects[0].path);
+        const [projectMenuPath, setProjectMenuPath] = React.useState("");
         const management = useProjectManagement({
           endpoint: location.origin,
           runtimeConnected: true,
-          activeProjectPath: projects[0].path,
+          activeProjectPath,
           projects,
           refresh: async () => {},
           refreshProjects: async () => {},
@@ -56,6 +59,17 @@ const bundle = await build({
           onActiveProjectHidden: noop,
         });
         const [activeChat, setActiveChat] = React.useState("a");
+        if (new URLSearchParams(location.search).has("duplicates")) return <main style={{ width: 260 }}>
+          <AppSidebar activeView="chat" activeProjectPath={activeProjectPath} desktopWindow
+            projectItems={management.sidebarProjectsForChats([savedChat])} chatSidebar={emptyChats}
+            backgroundGoalUnreadByChat={{}} collapsedProjects={{}} pinnedProjectSet={management.pinnedProjectSet}
+            projectDisplayName={management.projectDisplayName} onSelectProject={setActiveProjectPath}
+            onProjectMenu={path=>setProjectMenuPath(path)} />
+          <output data-testid="selected-project">{activeProjectPath}</output>
+          {projectMenuPath && <button onClick={()=>management.hideProject(projectMenuPath)}>Hide selected project</button>}
+          {management.hiddenProjects.map(project=><button key={project.path} onClick={()=>management.unhideProject(project.path)}>Restore {project.path}</button>)}
+          <AppTooltipLayer />
+        </main>;
         return <main style={{ width: 190 }} data-project-prefs-ready={management.projectPrefsReady}>{management.projectItems.map((project) =>
           <div data-testid={project.path.includes("left") ? "left" : "right"} key={project.path}>
             <SidebarProject name={management.projectDisplayLabel(project)} meta="6000.0.1f1" onClick={noop} />
@@ -87,20 +101,26 @@ const bundle = await build({
   define: { "process.env.NODE_ENV": '"test"' },
 });
 
-const server = createServer((request, response) => {
+let prefs = { ok: true, customPaths: [], customProjects: [], hiddenPaths: [] };
+const server = createServer(async (request, response) => {
   if (request.url === "/fixture.js") {
     response.setHeader("Content-Type", "text/javascript");
     response.end(bundle.outputFiles[0].text);
     return;
   }
-  if (request.url === "/") {
+  if (request.url === "/" || request.url === "/?duplicates") {
     response.setHeader("Content-Type", "text/html");
     response.end('<style>' + css + '</style><div id="root"></div><script src="/fixture.js"></script>');
     return;
   }
   if (request.url === "/api/app/projects/prefs") {
+    if (request.method === "POST") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      prefs = { ...prefs, ...JSON.parse(body) };
+    }
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ ok: true, customPaths: [], customProjects: [], hiddenPaths: [] }));
+    response.end(JSON.stringify(prefs));
     return;
   }
   if (request.url === "/api/app/project-index/scan") {
@@ -116,9 +136,38 @@ let browser;
 try {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+  const baseUrl = `http://127.0.0.1:${server.address().port}/`;
+  const duplicatePage = await browser.newPage();
+  await duplicatePage.goto(`${baseUrl}?duplicates`);
+  const projectRow = (path) => duplicatePage.locator(`[data-vrcforge-project-path="${path}"]`);
+  const sidebarLocations = [
+    ["C:/fixture/left/VRCForge", "C:/fixture/left"],
+    ["C:/fixture/right/VRCForge", "C:/fixture/right"],
+    ["D:/backup/VRCForge", "D:/backup"],
+  ];
+  for (const [path, parent] of sidebarLocations) {
+    const select = projectRow(path).getByRole("button", { name: `VRCForge ${parent}`, exact: true });
+    await select.hover({ timeout: 3000 });
+    assert.equal(await duplicatePage.getByRole("tooltip").innerText(), path);
+    await select.click();
+    assert.equal(await duplicatePage.getByTestId("selected-project").innerText(), path);
+  }
+  const firstPath = sidebarLocations[0][0];
+  await projectRow(firstPath).getByRole("button", { name: "Project menu", exact: true }).click();
+  await duplicatePage.getByRole("button", { name: "Hide selected project" }).click();
+  await projectRow(firstPath).waitFor({ state: "hidden" });
+  assert.deepEqual(prefs.hiddenPaths, [firstPath]);
+  assert.equal(await projectRow(sidebarLocations[1][0]).isVisible(), true);
+  assert.equal(await projectRow(sidebarLocations[2][0]).isVisible(), true);
+  await duplicatePage.getByRole("button", { name: `Restore ${firstPath}` }).click();
+  await projectRow(firstPath).waitFor();
+  assert.deepEqual(prefs.hiddenPaths, []);
+  await duplicatePage.close();
+  console.log("PASS duplicate sidebar rows show parent paths and full tooltips, and select, hide, and restore by path");
+
   const page = await browser.newPage();
   await page.clock.install();
-  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.goto(baseUrl);
   await page.getByTestId("left").waitFor({ timeout: 3000 });
   const left = await page.getByTestId("left").getByRole("button").innerText();
   const right = await page.getByTestId("right").getByRole("button").innerText();
@@ -188,7 +237,7 @@ try {
   }
   for (const label of [projectLabel, chatLabel]) {
     await moveTo(label);
-    const action = label.locator("../..").locator("button[data-app-tooltip]").first();
+    const action = label.locator("xpath=ancestor::button/..").locator("button[data-app-tooltip]").first();
     await moveTo(action);
     assert.equal(await visibleTooltip.innerText(), await action.getAttribute("data-app-tooltip"));
   }
