@@ -12,7 +12,14 @@ from chat_attachment_limits import MAX_MESSAGE_FILE_ATTACHMENTS
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
 from agent_task_loop import _running_state, CONVERSATION_HANDOFF_TOOLS, SUB_AGENT_TASK_TOOLS
 from planner_structured_tool_evidence import project_structured_tool_evidence
-from provider_runtime_adapters import ProviderTokenLimitError, shell_poll_arguments
+from general_agent_write_tools import GENERAL_AGENT_WRITE_INPUT_PROPERTIES
+from provider_runtime_adapters import (
+    ProviderTokenLimitError,
+    REPLY_FORMAT_DESCRIPTION,
+    SHELL_COMMAND_FORMAT_DESCRIPTION,
+    SHELL_CWD_FORMAT_DESCRIPTION,
+    shell_poll_arguments,
+)
 from responses_native_protocol import public_assistant_messages
 from profiled_tool_registry import UNITY_PROJECT_ACCESS
 import math
@@ -96,6 +103,9 @@ RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
     "Let the visible list and tool activity show routine progress. Update the user for a changed direction, material finding or blocker. "
     "Lead with the actual result and deliverable in a concise, self-contained final answer. "
     "Include material assumptions and unverified work; identify the observed blocker and the specific next action. "
+    "Report the exact state verified by the tool for the affected project. A Core handshake, backend status or successful "
+    "write does not show what the App rendered. Describe a sidebar, indicator or other UI state only when you actually "
+    "observed that UI. If asked about an unobserved display, report what the tool verified and say the display is unverified. "
     "Use plain language. Omit repeated assurances, defensive commentary and private reasoning. "
 )
 RUNTIME_USER_INTERACTION_INSTRUCTION = (
@@ -141,7 +151,10 @@ RUNTIME_TOOL_USAGE_INSTRUCTION = (
     "Answer directly when the user wants an explanation and the evidence is already sufficient.\n"
     "Compose the smallest tool workflow that achieves the result. Search for the unresolved step by operation and target when a tool is missing. "
     "Load needed definitions and Skills on demand, and reuse those already loaded. "
-    "Pass exact paths, IDs, and cursors from prior results to the calls that need them. Finish prerequisites before dependent calls.\n"
+    "Pass exact paths, IDs, and cursors from prior results to the calls that need them. "
+    "Use the exact listed enum token, including case and underscores. "
+    "Follow each field's path format. Preserve Windows path separators and keep multiline text as text with real line breaks "
+    "in the decoded argument. Encode the JSON envelope only once. Finish prerequisites before dependent calls.\n"
     "When a receipt supplies a status query or continuation, follow it for that operation. "
     "Reuse verified readback and check the affected target for any requested outcome still missing proof. "
     "For an application the user wants to keep open, use its project launcher or an authorized desktop launch. "
@@ -226,6 +239,7 @@ RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION = (
 )
 RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
     "Completion contract: after tools, use action=reply with completion_claim.satisfied=true only for verified requested outcomes. "
+    f"For the reply field, follow this format. {REPLY_FORMAT_DESCRIPTION} "
     "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids. "
     "When questionTask is present, recover the remaining outcomes from the objective, the related prior answers "
     "and the latest user direction. Earlier answers in this data do not grant new permissions. "
@@ -603,14 +617,20 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
             "items": {
                 "type": "object", "required": ["kind", "tool", "result"],
                 "properties": {
-                    "kind": {"type": "string", "enum": ["readback", "gesture_manager", "visual_audit", "subjective"]},
+                    "kind": {
+                        "type": "string", "enum": ["readback", "gesture_manager", "visual_audit", "subjective"],
+                        "description": "Exact evidence category. Use readback for a matching tool result and subjective for a user decision.",
+                    },
                     "tool": {"type": "string"}, "arguments": {"type": "object"}, "result": {"type": "object"},
                     "avatarPath": {"type": "string"},
                 },
             },
         }
         if name == "vrcforge_update_goal":
-            schema["properties"]["status"]["enum"] = ["register_acceptance", "complete", "blocked"]
+            schema["properties"]["status"].update({
+                "enum": ["register_acceptance", "complete", "blocked"],
+                "description": "Use register_acceptance to record checks, complete after their outcomes are verified, or blocked when a required step cannot proceed.",
+            })
         return schema
     if name == "vrcforge_resume_subagent":
         from dashboard_api_models import SubAgentResumeRequest
@@ -656,9 +676,17 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
                          {"block": "project_environment/files", "tools": ["read_installed_skill"]},
                          {"block": "project_environment/files", "tools": [], "allTools": True}],
         }
-    return bounded_planner_tool_schema(
-        _contract_shallow_schema(planner_tool_input_contract(name))
-    )
+    schema = _contract_shallow_schema(planner_tool_input_contract(name))
+    if schema and (write_properties := GENERAL_AGENT_WRITE_INPUT_PROPERTIES.get(name.removeprefix("vrcforge_"))):
+        schema["properties"].update(write_properties)
+    if name in {"vrcforge_send_message", "vrcforge_followup_task"}:
+        schema["properties"]["message"]["description"] = (
+            "Human-readable message or task for the target conversation. Use actual line breaks for multiline text."
+        )
+    if name == "vrcforge_execute_shell":
+        schema["properties"]["command"]["description"] = SHELL_COMMAND_FORMAT_DESCRIPTION
+        schema["properties"]["cwd"]["description"] = SHELL_CWD_FORMAT_DESCRIPTION
+    return bounded_planner_tool_schema(schema)
 
 
 def _validate_planner_schema_type(validator, declared_type, value, schema):
@@ -5679,6 +5707,15 @@ class RuntimePlannerService:
             "enter_execution": "enter_execution exposes supervised write tools for a requested change; it performs no write and does not bypass approval.",
         }
         action_description = " ".join(action_descriptions[action] for action in control_actions)
+        checkpoint_choice_schema = {
+            "type": "object", "additionalProperties": False, "required": ["mode", "quote"],
+            "properties": {
+                "mode": {"type": "string", "enum": ["skip", "require"],
+                         "description": "Use skip or require only when the user explicitly changes the checkpoint setting."},
+                "quote": {"type": "string", "minLength": 1,
+                          "description": "Exact user wording authorizing this checkpoint setting. Preserve its text verbatim."},
+            },
+        }
         control_schema = {
             "type": "object", "additionalProperties": False, "required": ["action"],
             "properties": {
@@ -5686,11 +5723,15 @@ class RuntimePlannerService:
                     "type": "string", "enum": control_actions,
                     "description": action_description,
                 },
-                "reply": {"type": "string"}, "summary": {"type": "string"},
+                "reply": {"type": "string", "description": REPLY_FORMAT_DESCRIPTION},
+                "summary": {"type": "string", "description": "Brief reason for this transition or correction."},
                 "memory_ids": {"type": "array", "items": {"type": "string"},
                                "description": "For a final reply, cite only memory IDs relied on in the answer."},
-                "shell_command": {"type": "string"},
-                "shell_params": {"type": "object", "additionalProperties": True},
+                "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
+                "shell_params": {
+                    "type": "object", "additionalProperties": True,
+                    "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION}",
+                },
                 "tool": {"type": "string"}, "arguments": {"type": "object", "additionalProperties": True},
                 "correction_for_action_id": {"type": "string"},
                 "completion_claim": {
@@ -5699,10 +5740,7 @@ class RuntimePlannerService:
                                    "evidence_action_ids": {"type": "array", "items": {"type": "string"},
                                        "description": "Cite the completed actionIds that establish the requested outcomes. For reporting an expected read-only preview rejection, use satisfied=false and cite only its actionId. The host verifies outstanding requirements."}},
                 },
-                "checkpoint_choice": {"type": "object", "additionalProperties": False,
-                    "required": ["mode", "quote"], "properties": {
-                        "mode": {"type": "string", "enum": ["skip", "require"]},
-                        "quote": {"type": "string", "minLength": 1}}},
+                "checkpoint_choice": checkpoint_choice_schema,
             },
         }
         control = PlannerTool(
@@ -5723,10 +5761,7 @@ class RuntimePlannerService:
                 "required": ["tool", "arguments"], "properties": {
                     "tool": {"type": "string", "minLength": 1},
                     "arguments": {"type": "object", "additionalProperties": True},
-                    "checkpoint_choice": {"type": "object", "additionalProperties": False,
-                        "required": ["mode", "quote"], "properties": {
-                            "mode": {"type": "string", "enum": ["skip", "require"]},
-                            "quote": {"type": "string", "minLength": 1}}}}})
+                    "checkpoint_choice": checkpoint_choice_schema}})
         navigation = [PlannerTool(name, description, "runtime/navigation", runtime_name="vrcforge_" + name,
                                   effect=ToolEffect.SESSION,
                                   input_schema=planner_tool_input_schema("vrcforge_" + name, tool_block_ids=tool_block_ids)) for name, description in (

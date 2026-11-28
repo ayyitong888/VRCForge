@@ -3,6 +3,7 @@ from collections.abc import Mapping
 import re
 
 from execution_target import scene_identity_matches, validate_execution_target
+from unity_shared_input_schemas import _GAME_OBJECT_PATH_PROPERTY
 
 
 def _fields(*names):
@@ -20,11 +21,15 @@ COMPONENT_PROPERTY_TARGET_SCHEMA = {
         "editor": {"type": "object", "required": ["unityPid", "processStartTime", "coreInstanceId"],
                    "properties": {**_fields("processStartTime", "coreInstanceId"), "unityPid": {"type": "integer", "minimum": 1}}},
         "scene": {"type": "object", "required": ["assetPath", "guid", "revision", "digest"],
-                  "properties": _fields("assetPath", "absolutePath", "guid", "revision", "digest")},
+                  "properties": {"assetPath": {"type": "string", "minLength": 1, "description": "Exact project-relative scene asset path from the binding receipt."},
+                                 "absolutePath": {"type": "string", "minLength": 1, "description": "Exact absolute filesystem scene path if supplied in the binding receipt."},
+                                 **_fields("guid", "revision", "digest")}},
         "avatar": {"type": "object", "required": ["globalObjectId", "exactHierarchyPath"],
-                   "properties": _fields("globalObjectId", "exactHierarchyPath")},
+                   "properties": {**_fields("globalObjectId"), "exactHierarchyPath": {
+                       **_GAME_OBJECT_PATH_PROPERTY, "minLength": 1}}},
         "object": {"type": "object", "required": ["globalObjectId", "exactHierarchyPath"],
-                   "properties": _fields("globalObjectId", "exactHierarchyPath")},
+                   "properties": {**_fields("globalObjectId"), "exactHierarchyPath": {
+                       **_GAME_OBJECT_PATH_PROPERTY, "minLength": 1}}},
         "component": {"type": "object", "required": ["globalObjectId", "type"], "properties": _fields("globalObjectId", "type")},
     },
 }
@@ -36,7 +41,7 @@ COMPONENT_PROPERTY_QUERIES_SCHEMA = {
         "type": "object", "additionalProperties": False,
         "required": ["gameObjectPath", "componentType", "propertyNames", "executionTarget"],
         "properties": {
-            "gameObjectPath": {"type": "string", "minLength": 1},
+            "gameObjectPath": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1},
             "componentType": {"type": "string", "minLength": 1, "description": "Exact fully qualified type in the component identity."},
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
             "propertyNames": {"type": "array", "minItems": 1, "uniqueItems": True,

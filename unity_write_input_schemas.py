@@ -28,6 +28,7 @@ from unity_shared_input_schemas import (
     outfit_import_input_schema,
     _PROJECT_PATH_PROPERTY,
     _AVATAR_PATH_PROPERTY,
+    _GAME_OBJECT_PATH_PROPERTY,
 )
 from package_input_schemas import PACKAGE_INSTALL_INPUT_SCHEMA
 
@@ -221,7 +222,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "changes"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatarPath": {"type": "string"}, "instruction": {"type": "string", "minLength": 1},
+            "avatarPath": _AVATAR_PATH_PROPERTY,
+            "instruction": {"type": "string", "minLength": 1, "description": "Requested shader change as natural language. Preserve real line breaks in longer instructions."},
             "inventory": {"type": "object", "additionalProperties": True},
             "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
             "lockedMaterials": {"type": "array", "items": {"type": "string"}, "maxItems": 2000},
@@ -234,11 +236,13 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": False,
         "required": ["projectPath", "items"],
         "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {"type": "string"},
+            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": _AVATAR_PATH_PROPERTY,
             "dryRun": {"type": "boolean", "default": True},
             "items": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"type": "object", "additionalProperties": False, "properties": {
                 "displayName": {"type": "string"}, "name": {"type": "string"}, "parameterName": {"type": "string"},
-                "animationClipName": {"type": "string"}, "sampleObjectPath": {"type": "string"}, "objectPath": {"type": "string"},
+                "animationClipName": {"type": "string"},
+                "sampleObjectPath": {"type": "string", "description": "Exact clothing object hierarchy path used to author the sample clip. Use forward slashes."},
+                "objectPath": {"type": "string", "description": "Alias for sampleObjectPath."},
                 "writeDefaults": {"type": "boolean", "description": "Write Defaults for both states in a new clothing FX layer. Omit to use the FX controller convention, then the avatar's unanimous explicitly assigned non-FX convention. A mixed FX controller requires an explicit boolean. With no convention, defaults to On."},
             }}},
         },
@@ -255,11 +259,12 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "copies": {"type": "array", "minItems": 1, "maxItems": 128, "description": "Create-new copies with existing parents only; 512 KiB including sealed evidence. All-or-compensate, unknown changes preserved.",
                 "items": {"type": "object", "additionalProperties": False, "required": ["sourceAssetPath", "destinationAssetPath"], "properties": {
-                    "sourceAssetPath": {"type": "string", "pattern": "^Assets/.+"}, "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+"}}}},
+                    "sourceAssetPath": {"type": "string", "pattern": "^Assets/.+", "description": "Existing project-relative Assets/... path with forward slashes."},
+                    "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+", "description": "New project-relative Assets/VRCForgeGenerated/... path with forward slashes."}}}},
             "projectPath": _PROJECT_PATH_PROPERTY, "sourceAssetPath": {"type": "string", "pattern": "^Assets/.+", "description": "Existing project-relative authoring asset path copied from asset inspection; source remains unchanged."},
             "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+", "description": "Exact create-new asset path. Missing classified parent folders are listed in preview and created within the approved copy."},
             "preview": {"type": "boolean", "default": False}, "overwrite": {"type": "boolean", "const": False},
-            "expectedProjectPath": {"type": "string"}, "expectedSourceGuid": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$"},
+            "expectedProjectPath": {**_PROJECT_PATH_PROPERTY, "description": "Exact absolute project root copied from the authoritative preview."}, "expectedSourceGuid": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$"},
             "expectedSourceMainAssetType": {"type": "string"},
             "expectedGeneratedRootExists": {"type": "boolean"}, "expectedGeneratedRootGuid": {"type": "string"},
             "expectedAnchorFolderGuid": {"type": "string"}, "expectedDestinationParentFolderGuid": {"type": "string"},
@@ -279,8 +284,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                     "type": "object", "additionalProperties": False,
                     "required": ["sourceAssetPath", "destinationAssetPath", "expectedGuid"],
                     "properties": {
-                        "sourceAssetPath": {"type": "string", "pattern": "^Assets/VRCForge/Generated/.+"},
-                        "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+"},
+                        "sourceAssetPath": {"type": "string", "pattern": "^Assets/VRCForge/Generated/.+", "description": "Existing project-relative Assets/VRCForge/Generated/... path with forward slashes."},
+                        "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+", "description": "New project-relative Assets/VRCForgeGenerated/... path with forward slashes."},
                         "expectedGuid": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
                     },
                 },
@@ -293,7 +298,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "action", "scenePath"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "action": {"type": "string", "enum": ["save", "save_as"]},
+            "action": {"type": "string", "enum": ["save", "save_as"], "description": "Use save for the existing scene or save_as to write a new destinationScenePath."},
             "scenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$", "description": "Exact active scene identity; never a hierarchy-path fallback."},
             "destinationScenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$", "description": "Required only for save_as and must not exist."},
         },
@@ -344,7 +349,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "sourceTexturePath", "targetTexturePath", "region", "red", "green", "blue", "alpha", "opacity", "featherPixels"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "sourceTexturePath": {"type": "string", "pattern": "^Assets/.*\\.png$"},
+            "sourceTexturePath": {"type": "string", "pattern": "^Assets/.*\\.png$", "description": "Exact project-relative Assets/... PNG source path with forward slashes."},
             "targetTexturePath": {"type": "string", "pattern": "^Assets/.*\\.png$", "description": "Create-new output; it and its .meta must be absent."},
             "maskTexturePath": {"type": "string", "pattern": "^Assets/.*\\.png$", "description": "Optional same-size grayscale PNG. Black/transparent protects, white applies; gray and alpha scale opacity. Bottom-left pixel origin; source alpha is preserved."},
             "region": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer", "minimum": 0}, "description": "Exact [x,y,width,height] rectangle in source-image pixels, origin at bottom-left, x increasing right and y up. Width and height must be positive and the rectangle must fit the source; these are not normalized UV coordinates."},
@@ -363,8 +368,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "action", "mode", "avatarGlobalObjectId", "targetGlobalObjectId"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "action": {"type": "string", "enum": ["prepare", "finalize", "abort"]},
-            "mode": {"type": "string", "enum": ["transform", "skinned_bone_proxy", "constraint_bound", "physbone_chain"]},
+            "action": {"type": "string", "enum": ["prepare", "finalize", "abort"], "description": "Select the user adjustment stage. Copy the prepared handoffId when finalizing or aborting."},
+            "mode": {"type": "string", "enum": ["transform", "skinned_bone_proxy", "constraint_bound", "physbone_chain"], "description": "Exact adjustment mechanism supported by the target. Keep it consistent with the prepared handoff."},
             "avatarGlobalObjectId": {"type": "string", "pattern": "^GlobalObjectId_V1-"},
             "targetGlobalObjectId": {"type": "string", "pattern": "^GlobalObjectId_V1-"},
             "handoffId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
@@ -397,7 +402,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "gameObjectPath", "componentType"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string"},
+            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
             "componentType": {"type": "string"},
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
         },
@@ -408,8 +413,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "gameObjectPath"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string"},
-            "newParentPath": {"type": "string"},
+            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
+            "newParentPath": {**_GAME_OBJECT_PATH_PROPERTY, "description": "Exact destination parent hierarchy path from inspection with forward slashes. Use an empty string to make the object a scene root."},
             "worldPositionStays": {"type": "boolean", "default": True},
             "siblingIndex": {"type": "integer", "minimum": 0, "description": "Optional zero-based destination index. For sorting while preserving animation paths, supply the object's current parent as newParentPath. Requires Core contract 175."},
         },
@@ -420,7 +425,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "gameObjectPath", "active"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string"},
+            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
             "active": {"type": "boolean"},
         },
     },
@@ -439,7 +444,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "projectPath": {**_PROJECT_PATH_PROPERTY, "description": "Optional when exactly one Unity project is connected."},
             "scenePath": {"type": "string", "description": "Optional Unity scene asset path (e.g. Assets/Scenes/Main.unity) used when multiple objects share a hierarchy path."},
             "globalObjectId": {"type": "string", "description": "Optional Unity GlobalObjectId selector for unambiguous target resolution."},
-            "gameObjectPath": {"type": "string"},
+            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
             "componentType": {"type": "string"},
             "propertyPath": {"type": "string", "description": "Direct public field/property name. Provide exactly one of this and serializedPropertyPath."},
             "serializedPropertyPath": {"type": "string", "minLength": 1, "description": "Serialized leaf path, including nested fields and Array.data[index] elements; mutually exclusive with propertyPath."},
@@ -470,8 +475,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "name": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,80}$"},
             "title": {"type": "string", "maxLength": 120},
-            "description": {"type": "string", "minLength": 1, "maxLength": 500},
-            "instructions": {"type": "string", "minLength": 1, "maxLength": 262144},
+            "description": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Short plain-text summary of what the Skill does."},
+            "instructions": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "Skill instructions as Markdown. Preserve actual line breaks, indentation and intentional escapes inside code."},
             "allowedTools": {
                 "type": "array", "items": {"type": "string"}, "maxItems": 64
             },
@@ -479,8 +484,9 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "permissionMode": {
                 "type": "string",
                 "enum": ["instruction_only", "read_only", "preview", "approval_required"],
+                "description": "Declare the Skill's exact permission mode. approval_required retains the existing approval policy.",
             },
-            "riskLevel": {"type": "string", "enum": ["low", "medium", "high"]},
+            "riskLevel": {"type": "string", "enum": ["low", "medium", "high"], "description": "Declare the Skill's risk classification using one of the listed values."},
             "whenToUse": {"type": "string", "maxLength": 1000},
             "tags": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
         },
@@ -531,7 +537,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this scene write."},
             "scenePath": {"type": "string", "description": "Exact Assets/... .unity scene containing the constraint."},
             "gameObjectPath": {"type": "string", "description": "Exact hierarchy path of the GameObject carrying the constraint."},
-            "constraintKind": {"type": "string", "enum": ["position", "rotation", "scale", "parent", "aim", "look_at"]},
+            "constraintKind": {"type": "string", "enum": ["position", "rotation", "scale", "parent", "aim", "look_at"], "description": "Exact kind of the inspected Unity constraint component."},
             "componentIndex": {"type": "integer", "minimum": 0},
             "sources": {
                 "type": "array",
@@ -579,7 +585,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         ],
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this complete reference migration."},
-            "operationKind": {"type": "string", "enum": ["game_object", "parameter"]},
+            "operationKind": {"type": "string", "enum": ["game_object", "parameter"], "description": "Use game_object with targetObjectPath and newName, or parameter with the old and new parameter names."},
             "scenePath": {"type": "string", "description": "Exact Assets/... .unity scene containing the Avatar."},
             "avatarPath": {"type": "string", "description": "Exact Avatar root hierarchy path that bounds the migration."},
             "targetObjectPath": {"type": "string", "description": "Exact descendant hierarchy path for a game_object migration."},
@@ -693,11 +699,11 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this capture."},
             "avatarPath": {"type": "string", "description": "Optional exact avatar hierarchy path; omit only when the active avatar is unambiguous."},
-            "cameraMode": {"type": "string", "enum": ["framed", "free"], "default": "framed"},
+            "cameraMode": {"type": "string", "enum": ["framed", "free"], "default": "framed", "description": "Use framed for angle or framing presets, or free for an explicit position, target and projection."},
             "cameraPosition": {"$ref": "#/$defs/vector3"},
             "targetPosition": {"$ref": "#/$defs/vector3"},
             "upVector": {"$ref": "#/$defs/vector3"},
-            "projection": {"type": "string", "enum": ["perspective", "orthographic"]},
+            "projection": {"type": "string", "enum": ["perspective", "orthographic"], "description": "Free camera projection. perspective requires fieldOfView and orthographic requires orthographicSize."},
             "orthographicSize": {"type": "number", "exclusiveMinimum": 0},
             "fieldOfView": {"type": "number", "exclusiveMinimum": 0, "maximum": 179},
             "angle": {
@@ -754,8 +760,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
         "required": ["projectPath"],
         "properties": {
-            "projectPath": {"type": "string"},
-            "avatarPath": {"type": "string"},
+            "projectPath": _PROJECT_PATH_PROPERTY,
+            "avatarPath": _AVATAR_PATH_PROPERTY,
             "angles": {
                 "type": "array",
                 "items": {"type": "string", "enum": ["front", "side_left", "side_right", "back", "bottom"]},
@@ -764,11 +770,11 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "maxItems": 5,
                 "uniqueItems": True,
             },
-            "framing": {"type": "string", "enum": ["face", "avatar"]},
+            "framing": {"type": "string", "enum": ["face", "avatar"], "description": "face frames the head and avatar frames the entire avatar."},
             "width": {"type": "integer", "minimum": 256, "maximum": 2048, "default": 960},
             "height": {"type": "integer", "minimum": 256, "maximum": 2048, "default": 960},
             "requirePlayMode": {"type": "boolean", "default": False},
-            "captureMode": {"type": "string", "enum": ["auto", "scene_view", "game_view"], "default": "auto"},
+            "captureMode": {"type": "string", "enum": ["auto", "scene_view", "game_view"], "default": "auto", "description": "Requested Unity capture view. auto lets the runtime choose the view."},
         },
     },
     "vrcforge_select_scene_object": {
@@ -796,7 +802,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                    "else": {"required": ["buttonHandle", "buttonText"]}}],
         "properties": {
             "action": {"type": "string", "enum": ["press", "dismiss"], "default": "press", "description": "dismiss requests native close/cancel without clicking a button; press continues an approved source operation."},
-            "projectPath": {"type": "string"},
+            "projectPath": _PROJECT_PATH_PROPERTY,
             "dialogId": {"type": "string", "description": "Exact current ID returned by inspect_unity_editor_dialogs."},
             "buttonHandle": {"type": "integer", "minimum": 1},
             "buttonText": {"type": "string", "minLength": 1, "description": "Exact observed button text, including any accelerator marker."},
@@ -808,7 +814,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
     "type": "object", "properties": {
         "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."},
-        "projectPath": {"type": "string"}, "avatarPath": {"type": "string", "minLength": 1},
+        "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
         "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"},
         "durationSeconds": {"type": "number", "minimum": 0.1, "maximum": 10},
         "frameCount": {"type": "integer", "minimum": 2, "maximum": 32},
@@ -817,7 +823,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_start_runtime_observation"] = {
         "parameterSteps": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["timeSeconds", "parameterName", "value"], "properties": {"timeSeconds": {"type": "number", "minimum": 0}, "parameterName": {"type": "string", "minLength": 1}, "value": {"type": "number"}}}},
         "rendererProbes": {"type": "array", "description": "Optional exact Avatar descendant renderer/material probes captured with each frame; read-only shared material and effective property block values. A SkinnedMeshRenderer may also request exact blendShapeNames for per-frame weights. *_ST may refer to a declared texture's scale/offset.", "items": {
             "type": "object", "additionalProperties": False, "required": ["rendererPath", "materialIndex", "propertyNames"], "properties": {
-                "rendererPath": {"type": "string", "minLength": 1, "maxLength": 2048},
+                "rendererPath": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1, "maxLength": 2048},
                 "materialIndex": {"type": "integer", "minimum": 0},
                 "rendererComponentIndex": {"type": "integer", "minimum": 0, "description": "Required if multiple Renderer components exist on the exact object."},
                 "propertyNames": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}},
@@ -1101,7 +1107,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_rollback_parameters"] = {
 _COMPONENT_FEATURE_PROPERTIES = {
     "scenePath": {"type": "string", "description": "Exact saved project-relative Assets/... .unity path containing the component host."},
     "gameObjectPath": {"type": "string", "description": "Slash-delimited, scene-root-inclusive hierarchy path copied from a read. Do not prefix the project or scene path; leading/trailing slash and . or .. segments are invalid."},
-    "featureKind": {"type": "string", "enum": ["toggle", "armature_link"]},
+    "featureKind": {"type": "string", "enum": ["toggle", "armature_link"], "description": "Use toggle for a menu-controlled feature or armature_link for linking transforms."},
     "menuPath": {"type": "string", "description": "VRCFury menu path for a Toggle; required for featureKind=toggle."},
     "targetObjectPaths": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"type": "string", "description": "Exact scene-root-inclusive hierarchy path; each target must be unique."}, "description": "One or more unique target objects controlled by this new Toggle."},
     "slider": {"type": "boolean"}, "defaultOn": {"type": "boolean"}, "saved": {"type": "boolean"},
@@ -1110,7 +1116,7 @@ _COMPONENT_FEATURE_PROPERTIES = {
     "linkTargets": {"type": "array", "minItems": 1, "items": {
         "type": "object", "required": ["targetKind", "target", "offset"], "additionalProperties": True,
         "properties": {
-            "targetKind": {"type": "string", "enum": ["humanoid_bone", "game_object", "relative_path"]},
+            "targetKind": {"type": "string", "enum": ["humanoid_bone", "game_object", "relative_path"], "description": "Choose the exact identifier kind for the armature link target."},
             "target": {"type": "string", "description": "Bone name, GameObject path, or relative path selected by targetKind."},
             "offset": {"type": "string", "description": "Target offset; pass an empty string for targetKind=relative_path."},
         },
@@ -1190,8 +1196,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS['vrcforge_register_project_catalog'] = {
         'catalog': {'type': 'string', 'description': 'Target catalog: vcc, alcom, or unityHub. Existing case-insensitive aliases unityhub, unity_hub and hub are accepted.'},
     },
 }
-EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_install_user_unity_tools"] = {"type": "object", "additionalProperties": False, "required": ["packageId", "projectPath"], "properties": {"packageId": {"type": "string"}, "projectPath": {"type": "string"}}}
-EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_invoke_user_unity_tool"] = {"type": "object", "additionalProperties": False, "required": ["projectPath", "packageId", "packageDigest", "toolId", "arguments"], "properties": {"projectPath": {"type": "string"}, "packageId": {"type": "string"}, "packageDigest": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "toolId": {"type": "string"}, "arguments": {"type": "object", "additionalProperties": True}}}
+EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_install_user_unity_tools"] = {"type": "object", "additionalProperties": False, "required": ["packageId", "projectPath"], "properties": {"packageId": {"type": "string"}, "projectPath": _PROJECT_PATH_PROPERTY}}
+EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_invoke_user_unity_tool"] = {"type": "object", "additionalProperties": False, "required": ["projectPath", "packageId", "packageDigest", "toolId", "arguments"], "properties": {"projectPath": _PROJECT_PATH_PROPERTY, "packageId": {"type": "string"}, "packageDigest": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "toolId": {"type": "string"}, "arguments": {"type": "object", "additionalProperties": True, "description": "Exact arguments object required by the selected installed tool. Preserve line breaks in multiline strings and follow its path and enum descriptions."}}}
 for _rollback_tool in ('rollback_project_catalog_registration', 'rollback_project_lifecycle'):
     EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS['vrcforge_' + _rollback_tool] = {
         'type': 'object', 'additionalProperties': True,

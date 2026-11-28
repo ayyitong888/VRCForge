@@ -72,7 +72,8 @@ QUESTION_INPUT_SCHEMA = {
     "properties": {
         "blocking": {"type": "boolean", "default": True, "description": "Set false when there is independent work you can do while awaiting the answer. Continue with that work after posting the question and wait before dependent steps. Set true when progress needs the answer. Visual acceptance and Goal gates always block."},
         "header": {"type": "string", "maxLength": 120, "description": "A short heading in the user's language describing the help needed, without technical jargon."},
-        "kind": {"type": "string", "enum": ["decision", "visual_checkpoint"]},
+        "kind": {"type": "string", "enum": ["decision", "visual_checkpoint"],
+                 "description": "Use decision for user input or visual_checkpoint to request the user's visual acceptance."},
         "question": {
             "type": "string", "minLength": 1, "maxLength": 1000,
             "description": QUESTION_LANGUAGE_INSTRUCTION + "Put alternatives in options, not in a long diagnosis here.",

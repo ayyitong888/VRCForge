@@ -12,7 +12,7 @@ MANUAL_PROJECT_CHECKPOINT_INPUT_SCHEMA: dict[str, Any] = {
         "projectPath": {
             "type": "string",
             "minLength": 1,
-            "description": "Exact existing Unity project root to snapshot across Assets, Packages, and ProjectSettings.",
+            "description": "Exact absolute filesystem directory of the Unity project to snapshot across Assets, Packages, and ProjectSettings.",
         },
     },
 }
@@ -22,7 +22,7 @@ INTERRUPTED_APPLY_LIST_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
-        "projectRoot": {"type": "string", "description": "Optional exact project root filter."},
+        "projectRoot": {"type": "string", "description": "Optional absolute filesystem directory of the project used to filter recovery records."},
         "project_root": {"type": "string", "description": "Compatibility alias for projectRoot."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
         "includeResolved": {"type": "boolean", "default": False},
@@ -52,7 +52,7 @@ INTERRUPTED_APPLY_RESOLVE_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         **INTERRUPTED_APPLY_SELECTOR_PROPERTIES,
         "preview": {"type": "boolean"},
-        "note": {"type": "string", "maxLength": 2000},
-        "reason": {"type": "string", "maxLength": 2000},
+        "note": {"type": "string", "maxLength": 2000, "description": "Recovery resolution note as plain text. Use actual line breaks for multiline notes."},
+        "reason": {"type": "string", "maxLength": 2000, "description": "Compatibility alias for note. Use actual line breaks for multiline text."},
     },
 }

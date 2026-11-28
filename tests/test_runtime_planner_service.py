@@ -402,6 +402,45 @@ def test_native_request_uses_actual_visible_schemas_without_duplicate_prompt_tra
     assert "read_file" in state["availableToolNames"]
 
 
+def test_connection_completion_contract_requires_observed_ui_and_plain_markdown():
+    from provider_runtime_adapters import _TOOL_SCHEMA
+
+    request, _ = service()._build_native_plan_request(
+        [{"role": "user", "content": "Unity connects but the sidebar says disconnected."}],
+        observe={}, exposure_layer="planning", project_context_active=True,
+        project_path=r"E:\fixture\projects\internal test", internal_tool_blocks=None,
+        global_instructions="", project_instructions="",
+    )
+    runtime_action = next(item["function"] for item in request["tools"]
+                          if item["function"]["name"] == "vrcforge_runtime_action")
+    for parameters in (runtime_action["parameters"], _TOOL_SCHEMA["parameters"]):
+        description = parameters["properties"]["reply"]["description"]
+        assert "real line breaks" in description
+        assert "one layer of JSON encoding" in description
+        assert "Preserve intentional backslashes" in description
+    assert "A Core handshake, backend status or successful write does not show what the App rendered." in request["instructions"]
+    assert "only when you actually observed that UI" in request["instructions"]
+    assert "say the display is unverified" in request["instructions"]
+
+
+def test_registered_payload_schemas_describe_host_paths_and_multiline_text():
+    from unity_tool_schema_projection import (
+        canonical_unity_read_tool_input_schema, canonical_unity_write_tool_input_schema,
+    )
+
+    file_read = canonical_unity_read_tool_input_schema("vrcforge_read_text_file")["properties"]
+    assert "project-relative" in file_read["path"]["description"]
+    assert "absolute path" in file_read["path"]["description"]
+    file_write = canonical_unity_write_tool_input_schema("vrcforge_write_file")["properties"]
+    assert "absolute filesystem path" in file_write["path"]["description"]
+    assert "line breaks, tabs, quotes and backslashes" in file_write["content"]["description"]
+    todo = canonical_unity_read_tool_input_schema("vrcforge_progress_update")["properties"]
+    assert "actual line breaks" in todo["summary"]["description"]
+    assert "in_progress" in todo["status"]["description"]
+    checkpoint = canonical_unity_write_tool_input_schema("vrcforge_resolve_interrupted_apply_recovery")["properties"]
+    assert "actual line breaks" in checkpoint["note"]["description"]
+
+
 def test_native_request_reuses_unity_scope_routing_rules_and_general_exception():
     planner = service()
     project_request, _ = planner._build_native_plan_request(

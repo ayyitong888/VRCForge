@@ -87,9 +87,11 @@ TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
         "maxTextureSize": {
             "type": "integer",
             "enum": [32, 64, 128, 256, 512, 1024, 2048, 4096, 8192],
+            "description": "Exact maximum texture dimension in pixels, chosen from the listed values.",
         },
         "format": {
             "type": "string",
+            "description": "Exact TextureImporter format token for the target platform. Use automatic for Unity's platform default.",
             "enum": [
                 "automatic",
                 "rgb24",
@@ -114,6 +116,7 @@ TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
         "compression": {
             "type": "string",
             "enum": ["uncompressed", "normal", "high", "low"],
+            "description": "Exact importer compression preset.",
         },
         "crunch": {"type": "boolean"},
         "quality": {"type": "integer", "minimum": 0, "maximum": 100},
@@ -144,11 +147,15 @@ MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
 
 _PROJECT_PATH_PROPERTY = {
     "type": "string",
-    "description": "Exact existing Unity project root bound to this tool call.",
+    "description": "Exact absolute filesystem directory of the existing Unity project bound to this call. Preserve Windows path separators.",
 }
 _AVATAR_PATH_PROPERTY = {
     "type": "string",
-    "description": "Exact loaded-scene avatar hierarchy path.",
+    "description": "Exact loaded-scene avatar hierarchy path from inspection, with forward slashes between object names.",
+}
+_GAME_OBJECT_PATH_PROPERTY = {
+    "type": "string",
+    "description": "Exact scene GameObject hierarchy path from inspection, with forward slashes between object names.",
 }
 
 MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
@@ -384,7 +391,7 @@ ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["clips"] = {
     "type": "array", "minItems": 1,
     "description": "Atomically edit existing clips; <=4096 total keys, <=512 KiB. No new clips; one checkpoint.",
     "items": {"type": "object", "additionalProperties": False, "required": ["clipPath"],
-              "properties": {"clipPath": {"type": "string", "pattern": "^Assets/.*\\.anim$"},
+              "properties": {"clipPath": {"type": "string", "pattern": "^Assets/.*\\.anim$", "description": "Exact existing project-relative Assets/... .anim path with forward slashes."},
                              "curves": ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA["properties"]["curves"],
                              "curveSet": {"type": "integer", "minimum": 0,
                                           "description": "Zero-based index into this request's curveSets; mutually exclusive with curves."}},
@@ -422,7 +429,7 @@ EXPRESSION_PARAMETERS_MANAGE_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "projectPath": _PROJECT_PATH_PROPERTY,
         "avatarPath": _AVATAR_PATH_PROPERTY,
-        "action": {"type": "string", "enum": ["update", "delete", "rename", "reorder"]},
+        "action": {"type": "string", "enum": ["update", "delete", "rename", "reorder"], "description": "Exact operation on the parameter list. Use reorder with orderNames and rename with newName."},
         "parameterName": {"type": "string"},
         "newName": {"type": "string"},
         "orderNames": {"type": "array", "items": {"type": "string"}},
@@ -440,8 +447,8 @@ EXPRESSION_MENU_MANAGE_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
     "properties": {
         "projectPath": _PROJECT_PATH_PROPERTY,
         "avatarPath": _AVATAR_PATH_PROPERTY,
-        "action": {"type": "string", "enum": ["create", "update", "delete", "reorder"]},
-        "assetDir": {"type": "string", "pattern": "^Assets/"},
+        "action": {"type": "string", "enum": ["create", "update", "delete", "reorder"], "description": "Exact menu control operation. Select the owning menu with menuPath."},
+        "assetDir": {"type": "string", "pattern": "^Assets/", "description": "Project-relative Assets/... directory, with forward slashes."},
         "menuPath": {
             "type": "string",
             "description": "Submenu control-name hierarchy relative to the Avatar's root expression menu, e.g. Clothing/Casual. Omit or use an empty string for the root. This is not an Assets/... asset path; subMenuAssetPath selects a submenu asset assigned to a control.",
@@ -453,8 +460,8 @@ EXPRESSION_MENU_MANAGE_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
         "controlFloat": {"type": "number"},
         "value": {"type": "number"},
         "parameterName": {"type": "string"},
-        "iconAssetPath": {"type": "string", "pattern": "^Assets/"},
-        "subMenuAssetPath": {"type": "string", "pattern": "^Assets/"},
+        "iconAssetPath": {"type": "string", "pattern": "^Assets/", "description": "Project-relative Assets/... icon asset path with forward slashes."},
+        "subMenuAssetPath": {"type": "string", "pattern": "^Assets/", "description": "Project-relative Assets/... expression menu asset path with forward slashes."},
         "createSubMenu": {"type": "boolean"},
         "subParameters": {"type": "array", "items": {"type": "string"}},
         "orderNames": {"type": "array", "items": {"type": "string"}},
@@ -498,7 +505,7 @@ MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
         "exitTime": {"type": "number"},
         "duration": {"type": "number", "minimum": 0},
         "canTransitionToSelf": {"type": "boolean"},
-        "interruptionSource": {"type": "string", "enum": ["None", "Source", "Destination", "SourceThenDestination", "DestinationThenSource"]},
+        "interruptionSource": {"type": "string", "enum": ["None", "Source", "Destination", "SourceThenDestination", "DestinationThenSource"], "description": "Animator interruption source. Use an exact case-sensitive Unity enum value."},
         "orderedInterruption": {"type": "boolean"},
         "transitionIndex": {"type": "integer", "minimum": 0},
         "conditions": {
@@ -560,7 +567,7 @@ _FX_BATCH_ITEM_SCHEMA = {
     "properties": {
         **{name: MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA["properties"][name] for name in _FX_BATCH_ITEM_FIELDS},
         "sourceStateName": {"type": "string"},
-        "action": {"type": "string", "enum": ["ensure_state", "update_state", "ensure_transition", "delete_transition", "delete_layer"]},
+        "action": {"type": "string", "enum": ["ensure_state", "update_state", "ensure_transition", "delete_transition", "delete_layer"], "description": "Exact operation on this Animator state, transition or layer."},
     },
     "oneOf": [
         {"properties": {"action": {"enum": ["ensure_state", "update_state"]}}, "required": ["stateName"]},
@@ -604,7 +611,9 @@ MATERIAL_SHADER_ASSIGNMENT_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
             "keywordChanges": {"type": "array", "minItems": 1, "description": "Keyword-only mode for one independent, saved material. No shaderName required; cannot combine with shader assignment or renderer selectors. Names must exist in the current shader keyword space.", "items": {"type": "object", "additionalProperties": False, "required": ["keyword", "enabled"], "properties": {"keyword": {"type": "string", "minLength": 1, "maxLength": 256}, "enabled": {"type": "boolean"}}}},
             "assignments": {"type": "array", "minItems": 1, "maxItems": 128, "description": "Pure existing material asset shader assignments, one checkpoint; maximum 512 KiB including sealed evidence. No renderer selectors.", "items": {
                 "type": "object", "additionalProperties": False, "required": ["materialAssetPath", "shaderName"], "properties": {
-                    "materialAssetPath": {"type": "string", "pattern": "^Assets/.+\\.mat$"}, "shaderName": {"type": "string", "minLength": 1}, "shaderAssetPath": {"type": "string"}}}},
+                    "materialAssetPath": {"type": "string", "pattern": "^Assets/.+\\.mat$", "description": "Exact project-relative Assets/... .mat path with forward slashes."},
+                    "shaderName": {"type": "string", "minLength": 1},
+                    "shaderAssetPath": {"type": "string", "description": "Optional project-relative shader asset path with forward slashes. Use shaderName for a named built-in shader."}}}},
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this material write."},
             "rendererPath": {"type": "string", "description": "Exact loaded-scene renderer hierarchy path used to resolve the material slot."},
             "rendererComponentId": {"type": "string", "description": "Optional exact renderer identity returned by the preview."},

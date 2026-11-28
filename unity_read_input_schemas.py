@@ -24,6 +24,7 @@ from unity_shared_input_schemas import (
     TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA,
     MODEL_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA,
     _AVATAR_PATH_PROPERTY,
+    _GAME_OBJECT_PATH_PROPERTY,
     _PROJECT_PATH_PROPERTY,
     outfit_import_input_schema,
 )
@@ -45,8 +46,8 @@ _BLENDSHAPE_PREVIEW_ITEM: dict[str, Any] = {
         {"anyOf": [{"required": ["targetWeight"]}, {"required": ["target_weight"]}]},
     ],
     "properties": {
-        "rendererPath": {"type": "string", "minLength": 1},
-        "renderer_path": {"type": "string", "minLength": 1},
+        "rendererPath": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1},
+        "renderer_path": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1},
         "blendshapeName": {"type": "string", "minLength": 1},
         "blendshape_name": {"type": "string", "minLength": 1},
         "targetWeight": {"type": "number", "minimum": 0, "maximum": 100},
@@ -76,7 +77,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "gameObjectPath": {"type": "string", "minLength": 1, "description": "Exact prefab instance root below the bound Avatar."},
-            "mode": {"type": "string", "enum": ["completely", "outermost"], "default": "completely"},
+            "mode": {"type": "string", "enum": ["completely", "outermost"], "default": "completely",
+                     "description": "completely unpacks nested instances too. outermost unpacks only the selected prefab instance."},
         },
     },
     "vrcforge_inspect_unity_editor_dialogs": {
@@ -99,7 +101,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["projectPath"],
-        "properties": {"projectPath": {"type": "string", "minLength": 1}},
+        "properties": {"projectPath": {**_PROJECT_PATH_PROPERTY, "minLength": 1}},
         "description": "when-to-use: inspect one selected project's chat-store integrity before a repair request. when-NOT-to-use: do not read chat content, inspect app-global data, or perform repair. Negative example: do not guess a project path.",
     },
     "vrcforge_read_recent_logs": {
@@ -323,7 +325,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": False,
         "required": ["projectPath", "changes"],
         "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {"type": "string"}, "instruction": {"type": "string", "minLength": 1},
+            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": _AVATAR_PATH_PROPERTY,
+            "instruction": {"type": "string", "minLength": 1, "description": "Requested shader change as natural language. Preserve real line breaks in longer instructions."},
             "inventory": {"type": "object", "additionalProperties": True}, "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
             "lockedMaterials": {"type": "array", "items": {"type": "string"}}, "lockedProperties": {"type": "array", "items": {"type": "string"}},
             "changes": {"type": "array", "minItems": 1, "maxItems": 2000, "items": SHADER_CHANGE_INPUT_SCHEMA}, "historyId": {"type": "string"},
@@ -333,7 +336,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object", "additionalProperties": False,
         "required": ["projectPath", "instruction"],
         "properties": {
-            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {"type": "string"}, "instruction": {"type": "string", "minLength": 1},
+            "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": _AVATAR_PATH_PROPERTY,
+            "instruction": {"type": "string", "minLength": 1, "description": "Requested shader change as natural language. Preserve real line breaks in longer instructions."},
             "inventory": {"type": "object", "additionalProperties": True}, "categoryOverrides": SHADER_CATEGORY_OVERRIDES_SCHEMA,
             "lockedMaterials": {"type": "array", "items": {"type": "string"}}, "lockedProperties": {"type": "array", "items": {"type": "string"}},
         },
@@ -348,8 +352,9 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "copies": {"type": "array", "minItems": 1, "maxItems": 128, "description": "Create-new copies with existing parents only; 512 KiB including sealed evidence. All-or-compensate, unknown changes preserved.",
                 "items": {"type": "object", "additionalProperties": False, "required": ["sourceAssetPath", "destinationAssetPath"], "properties": {
-                    "sourceAssetPath": {"type": "string", "pattern": "^Assets/.+"}, "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+"}}}},
-            "projectPath": _PROJECT_PATH_PROPERTY, "sourceAssetPath": {"type": "string", "pattern": "^Assets/.+"},
+                    "sourceAssetPath": {"type": "string", "pattern": "^Assets/.+", "description": "Existing project-relative Assets/... path with forward slashes."},
+                    "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+", "description": "New project-relative Assets/VRCForgeGenerated/... path with forward slashes."}}}},
+            "projectPath": _PROJECT_PATH_PROPERTY, "sourceAssetPath": {"type": "string", "pattern": "^Assets/.+", "description": "Exact project-relative Assets/... source with forward slashes, copied from asset inspection."},
             "destinationAssetPath": {"type": "string", "pattern": "^Assets/VRCForgeGenerated/.+", "description": "Exact create-new asset path. Missing classified parent folders are listed in preview and created within the approved copy."}, "preview": {"type": "boolean", "const": True}, "overwrite": {"type": "boolean", "const": False},
         },
     },
@@ -371,7 +376,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
             "requirePlayMode": {"type": "boolean", "default": False},
-            "captureMode": {"type": "string", "enum": ["auto", "scene_view", "game_view"], "default": "auto"},
+            "captureMode": {"type": "string", "enum": ["auto", "scene_view", "game_view"], "default": "auto",
+                            "description": "Choose the Unity view whose capture readiness should be checked. auto allows view selection."},
         },
     },
     "vrcforge_get_gameobject": {
@@ -389,7 +395,8 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "scope": {"type": "string", "enum": ["project", "scene", "avatar", "object", "component"], "default": "avatar"},
+            "scope": {"type": "string", "enum": ["project", "scene", "avatar", "object", "component"], "default": "avatar",
+                      "description": "Exact kind of execution target to list."},
             "avatarGlobalObjectId": {"type": "string"},
             "objectGlobalObjectId": {"type": "string"},
             "componentGlobalObjectId": {"type": "string"},
@@ -423,7 +430,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "executionTarget": {**COMPONENT_PROPERTY_TARGET_SCHEMA, "description": "Optional component identity. For queries this is a same-namespace anchor."},
             "scenePath": {"type": "string", "description": "Optional Unity scene asset path (e.g. Assets/Scenes/Main.unity) used when multiple objects share a hierarchy path."},
             "globalObjectId": {"type": "string", "description": "Optional Unity GlobalObjectId selector for unambiguous target resolution."},
-            "gameObjectPath": {"type": "string"},
+            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
             "componentType": {"type": "string"},
             "propertyPath": {"type": "string", "description": "Direct public field/property name. Provide exactly one of this and serializedPropertyPath."},
             "serializedPropertyPath": {"type": "string", "minLength": 1, "description": "Serialized leaf path, including nested fields and Array.data[index] elements; mutually exclusive with propertyPath."},
@@ -437,7 +444,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["projectPath", "gameObjectPath", "componentIndex"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "gameObjectPath": {"type": "string"},
+            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
         },
     },
@@ -517,12 +524,13 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "anyOf": [{"required": ["avatarPath"]}, {"required": ["avatar_path"]}, {"required": ["avatar"]}],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatarPath": {"type": "string", "minLength": 1},
-            "avatar_path": {"type": "string", "minLength": 1},
+            "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
+            "avatar_path": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
             "avatar": {"type": "string", "minLength": 1},
             "adjustments": {"type": "array", "minItems": 1, "items": _BLENDSHAPE_PREVIEW_ITEM,
                             "description": "Exact renderer hierarchy paths and BlendShape names obtained from a scan; weights range from 0 to 100."},
-            "source_mode": {"type": "string", "enum": ["unity_live_export", "configured_export", "custom_export", "mvp_sample"], "default": "unity_live_export"},
+            "source_mode": {"type": "string", "enum": ["unity_live_export", "configured_export", "custom_export", "mvp_sample"],
+                            "default": "unity_live_export", "description": "Exact blendshape input source. Prefer unity_live_export for the bound live Avatar."},
             "mock_execute": {"type": "boolean", "default": False},
             "save_artifacts": {"type": "boolean", "default": True, "description": "Controls workflow artifacts; preview never applies Unity changes."},
             "scope": {"type": ["string", "null"], "description": "Use all for clothing or body shapes; face limits face-oriented workflows."},
@@ -637,7 +645,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root."},
             "avatarPath": {"type": "string", "description": "Exact loaded-scene Avatar Descriptor hierarchy path."},
-            "uploadMode": {"type": "string", "enum": ["create", "update"]},
+            "uploadMode": {"type": "string", "enum": ["create", "update"], "description": "Select a new avatar entry with create or an existing entry with update."},
             "buildType": {"type": "string", "const": "build_and_upload"},
             "platforms": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string", "enum": ["StandaloneWindows64", "Android", "iOS"]}},
             "metadata": {"$ref": "#/$defs/avatarUploadMetadata"},
@@ -655,10 +663,10 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "additionalProperties": False,
                 "required": ["mode"],
                 "properties": {
-                    "mode": {"type": "string", "enum": ["preserve_remote", "replace"]},
+                    "mode": {"type": "string", "enum": ["preserve_remote", "replace"], "description": "Choose to preserve existing remote metadata or replace it with supplied metadata."},
                     "name": {"type": "string", "maxLength": 64},
-                    "description": {"type": "string", "maxLength": 256},
-                    "visibility": {"type": "string", "enum": ["private", "public"]},
+                    "description": {"type": "string", "maxLength": 256, "description": "User-approved avatar description. Preserve intended line breaks."},
+                    "visibility": {"type": "string", "enum": ["private", "public"], "description": "Exact user-approved visibility for the avatar."},
                     "primaryStyle": {"$ref": "#/$defs/avatarStyle"},
                     "secondaryStyle": {"$ref": "#/$defs/avatarStyle"},
                     "contentWarnings": {"type": "array", "maxItems": 5, "uniqueItems": True, "items": {"type": "string", "enum": ["content_sex", "content_adult", "content_violence", "content_gore", "content_horror"]}},
@@ -669,7 +677,11 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "object",
                 "additionalProperties": False,
                 "required": ["mode"],
-                "properties": {"mode": {"type": "string", "enum": ["keep", "replace"]}, "path": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}},
+                "properties": {
+                    "mode": {"type": "string", "enum": ["keep", "replace"], "description": "Keep the existing thumbnail or replace it using path. A new avatar requires replace."},
+                    "path": {"type": "string", "description": "Exact absolute filesystem path to an existing PNG or JPEG thumbnail."},
+                    "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+                },
             },
         },
     },
@@ -678,7 +690,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
         "required": ["projectPath", "jobId"],
         "properties": {
-            "projectPath": {"type": "string"},
+            "projectPath": _PROJECT_PATH_PROPERTY,
             "jobId": {"type": "string", "pattern": "^[0-9a-fA-F]{32}$"},
         },
     },
@@ -687,11 +699,11 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
         "required": ["projectPath", "scenePath", "avatarPath", "gameObjectPath", "componentType", "componentIndex"],
         "properties": {
-            "projectPath": {"type": "string"},
-            "scenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$"},
-            "avatarPath": {"type": "string"},
-            "gameObjectPath": {"type": "string"},
-            "componentType": {"type": "string", "enum": ["UnityEngine.Animations.PositionConstraint", "UnityEngine.Animations.RotationConstraint", "UnityEngine.Animations.ScaleConstraint", "UnityEngine.Animations.ParentConstraint", "UnityEngine.Animations.AimConstraint", "UnityEngine.Animations.LookAtConstraint"]},
+            "projectPath": _PROJECT_PATH_PROPERTY,
+            "scenePath": {"type": "string", "pattern": "^Assets/.*\\.unity$", "description": "Exact project-relative Assets/... .unity scene path with forward slashes."},
+            "avatarPath": _AVATAR_PATH_PROPERTY,
+            "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
+            "componentType": {"type": "string", "enum": ["UnityEngine.Animations.PositionConstraint", "UnityEngine.Animations.RotationConstraint", "UnityEngine.Animations.ScaleConstraint", "UnityEngine.Animations.ParentConstraint", "UnityEngine.Animations.AimConstraint", "UnityEngine.Animations.LookAtConstraint"], "description": "Exact fully qualified Unity constraint component type returned by inspection."},
             "componentIndex": {"type": "integer", "minimum": 0},
         },
     },
@@ -784,7 +796,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                     "additionalProperties": False,
                     "required": ["objectPath", "componentType"],
                     "properties": {
-                        "objectPath": {"type": "string"},
+                        "objectPath": _GAME_OBJECT_PATH_PROPERTY,
                         "componentType": {"type": "string"},
                         "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
                     },
@@ -800,7 +812,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
 }
 
 UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_get_runtime_observation"] = {
-    "type": "object", "properties": {"detailPage": {"type": "integer", "minimum": 0}, "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."}, "stateSelection": {"type": "object", "additionalProperties": False, "required": ["layerName"], "properties": {"layerName": {"type": "string", "minLength": 1, "maxLength": 128}}, "description": "Optional Gateway-only inline projection; raw observation validation still covers every state row."}, "projectPath": {"type": "string"}, "avatarPath": {"type": "string", "minLength": 1}, "jobId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+    "type": "object", "properties": {"detailPage": {"type": "integer", "minimum": 0}, "stateDetail": {"type": "string", "enum": ["resource", "inline"], "default": "resource", "description": "Resource returns state counts and bounded resources/read page URIs; inline preserves full states arrays."}, "stateSelection": {"type": "object", "additionalProperties": False, "required": ["layerName"], "properties": {"layerName": {"type": "string", "minLength": 1, "maxLength": 128}}, "description": "Optional Gateway-only inline projection; raw observation validation still covers every state row."}, "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1}, "jobId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
     "required": ["projectPath", "avatarPath", "jobId"],
 }
 
@@ -1027,7 +1039,7 @@ UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_project_create_plan'] = PROJECT_CREATE_P
 UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_list_user_unity_tools'] = {
     'type': 'object', 'additionalProperties': False, 'required': ['projectPath'],
     'properties': {
-        'projectPath': {'type': 'string'},
+        'projectPath': _PROJECT_PATH_PROPERTY,
         'packageId': {
             'type': 'string',
             'description': 'Optional exact package ID filter copied from a discovered packageId. Omit to list all project packages. Do not use a scope label such as project-scoped, a wildcard, or a tool ID.',
@@ -1100,14 +1112,19 @@ UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_scan_project_index'] = {
 # leaf.  The Gateway makes projectPath mandatory for that boundary and mints
 # the private authorization root; internal runtime calls retain their injected
 # server-owned root.
+_GENERAL_READ_PATH_FORMAT = (
+    "External MCP uses a project-relative path under projectPath. "
+    "Internal Agent calls may use an absolute path within an authorized root, "
+    "or a relative path when exactly one root is authorized. Preserve Windows path separators."
+)
 for _general_read_tool, _general_read_properties in {
     'vrcforge_list_directory': {
-        'path': {'type': 'string', 'description': 'Project-relative directory path; external MCP callers must use a relative path under projectPath.'},
+        'path': {'type': 'string', 'description': 'Directory to list. ' + _GENERAL_READ_PATH_FORMAT},
         'projectPath': {'type': 'string', 'description': 'Absolute existing source workspace root; required for external MCP calls.'},
         'maxDepth': {'type': 'integer'}, 'maxCount': {'type': 'integer'},
     },
     'vrcforge_read_text_file': {
-        'path': {'type': 'string', 'description': 'Authorized UTF-8 text or PDF file path under projectPath.'},
+        'path': {'type': 'string', 'description': 'UTF-8 text or PDF file to read. ' + _GENERAL_READ_PATH_FORMAT},
         'projectPath': {'type': 'string', 'description': 'Absolute existing source workspace root; required for external MCP calls.'},
         'maxBytes': {'type': 'integer', 'minimum': 1, 'maximum': 4194304, 'description': 'Inline file threshold in bytes, default 4194304. Larger files use complete-source validation and paged sanitized text.'}, 'maxOutputChars': {'type': 'integer', 'description': 'Does not truncate source text; model output is paged by the shared result reader.'},
         'textOffset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in sanitized text within the selected line range. Copy nextRequest to continue.'},
@@ -1117,14 +1134,15 @@ for _general_read_tool, _general_read_properties in {
         **PDF_READ_PROPERTIES,
     },
     'vrcforge_find_files': {
-        'path': {'type': 'string', 'description': 'Project-relative directory path under projectPath.'},
+        'path': {'type': 'string', 'description': 'Directory to search for matching filenames. ' + _GENERAL_READ_PATH_FORMAT},
         'projectPath': {'type': 'string', 'description': 'Absolute existing source workspace root; required for external MCP calls.'},
         'pattern': {'type': 'string'}, 'maxDepth': {'type': 'integer'}, 'maxCount': {'type': 'integer'},
     },
     'vrcforge_search_text': {
-        'path': {'type': 'string', 'description': 'Project-relative directory path under projectPath.'},
+        'path': {'type': 'string', 'description': 'Text file or directory to search. ' + _GENERAL_READ_PATH_FORMAT},
         'projectPath': {'type': 'string', 'description': 'Absolute existing source workspace root; required for external MCP calls.'},
-        'query': {'type': 'string'}, 'pattern': {'type': 'string'}, 'maxDepth': {'type': 'integer'},
+        'query': {'type': 'string', 'description': 'Literal text to find. Supply quotes and backslashes as part of the decoded search text.'},
+        'pattern': {'type': 'string'}, 'maxDepth': {'type': 'integer'},
         'maxCount': {'type': 'integer'}, 'maxFileBytes': {'type': 'integer'}, 'caseSensitive': {'type': 'boolean'},
     },
 }.items():
@@ -1153,9 +1171,12 @@ _PROGRESS_ITEM_PROPERTIES = {
     **_PROGRESS_TITLE_FIELDS,
     "progressId": {"type": "string", "minLength": 1, "pattern": r"\S", "description": "Exact ID of the TODO item."},
     "id": {"type": "string", "minLength": 1, "pattern": r"\S", "description": "Compatibility alias for progressId."},
-    "summary": {"type": "string", "description": "Optional progress detail."},
-    "description": {"type": "string", "description": "Compatibility alias for summary."},
-    "status": {"type": "string", "enum": ["pending", "in_progress", "running", "completed", "cancelled", "blocked", "deleted"]},
+    "summary": {"type": "string", "description": "Optional visible progress detail. Use actual line breaks for multiline text."},
+    "description": {"type": "string", "description": "Compatibility alias for summary. Use actual line breaks for multiline text."},
+    "status": {
+        "type": "string", "enum": ["pending", "in_progress", "running", "completed", "cancelled", "blocked", "deleted"],
+        "description": "Use an exact status token. Use in_progress for active work, blocked when it cannot proceed, and completed for verified work.",
+    },
     "order": {"type": "integer", "description": "Display order of the item."},
     "owner": {"type": "string", "description": "Display owner label; does not grant authority."},
     "requirementIds": {

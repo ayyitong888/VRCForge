@@ -9,11 +9,13 @@ from typing import Any, Callable
 
 import yaml
 
+from unity_shared_input_schemas import _PROJECT_PATH_PROPERTY
+
 TOOL_NAME = "vrcforge_inspect_unity_yaml"
 INPUT_SCHEMA = {"type": "object", "additionalProperties": False,
     "required": ["projectPath", "assetPath"], "properties": {
-        "projectPath": {"type": "string"},
-        "assetPath": {"type": "string", "description": "Project-relative scene/prefab/text asset to inspect without loading Unity."},
+        "projectPath": _PROJECT_PATH_PROPERTY,
+        "assetPath": {"type": "string", "description": "Project-relative scene, prefab or text asset path with forward slashes to inspect without loading Unity."},
         "checkExternalReferences": {"type": "boolean", "default": False, "description": "Also look for referenced GUIDs in existing Assets, Packages and Library/PackageCache metadata. Missing GUIDs are unresolved, not proof of corruption."},
     }}
 _HEADER = re.compile(r"^--- !u!([0-9]+) &(-?[0-9]+)(?: stripped)?[ \t]*\r?$", re.MULTILINE)

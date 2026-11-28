@@ -13,7 +13,7 @@ PACKAGE_INSTALL_INPUT_SCHEMA: dict[str, Any] = {
         "packageId": {"type": "string", "description": "VPM package identifier."},
         "package_id": {"type": "string", "description": "Existing alias of packageId; prefer packageId for new calls."},
         "repository": {"type": "string", "description": "Omit to resolve against configured sources. An explicit URL is unsupported."},
-        "preferredManager": {"type": "string", "enum": ["", "vrc-get", "vcc", "alcom"]},
+        "preferredManager": {"type": "string", "enum": ["", "vrc-get", "vcc", "alcom"], "description": "Preferred package manager using its exact listed ID. Omit or use the empty string to let the planner choose."},
         "allowAgentManagedDownload": {"type": "boolean"},
         "includePrerelease": {"type": "boolean"},
         "packageVersion": {"type": "string", "description": "Optional exact semver to install or upgrade to."},

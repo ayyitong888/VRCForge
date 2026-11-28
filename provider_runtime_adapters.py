@@ -77,6 +77,19 @@ class ProviderRuntimeResponse:
 
 
 _TOOL_NAME = "vrcforge_plan_action"
+REPLY_FORMAT_DESCRIPTION = (
+    "User-facing Markdown. Use real line breaks for paragraphs, lists and code blocks. "
+    "Send the Markdown as the JSON string value, with one layer of JSON encoding. "
+    "Preserve intentional backslashes inside paths and code."
+)
+SHELL_COMMAND_FORMAT_DESCRIPTION = (
+    "Exact command or multi-line script in the current executor's syntax. "
+    "Preserve actual line breaks, indentation and quotes in the decoded string. "
+    "Use the process tool to poll an existing session."
+)
+SHELL_CWD_FORMAT_DESCRIPTION = (
+    "Absolute filesystem directory for the command. Omit to use the current workspace root."
+)
 
 
 def shell_poll_arguments(value: object) -> dict[str, Any] | None:
@@ -102,12 +115,15 @@ _TOOL_SCHEMA = {
                 "enum": ["reply", "skill", "shell", "enter_execution", "write"],
             },
             "summary": {"type": "string"},
-            "reply": {"type": "string"},
+            "reply": {"type": "string", "description": REPLY_FORMAT_DESCRIPTION},
             "memory_ids": {"type": "array", "items": {"type": "string"}},
             "skill_tool": {"type": "string"},
             "skill_params": {"type": "object", "additionalProperties": True},
-            "shell_command": {"type": "string", "description": "Required for a host command. Use the advertised process tool to poll an existing session."},
-            "shell_params": {"type": "object", "additionalProperties": True},
+            "shell_command": {"type": "string", "description": SHELL_COMMAND_FORMAT_DESCRIPTION},
+            "shell_params": {
+                "type": "object", "additionalProperties": True,
+                "description": f"Optional host shell options. cwd: {SHELL_CWD_FORMAT_DESCRIPTION}",
+            },
             "write_tool": {"type": "string"},
             "write_params": {"type": "object", "additionalProperties": True},
             "correction_for_action_id": {"type": "string"},

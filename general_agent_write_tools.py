@@ -42,6 +42,28 @@ GENERAL_AGENT_WRITE_TOOLS = tuple(
     for name in GENERAL_AGENT_WRITE_TOOL_NAMES
 )
 
+_HOST_WRITE_PATH = {
+    "type": "string",
+    "description": "Exact absolute filesystem path within the authorized scope. Keep its native separators.",
+}
+_FILE_CONTENT = {
+    "type": "string",
+    "description": "Complete new file text. Preserve the intended line breaks, tabs, quotes and backslashes in the decoded string.",
+}
+GENERAL_AGENT_WRITE_INPUT_PROPERTIES = {
+    TOOL_EDIT_FILE: {"path": _HOST_WRITE_PATH, "content": _FILE_CONTENT},
+    TOOL_WRITE_FILE: {"path": _HOST_WRITE_PATH, "content": _FILE_CONTENT},
+    TOOL_DELETE_PATH: {"path": _HOST_WRITE_PATH},
+    TOOL_MOVE_PATH: {"source": _HOST_WRITE_PATH, "destination": _HOST_WRITE_PATH},
+    TOOL_APPLY_PATCH: {
+        "path": _HOST_WRITE_PATH,
+        "patch": {
+            "type": "string",
+            "description": "Single-file unified diff as multiline text. Preserve actual line breaks, hunk headers and leading spaces.",
+        },
+    },
+}
+
 
 def general_write_manual_approval_reason(tool_name: str, arguments: Mapping[str, Any]) -> str:
     """Keep destructive or existing-file mutations out of Auto Approve."""

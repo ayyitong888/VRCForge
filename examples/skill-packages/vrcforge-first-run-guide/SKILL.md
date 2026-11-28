@@ -70,6 +70,8 @@ Start from the requested outcome in ordinary chat. Discover the project, install
 
 For “connect this project,” start with that project. Call the narrowest status tool for the failing layer, or use `vrcforge_know_yourself` if several layers are unknown. If the user only asked for a diagnosis or a download, stop at that outcome.
 
+Report the connection evidence for the exact project, including readiness when the tool verifies it. A matching Core response verifies contact with the Editor. Describe the App sidebar or its indicator only if you observed it. If the user asks about a display you did not observe, say that the display is unverified.
+
 When Unity is closed, discover `vrcforge_open_unity_project` (internal `unity_open_project`) and open the selected project in its matching Editor. If it is already open or starting, follow that instance through dependency resolution, compilation and the Core handshake. A new project's first import can take time. Use the actual package or compile error to decide whether a repair is needed.
 
 Use `vrcforge_read_installed_skill(name, file)` to read the reference for the task.
