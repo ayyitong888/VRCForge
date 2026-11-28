@@ -127,3 +127,19 @@ def test_budget_pause_reports_source_and_excerpt_counts_without_child_owned_refs
     assert report["evidenceCoverage"]["sourceIncompleteReceipts"] == 9
     assert child_ref not in report["finalReport"]
     assert "selected folder" in report["finalReport"]
+
+
+def test_budget_pause_retains_successful_partial_page_and_projection_coverage():
+    result = {"schema": "vrcforge.tool_result_page.v1", "hasMore": True, "offset": 0,
+              "nextOffset": 2, "summary": "The original package inventory includes " * 60}
+    report = project_child_budget_pause({
+        "plan": {"nextStep": "paused", "reason": "model_turn_budget_exhausted"},
+        "steps": [{"actionId": "first-page", "tool": "vrcforge_read_tool_result",
+                   "outcome": {"status": "truncated"}, "result": result}],
+    }, "Read the complete inventory.")
+    assert report["evidenceCoverage"]["successfulReceipts"] == 1
+    evidence = report["partialEvidence"][0]
+    assert evidence["facts"]["nextOffset"] == 2
+    assert evidence["coverage"]["sourceIncomplete"] is True
+    assert evidence["coverage"]["omittedChars"] > 0
+    assert '"sourceIncomplete":true' in report["finalReport"]

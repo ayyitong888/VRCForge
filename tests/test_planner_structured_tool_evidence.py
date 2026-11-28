@@ -25,7 +25,25 @@ def test_non_vrcforge_namespace_is_omitted_instead_of_exposing_a_path():
         "namespace": "D:/Private/UnityProject",
         "scope": "project",
     }})
-    assert "namespace" not in evidence["data"]["executionTarget"]
+    assert evidence["data"]["executionTarget"] == {"scope": "project"}
+    assert "D:/Private/UnityProject" not in json.dumps(evidence)
+
+
+def test_bounded_projection_keeps_real_empties_and_marks_omitted_values():
+    unavailable_name = "Asset-" + "x" * 2000
+    evidence = project({
+        "rows": [{"name": "First"}, {"name": unavailable_name}, {"name": "Third"}],
+        "emptyObject": {}, "emptyList": [], "unavailableList": [{"name": unavailable_name}] * 7,
+        "warning": "The tool checked every readable entry in the selected folder. " * 20,
+    }, max_chars=1500)
+    assert evidence["data"]["rows"] == [{"name": "First"}]
+    assert evidence["data"]["emptyObject"] == {}
+    assert evidence["data"]["emptyList"] == []
+    assert "unavailableList" not in evidence["data"]
+    assert evidence["data"]["warning"].endswith("…")
+    assert evidence["omittedChars"] > 0
+    assert any(field["jsonPointer"] == "/rows" and field["nextOffset"] == 1
+               for field in evidence["incompleteFields"])
 
 
 def test_runtime_observation_keeps_namespace_identity_and_export_redacts_secrets(tmp_path):

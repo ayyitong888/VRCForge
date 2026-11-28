@@ -22,7 +22,11 @@ const durationTimeline=(seconds)=>[
  e('duration-start-'+seconds,0,'tool_call',{actionId:'duration-'+seconds,tool:'vrcforge_list_directory',status:'started'}),
  {...e('duration-end-'+seconds,seconds,'tool_result',{actionId:'duration-'+seconds,tool:'vrcforge_list_directory',status:'ok'}),sequence:1},
 ];
-const item={id:'history',type:'agent',response:{clientTurnId:'history-turn',plan:{nextStep:'done',reply:'The follow-up inspection completed.'},timeline}};
+const directoryRoot='D:'+String.fromCharCode(92)+'Avatar';
+const directoryFile=directoryRoot+String.fromCharCode(92)+'Material-'.repeat(30)+'.mat';
+const item={id:'history',type:'agent',response:{clientTurnId:'history-turn',plan:{nextStep:'done',reply:'The follow-up inspection completed.'},timeline,
+steps:[{actionId:'a',kind:'tool',result:{path:directoryRoot,totalCount:28,hasMore:true,truncated:true,
+  entries:[{name:'Body material',path:directoryFile,type:'file'}]}}]}};
 const toolListItem=(count)=>({
   id:'tool-list-'+count,type:'agent',response:{clientTurnId:'tool-list-turn-'+count,plan:{nextStep:'done',reply:'Inspection finished.'},
   timeline:Array.from({length:count},(_,i)=>[
@@ -135,6 +139,13 @@ try {
   await toolGroupButton.click();
   assert.equal(await group.locator('button.group\\/run').count(),2,'clicking the tool group reveals individual calls');
   await checkTextHover(group.locator('button.group\\/run').first());
+  await group.locator('button.group\\/run').first().click();
+  const directory = group.locator('[data-directory-tool-result]');
+  assert.match(await directory.innerText(), /1 of 28 entries.*More entries available/);
+  assert.match(await directory.innerText(), /Body material.*File/s);
+  assert.equal(await directory.evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+  assert.equal(await group.locator('[data-chat-tool-diagnostics] pre').isVisible(), false);
+  await group.locator('button.group\\/run').first().click();
   await group.locator('button.group\\/run').last().click();
   await group.locator('[data-chat-tool-diagnostics] summary').click();
   assert.ok((await group.locator('[data-agent-invocation-output-card]').innerText()).includes('Historical read failure'),'exact error detail stays inspectable');

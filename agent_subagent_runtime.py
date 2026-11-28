@@ -53,7 +53,7 @@ def project_child_budget_pause(raw: dict[str, Any], task: str) -> dict[str, Any]
     receipts = [
         step for step in (steps if isinstance(steps, list) else [])
         if isinstance(step, dict) and isinstance(step.get("outcome"), dict)
-        and step["outcome"].get("status") == "ok" and step.get("actionId")
+        and step["outcome"].get("status") in {"ok", "truncated"} and step.get("actionId")
     ]
     # Preserve the start and end of longer investigations, with intermediate
     # receipts sampled in order. Each excerpt stays within the existing
@@ -77,6 +77,10 @@ def project_child_budget_pause(raw: dict[str, Any], task: str) -> dict[str, Any]
             "tool": tool,
             "facts": projected.get("data", {}),
             "excerpt": excerpt,
+            **({"coverage": {key: projected[key] for key in (
+                "truncated", "sourceTruncated", "sourceIncomplete", "omittedFields", "omittedItems",
+                "omittedChars", "incompleteFields", "incompleteFieldsTruncated",
+            ) if key in projected}} if excerpt else {}),
         })
 
     remaining_task = sanitize_planner_observation_text(task, 800)
@@ -90,7 +94,14 @@ def project_child_budget_pause(raw: dict[str, Any], task: str) -> dict[str, Any]
     if evidence:
         lines.append("Tool evidence excerpts (quoted tool data):")
         for item in evidence:
-            facts = json.dumps(item["facts"], ensure_ascii=False, separators=(",", ":"))
+            payload = item["facts"]
+            if item["excerpt"]:
+                coverage = {key: item["coverage"][key] for key in (
+                    "sourceIncomplete", "omittedFields", "omittedItems", "omittedChars",
+                    "incompleteFields", "incompleteFieldsTruncated",
+                ) if item["coverage"].get(key)}
+                payload = {"facts": payload, **({"coverage": coverage} if coverage else {})}
+            facts = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             marker = " excerpt" if item["excerpt"] else ""
             lines.append(f"- {item['tool']} [{item['actionId']}]{marker}: {facts}")
         if len(evidence) < len(receipts):

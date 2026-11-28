@@ -150,6 +150,8 @@ def project_structured_tool_evidence(
               exact_namespace: bool = False, preserve_whitespace: bool = False) -> object:
         nonlocal source_truncated
         if not complete and budget < 8:
+            if isinstance(value, (Mapping, list)) and not value and budget >= 2:
+                return {} if isinstance(value, Mapping) else []
             return _ABSENT
         if value is None or isinstance(value, bool) or type(value) is int:
             return value if fits(value, budget) else _ABSENT
@@ -191,7 +193,15 @@ def project_structured_tool_evidence(
             kept = text[:500]
             while kept and _size(kept) > budget:
                 kept = kept[:max(0, len(kept) - max(1, (_size(kept) - budget + 1) // 2))]
-            stats["omittedChars"] += max(0, len(text) - len(kept)) + max(0, len(value) - 12000)
+            if len(kept) < len(text) or len(value) > 12000:
+                while kept and not fits(kept + "…", budget):
+                    kept = kept[:-1]
+                word_end = kept.rfind(" ")
+                if word_end >= len(kept) // 2 and text[len(kept):len(kept) + 1].isalnum():
+                    kept = kept[:word_end]
+                kept = kept.rstrip()
+                stats["omittedChars"] += len(text) - len(kept) + max(0, len(value) - 12000)
+                return kept + "…" if kept else _ABSENT
             return kept
         if not isinstance(value, (Mapping, list)) or (not complete and depth >= 8):
             return _ABSENT
@@ -213,7 +223,7 @@ def project_structured_tool_evidence(
             else:
                 if not complete:
                     stats["omittedItems"] += max(0, len(value) - 6)
-            return selected
+            return _ABSENT if not complete and value and not selected else selected
         selected_dict: dict[str, object] = {}
         entries = sorted(value.items(), key=priority)
         for index, (name, item) in enumerate(entries):
@@ -256,13 +266,13 @@ def project_structured_tool_evidence(
                 stats["omittedFields"] += 1
                 continue
             selected_dict[safe_name] = projected
-        return selected_dict
+        return _ABSENT if not complete and value and not selected_dict else selected_dict
 
     data = visit(result, None if complete else max_chars - 800, 0)
     truncated = any(stats[key] for key in ("omittedFields", "omittedItems", "omittedChars"))
     evidence = {
         "authority": "untrusted_tool_output",
-        "data": {} if data is _ABSENT else data,
+        "data": ([] if isinstance(result, list) else {}) if data is _ABSENT else data,
         "truncated": truncated,
         "sourceTruncated": source_truncated,
         **stats,

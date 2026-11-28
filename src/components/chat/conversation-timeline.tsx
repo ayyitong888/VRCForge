@@ -37,6 +37,7 @@ import { asOutfitInspectionResult, OutfitInspectionEvidence } from "../subagents
 import { SubAgentStartRow } from "../subagents/sub-agent-start-row";
 import { ChatCaptureResourcePreview, ChatCaptureThumbnail, ChatMarkdown } from "./chat-markdown";
 import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
+import { asDirectoryResult, DirectoryToolResult } from "./directory-tool-result";
 
 export const ToolDiagnosticsContext = createContext(false);
 
@@ -971,7 +972,9 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
   const detailValue = detail ?? invocation.summary;
   const inspection = invocation.label === OUTFIT_INSPECTION_TOOL
     ? asOutfitInspectionResult(detail) : null;
-  const title = invocation.kind === "command"
+  const directory = invocation.label === "vrcforge_list_directory" || invocation.label === "list_directory"
+    ? asDirectoryResult(detail) : null;
+  const title = directory ? i18n.t("agent.timeline.listDirectory") : invocation.kind === "command"
     ? "Shell"
     : invocation.kind === "file_edit"
       ? "File edit"
@@ -990,13 +993,18 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
     >
       <div className="px-2 pb-1 pt-1.5 text-chat-detail leading-5 text-muted-foreground">{title}</div>
       <div className="app-scrollbar max-h-[208px] overflow-auto overscroll-contain px-2 py-2 font-mono text-chat-detail leading-5 text-muted-foreground select-text">
-        <div className="whitespace-pre-wrap break-words">{invocation.label}</div>
+        {!directory || danger ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
         {danger ? (
           <>
             <ToolFailure kind={shellOutput || invocation.kind === "command" ? "shell" : invocation.kind === "file_edit" ? "write" : "skill"}
               diagnostic={detailValue} />
             {shellOutput?.stdout ? <OutputBlock label={i18n.t("shell.output")} value={shellOutput.stdout} /> : null}
             {shellOutput?.stderr ? <OutputBlock label={i18n.t("shell.errorOutput")} value={shellOutput.stderr} danger /> : null}
+          </>
+        ) : directory ? (
+          <>
+            <DirectoryToolResult result={directory} />
+            <ToolDiagnostics value={detail} />
           </>
         ) : inspection ? (
           <div className="mt-3 font-sans">
