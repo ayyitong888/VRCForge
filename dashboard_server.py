@@ -1477,8 +1477,8 @@ DOCTOR_READINESS_REPORT = DoctorReadinessReportService(
         check_skill_registry=lambda: AGENT_GATEWAY.skills.check_skill_registry(),
         list_checkpoints=lambda params: AGENT_GATEWAY.checkpoint_recovery.list_checkpoints(params),
         checkpoint_paths=lambda: (str(AGENT_GATEWAY.checkpoint_log_path), str(AGENT_GATEWAY.checkpoint_store_dir)),
-        package_manager_status=lambda params: PACKAGE_INSTALL_WORKFLOWS.package_manager_status(params),
-        merge_registered_checks=lambda checks: _merge_registered_doctor_checks(checks),
+        package_manager_status=lambda params: PACKAGE_INSTALL_WORKFLOWS.package_manager_status(project_path=params["projectPath"]),
+        merge_registered_checks=lambda checks, health, project_path: _merge_registered_doctor_checks(checks, health, project_path),
         doctor_summary=lambda checks: _doctor_summary(checks),
         doctor_sections=lambda checks: _doctor_sections(checks),
         redact_local_path=lambda value: _redact_local_path(value),
@@ -2757,13 +2757,22 @@ def health_request_has_app_auth(request: Request) -> bool:
     return True
 
 
-def build_full_health_payload() -> dict[str, Any]:
+def build_full_health_payload(project_path: str | None = None) -> dict[str, Any]:
     settings = load_runtime_settings_safely(
         runtime_paths.RUNTIME_SETTINGS_PATH,
         llm_override=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
         loader=load_settings,
     )
-    components = build_health_components(settings)
+    selected_path = DASHBOARD_STATE.selected_project_path if project_path is None else project_path
+    unity_status = CURRENT_UNITY_STATUS if project_path is None else None
+    if not unity_status or normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(selected_path).casefold():
+        unity_status = (
+            UNITY_STATUS.build_unity_status_snapshot(settings, project_root=Path(selected_path)) if selected_path
+            else UNITY_STATUS.build_vrcforge_mcp_core_unavailable_status(
+                None, "No Unity project is selected.", cause_code="unity_project_not_selected",
+            )
+        )
+    components = build_health_components(settings, selected_project_path=selected_path, unity_status_override=unity_status)
     return {
         "ok": not any(component["status"] == "error" for component in components.values()),
         "version": app.version,
@@ -2797,7 +2806,7 @@ def build_full_health_payload() -> dict[str, Any]:
         "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=False),
         "projects": PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
         "logRetentionHours": int(LOG_RETENTION.total_seconds() // 3600),
-        "unityStatus": CURRENT_UNITY_STATUS,
+        "unityStatus": unity_status,
     }
 
 
@@ -8755,9 +8764,9 @@ def read_agent_skill_packages(request: Request) -> dict[str, Any]:
         raise skill_package_error_response(exc) from exc
 
 
-def build_agentic_app_health() -> dict[str, Any]:
+def build_agentic_app_health(project_path: str | None = None) -> dict[str, Any]:
     try:
-        payload = copy.deepcopy(build_full_health_payload())
+        payload = copy.deepcopy(build_full_health_payload() if project_path is None else build_full_health_payload(project_path))
     except Exception as exc:  # noqa: BLE001 - first-run desktop must still open as a normal agent.
         message = str(exc)
         return {
@@ -8842,6 +8851,7 @@ def build_bootstrap_unity_connection_components(unity_status: dict[str, Any] | N
                 "coreVersion": unity_status.get("coreVersion"),
                 "coreVersionMatched": core_version_matched,
                 "readiness": unity_readiness,
+                "vrcForgeToolsCount": (unity_status.get("tools") or {}).get("vrcForgeToolsCount"),
                 "dependencyPreflight": dependency_preflight,
                 "inspectionMode": (unity_status.get("tools") or {}).get("inspectionMode"),
             },
@@ -8862,6 +8872,8 @@ def build_bootstrap_app_health(
     api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
     agent_health = agent_health if agent_health is not None else safe_agent_health()
     unity_status = CURRENT_UNITY_STATUS
+    if unity_status and normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(DASHBOARD_STATE.selected_project_path).casefold():
+        unity_status = None
     projects = PROJECT_SNAPSHOT_SELECTION.bootstrap_project_snapshot_payload() if refresh_projects else PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
     dashboard_index = DASHBOARD_DIR / "index.html"
     components: dict[str, dict[str, Any]] = {
@@ -10385,9 +10397,12 @@ def _detect_security_trusted_signers(context: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_doctor_service_context() -> dict[str, Any]:
-    health = build_agentic_app_health()
-    selected_project = _selected_project_path_from_health(health)
+def build_doctor_service_context(
+    project_path: str | None = None, *, health: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if health is None:
+        health = build_agentic_app_health() if project_path is None else build_agentic_app_health(project_path)
+    selected_project = _selected_project_path_from_health(health) if project_path is None else project_path
     gateway_config = AGENT_GATEWAY.ensure_config()
     server_config = getattr(CURRENT_UVICORN_SERVER, "config", None)
     host = str(getattr(server_config, "host", "127.0.0.1") or "127.0.0.1")
@@ -10489,9 +10504,12 @@ DOCTOR_RULE_COPY: dict[str, tuple[str, str]] = {
 }
 
 
-def _merge_registered_doctor_checks(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _merge_registered_doctor_checks(
+    checks: list[dict[str, Any]], health: dict[str, Any], project_path: str,
+) -> list[dict[str, Any]]:
     merged = {str(check.get("id") or ""): check for check in checks}
-    for detected in app_doctor_service().detect_all():
+    context = build_doctor_service_context(project_path, health=health)
+    for detected in app_doctor_service().detect_all(context):
         check_id = str(detected.get("id") or "")
         status = str(detected.get("status") or "unknown")
         if status == "skipped":
@@ -10526,12 +10544,23 @@ def _merge_registered_doctor_checks(checks: list[dict[str, Any]]) -> list[dict[s
 
 
 @app.get("/api/app/doctor")
-def read_agentic_app_doctor() -> dict[str, Any]:
+def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
+    project_path = projectPath.strip() if projectPath is not None else None
+    if project_path and not Path(project_path).is_absolute():
+        raise runtime_http_error("invalid_project_path", 422, message="An absolute Unity project path is required.")
     try:
-        report = DOCTOR_READINESS_REPORT.build_app_doctor_report()
+        report = (
+            DOCTOR_READINESS_REPORT.build_app_doctor_report() if project_path is None
+            else DOCTOR_READINESS_REPORT.build_app_doctor_report(
+                health=build_agentic_app_health(project_path), project_path=project_path,
+            )
+        )
         report["dataRoot"] = data_root_status_payload()
         try:
-            report["restoreFailureDiagnostics"] = AGENT_GATEWAY.checkpoint_recovery.doctor_restore_diagnostics({"includeResolved": True})
+            diagnostic_params = {"includeResolved": True}
+            if project_path is not None:
+                diagnostic_params["projectRoot"] = project_path
+            report["restoreFailureDiagnostics"] = AGENT_GATEWAY.checkpoint_recovery.doctor_restore_diagnostics(diagnostic_params)
         except Exception:  # noqa: BLE001 - keep the main Doctor report available without raw exception details.
             report["restoreFailureDiagnostics"] = {"ok": False, "error": "Recovery failure diagnostics are unavailable."}
         return report
@@ -10566,8 +10595,8 @@ def read_agentic_app_doctor() -> dict[str, Any]:
             "summary": _doctor_summary(checks),
             "sections": _doctor_sections(checks),
             "selectedUnityEnvironment": {
-                "configured": bool(DASHBOARD_STATE.selected_project_path),
-                "label": _redact_local_path(DASHBOARD_STATE.selected_project_path),
+                "configured": bool(DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
+                "label": _redact_local_path(DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
             },
             "dataRoot": data_root_status_payload(),
             "checks": checks,
@@ -10609,19 +10638,20 @@ async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest)
     )
     try:
         def run_fix() -> dict[str, Any]:
-            project_override = request.project_path.strip()
-            fix_args: tuple[Any, ...] = (
-                (check_id, request.mode, {"selected_project_path": project_override})
-                if project_override and check_id in {"session.storage", "unity.mcp.package", "unity.mcp.bridge", "unity.mcp.instance"}
-                else (check_id, request.mode)
-            )
+            project_override = request.project_path.strip() if request.project_path is not None else None
             if check_id == "app.config":
                 with CONFIG_DOCUMENT_LOCK:
-                    result = app_doctor_service().fix(*fix_args)
+                    result = app_doctor_service().fix(check_id, request.mode)
                     if result.get("status") == "repaired":
                         PROVIDER_CONFIGURATION.reload_from_disk()
                     return result
-            return app_doctor_service().fix(*fix_args)
+            if project_override is not None and check_id in {"session.storage", "unity.mcp.package", "unity.mcp.bridge", "unity.mcp.instance"}:
+                if (project_override and not Path(project_override).is_absolute()) or (not project_override and check_id.startswith("unity.")):
+                    raise DoctorServiceError(422, "An absolute Unity project path is required.")
+                return app_doctor_service().fix(
+                    check_id, request.mode, context_source=lambda: build_doctor_service_context(project_override),
+                )
+            return app_doctor_service().fix(check_id, request.mode)
 
         result = await asyncio.to_thread(run_fix)
     except DoctorServiceError as exc:
@@ -11066,7 +11096,7 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
         removed_chats: list[dict[str, Any]] = []
         kept_chats: list[dict[str, Any]] = []
 
-        def commit() -> None:
+        def commit_locked() -> None:
             nonlocal removal
             index = chat_project_index_path()
             prefs = project_prefs_path()
@@ -11126,6 +11156,17 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
                 if not restore_chat_storage_files(written, {}):
                     raise OSError("Project deletion failed and VRCForge project metadata could not be fully restored.")
                 raise
+            if matches(DASHBOARD_STATE.selected_project_path):
+                DASHBOARD_STATE.selected_project_path = ""
+                DASHBOARD_STATE.unity_instance = ""
+            pending_selection = DASHBOARD_STATE.pending_agent_project_selection
+            if pending_selection and pending_selection[0] == key:
+                DASHBOARD_STATE.pending_agent_project_selection = None
+
+        def commit() -> None:
+            # Selection persistence shares the recycle transaction's rollback window.
+            with _PROJECT_SELECTION_LOCK:
+                commit_locked()
 
         catalogs = PROJECT_CATALOG_REGISTRATIONS.remove_project_from_catalogs(
             project, commit, unregister_only=not recycle_directory,
@@ -11139,9 +11180,6 @@ def recycle_unity_project_sync(path: str, *, unregister_only: bool = False) -> t
             if retained_chats is not None:
                 _prune_recycled_project_chat_vault(removed_chats, [*kept_chats, *retained_chats])
                 sessions = _chat_session_ids(removed_chats) - _chat_session_ids([*kept_chats, *retained_chats])
-        if matches(DASHBOARD_STATE.selected_project_path):
-            DASHBOARD_STATE.selected_project_path = ""
-            DASHBOARD_STATE.unity_instance = ""
     PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
     result = {"ok": True, "path": display, "catalogs": catalogs, "deletionMode": removal.mode,
               "sourceRevisions": source_revisions}

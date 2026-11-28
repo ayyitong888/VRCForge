@@ -96,13 +96,17 @@ export async function fetchWorkspaceDiff(endpoint: string, root = "", includePat
   return requestJson<WorkspaceDiffSummary>(url.toString(), { preferTauriIpc: true });
 }
 
-export async function fetchDoctor(endpoint: string): Promise<DoctorReport> {
+export async function fetchDoctor(endpoint: string, projectPath?: string): Promise<DoctorReport> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<DoctorReport>("fetch_doctor", {
-      request: { timeoutMs: 30000 },
+      request: { projectPath, timeoutMs: 30000 },
     });
   }
-  return requestJson<DoctorReport>(`${endpoint}/api/app/doctor`);
+  const url = new URL(`${endpoint}/api/app/doctor`);
+  if (projectPath !== undefined) {
+    url.searchParams.set("projectPath", projectPath);
+  }
+  return requestJson<DoctorReport>(url.toString());
 }
 
 export async function fixDoctorCheck(

@@ -463,7 +463,9 @@ export default function App() {
   const messageEditSaveInFlightRef = useRef(false);
   const messageEditSnapshotRef = useRef<{ draft: EditingMessageDraft | null; chatId: string; busy: boolean }>({ draft: null, chatId: "", busy: false });
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; text: string } | null>(null);
-  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [doctorSnapshot, setDoctorSnapshot] = useState<{ scope: string; report: DoctorReport } | null>(null);
+  const doctorRequestRef = useRef(0);
+  const doctorScopeRef = useRef("");
   const [loadingDoctor, setLoadingDoctor] = useState(false);
   const [doctorMessage, setDoctorMessage] = useState("");
   const [doctorMessageTone, setDoctorMessageTone] = useState<"ok" | "warn" | "danger">("ok");
@@ -519,7 +521,6 @@ export default function App() {
   const visionConfig = bootstrap?.visionConfig;
   const healthComponents = bootstrap?.health.components ?? {};
   const runtimeConnected = Boolean(bootstrap?.ok);
-  const { healthErrors, healthWarnings, showDoctorPrompt, dismissDoctorPrompt } = useDoctorStartupPrompt(endpoint, runtimeConnected, bootstrap?.health);
   const showStartupUpdate = useCallback((result: AppUpdateResult) => {
     setAppUpdatePrompt({ source: "startup", result });
   }, []);
@@ -684,14 +685,7 @@ export default function App() {
     setError,
     t,
   });
-  const vrcForgeToolsCount = getHealthDetailNumber(healthComponents.vrcForgeUnityTools?.detail, "vrcForgeToolsCount");
-  const vrcForgeToolsReady = isVrcForgeUnityToolsReady(
-    runtimeConnected,
-    healthComponents.vrcForgeUnityTools,
-  );
   const hasStartupIssue = startupIssue.trim().length > 0;
-  const showDoctorStartupPrompt =
-    activeView !== "doctor" && (hasStartupIssue || showDoctorPrompt);
   const unityBoundChat = activeProjectType === "unity";
   const slashCommands = useMemo(() => {
     const list: Array<{ name: string; title: string }> = [
@@ -723,27 +717,6 @@ export default function App() {
   useEffect(() => {
     backendReadyEndpointRef.current = endpoint;
   }, [endpoint]);
-  const composerActions = useMemo<ComposerAction[]>(
-    () => {
-      const actions: ComposerAction[] = [{ id: "attach", label: t("composerAction.attach"), description: t("composerAction.attachDesc") }];
-      if (vrcForgeToolsReady) {
-        actions.push({
-          id: "screenshot",
-          label: t("composerAction.screenshot"),
-          description: t("composerAction.screenshotDesc"),
-        });
-      }
-      if (unityBoundChat || (developerOptionsEnabled && computerUseEnabled)) {
-        actions.push({
-          id: "desktop",
-          label: t("composerAction.desktop"),
-          description: t("composerAction.desktopDesc"),
-        });
-      }
-      return actions;
-    },
-    [computerUseEnabled, developerOptionsEnabled, t, unityBoundChat, vrcForgeToolsReady],
-  );
   const {
     showProjectModal,
     setShowProjectModal,
@@ -964,6 +937,10 @@ export default function App() {
   const workspaceProjectType: ProjectType = workspaceChat
     ? workspaceChat.projectType || (workspaceProjectPath ? "unity" : "general")
     : activeProjectType;
+  const workspaceUnityProjectPath = workspaceProjectType === "unity" ? workspaceProjectPath : "";
+  const doctorScope = JSON.stringify([endpoint, normalizeProjectPathKey(workspaceUnityProjectPath)]);
+  doctorScopeRef.current = doctorScope;
+  const doctorReport = doctorSnapshot?.scope === doctorScope ? doctorSnapshot.report : null;
   useDashboardProjectSelection({
     endpoint,
     runtimeConnected,
@@ -984,8 +961,6 @@ export default function App() {
   const onboardingSelectedProjectReady = Boolean(
     activeProjectPath && projectItems.some((project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath)),
   );
-  const onboardingProjectMatchesBackend = !authoritativeSelectedProjectPath || normalizeProjectPathKey(authoritativeSelectedProjectPath) === normalizeProjectPathKey(activeProjectPath);
-  const onboardingUnityToolsReady = onboardingSelectedProjectReady && onboardingProjectMatchesBackend && vrcForgeToolsReady;
   const newConversationForProject = (projectPath?: string) => newConversation(
     projectPath,
     projectPath ? projectTypeForPath(projectPath) : "general",
@@ -1049,7 +1024,7 @@ export default function App() {
       || (reviewTargetId && conversationScroll.revealItem(reviewTargetId))) setReviewTurnReveal(null);
   }, [activeChatId, activeView, conversationScroll.revealItem, reviewTargetId, reviewTurnReveal]);
   const sessionId = displayChat?.sessionId ?? "";
-  const activeRuntimeProjectPath = displayChat?.projectPath || activeProjectPath;
+  const activeRuntimeProjectPath = workspaceProjectPath;
   const activityOwners = useMemo(() => !activeChat && displayChat
     ? sidebarChats.map((owner) => owner.id === displayChat.id ? displayChat : owner)
     : sidebarChats, [activeChat, displayChat, sidebarChats]);
@@ -1212,7 +1187,6 @@ export default function App() {
     runtimeConnected,
     sessionId,
     activeRuntimeProjectPath,
-    activeProjectPath,
     sending: localActivitySending,
     pendingApprovals,
     setBootstrap,
@@ -1512,7 +1486,6 @@ export default function App() {
     openCheckpoints,
     loadCheckpoints,
     loadInterruptedRecoveries,
-    applyInterruptedRecoveriesSnapshot,
     previewCheckpoint,
     restoreCheckpoint,
     previewRecovery,
@@ -1530,7 +1503,7 @@ export default function App() {
     endpoint,
     runtimeConnected,
     activeView,
-    activeProjectPath,
+    activeProjectPath: workspaceProjectPath,
     setActiveView,
     startRuntime,
     refresh,
@@ -1982,8 +1955,38 @@ export default function App() {
     window.addEventListener("pointercancel", onPointerUp);
   };
   const hasScopedUnityProject = workspaceProjectType === "unity" && Boolean(workspaceProjectPath);
-  const probeSidebarUnity = hasScopedUnityProject && runtimeConnected && rightSidebarVisible && !rightSidebarCollapsed && !subAgentSidebarActive;
-  const scopedUnityReadiness = useScopedUnityReadiness(endpoint, hasScopedUnityProject ? workspaceProjectPath : "", probeSidebarUnity);
+  const probeWorkspaceUnity = hasScopedUnityProject && runtimeConnected
+    && (activeView === "chat" || (rightSidebarVisible && !rightSidebarCollapsed && !subAgentSidebarActive));
+  const scopedUnityReadiness = useScopedUnityReadiness(endpoint, workspaceUnityProjectPath, probeWorkspaceUnity);
+  const workspaceTools = scopedUnityReadiness.components.vrcForgeUnityTools;
+  const vrcForgeToolsCount = getHealthDetailNumber(workspaceTools?.detail, "vrcForgeToolsCount");
+  const vrcForgeToolsReady = isVrcForgeUnityToolsReady(runtimeConnected, workspaceTools);
+  const onboardingUnityToolsReady = onboardingSelectedProjectReady && vrcForgeToolsReady;
+  const composerActions = useMemo<ComposerAction[]>(
+    () => {
+      const actions: ComposerAction[] = [{ id: "attach", label: t("composerAction.attach"), description: t("composerAction.attachDesc") }];
+      if (vrcForgeToolsReady) {
+        actions.push({
+          id: "screenshot",
+          label: t("composerAction.screenshot"),
+          description: t("composerAction.screenshotDesc"),
+        });
+      }
+      if (unityBoundChat || (developerOptionsEnabled && computerUseEnabled)) {
+        actions.push({
+          id: "desktop",
+          label: t("composerAction.desktop"),
+          description: t("composerAction.desktopDesc"),
+        });
+      }
+      return actions;
+    },
+    [computerUseEnabled, developerOptionsEnabled, t, unityBoundChat, vrcForgeToolsReady],
+  );
+  const { healthErrors, healthWarnings, showDoctorPrompt, dismissDoctorPrompt } = useDoctorStartupPrompt(
+    endpoint, runtimeConnected, bootstrap?.health, workspaceUnityProjectPath, scopedUnityReadiness.components,
+  );
+  const showDoctorStartupPrompt = activeView !== "doctor" && (hasStartupIssue || showDoctorPrompt);
   const unboundWorkspace = !workspaceProjectPath && (!activeChatPending || Boolean(workspaceChat));
   const sidebarProjectPath = unboundWorkspace ? authoritativeSelectedProjectPath : workspaceProjectPath;
   const sidebarProjectType = unboundWorkspace && sidebarProjectPath ? "unity" : workspaceProjectType;
@@ -2353,8 +2356,8 @@ export default function App() {
     previousChatRunSendingRef.current = runtimeConnected ? { endpoint, sending: chatRunSending } : null;
     const wasSending = previous?.endpoint === endpoint && previous.sending;
     if (runtimeConnected && chatRunSending !== wasSending) void refreshSilently();
-    if (probeSidebarUnity && wasSending && !chatRunSending) scopedUnityReadiness.refresh();
-  }, [chatRunSending, runtimeConnected, endpoint, probeSidebarUnity, scopedUnityReadiness.refresh]);
+    if (probeWorkspaceUnity && wasSending && !chatRunSending) scopedUnityReadiness.refresh();
+  }, [chatRunSending, runtimeConnected, endpoint, probeWorkspaceUnity, scopedUnityReadiness.refresh]);
 
   useEffect(() => {
     if (!runtimeConnected || !isTauriRuntime() || initialGlobalQuestionFetchRef.current) {
@@ -2463,15 +2466,7 @@ export default function App() {
         notifyPendingAgentQuestions(questions);
         questions.forEach((question) => upsertAgentQuestion(question, true));
       }
-      if (eventType === "agentRecoveries") {
-        const payload = event.payload?.payload as { recoveries?: typeof interruptedRecoveries } | undefined;
-        if (Array.isArray(payload?.recoveries)) {
-          applyInterruptedRecoveriesSnapshot(payload.recoveries);
-        } else {
-          void loadInterruptedRecoveries();
-        }
-      }
-      if (eventType === "unity_status") {
+      if (eventType === "agentRecoveries" || eventType === "unity_status") {
         void loadInterruptedRecoveries();
       }
       if (bootstrapEvents.has(eventType)) {
@@ -2659,7 +2654,7 @@ export default function App() {
     if (activeView === "doctor" && runtimeConnected) {
       void loadDoctor();
     }
-  }, [activeView, runtimeConnected, endpoint, activeProjectPath]);
+  }, [activeView, runtimeConnected, endpoint, workspaceUnityProjectPath]);
 
   function refreshStartupInBackground(target: string, options: { refreshProjects?: boolean } = {}) {
     void refreshStartupWithMetrics(target, options).catch((cause) => {
@@ -3918,7 +3913,7 @@ export default function App() {
     parentChatId = ensureActiveChat(),
   ) {
     const agentName = pickSubAgentName();
-    const projectPath = activeChat?.projectPath || activeProjectPath;
+    const projectPath = workspaceProjectPath;
     const hasPackage = outfitPackagePath.trim().length > 0;
     const role = roleOverride || "llm_readonly";
     const defaultTask =
@@ -4161,7 +4156,7 @@ export default function App() {
       clearSelectionMenu();
       return;
     }
-    const projectPath = activeChat?.projectPath ?? activeProjectPath;
+    const projectPath = workspaceProjectPath;
     const agentName = pickSubAgentName();
     setActiveView("chat");
     clearSelectionMenu();
@@ -4263,7 +4258,7 @@ export default function App() {
   async function openDoctor() {
     setActiveView("doctor");
     setError("");
-    await loadDoctor();
+    if (!runtimeConnected || activeView === "doctor") await loadDoctor();
   }
 
   async function retryStartupOrHealth() {
@@ -4280,6 +4275,8 @@ export default function App() {
   }
 
   async function loadDoctor(target = endpoint) {
+    const request = ++doctorRequestRef.current;
+    const isCurrent = () => doctorScopeRef.current === doctorScope && doctorRequestRef.current === request;
     setLoadingDoctor(true);
     setDoctorMessage("");
     setDoctorMessageTone("ok");
@@ -4292,13 +4289,14 @@ export default function App() {
         }
         targetEndpoint = readyEndpoint;
       }
-      const payload = await fetchDoctor(targetEndpoint);
-      setDoctorReport(payload);
+      const payload = await fetchDoctor(targetEndpoint, workspaceUnityProjectPath);
+      if (!isCurrent()) return;
+      setDoctorSnapshot({ scope: doctorScope, report: payload });
       setStartupIssue("");
     } catch (cause) {
-      setError(actionErrorMessage("appActionError.loadDoctor", cause));
+      if (isCurrent()) setError(actionErrorMessage("appActionError.loadDoctor", cause));
     } finally {
-      setLoadingDoctor(false);
+      if (isCurrent()) setLoadingDoctor(false);
     }
   }
 
@@ -4316,7 +4314,7 @@ export default function App() {
 
   const { fixingCheckId, lastFixResult, fixCheck } = useDoctorFixController({
     endpoint,
-    projectPath: activeProjectPath,
+    projectPath: workspaceUnityProjectPath,
     onRefresh: async (result) => {
       if (result.checkId === "session.storage") {
         await reloadChatStorageState();
@@ -4592,7 +4590,7 @@ export default function App() {
 
           {activeView === "doctor" ? (
             <DoctorWorkspace
-              key={activeProjectPath}
+              key={doctorScope}
               report={doctorReport}
               loading={loadingDoctor}
               message={doctorMessage}
@@ -4604,7 +4602,9 @@ export default function App() {
               resolvingChatStorageConflict={resolvingChatStorageConflict}
               exportingSupportBundle={exportingSupportBundle}
               onRefresh={() => void refreshDoctorAndChatRecovery()}
-              onFix={(checkId, mode) => void fixCheck(checkId, mode)}
+              onFix={(checkId, mode) => {
+                if (doctorReport) void fixCheck(checkId, mode);
+              }}
               onResolveChatConflict={() => {
                 void resolveChatStorageConflict().catch((cause) => {
                   reportChatSaveError(cause);
@@ -4661,16 +4661,17 @@ export default function App() {
               onBlockPackage={blockVskPackage}
               onPreviewPathToSkill={previewCapturedPath}
               onWritePathToSkill={writeCapturedPath}
-              selectedUnityProjectPath={activeProjectType === "unity" ? activeProjectPath : ""}
+              selectedUnityProjectPath={workspaceUnityProjectPath}
               onRefreshApprovals={() => void refreshSilently()}
             />
           ) : activeView === "checkpoints" ? (
             <CheckpointWorkspace
-              key={activeProjectPath}
+              key={workspaceProjectPath}
               checkpoints={checkpoints}
               interruptedRecoveries={interruptedRecoveries}
               adjustmentCheckpoints={adjustmentCheckpoints}
-              selectedProjectPath={activeProjectPath}
+              selectedProjectPath={workspaceProjectPath}
+              canCreateAdjustment={hasScopedUnityProject}
               preview={checkpointPreview}
               recoveryPreview={recoveryPreview}
               adjustmentPreview={adjustmentPreview}
@@ -4681,7 +4682,7 @@ export default function App() {
               message={checkpointMessage}
               recoveryMessage={recoveryMessage}
               adjustmentMessage={adjustmentMessage}
-              onRefresh={() => void loadCheckpoints(endpoint, { force: true })}
+              onRefresh={() => void loadCheckpoints()}
               onManageStorage={() => openSettingsSection("storage")}
               onPreview={previewCheckpoint}
               onRestore={restoreCheckpoint}
@@ -4922,7 +4923,7 @@ export default function App() {
               resourceImageEndpoint={endpoint}
               resourceChatId={activeChatId || undefined}
               runtimeSessionId={sessionId || undefined}
-              resourceProjectPath={activeChat?.projectPath || activeProjectPath || undefined}
+              resourceProjectPath={workspaceProjectPath || undefined}
               projects={projectItems.map((project) => ({
                 key: projectKey(project),
                 name: project.name || shortPath(project.path || ""),

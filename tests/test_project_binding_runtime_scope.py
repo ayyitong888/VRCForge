@@ -16,6 +16,26 @@ def test_optional_unity_read_is_bound_to_runtime_project() -> None:
     assert bound["projectPath"] == r"D:\Projects\A"
 
 
+@pytest.mark.parametrize("supplied", ["", "  ", None])
+def test_empty_unity_path_cannot_fall_back_to_global_selection(supplied) -> None:
+    schema = canonical_unity_read_tool_input_schema("vrcforge_unity_status")
+    bound = bind_runtime_unity_project(schema, {"projectPath": supplied}, r"D:\Projects\A")
+    assert bound["projectPath"] == r"D:\Projects\A"
+
+
+def test_project_root_only_checkpoint_filter_is_bound() -> None:
+    schema = canonical_unity_read_tool_input_schema("vrcforge_list_checkpoints")
+    bound = bind_runtime_unity_project(schema, {"limit": 1}, r"D:\Projects\A")
+    assert bound == {"projectRoot": r"D:\Projects\A", "limit": 1}
+
+
+@pytest.mark.parametrize("alias", ["project_path", "projectRoot", "project_root"])
+def test_explicit_unity_path_alias_cannot_override_the_runtime(alias) -> None:
+    schema = canonical_unity_read_tool_input_schema("vrcforge_package_manager_status")
+    with pytest.raises(AgentGatewayError, match="does not match"):
+        bind_runtime_unity_project(schema, {alias: r"D:\Projects\B"}, r"D:\Projects\A")
+
+
 def test_explicit_unity_project_mismatch_is_rejected() -> None:
     schema = canonical_unity_read_tool_input_schema("vrcforge_scan_fx_animator")
     with pytest.raises(AgentGatewayError, match="does not match"):

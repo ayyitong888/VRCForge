@@ -1491,6 +1491,13 @@ class AgentCheckpointRecoveryService:
         params = params or {}
         include_resolved = bool(params.get("includeResolved") or params.get("include_resolved"))
         recoveries = self._coalesced_apply_recoveries(include_resolved=include_resolved)
+        project_scope = params.get("projectRoot")
+        if project_scope is not None:
+            expected = normalize_filesystem_path(str(project_scope)) if project_scope else ""
+            recoveries = [
+                item for item in recoveries
+                if (normalize_filesystem_path(str(item["projectRoot"])) if item.get("projectRoot") else "") == expected
+            ]
         recovery_id = str(params.get("recoveryId") or params.get("recovery_id") or "").strip()
         if recovery_id:
             recoveries = [item for item in recoveries if str(item.get("id") or "") == recovery_id]

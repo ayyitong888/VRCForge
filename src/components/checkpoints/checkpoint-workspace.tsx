@@ -23,6 +23,7 @@ export function CheckpointWorkspace({
   interruptedRecoveries,
   adjustmentCheckpoints,
   selectedProjectPath,
+  canCreateAdjustment,
   preview,
   recoveryPreview,
   adjustmentPreview,
@@ -53,6 +54,7 @@ export function CheckpointWorkspace({
   interruptedRecoveries: InterruptedApplyRecovery[];
   adjustmentCheckpoints: AdjustmentCheckpoint[];
   selectedProjectPath: string;
+  canCreateAdjustment: boolean;
   preview: AgentCheckpointPreview | null;
   recoveryPreview: InterruptedApplyRecoveryPreview | null;
   adjustmentPreview: AdjustmentCheckpointPreview | null;
@@ -280,7 +282,7 @@ export function CheckpointWorkspace({
                 variant="outline"
                 size="xs"
                 onClick={() => onCreateAdjustment("face")}
-                disabled={Boolean(adjustmentBusyId) || loading}
+                disabled={!canCreateAdjustment || Boolean(adjustmentBusyId) || loading}
               >
                 <Plus className="h-3.5 w-3.5" />
                 {i18n.t("checkpoint.face")}
@@ -290,7 +292,7 @@ export function CheckpointWorkspace({
                 variant="outline"
                 size="xs"
                 onClick={() => onCreateAdjustment("shader")}
-                disabled={Boolean(adjustmentBusyId) || loading}
+                disabled={!canCreateAdjustment || Boolean(adjustmentBusyId) || loading}
               >
                 <Plus className="h-3.5 w-3.5" />
                 {i18n.t("checkpoint.shader")}

@@ -5203,11 +5203,11 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["schema"], "vrcforge.doctor_fix.v1")
-        service.fix.assert_called_once_with(
-            "unity.mcp.package",
-            "safe",
-            {"selected_project_path": r"C:\FixtureProjects\SelectedAvatar"},
-        )
+        self.assertEqual(service.fix.call_args.args, ("unity.mcp.package", "safe"))
+        with patch("dashboard_server.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\SelectedAvatar"}) as build_context:
+            context = service.fix.call_args.kwargs["context_source"]()
+        build_context.assert_called_once_with(r"C:\FixtureProjects\SelectedAvatar")
+        self.assertEqual(context["selected_project_path"], r"C:\FixtureProjects\SelectedAvatar")
 
     def test_generic_doctor_fix_endpoint_emits_terminal_audit_for_service_errors(self) -> None:
         service = Mock()
@@ -5277,11 +5277,11 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
         self.assertEqual(response.status_code, 200)
-        service.fix.assert_called_once_with(
-            "session.storage",
-            "safe",
-            {"selected_project_path": r"C:\FixtureProjects\ActiveAvatar"},
-        )
+        self.assertEqual(service.fix.call_args.args, ("session.storage", "safe"))
+        with patch("dashboard_server.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\ActiveAvatar"}) as build_context:
+            context = service.fix.call_args.kwargs["context_source"]()
+        build_context.assert_called_once_with(r"C:\FixtureProjects\ActiveAvatar")
+        self.assertEqual(context["selected_project_path"], r"C:\FixtureProjects\ActiveAvatar")
 
     def test_doctor_mcp_core_check_is_read_only_and_never_requests_a_package(self) -> None:
         rule = dashboard_server.app_doctor_service().rules["unity.mcp.package"]

@@ -47,7 +47,9 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     selection.write_text(json.dumps({"selectedProjectPath": path}))
     monkeypatch.setattr(server, "chat_project_index_path", lambda: index)
     monkeypatch.setattr(server, "project_prefs_path", lambda: prefs)
-    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(selected_project_path=path, unity_instance="test"))
+    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(
+        selected_project_path=path, unity_instance="test", pending_agent_project_selection=(path.casefold(), 42),
+    ))
     monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
         project_snapshot_payload=lambda **kw: {"projects": [{"path": path, "projectType": "unity"}]},
         schedule_project_snapshot_refresh=lambda **kw: None, selection_path=selection,
@@ -96,6 +98,7 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     assert json.loads(index.read_bytes())["projectPaths"] == [other_path]
     assert [row["path"] for row in json.loads(prefs.read_bytes())["customProjects"]] == [other_path]
     assert json.loads(selection.read_bytes())["selectedProjectPath"] == ""
+    assert server.DASHBOARD_STATE.pending_agent_project_selection is None
     assert list(json.loads(hub.read_bytes())["data"]) == [other_path]
 
 
@@ -169,7 +172,9 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     monkeypatch.setattr(server, "chat_transcripts_path", lambda: transcripts)
     monkeypatch.setattr(server, "project_prefs_path", lambda: prefs)
     monkeypatch.setattr(server, "CHAT_REQUESTED_PROJECT_PATHS", {})
-    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(selected_project_path="", unity_instance=""))
+    monkeypatch.setattr(server, "DASHBOARD_STATE", SimpleNamespace(
+        selected_project_path="", unity_instance="", pending_agent_project_selection=(survivor_path.casefold(), 42),
+    ))
     monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {})
     monkeypatch.setattr(server, "discover_running_unity_projects", lambda: [])
     monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
@@ -203,6 +208,7 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     response = client.post(url, headers=headers, json=body)
     assert response.status_code == 200, response.text
     assert response.json()["deletionMode"] == "unregistered"
+    assert server.DASHBOARD_STATE.pending_agent_project_selection == (survivor_path.casefold(), 42)
     assert response.json()["catalogs"] == (["unityHub"] if residual else [])
     assert [entry["directoryState"] for entry in before if entry["path"] == path] == ["incomplete" if residual else "missing"]
     assert all(entry["path"] != path for entry in server.discover_projects([tmp_path], include_external=True, catalogue_scan=scan))

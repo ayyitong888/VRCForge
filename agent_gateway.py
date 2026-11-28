@@ -634,7 +634,7 @@ def bind_runtime_unity_project(
     bound = dict(arguments)
     root = str(project_root or "").strip()
     properties = ensure_dict(schema.get("properties"))
-    project_keys = _EXTERNAL_PROJECT_PATH_KEYS if child_scope else ("projectPath",)
+    project_keys = _EXTERNAL_PROJECT_PATH_KEYS
     project_key = next((key for key in project_keys if key in properties), "")
     if not project_key:
         return bound
@@ -658,7 +658,7 @@ def bind_runtime_unity_project(
     if child_scope:
         for key in project_keys:
             bound.pop(key, None)
-    bound.setdefault(project_key, root)
+    bound[project_key] = root
     return bound
 
 

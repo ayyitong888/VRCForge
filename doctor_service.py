@@ -150,8 +150,9 @@ class DoctorService:
         rule = self._require_rule(check_id)
         return self._detect_rule(rule, self._resolve_context())
 
-    def detect_all(self) -> list[dict[str, Any]]:
-        context = self._resolve_context()
+    def detect_all(self, context: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+        if context is None:
+            context = self._resolve_context()
         with self._registry_lock:
             rules = tuple(self._rules.values())
         return [self._detect_rule(rule, context) for rule in rules]
@@ -161,6 +162,8 @@ class DoctorService:
         check_id: str,
         mode: str = "safe",
         context_overrides: Mapping[str, Any] | None = None,
+        *,
+        context_source: Callable[[], Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         normalized_mode = str(mode or "").strip().lower()
         if normalized_mode not in DOCTOR_MODES:
@@ -172,7 +175,7 @@ class DoctorService:
 
         lock = self._fix_locks[rule.check_id]
         if not lock.acquire(blocking=False):
-            snapshot = self._detect_rule(rule, self._resolve_context_with_overrides(context_overrides))
+            snapshot = self._detect_rule(rule, self._resolve_context_with_overrides(context_overrides, context_source))
             phases = PhaseLog()
             phases.add("single_flight", "warning", "Another repair for this check is already running.")
             return self._fix_result(
@@ -186,7 +189,7 @@ class DoctorService:
             )
 
         try:
-            context = self._resolve_context_with_overrides(context_overrides)
+            context = self._resolve_context_with_overrides(context_overrides, context_source)
             before = self._detect_rule(rule, context)
             phases = PhaseLog()
             if before["status"] == "ok":
@@ -226,7 +229,7 @@ class DoctorService:
             }:
                 status = "failed"
             changed = bool(raw_outcome.get("changed", False))
-            after = self._detect_rule(rule, self._resolve_context_with_overrides(context_overrides))
+            after = self._detect_rule(rule, self._resolve_context_with_overrides(context_overrides, context_source))
             return self._fix_result(
                 rule=rule,
                 mode=normalized_mode,
@@ -245,8 +248,12 @@ class DoctorService:
             raise DoctorServiceError(500, "Doctor context is unavailable.")
         return value
 
-    def _resolve_context_with_overrides(self, overrides: Mapping[str, Any] | None) -> Mapping[str, Any]:
-        context = self._resolve_context()
+    def _resolve_context_with_overrides(
+        self,
+        overrides: Mapping[str, Any] | None,
+        context_source: Callable[[], Mapping[str, Any]] | None = None,
+    ) -> Mapping[str, Any]:
+        context = context_source() if context_source is not None else self._resolve_context()
         if not overrides:
             return context
         if not isinstance(overrides, Mapping):

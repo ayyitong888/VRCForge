@@ -584,9 +584,11 @@ class PackageInstallWorkflowService:
             },
         }
 
-    def package_manager_status(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def package_manager_status(
+        self, params: dict[str, Any] | None = None, *, project_path: str | None = None,
+    ) -> dict[str, Any]:
         normalized = self._params(params)
-        project_value = self._project_path(normalized)
+        project_value = self._project_path(normalized) if project_path is None else project_path
         project_path = Path(project_value) if project_value else None
         managers = self._ports.locate_managers()
         packages = {

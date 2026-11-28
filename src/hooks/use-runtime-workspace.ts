@@ -39,7 +39,6 @@ type UseRuntimeWorkspaceParams = {
   runtimeConnected: boolean;
   sessionId: string;
   activeRuntimeProjectPath: string;
-  activeProjectPath: string;
   sending: boolean;
   pendingApprovals: number;
   setBootstrap: Dispatch<SetStateAction<AppBootstrap | null>>;
@@ -66,7 +65,6 @@ export function useRuntimeWorkspace({
   runtimeConnected,
   sessionId,
   activeRuntimeProjectPath,
-  activeProjectPath,
   sending,
   pendingApprovals,
   setBootstrap,
@@ -249,13 +247,6 @@ export function useRuntimeWorkspace({
     setUnityRefreshError("");
   }
 
-  useEffect(() => {
-    if (!runtimeConnected) {
-      setWorkspaceDiff(null);
-      setWorkspaceDiffError("");
-    }
-  }, [runtimeConnected, endpoint, activeProjectPath]);
-
   useLayoutEffect(() => {
     // Project/session changes must invalidate the visible runtime projection
     // before the next paint. Otherwise a failed or slow snapshot can leave a
@@ -270,6 +261,10 @@ export function useRuntimeWorkspace({
     };
     runtimeRefreshSeqRef.current += 1;
     clearScopedRuntimeProjection(keepActiveQuestions);
+    setWorkspaceDiff(null);
+    setWorkspaceDiffError("");
+    setLoadingWorkspaceDiff(false);
+    setLoadingWorkspaceDiffPatch(false);
     if (!runtimeConnected) {
       activeDesktopRefreshSeqRef.current += 1;
       setActiveDesktopActions([]);
@@ -311,7 +306,8 @@ export function useRuntimeWorkspace({
   }
 
   async function refreshWorkspaceDiff(showLoading = true, includePatch = workspaceDiffReviewOpen) {
-    if (!runtimeConnected) {
+    const isCurrent = () => runtimeScopeRef.current.token === runtimeScopeToken;
+    if (!runtimeConnected || !isCurrent()) {
       return;
     }
     if (showLoading) {
@@ -321,16 +317,17 @@ export function useRuntimeWorkspace({
       setLoadingWorkspaceDiffPatch(true);
     }
     try {
-      const payload = await fetchWorkspaceDiff(endpoint, activeProjectPath, includePatch);
+      const payload = await fetchWorkspaceDiff(endpoint, activeRuntimeProjectPath, includePatch);
+      if (!isCurrent()) return;
       setWorkspaceDiff(payload);
       setWorkspaceDiffError(payload.ok ? "" : payload.error || t("workspace.diffUnavailable"));
     } catch (cause) {
-      setWorkspaceDiffError(cause instanceof Error ? cause.message : String(cause));
+      if (isCurrent()) setWorkspaceDiffError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      if (showLoading) {
+      if (isCurrent() && showLoading) {
         setLoadingWorkspaceDiff(false);
       }
-      if (includePatch) {
+      if (isCurrent() && includePatch) {
         setLoadingWorkspaceDiffPatch(false);
       }
     }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActiveView } from "../lib/app-view";
+import { normalizeProjectPathKey } from "../lib/project-path";
 import {
   applyAdjustmentCheckpoint,
   createAdjustmentCheckpoint,
@@ -66,8 +67,28 @@ export function useCheckpointWorkspaceController({
   const [adjustmentMessage, setAdjustmentMessage] = useState("");
   const checkpointPreviewCacheRef = useRef(new Map<string, AgentCheckpointPreview>());
   const checkpointPreviewInflightRef = useRef(new Map<string, Promise<AgentCheckpointPreview>>());
-  const checkpointListCacheRef = useRef(new Map<string, AgentCheckpoint[]>());
-  const checkpointLoadInflightRef = useRef(new Map<string, Promise<void>>());
+  const scope = JSON.stringify([endpoint, normalizeProjectPathKey(activeProjectPath)]);
+  const [displayedScope, setDisplayedScope] = useState(scope);
+  const scopeRef = useRef({ key: scope });
+  const checkpointLoadVersion = useRef(0);
+  const recoveryLoadVersion = useRef(0);
+  if (scopeRef.current.key !== scope) scopeRef.current = { key: scope };
+  const requestScope = scopeRef.current;
+  const inScope = () => scopeRef.current === requestScope;
+
+  if (displayedScope !== scope) {
+    setDisplayedScope(scope);
+    setCheckpoints([]);
+    setInterruptedRecoveries([]);
+    setAdjustmentCheckpoints([]);
+    setCheckpointPreview(null);
+    setRecoveryPreview(null);
+    setAdjustmentPreview(null);
+    setLoadingCheckpoints(activeView === "checkpoints" && runtimeConnected);
+    setCheckpointMessage("");
+    setRecoveryMessage("");
+    setAdjustmentMessage("");
+  }
 
   useEffect(() => {
     if (!runtimeConnected || !endpoint) {
@@ -84,21 +105,21 @@ export function useCheckpointWorkspaceController({
 
   function applyInterruptedRecoveriesSnapshot(nextRecoveries: InterruptedApplyRecovery[]) {
     setInterruptedRecoveries(Array.isArray(nextRecoveries) ? nextRecoveries : []);
-    const recoveryId = recoveryPreview?.recovery?.id;
-    if (recoveryId && !nextRecoveries.some((item) => item.id === recoveryId)) {
-      setRecoveryPreview(null);
-    }
+    setRecoveryPreview((current) => current?.recovery?.id && !nextRecoveries.some((item) => item.id === current.recovery?.id) ? null : current);
   }
 
   async function loadInterruptedRecoveries(target = endpoint) {
-    if (!runtimeConnected || !target) {
+    if (!inScope() || !runtimeConnected || !target) {
       return;
     }
+    const version = ++recoveryLoadVersion.current;
     try {
       const payload = await fetchInterruptedApplyRecoveries(target, {
         projectRoot: activeProjectPath || undefined,
       });
-      applyInterruptedRecoveriesSnapshot(payload.recoveries || []);
+      if (inScope() && version === recoveryLoadVersion.current) {
+        applyInterruptedRecoveriesSnapshot(payload.recoveries || []);
+      }
     } catch {
       // Transient recovery-list polling failures stay non-fatal.
     }
@@ -108,19 +129,12 @@ export function useCheckpointWorkspaceController({
     setActiveView("checkpoints");
   }
 
-  async function loadCheckpoints(target = endpoint, options: { force?: boolean } = {}) {
-    const cacheKey = `${target}|${activeProjectPath || "-"}`;
-    const cachedList = checkpointListCacheRef.current.get(cacheKey);
-    if (cachedList && !options.force) {
-      setCheckpoints(cachedList);
-      return;
-    }
-    const pending = checkpointLoadInflightRef.current.get(cacheKey);
-    if (pending && !options.force) {
-      return pending;
-    }
+  async function loadCheckpoints(target = endpoint) {
+    if (!inScope()) return;
+    const version = ++checkpointLoadVersion.current;
+    const isCurrent = () => inScope() && version === checkpointLoadVersion.current;
     setLoadingCheckpoints(true);
-    const work = (async () => {
+    try {
       let targetEndpoint = target;
       if (!runtimeConnected) {
         const readyEndpoint = await startRuntime();
@@ -129,34 +143,26 @@ export function useCheckpointWorkspaceController({
         }
         targetEndpoint = readyEndpoint;
       }
-      const payload = await fetchCheckpoints(targetEndpoint, activeProjectPath || undefined);
-      const nextCheckpoints = payload.checkpoints || [];
-      checkpointListCacheRef.current.set(cacheKey, nextCheckpoints);
-      setCheckpoints(nextCheckpoints);
-      const [recoveryResult, adjustmentResult] = await Promise.allSettled([
-        fetchInterruptedApplyRecoveries(targetEndpoint, { projectRoot: activeProjectPath || undefined }),
+      if (!isCurrent()) return;
+      const [checkpointResult, adjustmentResult] = await Promise.allSettled([
+        fetchCheckpoints(targetEndpoint, activeProjectPath || undefined),
         fetchAdjustmentCheckpoints(targetEndpoint, { projectRoot: activeProjectPath || undefined }),
+        loadInterruptedRecoveries(targetEndpoint),
       ]);
-      const nextRecoveries = recoveryResult.status === "fulfilled" ? recoveryResult.value.recoveries || [] : interruptedRecoveries;
-      const nextAdjustmentCheckpoints = adjustmentResult.status === "fulfilled" ? adjustmentResult.value.checkpoints || [] : adjustmentCheckpoints;
-      setInterruptedRecoveries(nextRecoveries);
-      setAdjustmentCheckpoints(nextAdjustmentCheckpoints);
-      if (checkpointPreview?.checkpoint?.id && !nextCheckpoints.some((item) => item.id === checkpointPreview.checkpoint?.id)) {
-        setCheckpointPreview(null);
+      if (!isCurrent()) return;
+      if (adjustmentResult.status === "fulfilled") {
+        const nextCheckpoints = adjustmentResult.value.checkpoints || [];
+        setAdjustmentCheckpoints(nextCheckpoints);
+        setAdjustmentPreview((current) => current?.adjustmentCheckpoint?.id && !nextCheckpoints.some((item) => item.id === current.adjustmentCheckpoint?.id) ? null : current);
       }
-      const recoveryId = recoveryPreview?.recovery?.id;
-      if (recoveryId && !nextRecoveries.some((item) => item.id === recoveryId)) {
-        setRecoveryPreview(null);
-      }
-      const adjustmentId = adjustmentPreview?.adjustmentCheckpoint?.id;
-      if (adjustmentId && !nextAdjustmentCheckpoints.some((item) => item.id === adjustmentId)) {
-        setAdjustmentPreview(null);
-      }
-    })().catch((cause) => { setError(cause instanceof Error ? cause.message : String(cause)); });
-    checkpointLoadInflightRef.current.set(cacheKey, work);
-    try { await work; } finally {
-      checkpointLoadInflightRef.current.delete(cacheKey);
-      setLoadingCheckpoints(false);
+      if (checkpointResult.status === "rejected") throw checkpointResult.reason;
+      const nextCheckpoints = checkpointResult.value.checkpoints || [];
+      setCheckpoints(nextCheckpoints);
+      setCheckpointPreview((current) => current?.checkpoint?.id && !nextCheckpoints.some((item) => item.id === current.checkpoint?.id) ? null : current);
+    } catch (cause) {
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (isCurrent()) setLoadingCheckpoints(false);
     }
   }
 
@@ -173,6 +179,7 @@ export function useCheckpointWorkspaceController({
       const resolvedPayload = await payload;
       checkpointPreviewCacheRef.current.set(checkpointId, resolvedPayload);
       checkpointPreviewInflightRef.current.delete(checkpointId);
+      if (!inScope()) return;
       setCheckpointPreview(resolvedPayload);
       setRecoveryPreview(null);
       setAdjustmentPreview(null);
@@ -217,6 +224,7 @@ export function useCheckpointWorkspaceController({
     setError("");
     try {
       const payload = await previewInterruptedApplyRecovery(endpoint, recoveryId);
+      if (!inScope()) return;
       setRecoveryPreview(payload);
       setCheckpointPreview(null);
       setAdjustmentPreview(null);
@@ -299,6 +307,7 @@ export function useCheckpointWorkspaceController({
   }
 
   async function createAdjustment(kind: "face" | "shader") {
+    if (!activeProjectPath || !inScope()) return;
     setAdjustmentBusyId(`create:${kind}`);
     setAdjustmentMessage("");
     setError("");
@@ -311,11 +320,13 @@ export function useCheckpointWorkspaceController({
         }
         targetEndpoint = readyEndpoint;
       }
+      if (!inScope()) return;
       const payload = await createAdjustmentCheckpoint(targetEndpoint, {
         kind,
-        projectRoot: activeProjectPath || undefined,
+        projectRoot: activeProjectPath,
         label: kind === "face" ? "Face adjustment" : "Shader adjustment",
       });
+      if (!inScope()) return;
       setAdjustmentMessage(`${kind === "face" ? t("checkpoint.face") : t("checkpoint.shader")} checkpoint created.`);
       setAdjustmentPreview(payload.baseCheckpoint ? { ok: true, checkpoint: payload.baseCheckpoint, adjustmentCheckpoint: payload.checkpoint } : null);
       await loadCheckpoints(targetEndpoint);
@@ -356,6 +367,7 @@ export function useCheckpointWorkspaceController({
     setError("");
     try {
       const payload = await previewAdjustmentCheckpoint(endpoint, checkpointId);
+      if (!inScope()) return;
       setAdjustmentPreview(payload);
       setCheckpointPreview(null);
       setRecoveryPreview(null);
@@ -417,6 +429,7 @@ export function useCheckpointWorkspaceController({
     setError("");
     try {
       const payload = await overwriteAdjustmentCheckpoint(endpoint, checkpointId);
+      if (!inScope()) return;
       setAdjustmentMessage("Adjustment checkpoint overwritten.");
       setAdjustmentPreview(payload.baseCheckpoint ? { ok: true, checkpoint: payload.baseCheckpoint, adjustmentCheckpoint: payload.checkpoint } : null);
       await loadCheckpoints();
@@ -462,7 +475,6 @@ export function useCheckpointWorkspaceController({
     openCheckpoints,
     loadCheckpoints,
     loadInterruptedRecoveries,
-    applyInterruptedRecoveriesSnapshot,
     previewCheckpoint,
     restoreCheckpoint,
     previewRecovery,

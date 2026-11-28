@@ -4,6 +4,7 @@ import ast
 from pathlib import Path
 from dataclasses import replace
 from typing import Any
+from fastapi.testclient import TestClient
 
 import dashboard_server
 from doctor_readiness_report_service import DoctorReadinessReportPorts, DoctorReadinessReportService
@@ -68,7 +69,7 @@ def _ports(*, calls: list[dict[str, Any]]) -> DoctorReadinessReportPorts:
         list_checkpoints=lambda params: calls.append(params) or {"ok": True, "count": 3},
         checkpoint_paths=lambda: (r"C:\state\checkpoints.jsonl", r"C:\state\checkpoints"),
         package_manager_status=lambda params: {"managers": [], "preferredCli": {"name": "vrc-get"}},
-        merge_registered_checks=lambda checks: checks,
+        merge_registered_checks=lambda checks, health, project_path: checks,
         doctor_summary=lambda checks: {
             "okCount": sum(check["status"] == "ok" for check in checks),
             "warningCount": sum(check["status"] == "warning" for check in checks),
@@ -133,6 +134,56 @@ def test_doctor_readiness_service_projects_existing_schema_from_fake_ports() -> 
 
 def test_dashboard_constructs_doctor_report_service_with_frozen_ports() -> None:
     assert isinstance(dashboard_server.DOCTOR_READINESS_REPORT, DoctorReadinessReportService)
+
+
+def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monkeypatch):
+    import dashboard_server as server
+
+    selected = str(tmp_path / "UnityB" / "Avatar")
+    conversation = str(tmp_path / "UnityA" / "Avatar")
+    for project in (Path(selected), Path(conversation)):
+        (project / "Assets" / "VRCForge" / "Editor").mkdir(parents=True)
+        (project / "Packages").mkdir()
+        (project / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
+        (project / "ProjectSettings").mkdir()
+        (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
+
+    monkeypatch.setattr(server.DASHBOARD_STATE, "selected_project_path", selected)
+    monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {
+        "projectPath": selected,
+        "connected": True,
+        "unityInstanceRegistered": True,
+    })
+    valid = server.UNITY_STATUS.build_vrcforge_mcp_core_unavailable_status(
+        Path(conversation), "Core at the conversation project did not answer.",
+    )
+    scoped_projects = []
+
+    def scoped_snapshot(_self, _settings=None, *, project_root=None):
+        scoped_projects.append(project_root)
+        return valid
+
+    monkeypatch.setattr(type(server.UNITY_STATUS), "build_unity_status_snapshot", scoped_snapshot)
+    monkeypatch.setattr(type(server.AGENT_GATEWAY.checkpoint_recovery), "_coalesced_apply_recoveries",
+                        lambda _self, **_kwargs: [
+                            {"id": "different-project", "projectRoot": selected},
+                            {"id": "conversation-project", "projectRoot": conversation},
+                            {"id": "temporary"},
+                        ])
+    client = TestClient(server.app, client=("127.0.0.1", 59999))
+    response = client.get("/api/app/doctor", params={"projectPath": conversation})
+    temporary = client.get("/api/app/doctor", params={"projectPath": ""})
+
+    assert response.status_code == temporary.status_code == 200
+    checks = {check["id"]: check for check in response.json()["checks"]}
+    assert checks["unity.project_root"]["status"] == "ok"
+    assert checks["unity.mcp.bridge"]["status"] == "warning"
+    assert checks["unity.mcp.instance"]["status"] == "warning"
+    assert temporary.json()["selectedUnityEnvironment"]["configured"] is False
+    assert [entry["id"] for entry in response.json()["restoreFailureDiagnostics"]["recoveries"]] == ["conversation-project"]
+    assert [entry["id"] for entry in temporary.json()["restoreFailureDiagnostics"]["recoveries"]] == ["temporary"]
+    assert scoped_projects == [Path(conversation)]
+    assert server.DASHBOARD_STATE.selected_project_path == selected
 
 
 def test_provider_test_uses_configuration_owner_without_claiming_test_success():

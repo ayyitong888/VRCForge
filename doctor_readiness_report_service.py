@@ -41,7 +41,7 @@ class DoctorReadinessReportPorts:
     list_checkpoints: Callable[[dict[str, Any]], dict[str, Any]]
     checkpoint_paths: Callable[[], tuple[str, str]]
     package_manager_status: Callable[[dict[str, Any]], dict[str, Any]]
-    merge_registered_checks: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
+    merge_registered_checks: Callable[[list[dict[str, Any]], dict[str, Any], str], list[dict[str, Any]]]
     doctor_summary: Callable[[list[dict[str, Any]]], dict[str, int]]
     doctor_sections: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
     redact_local_path: Callable[[str], str]
@@ -61,14 +61,17 @@ class DoctorReadinessReportService:
     def __init__(self, ports: DoctorReadinessReportPorts) -> None:
         self._ports = ports
 
-    def build_app_doctor_report(self) -> dict[str, Any]:
-        health = self._ports.build_health()
+    def build_app_doctor_report(
+        self, *, health: dict[str, Any] | None = None, project_path: str | None = None,
+    ) -> dict[str, Any]:
+        if health is None:
+            health = self._ports.build_health()
         components = health.get("components") if isinstance(health.get("components"), dict) else {}
         api_config = self._ports.serialize_api_config()
         agent_health = self._ports.safe_agent_health()
         agent_manifest = self._ports.safe_agent_manifest()
         permission = self._ports.safe_permission_state()
-        selected_project_value = self._ports.selected_project_path_from_health(health)
+        selected_project_value = self._ports.selected_project_path_from_health(health) if project_path is None else project_path
         selected_project = Path(selected_project_value) if selected_project_value else None
 
         checks: list[dict[str, Any]] = [
@@ -234,7 +237,7 @@ class DoctorReadinessReportService:
             {"permission": permission, "writeTargets": len(agent_manifest.get("writeTargets") or [])},
         ))
 
-        checks = self._ports.merge_registered_checks(checks)
+        checks = self._ports.merge_registered_checks(checks, health, selected_project_value)
         summary = self._ports.doctor_summary(checks)
         return {
             "ok": summary["errorCount"] == 0,

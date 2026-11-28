@@ -32,7 +32,7 @@ export function useDoctorFixController({
     try {
       const result = await fixDoctorCheck(endpoint, checkId, {
         mode,
-        projectPath: projectPath || undefined,
+        projectPath,
       });
       setLastFixResult(result);
       await onRefresh(result);

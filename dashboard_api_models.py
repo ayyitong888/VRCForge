@@ -95,7 +95,7 @@ class UnityMcpRepairRequest(BaseModel):
 
 class DoctorFixRequest(BaseModel):
     mode: Literal["safe", "force"] = "safe"
-    project_path: str = Field(default="", alias="projectPath")
+    project_path: str | None = Field(default=None, alias="projectPath")
 
     model_config = {"populate_by_name": True}
 

@@ -37,8 +37,10 @@ const bundle = await build({
       function Fixture() {
         const [snapshot, setSnapshot] = useState({ health: ${JSON.stringify(full)}, tick: 0 });
         window.applyHealth = health => setSnapshot(current => ({ health, tick: current.tick + 1 }));
+        const [workspace, setWorkspace] = useState(null);
+        window.applyWorkspace = setWorkspace;
         const { healthErrors, healthWarnings, showDoctorPrompt, dismissDoctorPrompt } =
-          useDoctorStartupPrompt("http://127.0.0.1", true, snapshot.health);
+          useDoctorStartupPrompt("http://127.0.0.1", true, snapshot.health, workspace?.path, workspace?.components);
         return <main data-tick={snapshot.tick}>
           <WorkspaceHeader activeProjectLabel="Fixture" activeChatTitle="Chat" activeView="chat"
             theme="light" showDoctorStartupPrompt={showDoctorPrompt} hasStartupIssue={false}
@@ -90,6 +92,16 @@ try {
   assert.equal(await banner.count(), 0, "The previous project's verified findings must not cross projects.");
   await applyHealth({ ...full, state: otherProject });
   await banner.waitFor();
+  await page.evaluate(() => window.applyWorkspace({ path: "D:/fixture/Avatar" }));
+  await banner.waitFor({ state: "detached" });
+  await page.evaluate(() => window.applyWorkspace({
+    path: "D:/fixture/Avatar",
+    components: { mcpPackageConfigured: { status: "error", message: "Core absent in this workspace." } },
+  }));
+  await banner.waitFor();
+  assert.match(await banner.textContent(), /1 error/);
+  await page.evaluate(() => window.applyWorkspace({ path: "" }));
+  await banner.waitFor({ state: "detached" });
   console.log("PASS Doctor prompt survives lightweight refresh and Ignore follows unresolved findings in the same project");
 } finally {
   await browser.close();

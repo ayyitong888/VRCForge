@@ -152,6 +152,8 @@ export function useChatSessions({
   const [chatStorageLoadSucceeded, setChatStorageLoadSucceeded] = useState(false);
   const [chatStorageReady, setChatStorageReady] = useState(false);
   const [activeChatId, setActiveChatId] = useState(() => initialChatState.activeChatId);
+  const selectedConversationRef = useRef({ activeChatId, activeProjectPath });
+  selectedConversationRef.current = { activeChatId, activeProjectPath };
   const [chatMenu, setChatMenu] = useState<{ chatId: string; x: number; y: number } | null>(null);
   const [renamingChatId, setRenamingChatId] = useState("");
   const [renameDraft, setRenameDraft] = useState("");
@@ -1291,7 +1293,8 @@ export function useChatSessions({
       setChats(chatsRef.current);
       setCatalog((current) => current?.filter(keep) ?? null);
       setSidebarCacheEntries((current) => current.filter(keep));
-      if (keys.has(normalizeProjectPathKey(activeProjectPath)) || ids.has(activeChatId)) {
+      const selected = selectedConversationRef.current;
+      if (keys.has(normalizeProjectPathKey(selected.activeProjectPath)) || ids.has(selected.activeChatId)) {
         newConversation("", "general");
       }
       await Promise.allSettled([...ids].flatMap((id) => [

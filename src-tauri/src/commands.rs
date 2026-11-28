@@ -1752,11 +1752,14 @@ pub async fn fetch_workspace_diff(
 }
 
 #[tauri::command]
-pub async fn fetch_doctor(request: DesktopTimeoutRequest) -> Result<serde_json::Value, String> {
+pub async fn fetch_doctor(request: DesktopUnityReadinessRequest) -> Result<serde_json::Value, String> {
     blocking_backend_json_request(move || {
+        let suffix = request.project_path.as_deref().map_or_else(String::new, |project_path| {
+            format!("?projectPath={}", percent_encode_query_component(project_path))
+        });
         backend_json_request(
             "GET",
-            "/api/app/doctor".to_string(),
+            format!("/api/app/doctor{suffix}"),
             None,
             request.timeout_ms.or(Some(30_000)),
         )
