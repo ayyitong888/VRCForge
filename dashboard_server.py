@@ -1199,6 +1199,11 @@ class DashboardState:
     unity_host: str = "127.0.0.1"
     unity_port: int = 0
     unity_instance: str = ""
+    project_selection_generation: int = 0
+    pending_agent_project_selection: tuple[str, int] | None = None
+
+
+_PROJECT_SELECTION_LOCK = RLock()
 
 
 @dataclass
@@ -7265,23 +7270,13 @@ def select_project_lifecycle_sync(params: dict[str, Any]) -> dict[str, Any]:
     if not raw_project_path:
         raise AgentGatewayError("projectPath is required.", status_code=400)
 
-    previous_path = str(DASHBOARD_STATE.selected_project_path or "")
     try:
-        selected_path = PROJECT_SNAPSHOT_SELECTION.canonical_selected_project_path(raw_project_path)
-        persisted_path = PROJECT_SNAPSHOT_SELECTION.load_persisted_selected_project_path()
-        changed = not (
-            normalize_path_string(previous_path).casefold() == normalize_path_string(selected_path).casefold()
-            and normalize_path_string(persisted_path).casefold() == normalize_path_string(selected_path).casefold()
-        )
-        if changed:
-            selected_path = PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path(selected_path)
+        selected_path, previous_path, changed = _sync_dashboard_project_selection(raw_project_path)
     except ValueError as exc:
         raise AgentGatewayError(str(exc), status_code=400) from exc
     except OSError as exc:
         raise AgentGatewayError(f"Unable to persist the selected Unity project: {exc}", status_code=500) from exc
 
-    DASHBOARD_STATE.selected_project_path = selected_path
-    DASHBOARD_STATE.unity_instance = Path(selected_path).name
     PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
     return {
         "ok": True,
@@ -7289,12 +7284,28 @@ def select_project_lifecycle_sync(params: dict[str, Any]) -> dict[str, Any]:
         "action": "select_project",
         "projectPath": selected_path,
         "previousProjectPath": previous_path,
-        "unityInstance": DASHBOARD_STATE.unity_instance,
+        "unityInstance": Path(selected_path).name,
         "mutationStarted": changed,
         "committed": True,
         "commitState": "complete",
         "readbackVerified": True,
     }
+
+
+def _sync_dashboard_project_selection(project_path: str) -> tuple[str, str, bool]:
+    with _PROJECT_SELECTION_LOCK:
+        previous_path = DASHBOARD_STATE.selected_project_path
+        selected_path = PROJECT_SNAPSHOT_SELECTION.canonical_selected_project_path(project_path)
+        persisted_path = PROJECT_SNAPSHOT_SELECTION.load_persisted_selected_project_path()
+        selected_key = normalize_path_string(selected_path).casefold()
+        changed = any(normalize_path_string(path).casefold() != selected_key for path in (previous_path, persisted_path))
+        if changed or not selected_path:
+            selected_path = PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path(selected_path)
+        DASHBOARD_STATE.selected_project_path = selected_path
+        DASHBOARD_STATE.unity_instance = Path(selected_path).name if selected_path else ""
+        DASHBOARD_STATE.project_selection_generation += 1
+        DASHBOARD_STATE.pending_agent_project_selection = None
+        return selected_path, previous_path, changed
 
 
 def rollback_project_lifecycle_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -10927,6 +10938,14 @@ async def desktop_create_unity_project(request: Request, body: DesktopCreateProj
     except (ProjectLifecycleError, OSError, ValueError) as exc:
         raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
     project = Path(result["projectPath"])
+    try:
+        selected, _, _ = await asyncio.to_thread(_sync_dashboard_project_selection, str(project))
+        result["appProjectSelection"] = {"status": "confirmed", "projectPath": selected}
+    except (OSError, ValueError) as exc:
+        result["appProjectSelection"] = {"status": "failed", "code": "project_selection_sync_failed"}
+        await emit_log_async("warn", "project", "Created project selection could not be synchronized.", {
+            "projectPath": str(project), "error": str(exc),
+        })
     result["catalogs"] = await asyncio.to_thread(register_desktop_project_managers, project)
     result.pop("managerRegistration", None)
     await emit_log_async("info", "project", "Unity project created.", {
@@ -11196,21 +11215,11 @@ async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -
 async def update_state(request: DashboardStateRequest) -> dict[str, Any]:
     if request.project_path is not None:
         try:
-            selected_project_path = await asyncio.to_thread(
-                PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path,
-                request.project_path,
-            )
+            await asyncio.to_thread(_sync_dashboard_project_selection, request.project_path)
         except ValueError as exc:
             raise runtime_http_error("config_request_failed", 400, exc) from exc
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Unable to persist the selected Unity project: {exc}") from exc
-        DASHBOARD_STATE.selected_project_path = selected_project_path
-        if request.unity_instance is None or not request.unity_instance.strip():
-            DASHBOARD_STATE.unity_instance = (
-                Path(DASHBOARD_STATE.selected_project_path).name
-                if DASHBOARD_STATE.selected_project_path
-                else ""
-            )
 
     DASHBOARD_STATE.settings_path = resolve_local_path(request.settings_path)
 
@@ -12185,6 +12194,14 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def agent_core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    receipt = core_upgrade_status_sync(params)
+    if receipt.get("ready") is True and receipt.get("handshakeVerified") is True:
+        core = receipt.get("runtimeCoreInfo") or {}
+        _confirm_agent_project_selection(receipt, core.get("processId"))
+    return receipt
+
+
 def install_verified_unity_core_sync(params: dict[str, Any]) -> dict[str, Any]:
     """Install one package-verified Core tree with a retained project backup."""
 
@@ -12440,10 +12457,9 @@ def open_unity_project_sync(params: dict[str, Any], *, select_in_app: bool = Fal
                 )
         if select_in_app:
             try:
-                DASHBOARD_STATE.selected_project_path = PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path(project_path)
+                _sync_dashboard_project_selection(project_path)
             except OSError as exc:
                 raise AgentGatewayError(f"Unable to persist the selected Unity project: {exc}", status_code=500) from exc
-            DASHBOARD_STATE.unity_instance = root.name
         from core_upgrade_readiness import editor_process_receipt
         if running is not None:
             return editor_process_receipt({
@@ -12458,6 +12474,55 @@ def open_unity_project_sync(params: dict[str, Any], *, select_in_app: bool = Fal
             "ok": True, "status": "launched", "projectPath": project_path,
             "unityEditorPath": str(editor_path), "processId": int(process.pid),
         })
+
+
+def open_agent_unity_project_sync(params: dict[str, Any]) -> dict[str, Any]:
+    with _PROJECT_SELECTION_LOCK:
+        DASHBOARD_STATE.project_selection_generation += 1
+        generation = DASHBOARD_STATE.project_selection_generation
+        DASHBOARD_STATE.pending_agent_project_selection = None
+    receipt = open_unity_project_sync(params)
+    process_id = receipt.get("processId")
+    if receipt.get("ok") is True and type(process_id) is int and process_id > 0:
+        project_key = normalize_path_string(receipt["projectPath"]).casefold()
+        with _PROJECT_SELECTION_LOCK:
+            if generation == DASHBOARD_STATE.project_selection_generation:
+                DASHBOARD_STATE.pending_agent_project_selection = (project_key, process_id)
+    return receipt
+
+
+def _confirm_agent_project_selection(receipt: dict[str, Any], process_id: Any) -> None:
+    project_path = str(receipt.get("projectPath") or "")
+    if not project_path or type(process_id) is not int or process_id <= 0:
+        return
+    project_key = normalize_path_string(project_path).casefold()
+    with _PROJECT_SELECTION_LOCK:
+        if DASHBOARD_STATE.pending_agent_project_selection != (project_key, process_id):
+            return
+        try:
+            selected, _, changed = _sync_dashboard_project_selection(project_path)
+        except (OSError, ValueError) as exc:
+            receipt["appProjectSelection"] = {"status": "failed", "code": "project_selection_sync_failed"}
+            emit_log("warn", "project", "Connected project selection could not be synchronized.", {
+                "projectPath": project_path, "error": str(exc),
+            })
+            return
+        receipt["appProjectSelection"] = {"status": "confirmed", "projectPath": selected}
+    if changed:
+        PROJECT_SNAPSHOT_SELECTION.schedule_project_snapshot_refresh(force=True)
+        EVENT_BUS.broadcast_from_sync("state", serialize_dashboard_state())
+
+
+def agent_unity_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    status = UNITY_STATUS.build_unity_status_snapshot(settings)
+    scoped = any(str((params or {}).get(key) or "").strip() for key in (
+        "projectPath", "project_path", "projectRoot", "project_root",
+    ))
+    if scoped and status.get("connected") is True and status.get("selectedInstanceMatched") is True:
+        instance = status.get("activeInstance") or {}
+        _confirm_agent_project_selection(status, instance.get("processId"))
+    return status
 
 
 @app.post("/api/projects/open")
@@ -29468,7 +29533,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_unity_status",
         "Read Unity MCP bridge status.",
         "read/debug",
-        lambda params: UNITY_STATUS.build_unity_status_snapshot(load_dashboard_settings(build_agent_connection_request(params))),
+        agent_unity_status_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool(
@@ -29784,7 +29849,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_core_upgrade_status",
         "When to use: check Core connectivity after opening the matching Editor, or verify compilation after a Core installation. For an existing installation, omit installedAt and use the live Core read in the ready receipt. After installing or updating Core, use projectPath and installedAt from the install receipt. To date compilation evidence after an AssetDatabase refresh, pass the refresh time as refreshedAt. If compileSnapshotAfterRefresh is null, the receipt does not establish whether that refresh was followed by a compilation. When NOT to use: do not reinstall or restart the Editor solely because a reload is pending. Negative example: do not check Core startup again before ordinary scene edits when the current connection already works.",
         "read/debug",
-        core_upgrade_status_sync,
+        agent_core_upgrade_status_sync,
         await_observation=await_core_upgrade_snapshot,
         write=False,
     )
@@ -30033,9 +30098,9 @@ def register_agent_gateway_tools() -> None:
     )
     register_write_handler(
         "vrcforge_open_unity_project",
-        "When-to-use: open the exact existing Unity project in its matching installed Editor for a requested connection, dependency resolution or project launch. Reuses a running instance for that project. A launched or already_open receipt identifies the Editor process; use Core status for compilation and connection. When-NOT-to-use: do not switch scenes, restart an editor or install an SDK with this tool. Negative example: do not launch Unity for a read-only inventory.",
+        "When-to-use: open the exact existing Unity project in its matching installed Editor for a requested connection, dependency resolution or project launch. Reuses a running instance for that project. A launched or already_open receipt identifies the Editor process; use Core status for compilation and connection. A subsequent authenticated Core status for that exact process synchronizes the selected App project. When-NOT-to-use: do not switch scenes, restart an editor or install an SDK with this tool. Negative example: do not launch Unity for a read-only inventory.",
         "low",
-        open_unity_project_sync,
+        open_agent_unity_project_sync,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(

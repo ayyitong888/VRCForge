@@ -16,11 +16,12 @@ const bundle = await build({
       import { useDashboardProjectSelection } from "./src/hooks/use-dashboard-project-selection";
 
       function Fixture() {
+        const restored = new URLSearchParams(window.location.search).has("restored");
         const [projectPath, setProjectPath] = useState("/fixture/original");
-        const [confirmedProjectPath, setConfirmedProjectPath] = useState("/fixture/original");
+        const [confirmedProjectPath, setConfirmedProjectPath] = useState(restored ? "" : "/fixture/original");
         const [projectType, setProjectType] = useState("unity");
-        const [activeChatId, setActiveChatId] = useState("");
-        const [runtimeConnected, setRuntimeConnected] = useState(true);
+        const [activeChatId, setActiveChatId] = useState(restored ? "chat-1" : "");
+        const [runtimeConnected, setRuntimeConnected] = useState(!restored);
         const [navigations, setNavigations] = useState([]);
         useEffect(() => {
           const onSelected = (event) => setConfirmedProjectPath(event.detail);
@@ -45,9 +46,11 @@ const bundle = await build({
           <button id="external-c" onClick={() => window.dispatchEvent(new CustomEvent("fixture-runtime-selected", { detail: "/fixture/external" }))}>external</button>
           <button id="pick-a" onClick={() => setProjectPath("/fixture/a")}>A</button>
           <button id="pick-b" onClick={() => setProjectPath("/fixture/b")}>B</button>
+          <button id="pick-original" onClick={() => setProjectPath("/fixture/original")}>original</button>
           <button id="disconnect" onClick={() => setRuntimeConnected(false)}>disconnect</button>
           <button id="connect" onClick={() => setRuntimeConnected(true)}>connect</button>
           <button id="existing-chat" onClick={() => setActiveChatId("chat-1")}>existing chat</button>
+          <button id="same-project-chat" onClick={() => setActiveChatId("chat-2")}>same project, another chat</button>
           <button id="general" onClick={() => setProjectType("general")}>general</button>
           <button id="clear-project" onClick={() => setProjectPath("")}>clear project</button>
           <pre id="state">{JSON.stringify({ projectPath, confirmedProjectPath, projectType, activeChatId, runtimeConnected, navigations })}</pre>
@@ -100,9 +103,9 @@ try {
   browser = await chromium.launch({ channel: "msedge", headless: true });
 
   const readState = async (page) => JSON.parse(await page.locator("#state").textContent());
-  const openFixture = async () => {
+  const openFixture = async (query = "") => {
     const page = await browser.newPage();
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.goto(`http://127.0.0.1:${server.address().port}/${query}`);
     await page.locator("#state").waitFor();
     return page;
   };
@@ -115,6 +118,31 @@ try {
     assert.equal(state.projectPath, "/fixture/external");
     assert.deepEqual(state.navigations, ["/fixture/external"]);
     assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), []);
+    await page.close();
+  }
+
+  {
+    const page = await openFixture("?restored");
+    assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), []);
+    await page.locator("#connect").click();
+    await page.waitForFunction(() => JSON.parse(document.querySelector("#state").textContent).confirmedProjectPath === "/fixture/original", undefined, { timeout: 3000 });
+    assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), ["/fixture/original"]);
+    await page.close();
+  }
+
+  {
+    const page = await openFixture();
+    await page.locator("#existing-chat").click();
+    await page.locator("#external-c").click();
+    await page.waitForFunction(() => JSON.parse(document.querySelector("#state").textContent).confirmedProjectPath === "/fixture/external");
+    assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), []);
+    await page.locator("#same-project-chat").click();
+    await page.waitForFunction(() => JSON.parse(document.querySelector("#state").textContent).confirmedProjectPath === "/fixture/original", undefined, { timeout: 3000 });
+    const state = await readState(page);
+    assert.equal(state.activeChatId, "chat-2");
+    assert.equal(state.projectPath, "/fixture/original");
+    assert.deepEqual(state.navigations, []);
+    assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), ["/fixture/original"]);
     await page.close();
   }
 
@@ -173,7 +201,39 @@ try {
     await page.close();
   }
 
-  console.log("PASS: external confirmed changes navigate only blank Unity tasks; own stale A acknowledgements cannot override B.");
+  {
+    const page = await openFixture();
+    await page.locator("#pick-a").click();
+    await page.waitForFunction(() => Boolean(window.__resolveFixtureA));
+    await page.locator("#pick-original").click();
+    await page.evaluate(() => window.__resolveFixtureA());
+    await page.waitForFunction(() => window.__fixtureSelectionCalls.length === 2
+      && JSON.parse(document.querySelector("#state").textContent).confirmedProjectPath === "/fixture/original", undefined, { timeout: 3000 });
+    const state = await readState(page);
+    assert.equal(state.projectPath, "/fixture/original");
+    assert.equal(state.confirmedProjectPath, "/fixture/original");
+    assert.deepEqual(state.navigations, []);
+    assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), ["/fixture/a", "/fixture/original"]);
+    await page.close();
+  }
+
+  {
+    const page = await openFixture();
+    await page.locator("#pick-a").click();
+    await page.waitForFunction(() => Boolean(window.__resolveFixtureA));
+    await page.locator("#external-c").click();
+    await page.waitForFunction(() => JSON.parse(document.querySelector("#state").textContent).projectPath === "/fixture/external");
+    await page.evaluate(() => window.__resolveFixtureA());
+    await page.waitForFunction(() => window.__fixtureSelectionCalls.length === 2
+      && JSON.parse(document.querySelector("#state").textContent).confirmedProjectPath === "/fixture/external", undefined, { timeout: 3000 });
+    const state = await readState(page);
+    assert.equal(state.projectPath, "/fixture/external");
+    assert.deepEqual(state.navigations, ["/fixture/external"]);
+    assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), ["/fixture/a", "/fixture/external"]);
+    await page.close();
+  }
+
+  console.log("PASS: restored and switched Unity chats synchronize their exact project; external choices and stale acknowledgements respect the visible conversation.");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

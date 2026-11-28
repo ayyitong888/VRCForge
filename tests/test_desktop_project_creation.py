@@ -3,6 +3,7 @@ import hmac
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 import dashboard_server as server
 import project_manager_registration as managers
 from project_lifecycle_service import ProjectLifecycleError, ProjectLifecycleService
+from project_snapshot_selection_service import ProjectSnapshotSelectionService
 
 
 def _avatar_template(root: Path) -> Path:
@@ -22,7 +24,21 @@ def _avatar_template(root: Path) -> Path:
     return template
 
 
-def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monkeypatch):
+@pytest.fixture
+def project_selection(tmp_path, monkeypatch):
+    service = ProjectSnapshotSelectionService(
+        server.PROJECT_SNAPSHOT_SELECTION._ports,
+        cache_path=tmp_path / "project-cache.json",
+        selection_path=tmp_path / "selected-project.json",
+        selection_schema=server.PROJECT_SNAPSHOT_SELECTION.selection_schema,
+    )
+    monkeypatch.setattr(server, "DASHBOARD_STATE", server.DashboardState(settings_path=server.DASHBOARD_STATE.settings_path))
+    monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", service)
+    monkeypatch.setattr(ProjectSnapshotSelectionService, "schedule_project_snapshot_refresh", lambda *_args, **_kwargs: None)
+    return service
+
+
+def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monkeypatch, project_selection):
     template = _avatar_template(tmp_path / "templates")
     prefs = tmp_path / "prefs.json"
     monkeypatch.setattr(server, "PROJECT_LIFECYCLES", ProjectLifecycleService(
@@ -68,6 +84,11 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
         "hiddenPaths": [old_path, str(other)],
     }
     prefs.write_text(json.dumps(old_prefs), encoding="utf-8")
+    project_selection.selection_path.write_text(json.dumps({
+        "schema": project_selection.selection_schema,
+        "selectedProjectPath": project.as_posix(),
+    }), encoding="utf-8")
+    assert project_selection.load_persisted_selected_project_path() == ""
     headers = desktop_headers("POST", create)
     assert client.post(create, headers=auth, json=body).status_code == 403
     assert client.post(create, headers=headers, json={**body, "name": "other/escape"}).status_code == 409
@@ -78,6 +99,9 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     assert Path(result["projectPath"]) == project
     assert result["catalogs"] == [{"catalog": "alcom", "status": "manual_required"}]
     assert result["registeredInVRCForge"] and result["readbackVerified"]
+    assert result["appProjectSelection"] == {"status": "confirmed", "projectPath": project.as_posix()}
+    assert project_selection.load_persisted_selected_project_path() == project.as_posix()
+    assert server.DASHBOARD_STATE.selected_project_path == project.as_posix()
     saved = json.loads(prefs.read_text(encoding="utf-8"))
     assert saved == {**old_prefs, "customProjects": [old_prefs["customProjects"][0], {"path": str(project), "projectType": "unity"}], "hiddenPaths": [str(other)]}
     marker_path = project / ".vrcforge" / "project-creation.json"
@@ -92,6 +116,69 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     retry_result = client.post(retry, headers=retry_headers, json={"projectPath": str(project)}).json()
     assert retry_result["catalogs"] == [{"catalog": "alcom", "status": "registered"}]
     assert registered == [project, project]
+
+
+@pytest.mark.parametrize("read_tool", ["vrcforge_core_upgrade_status", "vrcforge_unity_status"])
+def test_agent_launch_and_scoped_core_read_select_only_the_verified_editor(
+    tmp_path, monkeypatch, project_selection, read_tool,
+):
+    target = _avatar_template(tmp_path / "target").as_posix()
+    other = _avatar_template(tmp_path / "other").as_posix()
+    pid = 3705
+    observed = {"pid": pid, "connected": True}
+    synced_states = []
+    monkeypatch.setattr(server.EVENT_BUS, "broadcast_from_sync", lambda event, state: synced_states.append((event, state)))
+    monkeypatch.setattr(server, "open_unity_project_sync", lambda args: {
+        "ok": True, "projectPath": args["projectPath"], "status": "launched", "processId": pid,
+    })
+    monkeypatch.setattr(server, "core_upgrade_status_sync", lambda args: {
+        "projectPath": args["projectPath"], "ready": observed["connected"],
+        "handshakeVerified": observed["connected"], "runtimeCoreInfo": {"processId": observed["pid"]},
+    })
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda request: request)
+    monkeypatch.setattr(server, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda request: {
+        "projectPath": request.project_path or target, "connected": observed["connected"],
+        "selectedInstanceMatched": observed["connected"], "activeInstance": {"processId": observed["pid"]},
+    }))
+    open_editor = server.AGENT_GATEWAY._write_handlers["vrcforge_open_unity_project"].handler
+    read_scoped = server.AGENT_GATEWAY._tools[read_tool].handler
+
+    assert "appProjectSelection" not in read_scoped({"projectPath": target})
+    assert open_editor({"projectPath": target})["status"] == "launched"
+    if read_tool == "vrcforge_unity_status":
+        assert "appProjectSelection" not in read_scoped({})
+    assert "appProjectSelection" not in read_scoped({"projectPath": other})
+    observed["connected"] = False
+    assert "appProjectSelection" not in read_scoped({"projectPath": target})
+    observed.update(connected=True, pid=pid + 1)
+    assert "appProjectSelection" not in read_scoped({"projectPath": target})
+    assert project_selection.load_persisted_selected_project_path() == ""
+    assert server.DASHBOARD_STATE.selected_project_path == ""
+
+    observed["pid"] = pid
+    assert read_scoped({"projectPath": target})["appProjectSelection"] == {"status": "confirmed", "projectPath": target}
+    assert project_selection.load_persisted_selected_project_path() == target
+    assert server.DASHBOARD_STATE.selected_project_path == target
+    assert [(event, state["selectedProjectPath"]) for event, state in synced_states] == [("state", target)]
+
+    open_editor({"projectPath": target})
+    server.select_project_lifecycle_sync({"projectPath": other})
+    assert "appProjectSelection" not in read_scoped({"projectPath": target})
+    assert project_selection.load_persisted_selected_project_path() == other
+    assert server.DASHBOARD_STATE.selected_project_path == other
+
+    open_editor({"projectPath": target})
+    with monkeypatch.context() as denied:
+        def fail_write(*_args):
+            raise OSError("Simulated selection write failure")
+
+        denied.setattr(ProjectSnapshotSelectionService, "persist_selected_project_path", fail_write)
+        failure = read_scoped({"projectPath": target})
+        assert failure.get("ready", failure.get("connected")) is True
+        assert failure["appProjectSelection"] == {"status": "failed", "code": "project_selection_sync_failed"}
+        assert project_selection.load_persisted_selected_project_path() == other
+        assert server.DASHBOARD_STATE.selected_project_path == other
+    assert read_scoped({"projectPath": target})["appProjectSelection"]["status"] == "confirmed"
 
 
 def test_desktop_template_options_only_folds_identical_trees(tmp_path):

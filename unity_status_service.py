@@ -257,6 +257,9 @@ class UnityStatusService:
                 "cliSelectorStable": True,
                 "cliInstanceId": "project-scoped",
             }
+            process_id = core_info.get("processId")
+            if type(process_id) is int and process_id > 0:
+                active_instance["processId"] = process_id
             status = {
                 "connected": True,
                 "executionReady": True,

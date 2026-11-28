@@ -31,7 +31,7 @@ export function useDashboardProjectSelection({
   const pendingSelectionPathsRef = useRef(new Map<string, number>());
   const selfSelectedProjectPathsRef = useRef(new Set<string>());
   const pendingUserSelectionPathRef = useRef<string | null>(null);
-  const previousProjectPathRef = useRef(projectPath);
+  const previousWorkspaceRef = useRef({ projectPath, projectType, activeChatId: "", runtimeConnected: false });
   const previousConfirmedProjectPathRef = useRef("");
   const onConfirmedProjectPathRef = useRef(onConfirmedProjectPath);
   onConfirmedProjectPathRef.current = onConfirmedProjectPath;
@@ -39,15 +39,23 @@ export function useDashboardProjectSelection({
   useEffect(() => {
     const normalizedProjectPath = normalizeProjectPathKey(projectPath);
     const normalizedConfirmedProjectPath = normalizeProjectPathKey(confirmedProjectPath);
-    const projectPathChanged = normalizeProjectPathKey(previousProjectPathRef.current) !== normalizedProjectPath;
+    const previousWorkspace = previousWorkspaceRef.current;
+    const projectPathChanged = normalizeProjectPathKey(previousWorkspace.projectPath) !== normalizedProjectPath;
+    const enteredProjectChat = Boolean(activeChatId)
+      && (previousWorkspace.activeChatId !== activeChatId || previousWorkspace.projectType !== projectType);
+    const restoredProject = runtimeConnected && !previousWorkspace.runtimeConnected && !normalizedConfirmedProjectPath;
+    const unityWorkspace = projectType === "unity" && Boolean(normalizedProjectPath);
+    const selectionRequested = unityWorkspace && (projectPathChanged || enteredProjectChat || restoredProject);
     const confirmedProjectPathChanged = normalizeProjectPathKey(previousConfirmedProjectPathRef.current) !== normalizedConfirmedProjectPath;
-    previousProjectPathRef.current = projectPath;
+    previousWorkspaceRef.current = { projectPath, projectType, activeChatId, runtimeConnected };
     previousConfirmedProjectPathRef.current = confirmedProjectPath;
 
-    if (normalizedConfirmedProjectPath === normalizedProjectPath) {
+    // An older queued selection can still change a currently matching backend selection.
+    const competingWrite = [...pendingSelectionPathsRef.current.keys()].some((path) => path !== normalizedProjectPath);
+    if (normalizedConfirmedProjectPath === normalizedProjectPath && !competingWrite) {
       pendingUserSelectionPathRef.current = null;
       selfSelectedProjectPathsRef.current.delete(normalizedConfirmedProjectPath);
-    } else if (projectPathChanged && normalizedProjectPath) {
+    } else if (selectionRequested) {
       pendingUserSelectionPathRef.current = normalizedProjectPath;
     }
     if (
@@ -55,37 +63,33 @@ export function useDashboardProjectSelection({
       && normalizedConfirmedProjectPath
       && normalizedConfirmedProjectPath !== normalizedProjectPath
     ) {
-      pendingUserSelectionPathRef.current = null;
       const selfSelected = pendingSelectionPathsRef.current.has(normalizedConfirmedProjectPath)
         || selfSelectedProjectPathsRef.current.has(normalizedConfirmedProjectPath);
       if (selfSelected) {
         pendingSelectionPathsRef.current.delete(normalizedConfirmedProjectPath);
         selfSelectedProjectPathsRef.current.delete(normalizedConfirmedProjectPath);
+      } else if (!activeChatId || !selectionRequested) {
+        pendingUserSelectionPathRef.current = null;
+        selectionSequenceRef.current += 1;
+        if (!activeChatId && unityWorkspace) {
+          onConfirmedProjectPathRef.current?.(confirmedProjectPath.trim());
+        }
         return;
       }
+    }
+    if (!unityWorkspace) {
+      pendingUserSelectionPathRef.current = null;
       selectionSequenceRef.current += 1;
-      if (!activeChatId && projectType === "unity" && projectPath.trim()) {
-        onConfirmedProjectPathRef.current?.(confirmedProjectPath.trim());
-      }
       return;
     }
-    const pendingUserSelection = pendingUserSelectionPathRef.current === normalizedProjectPath;
-    if (
-      (!projectPathChanged && !pendingUserSelection)
-      || !runtimeConnected
-      || projectType !== "unity"
-      || !projectPath.trim()
-      || normalizedConfirmedProjectPath === normalizedProjectPath
-    ) {
+    if (!runtimeConnected || pendingUserSelectionPathRef.current !== normalizedProjectPath) {
       return;
     }
 
     const sequence = selectionSequenceRef.current + 1;
     selectionSequenceRef.current = sequence;
     const selectedProjectPathKey = normalizedProjectPath;
-    if (pendingUserSelectionPathRef.current === selectedProjectPathKey) {
-      pendingUserSelectionPathRef.current = null;
-    }
+    pendingUserSelectionPathRef.current = null;
     pendingSelectionPathsRef.current.set(selectedProjectPathKey, sequence);
     let active = true;
     const selection = selectionQueueRef.current
