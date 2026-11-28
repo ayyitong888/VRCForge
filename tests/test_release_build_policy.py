@@ -306,7 +306,7 @@ def test_release_build_runs_unity_csharp_syntax_gate_before_building_payload() -
     assert '[int]$Matches["major"] -ge 8' in resolver
 
 
-def test_unity_csharp_syntax_gate_rejects_invalid_source(tmp_path: Path) -> None:
+def test_unity_csharp_syntax_gate_rejects_invalid_source(tmp_path: Path, installed_tools_appdata: Path) -> None:
     def has_net8_sdk(candidate: str) -> bool:
         output = subprocess.run(
             [candidate, "--list-sdks"],
@@ -320,10 +320,10 @@ def test_unity_csharp_syntax_gate_rejects_invalid_source(tmp_path: Path) -> None
             if (version := line.strip().split(" ", 1)[0])
         )
 
-    candidates = [shutil.which("dotnet")]
-    local_app_data = os.environ.get("LOCALAPPDATA", "")
-    if local_app_data:
-        candidates.append(str(Path(local_app_data) / "Microsoft" / "dotnet" / "dotnet.exe"))
+    candidates = [
+        shutil.which("dotnet"),
+        str(installed_tools_appdata / "Microsoft" / "dotnet" / "dotnet.exe"),
+    ]
     dotnet = next(
         (
             candidate

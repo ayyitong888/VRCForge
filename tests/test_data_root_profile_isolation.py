@@ -1,12 +1,92 @@
 """Run the production startup migration without starting the application."""
 import ast
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import data_root_migration
 import vrcforge_runtime_paths as runtime_paths
+
+
+def test_pytest_isolates_inherited_dashboard_profile_before_collection(tmp_path):
+    inherited = tmp_path / "inherited-profile"
+    config = inherited / "config"
+    config.mkdir(parents=True)
+    selection = config / "selected-project.json"
+    sentinel = b"existing selection must survive untouched"
+    selection.write_bytes(sentinel)
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    shutil.copyfile(Path(__file__).with_name("conftest.py"), suite / "conftest.py")
+    probe = suite / "test_profile.py"
+    probe.write_text(
+        """
+import os
+from pathlib import Path
+
+import dashboard_server as server
+import vrcforge_runtime_paths as paths
+from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
+
+inherited = Path(os.environ["VRCFORGE_TEST_INHERITED_PROFILE"])
+selection = server.PROJECT_SNAPSHOT_SELECTION.selection_path
+assert not selection.is_relative_to(inherited)
+
+def test_dashboard_profile_is_isolated(tmp_path):
+    runtime = paths.USER_DATA_DIR.parent
+    for path in (selection, server.CONFIG_PATH, server.LOG_DIR, server.ARTIFACTS_DIR):
+        assert path.is_relative_to(runtime)
+    assert Path(os.environ["LOCALAPPDATA"]).is_relative_to(runtime)
+    assert Path(os.environ["APPDATA"]).is_relative_to(runtime)
+    assert Path(os.environ["CODEX_HOME"]).is_relative_to(runtime)
+    assert Path(os.environ["DSH_HOME"]).is_relative_to(runtime)
+    assert os.environ["VRCFORGE_AGENT_BASE_URL"] != "http://127.0.0.1:8757"
+    assert "VRCFORGE_AGENT_TOKEN" not in os.environ
+    bridge = VRCForgeBridge(base_url=os.environ["VRCFORGE_AGENT_BASE_URL"],
+                            config_path=None, timeout_seconds=1, start_runtime=False)
+    assert bridge.resolve_config_path() == server.AGENT_GATEWAY_CONFIG_PATH
+
+    project = tmp_path / "UnityProject"
+    for name in ("Assets", "Packages", "ProjectSettings"):
+        (project / name).mkdir(parents=True)
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text(
+        "m_EditorVersion: 2022.3.22f1"
+    )
+    assert server.PROJECT_SNAPSHOT_SELECTION.persist_selected_project_path(project)
+    assert selection.is_file()
+""",
+        encoding="utf-8",
+    )
+    env = os.environ | {
+        "VRCFORGE_TEST_INHERITED_PROFILE": str(inherited),
+        "LOCALAPPDATA": str(inherited),
+        "APPDATA": str(inherited),
+        "VRCFORGE_USER_DATA_DIR": str(inherited),
+        "VRCFORGE_CONFIG_DIR": str(config),
+        "VRCFORGE_CONFIG_PATH": str(config / "config.json"),
+        "VRCFORGE_DATA_DIR": str(inherited / "data"),
+        "VRCFORGE_LOG_DIR": str(inherited / "logs"),
+        "VRCFORGE_ARTIFACTS_DIR": str(inherited / "artifacts"),
+        "VRCFORGE_AGENT_BASE_URL": "http://127.0.0.1:8757",
+        "VRCFORGE_AGENT_TOKEN": "synthetic-host-token",
+    }
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", str(probe)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert selection.read_bytes() == sentinel
 
 
 def startup_migration():

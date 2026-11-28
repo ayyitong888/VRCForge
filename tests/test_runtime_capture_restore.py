@@ -1,6 +1,9 @@
 import copy
 import json
 import os
+import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from threading import RLock
 from types import SimpleNamespace
@@ -71,13 +74,23 @@ def test_sparse_terminal_does_not_attach_omitted_capture_to_reused_action():
     assert "captures" not in _terminal_continuation(source)["timeline"][1]["payload"]
 
 
-def test_original_persisted_capture_restore_and_image_authorization(monkeypatch):
+def test_original_persisted_capture_restore_and_image_authorization(monkeypatch, tmp_path):
     root = os.environ.get('VRCFORGE_CAPTURE_RUNTIME_PROFILE')
     chat_path = os.environ.get('VRCFORGE_CAPTURE_CHAT_REPLAY')
     if not root or not chat_path:
         pytest.skip('optional original persistent ledger and registry readback')
     audit = Path(root) / 'artifacts/dashboard/agent_gateway'
-    instance = ledger(audit / 'runtime-runs.jsonl')
+    ledger_path = tmp_path / 'runtime-runs.jsonl'
+    shutil.copyfile(audit / ledger_path.name, ledger_path)
+    instance = ledger(ledger_path)
+    registry_dir = tmp_path / 'mcp-resources'
+    registry_dir.mkdir()
+    database = registry_dir / 'registry-v2.sqlite3'
+    source = (audit / registry_dir.name / database.name).resolve().as_uri()
+    # Read operations acquire a registry lock and can initialize schema.
+    with closing(sqlite3.connect(source + '?mode=ro', uri=True)) as original:
+        with closing(sqlite3.connect(database)) as snapshot:
+            original.backup(snapshot)
     chats = json.loads(Path(chat_path).read_text(encoding='utf-8'))['chats']
     chat = next(chat for chat in chats if chat['id'] == 'chat-fe96541de57a43efa2ed424b17530f31')
     client = 'turn-7087ed919aef4ff68ef78370a912ef1c'
@@ -87,7 +100,7 @@ def test_original_persisted_capture_restore_and_image_authorization(monkeypatch)
             for capture in event.get('payload', {}).get('captures', [])}
     assert len(uris) == 12
     assert 'scene-capture-preview' not in json.dumps(response)
-    registry = McpResourceRegistry(audit / 'mcp-resources')
+    registry = McpResourceRegistry(registry_dir)
     import dashboard_server as server
     monkeypatch.setattr(server, 'AGENT_GATEWAY', SimpleNamespace(_mcp_resources=registry, runtime_runs=instance))
     monkeypatch.setattr(server, '_load_handoff_chat', lambda chat_id, scope: chat

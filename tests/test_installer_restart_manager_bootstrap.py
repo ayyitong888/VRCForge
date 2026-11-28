@@ -11,7 +11,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_restart_manager_add_type_ignores_nsis_system_dll_collision(tmp_path: Path) -> None:
+def test_restart_manager_add_type_ignores_nsis_system_dll_collision(
+    tmp_path: Path, installed_tools_appdata: Path
+) -> None:
     helper = (ROOT / "installer/VRCForge_WebPayload.ps1").read_text(encoding="utf-8")
 
     assert "$restartManagerReferences = @([object].Assembly.Location)" in helper
@@ -28,7 +30,7 @@ def test_restart_manager_add_type_ignores_nsis_system_dll_collision(tmp_path: Pa
     collision_dir = tmp_path / "nsis-plugin-dir"
     collision_dir.mkdir()
     nsis_plugins = list(
-        (Path(os.environ["LOCALAPPDATA"]) / "Programs/NSIS").glob(
+        (installed_tools_appdata / "Programs/NSIS").glob(
             "nsis-*/Plugins/x86-unicode/System.dll"
         )
     )
