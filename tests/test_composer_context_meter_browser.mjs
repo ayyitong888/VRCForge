@@ -11,7 +11,7 @@ const fixture = await build({
     import { buildContextUsageFromRuntime } from "./src/lib/conversation-utils";
     import i18n, { initializeI18n, setLocale } from "./src/i18n";
 
-    const sample = { exact: true, peakInputTokens: 59628, model: "fixture-model", provider: "fixture" };
+    const sample = { exact: true, peakInputTokens: 133280, model: "fixture-model", provider: "fixture" };
     function Fixture() {
       const [mode, setMode] = useState("empty");
       const [question, setQuestion] = useState(false);
@@ -41,37 +41,43 @@ const browser = await chromium.launch({ headless: true, channel: process.env.VRC
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
-  await page.setContent('<main id="root"></main>');
+  await page.setContent('<style>[data-context-meter]{display:flex;width:32px;height:32px}</style><main id="root"></main>');
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.locator("form textarea").waitFor();
   const meter = page.locator("[data-context-meter]");
-  const displayed = (value) => meter.getByText(value, { exact: true });
   const click = (name) => page.getByRole("button", { name, exact: true }).click();
 
   assert.equal(await meter.isVisible(), true, "a new conversation always displays the context ring");
   assert.equal(await meter.getAttribute("data-context-percent"), "unknown");
-  assert.equal(await displayed("0%").count(), 0);
+  assert.equal(await meter.textContent(), "");
 
   await click("capacity only");
   assert.equal(await meter.isVisible(), true);
-  assert.equal(await displayed("0%").count(), 0, "known capacity alone is not usage");
+  assert.equal(await meter.textContent(), "", "known capacity alone is not usage");
 
   await click("measured");
-  assert.equal(await displayed("22%").isVisible(), true);
-  assert.match(await meter.getAttribute("aria-label"), /Used 59,628, total 272,000/);
+  assert.equal(await meter.textContent(), "", "measured usage stays ring-only");
+  assert.equal(await meter.getAttribute("data-context-percent"), "49");
+  assert.equal(await meter.locator("[data-context-value]").getAttribute("stroke-dasharray"), "49 100");
+  assert.match(await meter.getAttribute("aria-label"), /49% used/);
+  await meter.hover();
+  const popup = page.getByRole("tooltip").filter({ hasText: "Context window" });
+  await popup.waitFor();
+  assert.match(await popup.innerText(), /49% used/);
+  assert.match(await popup.innerText(), /Used 133,280, total 272,000/);
 
   await click("question mode");
-  assert.equal(await displayed("22%").isVisible(), true, "question mode shows the same usage");
+  assert.equal(await meter.textContent(), "", "question mode stays ring-only");
+  assert.equal(await meter.getAttribute("data-context-percent"), "49", "question mode shows the same usage");
 
   await click("unknown capacity");
   assert.equal(await meter.getAttribute("data-context-percent"), "unknown");
-  assert.equal(await displayed("59,628").isVisible(), true, "known usage is shown even without a percentage");
+  assert.equal(await meter.textContent(), "", "unknown capacity stays ring-only");
 
   await click("new model");
   assert.equal(await meter.isVisible(), true);
-  assert.equal(await displayed("59,628").count(), 0, "usage from another model is not reused");
-  assert.equal(await displayed("22%").count(), 0);
-  console.log("PASS Composer keeps the ring visible and displays only reported usage values");
+  assert.equal(await meter.getAttribute("data-context-percent"), "unknown", "usage from another model is not reused");
+  console.log("PASS Composer keeps an always-visible ring with tooltip-only usage details");
 } finally {
   await browser.close();
 }

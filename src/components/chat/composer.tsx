@@ -664,7 +664,6 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
   const knownRatio = usage?.limitKnown && (measured || estimated);
   const progress = knownRatio ? Math.min(1, Math.max(0, usage.ratio)) * 100 : 0;
   const percent = Math.round(progress);
-  const reportedValue = measured ? (knownRatio ? `${percent}%` : formatCount(usage.used)) : "";
   const usageTone = !knownRatio ? "unknown" : percent >= 90 ? "high" : percent >= 60 ? "medium" : "low";
   let tooltipTitle;
   if (estimated) {
@@ -693,7 +692,7 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
   const accessibleLabel = [tooltipTitle, tooltipDetail, cacheDetail].filter(Boolean).join("\n");
   return (
     <div
-      className={cn("flex h-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", reportedValue ? "gap-1 px-1" : "w-8", className)}
+      className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
       tabIndex={0}
       aria-label={accessibleLabel}
       data-app-tooltip={accessibleLabel}
@@ -715,7 +714,6 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
             strokeDasharray={`${progress} 100`} strokeLinecap="round" transform="rotate(-90 10 10)" data-context-value />
         ) : null}
       </svg>
-      {reportedValue ? <span aria-hidden="true" className="text-xs tabular-nums text-muted-foreground">{reportedValue}</span> : null}
     </div>
   );
 }
