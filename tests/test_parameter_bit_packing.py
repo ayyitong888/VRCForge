@@ -403,6 +403,7 @@ def apply_payload(
     approved_arguments: dict | None = None,
     *,
     version: str = "1.1334.0",
+    baseline: dict | None = None,
 ) -> dict:
     args = (
         deepcopy(approved_arguments)
@@ -410,6 +411,10 @@ def apply_payload(
         else approved(version=version)[0]
     )
     preview = preview_payload(args["expectedProjectPath"], version=version)
+    disk = baseline if baseline is not None else preview
+    generated = disk["generated"]
+    auxiliary = disk["auxiliaryGenerated"]
+    managed = disk["output"]
     safe = [f"SafeToggle{i:03d}" for i in range(20)]
     proof = behavior_proof()
     output_evidence = behavior_evidence(output=True)
@@ -496,18 +501,18 @@ def apply_payload(
             "root": bitpack.GENERATED_ROOT,
             "stagingRoot": bitpack.STAGING_ROOT,
             "stagingRemoved": True,
-            "rootExistsBefore": args["expectedGeneratedRootExistsBefore"],
-            "rootExistsAfter": args["expectedGeneratedRootExistsBefore"],
-            "treeDigestBefore": preview["generated"]["treeDigestBefore"],
-            "contentDigestBefore": preview["generated"]["contentDigestBefore"],
-            "entryCountBefore": args["expectedGeneratedEntryCountBefore"],
-            "byteCountBefore": args["expectedGeneratedByteCountBefore"],
+            "rootExistsBefore": generated["exists"],
+            "rootExistsAfter": generated["exists"],
+            "treeDigestBefore": generated["treeDigestBefore"],
+            "contentDigestBefore": generated["contentDigestBefore"],
+            "entryCountBefore": generated["entryCountBefore"],
+            "byteCountBefore": generated["byteCountBefore"],
             "treeDigestAfter": "1" * 64,
-            "contentDigestAfter": preview["generated"]["contentDigestBefore"],
-            "entryCountAfter": args["expectedGeneratedEntryCountBefore"],
-            "byteCountAfter": args["expectedGeneratedByteCountBefore"],
+            "contentDigestAfter": generated["contentDigestBefore"],
+            "entryCountAfter": generated["entryCountBefore"],
+            "byteCountAfter": generated["byteCountBefore"],
             "addedEntryCount": 0,
-            "modifiedEntryCount": args["expectedGeneratedEntryCountBefore"],
+            "modifiedEntryCount": generated["entryCountBefore"],
             "removedEntryCount": 0,
             "targetResidue": False,
             "deltaDigest": "a" * 64,
@@ -522,42 +527,30 @@ def apply_payload(
         "auxiliaryGenerated": {
             "root": bitpack.AUXILIARY_GENERATED_ROOT,
             "packageRoot": bitpack.AUXILIARY_PACKAGE_ROOT,
-            "packageRootIdentityDigestBefore": preview["auxiliaryGenerated"][
-                "packageRootIdentityDigestBefore"
-            ],
-            "packageRootIdentityDigestAfter": preview["auxiliaryGenerated"][
-                "packageRootIdentityDigestBefore"
-            ],
-            "packageManifestDigestBefore": preview["auxiliaryGenerated"][
-                "packageManifestDigestBefore"
-            ],
-            "packageManifestDigestAfter": preview["auxiliaryGenerated"][
-                "packageManifestDigestBefore"
-            ],
-            "packageManifestIdentityDigestBefore": preview["auxiliaryGenerated"][
-                "packageManifestIdentityDigestBefore"
-            ],
-            "packageManifestIdentityDigestAfter": preview["auxiliaryGenerated"][
-                "packageManifestIdentityDigestBefore"
-            ],
-            "rootExistsBefore": args["expectedAuxiliaryRootExistsBefore"],
-            "rootExistsAfter": args["expectedAuxiliaryRootExistsBefore"],
-            "treeDigestBefore": preview["auxiliaryGenerated"]["treeDigestBefore"],
-            "treeDigestAfter": preview["auxiliaryGenerated"]["treeDigestBefore"],
-            "contentDigestBefore": preview["auxiliaryGenerated"]["contentDigestBefore"],
-            "contentDigestAfter": preview["auxiliaryGenerated"]["contentDigestBefore"],
-            "entryCountBefore": args["expectedAuxiliaryEntryCountBefore"],
-            "entryCountAfter": args["expectedAuxiliaryEntryCountBefore"],
-            "byteCountBefore": args["expectedAuxiliaryByteCountBefore"],
-            "byteCountAfter": args["expectedAuxiliaryByteCountBefore"],
+            "packageRootIdentityDigestBefore": auxiliary["packageRootIdentityDigestBefore"],
+            "packageRootIdentityDigestAfter": auxiliary["packageRootIdentityDigestBefore"],
+            "packageManifestDigestBefore": auxiliary["packageManifestDigestBefore"],
+            "packageManifestDigestAfter": auxiliary["packageManifestDigestBefore"],
+            "packageManifestIdentityDigestBefore": auxiliary["packageManifestIdentityDigestBefore"],
+            "packageManifestIdentityDigestAfter": auxiliary["packageManifestIdentityDigestBefore"],
+            "rootExistsBefore": auxiliary["rootExistsBefore"],
+            "rootExistsAfter": auxiliary["rootExistsBefore"],
+            "treeDigestBefore": auxiliary["treeDigestBefore"],
+            "treeDigestAfter": auxiliary["treeDigestBefore"],
+            "contentDigestBefore": auxiliary["contentDigestBefore"],
+            "contentDigestAfter": auxiliary["contentDigestBefore"],
+            "entryCountBefore": auxiliary["entryCountBefore"],
+            "entryCountAfter": auxiliary["entryCountBefore"],
+            "byteCountBefore": auxiliary["byteCountBefore"],
+            "byteCountAfter": auxiliary["byteCountBefore"],
             "observedRootExists": True,
             "observedTreeDigest": "4" * 64,
             "observedContentDigest": "5" * 64,
             "observedEntryCount": 8,
             "observedByteCount": 2048,
             "ownedRootIdentityDigest": "6" * 64,
-            "createdByOperation": True,
-            "restorationMode": "removed_created_root",
+            "createdByOperation": not auxiliary["rootExistsBefore"],
+            "restorationMode": "restored_baseline" if auxiliary["rootExistsBefore"] else "removed_created_root",
             "restoreVerified": True,
             "backupBounded": True,
             "backupMaxEntries": bitpack.CACHE_BACKUP_MAX_ENTRIES,
@@ -570,12 +563,12 @@ def apply_payload(
             "root": bitpack.OUTPUT_ROOT,
             "kindRoot": bitpack.OUTPUT_KIND_ROOT,
             "targetRoot": f"{bitpack.OUTPUT_KIND_ROOT}/Packed Clone",
-            "rootExistsBefore": args["expectedOutputRootExistsBefore"],
+            "rootExistsBefore": managed["rootExistsBefore"],
             "rootExistsAfter": True,
-            "treeDigestBefore": preview["output"]["treeDigestBefore"],
-            "entryCountBefore": args["expectedOutputEntryCountBefore"],
+            "treeDigestBefore": managed["treeDigestBefore"],
+            "entryCountBefore": managed["entryCountBefore"],
             "treeDigestAfter": "4" * 64,
-            "entryCountAfter": args["expectedOutputEntryCountBefore"] + 7,
+            "entryCountAfter": managed["entryCountBefore"] + 7,
             "addedEntryCount": 7,
             "targetSubtreeCount": 1,
             "modifiedEntryCount": 0,
@@ -604,14 +597,14 @@ def apply_payload(
             "finalEnumerationVerified": True,
         },
         "protectedProjectTree": {
-            "rootIdentityDigestBefore": preview["generated"]["rootIdentityDigestBefore"],
-            "rootIdentityDigestAfter": preview["generated"]["rootIdentityDigestBefore"],
+            "rootIdentityDigestBefore": generated["rootIdentityDigestBefore"],
+            "rootIdentityDigestAfter": generated["rootIdentityDigestBefore"],
             "rootIdentityCountBefore": args["expectedRootIdentityCount"],
             "rootIdentityCountAfter": args["expectedRootIdentityCount"],
-            "treeDigestBefore": preview["generated"]["protectedTreeDigestBefore"],
-            "treeDigestAfter": preview["generated"]["protectedTreeDigestBefore"],
-            "entryCountBefore": args["expectedProtectedEntryCountBefore"],
-            "entryCountAfter": args["expectedProtectedEntryCountBefore"],
+            "treeDigestBefore": generated["protectedTreeDigestBefore"],
+            "treeDigestAfter": generated["protectedTreeDigestBefore"],
+            "entryCountBefore": generated["protectedEntryCountBefore"],
+            "entryCountAfter": generated["protectedEntryCountBefore"],
         },
     }
     result["applyReceiptDigest"] = compute_apply_receipt_digest(result)
@@ -699,7 +692,7 @@ def test_dirty_source_facts_still_bind_the_approved_packing_operation() -> None:
     assert approval["sourceMustRemainUnchanged"] is True
 
 
-def test_authoritative_preview_binds_source_capability_cache_preferences_and_empty_output() -> None:
+def test_authoritative_preview_binds_source_and_output_and_reports_cache_state() -> None:
     canonical, approval = bind_authoritative_preview(wrapper(), preview_payload())
     args = canonical["arguments"]
 
@@ -715,14 +708,14 @@ def test_authoritative_preview_binds_source_capability_cache_preferences_and_emp
     assert args["preview"] is False
     assert args["runBuildCallbacks"] is True
     assert args["saveScene"] is False
-    assert args["expectedGeneratedEntryCountBefore"] == 4
-    assert args["expectedGeneratedByteCountBefore"] == 1234
-    assert args["expectedAuxiliaryRootExistsBefore"] is False
-    assert args["expectedAuxiliaryEntryCountBefore"] == 0
-    assert args["expectedAuxiliaryByteCountBefore"] == 0
-    assert args["expectedProtectedEntryCountBefore"] == 1400
+    assert approval["generated"]["entryCountBefore"] == 4
+    assert approval["generated"]["byteCountBefore"] == 1234
+    assert approval["generated"]["protectedEntryCountBefore"] == 1400
+    assert approval["generated"]["exists"] is True
+    assert approval["auxiliaryGenerated"]["rootExistsBefore"] is False
+    assert approval["auxiliaryGenerated"]["entryCountBefore"] == 0
+    assert approval["auxiliaryGenerated"]["byteCountBefore"] == 0
     assert args["expectedRootIdentityCount"] == 7
-    assert args["expectedGeneratedRootExistsBefore"] is True
     assert set(args) == {
         *request_arguments().keys(),
         "preview",
@@ -737,21 +730,12 @@ def test_authoritative_preview_binds_source_capability_cache_preferences_and_emp
         "expectedSafeCandidateCount",
         "expectedExcludedCount",
         "expectedRootIdentityCount",
-        "expectedGeneratedRootExistsBefore",
-        "expectedGeneratedEntryCountBefore",
-        "expectedGeneratedByteCountBefore",
-        "expectedAuxiliaryRootExistsBefore",
-        "expectedAuxiliaryEntryCountBefore",
-        "expectedAuxiliaryByteCountBefore",
-        "expectedProtectedEntryCountBefore",
         "expectedOutputSceneName",
         "expectedOutputPrefabPath",
-        "expectedOutputEntryCountBefore",
-        "expectedOutputRootExistsBefore",
     }
 
 
-def test_authoritative_preview_accepts_and_binds_an_absent_generated_baseline() -> None:
+def test_authoritative_preview_reports_an_absent_generated_baseline() -> None:
     payload = preview_payload()
     payload["generated"].update(
         {
@@ -767,12 +751,11 @@ def test_authoritative_preview_accepts_and_binds_an_absent_generated_baseline() 
     canonical, approval = bind_authoritative_preview(wrapper(), payload)
     applied = validate_apply_result(
         canonical["arguments"],
-        apply_payload(canonical["arguments"]),
+        apply_payload(canonical["arguments"], baseline=payload),
     )
 
-    assert canonical["arguments"]["expectedGeneratedRootExistsBefore"] is False
-    assert canonical["arguments"]["expectedGeneratedEntryCountBefore"] == 0
     assert approval["generated"]["exists"] is False
+    assert approval["generated"]["entryCountBefore"] == 0
     assert applied["generated"]["rootExistsBefore"] is False
     assert applied["generated"]["rootExistsAfter"] is False
 
@@ -896,13 +879,52 @@ def test_preview_rejects_unvalidated_field_injection(case: str, reframe: bool) -
         bind_authoritative_preview(wrapper(), payload)
 
 
-def test_preview_rejects_insufficient_safe_candidate_budget() -> None:
+def test_preview_defers_compressor_overhead_to_build() -> None:
     payload = preview_payload()
-    payload["source"]["sourceCostBits"] = 300
+    source = payload["source"]
+    source["sourceCostBits"] = 259
+    source["safeCandidateNames"] = source["safeCandidateNames"][:10]
+    source["safeCandidateDigest"] = bitpack._name_digest(
+        source["safeCandidateNames"], "vrcforge.safe_parameter_names.v1"
+    )
     payload["previewDigest"] = compute_preview_digest(payload)
 
-    with pytest.raises(ParameterBitPackingError, match="required overhead"):
-        bind_authoritative_preview(wrapper(), payload)
+    bound, _approval = bind_authoritative_preview(wrapper(), payload)
+
+    assert bound["arguments"]["expectedSourceCostBits"] == 259
+
+
+@pytest.mark.parametrize(
+    ("section", "changed"),
+    [
+        (
+            "generated",
+            {"entryCountBefore": 5, "entryCountAfter": 5, "byteCountBefore": 1600, "byteCountAfter": 1600},
+        ),
+        (
+            "auxiliaryGenerated",
+            {
+                "rootExistsBefore": True,
+                "rootExistsAfter": True,
+                "entryCountBefore": 4,
+                "entryCountAfter": 4,
+                "byteCountBefore": 1200,
+                "byteCountAfter": 1200,
+                "createdByOperation": False,
+                "restorationMode": "restored_baseline",
+            },
+        ),
+        ("managedOutput", {"entryCountBefore": 10, "entryCountAfter": 17}),
+        ("protectedProjectTree", {"entryCountBefore": 1401, "entryCountAfter": 1401}),
+    ],
+)
+def test_apply_verifies_trees_against_the_apply_time_baseline(section, changed) -> None:
+    args, _ = approved()
+    payload = apply_payload(args)
+    payload[section].update(changed)
+    payload["applyReceiptDigest"] = compute_apply_receipt_digest(payload)
+
+    assert validate_apply_result(args, payload) == payload
 
 
 def test_preview_rejects_canonically_reframed_nonautomatic_preference() -> None:
@@ -1394,11 +1416,12 @@ def test_public_csharp_tool_uses_only_public_build_dispatch_and_rejects_deprecat
     assert "if (!baseline.Exists) DeleteCreatedCacheRoot(cacheRoot);" in source
     assert '["baselineRootExists"] = baseline.Exists' in source
     assert "finalSnapshot.Exists != baseline.Exists" in source
-    assert "restoredGenerated.Exists == beforeGenerated.Exists" in source
+    assert "afterGenerated.Exists == beforeGenerated.Exists" in source
     assert '"The package generated build root metadata exists without its directory."' in source
     assert "exists = generated.Exists" in source
     assert "cacheTransaction.ObserveMutation(callbackGenerated);" in source
-    assert "cacheTransaction.ObserveMutation(afterGenerated);" in source
+    assert "var generatedBeforeCleanup = CaptureTree(GeneratedRoot" in source
+    assert "cacheTransaction.ObserveMutation(generatedBeforeCleanup)" in source
     assert '["createdRootIdentityDigest"]' in source
     assert '["observedTreeDigest"]' in source
     assert "RequireCreatedCacheRootIdentity(cacheRoot);" in source
@@ -1666,14 +1689,15 @@ def test_failure_cleanup_breaks_owned_dirty_scope_cycles_and_fails_closed_on_unk
 def test_transaction_close_is_idempotent_and_receipts_follow_verified_terminal_state() -> None:
     source = Path("Assets/VRCForge/Editor/ParameterBitPackingTool.cs").read_text(encoding="utf-8")
 
-    success_start = source.index("var afterRoots = CaptureRootIdentities(beforeGenerated);")
+    success_start = source.index('operationStage = "final_input_verification";')
     success_end = source.index("return VRCForgeToolResult.Completed(", success_start)
     success = source[success_start:success_end]
+    final_input_verification = success.index("VerifyStableInputs(")
     auxiliary_complete = success.index("auxiliaryTransaction.Complete();")
     cache_complete = success.index("cacheTransaction.Complete();")
     terminal_verification = success.index("auxiliaryTransaction.VerifyClosedTerminal()")
     digest = success.index("var applyReceiptDigest = ComputeApplyReceiptDigest(")
-    assert auxiliary_complete < cache_complete < terminal_verification < digest
+    assert final_input_verification < auxiliary_complete < cache_complete < terminal_verification < digest
 
     cleanup_start = source.index("private static bool TryCleanupFailure(")
     cleanup_end = source.index("private static void RestoreManagedOutputAfterFailure(", cleanup_start)

@@ -200,6 +200,112 @@ public static class ParameterBitPackingFixtureProbe
         }
     }
 
+    public static void VerifyMergedBudgetPreview()
+    {
+        VerifyMergedBudget(build: false);
+    }
+
+    public static void VerifyMergedBudgetBuild()
+    {
+        VerifyMergedBudget(build: true);
+    }
+
+    private static void VerifyMergedBudget(bool build)
+    {
+        try
+        {
+            const int descriptorBudget = 106;
+            const int mergedBudget = 259;
+            CleanupBestEffort();
+            EnsureGeneratedRootEmpty();
+            var descriptor = CreateSourceFixture(false, descriptorBudget);
+            AddModularAvatarParameters(descriptor.gameObject, mergedBudget - descriptorBudget);
+            Require(EditorSceneManager.SaveScene(descriptor.gameObject.scene, ScenePath), "merged budget fixture scene save");
+            Require(descriptor.expressionParameters.CalcTotalCost() == descriptorBudget, "raw descriptor budget");
+            Require(ReadNdmfBudget(descriptor.gameObject) == mergedBudget, "Modular Avatar/NDMF merged budget");
+            Debug.Log($"VRCFORGE_MERGED_BUDGET_INPUT raw={descriptorBudget} ndmf={mergedBudget}");
+
+            var sceneDigest = Sha256(AbsoluteProjectPath(ScenePath));
+            var paramsDigest = Sha256(AbsoluteProjectPath(ParamsPath));
+            var cacheBefore = CaptureCacheReceipt();
+            var auxiliaryBefore = CaptureAuxiliaryReceipt();
+            var preview = RequireSuccess(Invoke(PreviewRequest()));
+            var source = (JObject)preview["source"];
+            Require((int)source["sourceCostBits"] == mergedBudget, "preview uses merged synchronized budget");
+            Require((int)source["parameterCount"] == descriptor.expressionParameters.parameters.Length, "preview preserves raw parameter count");
+            Require(source["safeCandidateNames"].Any(), "preview retains safe descriptor toggles");
+            Require((bool)preview["preview"] && !(bool)preview["callbacksInvoked"], "preview does not invoke build callbacks");
+            Require(!(bool)preview["mutationStarted"] && !(bool)preview["changed"], "preview does not mutate the project");
+            Require(Sha256(AbsoluteProjectPath(ScenePath)) == sceneDigest, "preview source scene unchanged");
+            Require(Sha256(AbsoluteProjectPath(ParamsPath)) == paramsDigest, "preview descriptor asset unchanged");
+            RequireCacheEquals(cacheBefore, "preview VRCFury cache unchanged");
+            RequireAuxiliaryEquals(auxiliaryBefore, "preview NDMF cache unchanged");
+            Debug.Log("VRCFORGE_MERGED_PARAMETER_BUDGET_PREVIEW_OK");
+            if (build)
+            {
+                var applied = RequireSuccess(Invoke(BuildApprovedRequest(preview)));
+                var before = (int)applied["costBeforeBits"];
+                var after = (int)applied["costAfterBits"];
+                Require(before == mergedBudget && after <= VRCExpressionParameters.MAX_PARAMETER_COST && after < before,
+                    "build reduces merged cost below the SDK limit");
+                Require((bool)applied["verified"] && (bool)applied["callbacksInvoked"], "verified merged build callbacks");
+                var packed = AssetDatabase.LoadAssetAtPath<GameObject>(OutputPrefabPath);
+                Require(packed != null && packed.GetComponent<VRCAvatarDescriptor>().expressionParameters.CalcTotalCost() == after,
+                    "persisted merged clone has the reported budget");
+                Require(Sha256(AbsoluteProjectPath(ScenePath)) == sceneDigest, "apply source scene unchanged");
+                Require(Sha256(AbsoluteProjectPath(ParamsPath)) == paramsDigest, "apply descriptor asset unchanged");
+                RequireCacheEquals(cacheBefore, "apply VRCFury cache unchanged");
+                RequireAuxiliaryEquals(auxiliaryBefore, "apply NDMF cache unchanged");
+                Debug.Log($"VRCFORGE_MERGED_PARAMETER_BUDGET_BUILD_OK before={before} after={after}");
+            }
+            CleanupBestEffort();
+            EditorApplication.Exit(0);
+        }
+        catch (Exception exception)
+        {
+            Debug.LogException(exception);
+            CleanupBestEffort();
+            EditorApplication.Exit(1);
+        }
+    }
+
+    private static void AddModularAvatarParameters(GameObject avatar, int count)
+    {
+        var declarationType = FindFixtureType("nadena.dev.modular_avatar.core.ModularAvatarParameters");
+        var rowType = FindFixtureType("nadena.dev.modular_avatar.core.ParameterConfig");
+        var name = rowType.GetField("nameOrPrefix");
+        var sync = rowType.GetField("syncType");
+        var boolSync = Enum.Parse(sync.FieldType, "Bool");
+        var owner = new GameObject("MA generated parameters");
+        owner.transform.SetParent(avatar.transform, false);
+        var declaration = owner.AddComponent(declarationType);
+        var rows = (System.Collections.IList)declarationType.GetField("parameters").GetValue(declaration);
+        for (var i = 0; i < count; i++)
+        {
+            var row = Activator.CreateInstance(rowType);
+            name.SetValue(row, $"MaToggle{i:000}");
+            sync.SetValue(row, boolSync);
+            rows.Add(row);
+        }
+    }
+
+    private static int ReadNdmfBudget(GameObject avatar)
+    {
+        var infoType = FindFixtureType("nadena.dev.ndmf.ParameterInfo");
+        var usage = FindFixtureType("nadena.dev.ndmf.ProvidedParameter").GetProperty("BitUsage");
+        var info = infoType.GetField("ForUI", BindingFlags.Public | BindingFlags.Static).GetValue(null);
+        var getParameters = infoType.GetMethod("GetParametersForObject");
+        var rows = (System.Collections.IEnumerable)getParameters.Invoke(info, new object[] { avatar, null });
+        return rows.Cast<object>().Sum(row => (int)usage.GetValue(row));
+    }
+
+    private static Type FindFixtureType(string fullName)
+    {
+        return AppDomain.CurrentDomain.GetAssemblies()
+            .Select(assembly => assembly.GetType(fullName, false))
+            .Single(type => type != null && type.IsPublic);
+    }
+
     public static void LogCapabilityRoster()
     {
         try
@@ -231,7 +337,7 @@ public static class ParameterBitPackingFixtureProbe
         }
     }
 
-    private static VRCAvatarDescriptor CreateSourceFixture(bool includeInvalidBuildFeature)
+    private static VRCAvatarDescriptor CreateSourceFixture(bool includeInvalidBuildFeature, int safeToggleCount = SafeToggleCount)
     {
         EnsureFolder(ProbeFolder);
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -255,7 +361,7 @@ public static class ParameterBitPackingFixtureProbe
 
         var parameters = ScriptableObject.CreateInstance<VRCExpressionParameters>();
         var rows = new List<VRCExpressionParameters.Parameter>();
-        for (var index = 0; index < SafeToggleCount; index++)
+        for (var index = 0; index < safeToggleCount; index++)
         {
             rows.Add(
                 Parameter(
@@ -271,7 +377,7 @@ public static class ParameterBitPackingFixtureProbe
         parameters.parameters = rows.ToArray();
         AssetDatabase.CreateAsset(parameters, ParamsPath);
 
-        var menuRoot = CreateMenuTree();
+        var menuRoot = CreateMenuTree(safeToggleCount);
         descriptor.customExpressions = true;
         descriptor.expressionParameters = parameters;
         descriptor.expressionsMenu = menuRoot;
@@ -350,7 +456,7 @@ public static class ParameterBitPackingFixtureProbe
         return controller;
     }
 
-    private static VRCExpressionsMenu CreateMenuTree()
+    private static VRCExpressionsMenu CreateMenuTree(int safeToggleCount)
     {
         var root = CreateMenu(MenuRootPath);
         var safeIndex = 0;
@@ -364,14 +470,14 @@ public static class ParameterBitPackingFixtureProbe
                 var leafPath = ProbeFolder + "/MenuLeaf" + groupIndex + "_" + leafIndex + ".asset";
                 var leaf = CreateMenu(leafPath);
                 group.controls.Add(Submenu("Leaf " + leafIndex, leaf));
-                for (var slot = 0; slot < 8 && safeIndex < SafeToggleCount; slot++)
+                for (var slot = 0; slot < 8 && safeIndex < safeToggleCount; slot++)
                 {
                     leaf.controls.Add(Toggle("Safe " + safeIndex, "SafeToggle" + safeIndex.ToString("000")));
                     safeIndex++;
                 }
             }
         }
-        Require(safeIndex == SafeToggleCount, "menu safe toggle coverage");
+        Require(safeIndex == safeToggleCount, "menu safe toggle coverage");
         var puppetLeaf = AssetDatabase.LoadAssetAtPath<VRCExpressionsMenu>(ProbeFolder + "/MenuLeaf4_6.asset");
         Require(puppetLeaf != null && puppetLeaf.controls.Count < 8, "puppet leaf capacity");
         puppetLeaf.controls.Add(

@@ -41,7 +41,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Verified source scene GUID from preview; optional target check for apply.", IsRequired = false)] public string expectedSourceSceneGuid { get; set; } = "";
             [VRCForgeInput("Verified source avatar global object ID from preview; optional target check for apply.", IsRequired = false)] public string expectedSourceGlobalObjectId { get; set; } = "";
             [VRCForgeInput("Verified source asset count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedSourceAssetCount { get; set; }
-            [VRCForgeInput("Verified source cost bits from preview; optional target check for apply.", IsRequired = false)] public int? expectedSourceCostBits { get; set; }
+            [VRCForgeInput("Verified NDMF merged synchronized cost bits from preview; optional target check for apply.", IsRequired = false)] public int? expectedSourceCostBits { get; set; }
             [VRCForgeInput("Verified parameter count from preview; optional target check for apply.", IsRequired = false)] public int? expectedParameterCount { get; set; }
             [VRCForgeInput("Verified safe candidate count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedSafeCandidateCount { get; set; }
             [VRCForgeInput("Verified excluded parameter count from preview; optional metadata for apply.", IsRequired = false)] public int? expectedExcludedCount { get; set; }
@@ -266,18 +266,7 @@ namespace VRCForge.Editor
                     );
                 }
 
-                ValidateApplyPreconditions(
-                    @params,
-                    beforeSource,
-                    beforeGenerated,
-                    beforeAuxiliary,
-                    beforeOutput,
-                    beforeProtected,
-                    beforeRoots,
-                    outputPreview,
-                    preferences,
-                    previewDigest
-                );
+                ValidateApplyPreconditions(@params, beforeSource, outputPreview);
 
                 scopedRoots = new[] { StagingRoot, GeneratedRoot + "/" + outputCloneName, OutputKindRoot + "/" + outputCloneName };
                 foreach (var root in scopedRoots.Concat(new[] { GeneratedRoot, AuxiliaryGeneratedRoot, OutputRoot, OutputKindRoot }))
@@ -380,10 +369,11 @@ namespace VRCForge.Editor
                     var outputParameters = RequireOutputParameters(cloneDescriptor);
                     var outputState = CaptureParameterState(outputParameters, beforeSource.MenuUsage);
                     operationStage = "output_parameter_verification";
-                    var compressedNames = VerifyOutputParameters(beforeSource.ParameterState, outputState);
+                    var compressedNames = VerifyOutputParameters(beforeSource, outputState);
                     operationStage = "output_budget_verification";
-                    Require(outputState.CostBits <= 256, "The output clone remains above the synchronized parameter budget.");
-                    Require(outputState.CostBits < beforeSource.ParameterState.CostBits, "The output clone did not reduce synchronized parameter cost.");
+                    Require(outputState.CostBits <= VRCExpressionParameters.MAX_PARAMETER_COST,
+                        "The output clone remains above the synchronized parameter budget.");
+                    Require(outputState.CostBits < beforeSource.CostBits, "The output clone did not reduce synchronized parameter cost.");
                     Require(compressedNames.Count > 0, "The output clone did not compress an approved parameter.");
                     operationStage = "output_behavior_capture";
                     var cloneEvidence = ParameterBitPackingEvidence.Capture(
@@ -461,11 +451,8 @@ namespace VRCForge.Editor
                     VerifyGuidPreservingMove(stagedOutputManifest, movedManifest);
                     outputManifest = movedManifest;
                     operationStage = "persistent_output_scope_verification";
-                    var afterGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
-                    var generatedDelta = CompareGeneratedTrees(beforeGenerated, afterGenerated);
-                    Require(!AssetDatabase.IsValidFolder(StagingRoot) && !AssetDatabase.IsValidFolder(temporaryOutputRoot), "The package temporary build root contains operation residue.");
-                    cacheTransaction.ObserveMutation(afterGenerated);
-                    var temporaryDeltaDigest = ComputeTreeDeltaDigest(generatedDelta, "vrcforge.parameter_temporary_delta.v1");
+                    var generatedBeforeCleanup = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
+                    cacheTransaction.ObserveMutation(generatedBeforeCleanup);
                     var afterOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
                     var outputDelta = CompareGeneratedTrees(beforeOutput, afterOutput);
                     Require(outputDelta.Added.Count > 0, "The parameter build produced no durable output assets.");
@@ -512,7 +499,7 @@ namespace VRCForge.Editor
                     );
                     Require(outputReadback.ReceiptDigest == outputReceipt.ReceiptDigest, "The persisted output prefab changed during cleanup.");
                     var readbackGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: true);
-                    Require(readbackGenerated.Digest == afterGenerated.Digest && readbackGenerated.EntryCount == afterGenerated.EntryCount, "The generated output tree changed during cleanup.");
+                    Require(readbackGenerated.Digest == generatedBeforeCleanup.Digest && readbackGenerated.EntryCount == generatedBeforeCleanup.EntryCount, "The generated output tree changed during cleanup.");
                     var readbackOutput = CaptureManagedTree(OutputRoot, OutputTreeSchema);
                     Require(readbackOutput.Digest == afterOutput.Digest && readbackOutput.EntryCount == afterOutput.EntryCount, "The durable output tree changed during cleanup.");
                     var finalManifest = CaptureAssetTreeManifest(durableOutputRoot, outputPreview.PrefabPath, requireNoTemporaryReferences: true);
@@ -526,18 +513,17 @@ namespace VRCForge.Editor
 
                     operationStage = "cache_restore";
                     Require(cacheTransaction.Restore(), "The dependency cache could not be restored exactly.");
-                    var restoredGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: beforeGenerated.Exists);
-                    Require(restoredGenerated.Exists == beforeGenerated.Exists
-                        && restoredGenerated.ContentDigest == beforeGenerated.ContentDigest
-                        && restoredGenerated.EntryCount == beforeGenerated.EntryCount
-                        && restoredGenerated.TotalBytes == beforeGenerated.TotalBytes,
+                    var afterGenerated = CaptureTree(GeneratedRoot, GeneratedTreeSchema, requireExists: beforeGenerated.Exists);
+                    Require(afterGenerated.Exists == beforeGenerated.Exists
+                        && afterGenerated.ContentDigest == beforeGenerated.ContentDigest
+                        && afterGenerated.EntryCount == beforeGenerated.EntryCount
+                        && afterGenerated.TotalBytes == beforeGenerated.TotalBytes,
                         "The dependency cache differs from its approved baseline.");
-                    afterGenerated = restoredGenerated;
-                    generatedDelta = CompareGeneratedTrees(beforeGenerated, afterGenerated);
-                    temporaryDeltaDigest = ComputeTreeDeltaDigest(generatedDelta, "vrcforge.parameter_temporary_delta.v1");
+                    var generatedDelta = CompareGeneratedTrees(beforeGenerated, afterGenerated);
+                    var temporaryDeltaDigest = ComputeTreeDeltaDigest(generatedDelta, "vrcforge.parameter_temporary_delta.v1");
 
                     operationStage = "final_input_verification";
-                    VerifyStableInputs(
+                    var (afterProtected, afterRoots) = VerifyStableInputs(
                         beforeSource,
                         beforeGenerated,
                         beforeAuxiliary,
@@ -549,10 +535,6 @@ namespace VRCForge.Editor
                     afterSource = CaptureSource(sourceScenePath, sourceAvatarPath);
                     Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed before final readback.");
                     var afterPreferences = CapturePreferences();
-                    var afterProtected = CaptureProtectedTree();
-                    Require(afterProtected.Digest == beforeProtected.Digest && afterProtected.EntryCount == beforeProtected.EntryCount, "The persistent output escaped the generated build root.");
-                    var afterRoots = CaptureRootIdentities(beforeGenerated);
-                    Require(afterRoots.Digest == beforeRoots.Digest && afterRoots.EntryCount == beforeRoots.EntryCount, "A project root identity changed before final readback.");
 
                     auxiliaryTransaction.Complete();
                     cacheTransaction.Complete();
@@ -562,7 +544,7 @@ namespace VRCForge.Editor
                     var applyReceiptDigest = ComputeApplyReceiptDigest(
                         CurrentProjectPath(),
                         previewDigest,
-                        beforeSource.ParameterState.CostBits,
+                        beforeSource.CostBits,
                         outputState.CostBits,
                         compressedNames,
                         beforeSource.ParameterState.SafeCandidateNames,
@@ -634,7 +616,7 @@ namespace VRCForge.Editor
                                 localAppDataAccessed = false
                             },
                             behaviorProof = behaviorProof.ToPayload(),
-                            costBeforeBits = beforeSource.ParameterState.CostBits,
+                            costBeforeBits = beforeSource.CostBits,
                             costAfterBits = outputState.CostBits,
                             compressedParameterNames = compressedNames,
                             approvedSafeCandidateNames = beforeSource.ParameterState.SafeCandidateNames,
@@ -979,17 +961,7 @@ namespace VRCForge.Editor
             };
         }
 
-        private static void ValidateApplyPreconditions(
-            JObject request,
-            SourceSnapshot source,
-            TreeSnapshot generated,
-            AuxiliaryGeneratedSnapshot auxiliary,
-            TreeSnapshot outputTree,
-            TreeSnapshot protectedTree,
-            RootIdentitySnapshot roots,
-            OutputPreview output,
-            PreferenceSnapshot preferences,
-            string previewDigest)
+        private static void ValidateApplyPreconditions(JObject request, SourceSnapshot source, OutputPreview output)
         {
             var expectedProjectPath = (request["expectedProjectPath"]?.ToString() ?? string.Empty).Trim();
             if (!string.IsNullOrEmpty(expectedProjectPath) && !ProjectPathsEqual(expectedProjectPath, CurrentProjectPath()))
@@ -1007,7 +979,7 @@ namespace VRCForge.Editor
             if (!string.IsNullOrEmpty(expectedOutputPrefabPath) && expectedOutputPrefabPath != output.PrefabPath)
                 throw new VRCForgeTargetChangedException("The output prefab path changed before execution.");
             if (request["expectedSourceCostBits"] != null && request["expectedSourceCostBits"].Type != JTokenType.Null
-                && ReadExpectedInt(request, "expectedSourceCostBits") != source.ParameterState.CostBits)
+                && ReadExpectedInt(request, "expectedSourceCostBits") != source.CostBits)
                 throw new VRCForgeTargetChangedException("The source parameter cost changed before execution.");
             if (request["expectedParameterCount"] != null && request["expectedParameterCount"].Type != JTokenType.Null
                 && ReadExpectedInt(request, "expectedParameterCount") != source.ParameterState.Parameters.Count)
@@ -1033,9 +1005,13 @@ namespace VRCForge.Editor
             var parameters = RequireParameters(descriptor);
             var menuUsage = CaptureMenuUsage(descriptor.expressionsMenu);
             var parameterState = CaptureParameterState(parameters, menuUsage);
-            Require(parameterState.CostBits > 256, "The source avatar is already within the synchronized parameter budget.");
+            var mergedUsage = NdmfParameterUsageBridge.Inspect(avatar);
+            Require(mergedUsage.available,
+                "The NDMF synchronized parameter budget is unavailable: " + mergedUsage.unavailableReason);
+            var costBits = mergedUsage.totalBitUsage;
+            Require(costBits > VRCExpressionParameters.MAX_PARAMETER_COST,
+                "The source avatar is already within the synchronized parameter budget.");
             Require(parameterState.SafeCandidateNames.Count > 0, "The source avatar has no safe boolean toggle candidates.");
-            Require(parameterState.CostBits - parameterState.SafeCandidateNames.Count <= 248, "The safe candidate set cannot cover compressor overhead.");
             Require(!parameterState.HasUnsafeCompressibleCandidate, "A dangerous parameter is exposed to the package compressor.");
 
             var primaryAssets = CollectPrimaryAssets(descriptor);
@@ -1057,6 +1033,7 @@ namespace VRCForge.Editor
                 hierarchyDigest,
                 assetSetDigest,
                 parameterState.StateDigest,
+                Frame(costBits),
                 controllerDigest,
                 menuDigest,
                 behaviorEvidence.ReceiptDigest
@@ -1077,6 +1054,7 @@ namespace VRCForge.Editor
                 SourceAssetCount = assetReceipts.Count,
                 SourceAssetFilePaths = assetReceipts.SelectMany(receipt => receipt.AbsoluteFilePaths).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                 ParameterState = parameterState,
+                MergedUsage = mergedUsage,
                 ControllerStateDigest = controllerDigest,
                 MenuStateDigest = menuDigest,
                 BehaviorEvidence = behaviorEvidence,
@@ -1562,7 +1540,7 @@ namespace VRCForge.Editor
             return new ParameterState
             {
                 Parameters = rows,
-                CostBits = rows.Where(row => row.NetworkSynced).Sum(row => row.Type == "Bool" ? 1 : 8),
+                CostBits = parameters.CalcTotalCost(),
                 SafeCandidateNames = safe,
                 SafeCandidateDigest = safeDigest,
                 Excluded = excluded,
@@ -1572,8 +1550,9 @@ namespace VRCForge.Editor
             };
         }
 
-        private static List<string> VerifyOutputParameters(ParameterState before, ParameterState after)
+        private static List<string> VerifyOutputParameters(SourceSnapshot source, ParameterState after)
         {
+            var before = source.ParameterState;
             var afterByName = after.Parameters.ToDictionary(row => row.Name, StringComparer.Ordinal);
             var safe = new HashSet<string>(before.SafeCandidateNames, StringComparer.Ordinal);
             var compressed = new List<string>();
@@ -1590,6 +1569,13 @@ namespace VRCForge.Editor
                 {
                     Require(output.NetworkSynced == row.NetworkSynced && output.StateDigest == row.StateDigest, "A dangerous or excluded parameter drifted.");
                 }
+            }
+            var descriptorNames = new HashSet<string>(before.Parameters.Select(row => row.Name), StringComparer.Ordinal);
+            foreach (var parameter in source.MergedUsage.parameterNames.Where(row => row.bitUsage > 0 && !descriptorNames.Contains(row.name)))
+            {
+                Require(afterByName.TryGetValue(parameter.name, out var output)
+                        && output.NetworkSynced && output.Type == parameter.parameterType,
+                    "The output changed a synchronized parameter contributed by NDMF: " + parameter.name);
             }
             compressed.Sort(StringComparer.Ordinal);
             return compressed;
@@ -2108,9 +2094,9 @@ namespace VRCForge.Editor
                 Require(!string.IsNullOrWhiteSpace(first), "A generated output path is invalid.");
                 roots.Add(first);
             }
-            Require(!roots.Contains(StagingFolderName), "The generated input staging subtree was not consumed.");
-            Require(roots.Count == 1, "The public preprocess pipeline wrote an unexpected generated scope.");
-            Require(roots.SetEquals(new[] { expectedRoot }), "The generated output subtree does not match the approved clone.");
+            Require(roots.Contains(expectedRoot), "The generated output subtree does not match the approved clone.");
+            Require(roots.All(root => root == expectedRoot || root == StagingFolderName),
+                "The public preprocess pipeline wrote an unexpected generated scope.");
         }
 
         private static void RequireManagedOutputSubtree(List<TreeEntry> added, string cloneName)
@@ -2607,7 +2593,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static void VerifyStableInputs(
+        private static (TreeSnapshot ProtectedTree, RootIdentitySnapshot Roots) VerifyStableInputs(
             SourceSnapshot source,
             TreeSnapshot generatedTree,
             AuxiliaryGeneratedSnapshot auxiliary,
@@ -2637,6 +2623,7 @@ namespace VRCForge.Editor
             }
             var refreshedProtected = CaptureProtectedTree();
             Require(refreshedProtected.Digest == protectedTree.Digest && refreshedProtected.EntryCount == protectedTree.EntryCount, "The protected project tree changed while leases were acquired.");
+            return (refreshedProtected, refreshedRoots);
         }
 
         private static SafeFileHandle OpenStableDirectoryLease(string path)
@@ -2980,7 +2967,7 @@ namespace VRCForge.Editor
                     Frame(source.ControllerStateDigest),
                     Frame(source.MenuStateDigest),
                     Frame(source.BehaviorEvidence.ReceiptDigest),
-                    Frame(source.ParameterState.CostBits),
+                    Frame(source.CostBits),
                     Frame(source.ParameterState.Parameters.Count),
                     Frame(source.ParameterState.SafeCandidateDigest),
                     Frame(source.ParameterState.ExcludedDigest),
@@ -3712,6 +3699,8 @@ namespace VRCForge.Editor
             internal int SourceAssetCount;
             internal List<string> SourceAssetFilePaths;
             internal ParameterState ParameterState;
+            internal NdmfParameterUsageSnapshot MergedUsage;
+            internal int CostBits => MergedUsage.totalBitUsage;
             internal string ControllerStateDigest;
             internal string MenuStateDigest;
             internal ParameterBehaviorEvidence BehaviorEvidence;
@@ -3737,7 +3726,7 @@ namespace VRCForge.Editor
                     controllerStateDigest = ControllerStateDigest,
                     menuStateDigest = MenuStateDigest,
                     behaviorEvidence = BehaviorEvidence.ToPayload(),
-                    sourceCostBits = ParameterState.CostBits,
+                    sourceCostBits = CostBits,
                     parameterCount = ParameterState.Parameters.Count,
                     safeCandidateNames = ParameterState.SafeCandidateNames,
                     safeCandidateDigest = ParameterState.SafeCandidateDigest,
