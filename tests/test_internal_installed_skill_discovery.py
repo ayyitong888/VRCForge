@@ -75,6 +75,15 @@ def test_actual_skill_reader_content_reaches_next_provider_turn(installed_guide,
     assert content.splitlines()[-1] in prompts[0]
     assert "SkillReadPolicy=" in prompts[0]
 
+    wire_output = json.dumps(planner.native_result_observation(
+        {"tool": "vrcforge_read_installed_skill", "status": "executed", "result": read["result"]},
+    ), ensure_ascii=False)
+    native = json.loads(wire_output)
+    native_content = native["installedSkillRead"]["content" if file else "instructions"]
+    assert native_content.splitlines() == content.splitlines()
+    assert "installedSkillRead=" not in native["observation"]
+    assert "SkillReadPolicy=" in native["observation"]
+
 
 def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permissions(installed_guide):
     app, gateway = installed_guide

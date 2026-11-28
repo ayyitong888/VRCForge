@@ -16,7 +16,9 @@ class Catalog:
             PlannerTool("load_internal_tool_block", "Load", "read", runtime_name="vrcforge_load_internal_tool_block", effect="session"),
             PlannerTool("unload_internal_tool_block", "Unload", "read", runtime_name="vrcforge_unload_internal_tool_block", effect="session"),
             PlannerTool("read_one", "When to use: read. When NOT to use: write.", "read", block="fixture/read",
-                        input_schema={"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}, write=False),
+                        input_schema={"type": "object", "required": ["path"], "properties": {
+                            "path": {"type": "string"}, "avatarPath": {"type": "string"}, "text": {"type": "string"},
+                        }}, write=False),
         ]
         if layer == "execution":
             tools.append(PlannerTool("write_one", "Write", "write", write=True, block="fixture/read"))
@@ -70,6 +72,47 @@ def test_dispatch_uses_current_loaded_scope_and_rejects_direct_dynamic_call():
     assert payload["skill_tool"] == "read_one" and payload["skill_params"] == {"path": "x"}
     assert planner._native_action_payload(dispatch("read_one", {"path": "x"}), unloaded)[1]
     assert planner._native_action_payload(call("raw", "read_one", {"path": "x"}), loaded)[1]
+
+
+@pytest.mark.parametrize("path,code", [
+    (r"E:\new_avatar", "invalid_windows_path"),
+    (r"E:\trial", "invalid_windows_path"),
+    (r"E:\rig", "invalid_windows_path"),
+    (r"E:\u0061", "invalid_windows_path"),
+    (r"E:\fixture\projects\internal test", "invalid_json"),
+])
+def test_dispatch_rejects_underescaped_windows_path_before_routing(path, code):
+    planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
+    _, tools = build(planner, blocks=("core", "fixture/read"))
+    receipt = dispatch("read_one", {})
+    receipt["tool_calls"][0]["function"]["arguments"] = (
+        '{"tool":"read_one","arguments":{"path":"' + path + '"}}'
+    )
+    payload, rejection = planner._native_action_payload(receipt, tools)
+    assert payload is None
+    assert rejection["issues"][0]["code"] == code
+    if code == "invalid_windows_path":
+        assert rejection["issues"][0]["path"] == "path"
+
+
+@pytest.mark.parametrize("path", [r"E:\new_avatar", r"E:\trial", r"E:\rig",
+                                 r"E:\fixture\projects\internal test", "E:/fixture/output"])
+def test_dispatch_preserves_correct_windows_path(path):
+    planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
+    _, tools = build(planner, blocks=("core", "fixture/read"))
+    payload, rejection = planner._native_action_payload(dispatch("read_one", {"path": path}), tools)
+    assert rejection is None
+    assert payload["skill_params"]["path"] == path
+
+
+def test_dispatch_preserves_multiline_text_and_unity_hierarchy_selectors():
+    planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
+    _, tools = build(planner, blocks=("core", "fixture/read"))
+    text = 'Line one.\n\n- "quoted" item\n\n' + r'Path: E:\new_avatar. C# literal: @"\n".'
+    fields = {"path": r"E:\trial", "text": text, "avatarPath": "E:Avatar/Body"}
+    payload, rejection = planner._native_action_payload(dispatch("read_one", fields), tools)
+    assert rejection is None
+    assert payload["skill_params"] == fields
 
 
 def test_direct_reader_name_with_dispatch_envelope_is_not_an_alias():

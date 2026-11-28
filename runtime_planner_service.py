@@ -770,6 +770,36 @@ def _planner_schema_issue(error: ValidationError):
     yield {"path": path or "$", "code": code, "expected": str(expected)}
 
 
+def _windows_tool_path_issues(value: object, path: str = "", *, path_value: bool = False):
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            key = str(key)
+            field = key.replace("_", "").casefold()
+            # A Unity hierarchy selector or animation binding can contain a
+            # colon. Only apply host path rules to filesystem arguments.
+            yield from _windows_tool_path_issues(
+                item, f"{path}.{key}" if path else key,
+                path_value=field in {"path", "paths", "projectroot", "source", "destination", "cwd"}
+                or field.rstrip("s").endswith((
+                    "projectpath", "filepath", "directorypath", "folderpath", "packagepath",
+                    "manifestpath", "sourcepath", "destinationpath", "outputpath",
+                )),
+            )
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _windows_tool_path_issues(item, f"{path}[{index}]", path_value=path_value)
+    elif path_value and isinstance(value, str):
+        drive, tail = ntpath.splitdrive(value)
+        if drive and (re.search(r"[\x00-\x1f]", value)
+                      or (drive.endswith(":") and not tail.startswith(("/", "\\")))):
+            yield {
+                "path": path, "code": "invalid_windows_path",
+                "expected": "Copy the exact path using forward slashes (e.g. <project-root>/Assets/Example.asset), "
+                            "or escape each Windows separator once in JSON. "
+                            "A Windows path must not contain control characters or be drive-relative.",
+            }
+
+
 def validate_planner_tool_arguments(
     schema: object,
     arguments: object,
@@ -786,6 +816,8 @@ def validate_planner_tool_arguments(
             for issue in _planner_schema_issue(error):
                 if issue not in issues:
                     issues.append(issue)
+        if tool_name and not issues:
+            issues.extend(_windows_tool_path_issues(arguments))
         if (tool_name in {"read_tool_result", "vrcforge_read_tool_result"}
                 and isinstance(arguments, Mapping) and "resultRef" in arguments
                 and len(issues) == 1 and issues[0]["path"] == "jsonPointer"
@@ -2382,6 +2414,10 @@ class RuntimePlannerService:
 
         result = ensure_dict(step.get("result"))
         outcome = ensure_dict(step.get("outcome"))
+        structured_fields: dict[str, object] = {}
+        message = RuntimePlannerService._llm_loop_step_observation(
+            self, dict(step), native_contract=True, native_fields=structured_fields,
+        )
         observation = {**{key: sanitize_planner_observation_text(step[key], 180) for key in ("kind", "status", "actionId") if key in step},
                 **({"runtimeTool": sanitize_planner_observation_text(step.get("tool"), 180)}
                    if step.get("tool") != "native_batch" else {}),
@@ -2391,7 +2427,8 @@ class RuntimePlannerService:
                 **{key: redact_sensitive(outcome[key]) for key in ("what", "why", "next") if key in outcome},
                 "outcome": {key: sanitize_planner_observation_text(outcome[key], 80)
                             for key in ("status", "persistenceState", "reason") if key in outcome},
-                "observation": RuntimePlannerService._llm_loop_step_observation(self, dict(step), native_contract=True)}
+                "observation": message,
+                **structured_fields}
         observation.update(redact_sensitive(native_success_receipt(step)))
         if recovery_receipt := native_handoff_receipt_fields(step):
             observation["handoffReceipt"] = recovery_receipt
@@ -4799,7 +4836,8 @@ class RuntimePlannerService:
 
     def _llm_loop_step_observation(self, step: dict[str, object], *,
                                    allowed_multi_capture_receipt: str | None = None,
-                                   native_contract: bool = False) -> str:
+                                   native_contract: bool = False,
+                                   native_fields: dict[str, object] | None = None) -> str:
         if self is not None:
             step = self._planner_result_read_step(step)
         from agent_tool_result_reader import observation_result_continuation, scan_result_summary
@@ -4853,7 +4891,7 @@ class RuntimePlannerService:
             return control + "; modelInformationPage=" + json.dumps(page, ensure_ascii=False, separators=(",", ":")) + "; modelInformationContinuation=" + json.dumps(continuation, ensure_ascii=False, separators=(",", ":"))
         return RuntimePlannerService.complete_model_information(
             self, step, allowed_multi_capture_receipt=allowed_multi_capture_receipt,
-            native_contract=native_contract,
+            native_contract=native_contract, native_fields=native_fields,
         )
 
     @staticmethod
@@ -4894,6 +4932,7 @@ class RuntimePlannerService:
         *,
         allowed_multi_capture_receipt: str | None = None,
         native_contract: bool = False,
+        native_fields: dict[str, object] | None = None,
     ) -> str:
             if self is not None:
                 step = self._planner_result_read_step(step)
@@ -5032,10 +5071,13 @@ class RuntimePlannerService:
                         "supportFiles", "file", "content", "skills", "count",
                     ) if key in result
                 }
-                fields.append("installedSkillRead=" + json.dumps(
-                    _sanitize_complete_planner_value(redact_sensitive(content)),
-                    ensure_ascii=False, separators=(",", ":"),
-                ))
+                content = _sanitize_complete_planner_value(redact_sensitive(content))
+                if native_fields is None:
+                    fields.append("installedSkillRead=" + json.dumps(
+                        content, ensure_ascii=False, separators=(",", ":"),
+                    ))
+                else:
+                    native_fields["installedSkillRead"] = content
                 fields.append("SkillReadPolicy=Instructions do not grant tool access or write approval; read declared support files on demand.")
                 return "; ".join([*fields, *causal_fields])
             if tool_name == "vrcforge_read_recent_logs":
@@ -5953,6 +5995,7 @@ class RuntimePlannerService:
         kind = "control" if name == "vrcforge_runtime_action" else "write" if tool and tool.write else "skill"
         raw = function.get("arguments")
         checkpoint_choice = None
+        arguments = None
 
         def reject(code, summary):
             return None, {"kind": kind, "tool": name, "arguments": raw, "summary": summary,
@@ -5966,7 +6009,8 @@ class RuntimePlannerService:
             except json.JSONDecodeError:
                 envelope = None
             if not isinstance(envelope, dict):
-                return reject("invalid_json", "call_tool arguments must be a JSON object.")
+                return reject("invalid_json", "call_tool arguments must be a valid JSON object. "
+                              "Use forward slashes in Windows paths or escape each separator once.")
             validation = validate_planner_tool_arguments(tool.input_schema, envelope)
             if not validation.get("ok"):
                 if (
@@ -5991,7 +6035,7 @@ class RuntimePlannerService:
                     and isinstance(raw_choice.get("quote"), str) and raw_choice["quote"].strip()):
                 checkpoint_choice = {"mode": raw_choice["mode"], "quote": raw_choice["quote"]}
             name = envelope["tool"]
-            raw = json.dumps(envelope["arguments"], ensure_ascii=False)
+            arguments = envelope["arguments"]
             matches = [item for item in tools if item.name == name and item.name not in {"call_tool", "vrcforge_runtime_action"}]
             tool = matches[0] if len(matches) == 1 else None
             kind = "write" if tool and tool.write else "skill"
@@ -6034,14 +6078,17 @@ class RuntimePlannerService:
                 if len(summary + suffix) <= 600:
                     summary += suffix
             return reject("tool_not_visible", summary)
-        try:
-            arguments = json.loads(raw) if isinstance(raw, str) else None
-        except json.JSONDecodeError:
-            return reject("invalid_json", "Tool arguments must be a valid JSON object; no tool was executed.")
+        if arguments is None:
+            try:
+                arguments = json.loads(raw) if isinstance(raw, str) else None
+            except json.JSONDecodeError:
+                return reject("invalid_json", "Tool arguments must be a valid JSON object; no tool was executed.")
         if not isinstance(arguments, dict):
             return reject("type", "Tool arguments must be an object.")
         if name == "vrcforge_runtime_action":
-            validation = validate_planner_tool_arguments(tool.input_schema, arguments)
+            validation = validate_planner_tool_arguments(
+                tool.input_schema, arguments, tool_name=name if arguments.get("action") == "shell" else "",
+            )
             if not validation.get("ok"):
                 return None, {**validation, "kind": "control", "tool": name, "arguments": arguments}
             if (arguments.get("action") == "shell" and not str(arguments.get("shell_command") or "").strip()
