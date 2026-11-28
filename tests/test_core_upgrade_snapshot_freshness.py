@@ -1,4 +1,6 @@
 from copy import deepcopy
+import json
+from pathlib import Path
 
 import pytest
 import dashboard_server as ds
@@ -74,6 +76,66 @@ def test_fresh_compilation_in_progress_still_waits(status):
 def test_health_query_without_install_boundary_preserves_existing_ready(status):
     _, call = status
     assert call("")["ready"] is True
+
+
+def test_readiness_accepts_the_production_core_compile_reply(tmp_path, status):
+    from test_component_property_checkpoint_runtime import run
+    from test_curve_fx_authoring_runtime_contract import method
+
+    assets = Path(__file__).resolve().parents[1] / "Assets/VRCForge"
+    reader = (assets / "Editor/CompileErrorReader.cs").read_text(encoding="utf-8-sig")
+    server = (assets / "Editor/MCP/VRCForgeMcpCoreServer.cs").read_text(encoding="utf-8-sig")
+    contract = "\n".join(
+        "namespace " + (assets / "Core/MCP" / name).read_text(encoding="utf-8-sig").split("\nnamespace ", 1)[1]
+        for name in ("VRCForgeCommandAttribute.cs", "VRCForgeInputAttribute.cs", "VRCForgeToolResult.cs")
+    )
+    # Stub the Unity API for an idle editor with a complete compilation capture.
+    # The reader, command result, and Core wire projection are production C#.
+    probe = r'''
+namespace UnityEngine { }
+namespace UnityEditor {
+    public sealed class InitializeOnLoadAttribute : Attribute { }
+    public static class EditorApplication {
+        public static bool isCompiling => false;
+    }
+    public static class SessionState {
+        public static string GetString(string key, string fallback) => fallback;
+        public static bool GetBool(string key, bool fallback) => true;
+        public static void SetString(string key, string value) { }
+        public static void SetBool(string key, bool value) { }
+    }
+}
+namespace UnityEditor.Compilation {
+    public enum CompilerMessageType { Error, Warning }
+    public struct CompilerMessage {
+        public CompilerMessageType type;
+        public string file, message;
+        public int line, column;
+    }
+    public static class CompilationPipeline {
+        public static event Action<object> compilationStarted, compilationFinished;
+        public static event Action<string, CompilerMessage[]> assemblyCompilationFinished;
+    }
+}
+class Probe {
+    CORE_WIRE_PROJECTOR
+    static void Main() {
+        var reply = ToolResult(VRCForge.Editor.CompileErrorReader.HandleCommand(new JObject()), true);
+        Console.WriteLine(new JObject {
+            ["processId"] = Environment.ProcessId,
+            ["compileResult"] = reply,
+        }.ToString(Formatting.None));
+    }
+}
+'''.replace("CORE_WIRE_PROJECTOR", method(server, "private static JObject ToolResult(object value, bool modern)"))
+    live = json.loads(run(tmp_path, "\n".join((reader, contract, probe))))
+
+    diagnostics, call = status
+    diagnostics["coreInfo"]["processId"] = live["processId"]
+    diagnostics["compileResult"] = live["compileResult"]
+    receipt = call("")
+    assert receipt["status"] == "ready", receipt.get("missingFields", receipt["status"])
+    assert receipt["ready"] is True and receipt["processIdentityStatus"] == "matched"
 
 
 @pytest.mark.parametrize("field", ["coreInfo.processId", "compileResult.unityProcessId", "compileResult.isCompiling"])
