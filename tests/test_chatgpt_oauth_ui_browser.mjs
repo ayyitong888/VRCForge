@@ -51,7 +51,11 @@ const bundle = await build({
 });
 
 const stylesheetPath = resolve("src/styles.css");
-const stylesheet = await postcss([tailwindcss()]).process(readFileSync(stylesheetPath, "utf8"), { from: stylesheetPath });
+const cssSource = readFileSync(stylesheetPath, "utf8").replace(
+  '@import "./theme.css";',
+  readFileSync(resolve("src/theme.css"), "utf8"),
+);
+const stylesheet = await postcss([tailwindcss()]).process(cssSource, { from: stylesheetPath });
 let pending = false;
 let statusReads = 0;
 let modelReads = 0;
@@ -95,6 +99,33 @@ const server = createServer((req, res) => {
 });
 await new Promise((resolveServer) => server.listen(0, "127.0.0.1", resolveServer));
 
+async function assertBadgeColor(badge, token, label) {
+  const colors = await badge.evaluate((element, token) => {
+    const root = document.documentElement;
+    const probe = document.createElement("span");
+    probe.hidden = true;
+    probe.style.color = `hsl(var(${token}))`;
+    document.body.appendChild(probe);
+    const colors = ["light", "dark"].map((theme) => {
+      root.dataset.theme = theme;
+      return {
+        theme,
+        tokenDefined: getComputedStyle(root).getPropertyValue(token).trim() !== "",
+        expected: getComputedStyle(probe).color,
+        actual: getComputedStyle(element).color,
+      };
+    });
+    delete root.dataset.theme;
+    probe.remove();
+    return colors;
+  }, token);
+
+  for (const { theme, tokenDefined, expected, actual } of colors) {
+    assert.ok(tokenDefined, `${theme} theme defines ${token}`);
+    assert.equal(actual, expected, `${label} in ${theme} theme`);
+  }
+}
+
 let browser;
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
@@ -113,14 +144,14 @@ try {
   assert.equal(await page.getByRole("combobox").first().innerText(), "person@example.invalid");
   assert.ok((await unverifiedBadge.innerText()).includes("person@example.invalid"));
   assert.equal(await page.getByText("ChatGPT account 2", {exact:false}).count(), 0);
-  assert.ok((await unverifiedBadge.getAttribute("class")).includes("amber"), "configured but unverified state stays yellow");
+  await assertBadgeColor(unverifiedBadge, "--warning", "configured but unverified badge shows the warning color");
   assert.equal(await page.getByText("Connection test needs to be run again.", { exact: false }).count(), 1);
   assert.equal(await page.getByText("text: ok - Provider test succeeded.", { exact: false }).count(), 0, "technical probe details stay hidden");
 
   await page.goto(`http://127.0.0.1:${server.address().port}/?verified=1&pending=1`);
   await wait(async () => (await page.locator("[data-chatgpt-active-badge]").count()) === 1, "verified pending badge");
   const pendingVerifiedBadge = page.locator("[data-chatgpt-active-badge]");
-  assert.ok((await pendingVerifiedBadge.getAttribute("class")).includes("emerald"), "verified connected state is green while authorization is pending");
+  await assertBadgeColor(pendingVerifiedBadge, "--success", "verified badge keeps the success color while authorization is pending");
   assert.equal(await page.getByText("Connection test passed.", { exact: true }).count(), 1);
   assert.equal(await page.getByText("text: ok - Provider test succeeded.", { exact: false }).count(), 0, "technical probe details stay hidden");
   assert.equal(await page.getByText("Another sign-in is waiting in the browser; the current connection remains usable.", { exact: true }).count(), 1);
@@ -131,7 +162,7 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/?verified=1&pending=0&developer=1`);
   await wait(async () => (await page.locator("[data-chatgpt-active-badge]").count()) === 1, "verified badge");
   const verifiedBadge = page.locator("[data-chatgpt-active-badge]");
-  assert.ok((await verifiedBadge.getAttribute("class")).includes("emerald"), "matching verified text test turns the badge green");
+  await assertBadgeColor(verifiedBadge, "--success", "matching verified text test turns the badge to the success color");
   assert.equal(await page.getByText("text: ok - Provider test succeeded.", { exact: false }).count(), 1, "developer options reveal technical probe details");
 
   const beforeRefresh = {statusReads, modelReads};
