@@ -197,7 +197,10 @@ export function runtimeReviewTargets(chats: ChatThread[], runs: AgentRuntimeRun[
     if (!item && !run.completionReason && run.reason !== "tool_poll_timeout") return [];
     const marker = item ? chatReplyMarker(item) : run.completedAt || run.updatedAt;
     const viewed = chat.lastViewedAt;
-    const alreadyViewed = Boolean(viewed && (viewed === marker || Date.parse(viewed) >= Date.parse(marker || "")));
-    return [{ chat, run, kind: runtimeReviewKind(reason), unread: !alreadyViewed }];
+    const alreadyViewed = Boolean(viewed && (viewed === marker || viewed === run.turnId
+      || Date.parse(viewed) >= Date.parse(marker || "")));
+    const kind = runtimeReviewKind(reason);
+    if (kind === "review" && alreadyViewed) return [];
+    return [{ chat, run, kind, unread: !alreadyViewed }];
   });
 }

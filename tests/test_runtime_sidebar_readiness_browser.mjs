@@ -187,7 +187,20 @@ try {
   await show("ready", 0, "unity", false, stale);
   await review.waitFor();
 
+  const viewedTimeout = {
+    ...blockedRun, turnId: "viewed-timeout", reason: "tool_poll_timeout", completionReason: "tool_poll_timeout",
+    updatedAt: "2026-11-01T10:30:00Z",
+  };
+  await show("ready", 0, "unity", false, {
+    activeChatId: "catalog-only",
+    chats: [{ id: "catalog-only", sessionId: viewedTimeout.sessionId, items: [], lastViewedAt: viewedTimeout.turnId }],
+    runtimeAttention: [viewedTimeout],
+  });
+  await page.locator('[data-review-owner]').getByText("catalog-only").waitFor();
+  assert.equal(await review.count(), 0, "a catalog-only chat respects the persisted receipt ID");
+
   blockedReply.response.plan.completionGate = { reason: "verification_required" };
+  stale.chats[0].lastViewedAt = blockedReply.id;
   await show("ready", 0, "unity", false, stale);
   await page.getByRole("button", { name: /Task check needs action/ }).click();
   assert.equal(await page.evaluate(() => window.reviewItemOpened), blockedReply.id);

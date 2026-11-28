@@ -33,7 +33,7 @@ if (issue === "runtime-review") {
   chatA.items = [{ id: "foreground-message", type: "user", text: "Foreground conversation", createdAt: date }];
   chatB.items = [
     { id: "review-user", type: "user", createdAt: date, text: "Resume the original operation.", clientTurnId: reviewRun.clientTurnId },
-    { id: "review-reply", type: "agent", createdAt: date, response: {
+    { id: reviewRun.turnId, type: "agent", response: {
       ok: true, status: "blocked", sessionId: chatB.sessionId, turnId: reviewRun.turnId, clientTurnId: reviewRun.clientTurnId,
       plan: { nextStep: "waiting_for_tool", reply: "The operation still needs verification.",
         completionGate: { reason: reviewRun.completionReason, status: "unknown" } },
@@ -545,11 +545,15 @@ try {
     const screenshot = process.env.VRCFORGE_RUNTIME_REVIEW_SCREENSHOT;
     if (screenshot) await page.screenshot({ path: screenshot });
     await review.click();
-    const reply = page.locator('[data-conversation-item-id="review-reply"]');
+    const reply = page.locator(`[data-conversation-item-id="${reviewRun.turnId}"]`);
     await reply.waitFor();
-    await page.waitForFunction(() => document.activeElement?.getAttribute("data-conversation-item-id") === "review-reply");
+    await page.waitForFunction(turnId => document.activeElement?.getAttribute("data-conversation-item-id") === turnId, reviewRun.turnId);
     assert.ok(reviewHistoryReads > 0);
-    await review.waitFor();
+    await review.waitFor({ state: "detached", timeout: 3500 });
+    assert.equal(await reply.isVisible(), true, "viewing a review keeps its receipt in the chat history");
+    await page.getByText("Surface A", { exact: true }).first().click();
+    await page.getByText("Foreground conversation", { exact: true }).waitFor();
+    assert.equal(await review.count(), 0, "switching chats does not bring back the reviewed turn");
     await page.close();
   }
 
