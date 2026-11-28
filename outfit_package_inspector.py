@@ -805,6 +805,7 @@ def _unitypackage_record(package_path: str, size: int, parsed: dict[str, Any]) -
         "pathnamesReturnedTruncated": len(pathnames) > 200,
         "unsafePathnameCount": parsed["unsafePathnameCount"],
         "folderPathnameCount": parsed["folderPathnameCount"],
+        "folderPathnamesEvidence": parsed["folderPathnamesEvidence"],
         "missingAssetPayloadCount": parsed["missingAssetPayloadCount"],
     }
 
@@ -905,7 +906,7 @@ def _summarize_unitypackage_members(
 ) -> dict[str, Any]:
     truncated = scan_limit is not None
     pathnames: list[dict[str, Any]] = []
-    folder_pathname_count = 0
+    folder_pathnames: list[str] = []
     missing_asset_payload_count = 0
     for group, record in records.items():
         pathname = record["path"]
@@ -919,15 +920,15 @@ def _summarize_unitypackage_members(
                 item["assetGuid"] = record["verifiedGuid"]
             pathnames.append(item)
         elif record["folderAsset"]:
-            folder_pathname_count += 1
+            folder_pathnames.append(pathname)
         else:
             missing_asset_payload_count += 1
 
     warnings: list[str] = []
     if unsafe_pathname_count:
         warnings.append(f"Skipped {unsafe_pathname_count} unsafe or oversized UnityPackage pathname(s).")
-    if folder_pathname_count:
-        warnings.append(f"Excluded {folder_pathname_count} UnityPackage folder pathname(s) from the imported file inventory.")
+    if folder_pathnames:
+        warnings.append(f"Preserved {len(folder_pathnames)} UnityPackage folder pathname(s) separately from the imported file inventory.")
     if missing_asset_payload_count:
         warnings.append(f"UnityPackage has {missing_asset_payload_count} pathname(s) without an asset payload or folder marker; exact file inventory is incomplete.")
     if truncated:
@@ -939,7 +940,8 @@ def _summarize_unitypackage_members(
         "archiveMemberCount": member_count,
         "processedPathnameCount": pathname_count,
         "unsafePathnameCount": unsafe_pathname_count,
-        "folderPathnameCount": folder_pathname_count,
+        "folderPathnameCount": len(folder_pathnames),
+        "folderPathnamesEvidence": folder_pathnames,
         "missingAssetPayloadCount": missing_asset_payload_count,
         "truncated": truncated,
         "scanLimit": scan_limit,

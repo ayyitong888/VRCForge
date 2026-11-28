@@ -811,6 +811,36 @@ def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Pat
         assert outcome["diagnostics"]["editorBlocker"]["probeError"]["message"] == "Unity control text timed out"
 
 
+def test_archive_preparation_rejection_preserves_core_stack_and_no_dispatch_facts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project, package = _project(tmp_path), tmp_path / "Dress.unitypackage"
+    package.write_bytes(b"package")
+    prepared, _ = _prepare(tmp_path, _plan(project, package), {"packagePath": str(package), "projectPath": str(project)})
+    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    calls = []
+    error = "UnityPackage asset targets changed since approval: fixture/pathname => Assets/Foo."
+    diagnostic = {"handlerException": {"stackTrace": "at VRCForge.Editor.UnityPackageImporterTool.PrepareImportArchive"}}
+
+    def invoke(_settings, tool, arguments, **_kwargs):
+        calls.append((tool, arguments))
+        return dashboard_server.McpResult(0, "", "", {"structuredContent": {
+            "success": False, "code": "unitypackage_archive_preparation_failed", "error": error,
+            "data": {"pending": False, "status": "error", "jobId": JOB_ID, "mutationStarted": False,
+                     "committed": False, "commitState": "not_started", "diagnostics": diagnostic},
+        }})
+
+    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    result = _approved().execute(prepared)
+
+    assert calls == [build_prepared_execution_plan(prepared)[0]]
+    assert result["ok"] is False and result["failureLayer"] == "unitypackage_archive_preparation"
+    assert result["mutationStarted"] is False and result["committed"] is False
+    assert result["commitState"] == "not_started" and result["checkpointRecoveryRequired"] is False
+    assert result["unityImports"] == []
+    assert result["error"] == error and result["diagnostics"] == diagnostic
+
+
 def test_prepared_import_timeout_never_retries_write_or_runs_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project, package = _project(tmp_path), tmp_path / "Dress.unitypackage"
     package.write_bytes(b"package")
@@ -947,8 +977,9 @@ def test_prepared_import_poll_transport_error_never_retries_write(tmp_path: Path
     assert all(call[0] != "vrc_refresh_asset_database" for call in calls)
 
 
-def test_prepared_import_waits_for_core_descriptor_after_domain_reload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("cause_code", ["unity_core_starting", "unity_core_timeout"])
+def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_core_read_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause_code: str,
 ) -> None:
     project, package = _project(tmp_path), tmp_path / "Dress.unitypackage"
     package.write_bytes(b"package")
@@ -975,9 +1006,9 @@ def test_prepared_import_waits_for_core_descriptor_after_domain_reload(
         polls += 1
         if polls <= 2:
             raise dashboard_server.UnityMcpError(
-                "Core descriptor is temporarily absent during domain reload.",
-                cause_code="unity_core_starting",
-                retryable=True,
+                "The Core status read is temporarily unavailable.",
+                cause_code=cause_code,
+                retryable=cause_code == "unity_core_starting",
                 core_tool="vrc_import_unitypackage",
             )
         return _completed_import(starts[0], arguments["jobId"])

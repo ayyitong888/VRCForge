@@ -26,12 +26,15 @@ namespace UnityEditor {
   public static event System.Action<string,string> importPackageFailed;
   public static System.Action<string[]> onImportPackageItemsCompleted;
   public static bool Available; public static int Reads,Imports,Saves,Refreshes; public static ImportAssetOptions RefreshOptions; public static System.Action RefreshAction;
+  public static readonly System.Collections.Generic.HashSet<string> RegisteredFolders=new System.Collections.Generic.HashSet<string>();
   public static void SaveAssets() {Saves++;}
   public static void Refresh(ImportAssetOptions o) {Refreshes++;RefreshOptions=o;RefreshAction?.Invoke();}
-  public static System.Type GetMainAssetTypeAtPath(string p) {Reads++;return Available?typeof(string):null;}
+  public static bool IsValidFolder(string p)=>RegisteredFolders.Contains(p);
+  public static System.Type GetMainAssetTypeAtPath(string p) {Reads++;return Available?(IsValidFolder(p)?typeof(UnityEditor.DefaultAsset):typeof(string)):null;}
   public static string AssetPathToGUID(string p)=>Available?new string('a',32):"";
   public static void ImportPackage(string p,bool i) {Imports++;}
  }
+ public class DefaultAsset {}
 }
 namespace UnityEditor.PackageManager {public class PackageInfo {}}
 namespace VRCForge.Core.MCP {
@@ -112,13 +115,25 @@ class Runner {
   case "asset_database_entry_without_file":
    Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{"Assets/Fixture.png"});System.IO.File.WriteAllBytes(System.IO.Path.Combine(UnityEditorProjectRoot(),"Assets","Fixture.png.meta"),new byte[]{1});UnityEditor.AssetDatabase.Available=true;Call("OnImportCompleted","fixture");Exhaust(j);var missingFile=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
    Check(missingFile!=null&&!(bool)missingFile["ok"]&&(string)missingFile["commitState"]=="unknown"&&(bool)missingFile["checkpointRecoveryRequired"],"AssetDatabase metadata without an imported file must not report success");
-   Check(((string)missingFile["readbackFailureReason"]).Contains("fileExists=false")&&((string)missingFile["readbackFailureReason"]).Contains("Assets/Fixture.png")&&UnityEditor.AssetDatabase.Reads==0,"missing texture file must return the exact path and stop before accepting metadata alone");break;
+   Check(((string)missingFile["readbackFailureReason"]).Contains("assetExists=false")&&((string)missingFile["readbackFailureReason"]).Contains("Assets/Fixture.png")&&UnityEditor.AssetDatabase.Reads==0,"missing texture file must return the exact path and stop before accepting metadata alone");break;
   case "texture_file_exists":
    Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{"Assets/Fixture.png"});WriteProjectAsset("Assets/Fixture.png");UnityEditor.AssetDatabase.Available=true;Call("OnImportCompleted","fixture");var textureReadback=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
    Check(textureReadback!=null&&(bool)textureReadback["ok"]&&((Newtonsoft.Json.Linq.JArray)textureReadback["expectedAssets"]).Count==1&&(string)textureReadback["expectedAssets"][0]["assetPath"]=="Assets/Fixture.png","an imported texture file plus AssetDatabase identity should complete");break;
   case "directory_without_asset_file":
    Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{"Assets/Fixture.png"});UnityEditor.AssetDatabase.Available=true;var directoryPath=System.IO.Path.Combine(UnityEditorProjectRoot(),"Assets","Fixture.png");System.IO.Directory.CreateDirectory(directoryPath);Call("OnImportCompleted","fixture");Exhaust(j);var directoryReadback=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
-   Check(directoryReadback!=null&&!(bool)directoryReadback["ok"]&&((string)directoryReadback["readbackFailureReason"]).Contains("fileExists=false"),"a directory at the expected asset path must not satisfy file readback");break;
+   Check(directoryReadback!=null&&!(bool)directoryReadback["ok"]&&((string)directoryReadback["readbackFailureReason"]).Contains("assetExists=false")&&(bool)directoryReadback["checkpointRecoveryRequired"]&&UnityEditor.AssetDatabase.Reads==0,"a directory unregistered in Unity must fail readback and preserve checkpoint recovery");break;
+  case "registered_directory_and_file_exist":
+   const string folder="Assets/FixtureFolder";
+   const string child="Assets/FixtureFolder/Fixture.png";
+   Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{folder,child});
+   WriteProjectAsset(child);
+   UnityEditor.AssetDatabase.RegisteredFolders.Add(folder);
+   UnityEditor.AssetDatabase.Available=true;
+   Call("OnImportCompleted","fixture");
+   var folderReadback=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
+   Check(folderReadback!=null&&(bool)folderReadback["ok"]&&Active=="","an imported folder and child file must complete readback");
+   var folderAssets=(Newtonsoft.Json.Linq.JArray)folderReadback["expectedAssets"];
+   Check(folderAssets.Count==2&&(string)folderAssets[0]["assetPath"]==folder&&(string)folderAssets[0]["assetType"]=="UnityEditor.DefaultAsset"&&(string)folderAssets[0]["guid"]==new string('a',32)&&(string)folderAssets[1]["assetPath"]==child,"folder and child must both retain their AssetDatabase identities");break;
   case "empty_inventory_rejected":
    Jobs.Clear();T.GetField("activeJobId",Flags).SetValue(null,"");UnityEditor.SessionState.Values.Clear();
    var packagePath=System.IO.Path.Combine(System.IO.Path.GetTempPath(),System.Guid.NewGuid().ToString("N")+".unitypackage");var packageBytes=new byte[]{1,2,3};System.IO.File.WriteAllBytes(packagePath,packageBytes);
@@ -177,7 +192,7 @@ def importer_probe(tmp_path_factory):
     return base / "dotnet.exe", dll
 
 
-@pytest.mark.parametrize("case", ["permanent", "transient", "running", "busy", "reload_budget", "legacy_completed", "legacy_ambiguous", "wrong_job", "completed_before_refresh", "completed_no_global_save", "completed_without_expected_assets", "completed_without_expected_assets_null", "restored_without_expected_assets", "asset_database_entry_without_file", "texture_file_exists", "directory_without_asset_file", "empty_inventory_rejected", "running_reload", "event_failure", "event_cancel", "selected_unobserved", "selected_empty", "selected_raw_reload", "selected_not_started_or_terminal"])
+@pytest.mark.parametrize("case", ["permanent", "transient", "running", "busy", "reload_budget", "legacy_completed", "legacy_ambiguous", "wrong_job", "completed_before_refresh", "completed_no_global_save", "completed_without_expected_assets", "completed_without_expected_assets_null", "restored_without_expected_assets", "asset_database_entry_without_file", "texture_file_exists", "directory_without_asset_file", "registered_directory_and_file_exist", "empty_inventory_rejected", "running_reload", "event_failure", "event_cancel", "selected_unobserved", "selected_empty", "selected_raw_reload", "selected_not_started_or_terminal"])
 def test_import_readback_lifecycle(importer_probe, case):
     dotnet, dll = importer_probe
     result = subprocess.run([str(dotnet), str(dll), case], capture_output=True, text=True, timeout=30, env=os.environ.copy())

@@ -237,7 +237,7 @@ def test_plan_uses_full_inventory_when_display_path_sample_is_truncated(tmp_path
     assert plan["expectedAssetPaths"][-1] == "Assets/Outfits/Item1250.prefab"
 
 
-def test_unitypackage_inventory_excludes_folders_without_asset_members(tmp_path: Path) -> None:
+def test_unitypackage_plan_approves_folder_targets_separately_from_file_inventory(tmp_path: Path) -> None:
     project = tmp_path / "Project"
     make_project(project)
     package = tmp_path / "FolderAndTexture.unitypackage"
@@ -255,11 +255,13 @@ def test_unitypackage_inventory_excludes_folders_without_asset_members(tmp_path:
 
     receipt = result["inspection"]["unityPackages"][0]
     assert receipt["folderPathnameCount"] == 1
+    assert [item["path"] for item in receipt["pathnamesEvidence"]] == ["Assets/Foo/Test.png"]
     assert receipt["missingAssetPayloadCount"] == 0
     assert plan["readyToApply"] is True
     assert plan["expectedAssetPathsComplete"] is True
-    assert plan["expectedAssetPaths"] == ["Assets/Foo/Test.png"]
+    assert plan["expectedAssetPaths"] == ["Assets/Foo", "Assets/Foo/Test.png"]
     assert plan["source"]["importQueue"][0]["expectedAssetPaths"] == [
+        "Assets/Foo",
         "Assets/Foo/Test.png"
     ]
 

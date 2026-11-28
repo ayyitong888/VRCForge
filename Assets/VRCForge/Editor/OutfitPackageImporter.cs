@@ -143,11 +143,12 @@ namespace VRCForge.Editor
                         var staged = ImportArchivePath(job);
                         Directory.CreateDirectory(Path.GetDirectoryName(staged));
                         try { PrepareImportArchive(packagePath, staged, expectedAssetPaths); }
-                        catch
+                        catch (Exception exception)
                         {
                             if (!Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(staged)).Any())
                                 Directory.Delete(Path.GetDirectoryName(staged));
-                            throw;
+                            CompleteFailedJob(job, "unitypackage_archive_preparation_failed", exception.Message);
+                            return VRCForgeToolResult.FailedWithException("unitypackage_archive_preparation_failed", exception.Message, exception, job.result);
                         }
                         job.ownsImportArchive = true;
                         job.archiveLease = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -764,7 +765,6 @@ namespace VRCForge.Editor
                                 var directory = flag == '5';
                                 var clean = createEntry.Invoke(null, new object[] { directory ? name + "/" : name });
                                 sizeProperty.SetValue(clean, directory ? 0L : size);
-                                putEntry.Invoke(output, new[] { clean });
                                 if (!directory && name.EndsWith("/pathname", StringComparison.OrdinalIgnoreCase))
                                 {
                                     if (size > 32768) throw new InvalidDataException("Invalid UnityPackage asset pathname.");
@@ -774,13 +774,18 @@ namespace VRCForge.Editor
                                         var path = new UTF8Encoding(false, true).GetString(value.ToArray()).TrimEnd('\r', '\n');
                                         if (!SafeArchivePath(path) || !path.StartsWith("Assets/", StringComparison.Ordinal)
                                             || !approved.Contains(path) || !assets.Add(path))
-                                            throw new InvalidDataException("UnityPackage asset targets changed since approval.");
+                                            throw new InvalidDataException($"UnityPackage asset targets changed since approval: {name} => {path}.");
                                         SceneObjectCopyCore.ToAbsoluteAssetPath(path);
                                         value.Position = 0;
+                                        putEntry.Invoke(output, new[] { clean });
                                         value.CopyTo(output);
                                     }
                                 }
-                                else if (!directory) input.CopyTo(output);
+                                else
+                                {
+                                    putEntry.Invoke(output, new[] { clean });
+                                    if (!directory) input.CopyTo(output);
+                                }
                                 closeEntry.Invoke(output, null);
                             }
                         }
@@ -839,12 +844,11 @@ namespace VRCForge.Editor
             var receipts = new List<object>();
             foreach (var assetPath in paths)
             {
-                var absoluteAssetPath = Path.Combine(
-                    CheckpointPrepareTool.ProjectRoot(),
-                    assetPath.Replace('/', Path.DirectorySeparatorChar));
-                if (!File.Exists(absoluteAssetPath))
+                var absoluteAssetPath = SceneObjectCopyCore.ToAbsoluteAssetPath(assetPath);
+                if (!File.Exists(absoluteAssetPath)
+                    && !(Directory.Exists(absoluteAssetPath) && AssetDatabase.IsValidFolder(assetPath)))
                 {
-                    throw new AssetReadbackException(assetPath, "fileExists=false, assetType=not_checked, guidLength=0.");
+                    throw new AssetReadbackException(assetPath, "assetExists=false, assetType=not_checked, guidLength=0.");
                 }
                 var assetType = AssetDatabase.GetMainAssetTypeAtPath(assetPath);
                 var guid = (AssetDatabase.AssetPathToGUID(assetPath) ?? string.Empty).Trim().ToLowerInvariant();

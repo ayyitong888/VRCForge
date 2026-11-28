@@ -1684,6 +1684,9 @@ def expected_asset_paths_from_package(package: dict[str, Any] | None) -> list[st
             path = str(item.get("path") or "").replace("\\", "/").strip("/")
             if path.startswith("Assets/"):
                 paths.append(path)
+    folders = package.get("folderPathnamesEvidence")
+    if isinstance(folders, list):
+        paths.extend(path for path in folders if isinstance(path, str) and path.startswith("Assets/"))
     return sorted(dict.fromkeys(paths), key=str.casefold)
 
 

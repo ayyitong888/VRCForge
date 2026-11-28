@@ -828,6 +828,7 @@ class PreparedOutfitImportApprovedWriteService:
         next_read = {"tool": "vrcforge_get_unitypackage_import_status",
                      "arguments": {"projectPath": initial_payload["projectPath"], "jobId": job_id}}
         payload = initial_payload
+        last_poll_error = None
         while payload.get("pending") is True and self._ports.monotonic() < deadline:
             self._ports.sleep(
                 min(
@@ -840,11 +841,11 @@ class PreparedOutfitImportApprovedWriteService:
             try:
                 payload = self._ports.poll_import(poll_settings, job_id)
             except self._ports.handled_errors as exc:
-                if (
-                    getattr(exc, "retryable", False) is True
-                    and str(getattr(exc, "cause_code", ""))
-                    == "unity_core_starting"
-                ):
+                cause = getattr(exc, "cause_code", "")
+                # A blocking AssetDatabase import can delay a read-only poll.
+                # Keep reading the original job within the existing wait budget.
+                if cause == "unity_core_timeout" or (cause == "unity_core_starting" and getattr(exc, "retryable", False)):
+                    last_poll_error = exc
                     continue
                 error = f"Import job {job_id} was already submitted. Status polling failed; the import outcome remains unknown. Poll diagnostic: {exc}"
                 return {
@@ -872,6 +873,7 @@ class PreparedOutfitImportApprovedWriteService:
                     "error": error,
                     **_core_failure_diagnostics(exc),
                 }
+            last_poll_error = None
             if str(payload.get("jobId") or "").strip().lower() != job_id:
                 raise RuntimeError(
                     "Unity Core import job identity drifted while polling."
@@ -879,6 +881,8 @@ class PreparedOutfitImportApprovedWriteService:
         if payload.get("pending") is True:
             unity_job_state = self._unity_job_state(payload)
             error = f"Import job {job_id} was already submitted; its terminal result was not observed before the polling timeout."
+            if last_poll_error is not None:
+                error += f" Last poll diagnostic: {last_poll_error}"
             return {
                 "ok": False,
                 "failureLayer": "unity_core_job_polling",
@@ -897,6 +901,7 @@ class PreparedOutfitImportApprovedWriteService:
                 "why": error,
                 "next": {"action": "call_tool", **next_read},
                 "error": error,
+                **(_core_failure_diagnostics(last_poll_error) if last_poll_error is not None else {}),
             }
         return payload
 
@@ -1179,10 +1184,12 @@ class PreparedOutfitImportApprovedWriteService:
                     # stopped, and recovery still needs the exact source.
                     untouched = (payload.get("mutationStarted") is False and payload.get("committed") is False
                                  and payload.get("commitState") == "not_started")
+                    error_code = payload.get("errorCode") or payload.get("code")
+                    archive_preparation_failed = untouched and error_code == "unitypackage_archive_preparation_failed"
                     cleanup_error = cleanup_materializations() if untouched else ""
                     return {
                         "ok": False,
-                        "failureLayer": "unity_core_transport",
+                        "failureLayer": "unitypackage_archive_preparation" if archive_preparation_failed else "unity_core_transport",
                         "mutationStarted": True if imports else (
                             payload.get("mutationStarted")
                             if isinstance(payload.get("mutationStarted"), bool)
@@ -1197,8 +1204,8 @@ class PreparedOutfitImportApprovedWriteService:
                         or self._unity_job_state(payload),
                         "jobId": payload.get("jobId"),
                         "status": payload.get("status"),
-                        "errorCode": payload.get("errorCode"),
-                        **{key: payload[key] for key in ("what", "why", "next") if key in payload},
+                        "errorCode": error_code,
+                        **{key: payload[key] for key in ("what", "why", "next", "rootCause", "diagnostics") if key in payload},
                         "nextAction": payload.get("nextAction"),
                         "requestMayHaveCommitted": payload.get(
                             "requestMayHaveCommitted"

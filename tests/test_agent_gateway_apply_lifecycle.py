@@ -989,6 +989,37 @@ def test_core_write_handler_must_consume_the_whole_frozen_plan(tmp_path: Path) -
     assert "not consumed exactly" in result["error"]
 
 
+def test_archive_preparation_failure_is_not_counted_as_a_completed_import_step(tmp_path: Path) -> None:
+    project = create_project(tmp_path)
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
+    service = gateway.approval_transactions
+    service.checkpoint_prepare_handler = lambda _path: {"ok": True}
+    calls = [("vrc_import_unitypackage", {"projectPath": str(project)}),
+             ("vrc_refresh_asset_database", {"projectPath": str(project)})]
+
+    def handler(_arguments):
+        # The response consumed the one-use RPC claim, but Core declined staging.
+        plan = current_approved_unity_execution()
+        assert plan is not None
+        plan.claim(*calls[0], project).complete()
+        return {"ok": False, "failureLayer": "unitypackage_archive_preparation", "mutationStarted": False,
+                "committed": False, "commitState": "not_started", "checkpointRecoveryRequired": False,
+                "unityImports": [], "errorCode": "unitypackage_archive_preparation_failed", "error": "Archive scope changed."}
+
+    target = "vrcforge_import_outfit_package"
+    service.register_write_handler(target, "Approved package import.", "high", handler,
+                                   requires_approved_execution_context=True,
+                                   approved_execution_plan_builder=lambda _arguments: calls)
+    request = service.create_apply_request({"target_tool": target, "arguments": {"projectRoot": str(project)}})
+    approval_id = str(request["approval"]["id"])
+    service.approve(approval_id)
+    result = service.apply_approved({"approval_id": approval_id})
+
+    assert result["status"] != "partial"
+    assert result["error"] == "Archive scope changed."
+    assert result["outcome"]["error"]["code"] == "unitypackage_archive_preparation_failed"
+
+
 def test_failed_core_write_result_preserves_recovery_error_when_plan_remains(
     tmp_path: Path,
 ) -> None:

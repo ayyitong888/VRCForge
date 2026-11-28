@@ -108,6 +108,7 @@ def test_native_unity_export_dot_prefix_parses_file_and_folder_entries(tmp_path:
         }
     ]
     assert receipt["folderPathnameCount"] == 1
+    assert receipt["folderPathnamesEvidence"] == ["Assets/Outfits/Textures"]
     assert receipt["missingAssetPayloadCount"] == 0
     assert receipt["pathnamesEvidenceComplete"] is True
     assert "Assets/Outfits/Escaped.png" not in json.dumps(receipt)

@@ -3585,6 +3585,11 @@ class AgentApprovalTransactionService:
                     plan_progress["pendingSetup"] = ensure_dict(result.get("pendingSetup"))
                     plan_progress["receipts"] = result["steps"]
                     plan_progress["completedCount"] = len(result["steps"])
+                if (target_tool == "vrcforge_import_outfit_package" and isinstance(result, dict)
+                        and result.get("failureLayer") == "unitypackage_archive_preparation"):
+                    # A terminal RPC can consume its transport claim even if staging
+                    # failed before Unity received the package. Count settled imports.
+                    plan_progress["completedCount"] = max(plan_start_index, len(result["unityImports"]))
                 plan_progress["totalCount"] = execution_plan.call_count
                 plan_progress["stepNames"] = [call.tool_name for call in execution_plan.calls]
         result_status = str(result.get("status") or "").strip().casefold() if isinstance(result, Mapping) else ""
