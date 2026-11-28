@@ -1,8 +1,26 @@
 from __future__ import annotations
 
 import dashboard_server
+import pytest
 from runtime_planner_service import PlannerTool, RuntimePlannerService
 from tool_discovery_search import search_tool_leaves
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["弹窗", "窗口", "卡住", "没反应", "modal", "dialog", "frozen", "not responding",
+     "Unity 卡住", "查看弹窗"],
+)
+def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
+    catalogue = dashboard_server._RuntimePlannerCatalog().read("execution", project_context_active=True)
+    assert not catalogue.computer_use_model_invocable
+
+    result = search_tool_leaves(query, catalogue.visible_tools, {})
+
+    assert any(
+        "unity_inspect_unity_editor_dialogs" in match["toolNames"]
+        for match in result["matches"][:3]
+    ), result["matches"]
 
 
 def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_terms():

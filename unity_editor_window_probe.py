@@ -341,6 +341,44 @@ def post_native_dialog_close(process_id: int, window_handle: int) -> None:
         raise UnityReloadDialogError(f"Native dialog close failed: Windows error {ctypes.get_last_error()}.")
 
 
+def read_editor_window_response(process_id: int | None) -> bool | None:
+    """Read Windows' hung-window state for the selected Editor's main window."""
+    if os.name != "nt" or type(process_id) is not int or process_id <= 0:
+        return None
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    enum_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [enum_callback, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.IsHungAppWindow.argtypes = [wintypes.HWND]
+    user32.IsHungAppWindow.restype = wintypes.BOOL
+    observed = None
+
+    @enum_callback
+    def inspect(hwnd: int, _lparam: int) -> bool:
+        nonlocal observed
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value != process_id or not user32.IsWindowVisible(hwnd) or user32.GetWindow(hwnd, 4):
+            return True
+        window_class = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(hwnd, window_class, len(window_class))
+        if window_class.value.casefold() not in {"unitycontainerwndclass", "unitywndclass"}:
+            return True
+        observed = not bool(user32.IsHungAppWindow(hwnd))
+        return False
+
+    user32.EnumWindows(inspect, 0)
+    return observed
+
+
 def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
     if process_id <= 0:
         return []
@@ -419,7 +457,7 @@ def _enumerate_process_windows(process_id: int) -> list[dict[str, Any]]:
                 text_errors.append(exc)
                 return False
             class_name = read_class(child)
-            if len(controls) < 256 and (text or class_name.casefold() == "button"):
+            if len(controls) < 256 and (text or class_name.casefold() in {"button", "msctls_progress32"}):
                 controls.append(
                     {
                         "windowHandle": int(child),

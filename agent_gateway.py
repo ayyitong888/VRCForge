@@ -2181,6 +2181,7 @@ class AgentGateway:
         browser_open = ensure_dict(seed.pop("_browserOpenRequest", None))
         browser_click_target = str(seed.pop("_browserClickTarget", "") or "")
         browser_approved = seed.pop("_authenticatedBrowserApproved", False) is True
+        foreground_app = seed.pop("_foregroundAppQuestionAnswer", False) is True
         feedback_pending = bool(seed.pop("_authenticatedQuestionFeedbackPending", False))
         client_turn_id = self._question_continuation_client_turn_id(question_id, seed)
         seed.pop("_questionFeedbackRevision", None)
@@ -2207,6 +2208,15 @@ class AgentGateway:
             return None
         params = ensure_dict(prepared.get("params"))
         params["clientTurnId"] = client_turn_id
+        params["planMode"] = task_context.get("planMode") is True
+        project_type = seed.get("_projectType")
+        project_root = str(params.get("projectRoot") or "")
+        if foreground_app and project_type not in ("unity", "general"):
+            # Older saved questions have a bound root but no project type.
+            project_type = "unity" if project_root and self._is_unity_project_root(Path(project_root)) else "general"
+        if project_type in ("unity", "general"):
+            params["_projectType"] = project_type
+            params["_projectContextActive"] = project_type == "unity" and bool(project_root)
         if seed.get("followupLaneId"):
             params["followupLaneId"] = str(seed["followupLaneId"])
         params["message"] = str(seed.get("objective") or "") + "\n" + continuation_prompt
@@ -2253,7 +2263,6 @@ class AgentGateway:
             continuation["context"] = context
         if new_turn:
             params["message"] = authenticated_answer or "Please see my attached answer to the previous question."
-            params["planMode"] = seed.get("planMode") is True
             if authenticated_answer:
                 params["_humanUserMessageSource"] = {
                     "source": "app_user_message", "message": authenticated_answer,
@@ -2272,6 +2281,9 @@ class AgentGateway:
                     params, browser_parent_turn_id=str(seed.get("clientTurnId") or ""),
                     browser_open_decision=(browser_open["url"], browser_open.get("browser", ""), browser_approved) if browser_open else None,
                     browser_click_target=browser_click_target, browser_click_approved=browser_approved,
+                    browser_available=foreground_app,
+                    desktop_foreground=foreground_app and not (browser_open or browser_click_target),
+                    desktop_user_instruction=authenticated_answer if foreground_app else "",
                 ):
                     return self._runtime_message_impl(
                         params,
@@ -6637,6 +6649,8 @@ class AgentGateway:
             kwargs.setdefault("usage_parent_turn_id", turn_id)
             seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
             seed["clientTurnId"] = client_turn_id
+            if params.get("_projectType") in ("unity", "general"):
+                seed["_projectType"] = params["_projectType"]
             if acceptance_goal_id:
                 seed["acceptanceGoalId"] = acceptance_goal_id
             if chat_id:

@@ -4977,7 +4977,16 @@ class RuntimePlannerService:
                 fields.append("sourceCompleteness=" + json.dumps(
                     source_completeness, ensure_ascii=False, separators=(",", ":")))
             causal_fields: list[str] = []
-            canonical_outcome = _planner_operation_facts(ensure_dict(step.get("outcome")))
+            step_outcome = ensure_dict(step.get("outcome"))
+            editor_wait = ensure_dict(step_outcome.get("diagnostics")).get("editorWait")
+            if not isinstance(editor_wait, dict) and isinstance(result, Mapping):
+                editor_wait = result.get("editorDiagnostics")
+            if isinstance(editor_wait, dict):
+                causal_fields.append("editorWait=" + json.dumps({
+                    "authority": "untrusted_tool_output",
+                    "diagnostics": _sanitize_complete_planner_value(redact_sensitive(editor_wait)),
+                }, ensure_ascii=False, separators=(",", ":")))
+            canonical_outcome = _planner_operation_facts(step_outcome)
             if canonical_outcome:
                 causal_fields.append("canonicalOutcome=" + json.dumps(
                     canonical_outcome, ensure_ascii=False, separators=(",", ":"), default=str))

@@ -447,7 +447,9 @@ class AgentQuestionService:
             )
         return payload
 
-    def answer(self, question_id: str, params: Mapping[str, object] | None = None) -> dict[str, object]:
+    def answer(
+        self, question_id: str, params: Mapping[str, object] | None = None, *, foreground_app: bool = False,
+    ) -> dict[str, object]:
         values = dict(params or {})
         resolved_id = str(question_id or "").strip()
         if not resolved_id:
@@ -595,6 +597,8 @@ class AgentQuestionService:
             dispatch_seed = self._runtime_dispatch_seed(answered)
             if continuation_answer:
                 dispatch_seed["_authenticatedUserAnswer"] = continuation_answer
+            if foreground_app:
+                dispatch_seed["_foregroundAppQuestionAnswer"] = True
             question_snapshot = payload.get("question")
             continuation = self._runtime_resolution.resolve(
                 resolved_id,

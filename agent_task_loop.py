@@ -540,6 +540,9 @@ def _bounded_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
             "schema": "vrcforge.internal_tool_diagnostics.v1",
             "sourceError": bounded_source,
         }
+        if isinstance(diagnostics.get("editorWait"), dict):
+            # The editor wait producer bounds controls and reports any omissions.
+            result["diagnostics"]["editorWait"] = copy.deepcopy(diagnostics["editorWait"])
     cause = value.get("cause")
     if isinstance(cause, Mapping):
         bounded_cause = {

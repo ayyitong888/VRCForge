@@ -4396,6 +4396,12 @@ async def app_create_agent_question(request: AgentQuestionCreateRequest) -> dict
 
 @app.post("/api/app/agent/questions/{question_id}/answer")
 async def app_answer_agent_question(question_id: str, request: AgentQuestionAnswerRequest) -> dict[str, Any]:
+    return await _answer_agent_question(question_id, request, foreground_app=True)
+
+
+async def _answer_agent_question(
+    question_id: str, request: AgentQuestionAnswerRequest, *, foreground_app: bool = False,
+) -> dict[str, Any]:
     try:
         payload = AGENT_GATEWAY.questions.answer(
             question_id,
@@ -4410,6 +4416,7 @@ async def app_answer_agent_question(question_id: str, request: AgentQuestionAnsw
                 "sessionId": request.session_id,
                 "projectRoot": request.project_root,
             },
+            foreground_app=foreground_app,
         )
     except (AgentQuestionServiceError, AgentGatewayError) as exc:
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
@@ -11382,7 +11389,7 @@ async def _telegram_lookup_question(question_id: str, *, project: str, session: 
 
 async def _telegram_answer_question(question_id: str, params: dict) -> dict:
     try:
-        return await app_answer_agent_question(question_id, AgentQuestionAnswerRequest(**params))
+        return await _answer_agent_question(question_id, AgentQuestionAnswerRequest(**params))
     except HTTPException as exc:
         raise TelegramQuestionError("question_answer_unavailable") from exc
 
@@ -12171,6 +12178,18 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         status = "waiting_for_post_install_compile"
     else:
         status = "ready"
+    editor_wait = None
+    if handshake_verified and not compile_reply_received and diagnostics.get("businessReadTimedOut") is True:
+        from unity_editor_wait_diagnostics import diagnose_unity_editor_wait
+
+        editor_wait = diagnose_unity_editor_wait(project_path, core_info)
+        wait_state = editor_wait["state"]
+        if wait_state == "native_dialog":
+            status = "waiting_for_user_editor_dialog"
+        elif wait_state in {"compiling", "editor_not_responding"}:
+            status = wait_state
+        elif wait_state in {"importing", "editor_progress"}:
+            status = "editor_busy"
     startup_route = {}
     transport_error = str(diagnostics.get("transportError") or "").casefold()
     connection_refused = any(text in transport_error for text in ("winerror 10061", "connection refused", "actively refused"))
@@ -12199,6 +12218,16 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
             "recommendedAction": "recheck_core_after_compilation",
             **_unity_core_status_retry(project_path, params),
         }
+    elif status == "editor_busy":
+        startup_route = _unity_core_status_retry(project_path, params)
+    elif status == "waiting_for_user_editor_dialog":
+        startup_route = {"recommendedAction": "resolve_observed_unity_editor_dialog"}
+    elif status == "editor_not_responding":
+        startup_route = {"recommendedAction": "check_unresponsive_unity_editor"}
+    if editor_wait:
+        startup_route.update(
+            editorDiagnostics=editor_wait, reason=editor_wait["reason"], next=editor_wait["next"],
+        )
     return {
         "ok": True,
         "schema": "vrcforge.core_upgrade_status.v1",
@@ -30275,7 +30304,12 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_inspect_unity_editor_dialogs",
-        "When to use: inspect the selected Unity project's current native dialog text and exact enabled buttons, including save/import/overwrite/retry/continue/OK/Cancel confirmations. When NOT to use: do not infer that a title alone is readable content or claim custom-drawn controls are supported. Negative example: never guess a button from an old screenshot.",
+        "When to use: inspect the selected Unity project's native modal dialog, popup window, message and enabled buttons "
+        "when Unity looks frozen, is not responding to a Core read, or is waiting for confirmation. "
+        "This read-only probe can report Done, OK, Cancel, save, import, overwrite, retry and continue prompts. "
+        "Unity 卡住 或 没反应 时，查看原生 弹窗 或 窗口 的文字和可用 按钮。 "
+        "When NOT to use: a window title alone does not establish readable content or support for custom-drawn controls. "
+        "Negative example: never guess a button from an old screenshot.",
         "read/debug", inspect_unity_editor_dialogs,
         write=False,
     )

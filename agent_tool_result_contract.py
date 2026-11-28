@@ -506,6 +506,8 @@ def _internal_failure_diagnostics(views: list[Mapping[str, Any]]) -> dict[str, A
         explicit = view.get("diagnostics")
         if isinstance(explicit, Mapping):
             bounded = _bounded_value(explicit)
+            if isinstance(bounded, dict) and isinstance(explicit.get("editorWait"), dict):
+                bounded["editorWait"] = deepcopy(explicit["editorWait"])
             return bounded if isinstance(bounded, dict) else None
     source: Mapping[str, Any] | None = None
     for view in views:
@@ -519,9 +521,12 @@ def _internal_failure_diagnostics(views: list[Mapping[str, Any]]) -> dict[str, A
     if source is None:
         return None
     bounded = _bounded_value(source)
+    details = source.get("details")
+    editor_wait = details.get("editorDiagnostics") if isinstance(details, Mapping) else None
     return {
         "schema": INTERNAL_TOOL_DIAGNOSTICS_SCHEMA,
         "sourceError": bounded if isinstance(bounded, dict) else {},
+        **({"editorWait": deepcopy(editor_wait)} if isinstance(editor_wait, dict) else {}),
     }
 
 

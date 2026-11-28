@@ -1,6 +1,8 @@
 """Real CU handlers with isolated files and no connected desktop bridge."""
+import asyncio
 from contextlib import nullcontext
 import json
+import threading
 
 import pytest
 
@@ -53,6 +55,93 @@ def test_unity_desktop_visibility_is_host_owned_without_developer_setup(tmp_path
         _, default_tools = RuntimePlannerService._select_plan_tools(catalog, ["core"], {}, project_context_active=True)
         assert any(tool.name == "agent_desktop_action" for tool in default_tools) is visible
     assert gateway.desktop.computer_use_model_invocable(config) is False
+
+
+@pytest.mark.parametrize(("app_answer", "plan_mode", "project_type", "desktop_visible"), [
+    (True, False, "unity", True),
+    (True, True, "unity", False),
+    (True, False, "general", False),
+    (False, False, "unity", False),
+])
+def test_question_answer_matches_composer_tool_visibility(
+    tmp_path, monkeypatch, app_answer, plan_mode, project_type, desktop_visible,
+):
+    import dashboard_server
+    from agent_task_loop import TASK_LOOP_SCHEMA
+    from dashboard_api_models import AgentQuestionAnswerRequest
+    from runtime_planner_service import RuntimePlannerService
+    from tests.test_dashboard_server import bind_test_runtime_planner
+
+    gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
+    bind_test_runtime_planner(gateway, lambda _prompt: {"text": "{}"})
+    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
+    session_id = turn["sessionId"]
+    project_root = turn["projectPath"]
+    leaf = "project_environment/assets_packages"
+    loaded = ["unity_handle_unity_editor_dialog", "unity_inspect_unity_editor_dialogs"]
+    gateway.runtime_sessions.load_internal_tool_block_selected(session_id, leaf, loaded)
+    ready = threading.Event()
+    snapshots = []
+
+    async def discard_broadcast(_name, _payload):
+        pass
+
+    monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", discard_broadcast)
+
+    def capture(params, **_kwargs):
+        active = params["_projectContextActive"]
+        layer = "planning" if params["planMode"] else "execution"
+        catalog = dashboard_server._RuntimePlannerCatalog().read(layer, project_context_active=active)
+        selections = gateway.runtime_sessions.internal_tool_selections(session_id)
+        _, tools = RuntimePlannerService._select_plan_tools(
+            catalog, gateway.runtime_sessions.internal_tool_blocks(session_id),
+            {"internalToolSelections": selections}, project_context_active=active,
+        )
+        snapshots.append((catalog.computer_use_model_invocable, {tool.name for tool in tools}, selections))
+        ready.set()
+        return {"ok": True}
+
+    monkeypatch.setattr(gateway, "_runtime_message_impl", capture)
+    gateway.runtime_message(
+        {**turn, "_projectType": project_type, "_projectContextActive": project_type == "unity", "planMode": plan_mode},
+        browser_available=app_answer, desktop_foreground=app_answer,
+    )
+    ready.clear()
+    question = gateway.questions.create({
+        "question": "继续检查 Unity 吗？",
+        "sessionId": session_id,
+        "projectRoot": project_root,
+        "_runtimeTaskSeed": {
+            "schema": TASK_LOOP_SCHEMA, "taskId": "parity-task", "objective": "inspect Unity",
+            "sessionId": session_id, "turnId": "original-turn", "clientTurnId": turn["clientTurnId"],
+            "projectRoot": project_root, "planMode": plan_mode, "_projectType": project_type,
+            "requestedTool": "vrcforge_call_user", "requestedKind": "skill",
+        },
+        "_runtimeSessionId": session_id,
+        "_runtimeClientTurnId": turn["clientTurnId"],
+    })["question"]
+    answer = {"answer": "你去看看是什么情况", "sessionId": session_id, "projectRoot": project_root}
+    try:
+        if app_answer:
+            result = asyncio.run(dashboard_server.app_answer_agent_question(
+                question["questionId"], AgentQuestionAnswerRequest.model_validate(answer),
+            ))
+        else:
+            result = asyncio.run(dashboard_server._telegram_answer_question(question["questionId"], answer))
+        assert result["runtimeContinuation"]["status"] == "queued"
+        assert ready.wait(5)
+        assert len(snapshots) == 2
+        assert snapshots[0] == snapshots[1]
+        visible, names, selections = snapshots[1]
+        assert visible is desktop_visible
+        assert ("agent_desktop_action" in names) is desktop_visible
+        if project_type == "unity":
+            assert "unity_inspect_unity_editor_dialogs" in names
+        assert selections[leaf] == loaded
+    finally:
+        assert gateway.shutdown_runtime_continuations(5)["ok"]
 
 
 def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confirmation(tmp_path, monkeypatch):

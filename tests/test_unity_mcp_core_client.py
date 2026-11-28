@@ -380,6 +380,97 @@ def _previous_contract_handler(connection, seen):
     }}})
 
 
+@pytest.mark.parametrize("editor_state", ["modal", "progress", "stopped"])
+def test_gameobject_read_reports_a_modal_waits_for_progress_and_honors_stop(core_files, monkeypatch, editor_state):
+    from contextlib import nullcontext
+
+    import dashboard_server as host
+    import unity_editor_window_probe as windows
+    import unity_mcp_core_client as core
+    from agent_task_loop import _bounded_outcome
+    from tests.test_unity_mcp_core_routing import _settings
+
+    project, descriptor_path, descriptor = core_files
+    project_pid = descriptor["processId"]
+    controls = [
+        {"className": "Static", "text": "Face tracking addon installed."},
+        {"className": "Button", "text": "OK", "windowHandle": 18, "parentWindow": 17,
+         "visible": True, "enabled": True, "buttonStyle": 0},
+    ]
+    if editor_state == "progress":
+        controls.append({"className": "msctls_progress32", "text": ""})
+    monkeypatch.setattr(windows, "resolve_unity_project_process_id", lambda root: project_pid)
+    observed = threading.Event()
+
+    def enumerate_windows(pid):
+        assert pid == project_pid
+        observed.set()
+        return [{"className": "#32770", "title": "Done", "windowHandle": 17,
+                 "visible": True, "enabled": True, "controls": controls}]
+
+    def serve(connection, seen):
+        discovery = _read_line(connection)
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+            "jsonrpc": "2.0", "id": 1, "result": _discovery_result(discovery),
+        }})
+        request = _read_line(connection)["message"]
+        seen.append(request)
+        if editor_state == "progress":
+            assert observed.wait(1)
+            time.sleep(0.15)
+            _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+                "jsonrpc": "2.0", "id": request["id"], "result": _successful_tool_result(),
+            }})
+        else:
+            assert connection.recv(1) == b""
+
+    import vrchat_blendshape_agent as bridge
+    monkeypatch.setattr(bridge, "probe_unity_reload_dialog", lambda _: {})
+    monkeypatch.setattr(windows, "_enumerate_process_windows", enumerate_windows)
+    monkeypatch.setattr(core, "_EDITOR_WAIT_PROBE_INTERVAL", 0.04, raising=False)
+    settings = _settings(project)
+    settings.unity_mcp_timeout_seconds = 1
+    monkeypatch.setattr(host, "load_dashboard_settings", lambda _: settings)
+    server = FakeCore(serve)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    started = time.monotonic()
+    tool = "vrcforge_get_gameobject"
+    admissions = iter([True, False])
+
+    def admit(*, write, settlement_read):
+        assert not write and not settlement_read
+        return next(admissions)
+
+    try:
+        scope = core.bind_runtime_core_dispatch(admit) if editor_state == "stopped" else nullcontext()
+        with scope, core.bind_runtime_core_write_settlement():
+            receipt = host.AGENT_GATEWAY.runtime_skills.execute(
+                tool, {"projectPath": str(project), "gameObjectPath": "Main Camera"}, "modal-regression",
+            )
+        elapsed = time.monotonic() - started
+    finally:
+        server.close()
+    assert len(server.seen) == 1
+    if editor_state == "progress":
+        assert receipt["status"] == "executed", receipt
+        assert observed.is_set()
+    elif editor_state == "stopped":
+        assert receipt["outcome"]["error"]["code"] == core.UnityMcpRuntimeStopped.cause_code
+        assert receipt["errorDetails"]["details"]["requestSent"] is True
+        assert not observed.is_set()
+    else:
+        assert elapsed < 0.9
+        assert receipt["outcome"]["error"]["code"] == "unity_editor_dialog_waiting"
+        editor_wait = receipt["outcome"]["diagnostics"]["editorWait"]
+        assert editor_wait["dialog"]["buttons"][0]["text"] == "OK"
+        message = host.RUNTIME_PLANNER.complete_model_information({
+            "tool": tool, "outcome": _bounded_outcome(receipt["outcome"]),
+        })
+        assert "Face tracking addon installed." in message
+        assert '"text":"OK"' in message
+        assert "exact interaction is authorized" in message
+
+
 def test_modern_default_discovers_and_sends_metadata_and_bearer_every_request(core_files):
     project, descriptor_path, descriptor = core_files
     server = FakeCore(_modern_handler)

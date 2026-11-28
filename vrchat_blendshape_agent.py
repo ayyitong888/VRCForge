@@ -4771,6 +4771,7 @@ def invoke_unity_mcp(
             time.sleep(settings.unity_mcp_retry_backoff_seconds * attempt)
         except UnityMcpCoreError as exc:
             if not exc.retryable:
+                details = getattr(exc, "details", None)
                 raise UnityMcpError(
                     str(exc),
                     cause_code=exc.cause_code,
@@ -4780,9 +4781,10 @@ def invoke_unity_mcp(
                     operation_kind=(
                         "read" if direct_read else "write"
                     ),
-                    tool_routing_started=None,
+                    tool_routing_started=details.get("requestSent") if isinstance(details, dict) else None,
                     mutation_started=(False if direct_read else None),
                     committed=(False if direct_read else None),
+                    details=details,
                 ) from exc
             last_error = exc
             if attempt >= settings.unity_mcp_retries:

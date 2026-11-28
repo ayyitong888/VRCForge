@@ -51,6 +51,7 @@ SUPPORTED_PROTOCOL_VERSIONS = (MODERN_PROTOCOL_VERSION,)
 MAX_FRAME_BYTES = 1024 * 1024
 MAX_RESPONSE_FRAME_BYTES = 8 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 5.0
+_EDITOR_WAIT_PROBE_INTERVAL = 3.0
 _MAX_IDLE_CONNECTIONS_PER_PROJECT = 16
 logger = logging.getLogger(__name__)
 _ACTIVE_CALL_AUDIT_CAPTURE: ContextVar[list[dict[str, Any]] | None] = ContextVar(
@@ -425,6 +426,7 @@ def probe_unity_mcp_core_diagnostics(
         "coreInfo": None,
         "compileResult": None,
         "compileReplyReceived": False,
+        "businessReadTimedOut": False,
         "handshakeVerified": False,
         "transportError": "",
         "transportErrorCauseCode": "",
@@ -468,7 +470,6 @@ def probe_unity_mcp_core_diagnostics(
                     }
                     return result
                 result["handshakeVerified"] = True
-
                 compile_response = _probe_core_request(
                     connection,
                     token,
@@ -488,6 +489,10 @@ def probe_unity_mcp_core_diagnostics(
                 if isinstance(compile_message, dict):
                     result["compileResult"] = compile_message.get("result")
     except (OSError, UnicodeError, json.JSONDecodeError, UnityMcpCoreError) as exc:
+        result["businessReadTimedOut"] = (
+            result["handshakeVerified"] and not result["compileReplyReceived"]
+            and (isinstance(exc, TimeoutError) or getattr(exc, "cause_code", "") == "unity_core_timeout")
+        )
         result["transportError"] = str(exc)
         result["transportErrorCauseCode"] = str(
             getattr(exc, "cause_code", "unity_core_diagnostics_failed")
@@ -1159,6 +1164,15 @@ class UnityMcpCoreClient:
             and isinstance(execution_context, dict)
             and execution_context.get("lane") in {"approved_write", "external_mcp_write"}
         )
+        is_business_read = method == "tools/call" and not is_write and is_direct_read_call(
+            params.get("name"), params.get("arguments") or {},
+        )
+
+        def receive(connection: socket.socket, call_id: int) -> Any:
+            if is_business_read:
+                return self._receive_business_read(connection, call_id)
+            return self._receive_modern_response(connection, call_id)
+
         sent_state = {"sent": False}
         try:
             with _project_core_rw_lock(
@@ -1177,7 +1191,7 @@ class UnityMcpCoreClient:
                         execution_context=execution_context,
                         mark_sent=lambda: sent_state.__setitem__("sent", True),
                     )
-                    response = self._receive_modern_response(connection, call_id)
+                    response = receive(connection, call_id)
                 except (OSError, UnityMcpCoreConnectionError):
                     _safe_close_socket(connection)
                     if not reused or (is_write and sent_state["sent"]):
@@ -1205,7 +1219,7 @@ class UnityMcpCoreClient:
                             execution_context=execution_context,
                             mark_sent=lambda: sent_state.__setitem__("sent", True),
                         )
-                        response = self._receive_modern_response(fresh, call_id)
+                        response = receive(fresh, call_id)
                     except Exception:
                         _safe_close_socket(fresh)
                         raise
@@ -1300,6 +1314,45 @@ class UnityMcpCoreClient:
     def _receive_modern_response(self, connection: socket.socket, expected_id: int) -> Any:
         return self._validate_response(self._read_line(connection), expected_id, require_complete=True)
 
+    def _receive_business_read(self, connection: socket.socket, expected_id: int) -> Any:
+        from unity_editor_wait_diagnostics import diagnose_unity_editor_wait
+
+        deadline = time.monotonic() + self._timeout_seconds
+        connection.settimeout(min(_EDITOR_WAIT_PROBE_INTERVAL, self._timeout_seconds))
+
+        def after_idle() -> None:
+            admit = _RUNTIME_CORE_DISPATCH.get()
+            settlement = _RUNTIME_CORE_WRITE_SETTLEMENT.get()
+            if admit is not None and not admit(write=False, settlement_read=bool(settlement and settlement.write_admitted)):
+                failure = UnityMcpCoreError("The runtime turn stopped while waiting for this Unity read.")
+                failure.cause_code = UnityMcpRuntimeStopped.cause_code
+                failure.details = {"requestSent": True}
+                raise failure
+            timed_out = time.monotonic() >= deadline
+            editor = diagnose_unity_editor_wait(
+                self._connection.project_root, {"processId": self._connection.process_id},
+                modal_only=not timed_out,
+            )
+            if editor is None:
+                connection.settimeout(max(0.001, min(_EDITOR_WAIT_PROBE_INTERVAL, deadline - time.monotonic())))
+                return
+            failure = UnityMcpCoreError(editor["reason"])
+            failure.cause_code = (
+                "unity_editor_dialog_waiting" if editor["state"] == "native_dialog" else "unity_core_timeout"
+            )
+            failure.details = {
+                "requestSent": True,
+                "handshakeVerified": True,
+                "what": "Unity did not return a result for the requested read.",
+                "why": editor["reason"],
+                "editorDiagnostics": editor,
+                "next": editor["next"],
+            }
+            raise failure
+
+        frame = self._read_line(connection, after_idle=after_idle)
+        return self._validate_response(frame, expected_id, require_complete=True)
+
     @staticmethod
     def _validate_response(envelope: Any, expected_id: int, *, require_complete: bool) -> Any:
         if not isinstance(envelope, dict) or envelope.get("schema") != TRANSPORT_SCHEMA:
@@ -1362,10 +1415,16 @@ class UnityMcpCoreClient:
         connection.sendall(encoded + b"\n")
 
     @staticmethod
-    def _read_line(connection: socket.socket) -> dict[str, Any]:
+    def _read_line(connection: socket.socket, *, after_idle: Callable[[], None] | None = None) -> dict[str, Any]:
         data = bytearray()
         while len(data) <= MAX_RESPONSE_FRAME_BYTES:
-            byte = connection.recv(1)
+            try:
+                byte = connection.recv(1)
+            except TimeoutError:
+                if after_idle is None:
+                    raise
+                after_idle()
+                continue
             if not byte:
                 raise UnityMcpCoreConnectionError("Unity MCP Core connection closed unexpectedly.")
             if byte == b"\n":
