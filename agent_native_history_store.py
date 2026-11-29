@@ -44,6 +44,41 @@ class NativeHistoryStore:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
         return self.directory / (session + ".read-only")
 
+    def _attachment_directory(self, session_id: str) -> Path:
+        session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+        return self.directory / (session + ".attachments")
+
+    @staticmethod
+    def _is_attachment_key(key: Any) -> bool:
+        return isinstance(key, str) and len(key) == 64 and all(char in "0123456789abcdef" for char in key)
+
+    def read_attachment_text(self, session_id: str, key: str) -> str | None:
+        if not self._is_attachment_key(key):
+            return None
+        try:
+            return (self._attachment_directory(session_id) / (key + ".txt")).read_bytes().decode("utf-8")
+        except (OSError, UnicodeError):
+            return None
+
+    def _with_attachment_files(self, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        archive = snapshot.get("handoffArchive", {})
+        files = {}
+        for identity, record in archive.items():
+            if record.get("source") != "attachment" or not record.get("fileName") or "text" not in record:
+                continue
+            try:
+                content = record["text"].encode("utf-8")
+                key = hashlib.sha256(content).hexdigest()
+                path = self._attachment_directory(session_id) / (key + ".txt")
+                if not path.is_file():
+                    self._write_atomic(path, content)
+            except (OSError, UnicodeError):
+                # An attachment is still readable through the same owner-scoped
+                # tool if the optional standalone text file cannot be written.
+                continue
+            files[identity] = {**{field: value for field, value in record.items() if field != "text"}, "textFile": key}
+        return {**snapshot, "handoffArchive": {**archive, **files}} if files else snapshot
+
     def session_is_read_only(self, session_id: str) -> bool:
         return self._read_only_path(session_id).is_file()
 
@@ -85,18 +120,22 @@ class NativeHistoryStore:
 
     def save(self, session_id: str, snapshot: dict[str, Any], selections: dict[str, Any], *,
              session_read_only: bool = False) -> None:
+        snapshot = self._with_attachment_files(session_id, snapshot)
         raw = json.dumps({"version": 1, "sessionId": session_id, "native": snapshot,
                           "selections": selections, **({"sessionReadOnly": True} if session_read_only else {})},
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        self.directory.mkdir(parents=True, exist_ok=True)
+        self._write_atomic(self._path(session_id, snapshot["binding"]), raw)
+
+    @staticmethod
+    def _write_atomic(target: Path, raw: bytes) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
         # mkstemp owns a single private handle; close before atomic replacement.
-        fd, temporary = tempfile.mkstemp(prefix=".native-", dir=self.directory)
+        fd, temporary = tempfile.mkstemp(prefix=".native-", dir=target.parent)
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
-            target = self._path(session_id, snapshot["binding"])
             try:
                 # Retry only the same already-written private file, never
                 # a Provider request or a tool whose side effects occurred.
@@ -120,7 +159,7 @@ class NativeHistoryStore:
             return {"schema": "vrcforge.native-history-ref.v1", "approvalId": approval_id,
                     "sessionId": session_id, "binding": str(existing.get("native", {}).get("binding") or "")}
         raw = json.dumps({"version": 1, "approvalId": approval_id, "sessionId": session_id,
-                          "native": snapshot, "selections": selections}, ensure_ascii=False,
+                          "native": self._with_attachment_files(session_id, snapshot), "selections": selections}, ensure_ascii=False,
                          separators=(",", ":")).encode("utf-8")
         self.directory.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".approval-native-", dir=self.directory)
@@ -155,8 +194,19 @@ class NativeHistoryStore:
         return value
 
     def delete(self, session_id: str) -> None:
+        def attachment_keys(saved: dict[str, Any] | None) -> set[str]:
+            archive = (saved or {}).get("native", {}).get("handoffArchive", {})
+            return {key for record in archive.values()
+                    if isinstance(record, dict) and record.get("source") == "attachment"
+                    and self._is_attachment_key(key := record.get("textFile"))}
+
         self._read_only_path(session_id).unlink(missing_ok=True)
+        files = set()
         for path in self._paths(session_id):
+            try:
+                files.update(attachment_keys(self._read(path, session_id)))
+            except (OSError, UnicodeError, ValueError, AttributeError):
+                pass
             path.unlink(missing_ok=True)
         for path in self.directory.glob("approval-*.json"):
             try:
@@ -164,4 +214,24 @@ class NativeHistoryStore:
             except (FileNotFoundError, OSError, UnicodeError, ValueError):
                 continue
             if value.get("sessionId") == session_id:
+                try:
+                    files.update(attachment_keys(value))
+                except AttributeError:
+                    pass
                 path.unlink(missing_ok=True)
+        directory = self._attachment_directory(session_id)
+        if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+            return
+        for key in files:
+            path = directory / (key + ".txt")
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                if hashlib.sha256(path.read_bytes()).hexdigest() == key:
+                    path.unlink()
+            except OSError:
+                continue
+        try:
+            directory.rmdir()
+        except OSError:
+            pass

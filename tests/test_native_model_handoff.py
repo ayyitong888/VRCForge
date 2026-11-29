@@ -496,11 +496,13 @@ def test_native_pressure_preserves_both_long_endpoints_and_retrieves_middle_afte
     restarted = _state(store)
     saved = restarted.native_conversation("s", binding="b")
     first, middle, latest = [row for row in saved["messages"] if row.get("handoffUser")]
-    assert first["content"].startswith("OPENING_REQUEST ") and first["content"].endswith(" ORIGINAL_END")
-    assert "MIDDLE_UPDATE" not in middle["content"] and 'messageId="middle"' in middle["content"]
-    assert latest["content"].startswith("LATEST_UPDATE ") and latest["content"].endswith(" LATEST_CONSTRAINT")
     for row, original in zip((first, middle, latest), originals.values()):
-        assert restarted.native_handoff_archive("s", binding="b", message_id=row["messageId"])["text"] == original
+        assert row["content"].startswith(original[:180]) and "pasted-text-1.txt" in row["content"]
+        assert original not in row["content"]
+        source = restarted.native_handoff_archive("s", binding="b", message_id=row["messageId"])
+        assert source["text"] == original
+        [attachment] = source["attachments"]
+        assert restarted.native_handoff_archive("s", binding="b", message_id=attachment["messageId"])["text"] == original
 
 
 def test_native_handoff_projects_lossless_transactions_and_drops_registry_definitions_only():

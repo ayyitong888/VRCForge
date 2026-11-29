@@ -14,8 +14,9 @@ from agent_handoff_package_inventory import archived_package_inventories
 from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, normalize_compaction_recovery
 from agent_general_no_progress import LOOP_REMINDER
 from agent_native_handoff_blocks import (
-    NATIVE_MACHINE_HANDOFF_ID, handoff_attachments, handoff_block_messages, handoff_provider_messages, project_handoff_blocks,
-    handoff_previous_reply, handoff_references, refresh_handoff_transactions, user_handoff_references,
+    NATIVE_MACHINE_HANDOFF_ID, archive_native_user_paste, handoff_attachments, handoff_block_messages,
+    handoff_provider_messages, project_handoff_blocks, handoff_previous_reply, handoff_references,
+    refresh_handoff_transactions, user_handoff_references,
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from agent_output_truncation import CONTINUE_MESSAGE, OUTPUT_FEEDBACK_PREFIX, is_output_continuation_control
@@ -168,6 +169,17 @@ def _historical_native_user(item: dict[str, Any]) -> dict[str, Any]:
     if isinstance(item.get("handoffAttachments"), list) and item["handoffAttachments"]:
         message["handoffAttachments"] = handoff_attachments(item["handoffAttachments"])
     return message
+
+
+def _archive_native_user_pastes(snapshot: dict[str, Any], indices: list[int]) -> None:
+    archive = snapshot.get("handoffArchive", {})
+    revision = len(snapshot.get("compactionRecovery", ()))
+    for index in indices:
+        item = snapshot["messages"][index]
+        message_id = item.get("messageId") or f"native:{snapshot['turnId']}:{revision}:{index}"
+        snapshot["messages"][index] = archive_native_user_paste(archive, message_id, item)
+    if archive:
+        snapshot["handoffArchive"] = archive
 
 
 def _relay_input_id(value: object) -> str:
@@ -995,10 +1007,12 @@ class AgentRuntimeSessionState:
         if "handoffArchive" in snapshot:
             archive = snapshot["handoffArchive"]
             if (not isinstance(archive, dict) or any(not isinstance(key, str) or not key
-                    or not isinstance(value, dict) or not {"id", "source", "text"} <= set(value)
-                    or set(value) - {"id", "source", "text", "attachments", "references"}
+                    or not isinstance(value, dict) or not {"id", "source"} <= set(value)
+                    or set(value) - {"id", "source", "text", "attachments", "references", "fileName", "textFile"}
                     or value["id"] != key or value["source"] not in ("user", "assistant", "tool", "attachment")
-                    or not isinstance(value["text"], str)
+                    or not (isinstance(value.get("text"), str)
+                            or (value["source"] == "attachment" and isinstance(value.get("fileName"), str)
+                                and isinstance(value.get("textFile"), str)))
                     or ("attachments" in value and (not isinstance(value["attachments"], list)
                         or handoff_attachments(value["attachments"]) != value["attachments"]))
                     or ("references" in value and (not isinstance(value["references"], list)
@@ -1155,6 +1169,7 @@ class AgentRuntimeSessionState:
                         relay_ids.add(current_relay_id)
                     if relay_ids:
                         candidate["relayInputIds"] = sorted(relay_ids)
+                    _archive_native_user_pastes(candidate, candidate["humanUserMessageIndices"])
                     self._native_size_ok(candidate)
                     self._save_native(session_id, candidate)
                     return copy.deepcopy(candidate)
@@ -1201,6 +1216,7 @@ class AgentRuntimeSessionState:
                 relay_ids.add(current_relay_id)
             if relay_ids:
                 candidate["relayInputIds"] = sorted(relay_ids)
+            _archive_native_user_pastes(candidate, candidate["humanUserMessageIndices"])
             self._native_size_ok(candidate)
             self._save_native(session_id, candidate)
             return copy.deepcopy(candidate)
@@ -1232,8 +1248,12 @@ class AgentRuntimeSessionState:
             native = self._native_conversations.get(session_id)
             if native is None or native["binding"] != binding:
                 return None
-            return copy.deepcopy(native.get("handoffArchive", {}).get(message_id) or
-                                 native.get("handoffMessageSources", {}).get(message_id))
+            record = native.get("handoffArchive", {}).get(message_id) or native.get("handoffMessageSources", {}).get(message_id)
+            if record and record.get("source") == "attachment" and "text" not in record:
+                store = self._ports.native_history_store
+                attachment = store.read_attachment_text(session_id, record.get("textFile")) if store else None
+                return {**record, "text": attachment} if attachment is not None else None
+            return copy.deepcopy(record)
 
     def freeze_native_conversation(self, approval_id: str, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
         """Persist the exact approval snapshot under an immutable approval key."""
@@ -1588,6 +1608,8 @@ class AgentRuntimeSessionState:
             candidate["messages"].append({**record, **({"hidden": True} if hidden else {})})
             if relay_id:
                 candidate["relayInputIds"] = sorted([*candidate.get("relayInputIds", []), relay_id])
+            if human and not hidden:
+                _archive_native_user_pastes(candidate, [index])
             self._native_size_ok(candidate)
             self._save_native(session_id, candidate)
             return index

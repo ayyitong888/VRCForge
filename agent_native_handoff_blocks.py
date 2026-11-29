@@ -20,6 +20,8 @@ _PASTE = re.compile(r"(?ms)^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*(?:\n|$)|^>[^\n]*(?
                     r"|^(?:(?:\[\d{4}-\d\d-\d\d|\d{4}-\d\d-\d\d|\[?(?:DEBUG|INFO|WARN|ERROR|TRACE)\b)"
                     r"[^\n]*\n?){6,}")
 _LONG_PASTE = 1600
+_LONG_USER_TEXT = 6000
+_OLDER_USER_FILE_PREFIX = "[Earlier user messages file "
 _LOG_LINES = re.compile(r"(?m)^\[?(?:\d{4}-\d\d-\d\d|DEBUG\b|INFO\b|WARN(?:ING)?\b|ERROR\b|TRACE\b)")
 _ATTACHMENT_FIELDS = {"id", "name", "type", "size", "payloadKind", "payloadHash",
                       "vaultPayloadHash", "vaultKind", "text", "truncated", "availability", "messageId"}
@@ -81,17 +83,83 @@ def _user_text(text: str, message_id: str) -> str:
     ), text)
 
 
-def literal_handoff_user_text(item: Mapping[str, Any]) -> str:
+def _pasted_ranges(text: str) -> list[tuple[int, int]]:
+    ranges = []
+    for match in _PASTE.finditer(text):
+        body = match[0]
+        if len(body) >= _LONG_USER_TEXT or (len(body) >= _LONG_PASTE and len(_LOG_LINES.findall(body)) >= 6):
+            ranges.append(match.span())
+    if ranges or len(text) < _LONG_USER_TEXT:
+        return ranges
+    # An ordinary first line or short introductory sentence is the user's
+    # intent. Keep it intact and move the long material following it.
+    prefix = re.search(r"\r?\n|[：:。！？!?]\s*", text[:500])
+    start = prefix.end() if prefix and text[:prefix.start()].strip() else 0
+    return [(start, len(text))]
+
+
+def _file_pointer(attachment: Mapping[str, Any], text: str, *, subject: str = "User text file") -> str:
+    lines = text.count("\n") + int(bool(text) and not text.endswith("\n"))
+    return _pointer(attachment["messageId"], f"{subject} {attachment['name']} (~{lines} lines, {len(text)} characters)")
+
+
+def _file_user_paste(archive: dict[str, Any], item: dict[str, Any]) -> str:
+    text = item["text"]
+    ranges = _pasted_ranges(text)
+    if not ranges:
+        return text
+    fragments = []
+    attachments = {attachment.get("messageId"): attachment for attachment in item.get("attachments", [])
+                   if attachment.get("messageId")}
+    start = 0
+    for index, (left, right) in enumerate(ranges):
+        body = text[left:right]
+        attachment, = _archive_attachments(archive, item["id"], [{
+            "id": f"user-paste-{index + 1}", "name": f"pasted-text-{index + 1}.txt",
+            "type": "text/plain", "size": len(body.encode("utf-8")), "text": body,
+            "payloadKind": "session_text_file",
+        }])
+        if attachment["messageId"] not in attachments:
+            item.setdefault("attachments", []).append(attachment)
+        fragments.append(text[start:left])
+        if left == 0 and right == len(text) and not _LOG_LINES.match(body):
+            # A paste without a separate instruction still gets a short cue.
+            fragments.append(body[:180] + "…\n")
+        fragments.append("\n" + _file_pointer(attachment, body) + ("\n" if body.endswith("\n") else ""))
+        start = right
+    fragments.append(text[start:])
+    return "".join(fragments)
+
+
+def archive_native_user_paste(archive: dict[str, Any], message_id: str, item: dict[str, Any]) -> dict[str, Any]:
+    if message_id in archive:
+        return item
+    original = item.get("handoffSourceText", item["content"])
+    if not _pasted_ranges(original):
+        return item
+    owner = {"id": message_id, "source": "user", "text": original}
+    owner["attachments"] = _archive_attachments(archive, message_id, item.get("handoffAttachments", []))
+    if references := user_handoff_references(item, message_id):
+        owner["references"] = references
+    projected = literal_handoff_user_text(owner, archive)
+    archive[message_id] = owner
+    return {**item, "messageId": message_id, "content": projected}
+
+
+def literal_handoff_user_text(item: dict[str, Any], archive: dict[str, Any] | None = None) -> str:
     original = item["text"]
-    text = _MATERIAL.sub("The user attached material.", original)
+    projected = _file_user_paste(archive, item) if archive is not None else original
+    text = _MATERIAL.sub("The user attached material.", projected)
 
     def pasted(match: re.Match) -> str:
         body = match[0]
         return "The user pasted a long log." if len(body) >= _LONG_PASTE and len(_LOG_LINES.findall(body)) >= 6 else body
 
     text = _PASTE.sub(pasted, text)
-    if item.get("attachments") and not _MATERIAL.search(original):
-        names = ", ".join(str(attachment.get("name") or "attachment") for attachment in item["attachments"])
+    actual_attachments = [attachment for attachment in item.get("attachments", [])
+                          if attachment.get("payloadKind") != "session_text_file"]
+    if actual_attachments and not _MATERIAL.search(original):
+        names = ", ".join(str(attachment.get("name") or "attachment") for attachment in actual_attachments)
         text += ("\n\n" if text else "") + f"The user attached {names}."
     return text
 
@@ -115,7 +183,8 @@ def _archive_attachments(archive: dict[str, Any], message_id: str,
         content = descriptor.pop("text", None)
         if content:
             attachment_id = _identity("attachment", message_id, str(descriptor.get("id") or index))
-            archive.setdefault(attachment_id, {"id": attachment_id, "source": "attachment", "text": content})
+            archive.setdefault(attachment_id, {"id": attachment_id, "source": "attachment", "text": content,
+                **({"fileName": descriptor["name"]} if descriptor.get("payloadKind") == "session_text_file" else {})})
             descriptor["messageId"] = attachment_id
             descriptor["availability"] = "retained"
         elif descriptor.get("vaultPayloadHash") or (descriptor.get("payloadKind") == "vault_file" and descriptor.get("payloadHash")):
@@ -166,9 +235,12 @@ def project_handoff_blocks(
     originals = []
     for message_id in user_order:
         item = archive[message_id]
-        text = _user_text(item["text"], message_id)
-        if item.get("attachments"):
-            text += ("\n\n" if text else "") + _pointer(message_id, "Attached material")
+        if _pasted_ranges(item["text"]):
+            text = literal_handoff_user_text(item, archive)
+        else:
+            text = _user_text(item["text"], message_id)
+            if item.get("attachments"):
+                text += ("\n\n" if text else "") + _pointer(message_id, "Attached material")
         originals.append((message_id, text))
     headers = {message_id: f"[User message {message_id}]\n" for message_id, _ in originals}
     def user_cost(message_id: str, text: str) -> int:
@@ -251,7 +323,9 @@ def project_handoff_blocks(
         "taskInputs": [
             {"id": row["messageId"], "source": "user", "text": row["content"],
              **({"sourceText": _user_text(archive[row["messageId"]]["text"], row["messageId"])}
-                if row["messageId"] in inline and archive[row["messageId"]].get("attachments") else {}),
+                if row["messageId"] in inline and archive[row["messageId"]].get("attachments")
+                and not any(attachment.get("payloadKind") == "session_text_file"
+                            for attachment in archive[row["messageId"]]["attachments"]) else {}),
              **({"references": _graph_references(archive[row["messageId"]]["references"])}
                 if archive[row["messageId"]].get("references") else {})}
             for row in (projected[index] for index in user_indices)
@@ -268,7 +342,12 @@ def fit_handoff_post_context(
     from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
 
     tokens = measure(summary, blocks)
-    if tokens <= target or (graph := parse_handoff_graph(summary)) is None:
+    if tokens <= target:
+        return summary, blocks, tokens
+    if blocks.get("narrative"):
+        blocks, tokens = _fit_narrative_user_quotes(summary, blocks, target, measure, tokens)
+        return summary, blocks, tokens
+    if (graph := parse_handoff_graph(summary)) is None:
         return summary, blocks, tokens
     blocks = {**blocks, "messages": list(blocks["messages"]), "messageArchive": dict(blocks["messageArchive"])}
     if "legacyRows" in blocks:
@@ -334,6 +413,44 @@ def fit_handoff_post_context(
     return summary, blocks, tokens
 
 
+def _fit_narrative_user_quotes(summary, blocks, target, measure, tokens):
+    indices = blocks["humanUserMessageIndices"]
+    if not indices:
+        return blocks, tokens
+    # Defer the task's original anchor and the active user input until all
+    # other earlier quotes have been considered.
+    active = blocks.get("activeTurnStart")
+    candidates = [index for index in indices[1:-1] if index != active]
+    if len(indices) > 1 and indices[0] != active:
+        candidates.append(indices[0])
+    archive = blocks["messageArchive"]
+    messages = blocks["messages"]
+    best = blocks
+    count = 1
+    while candidates:
+        picked = sorted(candidates[:count])
+        ids = [messages[index]["messageId"] for index in reversed(picked)]
+        text = "\n\n".join(f"[User message {identity}]\n{archive[identity]['text']}" for identity in ids)
+        files = {}
+        attachment, = _archive_attachments(files, ids[0], [{
+            "id": _identity("quote-batch", *ids), "name": "earlier-user-messages.txt",
+            "type": "text/plain", "size": len(text.encode("utf-8")), "text": text,
+            "payloadKind": "session_text_file",
+        }])
+        pointer = _file_pointer(attachment, text, subject="Earlier user messages file")
+        rewritten = list(messages)
+        for index in picked:
+            rewritten[index] = {**messages[index], "content": pointer}
+        trial = {**blocks, "messages": rewritten, "messageArchive": {**archive, **files}}
+        size = measure(summary, trial)
+        if size < tokens:
+            best, tokens = trial, size
+        if tokens <= target or count == len(candidates):
+            break
+        count = min(count * 2, len(candidates))
+    return best, tokens
+
+
 def handoff_block_messages(
     blocks: dict[str, Any], *, summary: str = "", current_context: list[dict[str, Any]] | None = None,
     include_pending: bool = True,
@@ -350,6 +467,16 @@ def handoff_block_messages(
 
 
 def handoff_provider_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    quote_files = set()
+    retained = []
+    for row in messages:
+        content = row.get("content")
+        if row.get("handoffUser") and isinstance(content, str) and content.startswith(_OLDER_USER_FILE_PREFIX):
+            if content in quote_files:
+                continue
+            quote_files.add(content)
+        retained.append(row)
+    messages = retained
     omitted_anchors = {row["handoffOmittedCallId"] for row in messages if "handoffOmittedCallId" in row}
     if not omitted_anchors:
         return messages

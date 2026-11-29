@@ -1439,7 +1439,10 @@ def _bind_native_image_blocks(
             continue
         content = candidate.get("content")
         source = RuntimeInputSource(candidate.get("runtimeInputSource", RuntimeInputSource.USER))
-        if not isinstance(content, str) or (current_message is not None and content != source.model_text(current_message)):
+        # An explicit active index comes from the native turn owner. Its text
+        # may be a session file reference after the original pasted text was archived.
+        if (not isinstance(content, str) or (message_index is None and current_message is not None
+                                             and content != source.model_text(current_message))):
             continue
         messages[index] = {
             **candidate,
@@ -2830,7 +2833,7 @@ class RuntimePlannerService:
                 prior_handoff = machine_record["text"] or None
             for row in blocks["taskInputs"]:
                 if row["source"] == "user" and (owner := blocks["messageArchive"].get(row["id"])):
-                    row["verbatimText"] = literal_handoff_user_text(owner)
+                    row["verbatimText"] = literal_handoff_user_text(owner, blocks["messageArchive"])
             def record_usage(prompt: str, usage: Mapping[str, object]) -> None:
                 self.record_context_usage(context_usage if context_usage is not None else {}, prompt, [], usage,
                                           update_window=False, phase="compaction")
@@ -2873,13 +2876,14 @@ class RuntimePlannerService:
             narrative = result.get("handoffNarrative") is True
             machine_summary = str(result.get("machineHandoff") or "")
             if narrative:
+                blocks["narrative"] = True
                 archive = blocks["messageArchive"]
                 machine_summary = pack_native_handoff(machine_summary, archive)
                 archive[NATIVE_MACHINE_HANDOFF_ID] = {"id": NATIVE_MACHINE_HANDOFF_ID,
                                                       "source": "assistant", "text": machine_summary}
                 for index in blocks["humanUserMessageIndices"]:
                     quote = blocks["messages"][index]
-                    quote["content"] = literal_handoff_user_text(archive[quote["messageId"]])
+                    quote["content"] = literal_handoff_user_text(archive[quote["messageId"]], archive)
                 if (reply_index := blocks["lastReplyIndex"]) is not None and reply_index != blocks["activeTurnStart"]:
                     blocks["messages"].pop(reply_index)
                     blocks["lastReplyIndex"] = blocks["lastReplyId"] = None

@@ -4477,18 +4477,29 @@ class AgentCheckpointRecoveryService:
                 return entry
         return None
 
-    def _iter_apply_recovery_entries(self) -> Iterator[dict[str, Any]]:
+    def _iter_apply_recovery_entries(
+        self, *, on_bad_line: Callable[[], None] | None = None,
+    ) -> Iterator[dict[str, Any]]:
         path = self._ports.apply_recovery_log_path()
-        if not path.exists():
+        try:
+            handle = path.open("rb")
+        except FileNotFoundError:
             return
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                try:
-                    payload = json.loads(line)
-                except json.JSONDecodeError:
+        with handle:
+            for index, line in enumerate(handle):
+                if not line.strip():
                     continue
-                if isinstance(payload, dict) and payload.get("schema") == APPLY_RECOVERY_SCHEMA:
-                    yield payload
+                try:
+                    payload = json.loads(line.decode("utf-8-sig" if index == 0 else "utf-8"))
+                    if not isinstance(payload, dict) or payload.get("schema") != APPLY_RECOVERY_SCHEMA:
+                        raise ValueError("Invalid recovery record")
+                    if "status" in payload and not isinstance(payload["status"], str):
+                        raise ValueError("Recovery status must be text")
+                except (ValueError, RecursionError):
+                    if on_bad_line is not None:
+                        on_bad_line()
+                    continue
+                yield payload
 
     def _append_apply_recovery_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         now = utc_now_iso()
@@ -4513,10 +4524,12 @@ class AgentCheckpointRecoveryService:
             return bool(checker(recovery))
         return str(recovery.get("status") or "") in APPLY_RECOVERY_ACTIVE_STATUSES
 
-    def _coalesced_apply_recoveries(self, *, include_resolved: bool = False) -> list[dict[str, Any]]:
+    def _coalesced_apply_recoveries(
+        self, *, include_resolved: bool = False, on_bad_line: Callable[[], None] | None = None,
+    ) -> list[dict[str, Any]]:
         states: dict[str, dict[str, Any]] = {}
         # Unresolved recoveries remain authoritative regardless of log age.
-        for entry in self._iter_apply_recovery_entries():
+        for entry in self._iter_apply_recovery_entries(on_bad_line=on_bad_line):
             recovery_id = str(entry.get("id") or "").strip()
             if not recovery_id:
                 continue
@@ -4536,15 +4549,23 @@ class AgentCheckpointRecoveryService:
     def _active_apply_recoveries(self) -> list[dict[str, Any]]:
         return self._coalesced_apply_recoveries(include_resolved=False)
 
-    def pending_handoff_writes(self, session_id: str, project_root: str) -> list[dict[str, str]]:
+    def pending_handoff_writes(
+        self, session_id: str, project_root: str, *, on_read_problem: Callable[[], None] | None = None,
+    ) -> list[dict[str, str]]:
         """Describe only this session's still-unconfirmed writes for compaction."""
         if not session_id:
             return []
         project = normalize_filesystem_path(project_root) if project_root else ""
+        try:
+            pending = self._coalesced_apply_recoveries(on_bad_line=on_read_problem)
+        except OSError:
+            if on_read_problem is not None:
+                on_read_problem()
+            return []
         return [
             {"id": row["id"], "operation": str(row.get("targetTool") or "Update project"),
              "reader": "vrcforge_preview_interrupted_apply_recovery"}
-            for row in self._active_apply_recoveries()
+            for row in pending
             if row.get("sessionId") == session_id
             and (normalize_filesystem_path(row["projectRoot"]) if row.get("projectRoot") else "") == project
         ]

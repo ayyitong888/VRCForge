@@ -17955,6 +17955,14 @@ class _RuntimePlannerCompactor:
         session_id = str(goal_scope.get("sessionId") or "")
         project_root = str(goal_scope.get("projectRoot") or "")
         native_narrative = metadata.get("_nativeNarrative") is True
+        recovery_warning = ""
+
+        def mark_recovery_read_problem() -> None:
+            nonlocal recovery_warning
+            recovery_warning = "恢复日志读取异常，待确认写入记录可能不完整。"
+
+        pending_writes = (AGENT_GATEWAY.checkpoint_recovery.pending_handoff_writes(
+            session_id, project_root, on_read_problem=mark_recovery_read_problem) if native_narrative else ())
         result = compact_context(
             [dict(entry) for entry in history],
             summarizer=summarizer,
@@ -17971,8 +17979,8 @@ class _RuntimePlannerCompactor:
             prior_handoff=metadata.get("_priorHandoff"),
             native_narrative=native_narrative,
             prior_narrative=str(metadata.get("_priorNarrative") or ""),
-            pending_write_sources=(AGENT_GATEWAY.checkpoint_recovery.pending_handoff_writes(session_id, project_root)
-                                   if native_narrative else ()),
+            pending_write_sources=pending_writes,
+            handoff_warning=recovery_warning,
             has_todo=metadata.get("hasTodo") is True,
             recovery_history=metadata.get("_recoveryHistory"),
             handoff_archive_indices=metadata.get("_handoffArchiveIndices"),
@@ -17983,7 +17991,8 @@ class _RuntimePlannerCompactor:
             goal_bindings=AGENT_GATEWAY.goal.handoff_goal_bindings(session_id, project_root),
             goal_acceptances=AGENT_GATEWAY.goal.handoff_acceptances(session_id, project_root),
         )
-        if deadline_exceeded:
+        if deadline_exceeded and not (native_narrative and result.get("ok")
+                                      and result["completeness"]["summarizerInputComplete"]):
             result["fallbackReason"] = "compaction_deadline"
         return result
 

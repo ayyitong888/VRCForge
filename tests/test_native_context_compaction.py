@@ -520,17 +520,22 @@ def test_failed_native_compaction_never_replaces_transcript_or_sends_oversized_r
 
 def test_native_current_turn_overflow_keeps_exact_history_without_compactor_call():
     compactor = Compactor()
-    state, planner, model, turn = fixture(compactor, prior=False, current="current context " * 8000)
+    original = "current context " * 8000
+    state, planner, model, turn = fixture(compactor, prior=False, current=original)
     # Freeze request-assembly metadata first so this compares the complete
     # native transaction snapshot, not a partially initialized fixture.
     from internal_tool_blocks import canonical_tool_tree
     turn.freeze_tool_block_ids(["core", *(row["id"] for row in canonical_tool_tree()["roots"])])
     turn.freeze_binding_tool_definition(planner._binding_tool_definition(True))
-    before = state.native_conversation("s", binding="b")
-    result = plan(planner, turn)
-    assert not compactor.calls and not model.requests
-    assert result["nextStep"] == "context_compaction_required"
-    assert state.native_conversation("s", binding="b") == before
+    with planner.bind_turn({}):
+        result = planner.plan_agent_turn(original, {}, {}, native_turn=turn)
+    assert not compactor.calls and len(model.requests) == 1
+    assert result["nextStep"] == "done"
+    assert original not in str(model.requests[0]["messages"])
+    assert "pasted-text-1.txt" in str(model.requests[0]["messages"])
+    saved = state.native_conversation("s", binding="b")
+    message_id = saved["messages"][saved["activeTurnStart"]]["messageId"]
+    assert state.native_handoff_archive("s", binding="b", message_id=message_id)["text"] == original
 
 
 def test_native_cas_race_rebuilds_history_before_send_without_replay():
