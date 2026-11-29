@@ -276,7 +276,9 @@ def test_repeated_compaction_resolves_linked_work_and_keeps_failure_history():
     rows = [{"role": "tool", "text": "receipt-2: Package A import confirmed."}]
 
     def summarize(prompt):
-        assert _prior_graph(prompt) == prior
+        from agent_handoff_folding import task_narrative
+
+        assert _prior_graph(prompt) == task_narrative(prior)
         return _with_source(prompt, {"nodes": {
             "package-a": {"status": "done"},
             "recovery": {"status": "closed"},
@@ -459,14 +461,17 @@ def test_native_budget_folds_completed_branch_only_when_needed(tmp_path, detail_
     saved = restarted.native_conversation("s", binding="b")
     node_graph = next(row["content"] for row in saved["messages"] if row.get("content", "").startswith(MODEL_HANDOFF_PREFIX))
     graph = parse_handoff_graph(node_graph.removeprefix(MODEL_HANDOFF_PREFIX))
-    if not folded:
-        assert turn.compaction["afterTokens"] > turn.compaction["contextLimit"] // 2
-        assert graph == parse_handoff_graph(summary)
-        return
-    assert set(graph["nodes"]) == {"complete", "pending"}
-    assert graph["edges"] == [["pending", "depends_on", "complete"]]
-    graph_id = next(item["id"] for item in graph["nodes"]["complete"]["evidence"] if item["type"] == "message")
-    assert restarted.native_handoff_archive("s", binding="b", message_id=graph_id)["text"] == summary
+    assert turn.compaction["retainedGraphCharacters"] < 30_000
+    assert graph["nodes"]["pending"] == parse_handoff_graph(summary)["nodes"]["pending"]
+    assert graph["nodes"]["detail"]["status"] == "done"
+    assert graph["edges"] == [["pending", "depends_on", "detail"]]
+    index = next(node for node in graph["nodes"].values() if node.get("settledOperationIndex"))
+    assert index["text"].splitlines()[1:] == ["complete done"]
+    for key in ("complete", "detail"):
+        record = restarted.native_handoff_archive("s", binding="b", message_id=f"operation:{key}")
+        archived = json.loads(record["text"])
+        assert archived["id"] == key and archived["node"] == parse_handoff_graph(summary)["nodes"][key]
+        assert ["detail", "belongs_to", "complete"] in archived["edges"]
 
 
 def test_native_pressure_preserves_both_long_endpoints_and_retrieves_middle_after_restart(tmp_path):
@@ -571,7 +576,8 @@ def test_handoff_prompt_uses_excerpts_and_keeps_exact_recovery_receipts():
     assert receipt["readback"] == observation["readback"]
     assert receipt["observation"].startswith("Setup Outfit completed.")
     assert receipt["observation"].endswith("Scene changes in memory.")
-    assert "archived" in receipt["observation"] and len(receipt["observation"]) < 2000
+    assert "[Excerpt." in receipt["observation"] and len(receipt["observation"]) < 2000
+    assert "vrcforge_read_tool_result(archiveId=entry.sourceRef.id)" in receipt["observation"]
     assert receipt["archivedReferences"] == [{"resultRef": result_ref}]
     assert parse_handoff_graph(result["summary"])["nodes"]["task"]["evidence"] == [{"type": "scan", "id": result_ref}]
 
@@ -597,10 +603,116 @@ def test_handoff_prompt_omits_settled_proof_details_only_from_model_view():
                              summarizer=summarize, handoff=True, outstanding_operations=[completed, pending])
 
     assert result["ok"]
-    projected = {node["toolTask"]["tool"]: node for node in seen[0]["nodes"].values() if node.get("toolTask")}
-    assert projected["vrcforge_scan_wardrobe"]["toolTask"]["state"] == "verified"
-    assert "scopeId" not in projected["vrcforge_scan_wardrobe"]["toolTask"]
-    assert projected["vrcforge_setup_outfit"]["toolTask"]["scopeId"] == "host-active-scope"
+    projected = {node["text"]: node for node in seen[0]["nodes"].values() if node["kind"] == "task"}
+    assert projected["vrcforge_scan_wardrobe (avatarPath=Avatar)"]["status"] == "done"
+    assert projected["vrcforge_setup_outfit (objectPath=Avatar/Outfit)"]["status"] == "in_progress"
+    assert {"toolTask", "toolAttempt", "operationRef", "evidence"}.isdisjoint(
+        key for node in seen[0]["nodes"].values() for key in node)
     saved = parse_handoff_graph(result["summary"])
     settled = next(node for node in saved["nodes"].values() if node.get("toolTask", {}).get("tool") == "vrcforge_scan_wardrobe")
     assert settled["toolTask"]["scopeId"] == "host-completed-scope"
+
+
+def test_native_graph_budget_keeps_active_plan_and_archives_originals_across_repeated_compaction():
+    from agent_handoff_folding import pack_native_handoff, task_narrative
+    from agent_handoff_graph import serialize_handoff_graph
+
+    graph = {"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
+        "a": _node("task", "Install base", "done"),
+        "b": _node("task", "Bind wardrobe", "in_progress", todoNote="Create FX before saving"),
+        "c": _node("task", "Reopen and verify", "pending"),
+        "failed": _node("attempt", "Tried to bind the outfit", "failure",
+                        reason="The FX layer was missing", attemptReceiptId="bind-attempt",
+                        evidence=[{"type": "receipt", "id": "bind-attempt"}]),
+        **{f"operation-{i}": _node("task", "Old raw body " * 100, "done") for i in range(1000)},
+    }, "edges": [["b", "depends_on", "a"], ["c", "depends_on", "b"], ["failed", "attempt_of", "b"]]}
+    archive = {}
+    packed = pack_native_handoff(serialize_handoff_graph(graph), archive)
+    assert len(packed) <= 30_000
+    assert pack_native_handoff(pack_native_handoff(packed, archive), archive) == packed
+    assert len(archive) == 1002
+    original = json.loads(archive["operation:failed"]["text"])
+    assert original["node"] == graph["nodes"]["failed"]
+    loaded = parse_handoff_graph(packed)
+    view = task_narrative(loaded)
+    assert view["edges"] == graph["edges"]
+    assert view["nodes"]["a"]["status"] == "done"
+    assert view["nodes"]["b"]["status"] == "in_progress"
+    assert view["nodes"]["c"]["status"] == "pending"
+    assert view["nodes"]["failed"]["reason"] == "The FX layer was missing"
+    assert "bind-attempt" not in serialize_handoff_graph(view)
+
+
+def test_native_narrative_uses_model_prose_and_keeps_machine_plan_out_of_requests():
+    from agent_native_handoff_blocks import NATIVE_MACHINE_HANDOFF_ID
+    from agent_runtime_session_state import native_model_history
+
+    narrative = ("底模已装好。现在做衣柜，FX 尚未完成。曾直接绑定失败，因为缺 FX 层，"
+                 "改为先创建 FX。衣柜应用后保存重开，再检查效果。")
+    original_line = "Keep two spaces  and original punctuation!"
+    prompts = []
+
+    class NarrativeCompactor:
+        def compact(self, history, metadata):
+            def summarize(prompt):
+                prompts.append(prompt)
+                return narrative
+
+            return compact_context(history, handoff=True, native_narrative=metadata["_nativeNarrative"],
+                                   prior_narrative=metadata["_priorNarrative"],
+                                   pending_write_sources=[{"id": "exec-fx-1", "operation": "Create FX"}],
+                                   prior_handoff=metadata["_priorHandoff"], summarizer=summarize,
+                                   handoff_archive_indices=metadata["_handoffArchiveIndices"],
+                                   recovery_history=metadata["_recoveryHistory"],
+                                   task_inputs=metadata["_handoffTaskInputs"], real_context_limit=272_000)
+
+    state, planner, _, turn = fixture(NarrativeCompactor(), prior=False, current=original_line, limit=272_000)
+    graph = json.dumps({"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
+        "wardrobe": _node("task", "Wardrobe after the base avatar", "pending"),
+        "write": _node("task", "Create FX", "in_progress", toolTask={"operationKind": "write"},
+                       operationRef={"id": "exec-fx-1", "kind": "execution"}),
+        "stale-write": _node("task", "Earlier menu change", "in_progress", toolTask={"operationKind": "write"},
+                             operationRef={"id": "exec-stale", "kind": "execution"}),
+    }, "edges": []})
+    state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": MODEL_HANDOFF_PREFIX + graph})
+    second_line = "  Newest: finish the wardrobe.  "
+    assert state.append_native_user("s", binding="b", message=second_line) is not None
+    repeated_prose = narrative + "\n已创建 FX 层，等结果待确认，查 exec-fx-1。"
+    narrative = repeated_prose
+    for _ in range(3):
+        with planner.bind_turn({}):
+            planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+        assert turn.compaction["applied"] is True
+        snapshot = turn.snapshot()
+        archive = snapshot["handoffArchive"]
+        assert parse_handoff_graph(archive[NATIVE_MACHINE_HANDOFF_ID]["text"])["nodes"]["wardrobe"]["status"] == "pending"
+        rendered = native_model_history(snapshot["messages"], handoff_snapshot=snapshot)
+        handoff, = (row["content"].removeprefix(MODEL_HANDOFF_PREFIX) for row in rendered
+                    if str(row.get("content", "")).startswith(MODEL_HANDOFF_PREFIX))
+        assert handoff == repeated_prose
+        quotes = [row["content"].split("\n", 1)[1] for row in rendered
+                  if str(row.get("content", "")).startswith("[User message ")]
+        assert quotes == [second_line, original_line]
+        assert HANDOFF_GRAPH_SCHEMA not in json.dumps(rendered)
+    assert all("exec-fx-1" in prompt.split("\nPENDING_WRITES=", 1)[1].split("\n", 1)[0] for prompt in prompts)
+    assert all("exec-stale" not in prompt for prompt in prompts)
+    assert json.loads(prompts[0].split("\nTASK_INPUTS=", 1)[1].split("\n", 1)[0]) == [second_line, original_line]
+    assert all(HANDOFF_GRAPH_SCHEMA not in prompt for prompt in prompts)
+
+
+def test_native_narrative_only_quotes_current_writes_from_the_owning_recovery_log(tmp_path):
+    from agent_gateway import AgentGateway
+
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
+    recovery = gateway.checkpoint_recovery
+    project = str(tmp_path / "test-project")
+    record = {"sessionId": "owner", "projectRoot": project, "status": "applying", "targetTool": "create_fx"}
+    recovery._append_apply_recovery_entry({**record, "id": "still-applying"})
+    recovery._append_apply_recovery_entry({**record, "id": "settled"})
+    recovery._append_apply_recovery_entry({**record, "id": "settled", "status": "done"})
+    recovery._append_apply_recovery_entry({**record, "id": "other-user", "sessionId": "other"})
+    recovery._append_apply_recovery_entry({**record, "id": "other-project", "projectRoot": str(tmp_path / "other")})
+
+    assert recovery.pending_handoff_writes("owner", project) == [{
+        "id": "still-applying", "operation": "create_fx", "reader": "vrcforge_preview_interrupted_apply_recovery",
+    }]

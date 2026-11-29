@@ -32,6 +32,18 @@ _INPUT_TYPES = (
     "input_text", "input_image", "unknown",
 )
 _MAX_ITEMS = 4096
+_HANDOFF_PROMPT_PREFIX = "Maintain a task graph for continuation. TASK_INPUTS quotes"
+_NARRATIVE_PROMPT_PREFIX = "Write a short human-readable task handoff for the agent that will continue this work."
+_SUMMARY_PROMPT_PREFIX = "Create a continuity-preserving context summary from the REDACTED entries below."
+_HANDOFF_SECTIONS = (
+    ("priorHandoffSource", "PRIOR_HANDOFF_SOURCE", True),
+    ("legacyHandoff", "LEGACY_HANDOFF_TEXT", False),
+    ("todo", "TODO_SOURCE", False),
+    ("taskInputs", "TASK_INPUTS", True),
+    ("priorHandoff", "PRIOR_HANDOFF", True),
+    ("retainedStatus", "RETAINED_STATUS", True),
+    ("entries", "REDACTED_ENTRIES", True),
+)
 
 
 def _normalize_service_tier(value: Any) -> str | None:
@@ -98,6 +110,51 @@ def _input_shape(items: list[Any]) -> dict[str, Any]:
         "roleBuckets": role_buckets,
         "typeBuckets": type_buckets,
     }
+
+
+def _compaction_input_sections(items: list[Any]) -> dict[str, dict[str, int]]:
+    """Measure raw and wire compaction prompt lengths without retaining any text."""
+    if len(items) != 1 or not isinstance(items[0], Mapping) or items[0].get("role") != "user":
+        return {}
+    prompt = items[0].get("content")
+    if not isinstance(prompt, str):
+        return {}
+    if prompt.startswith(_HANDOFF_PROMPT_PREFIX):
+        markers = _HANDOFF_SECTIONS
+    elif prompt.startswith(_NARRATIVE_PROMPT_PREFIX):
+        markers = (("taskInputs", "TASK_INPUTS", True), ("priorHandoff", "PRIOR_HANDOFF", True),
+                   ("pendingWrites", "PENDING_WRITES", True), ("entries", "REDACTED_ENTRIES", True))
+    elif prompt.startswith(_SUMMARY_PROMPT_PREFIX):
+        markers = (("entries", "REDACTED_ENTRIES", True),)
+    else:
+        return {}
+    # Section values are JSON, so quoted newlines do not create markers.
+    # Start at the last opening marker because schema feedback can quote one.
+    opening = prompt.rfind(f"\n{markers[0][1]}=")
+    if opening < 0:
+        return {}
+    positions = [("header", 0)]
+    for label, marker, required in markers:
+        position = prompt.find(f"\n{marker}=", opening)
+        if position < 0 and not required:
+            continue
+        if position <= positions[-1][1]:
+            return {}
+        positions.append((label, position))
+    sections = {}
+    byte_offset = 0
+    for (label, start), (_, end) in zip(positions, [*positions[1:], ("", len(prompt))]):
+        section = prompt[start:end]
+        size = len(section.encode("utf-8"))
+        serialized, _ = _serialize(section)
+        sections[label] = {
+            "offset": start, "chars": end - start, "byteOffset": byte_offset, "bytes": size,
+            # The complete JSON content has one extra pair of wrapping quotes.
+            "jsonEscapedChars": len(serialized) - 2,
+            "jsonEscapedBytes": len(serialized.encode("utf-8")) - 2,
+        }
+        byte_offset += size
+    return sections
 
 
 def _tool_leaf_names(value: Any, names: list[str], state: dict[str, bool]) -> None:
@@ -206,6 +263,7 @@ def payload_metrics(payload: Mapping[str, Any]) -> dict[str, Any]:
     identity = {key: headers[key] for key in ("session-id", "thread-id") if key in headers}
     shape = {key: payload[key] for key in ("model", "tools", "instructions", "include", "store", "stream", "reasoning", "text", "prompt_cache_key") if key in payload}
     serialized, serialized_exact = _serialize(payload)
+    compaction_sections = _compaction_input_sections(items)
     return {
         "measurement": "sdk_payload",
         "serializedFormat": "compact_json_utf8",
@@ -226,6 +284,7 @@ def payload_metrics(payload: Mapping[str, Any]) -> dict[str, Any]:
         "itemCoverageComplete": len(items) <= 4096,
         "inputShape": _input_shape(items),
         "items": [_digest(item) for item in items[:4096]],
+        **({"compactionInputSections": compaction_sections} if compaction_sections else {}),
     }
 
 

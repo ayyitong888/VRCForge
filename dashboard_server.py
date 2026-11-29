@@ -17954,6 +17954,7 @@ class _RuntimePlannerCompactor:
         goal_scope = ensure_dict(metadata.get("_handoffOwnerScope"))
         session_id = str(goal_scope.get("sessionId") or "")
         project_root = str(goal_scope.get("projectRoot") or "")
+        native_narrative = metadata.get("_nativeNarrative") is True
         result = compact_context(
             [dict(entry) for entry in history],
             summarizer=summarizer,
@@ -17968,6 +17969,10 @@ class _RuntimePlannerCompactor:
             input_estimate_ratio=ratio,
             handoff=metadata.get("handoff") is True,
             prior_handoff=metadata.get("_priorHandoff"),
+            native_narrative=native_narrative,
+            prior_narrative=str(metadata.get("_priorNarrative") or ""),
+            pending_write_sources=(AGENT_GATEWAY.checkpoint_recovery.pending_handoff_writes(session_id, project_root)
+                                   if native_narrative else ()),
             has_todo=metadata.get("hasTodo") is True,
             recovery_history=metadata.get("_recoveryHistory"),
             handoff_archive_indices=metadata.get("_handoffArchiveIndices"),

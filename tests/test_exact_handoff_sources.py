@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import dashboard_server as dashboard
 import runtime_planner_service
 from agent_gateway import AgentGateway
+from agent_handoff_folding import task_narrative
 from agent_handoff_graph import parse_handoff_graph
 from agent_runtime_input import RuntimeInputSource
 from agent_runtime_session_state import model_handoff_payload
@@ -148,12 +149,15 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     }
     assert saved_again["handoffMessageSources"][grounding[0]["id"]]["text"] == "  Exact first request\r\n"
     assert graph["nodes"]["inspect"] == {**original_graph["nodes"]["inspect"], "text": "Inspect the newer observation"}
-    assert json.loads(prompts[1].split("\nPRIOR_HANDOFF=", 1)[1].split("\nRETAINED_STATUS=", 1)[0]) == original_graph
+    assert json.loads(prompts[1].split("\nPRIOR_HANDOFF=", 1)[1].split("\nRETAINED_STATUS=", 1)[0]) == task_narrative(original_graph)
     assert "Inspect the saved observation" not in prompts[1].split("\nREDACTED_ENTRIES=", 1)[1]
     assert saved_again["compactionRecovery"][0] == saved["compactionRecovery"][0]
-    assert graph["nodes"]["old-inspection"] == original_graph["nodes"]["old-inspection"]
+    original_operation = state.native_handoff_archive("owner", binding=binding, message_id="operation:old-inspection")
+    archived_operation = json.loads(original_operation["text"])["node"]
+    assert archived_operation["text"] == "Read the historical material"
+    assert saved_again["handoffArchive"]["operation:old-inspection"] == saved["handoffArchive"]["operation:old-inspection"]
     assert graph["edges"] == original_graph["edges"]
-    digest, record_index = graph["nodes"]["old-inspection"]["evidence"][0]["id"].split(":")
+    digest, record_index = archived_operation["evidence"][0]["id"].split(":")
     archive = next(archive for archive in saved_again["compactionRecovery"] if archive["sourceDigest"] == digest)
     assert archive["sourceEntries"][int(record_index)]["text"] == "Long historical detail " * 850
 

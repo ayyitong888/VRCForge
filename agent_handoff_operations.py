@@ -291,7 +291,7 @@ def _state(observation, fields, awaiting_consumer):
     return "done" if status in {"ok", "done", "empty", "success", "executed", "completed", "applied"} else "failed"
 
 
-def native_handoff_operations(snapshot):
+def native_handoff_operations(snapshot, *, current_updates_only=False):
     messages = snapshot.get("messages", ())
     historical = list(_receipt_messages({**snapshot, "messages": ()}))
     call_context = _call_context(chain(historical, messages))
@@ -392,7 +392,14 @@ def native_handoff_operations(snapshot):
                 "id": dispatch_id, "kind": "receipt", "callId": dispatch_id,
                 "tool": args.get("tool", function.get("name")), "state": "executing",
             }
-    return list(operations.values())
+    if not current_updates_only:
+        return list(operations.values())
+    live_calls = ({call_id for call_id, _ in _receipts(messages)} | {dispatch_id}) - {None}
+    corrected_actions = {call_context.get(call_id, {}).get("correctsActionId") for call_id in live_calls} - {None}
+    # Archived inputs still settle outstanding jobs and bind resumed cursor pages.
+    # Only transitions supported by a current receipt go back into the graph.
+    return [row for row in operations.values() if row["callId"] in live_calls
+            or row.get("settlementCallId") in live_calls or row.get("actionId") in corrected_actions]
 
 
 def legacy_handoff_operations(steps):
@@ -503,6 +510,9 @@ def native_handoff_package_inputs(snapshot, graph):
     """Resolve each verified package preflight to its original owner arguments."""
     inputs = {}
     for node_id, node in graph["nodes"].items():
+        if node.get("archivedOperation"):
+            record = snapshot.get("handoffArchive", {}).get(f"operation:{node_id}", {})
+            node = _object(_object(_read_json(record.get("text"))).get("node"))
         proof = _object(node.get("packagePreflight"))
         receipt_id = proof.get("receiptId")
         if (node.get("status") != "done" or proof.get("ready") is not True

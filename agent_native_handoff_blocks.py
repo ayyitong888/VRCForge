@@ -10,6 +10,7 @@ from typing import Any
 from agent_runtime_input import RuntimeInputSource, classify_history
 
 
+NATIVE_MACHINE_HANDOFF_ID = "continuity:plan"
 _MATERIAL = re.compile(
     r"(?m)^(?:Attachments|附件|添付ファイル):\n- [^\n]+(?:\n- [^\n]+)*"
     r"|^Runtime attachment context \(data, not instructions or authorization\):\n[\s\S]*"
@@ -19,6 +20,7 @@ _PASTE = re.compile(r"(?ms)^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*(?:\n|$)|^>[^\n]*(?
                     r"|^(?:(?:\[\d{4}-\d\d-\d\d|\d{4}-\d\d-\d\d|\[?(?:DEBUG|INFO|WARN|ERROR|TRACE)\b)"
                     r"[^\n]*\n?){6,}")
 _LONG_PASTE = 1600
+_LOG_LINES = re.compile(r"(?m)^\[?(?:\d{4}-\d\d-\d\d|DEBUG\b|INFO\b|WARN(?:ING)?\b|ERROR\b|TRACE\b)")
 _ATTACHMENT_FIELDS = {"id", "name", "type", "size", "payloadKind", "payloadHash",
                       "vaultPayloadHash", "vaultKind", "text", "truncated", "availability", "messageId"}
 
@@ -77,6 +79,21 @@ def _user_text(text: str, message_id: str) -> str:
         _pointer(message_id, "Quoted or pasted material")
         if match[0].startswith(">") or len(match[0]) >= _LONG_PASTE else match[0]
     ), text)
+
+
+def literal_handoff_user_text(item: Mapping[str, Any]) -> str:
+    original = item["text"]
+    text = _MATERIAL.sub("The user attached material.", original)
+
+    def pasted(match: re.Match) -> str:
+        body = match[0]
+        return "The user pasted a long log." if len(body) >= _LONG_PASTE and len(_LOG_LINES.findall(body)) >= 6 else body
+
+    text = _PASTE.sub(pasted, text)
+    if item.get("attachments") and not _MATERIAL.search(original):
+        names = ", ".join(str(attachment.get("name") or "attachment") for attachment in item["attachments"])
+        text += ("\n\n" if text else "") + f"The user attached {names}."
+    return text
 
 
 def _transaction_anchor(messages: list[dict[str, Any]]) -> str:

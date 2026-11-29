@@ -3,6 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from context_compaction import _build_prompt
+from provider_request_ledger import ProviderRequestLedger, ledger_scope
 from provider_request_metrics import compare_prefix, payload_metrics
 from responses_native_protocol import stream_response
 
@@ -41,6 +43,7 @@ def test_payload_metrics_has_exact_bounded_serialization_and_nonoverlapping_shap
     assert metrics["inputShape"]["typeBuckets"]["message"]["count"] == 2
     assert metrics["inputShape"]["roleBuckets"]["user"]["bytes"] > 0
     assert metrics["inputShape"]["typeBuckets"]["message"]["chars"] > 0
+    assert "compactionInputSections" not in metrics
     assert metrics["toolsShape"]["leafDefinitionCount"] == 2
     assert metrics["toolsShape"]["nameList"]["count"] == 2
     assert len(metrics["toolsShape"]["nameList"]["sha256"]) == 64
@@ -66,6 +69,47 @@ def test_payload_metrics_malformed_non_json_values_are_bounded_and_private():
     rendered = json.dumps(metrics)
     assert "private-path-marker" not in rendered
     assert "not-a-header-map" not in rendered
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+def test_compaction_payload_metrics_record_only_positioned_section_lengths(tmp_path, handoff):
+    private_text = "秘密-marker\nPRIOR_HANDOFF_SOURCE=quoted\nREDACTED_ENTRIES=quoted"
+    prompt = _build_prompt(
+        [{"role": "user", "text": private_text}],
+        language="zh", trigger="auto", phase="mid_turn", target_tokens=1000, handoff=handoff,
+        todo_source=[{"title": private_text}], handoff_schema_feedback=private_text,
+    )
+    payload = {"model": "fixture", "input": [{"role": "user", "content": prompt}]}
+    ledger = ProviderRequestLedger(tmp_path / "provider-requests.jsonl")
+    with ledger_scope(ledger, {"phase": "恢复"}):
+        _stream_with_terminal_response({"status": "completed", "output": []}, payload)
+    row, = ledger.read_rows()
+    sections = row["payloadMetrics"]["compactionInputSections"]
+    ordered_sections = sorted(sections.items(), key=lambda item: item[1]["offset"])
+    expected_keys = ["header", "priorHandoffSource", "todo", "taskInputs", "priorHandoff",
+                     "retainedStatus", "entries"] if handoff else ["header", "entries"]
+    assert [key for key, _ in ordered_sections] == expected_keys
+    assert sections["entries"]["offset"] == prompt.rfind("\nREDACTED_ENTRIES=")
+    if handoff:
+        assert sections["header"]["chars"] == prompt.rfind("\nPRIOR_HANDOFF_SOURCE=")
+        assert sections["todo"]["offset"] == prompt.index("\nTODO_SOURCE=")
+    char_offset, byte_offset = 0, 0
+    for _, section in ordered_sections:
+        assert section["offset"] == char_offset
+        assert section["byteOffset"] == byte_offset
+        raw_section = prompt[char_offset:char_offset + section["chars"]]
+        escaped_section = json.dumps(raw_section, ensure_ascii=False)[1:-1]
+        assert section["bytes"] == len(raw_section.encode("utf-8"))
+        assert section["jsonEscapedChars"] == len(escaped_section)
+        assert section["jsonEscapedBytes"] == len(escaped_section.encode("utf-8"))
+        char_offset += section["chars"]
+        byte_offset += section["bytes"]
+    assert char_offset == len(prompt)
+    assert byte_offset == len(prompt.encode("utf-8"))
+    user_bucket = row["payloadMetrics"]["inputShape"]["roleBuckets"]["user"]
+    assert 2 + sum(section["jsonEscapedChars"] for section in sections.values()) == user_bucket["contentChars"]
+    assert 2 + sum(section["jsonEscapedBytes"] for section in sections.values()) == user_bucket["contentBytes"]
+    assert "秘密-marker" not in ledger.path.read_text(encoding="utf-8")
 
 
 def _stream_with_terminal_response(response, payload=None):

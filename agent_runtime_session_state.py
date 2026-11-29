@@ -8,12 +8,13 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from typing import Any, Callable
+from agent_handoff_folding import task_narrative
 from agent_handoff_graph import handoff_view, parse_handoff_graph, project_requirement_tasks
 from agent_handoff_package_inventory import archived_package_inventories
 from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload, normalize_compaction_recovery
 from agent_general_no_progress import LOOP_REMINDER
 from agent_native_handoff_blocks import (
-    handoff_attachments, handoff_block_messages, handoff_provider_messages, project_handoff_blocks,
+    NATIVE_MACHINE_HANDOFF_ID, handoff_attachments, handoff_block_messages, handoff_provider_messages, project_handoff_blocks,
     handoff_previous_reply, handoff_references, refresh_handoff_transactions, user_handoff_references,
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
@@ -51,7 +52,13 @@ def model_handoff_continuation(entry: Mapping[str, object], *, todo_items=None, 
     if payload is None or (graph := parse_handoff_graph(payload)) is None:
         return None
     graph = project_requirement_tasks(graph, todo_items)
-    projection = {**graph, **handoff_view(graph, todo_items=todo_items)}
+    view = handoff_view(graph, todo_items=todo_items)
+    projection = {**task_narrative(graph), **view}
+    recover = {key: execution_id for key in view.get("recoverTaskIds", ())
+               if isinstance(operation := graph["nodes"][key].get("operationRef"), dict)
+               and isinstance(execution_id := operation.get("id"), str)}
+    if recover:
+        projection["recoverOperations"] = recover
     if handoff_snapshot and handoff_snapshot.get("handoffArchive"):
         from agent_handoff_operations import native_handoff_package_inputs
 
@@ -214,6 +221,7 @@ def project_native_runtime_state_history(messages: list[dict[str, Any]]) -> list
 def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=None, provider_route: str = "") -> list[dict[str, Any]]:
     """Translate saved authorship at the shared provider boundary, including older hidden host notes."""
     compacted = any(model_handoff_payload(item) is not None for item in messages)
+    narrative = NATIVE_MACHINE_HANDOFF_ID in (handoff_snapshot or {}).get("handoffArchive", {})
     projected = []
     todos = None
     for item in reversed(messages):
@@ -228,7 +236,11 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
         if isinstance(payload, dict) and isinstance(payload.get("activeTodo"), list):
             todos = payload["activeTodo"]
             break
-    for item in handoff_provider_messages(messages):
+    provider_messages = handoff_provider_messages(messages)
+    if narrative:
+        user_quotes = iter(item for item in reversed(provider_messages) if item.get("handoffUser"))
+        provider_messages = [next(user_quotes) if item.get("handoffUser") else item for item in provider_messages]
+    for item in provider_messages:
         record = {key: value for key, value in item.items()
                   if key not in {"runtimeInputSource", "messageId", "handoffUser", "handoffOmittedCallId",
                                  "handoffSourceText", "handoffAttachments", "handoffReferences"}}
@@ -256,7 +268,7 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
                 if not item.get("runtimeInputSource"):
                     record["content"] = RuntimeInputSource.RUNTIME.model_text(content)
         projected.append(record)
-    if compacted and handoff_snapshot and (inventories := archived_package_inventories(handoff_snapshot)):
+    if compacted and not narrative and handoff_snapshot and (inventories := archived_package_inventories(handoff_snapshot)):
         inventory_context = {
             "partialPackageInspections": inventories,
             "nextAction": "These source archives were already found and opened. Use their exact filenames in the supplied "
@@ -1208,6 +1220,8 @@ class AgentRuntimeSessionState:
             self._load_native(session_id, binding)
             native = self._native_conversations.get(session_id)
             if native and (binding is None or native["binding"] == binding):
+                if machine := native.get("handoffArchive", {}).get(NATIVE_MACHINE_HANDOFF_ID):
+                    return parse_handoff_graph(machine["text"])
                 return latest_handoff_graph(native["messages"])
             return None
 
@@ -1518,7 +1532,8 @@ class AgentRuntimeSessionState:
             if recovery is not None or "compactionRecovery" in current:
                 candidate["compactionRecovery"] = self._merge_native_recoveries(
                     current.get("compactionRecovery", []), [recovery] if recovery is not None else [])
-            if (payload := handoff_text_payload(summary)) and (graph := parse_handoff_graph(payload)):
+            machine = candidate.get("handoffArchive", {}).get(NATIVE_MACHINE_HANDOFF_ID, {})
+            if (payload := machine.get("text") or handoff_text_payload(summary)) and (graph := parse_handoff_graph(payload)):
                 referenced = {item["id"] for node in graph["nodes"].values() for item in node.get("evidence", ())
                               if item["type"] == "message"}
                 sources = {**{item["id"]: {key: item[key] for key in ("id", "source", "text")}

@@ -59,7 +59,11 @@ from agent_runtime_session_state import (
     inject_native_handoff_context, model_handoff_continuation, model_handoff_payload, native_handoff_message_sources,
     native_model_history, native_runtime_state_content, quote_tool_history_without_reasoning,
 )
-from agent_native_handoff_blocks import fit_handoff_post_context, legacy_transaction_pointer, project_legacy_handoff_blocks
+from agent_native_handoff_blocks import (
+    NATIVE_MACHINE_HANDOFF_ID, fit_handoff_post_context, legacy_transaction_pointer, literal_handoff_user_text,
+    project_legacy_handoff_blocks,
+)
+from agent_handoff_folding import NATIVE_HANDOFF_STATE_CHARS, pack_native_handoff
 from native_request_composition import (
     attach_native_request_composition,
     attach_native_request_origin,
@@ -119,7 +123,10 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "
 )
 RUNTIME_CONTEXT_INSTRUCTION = (
-    "压缩后先读 TODO。 Read activeTodo and the handoff graph's uncoveredRequirementIds alongside readyTaskIds. "
+    "After compaction, use the latest task handoff and activeTodo to identify the current step and proceed. "
+    "Quoted user messages in the handoff appear newest first. Older instructions apply only while consistent with newer ones. "
+    "Confirm the result of any unconfirmed write by its ID before attempting it again. "
+    "For an older structured handoff, read uncoveredRequirementIds alongside readyTaskIds. "
     "When planning, link the implementing TODO to the requirement using requirementIds in the progress tool. "
     "Surface any remaining gaps under 'Uncovered requirements' in the user's language "
     "(Chinese: 未落地的要求). If requirementCoverageKnown is false, check the original user messages against the tasks. "
@@ -128,7 +135,7 @@ RUNTIME_CONTEXT_INSTRUCTION = (
     "reply with the outstanding approval and wait. Only a separate user objective starts independent work. "
     "When continuing the current work, use resumeReadCalls first for any still-applicable partial reads. "
     "Execute the listed loadCall when present, then use call_tool with the stated tool and exact arguments. "
-    "For the remaining recoverTaskIds, use vrcforge_read_tool_result with the exact executionId from operationRef.id. Check its receipt, "
+    "For the remaining recoverTaskIds, use vrcforge_read_tool_result with the exact executionId from recoverOperations. Check its receipt, "
     "then perform the indicated readback before any further write. Resume an existing pending operation by its ID. "
     "Follow task dependencies, graph-wide decisions and "
     "evidence to recover the exact target and prior outcomes. Use openIssueIds to find impediments. If anomaly is true, "
@@ -138,7 +145,8 @@ RUNTIME_CONTEXT_INSTRUCTION = (
     "mounting and checking appearance as distinct observations when the task requires them. "
     "For an import linked to a completed preflight, use its exact packageInputsByPreflightNode values when projected. "
     "If that preflight lacks projected inputs, read its receipt for the package path before proposing the import. A package name is not a path. "
-    "Use toolTask and toolAttempt for exact recorded outcomes. A verified tool task covers its own selectors. "
+    "A recorded outcome applies to the task and target it describes. "
+    'For an archived operation or settled operation index entry, use vrcforge_read_tool_result(messageId="operation:<ID>"). '
     "Continue a partial sourceRead from its nextRequest when supplied. Use the original recovery coordinates for interrupted work. "
     "For explicit remember or forget requests, use remember_memory or delete_memory in execution; list_memory is read-only. "
     "Save exact user wording in the active project or user scope, and report the returned memoryId. "
@@ -1666,6 +1674,8 @@ def runtime_compaction_audit_view(value: dict[str, object] | None) -> dict[str, 
             "attempts",
             "latencyMs",
             "retainedSummaryCharacters",
+            "retainedGraphCharacters",
+            "retainedGraphOverflowCharacters",
             "failureClass",
             "suppressionReason",
             "blocked",
@@ -2814,6 +2824,13 @@ class RuntimePlannerService:
             if not any(entry["role"] != "user" for entry in entries) and prior_handoff is None and not blocks.get("lastReplyId") and not native_turn.has_pending_tool_calls(snapshot):
                 raise ValueError("no_compactable_history")
             metadata["attempts"] = 1
+            machine_record = blocks["messageArchive"].get(NATIVE_MACHINE_HANDOFF_ID)
+            prior_narrative = prior_handoff if machine_record else ""
+            if machine_record:
+                prior_handoff = machine_record["text"] or None
+            for row in blocks["taskInputs"]:
+                if row["source"] == "user" and (owner := blocks["messageArchive"].get(row["id"])):
+                    row["verbatimText"] = literal_handoff_user_text(owner)
             def record_usage(prompt: str, usage: Mapping[str, object]) -> None:
                 self.record_context_usage(context_usage if context_usage is not None else {}, prompt, [], usage,
                                           update_window=False, phase="compaction")
@@ -2825,13 +2842,15 @@ class RuntimePlannerService:
                 "inputMode": "native",
                 "handoff": True,
                 "_priorHandoff": prior_handoff,
+                "_nativeNarrative": True,
+                "_priorNarrative": prior_narrative,
                 "hasTodo": has_todo or bool(ensure_dict(request.get("_diagnosticOrigin")).get("hasTodo")),
                 "_recoveryHistory": recovery_entries if recovery_entries != entries else None,
                 "_handoffArchiveIndices": handoff_archive_indices,
                 "_retainedEvidence": native_handoff_retained_evidence(snapshot["messages"]),
                 "_handoffTaskInputs": blocks["taskInputs"],
                 "_handoffTodo": todo_items,
-                "_outstandingOperations": native_handoff_operations(snapshot),
+                "_outstandingOperations": native_handoff_operations(snapshot, current_updates_only=True),
                 "_handoffOwnerScope": {"sessionId": native_turn.session_id, "projectRoot": project_root},
                 "realContextLimit": guard["contextLimit"],
                 "_recordUsage": record_usage,
@@ -2851,6 +2870,21 @@ class RuntimePlannerService:
             candidate_runtime_messages = self._native_recovery_request(
                 copy_native_request(request, {"messages": runtime_messages}), native_turn, recovery)["messages"]
             package_archive = native_handoff_package_selector_archive(snapshot)
+            narrative = result.get("handoffNarrative") is True
+            machine_summary = str(result.get("machineHandoff") or "")
+            if narrative:
+                archive = blocks["messageArchive"]
+                machine_summary = pack_native_handoff(machine_summary, archive)
+                archive[NATIVE_MACHINE_HANDOFF_ID] = {"id": NATIVE_MACHINE_HANDOFF_ID,
+                                                      "source": "assistant", "text": machine_summary}
+                for index in blocks["humanUserMessageIndices"]:
+                    quote = blocks["messages"][index]
+                    quote["content"] = literal_handoff_user_text(archive[quote["messageId"]])
+                if (reply_index := blocks["lastReplyIndex"]) is not None and reply_index != blocks["activeTurnStart"]:
+                    blocks["messages"].pop(reply_index)
+                    blocks["lastReplyIndex"] = blocks["lastReplyId"] = None
+                    if isinstance(blocks["activeTurnStart"], int) and blocks["activeTurnStart"] > reply_index:
+                        blocks["activeTurnStart"] -= 1
 
             def candidate_request(text, projection):
                 return copy_native_request(request, {"messages": native_turn.handoff_messages(
@@ -2865,14 +2899,16 @@ class RuntimePlannerService:
 
             graph_valid = parse_handoff_graph(summary) is not None
             full_summary = summary
+            if graph_valid:
+                summary = pack_native_handoff(summary, blocks["messageArchive"])
             summary, blocks, after_tokens = fit_handoff_post_context(summary, blocks, fit_limit, measured_tokens)
             reduction = guard["beforeTokens"] - after_tokens
             # Unstructured adapters still use the normal reduction gate. A
             # verified graph is durable even when fixed context exhausts the window.
-            if not graph_valid and not force and reduction < max(1024, math.ceil(guard["contextLimit"] * 0.10)):
+            if not (graph_valid or narrative) and not force and reduction < max(1024, math.ceil(guard["contextLimit"] * 0.10)):
                 raise ValueError("insufficient_reduction")
             blocked = after_tokens >= guard["hardLimitTokens"]
-            if not graph_valid and blocked:
+            if not (graph_valid or narrative) and blocked:
                 raise ValueError("still_over_threshold")
             session_read_only = after_tokens >= guard["triggerTokens"]
             # The facade checks cancellation and exact snapshot identity inside
@@ -2892,6 +2928,10 @@ class RuntimePlannerService:
                              "summaryDigest": summary_digest, "fidelity": result.get("fidelity"),
                              "failureClass": "still_over_threshold" if blocked else result.get("fallbackReason"),
                              "retainedSummaryCharacters": len(MODEL_HANDOFF_PREFIX) + len(summary)})
+            if graph_valid or machine_summary:
+                graph_characters = len(machine_summary if narrative else summary)
+                metadata["retainedGraphCharacters"] = graph_characters
+                metadata["retainedGraphOverflowCharacters"] = max(0, graph_characters - NATIVE_HANDOFF_STATE_CHARS)
             if recovery is not None:
                 metadata["recovery"] = recovery
                 metadata["completeness"] = deepcopy(result.get("completeness", {}))

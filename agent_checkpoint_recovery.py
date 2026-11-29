@@ -4536,6 +4536,19 @@ class AgentCheckpointRecoveryService:
     def _active_apply_recoveries(self) -> list[dict[str, Any]]:
         return self._coalesced_apply_recoveries(include_resolved=False)
 
+    def pending_handoff_writes(self, session_id: str, project_root: str) -> list[dict[str, str]]:
+        """Describe only this session's still-unconfirmed writes for compaction."""
+        if not session_id:
+            return []
+        project = normalize_filesystem_path(project_root) if project_root else ""
+        return [
+            {"id": row["id"], "operation": str(row.get("targetTool") or "Update project"),
+             "reader": "vrcforge_preview_interrupted_apply_recovery"}
+            for row in self._active_apply_recoveries()
+            if row.get("sessionId") == session_id
+            and (normalize_filesystem_path(row["projectRoot"]) if row.get("projectRoot") else "") == project
+        ]
+
     def _select_apply_recovery(self, params: dict[str, Any], *, include_resolved: bool = False) -> dict[str, Any] | None:
         recovery_ids = {str(params[key]).strip() for key in ("recovery_id", "recoveryId", "id") if params.get(key)}
         checkpoint_ids = {str(params[key]).strip() for key in ("checkpoint_id", "checkpointId") if params.get(key)}

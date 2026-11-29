@@ -118,6 +118,11 @@ def test_readback_settles_only_the_same_job_with_commit_and_verification():
     verified = receipt("verified", "verified-action", tool="status", commitState="complete", readbackState="verified", jobId="job-1")
     restored = native_handoff_operations({"messages": [*messages, verified]})[0]
     assert restored["state"] == "done" and restored["settlementCallId"] == "verified"
+    historical = archived(*messages)
+    updates = native_handoff_operations({"compactionRecovery": [historical], "messages": [verified]},
+                                        current_updates_only=True)
+    assert [row["callId"] for row in updates] == ["pending", "verified"]
+    assert updates[0]["state"] == "done" and updates[0]["settlementCallId"] == "verified"
 
 
 def test_consumed_correction_anchors_exact_attempts_and_keeps_expired_result_actionable():
@@ -318,3 +323,5 @@ def test_archive_cursor_links_plan_source_to_receipts_after_compaction():
     assert progress["sourceRead"] == partial
     assert completion["sourceRead"] == final_coverage
     assert cursor not in completion["selectors"].values()
+    assert native_handoff_operations({"compactionRecovery": [old], "messages": new},
+                                     current_updates_only=True) == [completion]
