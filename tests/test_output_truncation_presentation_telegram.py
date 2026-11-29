@@ -8,10 +8,14 @@ from tests.test_output_truncation_loop import response, scripted
 
 
 class FakeTransport:
-    async def get_updates(self, **_kwargs):
-        return []
+    def __init__(self):
+        self.sent = asyncio.Queue()
 
-    async def send_message(self, *_args, **_kwargs):
+    async def get_updates(self, **_kwargs):
+        return await asyncio.Future()
+
+    async def send_message(self, chat_id, text, **_kwargs):
+        self.sent.put_nowait((chat_id, text))
         return [{"ok": True}]
 
     async def close(self):
@@ -63,5 +67,34 @@ def test_telegram_completion_uses_only_the_merged_reply(tmp_path):
             replayed = restored.claim_outbox()
             assert [item.payload["text"] for item in replayed] == [merged]
             assert CONTINUE_MESSAGE not in repr([item.payload for item in replayed])
+
+    asyncio.run(scenario())
+
+
+def test_telegram_sends_output_truncation_as_a_separate_message(tmp_path):
+    async def scenario():
+        runtime = tmp_path / "runtime"
+        fragments = ("第一段", "第二段", "第三段", "第四段")
+        gateway, _, _ = scripted(runtime, [response(text, length=True) for text in fragments])
+        result = run(gateway, runtime)
+        original = "".join(fragments)
+        assert result["plan"]["reply"] == original
+        with TelegramBotStore(tmp_path / "telegram.db", "bot") as store:
+            transport = FakeTransport()
+            host = TelegramBotHost(transport, store, lambda _event: asyncio.sleep(0), 7, poll_timeout=0)
+            event = {"event": "turn_returned", "sessionId": result["sessionId"],
+                     "turnId": result["turnId"], "clientTurnId": result["clientTurnId"],
+                     "result": result, "metadata": {"route": "7"}}
+            assert host.emit(event)
+            assert host.emit(event)
+            await host.start()
+            try:
+                assert await asyncio.wait_for(transport.sent.get(), timeout=2) == (7, original)
+                assert await asyncio.wait_for(transport.sent.get(), timeout=2) == (
+                    7, "输出长度上限：已续写 3 次，回复仍被截断，本轮已停止。",
+                )
+                assert transport.sent.empty()
+            finally:
+                await host.stop()
 
     asyncio.run(scenario())

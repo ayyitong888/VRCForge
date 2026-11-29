@@ -927,6 +927,7 @@
     "runtimeTerminal": {
       "modelTurnBudgetPaused": "已达到模型轮次上限（{{limit}} 轮），任务暂停",
       "modelTurnBudgetResume": "发送消息可继续。",
+      "outputTruncationStatus": "已自动续写 {{extensions}} 次，回复仍被截断，本轮已停止。",
       "noOperationsStarted": "这次还没开始执行操作。",
       "checkPreviousOperations": "再次发送前，请先确认前面操作的结果。",
       "previousResultsKept": "上一步的结果已保留。",

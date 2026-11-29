@@ -927,6 +927,7 @@
     "runtimeTerminal": {
       "modelTurnBudgetPaused": "モデルターンが上限（{{limit}} 回）に達したため一時停止しました",
       "modelTurnBudgetResume": "メッセージを送信すると再開できます。",
+      "outputTruncationStatus": "自動で {{extensions}} 回続けましたが、回答は途中で切れています。このターンは終了しました。",
       "noOperationsStarted": "今回はまだ作業を開始していません。",
       "checkPreviousOperations": "メッセージを送り直す前に、前の作業結果を確認してください。",
       "previousResultsKept": "前の作業結果は残っています。",

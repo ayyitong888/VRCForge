@@ -510,6 +510,27 @@ mod chat_snapshot_sanitizer_tests {
     }
 
     #[test]
+    fn chat_snapshot_keeps_pause_and_truncation_even_with_empty_reply() {
+        let pause = json!({"reason": "model_turn_budget_exhausted", "limit": 3, "canResume": true});
+        let truncation = json!({"reason": "output_limit_exhausted", "extensions": 3});
+        let actual = sanitize_chat_snapshot_response(json!({
+            "chats": [{"items": [
+                {"type": "agent", "response": {"plan": {"nextStep": "paused", "reply": "", "pauseStatus": pause}}},
+                {"type": "agent", "response": {"plan": {"nextStep": "paused", "reply": "First check finished.", "pauseStatus": pause}}},
+                {"type": "agent", "response": {"plan": {"nextStep": "output_length_limit",
+                    "reply": "The unfinished list begins…", "outputTruncation": truncation}}},
+            ]}]
+        }));
+        let items = &actual["chats"][0]["items"];
+        assert_eq!(items[0]["response"]["plan"]["reply"], "");
+        assert_eq!(items[1]["response"]["plan"]["reply"], "First check finished.");
+        for index in 0..2 {
+            assert_eq!(items[index]["response"]["plan"]["pauseStatus"], pause);
+        }
+        assert_eq!(items[2]["response"]["plan"]["outputTruncation"], truncation);
+    }
+
+    #[test]
     fn local_chat_display_keeps_original_bearer_docs_code_and_user_text() {
         let mut texts = vec![
             "事件桥通过 WebSocket + Bearer 会话令牌连接。".to_string(),

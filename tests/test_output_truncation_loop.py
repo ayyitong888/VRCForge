@@ -1,6 +1,8 @@
 import json
 from copy import deepcopy
 
+import pytest
+
 from agent_output_truncation import CONTINUE_MESSAGE, OUTPUT_FEEDBACK_PREFIX
 from responses_native_protocol import build_responses_input
 from runtime_planner_service import PlannerModelResult
@@ -17,10 +19,17 @@ def scripted(tmp_path, responses):
     return gateway, model, invoked
 
 
-def response(text='', *, length=False, calls=None, metadata=None):
-    return PlannerModelResult('', assistant_message={
+def response(text='', *, length=False, calls=None, metadata=None, message_id=None):
+    receipt = {
         'role': 'assistant', 'content': text or None, 'tool_calls': calls or [],
-    }, finish_reason='length' if length else 'tool_calls' if calls else 'stop',
+    }
+    if message_id is not None:
+        receipt['responses_output'] = [{
+            'type': 'message', 'role': 'assistant', 'id': message_id, 'phase': 'final_answer',
+            'content': [{'type': 'output_text', 'text': text}],
+        }]
+    return PlannerModelResult('', assistant_message=receipt,
+        finish_reason='length' if length else 'tool_calls' if calls else 'stop',
         truncation=metadata or {})
 
 
@@ -44,13 +53,49 @@ def test_text_continuation_is_hidden_durable_and_one_final(tmp_path):
     assert restored and {'role': 'system', 'content': CONTINUE_MESSAGE} in restored['messages']
 
 
-def test_fourth_truncation_stops_after_three_continuations(tmp_path):
-    gateway, model, _ = scripted(tmp_path, [response(str(i), length=True) for i in range(4)])
+@pytest.mark.parametrize('phase_aware', [False, True])
+def test_fourth_truncation_keeps_exact_fragments_and_emits_one_final(tmp_path, phase_aware):
+    fragments = ['    first', ' second', '\n\nthird', ' fourth ']
+    gateway, model, _ = scripted(tmp_path, [
+        response(fragment, length=True, message_id=f'provider-{i}' if phase_aware else None)
+        for i, fragment in enumerate(fragments)
+    ])
+    live = []
+    gateway._runtime_timeline_changed = live.append
     result = run(gateway, tmp_path)
     assert len(model.requests) == 4
-    assert result['plan']['reason'] == 'output_length_limit'
-    assert '输出长度上限' in result['plan']['reply']
-    assert not result['plan'].get('plannerFailed')
+    plan = result['plan']
+    assert plan['reason'] == 'output_length_limit'
+    assert plan['outputTruncation'] == {'reason': 'output_limit_exhausted', 'extensions': 3}
+    original = ''.join(fragments)
+    assert plan['reply'] == plan['summary'] == original
+    message_id = 'provider-3' if phase_aware else f"output-continuation-final:{result['turnId']}"
+    assert plan['publicMessages'] == [{'id': message_id, 'text': original, 'phase': 'final_answer'}]
+    finals = [event for event in result['timeline'] if event['kind'] == 'assistant']
+    assert len(finals) == 1
+    assert finals[0]['payload']['messageId'] == message_id
+    assert finals[0]['payload']['summary'] == original
+    assert [item['timelineEvent'] for item in live if item['timelineEvent']['kind'] == 'assistant'] == finals
+    assert not plan.get('plannerFailed')
+
+
+def test_retained_truncation_survives_an_existing_invalid_argument_terminal(tmp_path):
+    invalid = call('bad-read', 'vrcforge_read_text_file', {'path': 'test.txt'})['tool_calls'][0]
+    invalid['function']['arguments'] = json.dumps({
+        'tool': 'vrcforge_read_text_file', 'parameters': {'path': 'test.txt'},
+    })
+    gateway, _, invoked = scripted(tmp_path, [
+        response(calls=[invalid]), *[response(str(i), length=True) for i in range(4)],
+    ])
+    gateway._tools['vrcforge_read_text_file'].category = 'read/debug'
+    result = run(gateway, tmp_path, maxAgenticTurns=8)
+    plan = result['plan']
+    assert not invoked
+    assert plan['nextStep'] == 'planner_failed'
+    assert plan['plannerFailure']['code'] == 'planner_invalid_response'
+    assert plan['reply'] == plan['summary'] == '0123'
+    assert plan['publicMessages'][0]['text'] == '0123'
+    assert plan['outputTruncation'] == {'reason': 'output_limit_exhausted', 'extensions': 3}
 
 
 def test_empty_truncation_increases_limit_without_continue_message(tmp_path):
@@ -60,6 +105,19 @@ def test_empty_truncation_increases_limit_without_continue_message(tmp_path):
     assert result['plan']['reply'] == 'done'
     assert model.requests[1]['_maxOutputTokens'] == 16
     assert not any(m.get('hidden') for m in model.requests[1]['messages'])
+
+
+def test_empty_fourth_truncation_keeps_text_from_previous_extensions(tmp_path):
+    gateway, model, _ = scripted(tmp_path, [
+        response('First ', length=True), response('second ', length=True),
+        response('third', length=True), response(length=True),
+    ])
+    result = run(gateway, tmp_path)
+    assert len(model.requests) == 4
+    plan = result['plan']
+    assert plan['reply'] == plan['summary'] == 'First second third'
+    assert plan['outputTruncation'] == {'reason': 'output_limit_exhausted', 'extensions': 3}
+    assert [message['text'] for message in plan['publicMessages']] == ['First second third']
 
 
 def test_empty_truncation_at_model_limit_stops(tmp_path):

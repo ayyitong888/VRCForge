@@ -24,7 +24,8 @@ const expectedText = messages.chat.runtimeTerminal.previousResultsKept + ' ' + n
 assert.equal(response.plan.plannerFailure.phase,'post_tool');
 assert.ok(response.steps?.some(step=>JSON.stringify(step).includes('vrcforge_scene_save')&&step.status==='executed')
  || response.timeline?.some(event=>event.kind==='tool_result'&&event.payload.status==='ok'));
-assert.equal(projected.plan.reply, expectedText, 'show retained results and the next action without a raw provider error');
+assert.equal(projected.plan.reply, '');
+assert.equal(projected.terminalNotice.text, expectedText, 'show retained results and the next action without a raw provider error');
 assert.equal(JSON.stringify(response),original,'display never mutates raw runtime facts');
 assert.deepEqual(projected.steps,response.steps);
 if(process.env.VRCFORGE_TERMINAL_BEFORE_MODULE){
@@ -37,11 +38,11 @@ const polluted=structuredClone(response);
 polluted.plan.reply='Provider 在响应开始前连接失败。本轮未执行工具，请在连接恢复后重试。';
 for(const event of polluted.timeline||[])if(event.kind==='assistant'&&event.payload?.phase==='final_answer')event.payload.summary=polluted.plan.reply;
 const pollutedBefore=JSON.stringify(polluted);
-assert.equal(projectRuntimeResponseForDisplay(polluted,translate).plan.reply,expectedText,'typed evidence repairs only the display of old polluted copies');
+assert.equal(projectRuntimeResponseForDisplay(polluted,translate).terminalNotice.text,expectedText,'typed evidence repairs only the display of old polluted copies');
 assert.equal(JSON.stringify(polluted),pollutedBefore,'old history is never migrated');
 for(const phase of [undefined,'initial']){
  const unknown=structuredClone(response);unknown.plan.plannerFailure.phase=phase;
- const text=projectRuntimeResponseForDisplay(unknown,translate).plan.reply;
+ const text=projectRuntimeResponseForDisplay(unknown,translate).terminalNotice.text;
  assert.doesNotMatch(text,/未执行工具|响应开始前|上一步工具已经执行/,'unknown/initial phase must not invent execution facts');
 }
 const success=structuredClone(response);delete success.plan.plannerFailure;success.plan.nextStep='done';success.plan.reply='正常完成';
@@ -69,8 +70,36 @@ const shellBefore = JSON.stringify(pendingShell);
 const shellDisplay = projectRuntimeResponseForDisplay(pendingShell, translate);
 const pendingReceipt = shellDisplay.timeline.find(event => event.kind === 'tool_result' && event.payload.tool === 'shell');
 assert.equal(pendingReceipt.payload.summary, messages.chat.runtimeTerminal.shellStillRunningReceipt);
-assert.equal(shellDisplay.plan.reply, messages.chat.runtimeTerminal.shellResultInterruptedMessage);
+assert.equal(shellDisplay.plan.reply, "");
+assert.equal(shellDisplay.terminalNotice.text, messages.chat.runtimeTerminal.shellResultInterruptedMessage);
 assert.equal(JSON.stringify(pendingShell), shellBefore);
+const originalFinal = "    Wardrobe default: 0\n\nI verified the wardrobe binding.\n\nThe saved default is original.";
+const publicFinal = {
+  id: "public-final-event", sequence: 5, kind: "assistant", timestamp: "2026-01-01T00:00:00Z",
+  payload: { phase: "final_answer", status: "done", messageId: "public-final", summary: originalFinal },
+};
+const publicFailure = (fixture, onlyInPlan = false) => ({
+  ...fixture,
+  plan: { ...fixture.plan, reply: "HOST FAILURE PLACEHOLDER", publicMessages: [
+    { id: "public-final", phase: "final_answer", text: originalFinal },
+  ] },
+  timeline: [
+    ...(fixture.timeline || []).filter(event => event.kind !== "assistant"),
+    ...(onlyInPlan ? [{ id: "public-commentary", kind: "assistant", sequence: 3,
+      timestamp: "2026-01-01T00:00:00Z", payload: { phase: "commentary", messageId: "commentary", summary: "Check in progress." } }]
+      : [publicFinal]),
+    { id: "host-terminal", kind: "assistant", sequence: 6, timestamp: "2026-01-01T00:00:01Z",
+      payload: { phase: "final_answer", status: "planner_failed", summary: "HOST FAILURE PLACEHOLDER" } },
+  ],
+});
+const identifiedFailures = [
+  ["provider-public", publicFailure(response), nextStep],
+  ["invalid-action-public", publicFailure(invalidAction), messages.chat.runtimeTerminal.invalidActionMessage],
+  ["shell-public", publicFailure(pendingShell), messages.chat.runtimeTerminal.shellResultInterruptedMessage],
+  ["question-public", publicFailure({ ...response, continuationSource: "question_answered",
+    turnId: "interrupted:question:fixture", plan: { nextStep: "needs_user_action" } }, true),
+  messages.chat.runtimeTerminal.questionContinuationInterruptedMessage],
+];
 const legacyTool = {
   ...response, plan: { nextStep: "done" }, timeline: [], steps: [],
   shell: { status: "failed", error: toolError },
@@ -83,7 +112,9 @@ const nativeTool = {
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {ConversationCard} from './src/components/chat/conversation-card';
-import {initializeI18n,setLocale} from './src/i18n';
+import i18n,{initializeI18n,setLocale} from './src/i18n';
+import {conversationItemText} from './src/lib/conversation-utils';
+window.copied = [];
 void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   createRoot(document.getElementById('card')).render(<ConversationCard item={{id:'old-failure',type:'agent',response:${JSON.stringify(polluted)}}}/>);
   createRoot(document.getElementById('partial')).render(<ConversationCard item={{id:'partial',type:'agent',response:${JSON.stringify(withoutFinal)}}}/>);
@@ -96,9 +127,13 @@ void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   ]) {
     createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',response}} developerOptionsEnabled={developerOptionsEnabled}/>);
   }
+  for (const [id,response] of ${JSON.stringify(identifiedFailures)}) {
+    createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',response}}
+      onCopyItem={async (item)=>{window.copied.push(conversationItemText(item,i18n.t));return true;}}/>);
+  }
 });
 `},bundle:true,write:false,format:'iife',jsx:'automatic',platform:'browser'});
-const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div><script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
+const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div>${identifiedFailures.map(([id]) => `<section id="${id}"></section>`).join("")}<script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
 let browser;
 try{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));browser=await chromium.launch({headless:true,channel:'msedge'});
@@ -110,6 +145,18 @@ try{
  assert.match(invalidActionText, /助手没能修正下一步操作/);
  await page.locator('#partial [data-vrcforge-terminal-status]').waitFor();
  assert.equal(await page.locator('#partial [data-vrcforge-terminal-status]').count(),1,'commentary-only turns still get one error card');
+ for (const [id, , failureText] of identifiedFailures) {
+   const section = page.locator(`#${id}`);
+   const status = section.locator("[data-vrcforge-terminal-status][role=status]");
+   await status.getByText(failureText, { exact: id !== "provider-public" && id !== "invalid-action-public" }).waitFor();
+   const reply = section.locator("[data-chat-quote-content]").filter({ hasText: "I verified the wardrobe binding." });
+   await reply.getByText("The saved default is original.").waitFor();
+   assert.equal((await reply.locator("pre").innerText()).trim(), "Wardrobe default: 0");
+   assert.equal(await reply.locator("[role=status]").count(), 0);
+   assert.doesNotMatch(await section.innerText(), /HOST FAILURE PLACEHOLDER/);
+   await section.getByRole("button", { name: messages.chat.copyMessage, exact: true }).click();
+   assert.equal(await page.evaluate(() => window.copied.at(-1)), originalFinal);
+ }
  assert.ok((await page.locator('#legacy').innerText()).includes(messages.chat.runError));
  assert.doesNotMatch(await page.locator('#legacy').innerText(),/stack trace sentinel/);
  await page.locator('#legacy-tool button[aria-expanded]').first().click();

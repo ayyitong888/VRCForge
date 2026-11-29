@@ -14,15 +14,17 @@ import {
   isFinalAssistantTimelineEvent,
   isFinalAssistantPresentationEntry,
   pendingApprovalFromReceipt,
-  runtimeTerminalStatusKey,
+  publicFinalDialogue,
   subAgentTimelineTaskId,
   timelineInvocationDisplayLabel,
+  type RuntimeDisplayResponse,
+  type RuntimeTerminalNotice,
   type TimelineBatchKind,
   type TimelineInvocation,
   type TimelinePresentationEntry,
 } from "../../lib/chat-timeline-presentation";
 import type { ApprovalActionState, ChatTimelineEvent, ConversationItem } from "../../lib/chat-types";
-import { normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
+import { normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
 import { cancelledAgentReplyText, isCancelledRuntimeResponse } from "../../lib/conversation-utils";
 import { isAgentShellResult } from "../../lib/runtime-parsing";
 import { automaticTurnWaitStage, isInterruptedRuntimeTurn, type AutomaticWaitStage } from "../../lib/runtime-run-status";
@@ -95,12 +97,13 @@ export function buildAgentTimelineRows({
   onOpenChatById,
   onOpenSubAgent,
   replySupplement,
+  pauseSupplement,
   processSupplement,
   renderQuestionActions,
   live = false,
   t,
 }: {
-  response: AgentRuntimeResponse;
+  response: RuntimeDisplayResponse;
   shell?: AgentRuntimeResponse["shell"];
   vision?: AgentRuntimeResponse["vision"];
   skill?: AgentSkillResult;
@@ -125,6 +128,7 @@ export function buildAgentTimelineRows({
   onOpenChatById?: (chatId: string) => void;
   onOpenSubAgent?: (taskId: string) => void;
   replySupplement?: ReactNode;
+  pauseSupplement?: ReactNode;
   processSupplement?: ReactNode;
   renderQuestionActions?: (reply: string) => ReactNode;
   live?: boolean;
@@ -137,7 +141,9 @@ export function buildAgentTimelineRows({
     && !response.plan.reason && !response.shell && response.plan.completionGate?.reason === "action_not_terminal");
   const interrupted = isInterruptedRuntimeTurn(response);
   const interruptedPartial = interrupted ? response.plan.reply?.trim() || "" : "";
+  const publicFinal = publicFinalDialogue(response);
   const pause = normalizeRuntimePauseStatus(response.plan.pauseStatus);
+  const truncation = normalizeRuntimeOutputTruncation(response.plan.outputTruncation);
   if (pause) {
     const publicFinal = [...(response.plan.publicMessages || [])].reverse().find(message => message.phase === "final_answer");
     response = { ...response, plan: { ...response.plan, summary: "", reply: response.plan.reply || publicFinal?.text } };
@@ -160,24 +166,10 @@ export function buildAgentTimelineRows({
           ? { ...step, status: "interrupted" } : step),
     };
   }
-  const failureCode = response.plan.plannerFailure?.code || "";
-  const failureWithoutFinal = Boolean(runtimeTerminalStatusKey(failureCode) && response.plan.reply
-    && !response.timeline?.some((event) => isFinalAssistantTimelineEvent(event)
-      || (event.kind === "assistant" && !event.payload?.phase)));
-  const fallbackFailure = failureWithoutFinal ? renderFinalAssistantRow({
-    type: "assistant", id: "agent-terminal-failure", startedAt: "", status: "failed", text: response.plan.reply || "",
-  }, failureCode) : null;
-  if (failureWithoutFinal) {
-    response = {
-      ...response,
-      plan: { ...response.plan, reply: "", summary: "" },
-      steps: response.steps?.filter((step) => !isStepKindAnswer(step.kind)),
-    };
-  }
   const visibleActiveChild = (sharedProcess?.open ?? live)
     && response.timeline?.some((event) => event.kind === "subagent" && event.id && activeSubAgentEvents?.has(event.id));
-  const finishStatusRows = (rows: ReactNode[]): ReactNode[] => interrupted ? [...rows,
-    ...(interruptedPartial && !response.timeline?.some((event) => event.kind === "assistant" && event.payload?.summary?.trim() === interruptedPartial) ? [
+  const finishTurnState = (rows: ReactNode[]): ReactNode[] => interrupted ? [...rows,
+    ...(interruptedPartial && !publicFinal && !response.timeline?.some((event) => event.kind === "assistant" && event.payload?.summary?.trim() === interruptedPartial) ? [
       <div key="interrupted-partial" data-agent-partial-reply className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
         <ChatMarkdown text={interruptedPartial} />
       </div>,
@@ -195,8 +187,10 @@ export function buildAgentTimelineRows({
   ] : pause ? [...rows,
     <div key="model-turn-budget-paused" data-agent-model-turn-budget-paused role="status" className="flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
       <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span>{t("chat.runtimeTerminal.modelTurnBudgetPaused", { limit: pause.limit })}
-        {pause.canResume ? <> {t("chat.runtimeTerminal.modelTurnBudgetResume")}</> : null}</span>
+      <div>
+        <span>{t("chat.runtimeTerminal.modelTurnBudgetPaused", { limit: pause.limit })}</span>
+        {pauseSupplement ?? (pause.canResume ? <> {t("chat.runtimeTerminal.modelTurnBudgetResume")}</> : null)}
+      </div>
     </div>,
   ] : (waitingForChild ? !visibleActiveChild : backgroundWait) && (!sharedProcess || sharedProcess.last) ? [...rows,
     <div key="waiting-for-tool" data-agent-waiting-for-subagent={waitingForChild ? true : undefined} role="status" className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
@@ -204,16 +198,25 @@ export function buildAgentTimelineRows({
       <span>{t(wait === "handoff" ? "subagent.parentTakingOver" : waitingForChild ? "subagent.parentWaiting" : "chat.runtimePhase.toolInBackground")}</span>
     </div>,
   ] : rows;
+  const finishStatusRows = (rows: ReactNode[]): ReactNode[] => [
+    ...finishTurnState(rows),
+    ...(response.terminalNotice ? [renderRuntimeTerminalStatus(response.terminalNotice)] : []),
+    ...(truncation ? [
+      <div key="output-truncated" data-agent-output-truncated role="status" className="flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>{t("chat.runtimeTerminal.outputTruncationStatus", { extensions: truncation.extensions })}</span>
+      </div>,
+    ] : []),
+  ];
   const durableTimeline = (response.timeline || []) as ChatTimelineEvent[];
   const finishRows = (rows: ReactNode[]): ReactNode[] => [
-    ...finishStatusRows(fallbackFailure ? [...rows, fallbackFailure] : rows),
+    ...finishStatusRows(rows),
     ...buildCaptureImageRows(response.steps, response.plan.reply, durableTimeline),
   ];
   const supplement = replySupplement == null ? null : <Fragment key="agent-reply-supplement">{replySupplement}</Fragment>;
   const durableRows = buildDurableTimelineRows(
     durableTimeline,
     elapsedSeconds,
-    response.plan.plannerFailure?.code,
     response.steps,
     {
       live,
@@ -269,16 +272,16 @@ export function buildAgentTimelineRows({
       (event) => event.kind === "assistant" && Boolean(event.payload?.summary),
     );
     const hasDurableFinalAssistant = durableTimeline.some(
-      (event) => isFinalAssistantTimelineEvent(event) && !isCancellationMarkerTimelineEvent(event),
+      (event) => isFinalAssistantTimelineEvent(event) && !isCancellationMarkerTimelineEvent(event) && event.payload?.summary?.trim(),
     );
-    const fallbackAnswer = phaseTaggedAssistant && !hasDurableFinalAssistant
+    const fallbackAnswer = publicFinal?.text || (phaseTaggedAssistant && !hasDurableFinalAssistant
       ? (cancelled ? response.plan.reply : "")
-      : response.plan.reply || response.plan.summary;
+      : response.plan.reply || response.plan.summary);
     const hasStepAnswer = orderedSteps.some(({ step }) => isStepKindAnswer(step.kind));
     if (!hasDurableFinalAssistant && !hasStepAnswer) {
       if (fallbackAnswer) {
         rows.push(renderPlanReplyRow(fallbackAnswer, planLabel, renderQuestionActions?.(fallbackAnswer)));
-      } else if (missingFinalAnswer) {
+      } else if (missingFinalAnswer && !response.terminalNotice) {
         rows.push(renderMissingFinalAnswerNotice(t));
       } else if (shouldSurfaceModelIdentity) {
         rows.push(renderPlanIdentityRow(planLabel, elapsedSeconds, t));
@@ -286,7 +289,6 @@ export function buildAgentTimelineRows({
     } else if (!fallbackAnswer && shouldSurfaceModelIdentity && planLabel && hasDurableAssistant) {
       rows.push(renderPlanIdentityRow(planLabel, elapsedSeconds, t, "assistant-model"));
     }
-    if (fallbackFailure) rows.push(fallbackFailure);
     return [...finishStatusRows(rows), supplement];
   }
   const orderedSteps = normalizeAgentSteps(response.steps);
@@ -313,7 +315,7 @@ export function buildAgentTimelineRows({
       if (Number.isFinite(elapsedSeconds)) legacyRows.unshift(renderTurnElapsed(elapsedSeconds!));
       if (providerLine) legacyRows.push(renderTurnProvider(providerLine));
     }
-    if (missingFinalAnswer) legacyRows.push(renderMissingFinalAnswerNotice(t));
+    if (missingFinalAnswer && !response.terminalNotice) legacyRows.push(renderMissingFinalAnswerNotice(t));
     return finishRows(legacyRows);
   }
 
@@ -358,7 +360,7 @@ export function buildAgentTimelineRows({
     const fallbackAnswer = response.plan.reply || response.plan.summary;
     if (fallbackAnswer) {
       rows.push(renderPlanReplyRow(fallbackAnswer, planLabel, renderQuestionActions?.(fallbackAnswer)));
-    } else if (missingFinalAnswer) {
+    } else if (missingFinalAnswer && !response.terminalNotice) {
       rows.push(renderMissingFinalAnswerNotice(t));
     } else if (shouldSurfaceModelIdentity) {
       rows.push(renderPlanIdentityRow(planLabel, elapsedSeconds, t));
@@ -501,7 +503,6 @@ function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
 export function buildDurableTimelineRows(
   events: ChatTimelineEvent[] = [],
   elapsedSeconds?: number,
-  terminalFailureCode = "",
   steps: AgentRuntimeResponse["steps"] = [],
   options: {
     includeAssistant?: boolean;
@@ -605,10 +606,7 @@ export function buildDurableTimelineRows(
   };
   const includeAssistant = options.includeAssistant !== false;
   const turnElapsed = options.processTitleElapsed ?? elapsedSeconds ?? presentation.elapsedSeconds;
-  const finalAssistant = [...presentation.entries].reverse().find((entry) => (
-    (entry.type === "assistant" && !entry.phase && Boolean(terminalFailureCode))
-    || isFinalAssistantPresentationEntry(entry)
-  ));
+  const finalAssistant = [...presentation.entries].reverse().find(isFinalAssistantPresentationEntry);
   for (let index = 0; index < presentation.entries.length; index++) {
     const entry = presentation.entries[index];
     appendMessagesBefore(entry.startedAt);
@@ -662,7 +660,7 @@ export function buildDurableTimelineRows(
       flushToolCalls();
       if (!includeAssistant) continue;
       if (entry.id === finalAssistant?.id) {
-        rows.push(renderFinalAssistantRow(entry, terminalFailureCode, options.renderQuestionActions?.(entry.text)));
+        rows.push(renderFinalAssistantRow(entry, options.renderQuestionActions?.(entry.text)));
       } else {
         processRows.push(
           <div key={entry.id} className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
@@ -755,30 +753,27 @@ function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
   </div>;
 }
 
-function renderFinalAssistantRow(entry: Extract<TimelinePresentationEntry, { type: "assistant" }>, terminalFailureCode: string, questionActions?: ReactNode): ReactNode {
-  const terminalStatusKey = runtimeTerminalStatusKey(terminalFailureCode);
-  return terminalStatusKey ? (
+function renderFinalAssistantRow(entry: Extract<TimelinePresentationEntry, { type: "assistant" }>, questionActions?: ReactNode): ReactNode {
+  return questionActions ? renderPlanReplyRow(entry.text, "", questionActions, entry.id) : (
+    <div key={entry.id} className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
+      <ChatMarkdown text={entry.text} />
+    </div>
+  );
+}
+
+function renderRuntimeTerminalStatus(notice: RuntimeTerminalNotice): ReactNode {
+  return (
     <div
-      key={entry.id}
-      data-vrcforge-terminal-status={terminalFailureCode}
+      key="runtime-terminal-status"
+      data-vrcforge-terminal-status={notice.code}
       role="status"
       className="space-y-1.5 px-1 py-1 text-sm leading-relaxed"
     >
-      <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+      {notice.label ? <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{i18n.t(terminalStatusKey)}</span>
-      </div>
-      <p className="text-muted-foreground">{entry.text}</p>
-      {questionActions}
-    </div>
-  ) : questionActions ? (
-    <div key={entry.id} className="px-1 text-chat-body">
-      <div data-chat-quote-content><ChatMarkdown text={entry.text} /></div>
-      {questionActions}
-    </div>
-  ) : (
-    <div key={entry.id} className="space-y-1 px-1 text-chat-body" data-chat-quote-content>
-      <ChatMarkdown text={entry.text} />
+        <span>{notice.label}</span>
+      </div> : null}
+      <p className="text-muted-foreground">{notice.text}</p>
     </div>
   );
 }

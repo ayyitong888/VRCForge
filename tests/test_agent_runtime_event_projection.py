@@ -3,6 +3,28 @@ import pytest
 from agent_runtime_event_projection import project_runtime_turn_event
 
 
+def test_output_truncation_stays_separate_across_terminal_reprojection() -> None:
+    original = "    First fragment.\n\nSecond fragment. "
+    partial = {"id": "public-final", "phase": "final_answer", "text": original}
+    expected = {"reason": "output_limit_exhausted", "extensions": 3}
+    payload = {
+        "continuationSource": "foreground_completed", "sessionId": "session", "turnId": "turn",
+        "plan": {"nextStep": "output_length_limit", "reply": original, "summary": original,
+                 "publicMessages": [partial], "outputTruncation": {**expected, "secret": "private"},
+                 "unresolvedArgumentValidation": {"actionId": "invalid-action", "validation": {"private": True}}},
+        "timeline": [{"kind": "assistant", "payload": {"messageId": partial["id"],
+                                                        "phase": partial["phase"], "summary": original}}],
+    }
+    event = project_runtime_turn_event(payload)
+    repeated = project_runtime_turn_event(event)
+    for result in (event, repeated):
+        assert result["plan"]["outputTruncation"] == expected
+        assert result["plan"]["reply"] == original
+        assert result["plan"]["publicMessages"] == [partial]
+        assert result["plan"]["unresolvedArgumentValidation"] == {"actionId": "invalid-action"}
+        assert result["timeline"][0]["payload"]["summary"] == original
+
+
 def test_runtime_turn_projection_preserves_terminal_time_across_reprojection() -> None:
     payload = {
         "continuationSource": "foreground_completed",

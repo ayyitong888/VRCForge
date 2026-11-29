@@ -757,6 +757,16 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
             }
         }
     }
+    if let Some(truncation) = plan.and_then(|item| item.get("outputTruncation")) {
+        if let (Some("output_limit_exhausted"), Some(extensions @ 1..)) = (
+            truncation.get("reason").and_then(|value| value.as_str()),
+            truncation.get("extensions").and_then(|value| value.as_u64()),
+        ) {
+            result["plan"]["outputTruncation"] = serde_json::json!({
+                "reason": "output_limit_exhausted", "extensions": extensions,
+            });
+        }
+    }
     if let Some(gate) = plan.and_then(|item| item.get("completionGate")) {
         let mut projected_gate = serde_json::Map::new();
         for key in ["status", "reason"] {
@@ -778,6 +788,12 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
         .and_then(|item| sanitize_planner_failure(Some(item)))
     {
         result["plan"]["plannerFailure"] = planner_failure;
+    }
+    if let Some(action_id) = bounded_safe_identifier(plan
+        .and_then(|item| item.get("unresolvedArgumentValidation"))
+        .and_then(|item| item.get("actionId")))
+    {
+        result["plan"]["unresolvedArgumentValidation"] = serde_json::json!({"actionId": action_id});
     }
     if let Some(context_usage) = payload.get("contextUsage").and_then(sanitize_context_usage) {
         result["contextUsage"] = context_usage;
@@ -838,6 +854,23 @@ mod turn_status_tests {
             }));
             assert_eq!(projected["timeline"][0]["payload"]["pagination"], page);
         }
+    }
+
+    #[test]
+    fn output_truncation_passes_only_typed_status_and_keeps_public_text() {
+        let original = "    First fragment.\n\nSecond fragment. ";
+        let partial = json!({"id": "public-final", "phase": "final_answer", "text": original});
+        let result = sanitize_runtime_turn_event(&json!({
+            "schema": "vrcforge.runtime_turn_event.v1", "continuationSource": "foreground_completed",
+            "sessionId": "session", "turnId": "turn",
+            "plan": {"nextStep": "output_length_limit", "reply": original, "publicMessages": [partial],
+                "unresolvedArgumentValidation": {"actionId": "action-rejected", "private": true},
+                "outputTruncation": {"reason": "output_limit_exhausted", "extensions": 3, "private": "omit"}},
+        })).unwrap();
+        assert_eq!(result["plan"]["reply"], original);
+        assert_eq!(result["plan"]["publicMessages"][0], partial);
+        assert_eq!(result["plan"]["outputTruncation"], json!({"reason": "output_limit_exhausted", "extensions": 3}));
+        assert_eq!(result["plan"]["unresolvedArgumentValidation"], json!({"actionId": "action-rejected"}));
     }
 }
 

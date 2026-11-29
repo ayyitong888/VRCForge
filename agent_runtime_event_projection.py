@@ -302,7 +302,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
     public_messages = plan.get("publicMessages")
     if isinstance(public_messages, list):
         result["plan"]["publicMessages"] = [
-            {"id": _text(item.get("id"), 180), "text": _text(item.get("text"), 32_000),
+            {"id": _text(item.get("id"), 180), "text": item["text"][:32_000],
              **({"phase": item["phase"]} if item.get("phase") in {"commentary", "final_answer"} else {})}
             for item in public_messages[:256]
             if isinstance(item, Mapping) and isinstance(item.get("text"), str)
@@ -314,6 +314,15 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             and isinstance(pause.get("canResume"), bool)):
         result["plan"]["pauseStatus"] = {key: pause[key] for key in ("reason", "limit", "canResume")}
         result["plan"]["reason"] = pause["reason"]
+    truncation = plan.get("outputTruncation")
+    if (isinstance(truncation, Mapping) and truncation.get("reason") == "output_limit_exhausted"
+            and type(truncation.get("extensions")) is int and truncation["extensions"] > 0):
+        result["plan"]["outputTruncation"] = {
+            "reason": "output_limit_exhausted", "extensions": truncation["extensions"],
+        }
+        for field, limit in (("reply", reply_limit), ("summary", 1200)):
+            if isinstance(plan.get(field), str):
+                result["plan"][field] = plan[field][:limit]
     if (plan.get("reason") in ("native_final_answer_missing", "sub_agent_pending")
             or plan.get("nextStep") == "loop_suppressed" and plan.get("reason") in (
                 "tool_loop_repeated", "tool_loop_no_progress", "tool_loop_write_unverified")):
@@ -324,6 +333,11 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             result["plan"]["reason"] = reason
     if planner_failure is not None:
         result["plan"]["plannerFailure"] = planner_failure
+    rejected_action = plan.get("unresolvedArgumentValidation")
+    if isinstance(rejected_action, Mapping) and (
+        action_id := _planner_failure_identifier(rejected_action.get("actionId"))
+    ):
+        result["plan"]["unresolvedArgumentValidation"] = {"actionId": action_id}
     completion_gate = plan.get("completionGate")
     if isinstance(completion_gate, Mapping):
         gate = {
@@ -364,6 +378,9 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
                     for key in ("label", "summary", "status", "tool", "phase", "actionId", "messageId", "subagentStatus")
                     if raw_payload.get(key) is not None
                 }
+                if (item["kind"] == "assistant" and raw_payload.get("phase") == "final_answer"
+                        and item["payload"].get("messageId") and isinstance(raw_payload.get("summary"), str)):
+                    item["payload"]["summary"] = raw_payload["summary"][:32_000]
             if item["kind"] == "tool_result":
                 captures = public_capture_previews(raw.get("payload"))
                 if captures:

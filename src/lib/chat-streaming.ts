@@ -1,5 +1,5 @@
 import type { ChatTimelineEvent, ChatTimelineEventKind, ConversationItem } from "./chat-types";
-import type { RuntimePauseStatus, RuntimeToolPagination, RuntimeTurnLineage } from "./api/types";
+import type { RuntimeOutputTruncation, RuntimePauseStatus, RuntimeToolPagination, RuntimeTurnLineage } from "./api/types";
 import { runtimeTurnLineage } from "./runtime-turn-lineage";
 
 export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
@@ -81,6 +81,14 @@ export function normalizeRuntimePauseStatus(value: unknown): RuntimePauseStatus 
   return { reason: pause.reason, limit, canResume: pause.canResume };
 }
 
+export function normalizeRuntimeOutputTruncation(value: unknown): RuntimeOutputTruncation | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const state = value as Partial<RuntimeOutputTruncation>;
+  const extensions = nonnegativeInteger(state.extensions);
+  if (state.reason !== "output_limit_exhausted" || !extensions) return undefined;
+  return { reason: state.reason, extensions };
+}
+
 export function normalizeRuntimeToolPagination(value: unknown): RuntimeToolPagination | undefined {
   if (!value || typeof value !== "object") return undefined;
   const page = value as Partial<RuntimeToolPagination>;
@@ -132,6 +140,12 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
     ? source.payload as Record<string, unknown>
     : {};
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
+  const messageId = boundedTimelineText(rawPayload.messageId, 180);
+  const phase = boundedTimelineText(rawPayload.phase, 80);
+  const isPublicFinal = kind === "assistant" && phase === "final_answer" && messageId;
+  const summary = isPublicFinal && typeof rawPayload.summary === "string"
+    ? rawPayload.summary.slice(0, 32_000)
+    : boundedTimelineText(rawPayload.summary, kind === "assistant" ? 32_000 : 1000);
   const captures = kind === "tool_result" ? normalizeTimelineCaptures(rawPayload.captures) : [];
   const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(rawPayload.pagination) : undefined;
   return {
@@ -141,12 +155,11 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
     kind,
     payload: {
       ...(boundedTimelineText(rawPayload.label, 160) ? { label: boundedTimelineText(rawPayload.label, 160) } : {}),
-      ...(boundedTimelineText(rawPayload.summary, kind === "assistant" ? 32_000 : 1000)
-        ? { summary: boundedTimelineText(rawPayload.summary, kind === "assistant" ? 32_000 : 1000) } : {}),
+      ...(summary ? { summary } : {}),
       ...(boundedTimelineText(rawPayload.status, 80) ? { status: boundedTimelineText(rawPayload.status, 80) } : {}),
       ...(boundedTimelineText(rawPayload.tool, 160) ? { tool: boundedTimelineText(rawPayload.tool, 160) } : {}),
-      ...(boundedTimelineText(rawPayload.phase, 80) ? { phase: boundedTimelineText(rawPayload.phase, 80) } : {}),
-      ...(boundedTimelineText(rawPayload.messageId, 180) ? { messageId: boundedTimelineText(rawPayload.messageId, 180) } : {}),
+      ...(phase ? { phase } : {}),
+      ...(messageId ? { messageId } : {}),
       ...(boundedTimelineText(rawPayload.actionId, 96) ? { actionId: boundedTimelineText(rawPayload.actionId, 96) } : {}),
       ...(pagination ? { pagination } : {}),
       ...(captures.length ? { captures } : {}),

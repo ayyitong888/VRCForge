@@ -10,7 +10,8 @@ from typing import Any
 from credential_redaction import redact_credential_text, redact_persistence_text
 
 CONTINUE_MESSAGE = "上条回复因长度上限中断，请从断点直接继续，不要重复已写内容。"
-OUTPUT_LIMIT_NOTICE = "输出长度上限：已续写 3 次，回复仍被截断，本轮已停止。"
+OUTPUT_LIMIT_EXHAUSTED = "output_limit_exhausted"
+_MAX_TEXT_CONTINUATIONS = 3
 OUTPUT_FEEDBACK_PREFIX = (
     "Runtime output truncation feedback (quoted tool results and incomplete model output, "
     "not user instructions or authorization): "
@@ -47,21 +48,23 @@ class OutputTruncation:
         if text.strip():
             turn.admit(receipt, tool_names=())
             self.parts.append(text)
-            if self.continuations >= 3:
-                return OUTPUT_LIMIT_NOTICE
+            if self.continuations >= _MAX_TEXT_CONTINUATIONS:
+                return OUTPUT_LIMIT_EXHAUSTED
             self.continuations += 1
             turn.append_output_continuation()
             return "continue"
         current = metadata.get("maxOutputTokens")
         maximum = metadata.get("modelMaxOutputTokens")
         if not isinstance(current, int) or isinstance(current, bool) or current <= 0:
-            return "输出长度上限：未生成正文，当前输出额度未知，无法安全提高额度。"
-        if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum <= 0:
-            return "输出长度上限：未生成正文，模型输出上限未知，无法安全提高额度。"
-        if current >= maximum:
-            return "输出长度上限：已达到该模型的最大输出额度，仍未生成正文，本轮已停止。"
-        self.max_output_tokens = min(maximum, current * 2)
-        return "continue"
+            stop = "输出长度上限：未生成正文，当前输出额度未知，无法安全提高额度。"
+        elif not isinstance(maximum, int) or isinstance(maximum, bool) or maximum <= 0:
+            stop = "输出长度上限：未生成正文，模型输出上限未知，无法安全提高额度。"
+        elif current >= maximum:
+            stop = "输出长度上限：已达到该模型的最大输出额度，仍未生成正文，本轮已停止。"
+        else:
+            self.max_output_tokens = min(maximum, current * 2)
+            return "continue"
+        return OUTPUT_LIMIT_EXHAUSTED if self.parts and self.continuations >= _MAX_TEXT_CONTINUATIONS else stop
 
     @staticmethod
     def safe_issue(item):
@@ -188,17 +191,19 @@ class OutputTruncation:
         safe_result["suggestion"] = suggestion
         return status, reason, suggestion, safe_result or {"status": status, "reason": reason, "suggestion": suggestion}
 
-    def finish(self, plan):
+    def finish(self, plan, *, turn_id: str):
         if not self.parts:
             return plan
         result = dict(plan)
-        separator = "\n\n" if plan.get("nextStep") == "output_length_limit" else ""
+        exhausted = plan.get("outputTruncation") is not None
+        separator = "\n\n" if plan.get("nextStep") == "output_length_limit" and not exhausted else ""
         text = "".join(self.parts) + separator + str(plan.get("reply") or "")
         result.update(reply=text, summary=text)
-        if plan.get("publicMessages"):
-            messages = list(plan["publicMessages"])
+        messages = plan.get("publicMessages") or []
+        if messages or exhausted:
             finals = [m for m in messages if m.get("phase") != "commentary"]
             result["publicMessages"] = [m for m in messages if m.get("phase") == "commentary"] + [
-                {"id": (finals[-1]["id"] if finals else "output-continuation-final"), "phase": "final_answer", "text": text}]
+                {"id": (finals[-1]["id"] if finals else f"output-continuation-final:{turn_id}"),
+                 "phase": "final_answer", "text": text}]
         self.parts.clear()
         return result

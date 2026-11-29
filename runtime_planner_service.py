@@ -10,6 +10,7 @@ import json
 from context_compaction import MODEL_HANDOFF_PREFIX, normalize_compaction_recovery
 from chat_attachment_limits import MAX_MESSAGE_FILE_ATTACHMENTS
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
+from agent_output_truncation import OUTPUT_LIMIT_EXHAUSTED
 from agent_task_loop import _running_state, CONVERSATION_HANDOFF_TOOLS, SUB_AGENT_TASK_TOOLS
 from planner_structured_tool_evidence import project_structured_tool_evidence
 from general_agent_write_tools import GENERAL_AGENT_WRITE_INPUT_PROPERTIES
@@ -3668,6 +3669,16 @@ class RuntimePlannerService:
                             continuation = native_turn.output_truncation.accept(
                                 receipt, {**dict(raw_response.truncation), "toolNames": [tool.name for tool in native_tools]}, native_turn,
                             )
+                            if continuation == OUTPUT_LIMIT_EXHAUSTED:
+                                final = next((message for message in reversed(public_assistant_messages(receipt))
+                                              if message.get("phase") != "commentary"), None)
+                                return {
+                                    "planner": "llm", "model": actual_model, "reply": "", "summary": "",
+                                    "continueLoop": False, "nextStep": "output_length_limit", "reason": "output_length_limit",
+                                    "outputTruncation": {"reason": OUTPUT_LIMIT_EXHAUSTED,
+                                                         "extensions": native_turn.output_truncation.continuations},
+                                    **({"publicMessages": [final]} if final else {}),
+                                }
                             if continuation != "tools":
                                 return {
                                     "planner": "llm", "model": actual_model, "reply": "" if continuation == "continue" else continuation,

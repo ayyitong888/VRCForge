@@ -15,8 +15,8 @@ const bundle = await build({
       id: "parent", type: "agent", response: { plan: nextPlan },
     }} />);
     export const childWait = card(plan);
-    const event = (id, phase, status, summary) => ({ id: String(id), sequence: id, timestamp: "2026-01-01T00:00:00Z",
-      kind: "assistant", payload: { phase, status, summary } });
+    const event = (id, phase, status, summary, messageId) => ({ id: String(id), sequence: id, timestamp: "2026-01-01T00:00:00Z",
+      kind: "assistant", payload: { phase, status, summary, messageId } });
     const commentary = event(1, "commentary", "running", "Waiting for Unity to reload.");
     const wait = event(2, "final_answer", "waiting_for_tool", "internal process polling instruction");
     export const shellWait = ["item", "response"].map(source => {
@@ -36,8 +36,9 @@ const bundle = await build({
     }} />);
     export const paused = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
       id: "child", childSessionId: "session", status: "paused", reason: "model_turn_budget_exhausted",
-      task: "Inspect project", summary: "Short preview", result: {
+      task: "Inspect project", summary: "Short preview", canResume: true, result: {
         summaryText: "Verified two bindings. Check remaining outfit.",
+        remainingTask: "Inspect the second renderer.",
         finalReport: "Verified two bindings. Check remaining outfit." + String.fromCharCode(10)
           + "Tool evidence excerpts (quoted tool data): " + JSON.stringify({ jsonPointer: "/internal" }),
         rawResult: { sessionId: "session", clientTurnId: "child", turnId: "run-child",
@@ -63,13 +64,22 @@ const bundle = await build({
     export const typedPauseWithoutReply = card(typedPlan);
     const typedChild = (reply) => renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
       id: "typed-child", childSessionId: "typed-session", status: "paused", task: "Inspect project",
-      result: { summaryText: "Child status carrier", finalReport: "Child report fallback", rawResult: {
+      result: { summaryText: "Child status carrier", finalReport: "Child report fallback", remainingTask: "Pending check", rawResult: {
         sessionId: "typed-session", clientTurnId: "typed-child", turnId: "typed-run", plan: { ...typedPlan, reply },
-        timeline: reply ? [event(1, "final_answer", "done", reply)] : [],
+        timeline: reply ? [event(1, "final_answer", "done", reply, "public-child-final")] : [],
       } },
     }]} />);
     export const typedChildWithReply = typedChild("Child model answer.");
     export const typedChildWithoutReply = typedChild("");
+    const legacyProtocolJson = JSON.stringify({ finalReport: "Protocol JSON field", partialEvidence: [{ jsonPointer: "/hidden" }] });
+    export const legacyEmptyPaused = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
+      id: "legacy-empty", childSessionId: "empty-session", status: "paused", task: "Inspect assets", canResume: true,
+      result: { finalReport: legacyProtocolJson, rawResult: {
+        sessionId: "empty-session", clientTurnId: "legacy-empty", turnId: "empty-run",
+        plan: { ...plan, nextStep: "paused", reply: legacyProtocolJson, summary: legacyProtocolJson },
+        timeline: [event(1, "final_answer", "paused", legacyProtocolJson)],
+      } },
+    }]} />);
   ` },
   bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
   external: ["react", "react-dom/server", "react/jsx-runtime", "i18next", "react-i18next"],
@@ -79,7 +89,7 @@ const compiled = new Module(filename);
 compiled.paths = Module._nodeModulePaths(process.cwd());
 compiled._compile(bundle.outputFiles[0].text, filename);
 const { childWait, shellWait, humanWait, paused, legacyBudget, restoredQuestion,
-  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply } = compiled.exports;
+  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply, legacyEmptyPaused } = compiled.exports;
 for (const {card, events} of shellWait) {
   assert.doesNotMatch(card, /internal process polling instruction|internal shell summary/);
   assert.deepEqual(events.map(e => e.payload.summary), ["Waiting for Unity to reload."]);
@@ -93,7 +103,10 @@ assert.doesNotMatch(restoredQuestion, /data-agent-transport-interrupted/);
 assert.match(paused, /data-subagent-paused-report/);
 assert.match(paused, /Verified two bindings\. Check remaining outfit\./);
 assert.equal(paused.match(/Verified two bindings\. Check remaining outfit\./g)?.length, 1);
-assert.doesNotMatch(paused, /Old planner reply/);
+assert.match(paused, /data-chat-quote-content="true"[^>]*><div[^>]*data-testid="chat-markdown-agent"[^>]*><p[^>]*>Old planner reply/);
+assert.match(paused, /role="status"[^>]*>[\s\S]*?data-subagent-paused-report[\s\S]*?Verified two bindings/);
+assert.match(paused, /Inspect the second renderer/);
+assert.match(paused, /subagent\.resumeQuestionHint|continue this child conversation/);
 assert.doesNotMatch(paused, /Short preview/);
 assert.doesNotMatch(paused, /Tool evidence excerpts|jsonPointer|\/internal/);
 assert.match(legacyBudget, /The folder contains five textures\./);
@@ -102,9 +115,17 @@ assert.doesNotMatch(legacyBudget, /在当前聊天发送/);
 for (const card of [typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply]) {
   assert.equal(card.match(/data-agent-model-turn-budget-paused/g)?.length, 1);
   assert.match(card, /role="status"[^>]*class="flex items-start/);
-  assert.doesNotMatch(card, /Runtime-only summary|Child status carrier|Child report fallback|data-subagent-paused-report/);
+  assert.doesNotMatch(card, /Runtime-only summary|Child report fallback/);
 }
 assert.match(typedPauseWithReply, /Unchanged model answer\./);
 assert.match(typedChildWithReply, /Child model answer\./);
+for (const card of [typedChildWithReply, typedChildWithoutReply]) {
+  assert.match(card, /role="status"[^>]*>[\s\S]*?data-subagent-paused-report[\s\S]*?Child status carrier/);
+  assert.match(card, /Pending check/);
+}
 assert.doesNotMatch(typedPauseWithoutReply, /data-chat-quote-content/);
+assert.equal(typedChildWithoutReply.match(/data-chat-quote-content="true"/g)?.length, 1, "only the child prompt has a message body");
+assert.match(typedChildWithoutReply, /data-user-message-bubble="true" data-chat-quote-content="true"/);
+assert.match(legacyEmptyPaused, /data-subagent-paused-report/);
+assert.doesNotMatch(legacyEmptyPaused, /Protocol JSON field|partialEvidence|jsonPointer|\/hidden/);
 console.log("sub-agent waits and paused report: ok");

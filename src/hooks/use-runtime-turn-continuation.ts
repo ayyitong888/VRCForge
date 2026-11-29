@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../lib/api";
 import type { ChatThread, ConversationItem } from "../lib/chat-types";
 import type { AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
-import { applyAgentRuntimeDeltaToStreamingItem, elapsedSecondsFromTimeline, normalizeRuntimePauseStatus } from "../lib/chat-streaming";
+import { applyAgentRuntimeDeltaToStreamingItem, elapsedSecondsFromTimeline, normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../lib/chat-streaming";
 import { materializeRuntimeTimeline, mergeRuntimeTimelines } from "../lib/chat-timeline-presentation";
 import { coalesceRuntimeTurnStreams, isExternalRuntimeStream, QUESTION_CONTINUATION_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 
@@ -97,12 +97,14 @@ export type RuntimeTurnEvent = RuntimeTurnLineage & {
     nextStep?: string;
     reason?: string;
     pauseStatus?: AgentRuntimeResponse["plan"]["pauseStatus"];
+    outputTruncation?: AgentRuntimeResponse["plan"]["outputTruncation"];
     publicMessages?: Array<{
       id: string;
       text: string;
       phase?: "commentary" | "final_answer";
     }>;
     plannerFailure?: AgentRuntimeResponse["plan"]["plannerFailure"];
+    unresolvedArgumentValidation?: AgentRuntimeResponse["plan"]["unresolvedArgumentValidation"];
     taskCompletion?: Record<string, unknown>;
     completionGate?: AgentRuntimeResponse["plan"]["completionGate"];
   };
@@ -410,6 +412,7 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
   const turnId = event.turnId!.trim();
   const plannerFailure = sanitizePlannerFailure(event.plan?.plannerFailure);
   const pauseStatus = normalizeRuntimePauseStatus(event.plan?.pauseStatus);
+  const outputTruncation = normalizeRuntimeOutputTruncation(event.plan?.outputTruncation);
   return {
     ok: event.ok ?? true,
     ...(event.status ? { status: event.status } : {}),
@@ -431,14 +434,16 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
     observe: {},
     plan: {
       summary: event.plan?.summary || "",
-      reply: event.plan?.reply || (pauseStatus ? "" : event.plan?.summary || ""),
+      reply: event.plan?.reply || (pauseStatus || outputTruncation ? "" : event.plan?.summary || ""),
       planner: event.plan?.planner || "runtime",
       shellNeeded: false,
       nextStep: event.plan?.nextStep || "done",
       reason: event.plan?.reason,
       ...(pauseStatus ? { pauseStatus } : {}),
+      ...(outputTruncation ? { outputTruncation } : {}),
       publicMessages: event.plan?.publicMessages,
       plannerFailure,
+      unresolvedArgumentValidation: event.plan?.unresolvedArgumentValidation,
       taskCompletion: event.plan?.taskCompletion,
       completionGate: event.plan?.completionGate,
     },

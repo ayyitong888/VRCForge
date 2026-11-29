@@ -25,7 +25,7 @@ const bundle = await build({
     const childEvents = JSON.parse(JSON.stringify(response.timeline));
     const hiddenSummary = { id: "summary", type: "compact", status: "completed", timelineEventId: "compacted",
       text: "Context compressed", detail: "Summary for model context" };
-    const render = (events) => renderToStaticMarkup(<>{buildDurableTimelineRows(events, undefined, "", [], { live: true })}</>);
+    const render = (events) => renderToStaticMarkup(<>{buildDurableTimelineRows(events, undefined, [], { live: true })}</>);
     export const live = render(mergeRuntimeTimelines([streamed], recovered));
     export const child = render(mergeRuntimeTimelines(childEvents));
     export const retry = buildTimelinePresentation([{ ...compacted, payload: { status: "failed" } }]).entries;

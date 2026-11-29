@@ -7067,7 +7067,9 @@ class AgentGateway:
                     # Final answers are Markdown bodies, not compact tool summaries.
                     # Keep this body bound aligned with materializeRuntimeTimeline.
                     body_limit = 32_000
-                    body = str(value or "").strip()
+                    body = str(value or "")
+                    if phase != "final_answer" or not message_id:
+                        body = body.strip()
                     bounded = body if len(body) <= body_limit else body[:body_limit - 1] + "…"
                 else:
                     bounded = summarize_text(str(value or ""), limit)
@@ -8054,7 +8056,7 @@ class AgentGateway:
                     last_plan = plan
                     continue
                 if not (plan.get("skillNeeded") or plan.get("writeNeeded") or plan.get("shellNeeded")):
-                    plan = native_turn.output_truncation.finish(plan)
+                    plan = native_turn.output_truncation.finish(plan, turn_id=turn_id)
             last_plan = plan
             if first_plan is None:
                 first_plan = plan
@@ -8307,6 +8309,7 @@ class AgentGateway:
             pagination_key = str((pagination_info or {}).get("actionId") or "")
             needs_pagination_reminder = bool(
                 final_candidate
+                and not plan.get("outputTruncation")
                 and pagination_info is not None
                 and pagination_key
                 and pagination_key not in reminded_pagination_ids
@@ -8323,6 +8326,7 @@ class AgentGateway:
                     append_timeline_event(
                         "assistant", label="Assistant", summary=public_message["text"],
                         status=("progress" if message_phase == "commentary" else
+                                "output_length_limit" if plan.get("outputTruncation") else
                                 "failed" if message_phase == "final_answer" and failed_final else "done"),
                         phase=message_phase, message_id=public_message["id"],
                     )
@@ -10055,7 +10059,13 @@ class AgentGateway:
             task_snapshot["status"] = "needs_user_action"
             top_plan["task"] = task_snapshot
         if native_binding:
-            top_plan = native_turn.output_truncation.finish(top_plan)
+            top_plan = native_turn.output_truncation.finish(top_plan, turn_id=turn_id)
+            if last_plan.get("outputTruncation"):
+                # An existing approval or failure may still decide the turn's
+                # terminal state. Its text should not replace the model fragments.
+                top_plan.update({field: last_plan[field] for field in (
+                    "reply", "summary", "publicMessages", "outputTruncation",
+                )})
         native_turn.settle(top_plan)
         # Non-analyzed image state is rendered by the structured vision step.
         if (
@@ -10080,13 +10090,21 @@ class AgentGateway:
             else str(top_plan.get("nextStep") or "done")
         )
         public_final_already_emitted = False
+        truncated_final_id = next(
+            (message["id"] for message in top_plan.get("publicMessages") or ()
+             if message.get("phase") == "final_answer"),
+            None,
+        ) if top_plan.get("outputTruncation") else None
         for event in timeline:
             payload = event.get("payload", {})
             if (
                 event.get("kind") == "assistant"
-                and payload.get("summary") == final_reply
-                and ((payload.get("status") == final_reply_status and payload.get("messageId"))
-                     or (final_reply_status == "paused" and budget_pause is not None))
+                and (
+                    (truncated_final_id is not None and payload.get("messageId") == truncated_final_id)
+                    or (payload.get("summary") == final_reply
+                        and ((payload.get("status") == final_reply_status and payload.get("messageId"))
+                             or (final_reply_status == "paused" and budget_pause is not None)))
+                )
             ):
                 public_final_already_emitted = True
                 break

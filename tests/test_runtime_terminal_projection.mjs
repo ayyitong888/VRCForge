@@ -56,16 +56,16 @@ const translations = {
   "chat.runtimeTerminal.providerRequestFailedMessage": "LOCALIZED_PROVIDER_REQUEST_FAILED",
 };
 const localized = projectRuntimeResponseForDisplay(response, (key) => translations[key] || key);
-assert.equal(localized.plan.reply, (`RESULTS_KEPT ${translations["chat.runtimeTerminal.noProgressMessage"]}`));
+assert.equal(localized.plan.reply, "");
+assert.equal(localized.terminalNotice.text, `RESULTS_KEPT ${translations["chat.runtimeTerminal.noProgressMessage"]}`);
 assert.equal(localized.timeline[0].payload.summary, response.timeline[0].payload.summary,
   "earlier execution evidence must remain intact");
-assert.equal(localized.timeline.at(-1).payload.summary, (`RESULTS_KEPT ${translations["chat.runtimeTerminal.noProgressMessage"]}`),
-  "the final assistant display must use the structured reason code, not raw backend prose");
-assert.doesNotMatch(localized.timeline.at(-1).payload.summary, /no repeated command/i,
+assert.equal(localized.timeline.length, 1, "the unsigned backend failure is not an assistant event");
+assert.doesNotMatch(localized.terminalNotice.text, /no repeated command/i,
   "terminal presentation must not make a global claim contradicted by earlier timeline evidence");
 assert.equal(runtimeTerminalStatusKey("planner_no_progress"),
   "chat.runtimeTerminal.noProgressStatus");
-const missingAssistantStatus = localized.timeline.map((event) => event.kind === "assistant"
+const missingAssistantStatus = response.timeline.map((event) => event.kind === "assistant"
   ? { ...event, payload: { summary: event.payload.summary } }
   : event);
 const missingStatusAssistantEntry = buildTimelinePresentation(missingAssistantStatus).entries
@@ -87,8 +87,8 @@ const providerTimeout = projectRuntimeResponseForDisplay({
     plannerFailure: { code: "provider_timeout", phase: "post_tool", retryable: true },
   },
 }, (key) => translations[key] || key);
-assert.equal(providerTimeout.plan.reply, "RESULTS_KEPT LOCALIZED_PROVIDER_TIMEOUT");
-assert.equal(providerTimeout.timeline.at(-1).payload.summary, "RESULTS_KEPT LOCALIZED_PROVIDER_TIMEOUT");
+assert.equal(providerTimeout.plan.reply, "");
+assert.equal(providerTimeout.terminalNotice.text, "RESULTS_KEPT LOCALIZED_PROVIDER_TIMEOUT");
 assert.equal(runtimeTerminalStatusKey("provider_timeout"), "chat.runtimeTerminal.providerTimeoutStatus");
 
 const providerTerminals = [
@@ -114,8 +114,9 @@ for (const terminal of providerTerminals) {
     },
     timeline: response.timeline.slice(1),
   }, (key) => translations[key] || key);
-  assert.equal(projected.plan.reply, `NO_OPERATIONS_STARTED ${translations[terminal.messageKey]}`);
-  assert.equal(projected.timeline.at(-1).payload.summary, projected.plan.reply);
+  assert.equal(projected.plan.reply, "");
+  assert.equal(projected.terminalNotice.text, `NO_OPERATIONS_STARTED ${translations[terminal.messageKey]}`);
+  assert.equal(projected.timeline.length, 0);
   assert.equal(runtimeTerminalStatusKey(terminal.code), terminal.statusKey);
 }
 
@@ -128,7 +129,7 @@ const genericProviderFailure = projectRuntimeResponseForDisplay({
   },
   timeline: [response.timeline[0]],
 }, (key) => translations[key] || key);
-assert.equal(genericProviderFailure.plan.reply,
+assert.equal(genericProviderFailure.terminalNotice.text,
   "RESULTS_KEPT LOCALIZED_PROVIDER_REQUEST_FAILED");
 assert.equal(runtimeTerminalStatusKey("provider_request_failed"),
   "chat.runtimeTerminal.providerRequestFailedStatus");
@@ -151,9 +152,8 @@ const postToolCapacity = projectRuntimeResponseForDisplay({
     },
   },
 }, (key) => translations[key] || key);
-assert.equal(postToolCapacity.plan.reply,
-  "RESULTS_KEPT LOCALIZED_PROVIDER_CAPACITY");
-assert.equal(postToolCapacity.timeline.at(-1).payload.summary,
+assert.equal(postToolCapacity.plan.reply, "");
+assert.equal(postToolCapacity.terminalNotice.text,
   "RESULTS_KEPT LOCALIZED_PROVIDER_CAPACITY");
 
 const withoutConfirmedResults = (phase) => projectRuntimeResponseForDisplay({
@@ -161,9 +161,9 @@ const withoutConfirmedResults = (phase) => projectRuntimeResponseForDisplay({
   plan: { ...response.plan, plannerFailure: { code: "provider_timeout", phase } },
   timeline: [response.timeline[1]],
 }, (key) => translations[key] || key);
-assert.equal(withoutConfirmedResults("post_tool").plan.reply, "CHECK_PREVIOUS_OPERATIONS LOCALIZED_PROVIDER_TIMEOUT");
-assert.equal(withoutConfirmedResults(undefined).plan.reply, "LOCALIZED_PROVIDER_TIMEOUT");
-assert.equal(withoutConfirmedResults("initial").plan.reply, "NO_OPERATIONS_STARTED LOCALIZED_PROVIDER_TIMEOUT");
+assert.equal(withoutConfirmedResults("post_tool").terminalNotice.text, "CHECK_PREVIOUS_OPERATIONS LOCALIZED_PROVIDER_TIMEOUT");
+assert.equal(withoutConfirmedResults(undefined).terminalNotice.text, "LOCALIZED_PROVIDER_TIMEOUT");
+assert.equal(withoutConfirmedResults("initial").terminalNotice.text, "NO_OPERATIONS_STARTED LOCALIZED_PROVIDER_TIMEOUT");
 
 const unknownResponse = {
   ...response,
@@ -208,17 +208,17 @@ assert.match(timelineComponent, /data-vrcforge-terminal-status/,
 assert.match(timelineComponent, /hasDurableAssistant[\s\S]*hasStepAnswer/,
   "an empty durable assistant event must not suppress the real fallback answer");
 const terminalBranch = timelineComponent.slice(
-  timelineComponent.indexOf("const terminalStatusKey"),
-  timelineComponent.indexOf("continue;", timelineComponent.indexOf("const terminalStatusKey")),
+  timelineComponent.indexOf("function renderRuntimeTerminalStatus"),
+  timelineComponent.indexOf("function parseTimelineTime"),
 );
 assert.match(terminalBranch, /role="status"/,
   "no-progress semantics must render as a structured Runtime terminal card");
 assert.doesNotMatch(
-  terminalBranch.slice(terminalBranch.indexOf("terminalStatusKey ? ("), terminalBranch.indexOf(") : questionActions")),
+  terminalBranch,
   /ChatMarkdown/,
   "the structured failure must stay outside the ordinary assistant-reply renderer",
 );
-assert.match(conversationCard, /onCopyItem\?\.\(\{ \.\.\.item, response \}\)/,
-  "copy must use the same localized projection that the restored card displays");
+assert.match(conversationCard, /onCopyItem\(\{ \.\.\.item, response \}\)/,
+  "copy uses the same dialogue projection that the restored card displays");
 
 console.log("runtime terminal projection contract: ok");

@@ -329,12 +329,29 @@ export function runtimeToolLoopMessageKey(
   return undefined;
 }
 
+/** The model's final message, identified by the public protocol or timeline. */
+export function publicFinalDialogue(response: AgentRuntimeResponse): { id: string; text: string } | undefined {
+  const finalEvent = [...(response.timeline || [])].reverse().find(event => isFinalAssistantTimelineEvent(event)
+    && event.payload?.messageId && !isCancellationMarkerTimelineEvent(event) && event.payload.summary?.trim());
+  const publicMessages = (response.plan.publicMessages || []).filter(message => message.phase === "final_answer"
+    && message.id && message.text?.trim() && !isCancellationMarkerAssistantText(message.text));
+  const id = finalEvent?.payload?.messageId;
+  const text = finalEvent?.payload?.summary;
+  if (id && text) {
+    return { id, text: publicMessages.find(message => message.id === id)?.text || text };
+  }
+  return publicMessages.at(-1);
+}
+
+export type RuntimeTerminalNotice = { code: string; label?: string; text: string };
+export type RuntimeDisplayResponse = AgentRuntimeResponse & { terminalNotice?: RuntimeTerminalNotice };
+
 /** Project app-owned terminal messages while preserving model dialogue and execution evidence. */
 export function projectRuntimeResponseForDisplay(
   response: AgentRuntimeResponse,
   translate: RuntimePresentationTranslator,
   retiredLoopPause?: boolean,
-): AgentRuntimeResponse {
+): RuntimeDisplayResponse {
   response = projectApprovalWaitDialogue(response);
   const events = response.timeline;
   if (events?.some(isPendingShellResult)) {
@@ -379,10 +396,13 @@ export function projectRuntimeResponseForDisplay(
   const phase = response.plan.plannerFailure?.phase;
   const lastOperation = [...(response.timeline ?? [])].reverse().find(event =>
     ["tool_call", "tool_result", "command", "file_edit", "subagent"].includes(event.kind || ""));
-  const waitingForShellResult = failureCode === "planner_invalid_response" && phase === "post_tool"
-    && lastOperation !== undefined && isPendingShellResult(lastOperation);
+  const turnId = response.turnId || response.turn_id;
+  const interruptedShell = response.continuationSource === "shell_process_finished"
+    && turnId?.startsWith("interrupted:shell:");
+  const waitingForShellResult = interruptedShell || (failureCode === "planner_invalid_response" && phase === "post_tool"
+    && lastOperation !== undefined && isPendingShellResult(lastOperation));
   const interruptedQuestion = response.continuationSource === "question_answered"
-    && (response.turnId || response.turn_id)?.startsWith("interrupted:question:");
+    && turnId?.startsWith("interrupted:question:");
   let failureMessageKey = RUNTIME_FAILURE_MESSAGE_KEYS[failureCode];
   if (interruptedQuestion) {
     failureMessageKey = "chat.runtimeTerminal.questionContinuationInterruptedMessage";
@@ -405,36 +425,28 @@ export function projectRuntimeResponseForDisplay(
     : phase === "initial" || phase === "pre_tool" ? "chat.runtimeTerminal.noOperationsStarted"
     : undefined;
   const displayText = [progressKey && translate(progressKey), translate(failureMessageKey)].filter(Boolean).join(" ");
+  const final = publicFinalDialogue(response);
+  const labelKey = runtimeTerminalStatusKey(failureCode);
   const timeline = response.timeline;
-  let finalAssistantIndex = -1;
-  if (Array.isArray(timeline)) {
-    for (let index = timeline.length - 1; index >= 0; index -= 1) {
-      const candidate = timeline[index] as ChatTimelineEvent | undefined;
-      if (candidate && (isFinalAssistantTimelineEvent(candidate)
-        || (candidate.kind === "assistant" && !assistantPhase(candidate.payload?.phase)
-          && Boolean(failureCode)))) {
-        finalAssistantIndex = index;
-        break;
-      }
-    }
-  }
-
+  // Older runtimes record their own terminal prose as the last unsigned
+  // assistant event. A public message identifies genuine model output.
+  const terminalEvent = [...(timeline || [])].reverse().find(event => isFinalAssistantTimelineEvent(event)
+    || (event.kind === "assistant" && !assistantPhase(event.payload?.phase) && Boolean(failureCode)));
   return {
     ...response,
-    plan: { ...response.plan, reply: displayText },
-    ...(Array.isArray(timeline) && finalAssistantIndex >= 0
-      ? {
-          timeline: timeline.map((event, index) => index === finalAssistantIndex
-            ? {
-                ...event,
-                payload: {
-                  ...(event.payload || {}),
-                  summary: displayText,
-                },
-              }
-            : event),
-        }
-      : {}),
+    plan: { ...response.plan, reply: final?.text || "", summary: "" },
+    timeline: timeline?.filter(event => event !== terminalEvent
+      || Boolean(event.payload?.messageId && isFinalAssistantTimelineEvent(event) && !isCancellationMarkerTimelineEvent(event)))
+      .map(event => final && event.kind === "assistant" && event.payload?.messageId === final.id
+        && event.payload.summary !== final.text
+        ? { ...event, payload: { ...event.payload, summary: final.text } }
+        : event),
+    steps: response.steps?.filter(step => !/assistant|final|reply/i.test(step.kind || "")),
+    terminalNotice: {
+      code: failureCode || (waitingForShellResult ? "shell_result_interrupted" : "question_continuation_interrupted"),
+      ...(labelKey ? { label: translate(labelKey) } : {}),
+      text: displayText,
+    },
   };
 }
 

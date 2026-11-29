@@ -929,6 +929,7 @@
     "runtimeTerminal": {
       "modelTurnBudgetPaused": "Paused at the model turn limit ({{limit}})",
       "modelTurnBudgetResume": "Send a message to continue.",
+      "outputTruncationStatus": "The reply is still cut off after {{extensions}} automatic continuations. This turn has stopped.",
       "noOperationsStarted": "No actions started on this attempt.",
       "checkPreviousOperations": "Check what happened before sending another message.",
       "previousResultsKept": "The previous step’s results are still available.",

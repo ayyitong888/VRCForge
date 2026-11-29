@@ -23,9 +23,16 @@ oversized.timeline[1].payload.summary = "line\n".repeat(10000);
 const bounded = materializeRuntimeTimeline(oversized)[1].payload.summary;
 assert.equal(bounded.length, 32000);
 assert.equal(bounded, oversized.timeline[1].payload.summary.slice(0, 31999) + "…");
+const statusText = {
+  "chat.runtimeTerminal.checkPreviousOperations": "Check the previous operation.",
+  "chat.runtimeTerminal.providerRequestFailedMessage": "Provider failed. Try again.",
+};
 const failed = projectRuntimeResponseForDisplay({
-  ...response, plan: { ...response.plan, plannerFailure: { code: "planner_no_progress" } },
-}, () => "Stopped without progress.\nTry a different request.");
+  ...response, plan: { ...response.plan, plannerFailure: { code: "provider_request_failed" } },
+  timeline: [response.timeline[0], { ...response.timeline[1], payload: { ...response.timeline[1].payload,
+    phase: "final_answer", messageId: "public-formatted" } }],
+}, (key) => statusText[key] || key);
 assert.equal(buildTimelinePresentation(materializeRuntimeTimeline(failed)).entries.find(e => e.type === "assistant").text,
-  "Stopped without progress.\nTry a different request.", "structured terminal projection remains authoritative");
+  reply, "a structured terminal status leaves model Markdown intact");
+assert.equal(failed.terminalNotice.text, "Check the previous operation. Provider failed. Try again.");
 console.log("final answer formatting: ok");

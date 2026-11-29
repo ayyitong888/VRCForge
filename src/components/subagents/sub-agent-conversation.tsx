@@ -31,9 +31,28 @@ const BUDGET_STOP = "model_turn_budget_exhausted";
 const PAUSED_EVIDENCE_HEADING = "Tool evidence excerpts (quoted tool data):";
 
 // Older runtime receipts appended instructions for the main chat to the model's reply.
-function childBudgetReply(text: string): string {
-  return text.split(PAUSED_EVIDENCE_HEADING, 1)[0]
-    .replace(/\s*（已暂停：达到本轮显式配置的 \d+ 次模型轮次上限，任务尚未完成。已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）\s*$/, "").trim();
+function childBudgetReply(text: unknown): string {
+  if (typeof text !== "string") return "";
+  const prose = text.split(PAUSED_EVIDENCE_HEADING, 1)[0]
+    .replace(/\s*（已暂停：达到本轮显式配置的 \d+ 次模型轮次上限，任务尚未完成。已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）\s*$/, "");
+  if (/^Runtime paused before the next (action|model request); the task is not complete\.$/i.test(prose.trim())) return "";
+  return prose === text ? prose : prose.trimEnd();
+}
+
+function childPauseStatusText(value: unknown, preserveDialogue = false): string {
+  const prose = childBudgetReply(value);
+  const text = prose.trim();
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && (!preserveDialogue
+        || ["finalReport", "partialEvidence", "evidenceCoverage", "remainingTask", "rawResult"]
+          .some(key => key in parsed))) return "";
+    } catch {
+      // Ordinary text may start with a bracket.
+    }
+  }
+  return preserveDialogue && text ? prose : text;
 }
 
 function recordedResponse(turn: SubAgentTask): AgentRuntimeResponse | undefined {
@@ -69,28 +88,18 @@ function turnItems(turn: SubAgentTask, t: TFunction, timeline?: TurnTimeline): C
   const completedAt = recorded?.completedAt || turn.stoppedAt;
   const finalReport = typeof turn.result?.finalReport === "string" ? turn.result.finalReport.trim() : "";
   const typedBudgetPause = normalizeRuntimePauseStatus(recorded?.plan.pauseStatus);
-  const legacyBudgetStop = !typedBudgetPause && turn.status === "failed" && recorded?.plan.reason === BUDGET_STOP;
-  const paused = turn.status === "paused";
-  const publicSummary = typeof turn.result?.summaryText === "string" ? turn.result.summaryText.trim() : "";
-  const pausedSummary = childBudgetReply(publicSummary || finalReport || subAgentResultSummaryText(turn));
+  const paused = turn.status === "paused" || Boolean(typedBudgetPause)
+    || (turn.status === "failed" && (turn.reason === BUDGET_STOP || recorded?.plan.reason === BUDGET_STOP));
   const issueStatus = turn.status === "failed" || turn.status === "cancelled" || turn.status === "interrupted";
-  const responseText = typedBudgetPause ? recorded?.plan.reply || ""
-    : paused ? pausedSummary
+  const reply = paused ? (typedBudgetPause ? recorded?.plan.reply || "" : childPauseStatusText(recorded?.plan.reply, true))
     : (recorded?.plan.reply || finalReport || subAgentInspectionConclusion(turn, t)
       || (!issueStatus ? subAgentResultSummaryText(turn) : ""));
-  const reply = legacyBudgetStop ? childBudgetReply(responseText) : responseText;
-  const responseEvents = legacyBudgetStop ? events.flatMap((event) => {
-    if (!isFinalAssistantTimelineEvent(event) || !event.payload.summary) return [event];
-    const summary = childBudgetReply(event.payload.summary);
-    return summary ? [{ ...event, payload: { ...event.payload, summary } }] : [];
+  const responseTimeline = paused && !typedBudgetPause ? events.flatMap((event) => {
+    if (!isFinalAssistantTimelineEvent(event) || event.payload.messageId) return [event];
+    const summary = childPauseStatusText(event.payload.summary, true);
+    if (!summary) return [];
+    return [summary === event.payload.summary ? event : { ...event, payload: { ...event.payload, summary } }];
   }) : events;
-  const responseTimeline = paused && !typedBudgetPause && events.length ? [
-    ...events.filter((event) => !isFinalAssistantTimelineEvent(event)),
-    ...(pausedSummary ? [{
-      id: `${turn.id}:paused-report`, sequence: events.length, timestamp: completedAt || "",
-      kind: "assistant" as const, payload: { phase: "final_answer", summary: pausedSummary },
-    }] : []),
-  ] : responseEvents;
   const elapsed = (Date.parse(completedAt || "") - Date.parse(startedAt || "")) / 1000;
   const response: AgentRuntimeResponse = {
     ok: turn.status === "completed",
@@ -99,7 +108,7 @@ function turnItems(turn: SubAgentTask, t: TFunction, timeline?: TurnTimeline): C
     clientTurnId: turn.id,
     observe: {},
     ...recorded,
-    plan: { summary: "", planner: "", shellNeeded: false, ...recorded?.plan, reply },
+    plan: { summary: "", planner: "", shellNeeded: false, ...recorded?.plan, ...(paused ? { summary: "" } : {}), reply },
     startedAt, completedAt, timeline: responseTimeline,
     status: turn.status === "cancelled" || turn.status === "interrupted" ? turn.status : recorded?.status || ledger?.status,
   };
@@ -267,20 +276,35 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
         const typedBudgetPause = normalizeRuntimePauseStatus(response?.plan.pauseStatus);
         const budgetStop = Boolean(typedBudgetPause) || turn.reason === BUDGET_STOP || response?.plan.reason === BUDGET_STOP;
         const hasContent = response?.plan.reply || response?.plan.summary || response?.steps?.length || response?.timeline?.length;
-        const failureInAnswer = runtimeTerminalStatusKey(response?.plan.plannerFailure?.code)
+        const hasTerminalStatus = runtimeTerminalStatusKey(response?.plan.plannerFailure?.code)
           || historicalInspection;
         const errorText = turn.resultUnavailable || (
-          !failureInAnswer && !budgetStop && turn.status !== "cancelled" && turn.status !== "interrupted"
+          !hasTerminalStatus && !budgetStop && turn.status !== "paused" && turn.status !== "cancelled" && turn.status !== "interrupted"
         ) ? subAgentTaskIssueText(turn) : "";
         const turnReadError = readError?.turnId === turn.id ? readError.message : undefined;
+        const paused = Boolean(response && (turn.status === "paused" || budgetStop));
         const empty = item.type === "agent" && !hasContent && !errorText && !budgetStop
-          && !loading && !turnReadError && turn.status !== "cancelled" && turn.status !== "interrupted";
+          && !paused && !loading && !turnReadError && turn.status !== "cancelled" && turn.status !== "interrupted";
+        const pauseSummary = paused
+          ? childPauseStatusText(turn.result?.summaryText) || childPauseStatusText(turn.result?.finalReport)
+            || childPauseStatusText(turn.summary)
+          : "";
+        const remaining = paused ? childPauseStatusText(turn.result?.remainingTask) : "";
+        const canResume = turn.canResume ?? typedBudgetPause?.canResume ?? turn.result?.resumable === true;
+        const pauseDetails = paused ? (
+          <div data-subagent-paused-report className="space-y-1">
+            {pauseSummary && pauseSummary !== response?.plan.reply?.trim() ? <p className="whitespace-pre-line">{pauseSummary}</p> : null}
+            {remaining && !pauseSummary.includes(remaining) ? <p>{remaining}</p> : null}
+            {canResume ? <p>{t("subagent.resumeQuestionHint")}</p> : null}
+          </div>
+        ) : undefined;
         const supplement = response ? (
           <>
-            {!typedBudgetPause && (turn.status === "paused" || budgetStop) ? (
-              <p role="status" className="px-1 text-xs text-muted-foreground" data-subagent-paused-report>
-                {budgetStop ? t("subagent.budgetPaused") : displaySubAgentStatus(turn.status)}
-              </p>
+            {paused && !typedBudgetPause ? (
+              <div role="status" className="space-y-1 px-1 text-xs text-muted-foreground">
+                <p>{budgetStop ? t("subagent.budgetPaused") : displaySubAgentStatus(turn.status)}</p>
+                {pauseDetails}
+              </div>
             ) : null}
             {errorText ? <p role="status" className="break-words px-1 text-chat-body text-destructive">{errorText}</p> : null}
             {empty ? <p className="px-1 text-xs text-muted-foreground">{t("subagent.noConversation")}</p> : null}
@@ -290,6 +314,7 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
           <section key={turn.id} data-subagent-conversation-turn={turn.id}>
             {dateSeparators.has(item) ? <MessageDateSeparator timestamp={dateSeparators.get(item)} /> : null}
             <ConversationCard item={item} onCopyItem={onCopyItem} onOpenChatById={onOpenChatById} agentReplySupplement={supplement}
+              agentPauseSupplement={typedBudgetPause ? pauseDetails : undefined}
               agentProcessSupplement={historicalInspection ? (
                 <div data-subagent-inspection-activity>
                   <WorkSegmentRow kind="tool" title={t("subagent.inspection.scanActivity")} statusLabel="" statusTone="muted">

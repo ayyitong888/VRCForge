@@ -127,6 +127,32 @@ def test_saved_ack_digest_matches_get_digest_and_changes_after_durable_edit(tmp_
     assert second['chatDigests']['chat-1'] != first['chatDigests']['chat-1']
 
 
+def test_pause_and_output_status_survive_saved_and_single_chat_snapshots(tmp_path, monkeypatch):
+    import dashboard_server as server
+    from dashboard_api_models import ChatTranscriptsRequest
+
+    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    pause = {'reason': 'model_turn_budget_exhausted', 'limit': 3, 'canResume': True}
+    truncation = {'reason': 'output_limit_exhausted', 'extensions': 3}
+    plans = [
+        {'nextStep': 'paused', 'reply': '', 'pauseStatus': pause},
+        {'nextStep': 'paused', 'reply': 'The first check finished.', 'pauseStatus': pause},
+        {'nextStep': 'output_length_limit', 'reply': 'The unfinished list begins…', 'outputTruncation': truncation},
+    ]
+    plans = [{**plan, 'summary': plan['reply'], 'planner': 'llm', 'shellNeeded': False} for plan in plans]
+    chat = {'id': 'status-chat', 'items': [
+        {'id': f'turn-{index}', 'type': 'agent', 'response': {'plan': plan}}
+        for index, plan in enumerate(plans)
+    ]}
+    server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+
+    for query in (b'snapshotPage=1', b'snapshotPage=1&chatId=status-chat&chatProjectPath=&full=1'):
+        page = server.read_chat_transcripts(Request({'type': 'http', 'query_string': query}))
+        snapshot = json.loads(page['text'])
+        assert [item['response']['plan'] for item in snapshot['chats'][0]['items']] == plans
+
+
 def test_read_route_continuation_uses_cached_page_zero_without_reloading_store(tmp_path, monkeypatch):
     import dashboard_server as server
     import chat_snapshot_transport as transport

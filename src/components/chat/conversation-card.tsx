@@ -54,6 +54,7 @@ export function ConversationCard({
   retiredLoopPause,
   userMessageAuthor,
   agentReplySupplement,
+  agentPauseSupplement,
   agentProcessSupplement,
   compactAgentReply = false,
   onOpenSubAgent,
@@ -101,6 +102,7 @@ export function ConversationCard({
   retiredLoopPause?: boolean;
   userMessageAuthor?: string;
   agentReplySupplement?: ReactNode;
+  agentPauseSupplement?: ReactNode;
   agentProcessSupplement?: ReactNode;
   compactAgentReply?: boolean;
   onOpenSubAgent?: (taskId: string) => void;
@@ -422,7 +424,7 @@ export function ConversationCard({
     const lastAssistantText = [...(item.timeline || [])].reverse()
       .find(event => event.kind === "assistant" && event.payload.summary)?.payload.summary;
     const showLiveText = Boolean(item.text && item.text.trim() !== lastAssistantText?.trim());
-    const timelineRows = buildDurableTimelineRows(item.timeline, undefined, "", [], {
+    const timelineRows = buildDurableTimelineRows(item.timeline, undefined, [], {
       live: runtimeActive ?? true,
       renderElapsed: true,
       processTitleElapsed: streamingElapsed,
@@ -522,7 +524,7 @@ export function ConversationCard({
 
   if (item.type === "timeline_event") {
     if (item.event.kind === "subagent") return null;
-    const timelineRows = buildDurableTimelineRows([item.event], undefined, "", [], { live: true });
+    const timelineRows = buildDurableTimelineRows([item.event], undefined, [], { live: true });
     if (!timelineRows.length) return null;
     return (
       <div className="group flex justify-start" data-vrcforge-timeline-event={item.event.kind}>
@@ -583,6 +585,7 @@ export function ConversationCard({
     onOpenChatById,
     onOpenSubAgent,
     replySupplement: agentReplySupplement,
+    pauseSupplement: agentPauseSupplement,
     processSupplement: agentProcessSupplement,
     renderQuestionActions,
     live: runtimeActive ?? false,

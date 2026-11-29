@@ -596,6 +596,11 @@ export type RuntimePauseStatus = {
   canResume: boolean;
 };
 
+export type RuntimeOutputTruncation = {
+  reason: "output_limit_exhausted";
+  extensions: number;
+};
+
 /** User-visible page coverage without the model's continuation arguments. */
 export type RuntimeToolPagination = {
   hasMore: boolean;
@@ -652,6 +657,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     reply?: string;
     reason?: string;
     pauseStatus?: RuntimePauseStatus;
+    outputTruncation?: RuntimeOutputTruncation;
     publicMessages?: Array<{
       id: string;
       text: string;

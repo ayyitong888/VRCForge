@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+
+const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
+const { outputFiles: [bundle] } = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+    import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {useChatSessions} from './src/hooks/use-chat-sessions';
+    import {ConversationCard} from './src/components/chat/conversation-card';
+    import {initializeI18n} from './src/i18n';
+    const noop=()=>{};
+    const paths=[];
+    const initial={chats:[],activeChatId:''};
+    function Fixture(){
+      const sessions=useChatSessions({endpoint:location.origin,activeView:'chat',runtimeConnected:true,
+        projectPrefsReady:true,projectPaths:paths,customProjectPaths:paths,activeProjectPath:'',
+        setActiveProjectPath:noop,setActiveView:noop,setError:noop,expandProjectGroup:noop,initialChatState:initial});
+      window.sessions=sessions;
+      return <>{sessions.sidebarChats.map(chat=><button key={chat.id} onClick={()=>sessions.openChat(chat)}>{chat.title}</button>)}
+        <main>{sessions.displayChat?.items.map(item=><ConversationCard key={item.id} item={item}/>)}</main></>;
+    }
+    void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<Fixture/>));
+  ` }, bundle: true, write: false, format: "esm", jsx: "automatic",
+});
+
+const pauseStatus = { reason: "model_turn_budget_exhausted", limit: 3, canResume: true };
+const now = "2026-11-29T06:00:00Z";
+function storedChat(id, title, items) {
+  return { id, title, items, sessionId: id, createdAt: now, updatedAt: now, projectPath: "", projectType: "general" };
+}
+const paused = storedChat("paused", "Pause chat", [
+  { id: "empty-pause", type: "agent", response: { plan: {
+    planner: "llm", shellNeeded: false, nextStep: "paused", reply: "", summary: "", pauseStatus,
+  } } },
+]);
+const other = storedChat("other", "Other chat", [{ id: "ordinary", type: "user", text: "Another conversation" }]);
+const chats = [paused, other];
+const source = { storeId: "chat.app", scope: "app", exists: true, digest: "a".repeat(64), status: "ok" };
+const reads = [];
+const server = createServer((request, response) => {
+  const url = new URL(request.url, "http://127.0.0.1");
+  if (url.pathname === "/fixture.js") {
+    response.setHeader("Content-Type", "text/javascript");
+    response.end(bundle.text);
+  } else if (url.pathname === "/api/app/chats") {
+    response.setHeader("Content-Type", "application/json");
+    if (url.searchParams.get("catalog") === "1") {
+      response.end(JSON.stringify({ ok: true, sources: [source], recoveries: [], writeBlocked: false, pendingChatIds: [],
+        entries: chats.map(({ items, ...metadata }) => ({ ...metadata, sourceProjectPath: "", sourceStoreId: source.storeId })) }));
+    } else {
+      const chat = chats.find(item => item.id === url.searchParams.get("chatId"));
+      if (!chat) { response.writeHead(404).end(); return; }
+      reads.push(chat.id);
+      response.end(JSON.stringify({ ok: true, chats: [chat], hasOlder: false, nextBefore: null, sourceRevision: source,
+        chatDigests: { [chat.id]: createHash("sha256").update(JSON.stringify(chat)).digest("hex") },
+        chatMetadataShapes: { [chat.id]: {} } }));
+    }
+  } else if (url.pathname === "/") {
+    response.end('<div id="root"></div><script type="module" src="/fixture.js"></script>');
+  } else {
+    response.writeHead(404).end();
+  }
+});
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+let browser;
+async function openPaused(page) {
+  await page.getByRole("button", { name: "Pause chat" }).click();
+  const pause = page.locator("main [data-agent-model-turn-budget-paused][role=status]");
+  await pause.waitFor();
+  assert.match(await pause.innerText(), /limit \(3\).*continue/i);
+  assert.equal(await page.locator("main [data-chat-quote-content]").count(), 0);
+}
+try {
+  browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+  const page = await browser.newPage({ locale: "en-US" });
+  await page.route("**/*", route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
+  await page.goto(origin);
+  await openPaused(page);
+  await page.getByRole("button", { name: "Other chat" }).click();
+  await page.getByText("Another conversation").waitFor();
+  assert.equal(await page.locator("[data-agent-model-turn-budget-paused]").count(), 0);
+  await openPaused(page);
+  await page.reload();
+  await openPaused(page);
+  assert.ok(reads.filter(id => id === paused.id).length >= 2, "reload fetched a new chat snapshot");
+  console.log("pause state survives switching and cold reload with an empty reply");
+} finally {
+  await browser?.close();
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+}

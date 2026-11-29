@@ -212,7 +212,10 @@ def test_auto_stops_after_three_continuations_at_output_limit(tmp_path, monkeypa
     result, calls, _, _ = _run_auto(tmp_path, monkeypatch, truncated)
     assert len(calls) == 4
     assert result["plan"]["reason"] == "output_length_limit"
-    assert "输出长度上限" in result["plan"]["reply"]
+    merged = "part-0part-1part-2part-3"
+    assert result["plan"]["reply"] == result["plan"]["summary"] == merged
+    assert result["plan"]["publicMessages"][0]["text"] == merged
+    assert result["plan"]["outputTruncation"] == {"reason": "output_limit_exhausted", "extensions": 3}
     assert result["plan"]["nextStep"] == "output_length_limit"
 
 

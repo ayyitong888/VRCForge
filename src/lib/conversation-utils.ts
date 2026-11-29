@@ -25,7 +25,7 @@ import { automaticTurnWaitStage, matchesParentTurn, isActiveRuntimeRunStatus, is
 import { projectProcessRounds } from "./chat-process-rounds";
 import { formatCount } from "./utils";
 import type { CompactionRecoveryEntry } from "./api/types";
-import { buildTimelinePresentation, materializeRuntimeTimeline, isFinalAssistantPresentationEntry, timelineInvocationDisplayLabel, isCancellationMarkerAssistantText, projectApprovalWaitDialogue } from "./chat-timeline-presentation";
+import { buildTimelinePresentation, materializeRuntimeTimeline, isFinalAssistantPresentationEntry, timelineInvocationDisplayLabel, isCancellationMarkerAssistantText, projectApprovalWaitDialogue, publicFinalDialogue, type RuntimeDisplayResponse } from "./chat-timeline-presentation";
 
 const CONTEXT_TOKEN_LIMIT_DISPLAY_ESTIMATE = 128000;
 export const MAX_FILES_PER_MESSAGE = 10;
@@ -489,8 +489,12 @@ export function cloneChatAttachments(attachments: ChatAttachment[]): ChatAttachm
   }));
 }
 
-export function copyableAgentDialogueText(response: AgentRuntimeResponse): string {
-  response = projectApprovalWaitDialogue(response);
+export function copyableAgentDialogueText(display: RuntimeDisplayResponse): string {
+  const response = projectApprovalWaitDialogue(display);
+  if (display.terminalNotice || response.plan.plannerFailure || response.plan.outputTruncation) {
+    const final = publicFinalDialogue(response);
+    if (final) return final.text;
+  }
   if (isCancelledRuntimeResponse(response)) {
     const spoken = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
       .filter((entry) => entry.type === "assistant"
