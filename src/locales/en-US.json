@@ -1070,6 +1070,7 @@
     "contextUsageCached": "Cached context: {{value}}",
     "deletePermanentlyFailed": "Failed to delete the chat. It has been restored.",
     "deletePermanentlyPartialSuccess": "The chat was deleted, but some task history is still on this device.",
+    "backgroundGoalResumed": "Background goal resumed",
     "forwardedByAgent": "Forwarded by an agent from another conversation",
     "openSourceConversation": "Open source conversation",
     "openConversation": "Open conversation",

@@ -172,8 +172,8 @@ def test_complete_tools_execute_discarded_call_never_enters_history(tmp_path):
     ids = [c['id'] for m in messages for c in m.get('tool_calls', [])]
     results = [m['tool_call_id'] for m in messages if m['role'] == 'tool']
     assert set(ids) == set(results) == {'0', '1'}
-    feedback_message = next(m for m in messages if m.get('hidden'))
-    assert feedback_message['role'] == 'user'
+    feedback_message = next(m for m in messages if str(m.get('content')).startswith(OUTPUT_FEEDBACK_PREFIX))
+    assert feedback_message['role'] == 'system' and feedback_message['runtimeObservation'] is True
     feedback = feedback_message['content']
     assert feedback.startswith(OUTPUT_FEEDBACK_PREFIX)
     assert 'third' in feedback and '未执行' in feedback and 'fixture-body' in feedback

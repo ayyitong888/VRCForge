@@ -12,6 +12,7 @@ import {
   type AgentRuntimeDeltaEvent,
 } from "../lib/chat-streaming";
 import type { ChatAttachment, ChatThread, ConversationItem } from "../lib/chat-types";
+import { goalRunTrigger } from "../lib/chat-relay-presentation";
 import { recordLocalChatInput } from "../lib/chat-local-inputs";
 import {
   isUnstartedChat,
@@ -1447,7 +1448,7 @@ export function useChatRunController({
         });
       }
       const baseItems = (prepared?.baseItems ?? options?.baseItems ?? chat?.items ?? []).filter(
-        (item) => (item.type !== "user" || item.clientTurnId !== turn.id)
+        (item) => ((item.type !== "user" && item.type !== "system_trigger") || item.clientTurnId !== turn.id)
           && !(item.type === "user" && (item.composerQueued
             || (item.queuedFrom && item.queueStatus === "delivery_unverified"))),
       );
@@ -1470,48 +1471,58 @@ export function useChatRunController({
       const summarizedSourceDigest = fingerprintCompactionSource(history);
       const summarizedSourceItemIds = new Set(
         baseItems
-          .filter((item) => item.type === "user" || item.type === "question_answer" || item.type === "agent" || item.type === "compact" || item.type === "subagent")
+          .filter((item) => item.type === "user" || item.type === "system_trigger" || item.type === "question_answer" || item.type === "agent" || item.type === "compact" || item.type === "subagent")
           .map((item) => item.id),
       );
       const savedFollowupInput = presentingFollowup ? chat?.items.find(
         (item): item is Extract<ConversationItem, { type: "user" }> =>
           item.type === "user" && item.clientTurnId === turn.id,
       ) : undefined;
-      const userItem: Extract<ConversationItem, { type: "user" }> = {
-        ...savedFollowupInput,
-        id: turn.goalDelivery?.userItemId || `user-${turn.id}`,
-        type: "user",
-        text: turn.text,
-        computerUse: turn.computerUseRequested || savedFollowupInput?.computerUse,
-        unityCaptureRequested: turn.unityCaptureRequested,
-        planMode: turn.planMode === true,
-        attachments: turn.attachments,
-        clientTurnId: turn.id,
-        createdAt: new Date(startedAt).toISOString(),
-        ...(turn.goalDelivery ? { goalDeliveryId: turn.goalDelivery.deliveryId } : {}),
-        ...(presentingFollowup ? {
-          queuedFrom: true,
-          composerQueued: true,
-          queueStatus: "delivery_unverified",
-          queueEnvelope: {
+      const createdAt = new Date(startedAt).toISOString();
+      const inputItem: Extract<ConversationItem, { type: "user" | "system_trigger" }> = turn.goalDelivery
+        ? goalRunTrigger({ ...turn.goalDelivery, clientTurnId: turn.id, createdAt }, turn.text)
+        : {
+            ...savedFollowupInput,
+            id: `user-${turn.id}`,
+            type: "user",
+            text: turn.text,
+            computerUse: turn.computerUseRequested || savedFollowupInput?.computerUse,
+            unityCaptureRequested: turn.unityCaptureRequested,
             planMode: turn.planMode === true,
-            provider: turn.provider,
-            providerLabel: turn.providerLabel,
-            model: turn.model,
-            contextLimit: turn.contextLimit,
-            projectPath: turn.projectPath,
-            projectType: turn.projectType,
-            sessionId: chatSessionId,
-            laneId: turn.queueLaneId || chatId,
-            computerUseRequested: turn.computerUseRequested,
-            computerUseVisualTheme: turn.computerUseVisualTheme,
-            computerUseVisualAccent: turn.computerUseVisualAccent,
-            queueId: turn.queueId,
-            sequence: turn.queueSequence,
-          },
-        } : {}),
-      };
-      userItemId = userItem.id;
+            attachments: turn.attachments,
+            clientTurnId: turn.id,
+            createdAt,
+            ...(presentingFollowup ? {
+              queuedFrom: true,
+              composerQueued: true,
+              queueStatus: "delivery_unverified",
+              queueEnvelope: {
+                planMode: turn.planMode === true,
+                provider: turn.provider,
+                providerLabel: turn.providerLabel,
+                model: turn.model,
+                contextLimit: turn.contextLimit,
+                projectPath: turn.projectPath,
+                projectType: turn.projectType,
+                sessionId: chatSessionId,
+                laneId: turn.queueLaneId || chatId,
+                computerUseRequested: turn.computerUseRequested,
+                computerUseVisualTheme: turn.computerUseVisualTheme,
+                computerUseVisualAccent: turn.computerUseVisualAccent,
+                queueId: turn.queueId,
+                sequence: turn.queueSequence,
+              },
+            } : {}),
+          };
+      const storeInputItem = (vault: NonNullable<ChatThread["attachmentPayloads"]>): ConversationItem =>
+        inputItem.type === "system_trigger" ? inputItem : {
+          ...inputItem,
+          attachments: (inputItem.attachments || []).map((attachment) => {
+            const { payloadHash, payloadKind } = persistAttachmentReference(attachment, vault);
+            return { ...attachment, payloadHash, payloadKind };
+          }),
+        };
+      userItemId = inputItem.id;
       const streamingItem: ConversationItem = {
         id: `stream-${turn.id}`,
         type: "streaming",
@@ -1523,31 +1534,23 @@ export function useChatRunController({
         createdAt: new Date(startedAt).toISOString(),
       };
       const message = turn.text;
+      const inputTitle = turn.goalDelivery ? t("chat.backgroundGoalResumed")
+        : message.length > 24 ? `${message.slice(0, 24)}...` : message;
       if (!background) {
         updateChat(chatId, (current) => {
           const attachmentPayloads = { ...(current.attachmentPayloads || {}) };
-          const storedUserItem: ConversationItem = {
-            ...userItem,
-            attachments: (userItem.attachments || []).map((attachment) => {
-              const reference = persistAttachmentReference(attachment, attachmentPayloads);
-              return {
-                ...attachment,
-                payloadHash: reference.payloadHash,
-                payloadKind: reference.payloadKind,
-              };
-            }),
-          };
+          const storedInputItem = storeInputItem(attachmentPayloads);
           return {
             ...touchChat(current),
             sessionId: chatSessionId,
-            title: current.title || (message.length > 24 ? `${message.slice(0, 24)}...` : message),
+            title: current.title || inputTitle,
             titleSource: current.title ? current.titleSource : "auto",
             attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
             items: [
               ...stripTransientConversationItems(options?.baseItems ?? current.items).filter(
-                (item) => item.id !== userItem.id && item.id !== turn.goalDelivery?.agentItemId,
+                (item) => item.id !== inputItem.id && item.id !== turn.goalDelivery?.agentItemId,
               ),
-              storedUserItem,
+              storedInputItem,
               streamingItem,
             ],
           };
@@ -1701,7 +1704,7 @@ export function useChatRunController({
         && Boolean(turn.goalDelivery?.deliveryId)
         && response.goalDeliveryId === turn.goalDelivery?.deliveryId
       ) {
-        const transientRemoved = clearTurnTransientItems(chatId, turn.id, userItem.id);
+        const transientRemoved = clearTurnTransientItems(chatId, turn.id, inputItem.id);
         if (transientRemoved && persistChatsNow) {
           await persistChatsNow().catch(() => undefined);
         }
@@ -1726,30 +1729,20 @@ export function useChatRunController({
         updateChat(chatId, (current) => {
           if (current.sessionId && current.sessionId !== chatSessionId) return current;
           const attachmentPayloads = { ...(current.attachmentPayloads || {}) };
-          const storedUserItem: ConversationItem = {
-            ...userItem,
-            attachments: (userItem.attachments || []).map((attachment) => {
-              const reference = persistAttachmentReference(attachment, attachmentPayloads);
-              return {
-                ...attachment,
-                payloadHash: reference.payloadHash,
-                payloadKind: reference.payloadKind,
-              };
-            }),
-          };
+          const storedInputItem = storeInputItem(attachmentPayloads);
           return {
             ...touchChat(applyReadOnlyCompactionReceipt(current, response.contextCompaction, responseTurnId, response.sessionReadOnly)),
             sessionId: chatSessionId,
-            title: current.title || (message.length > 24 ? `${message.slice(0, 24)}...` : message),
+            title: current.title || inputTitle,
             titleSource: current.title ? current.titleSource : "auto",
             attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
             items: [
               ...current.items.filter(
-                (item) => item.id !== userItem.id
+                (item) => item.id !== inputItem.id
                   && item.id !== responseItemId
                   && !(item.type === "streaming" && item.clientTurnId === turn.id),
               ),
-              storedUserItem,
+              storedInputItem,
               {
                 id: responseItemId,
                 type: "agent",

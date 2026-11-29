@@ -72,7 +72,7 @@ def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays
     planner._turn_metadata.set(metadata)
     quoted_foreign, own, own_result, quoted_unsigned = planner._project_provider_history(history)
     for quoted, source in ((quoted_foreign,foreign), (quoted_unsigned,unsigned)):
-        assert quoted["role"] == "user"
+        assert quoted["role"] == "system"
         payload=json.loads(quoted["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))
         expected = [{k: source[0][k] for k in ("role","content","tool_calls")}, source[1]]
         assert payload["source"] == "runtime" and payload["priorToolEvents"] == expected

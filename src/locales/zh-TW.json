@@ -1063,6 +1063,7 @@
     "contextUsageCached": "快取上下文：{{value}}",
     "deletePermanentlyFailed": "刪除聊天失敗，已恢復聊天。",
     "deletePermanentlyPartialSuccess": "聊天已刪除，但這次工作的部分記錄尚未清除。",
+    "backgroundGoalResumed": "背景目標已續跑",
     "forwardedByAgent": "來自其他對話的代理轉發",
     "openSourceConversation": "開啟來源對話",
     "openConversation": "開啟對話",

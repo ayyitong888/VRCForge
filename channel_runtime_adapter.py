@@ -13,7 +13,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
-from agent_runtime_input import RuntimeInputSource, classify_history, legacy_goal_input_ids
+from agent_runtime_input import chat_input_source, legacy_goal_input_ids
 from channel_turn_coordinator import ChannelRuntimePort, ChannelTurnCoordinator, ChannelTurnMetadata
 from channel_session_controls import ChannelSessionControls, SessionControlError
 
@@ -200,7 +200,8 @@ class ChannelRuntimeAdapter:
         chats, _ = await self._load_snapshot()
         chat = self._find_chat(chats, chat_id, project_root=self._require_project(project_root))
         return [
-            {"role": "user" if classify_history(row).is_human else "assistant", "content": row["text"]}
+            {"role": "assistant" if row["role"] == "agent" else "system" if row["role"] == "runtime" else "user",
+             "content": row["text"]}
             for row in self._runtime_history(chat.get("items") or [])
         ]
 
@@ -602,28 +603,17 @@ class ChannelRuntimeAdapter:
             if isinstance(item.get("id"), str) and item["id"] in summarized_item_ids:
                 continue
             item_type = str(item.get("type") or "")
-            if item_type in {"user", "question_answer"} and isinstance(item.get("text"), str):
+            if item_type in {"user", "system_trigger", "question_answer"} and isinstance(item.get("text"), str):
                 text = ChannelRuntimeAdapter._user_history_text(item)
                 if text:
-                    entry = {"role": "user", "text": text}
-                    if item_type == "user":
-                        forwarded = item.get("forwardedFrom")
-                        source = classify_history({
-                            "role": "user",
-                            "forwardedByAgent": item.get("forwardedByAgent") is True
-                            or (isinstance(forwarded, dict)
-                                and isinstance(forwarded.get("sourceChatId"), str)
-                                and bool(forwarded["sourceChatId"].strip())),
-                            "goalDeliveryId": item.get("goalDeliveryId")
-                            or (isinstance(item.get("id"), str) and item["id"] in goal_input_ids),
-                        })
-                        if source in {RuntimeInputSource.AGENT_RELAY, RuntimeInputSource.GOAL}:
-                            entry["authorRole"] = source.value
-                    history.append(entry)
+                    source = chat_input_source(item, goal_input_ids)
+                    history.append({"role": "user", "text": text} if source.is_human else {
+                        "role": "runtime", "text": text, "authorRole": source.value,
+                    })
             elif item_type == "agent":
                 response = item.get("response") if isinstance(item.get("response"), dict) else {}
                 plan = response.get("plan") if isinstance(response.get("plan"), dict) else {}
-                text = str(plan.get("reply") or plan.get("summary") or "").strip()
+                text = str(plan.get("reply") or "").strip()
                 if text:
                     history.append({"role": "agent", "text": text})
             elif item_type == "compact":

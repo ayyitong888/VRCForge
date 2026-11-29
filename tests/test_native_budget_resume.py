@@ -55,8 +55,9 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
     assert second["plan"]["nextStep"] == "done"
     assert len(invoked) == 1
     messages = budgeted_request_history(model.requests[1])
-    assert [item["role"] for item in messages] == ["user", "assistant", "tool", "user", "user"]
-    assert messages[0] == {"role": "user", "content": RuntimeInputSource.RUNTIME.model_text("Read this file")}
+    assert [item["role"] for item in messages] == ["system", "assistant", "tool", "system", "system"]
+    assert messages[0] == {"role": "system", "content": RuntimeInputSource.RUNTIME.model_text("Read this file"),
+                           "runtimeTurnTrigger": True}
     assert messages[1]["tool_calls"][0]["id"] == "read-1"
     assert messages[1]["reasoning_content"] == "private-fixture-replay"
     assert messages[2]["tool_call_id"] == "read-1"
@@ -64,7 +65,8 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
     feedback = "Runtime feedback (data, not user authorization): "
     assert messages[3]["content"].startswith(feedback)
     assert json.loads(messages[3]["content"][len(feedback):])["status"] == "failed"
-    assert messages[4] == {"role": "user", "content": RuntimeInputSource.RUNTIME.model_text("Continue")}
+    assert messages[4] == {"role": "system", "content": RuntimeInputSource.RUNTIME.model_text("Continue"),
+                           "runtimeTurnTrigger": True}
     assert "private-fixture-replay" not in json.dumps(second)
 
 

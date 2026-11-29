@@ -1,5 +1,5 @@
 import { chatDeepLink } from "./chat-deep-link";
-import type { ConversationItem } from "./chat-types";
+import type { ConversationItem, GoalTriggerItem } from "./chat-types";
 
 type UserMessage = Extract<ConversationItem, { type: "user" }>;
 
@@ -11,7 +11,38 @@ const LEGACY_RELAY_PREFIX = RELAY_NOTICE + "]\n\n";
 
 export function agentRelaySource(item: UserMessage): string | undefined {
   const source = item.forwardedFrom?.sourceChatId;
-  return (typeof source === "string" && source.trim()) || (item.forwardedByAgent === true ? "" : undefined);
+  return (typeof source === "string" && source.trim())
+    || (item.forwardedByAgent === true || item.forwardedFrom || item.clientTurnId?.startsWith("agent-forward-")
+      || item.id.startsWith("user-agent-forward-") ? "" : undefined);
+}
+
+export function goalRunTrigger(
+  delivery: { deliveryId: string; userItemId: string; clientTurnId?: string; createdAt?: string },
+  text: string,
+): GoalTriggerItem {
+  return {
+    id: delivery.userItemId,
+    type: "system_trigger",
+    source: "goal",
+    goalDeliveryId: delivery.deliveryId,
+    text,
+    ...(delivery.clientTurnId ? { clientTurnId: delivery.clientTurnId } : {}),
+    ...(delivery.createdAt ? { createdAt: delivery.createdAt } : {}),
+  };
+}
+
+export function goalTriggerFromLegacy(item: UserMessage, pairedGoalInputIds?: ReadonlySet<string>): GoalTriggerItem | undefined {
+  const storedGoalId = item.id.startsWith("goal-user-goal_delivery_") || pairedGoalInputIds?.has(item.id)
+    ? item.id.slice("goal-user-".length) : undefined;
+  const deliveryId = item.goalDeliveryId || storedGoalId;
+  if (!deliveryId) return;
+  return goalRunTrigger({ deliveryId, userItemId: item.id, clientTurnId: item.clientTurnId, createdAt: item.createdAt }, item.text);
+}
+
+export function normalizeGoalTriggerItems(items: ConversationItem[]): ConversationItem[] {
+  const pairedGoalInputIds = new Set(items.flatMap(item => item.type === "agent" && item.response?.goalDeliveryId
+    ? [`goal-user-${item.response.goalDeliveryId}`] : []));
+  return items.map((item) => item.type === "user" ? goalTriggerFromLegacy(item, pairedGoalInputIds) ?? item : item);
 }
 
 function relayPrefix(sourceChatId: string): string {

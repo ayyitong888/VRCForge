@@ -1,7 +1,7 @@
 import type { SubAgentTask } from "./api/sub-agents";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
-import { normalizeRuntimeToolPagination, normalizeTimelineCaptures } from "./chat-streaming";
+import { normalizeRuntimeToolPagination, normalizeTimelineAuthorRole, normalizeTimelineCaptures } from "./chat-streaming";
 
 export type TimelineBatchKind = "command" | "tool" | "file_edit" | "subagent" | "process";
 
@@ -214,7 +214,7 @@ function isPendingShellResult(event: NonNullable<AgentRuntimeResponse["timeline"
 }
 
 export function isFinalAssistantTimelineEvent(event: { kind?: string; payload?: ChatTimelineEvent["payload"] }): boolean {
-  if (event.kind !== "assistant") return false;
+  if (event.kind !== "assistant" || isRuntimeAssistantEvent(event)) return false;
   const phase = assistantPhase(event.payload?.phase);
   if (phase) return phase === "final_answer";
   return FINAL_ASSISTANT_STATUSES.has(String(event.payload?.status || "").toLowerCase());
@@ -228,19 +228,27 @@ export function isFinalAssistantPresentationEntry(
   return FINAL_ASSISTANT_STATUSES.has(entry.status.toLowerCase());
 }
 
+export function isStepKindAnswer(kind?: string): boolean {
+  const normalized = (kind || "").toLowerCase();
+  return normalized.includes("assistant") || normalized.includes("final") || normalized.includes("reply");
+}
+
 const CANCELLED_ASSISTANT_PLACEHOLDER_TEXTS = new Set([
   "request cancelled.", "request canceled.", "runtime turn was cancelled by the user.", "已取消",
 ]);
 
-/** The runtime's cancellation placeholder, not model words. */
-export function isCancellationMarkerAssistantText(text: string): boolean {
+/** The old runtime's cancellation placeholder. Callers must also check the owning turn. */
+function isLegacyCancellationText(text: string): boolean {
   return CANCELLED_ASSISTANT_PLACEHOLDER_TEXTS.has(String(text || "").trim().toLowerCase());
 }
 
-/** A terminal cancellation marker event; it is never the model's final answer. */
-export function isCancellationMarkerTimelineEvent(event: { kind?: string; payload?: ChatTimelineEvent["payload"] }): boolean {
-  if (event.kind !== "assistant" || event.payload?.messageId) return false;
-  return isCancellationMarkerAssistantText(String(event.payload?.summary || ""));
+export function isRuntimeAssistantEvent(event: { kind?: string; payload?: ChatTimelineEvent["payload"] }): boolean {
+  return event.kind === "assistant" && event.payload?.authorRole === "runtime";
+}
+
+export function legacyCancelledPlanPlaceholder(response: AgentRuntimeResponse): boolean {
+  return response.plan.nextStep === "cancelled" && isLegacyCancellationText(response.plan.summary)
+    && isLegacyCancellationText(response.plan.reply || "");
 }
 
 /** Resolve an explicit terminal label from structured Runtime state, never assistant prose. */
@@ -299,6 +307,31 @@ function legacyApprovalReceiptEcho(response: AgentRuntimeResponse): string | und
   return matchesReceipt ? summary : undefined;
 }
 
+/** Correlate an old terminal assistant echo with the runtime state that wrote it. */
+function legacyRuntimeAssistantEcho(
+  response: AgentRuntimeResponse,
+  event: NonNullable<AgentRuntimeResponse["timeline"]>[number],
+  approvalEcho?: string,
+): boolean {
+  if (event.kind !== "assistant" || event.payload?.authorRole || event.payload?.messageId) return false;
+  const text = event.payload?.summary?.trim();
+  const status = event.payload?.status;
+  if (!text || !status || assistantPhase(event.payload?.phase) === "commentary"
+    || response.plan.publicMessages?.some(message => message.text?.trim() === text)) return false;
+  if (approvalEcho === text && ["needs_user_action", "awaiting_approval"].includes(status)) return true;
+
+  const { plan } = response;
+  if (status !== plan.nextStep || text !== plan.reply?.trim()) return false;
+  if (legacyCancelledPlanPlaceholder(response)) return true;
+  if (plan.planner === "runtime" && text === plan.summary?.trim()) return true;
+  if (plan.plannerFailure?.code && status === "planner_failed") return true;
+  if (runtimeToolLoopMessageKey(response)) return true;
+  const gate = plan.completionGate;
+  return (gate?.reason === "question_pending" && Boolean(gate.questionId) && text === plan.summary?.trim())
+    || (gate?.status === "unknown" && status === "waiting_for_tool"
+      && (gate.reason === "tool_observation_unavailable" || gate.reason === "tool_poll_timeout"));
+}
+
 export function runtimeToolLoopMessageKey(
   response: AgentRuntimeResponse,
   retiredLoopPause?: boolean,
@@ -314,16 +347,9 @@ export function runtimeToolLoopMessageKey(
 
 /** The model's final message, identified by the public protocol or timeline. */
 export function publicFinalDialogue(response: AgentRuntimeResponse): { id: string; text: string } | undefined {
-  const finalEvent = [...(response.timeline || [])].reverse().find(event => isFinalAssistantTimelineEvent(event)
-    && event.payload?.messageId && !isCancellationMarkerTimelineEvent(event) && event.payload.summary?.trim());
-  const publicMessages = (response.plan.publicMessages || []).filter(message => message.phase === "final_answer"
-    && message.id && message.text?.trim());
-  const id = finalEvent?.payload?.messageId;
-  const text = finalEvent?.payload?.summary;
-  if (id && text) {
-    return { id, text: publicMessages.find(message => message.id === id)?.text || text };
-  }
-  return publicMessages.at(-1);
+  const event = materializeRuntimeTimeline(response).reverse().find(candidate =>
+    isFinalAssistantTimelineEvent(candidate) && candidate.payload.summary?.trim());
+  if (event?.payload.summary) return { id: event.payload.messageId || event.id, text: event.payload.summary };
 }
 
 export type RuntimeTerminalNotice = {
@@ -628,16 +654,16 @@ function interleavedTimelineEntries(
       }
       continue;
     }
-      if (event.kind === "assistant" && event.payload?.summary) {
-        flushBatch();
+    if (event.kind === "assistant" && !isRuntimeAssistantEvent(event) && event.payload?.summary) {
+      flushBatch();
       const phase = assistantPhase(event.payload?.phase);
-        entries.push({
-          type: "assistant",
-          id: event.id,
-          ...(event.payload?.messageId ? { messageId: event.payload.messageId } : {}),
-          ...(phase ? { phase } : {}),
-          startedAt: event.timestamp,
-          text: event.payload.summary,
+      entries.push({
+        type: "assistant",
+        id: event.id,
+        ...(event.payload?.messageId ? { messageId: event.payload.messageId } : {}),
+        ...(phase ? { phase } : {}),
+        startedAt: event.timestamp,
+        text: event.payload.summary,
         status: event.payload.status || "done",
       });
       continue;
@@ -708,12 +734,11 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
     if (!TIMELINE_KINDS.has(raw.kind as ChatTimelineEvent["kind"])) return [];
     const kind = raw.kind as ChatTimelineEvent["kind"];
     const payload = raw.payload && typeof raw.payload === "object" ? raw.payload : {};
-    if (approvalEcho && isFinalAssistantTimelineEvent(raw) && !payload.messageId
-      && ["needs_user_action", "awaiting_approval"].includes(payload.status ?? "")
-      && payload.summary?.trim() === approvalEcho) return [];
     const captures = kind === "tool_result" ? normalizeTimelineCaptures(payload.captures) : [];
     const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(payload.pagination) : undefined;
-    const message = kind === "assistant" && payload.messageId ? publicMessages.get(payload.messageId) : undefined;
+    const authorRole = normalizeTimelineAuthorRole(payload.authorRole)
+      || (legacyRuntimeAssistantEcho(response, raw, approvalEcho) ? "runtime" : undefined);
+    const message = kind === "assistant" && authorRole !== "runtime" && payload.messageId ? publicMessages.get(payload.messageId) : undefined;
     if (message) represented.add(message.id);
     const summary = message?.text ?? (typeof payload.summary === "string"
       ? kind === "assistant" ? payload.summary : payload.summary.slice(0, 1000)
@@ -735,6 +760,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(typeof payload.tool === "string" ? { tool: payload.tool.slice(0, 160) } : {}),
         ...(message?.phase ? { phase: message.phase } : typeof payload.phase === "string" ? { phase: payload.phase.slice(0, 80) } : {}),
         ...(typeof payload.messageId === "string" && payload.messageId ? { messageId: payload.messageId.slice(0, 180) } : {}),
+        ...(message || authorRole ? { authorRole: message ? "model" : authorRole } : {}),
         ...(typeof payload.actionId === "string" ? { actionId: payload.actionId.slice(0, 96) } : {}),
         ...(pagination ? { pagination } : {}),
         ...(captures.length ? { captures } : {}),
@@ -749,7 +775,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
       id: `public-${message.id}`, sequence: source.length + projected.length,
       timestamp: response.completedAt || "",
       kind: "assistant",
-      payload: { summary: message.text, phase: message.phase, messageId: message.id },
+      payload: { summary: message.text, phase: message.phase, messageId: message.id, authorRole: "model" },
     });
   }
   return sortAndDedupeTimelineEvents(projected);

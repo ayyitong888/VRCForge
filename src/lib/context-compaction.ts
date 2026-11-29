@@ -111,7 +111,7 @@ export type CompactionFingerprintAttachment = {
 };
 
 export type CompactionHistoryEntry = {
-  role: "user" | "agent";
+  role: ChatHistoryEntry["role"];
   authorRole?: ChatHistoryEntry["authorRole"];
   text: string;
   attachments?: readonly CompactionFingerprintAttachment[];

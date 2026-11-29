@@ -51,7 +51,7 @@ def _bound_provider_message(result):
         {"messages": [{"role": "user", "content": "Inspect this image."}, {"role": "system", "content": "state"}]},
         _as_native_image(result),
     )
-    return request["messages"][-2]["content"]
+    return request["messages"][-2]["runtimeTurnMedia"]
 
 
 def test_local_author_image_becomes_native_provider_image_content(tmp_path):

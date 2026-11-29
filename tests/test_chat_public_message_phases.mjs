@@ -8,8 +8,8 @@ import {
   materializeRuntimeTimeline,
   projectRuntimeResponseForDisplay,
 } from "../src/lib/chat-timeline-presentation.ts";
-import { normalizeAgentRuntimeTimelineEvent } from "../src/lib/chat-streaming.ts";
-import { copyableAgentDialogueText } from "../src/lib/conversation-utils.ts";
+import { applyAgentRuntimeDeltaToStreamingItem, finalizeCancelledStreamingTurn, normalizeAgentRuntimeTimelineEvent } from "../src/lib/chat-streaming.ts";
+import { agentReplyPreviewText, copyableAgentDialogueText } from "../src/lib/conversation-utils.ts";
 
 const commentary = {
   id: "assistant-commentary-1",
@@ -152,9 +152,53 @@ const acceptanceEntries = buildTimelinePresentation(acceptanceTimeline).entries;
 assert.deepEqual(acceptanceEntries.filter(isFinalAssistantPresentationEntry).map(e => e.text), ["Accepted final."]);
 const cancelled = { ...accepted, payload: { summary: "Request cancelled.", status: "cancelled" } };
 const cancelledProjection = projectRuntimeResponseForDisplay({ ...acceptanceResponse,
-  plan: { ...response.plan, plannerFailure: { code: "provider_request_failed" } }, timeline: [commentary, cancelled] }, () => "Failure notice.");
+  plan: { ...response.plan, nextStep: "cancelled", summary: "Runtime turn was cancelled by the user.",
+    reply: cancelled.payload.summary, plannerFailure: { code: "provider_request_failed" } }, timeline: [commentary, cancelled] }, () => "Failure notice.");
 assert.equal(cancelledProjection.timeline[0].payload.summary, "same public text", "failure projection preserves commentary");
 assert.equal(cancelledProjection.timeline.length, 2, "display never mutates saved timeline entries");
 assert.doesNotMatch(copyableAgentDialogueText(cancelledProjection), /Request cancelled/);
 assert.equal(cancelledProjection.terminalNotice.text, "Failure notice.");
 assert.match(timelineSource, /\.find\(isFinalAssistantPresentationEntry\)/, "folding uses the shared final predicate");
+
+const runtimeOnly = { ...cancelled, id: "host-final", sequence: 90, payload: {
+  status: "done", phase: "final_answer", summary: "This supervisor summary is private.", authorRole: "runtime", messageId: "host-id",
+} };
+const unmarkedModel = { ...cancelled, id: "legacy-final", payload: { status: "done", summary: "Request cancelled." } };
+const authored = JSON.parse(JSON.stringify({ ...response, plan: {
+  summary: runtimeOnly.payload.summary, reply: runtimeOnly.payload.summary, nextStep: "done",
+}, timeline: [unmarkedModel, runtimeOnly] }));
+assert.equal(normalizeAgentRuntimeTimelineEvent(runtimeOnly).payload.authorRole, "runtime");
+assert.deepEqual(buildTimelinePresentation(materializeRuntimeTimeline(authored)).entries
+  .filter(entry => entry.type === "assistant").map(entry => entry.text), ["Request cancelled."]);
+assert.equal(copyableAgentDialogueText(authored), "Request cancelled.", "authorship, not wording or public ID, owns copy");
+assert.equal(copyableAgentDialogueText({ ...authored, timeline: [runtimeOnly] }), "", "host-only summaries have no reply to copy");
+assert.equal(agentReplyPreviewText({ ...authored, timeline: [
+  { ...unmarkedModel, payload: { summary: "Old final without status" } },
+  { ...commentary, sequence: 99, timestamp: "2026-10-14T02:00:00.000Z" },
+] }), "Old final without status");
+assert.equal(copyableAgentDialogueText({ ...authored, timeline: [], steps: [
+  { kind: "assistant_reply", authorRole: "runtime", summary: "Host-only step" },
+  { kind: "assistant_reply", summary: "Unattributed old step" },
+  { kind: "assistant_reply", authorRole: "model", summary: "Recorded model step" },
+] }), "Recorded model step");
+
+const streaming = { id: "stream", type: "streaming", clientTurnId: "turn", phase: "receiving_response", text: "Model words", timeline: [] };
+const privateDelta = { type: "agentRuntimeDelta", clientTurnId: "turn", authorRole: "runtime",
+  textDelta: "Only the harness may see this text.", timelineEvent: { ...runtimeOnly,
+    payload: { ...runtimeOnly.payload, authorRole: undefined } } };
+const withPrivateDelta = applyAgentRuntimeDeltaToStreamingItem(streaming, privateDelta);
+assert.equal(withPrivateDelta.text, streaming.text);
+const sparseHostDelta = applyAgentRuntimeDeltaToStreamingItem(withPrivateDelta, { ...privateDelta, textDelta: "A sparse host update", authorRole: undefined,
+  timelineEvent: { ...privateDelta.timelineEvent, payload: { status: "done" } } });
+assert.equal(sparseHostDelta.text, streaming.text);
+assert.equal(sparseHostDelta.timeline.find(event => event.id === runtimeOnly.id).payload.authorRole, "runtime");
+assert.equal(sparseHostDelta.timeline.find(event => event.id === runtimeOnly.id).payload.summary, undefined);
+assert.equal(buildTimelinePresentation(sparseHostDelta.timeline).entries.filter(entry => entry.type === "assistant").length, 0);
+const stopped = finalizeCancelledStreamingTurn(sparseHostDelta, { elapsedSeconds: 3, cancelledText: "Cancellation status" });
+assert.equal(stopped.response.plan.summary, "Cancellation status");
+assert.equal(copyableAgentDialogueText(stopped.response), "Model words");
+const jsonReplyStream = applyAgentRuntimeDeltaToStreamingItem({ ...streaming, text: "" }, {
+  type: "agentRuntimeDelta", clientTurnId: "turn", textDelta: '{"action":"reply","reply":"Partial model words',
+});
+const stoppedJsonReply = finalizeCancelledStreamingTurn(jsonReplyStream, { elapsedSeconds: 1, cancelledText: "Cancellation status" });
+assert.equal(copyableAgentDialogueText(stoppedJsonReply.response), "Partial model words");

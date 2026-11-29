@@ -507,6 +507,30 @@ def test_display_text_marker_rejects_forged_nested_and_wrong_type_paths():
     ]
 
 
+def test_snapshot_retains_goal_trigger_and_assistant_sources():
+    from agent_runtime_event_projection import project_runtime_turn_event
+    from chat_snapshot_transport import snapshot_page
+    from session_store_integrity import is_valid_chat_record
+
+    events = [{"id": role, "sequence": index, "timestamp": "2026-10-15T01:00:00Z", "kind": "assistant",
+               "payload": {"authorRole": role, "phase": "final_answer", "summary": f"{role} message"}}
+              for index, role in enumerate(("model", "runtime"))]
+    trigger = {"id": "goal-user-delivery", "type": "system_trigger", "source": "goal",
+               "goalDeliveryId": "delivery", "text": "Resume goal: Read the report"}
+    agent = {"id": "agent", "type": "agent", "response": {
+        "plan": {"planner": "llm", "summary": "", "shellNeeded": False}, "timeline": events,
+    }}
+    chat = {"id": "chat", "items": [trigger, agent, {"id": "stored-event", "type": "timeline_event", "event": events[1]}]}
+    assert is_valid_chat_record(chat)
+    page = json.loads(snapshot_page({"chats": [chat]})["text"])
+    assert page["chats"] == [chat]
+    assert "/chats/0/items/0/text" in page["_validatedChatTextPaths"]
+
+    terminal = project_runtime_turn_event({"continuationSource": "foreground_completed", "sessionId": "session",
+                                           "turnId": "turn", **agent["response"]})
+    assert [event["payload"]["authorRole"] for event in terminal["timeline"]] == ["model", "runtime"]
+
+
 def test_continuation_cache_reuses_one_immutable_snapshot_build(monkeypatch):
     import chat_snapshot_transport as transport
 

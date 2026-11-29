@@ -1063,6 +1063,7 @@
     "contextUsageCached": "キャッシュ済みコンテキスト: {{value}}",
     "deletePermanentlyFailed": "チャットの削除に失敗しました。チャットは復元されました。",
     "deletePermanentlyPartialSuccess": "チャットは削除されましたが、一部の作業履歴が残っています。",
+    "backgroundGoalResumed": "バックグラウンドゴールを再開しました",
     "forwardedByAgent": "他の会話のエージェントから転送",
     "openSourceConversation": "送信元の会話を開く",
     "openConversation": "会話を開く",

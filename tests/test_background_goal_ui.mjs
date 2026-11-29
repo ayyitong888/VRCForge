@@ -143,7 +143,7 @@ assert.match(skippedBranch, /Boolean\(response\.providerWarningKey\)/);
 assert.match(skippedBranch, /response\.backgroundGoalDeferred === true/);
 assert.match(skippedBranch, /response\.status === "background_capacity"/);
 assert.match(skippedBranch, /response\.goalDeliveryId === turn\.goalDelivery\?\.deliveryId/);
-assert.match(skippedBranch, /clearTurnTransientItems\(chatId, turn\.id, userItem\.id\)/);
+assert.match(skippedBranch, /clearTurnTransientItems\(chatId, turn\.id, inputItem\.id\)/);
 assert.match(skippedBranch, /refreshBackgroundGoals\(\)/);
 assert.match(skippedBranch, /return false/);
 assert.doesNotMatch(skippedBranch, /appendToChat|setError|type: "agent"|type: "error"/);
@@ -173,6 +173,8 @@ assert.match(app, /const succeeded = await runBackgroundTurn\(targetChat\.id, tu
 const goalCallbackStart = app.indexOf("onGoalDelivery: async (goal, delivery)");
 const goalCallbackEnd = app.indexOf("useEffect(() =>", goalCallbackStart);
 assert.doesNotMatch(app.slice(goalCallbackStart, goalCallbackEnd), /chatRunSending \|\| compacting/);
+assert.match(app.slice(goalCallbackStart, goalCallbackEnd), /goalRunTrigger\(delivery, resumePrompt\)/);
+assert.match(runController, /turn\.goalDelivery\s+\? goalRunTrigger\(\{ \.\.\.turn\.goalDelivery, clientTurnId: turn\.id, createdAt \}, turn\.text\)/);
 
 assert.match(goalWake, /GOAL_WAKE_POLL_INTERVAL_MS = 5_000/);
 assert.match(goalWake, /GOAL_WAKE_MAX_PARALLEL = 2/);

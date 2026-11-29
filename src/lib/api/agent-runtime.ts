@@ -8,7 +8,7 @@ import type { ChatTimelineEvent } from "../chat-types";
 export const DEFAULT_BACKGROUND_MAX_AGENTIC_TURNS = 25;
 
 export type ChatHistoryEntry = {
-  role: "user" | "agent";
+  role: "user" | "agent" | "runtime";
   text: string;
   subAgentTaskId?: string;
   clientTurnId?: string;

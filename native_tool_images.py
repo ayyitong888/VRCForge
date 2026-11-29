@@ -154,7 +154,7 @@ def bind_tool_images(
                         if isinstance(observation, dict) and isinstance(observation.get("actionId"), str):
                             batch.extend(observations.pop(observation["actionId"], []))
         elif batch:
-            projected.append({"role": "user", "content": deepcopy(batch)})
+            projected.append(_tool_media_message(batch))
             batch = []
         if fallback_position is None and index >= fallback_start and role == "system" and (
             active_turn_start is None or str(message.get("content") or "").startswith("Current runtime state (data): ")
@@ -162,15 +162,24 @@ def bind_tool_images(
             fallback_position = len(projected)
         projected.append(message)
     if batch:
-        projected.append({"role": "user", "content": deepcopy(batch)})
+        projected.append(_tool_media_message(batch))
 
     if observations:
         # Bootstrap and compacted-away receipts have no tool batch. Keep their
         # images before this turn's first retained state so later results can append.
         remaining = [part for group in observations.values() for part in group]
         projected.insert(fallback_position if fallback_position is not None else len(projected),
-                         {"role": "user", "content": deepcopy(remaining)})
+                         _tool_media_message(remaining))
     return copy_native_request(request, {"messages": projected})
+
+
+def _tool_media_message(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    return {
+        "role": "system",
+        "content": "\n".join(str(part["text"]) for part in parts if part.get("type") == "text"),
+        "runtimeToolMedia": True,
+        "runtimeTurnMedia": [deepcopy(part) for part in parts if part.get("type") == "image_url"],
+    }
 
 
 def _step_succeeded(step: Mapping[str, Any]) -> bool:
@@ -325,13 +334,4 @@ def _unavailable_content(step: Mapping[str, Any], reason: str, uri: str = "") ->
 
 
 def _is_transport_message(message: Any) -> bool:
-    if not isinstance(message, Mapping) or message.get("role") != "user":
-        return False
-    content = message.get("content")
-    return bool(
-        isinstance(content, list)
-        and content
-        and isinstance(content[0], Mapping)
-        and content[0].get("type") == "text"
-        and str(content[0].get("text") or "").startswith(_MESSAGE_MARKER)
-    )
+    return isinstance(message, Mapping) and message.get("runtimeToolMedia") is True

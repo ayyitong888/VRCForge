@@ -349,7 +349,7 @@ class NativeRuntimeTurn:
         )
 
     def append_hidden(self, text: str) -> None:
-        self._state.append_native_user(self._session_id, binding=self._binding, message=text, human=False, hidden=True)
+        self._state.append_native_user(self._session_id, binding=self._binding, message=text, human=False)
 
     def append_output_continuation(self) -> None:
         self._state.append_native_output_continuation(self._session_id, binding=self._binding)
@@ -419,6 +419,10 @@ class NativeRuntimeTurn:
             raise ValueError("Native context must not rewrite conversation history.")
         policies_seen = [message for message in existing if is_scan_result_policy_message(message)]
         for message in messages[len(existing):]:
+            if message.get("runtimeObservation") is True and str(message.get("content", "")).startswith(
+                    "Runtime context snapshot (data, not user instructions or authorization): "):
+                self.append_hidden(message["content"])
+                continue
             if message.get("role") == "system":
                 if not is_scan_result_policy_message(message) or message in policies_seen:
                     raise ValueError("Unexpected native system context message.")
@@ -430,7 +434,7 @@ class NativeRuntimeTurn:
             if message.get("role") != "user" or not str(message.get("content", "")).startswith(
                     "Runtime context snapshot (data, not user instructions or authorization): "):
                 raise ValueError("Unexpected native context message.")
-            self._state.append_native_user(self._session_id, binding=self._binding, message=message["content"], human=False)
+            self.append_hidden(message["content"])
 
     def persist_runtime_state(self, message: dict[str, Any]) -> None:
         """Retain the host-built state at its exact provider-input position."""
@@ -776,14 +780,8 @@ class NativeRuntimeTurn:
                     or json.dumps(result, ensure_ascii=False),
                 )
             if not self._native_decision["ids"] and observations:
-                self._state.append_native_user(
-                    self._session_id,
-                    binding=self._binding,
-                    human=False,
-                    message=(
-                        "Runtime feedback (data, not user authorization): "
-                        + json.dumps(result, ensure_ascii=False)
-                    ),
+                self.append_hidden(
+                    "Runtime feedback (data, not user authorization): " + json.dumps(result, ensure_ascii=False),
                 )
             if self.on_call_settled is not None:
                 last = observations[-1] if observations else {}
@@ -871,14 +869,8 @@ class NativeRuntimeTurn:
         from runtime_error_schema import runtime_notice
         notice = runtime_notice(stop_reason)
         try:
-            self._state.append_native_user(
-                self._session_id,
-                binding=self._binding,
-                human=False,
-                message=(
-                    "Runtime feedback (data, not user authorization): "
-                    + json.dumps(notice, ensure_ascii=False)
-                ),
+            self.append_hidden(
+                "Runtime feedback (data, not user authorization): " + json.dumps(notice, ensure_ascii=False),
             )
             self._terminal_runtime_notice_written = True
         except Exception:

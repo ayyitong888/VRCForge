@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, Loader2, RefreshCw } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -26,33 +26,26 @@ type TurnTimeline = {
   detailChecked?: boolean;
 };
 export type SubAgentTimelineCache = Map<string, TurnTimeline>;
+type ReadTurnDialogue = { model: string; copyItem?: ConversationItem };
 const RUNNING = new Set(["queued", "running", "cancelling"]);
 const BUDGET_STOP = "model_turn_budget_exhausted";
 const PAUSED_EVIDENCE_HEADING = "Tool evidence excerpts (quoted tool data):";
 
-// Older runtime receipts appended instructions for the main chat to the model's reply.
-function childBudgetReply(text: unknown): string {
-  if (typeof text !== "string") return "";
-  const prose = text.split(PAUSED_EVIDENCE_HEADING, 1)[0]
-    .replace(/\s*（已暂停：达到本轮显式配置的 \d+ 次模型轮次上限，任务尚未完成。已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）\s*$/, "");
-  if (/^Runtime paused before the next (action|model request); the task is not complete\.$/i.test(prose.trim())) return "";
-  return prose === text ? prose : prose.trimEnd();
-}
+const LEGACY_BUDGET_SUFFIX = /\s*（已暂停：达到本轮显式配置的 \d+ 次模型轮次上限，任务尚未完成。已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）\s*$/;
 
-function childPauseStatusText(value: unknown, preserveDialogue = false): string {
-  const prose = childBudgetReply(value);
-  const text = prose.trim();
+function childPauseStatusText(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const text = value.split(PAUSED_EVIDENCE_HEADING, 1)[0].replace(LEGACY_BUDGET_SUFFIX, "").trim();
+  if (/^Runtime paused before the next (action|model request); the task is not complete\.$/i.test(text)) return "";
   if (text.startsWith("{") || text.startsWith("[")) {
     try {
       const parsed = JSON.parse(text);
-      if (parsed && typeof parsed === "object" && (!preserveDialogue
-        || ["finalReport", "partialEvidence", "evidenceCoverage", "remainingTask", "rawResult"]
-          .some(key => key in parsed))) return "";
+      if (parsed && typeof parsed === "object") return "";
     } catch {
       // Ordinary text may start with a bracket.
     }
   }
-  return preserveDialogue && text ? prose : text;
+  return text;
 }
 
 function recordedResponse(turn: SubAgentTask): AgentRuntimeResponse | undefined {
@@ -67,8 +60,13 @@ export function subAgentConversationModel(turn: SubAgentTask): string {
   return recordedResponse(turn)?.model?.trim() || "";
 }
 
+function childTaskInput(turn: SubAgentTask): Extract<ConversationItem, { type: "user" | "system_trigger" }> {
+  const input = { id: `user-${turn.id}`, clientTurnId: turn.id, text: turn.task, createdAt: turn.createdAt };
+  return turn.taskSource === "user" ? { ...input, type: "user" } : { ...input, type: "system_trigger", source: "subagent" };
+}
+
 function turnItems(turn: SubAgentTask, timeline?: TurnTimeline): ConversationItem[] {
-  const user: ConversationItem = { id: `user-${turn.id}`, clientTurnId: turn.id, type: "user", text: turn.task, createdAt: turn.createdAt };
+  const input = childTaskInput(turn);
   const recorded = recordedResponse(turn);
   const ledger = timeline?.run;
   const startedAt = recorded?.startedAt || ledger?.startedAt || turn.startedAt;
@@ -78,7 +76,7 @@ function turnItems(turn: SubAgentTask, timeline?: TurnTimeline): ConversationIte
   );
   if (RUNNING.has(turn.status)) {
     const phase = [...events].reverse().find(event => event.kind === "phase");
-    return [user, {
+    return [input, {
       id: turn.id, type: "streaming", clientTurnId: turn.id, sessionId: turn.childSessionId,
       turnId: ledger?.turnId, createdAt: startedAt || turn.createdAt, timeline: events, text: "",
       phase: normalizeAgentRuntimePhase(phase?.payload.phase || phase?.payload.status),
@@ -86,15 +84,21 @@ function turnItems(turn: SubAgentTask, timeline?: TurnTimeline): ConversationIte
     }];
   }
   const completedAt = recorded?.completedAt || turn.stoppedAt;
-  const typedBudgetPause = normalizeRuntimePauseStatus(recorded?.plan.pauseStatus);
-  const paused = turn.status === "paused" || Boolean(typedBudgetPause)
-    || (turn.status === "failed" && (turn.reason === BUDGET_STOP || recorded?.plan.reason === BUDGET_STOP));
-  const responseTimeline = paused && !typedBudgetPause ? events.flatMap((event) => {
-    if (!isFinalAssistantTimelineEvent(event) || event.payload.messageId) return [event];
-    const summary = childPauseStatusText(event.payload.summary, true);
-    if (!summary) return [];
-    return [summary === event.payload.summary ? event : { ...event, payload: { ...event.payload, summary } }];
-  }) : events;
+  const legacyBudgetReply = recorded?.plan.nextStep === "paused" && recorded.plan.reason === BUDGET_STOP
+    && !normalizeRuntimePauseStatus(recorded.plan.pauseStatus) && recorded.plan.reply === turn.result?.finalReport
+    ? recorded.plan.reply : undefined;
+  const responseTimeline = events.map(event => {
+    if (!isFinalAssistantTimelineEvent(event) || event.payload.authorRole || event.payload.messageId) return event;
+    if (event.id === `${turn.id}:paused-report` && turn.status === "paused") {
+      return { ...event, payload: { ...event.payload, authorRole: "runtime" as const } };
+    }
+    // This legacy budget path appended a host suffix to the stored model reply.
+    // Use the matching owned raw reply and report to remove only that suffix.
+    if (legacyBudgetReply && event.payload.summary === legacyBudgetReply) {
+      return { ...event, payload: { ...event.payload, summary: legacyBudgetReply.replace(LEGACY_BUDGET_SUFFIX, "") } };
+    }
+    return event;
+  });
   const elapsed = (Date.parse(completedAt || "") - Date.parse(startedAt || "")) / 1000;
   const response: AgentRuntimeResponse = {
     ok: turn.status === "completed",
@@ -107,7 +111,7 @@ function turnItems(turn: SubAgentTask, timeline?: TurnTimeline): ConversationIte
     startedAt, completedAt, timeline: responseTimeline,
     status: turn.status === "cancelled" || turn.status === "interrupted" ? turn.status : recorded?.status || ledger?.status,
   };
-  return [user, {
+  return [input, {
     id: turn.id, type: "agent", response,
     createdAt: startedAt, completedAt, elapsedSeconds: Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : undefined,
   }];
@@ -126,18 +130,16 @@ function taskSourceLabel(turn: SubAgentTask, t: TFunction): string | undefined {
   if (turn.parentChatId && turn.parentSessionId && turn.parentTurnId && turn.parentClientTurnId) {
     return t("subagent.parentTaskSource");
   }
-  return undefined;
+  return t("agent.subagentTask");
 }
 
-export function subAgentConversationCopyItem(turn: SubAgentTask, t: TFunction): ConversationItem | undefined {
-  const item = turnItems(turn)[1];
+export function subAgentConversationCopyItem(
+  turn: SubAgentTask, t: TFunction, timeline?: TurnTimeline,
+): ConversationItem | undefined {
+  const item = turnItems(turn, timeline)[1];
   if (item.type !== "agent") return;
   const response = projectRuntimeResponseForDisplay(item.response, t);
   if (copyableAgentDialogueText(response)) return { ...item, response };
-  const result = legacySubAgentResult(turn, t);
-  if (result && !response.terminalNotice) return {
-    id: `result-${turn.id}`, type: "subagent", task: { ...turn, result: { ...turn.result, summaryText: result } },
-  };
 }
 
 function legacySubAgentResult(turn: SubAgentTask, t: TFunction): string {
@@ -173,14 +175,14 @@ function TurnTechnicalDetails({ turn, readError }: { turn: SubAgentTask; readErr
 }
 
 /** Read the child's existing public ledger; opening a conversation never starts a turn. */
-export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled = false, onCopyItem, onOpenChatById, modelTaskId, onModelChange, timelineCache }: {
+export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled = false, onCopyItem, onOpenChatById, selectedTaskId, onTurnRead, timelineCache }: {
   endpoint: string;
   turns: SubAgentTask[];
   developerOptionsEnabled?: boolean;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
   onOpenChatById?: (chatId: string) => void;
-  modelTaskId?: string;
-  onModelChange?: (taskId: string, model: string) => void;
+  selectedTaskId?: string;
+  onTurnRead?: (taskId: string, dialogue: ReadTurnDialogue) => void;
   timelineCache?: SubAgentTimelineCache;
 }) {
   const { t } = useTranslation();
@@ -256,14 +258,22 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
 
   const timelineFor = (id: string) => timelines[id] || cache.get(id);
   const turnsWithResults = turns.map(turn => withRecordedResult(turn, timelineFor(turn.id)?.detail));
-  const modelTask = turnsWithResults.find(turn => turn.id === modelTaskId);
-  const modelRun = modelTask && timelineFor(modelTask.id)?.run;
-  const ledgerModel = modelRun && modelTask?.childSessionId && modelRun.sessionId === modelTask.childSessionId
-    && modelRun.clientTurnId === modelTask.id ? modelRun.model?.trim() : "";
-  const model = modelTask ? subAgentConversationModel(modelTask) || ledgerModel || "" : "";
+  const selectedTurn = turns.find(turn => turn.id === selectedTaskId);
+  const selectedTimeline = selectedTurn && timelineFor(selectedTurn.id);
+  const dialogue = useMemo(() => {
+    if (!selectedTurn) return undefined;
+    const turn = withRecordedResult(selectedTurn, selectedTimeline?.detail);
+    const run = selectedTimeline?.run;
+    const ledgerModel = run && turn.childSessionId && run.sessionId === turn.childSessionId && run.clientTurnId === turn.id
+      ? run.model?.trim() : "";
+    return {
+      model: subAgentConversationModel(turn) || ledgerModel || "",
+      copyItem: subAgentConversationCopyItem(turn, t, selectedTimeline),
+    };
+  }, [selectedTurn, selectedTimeline, t]);
   useEffect(() => {
-    if (modelTaskId && model) onModelChange?.(modelTaskId, model);
-  }, [modelTaskId, model, onModelChange]);
+    if (selectedTaskId && dialogue) onTurnRead?.(selectedTaskId, dialogue);
+  }, [selectedTaskId, dialogue, onTurnRead]);
   const projection = projectConversationSteeringMessages(mergeConversationTimelineItems(
     turnsWithResults.flatMap(turn => turnItems(turn, timelineFor(turn.id))),
   ));
@@ -275,8 +285,8 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
       {projection.items.map(item => {
         if (item.type !== "agent" && item.type !== "streaming") return null;
         const turn = turnsWithResults.find(task => task.id === item.id);
-        const user = projection.initialUsersByTurnId.get(item.id);
         if (!turn) return null;
+        const input = projection.initialUsersByTurnId.get(item.id) || childTaskInput(turn);
         const response = item.type === "agent" ? item.response : undefined;
         const historicalInspection = response ? subAgentInspectionResult(turn) : null;
         const typedBudgetPause = normalizeRuntimePauseStatus(response?.plan.pauseStatus);
@@ -333,9 +343,9 @@ export function SubAgentConversation({ endpoint, turns, developerOptionsEnabled 
                 </div>
               ) : undefined}
               compactAgentReply developerOptionsEnabled={developerOptionsEnabled}
-              initialUserContent={user ? <div data-subagent-user-message>
-                <ConversationCard item={user} userMessageAuthor={taskSourceLabel(turn, t)} onCopyItem={onCopyItem} />
-              </div> : undefined} />
+              initialUserContent={<div data-subagent-user-message data-subagent-task-source={input.type === "user" ? "user" : "subagent"}>
+                <ConversationCard item={input} userMessageAuthor={taskSourceLabel(turn, t)} onCopyItem={onCopyItem} />
+              </div>} />
             {item.type === "streaming" ? <StreamingPhaseStatus item={item} nowMs={Date.now()} /> : null}
             {developerOptionsEnabled && (turn.result || turn.events?.length || turn.parentContinuationStatus || turn.error || turn.errorCode || turnReadError)
               ? <TurnTechnicalDetails turn={turn} readError={turnReadError} /> : null}

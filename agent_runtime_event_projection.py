@@ -381,7 +381,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             if isinstance(raw_payload, Mapping):
                 item["payload"] = {
                     key: _text(raw_payload.get(key), 1000)
-                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "messageId", "subagentStatus")
+                    for key in ("label", "summary", "status", "tool", "phase", "actionId", "messageId", "subagentStatus", "authorRole")
                     if raw_payload.get(key) is not None
                 }
                 if item["kind"] == "assistant" and isinstance(raw_payload.get("summary"), str):

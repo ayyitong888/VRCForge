@@ -8,7 +8,7 @@ import type {
   ProviderModelInfo,
 } from "./api";
 import { formatAttachmentSize } from "./chat-format";
-import { agentRelaySource, userMessageTextForHistory } from "./chat-relay-presentation";
+import { agentRelaySource, goalTriggerFromLegacy, userMessageTextForHistory } from "./chat-relay-presentation";
 import type { ChatAttachment, ChatThread, ContextUsage, ConversationItem } from "./chat-types";
 import { isSelectedTextAttachment, SELECTED_TEXT_ATTACHMENT_NAME } from "./chat-types";
 import {
@@ -19,13 +19,13 @@ import {
   mergeCompactionRecovery,
   latestContextWindowUsage,
 } from "./context-compaction";
-import { isParentDeliveryPending, subAgentAdoptedHistoryText, subAgentResultSummaryText } from "./subagent-merge";
+import { isParentDeliveryPending, subAgentAdoptedHistoryText } from "./subagent-merge";
 import type { SubAgentTask } from "./api/sub-agents";
 import { automaticTurnWaitStage, matchesParentTurn, isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "./runtime-run-status";
 import { projectProcessRounds } from "./chat-process-rounds";
 import { formatCount } from "./utils";
 import type { CompactionRecoveryEntry } from "./api/types";
-import { buildTimelinePresentation, materializeRuntimeTimeline, isFinalAssistantPresentationEntry, timelineInvocationDisplayLabel, isCancellationMarkerAssistantText, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
+import { buildTimelinePresentation, isFinalAssistantPresentationEntry, isRuntimeAssistantEvent, isStepKindAnswer, legacyCancelledPlanPlaceholder, materializeRuntimeTimeline, timelineInvocationDisplayLabel, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
 
 const CONTEXT_TOKEN_LIMIT_DISPLAY_ESTIMATE = 128000;
 export const MAX_FILES_PER_MESSAGE = 10;
@@ -241,7 +241,8 @@ export function buildChatHistory(items: ConversationItem[], t: TFunction, source
   const before = boundary < 0 ? [] : items.slice(0, boundary);
   const marker = items[boundary];
   const lastPublic = marker?.type === "compact" ? before.find((item) => item.id === marker.lastPublicItemId) : undefined;
-  const isUser = (item: ConversationItem) => item.type === "user" || item.type === "question_answer";
+  const isUser = (item: ConversationItem) => item.type === "question_answer" || (item.type === "user"
+    && agentRelaySource(item) === undefined && !goalTriggerFromLegacy(item, goalInputIds));
   const orderedItems = boundary < 0 ? items : [
     ...before.filter(isUser), marker, ...(lastPublic ? [lastPublic] : []),
     ...before.filter((item) => !isUser(item) && item !== lastPublic), ...items.slice(boundary + 1),
@@ -250,13 +251,15 @@ export function buildChatHistory(items: ConversationItem[], t: TFunction, source
     if (summarizedItemIds.has(item.id) && !(keepUserStatements && isUser(item))) {
       continue;
     }
-    if (item.type === "user") {
+    if (item.type === "system_trigger" && item.source === "goal") {
+      if (item.text.trim()) history.push({ role: "runtime", authorRole: "goal", text: item.text });
+    } else if (item.type === "user") {
       const text = appendAttachmentSummary(userMessageTextForHistory(item), item.attachments || [], t);
       if (text.trim()) {
         const authorRole = agentRelaySource(item) !== undefined ? "agent_relay"
-          : item.goalDeliveryId || goalInputIds.has(item.id) ? "goal" : undefined;
+          : goalTriggerFromLegacy(item, goalInputIds) ? "goal" : undefined;
         history.push({
-          role: "user",
+          role: authorRole ? "runtime" : "user",
           text,
           ...(!authorRole ? {
             messageId: item.clientTurnId || item.id,
@@ -318,22 +321,20 @@ export function includesQuestionText(reply: string, question: string): boolean {
 export function agentReplyPreviewText(response: AgentRuntimeResponse): string {
   const spoken = assistantDialogueEntries(response);
   return publicFinalDialogue(response)?.text
-    || [...spoken].reverse().find(isFinalAssistantPresentationEntry)?.text
-    || spoken.at(-1)?.text || "";
+    || [...spoken].reverse().find(isFinalAssistantPresentationEntry)?.text || spoken.at(-1)?.text || "";
 }
 
 function assistantDialogueEntries(response: AgentRuntimeResponse) {
   return buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
-    .filter((entry): entry is Extract<TimelinePresentationEntry, { type: "assistant" }> => entry.type === "assistant" && (Boolean(entry.messageId)
-      || !isCancellationMarkerAssistantText(entry.text)));
+    .filter((entry): entry is Extract<TimelinePresentationEntry, { type: "assistant" }> => entry.type === "assistant");
 }
 
 export function visibleAgentDialogueText(response: AgentRuntimeResponse): string {
-  const final = publicFinalDialogue(response) || [...assistantDialogueEntries(response)].reverse().find(isFinalAssistantPresentationEntry);
+  const final = publicFinalDialogue(response);
   if (final) return final.text;
   // Keep recovery context separate from the transcript and copy action.
   if (isCancelledRuntimeResponse(response)) return cancelledAgentDialogueText(response);
-  return "";
+  return assistantDialogueEntries(response).reverse().find(isFinalAssistantPresentationEntry)?.text || "";
 }
 
 export function isCancelledRuntimeResponse(response: AgentRuntimeResponse): boolean {
@@ -357,17 +358,14 @@ export function cancelledAgentDialogueText(
   const marker = String(response?.plan?.summary || "").trim();
   if (marker) sections.push(marker);
   const reply = String(response?.plan?.reply || "").trim();
-  if (reply && !isCancellationMarkerAssistantText(reply)) sections.push(reply);
+  if (reply && !legacyCancelledPlanPlaceholder(response)
+    && !response.timeline?.some(event => isRuntimeAssistantEvent(event) && event.payload?.summary?.trim() === reply)) sections.push(reply);
   if (includeSpoken) {
     // The model's own words before cancellation. Native protocols tag them
     // phase="commentary"; the legacy JSON planner projects them as unphased
     // progress events. Phased finals and cancellation markers never reappear here.
     const spoken = assistantEntries
-      .filter((entry) => (
-        entry.phase !== "final_answer"
-        && !["cancelled", "canceled"].includes(entry.status.toLowerCase())
-        && !isCancellationMarkerAssistantText(entry.text)
-      ))
+      .filter((entry) => entry.phase !== "final_answer")
       .map((entry) => entry.text.trim().slice(0, 2_000))
       .filter(Boolean);
     const unseenSpoken = spoken.filter((text) => !sections.some((section) => section.includes(text)));
@@ -454,17 +452,25 @@ export function copyableAgentDialogueText(response: RuntimeDisplayResponse): str
     if (final) return final.text;
   }
   const spoken = assistantDialogueEntries(response).map(entry => entry.text);
+  if (!spoken.length) {
+    for (const step of response.steps || []) {
+      if (step.authorRole === "model" && !("historical" in step && step.historical === true)
+        && isStepKindAnswer(step.kind) && step.summary?.trim()) {
+        spoken.push(step.summary);
+      }
+    }
+  }
   if (!spoken.length && response.continuationSource === "foreground_interrupted" && response.plan.nextStep === "interrupted") {
-    return response.plan.reply || "";
+    return response.timeline?.some(event => isRuntimeAssistantEvent(event) && event.payload?.summary === response.plan.reply)
+      ? "" : response.plan.reply || "";
   }
   return [...new Set(spoken)].join("\n\n");
 }
 
 export function conversationItemText(item: ConversationItem, _t: TFunction): string {
-  if (item.type === "user") {
+  if (item.type === "user" || (item.type === "system_trigger" && item.source === "subagent")) {
     return item.text;
   }
-  if (item.type === "subagent") return subAgentResultSummaryText(item.task);
   return item.type === "agent" ? copyableAgentDialogueText(item.response) : "";
 }
 

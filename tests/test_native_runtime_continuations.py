@@ -467,7 +467,7 @@ def test_old_question_history_keeps_answers_in_quoted_context_on_reopen():
     stored = {"role": "system", "content": NATIVE_RUNTIME_STATE_PREFIX + json.dumps({
         "questionTask": task, "executionMode": "approval"})}
     projected = project_native_runtime_state_history([stored])
-    assert [item["role"] for item in projected] == ["system", "user"]
+    assert [item["role"] for item in projected] == ["system", "system"]
     assert json.loads(projected[0]["content"].removeprefix(NATIVE_RUNTIME_STATE_PREFIX)) == {"executionMode": "approval"}
     assert json.loads(projected[1]["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX)) == {"questionTask": task}
     assert project_native_runtime_state_history(projected) == projected
@@ -489,7 +489,7 @@ def test_model_request_restores_old_host_reminder_without_relabeling_identical_h
     messages = model.requests[-1]["messages"]
     assert [m["role"] for m in messages if m.get("content") == LOOP_REMINDER] == ["user", "system"]
     feedback = next(m for m in messages if "fixture feedback" in str(m.get("content")))
-    assert '"source":"runtime"' in feedback["content"]
+    assert feedback == {"role": "system", "content": "fixture feedback", "runtimeObservation": True}
 
 
 def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisite(tmp_path):
@@ -501,7 +501,7 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
     def next_action(request):
         assert "questionTask" not in runtime_state(request)
         context = [json.loads(item["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
-                   for item in request["messages"] if item["role"] == "user"
+                   for item in request["messages"] if item["role"] == "system"
                    and isinstance(item.get("content"), str)
                    and item["content"].startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)]
         task = next(item["questionTask"] for item in reversed(context) if "questionTask" in item)

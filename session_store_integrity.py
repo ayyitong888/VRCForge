@@ -32,7 +32,7 @@ _STORE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SAFE_REASON_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_]{0,63}$")
 _PAYLOAD_HASH_PATTERN = re.compile(r"^[a-f0-9]{64}$")
 _CHAT_ITEM_TYPES = frozenset({
-    "user", "question_answer", "streaming", "agent", "result", "timeline_event",
+    "user", "system_trigger", "question_answer", "streaming", "agent", "result", "timeline_event",
     "approval_revision", "error", "compact", "subagent", "handoff_card",
 })
 _MAX_JSON_DEPTH = 64
@@ -1123,6 +1123,8 @@ def _is_valid_chat_timeline_event(value: Any) -> bool:
     payload = value.get("payload")
     limits = {"label": 160, "summary": None if kind == "assistant" else 1000,
               "status": 80, "tool": 160, "phase": 80, "actionId": 96, "messageId": 180, "subagentStatus": 40}
+    if kind == "assistant":
+        limits["authorRole"] = 40
     if kind == "subagent":
         limits["dispatchBatchId"] = 24
     if not isinstance(payload, dict) or any(key not in limits for key in payload):
@@ -1179,7 +1181,7 @@ def is_valid_chat_record(value: Any) -> bool:
             for field in ("createdAt", "providerLabel", "model", "error")
         ):
             return False
-        if item_type in {"user", "error", "compact"} and not isinstance(item.get("text"), str):
+        if item_type in {"user", "system_trigger", "error", "compact"} and not isinstance(item.get("text"), str):
             return False
         if item_type == "user" and "attachments" in item:
             attachments = item.get("attachments")

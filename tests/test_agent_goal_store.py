@@ -86,6 +86,16 @@ class AgentGoalStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(AgentGoalStoreError, "owner chatId"):
             store.create({"title": "orphan", "wakeAt": self.due_time()})
 
+    def test_goal_dispatch_and_reloaded_delivery_identify_their_source(self) -> None:
+        store = self.make_store()
+        goal = store.create({"title": "Review the outfit", "summary": "Ready for review", "chatId": "chat-a", "wakeAt": self.due_time()})
+        _, delivery = store.wake(goal["goalId"])
+        self.assertEqual(delivery["source"], "goal")
+        self.assertEqual(delivery["resumePrompt"], "Resume goal: Review the outfit\nContext: Ready for review")
+        reloaded = self.make_store().project_deliveries()[delivery["deliveryId"]]
+        self.assertEqual(reloaded["source"], "goal")
+        self.assertEqual(reloaded["userItemId"], delivery["userItemId"])
+
     def test_pause_is_drain_not_hard_stop(self) -> None:
         store = self.make_store()
         goal, delivery = self.start_delivery(store)

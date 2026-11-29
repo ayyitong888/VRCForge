@@ -9,10 +9,11 @@ import {
   buildTimelinePresentation,
   chatRunErrorKey,
   hasDurableExecutionEvents,
-  isCancellationMarkerTimelineEvent,
-  isCancellationMarkerAssistantText,
   isFinalAssistantTimelineEvent,
   isFinalAssistantPresentationEntry,
+  isRuntimeAssistantEvent,
+  isStepKindAnswer,
+  legacyCancelledPlanPlaceholder,
   materializeRuntimeTimeline,
   pendingApprovalFromReceipt,
   publicFinalDialogue,
@@ -144,6 +145,7 @@ export function buildAgentTimelineRows({
   // A legacy foreground interruption was persisted by the client from the model stream.
   const interruptedPartial = interrupted && response.continuationSource === "foreground_interrupted"
     && response.plan.nextStep === "interrupted"
+    && !response.timeline?.some(event => isRuntimeAssistantEvent(event) && event.payload?.summary === response.plan.reply)
     && !response.plan.publicMessages?.length ? response.plan.reply || "" : "";
   const publicFinal = publicFinalDialogue(response);
   const pause = normalizeRuntimePauseStatus(response.plan.pauseStatus);
@@ -155,8 +157,8 @@ export function buildAgentTimelineRows({
   if (cancelled) {
     response = {
       ...response,
-      steps: response.steps?.filter((step) => !isStepKindAnswer(step.kind)
-        || !isCancellationMarkerAssistantText(step.summary || ""))
+      steps: response.steps?.filter((step) => !isStepKindAnswer(step.kind) || step.authorRole === "model"
+        || !(legacyCancelledPlanPlaceholder(response) && step.status === "cancelled" && step.summary === response.plan.reply))
         .map((step) => ["started", "running", "pending"].includes(step.status || "")
           ? { ...step, status: "interrupted" } : step),
     };
@@ -225,7 +227,7 @@ export function buildAgentTimelineRows({
       approvalRuns,
       renderElapsed: !hideTurnMetadata,
       processSupplement,
-      dropCancellationMarkers: cancelled,
+      cancelled,
       interleavedUserMessages,
       interleavedUsersExpanded,
       onInterleavedUsersExpandedChange,
@@ -262,13 +264,13 @@ export function buildAgentTimelineRows({
       }));
     }
     const hasDurableAssistant = durableTimeline.some(
-      (event) => event.kind === "assistant" && Boolean(event.payload?.summary),
+      (event) => event.kind === "assistant" && !isRuntimeAssistantEvent(event) && Boolean(event.payload?.summary),
     );
     const hasDurableFinalAssistant = durableTimeline.some(
-      (event) => isFinalAssistantTimelineEvent(event) && !isCancellationMarkerTimelineEvent(event) && event.payload?.summary?.trim(),
+      (event) => isFinalAssistantTimelineEvent(event) && event.payload?.summary?.trim(),
     );
     const fallbackAnswer = publicFinal?.text;
-    const hasStepAnswer = orderedSteps.some(({ step }) => isStepKindAnswer(step.kind));
+    const hasStepAnswer = orderedSteps.some(({ step }) => isStepKindAnswer(step.kind) && step.authorRole !== "runtime");
     if (!hasDurableFinalAssistant && !hasStepAnswer) {
       if (fallbackAnswer) {
         rows.push(renderPlanReplyRow(fallbackAnswer, planLabel, renderQuestionActions?.(fallbackAnswer)));
@@ -346,7 +348,7 @@ export function buildAgentTimelineRows({
       onModifyApproval, providerLine, planLabel, awaitingApproval, elapsedSeconds, renderQuestionActions, t,
     }));
   }
-  const hasAnswer = orderedSteps.some(({ step }) => isStepKindAnswer(step.kind));
+  const hasAnswer = orderedSteps.some(({ step }) => isStepKindAnswer(step.kind) && step.authorRole !== "runtime");
   if (!hasAnswer) {
     const fallbackAnswer = publicFinal?.text;
     if (fallbackAnswer) {
@@ -508,7 +510,7 @@ export function buildDurableTimelineRows(
     providerLine?: string;
     activeApprovalId?: string;
     approvalRuns?: readonly AgentRuntimeRun[];
-    dropCancellationMarkers?: boolean;
+    cancelled?: boolean;
     interleavedUserMessages?: InterleavedUserMessage[];
     interleavedUsersExpanded?: boolean;
     onInterleavedUsersExpandedChange?: (expanded: boolean) => void;
@@ -519,11 +521,7 @@ export function buildDurableTimelineRows(
     renderQuestionActions?: (reply: string) => ReactNode;
   } = {},
 ): ReactNode[] {
-  // A dropped cancellation marker is replaced by the turn's status row.
-  const presentation = buildTimelinePresentation(
-    events.filter((event) => !(options.dropCancellationMarkers && isCancellationMarkerTimelineEvent(event))),
-    elapsedSeconds,
-  );
+  const presentation = buildTimelinePresentation(events, elapsedSeconds);
   if (!presentation.entries.length && options.processSupplement == null) {
     const steeringRows = (options.interleavedUserMessages || []).map((message) => options.renderInterleavedUserMessage?.(message) || (
       <div key={`steer-${message.id}`} data-chat-steering-message={message.id} className="flex justify-end">
@@ -536,7 +534,8 @@ export function buildDurableTimelineRows(
     return steeringRows;
   }
   const resultQueues = buildRuntimeStepResultQueues(steps);
-  const publicText = [options.captureText || "", ...events.filter(event => event.kind === "assistant").map(event => event.payload.summary || "")].join("\n");
+  const publicText = [options.captureText || "", ...events.filter(event => event.kind === "assistant" && !isRuntimeAssistantEvent(event))
+    .map(event => event.payload.summary || "")].join("\n");
   const takeFullResult = (invocation: TimelineInvocation): unknown => {
     if (!invocation.actionId) return undefined;
     const queue = resultQueues.get(invocation.actionId);
@@ -666,7 +665,7 @@ export function buildDurableTimelineRows(
       appendMessagesBefore(storedInvocation.startedAt);
       // Stop ends the client observation, not the tool's side effects. Without
       // a result we can say interrupted, never success or still running.
-      const invocation = options.dropCancellationMarkers
+      const invocation = options.cancelled
         && ["started", "running", "pending"].includes(storedInvocation.status.toLowerCase())
         ? { ...storedInvocation, status: "interrupted" }
         : storedInvocation;
@@ -728,19 +727,18 @@ function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
   const status = event.payload.status || event.payload.subagentStatus || "";
   const displayStatus = activeStatus ?? status;
   const label = event.payload.label || i18n.t("agent.subagentTask");
+  const content = <>
+    <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    <span className="min-w-0 truncate text-chat-detail">{label}</span>
+    <span className="shrink-0 text-xs">{displaySubAgentStatus(displayStatus)}</span>
+  </>;
   return <div data-subagent-activity={taskId || event.id} data-subagent-status={status}>
     {taskId && onOpenSubAgent ? (
       <button type="button" onClick={() => onOpenSubAgent(taskId)}
         className="flex min-h-7 w-fit max-w-full items-center gap-2 rounded-md px-1 text-left text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="min-w-0 truncate text-chat-detail">{label}</span>
-        <span className="shrink-0 text-xs">{displaySubAgentStatus(displayStatus)}</span>
+        {content}
       </button>
-    ) : <RunRow icon="subagent" title={label} statusTone={stepStatusTone(displayStatus)}
-      statusLabel={displaySubAgentStatus(displayStatus)}>
-      {event.payload.summary && !["failed", "error", "cancelled", "interrupted"].includes(displayStatus)
-        ? <ChatMarkdown text={event.payload.summary} /> : null}
-    </RunRow>}
+    ) : <div className="flex min-h-7 w-fit max-w-full items-center gap-2 px-1 text-muted-foreground">{content}</div>}
   </div>;
 }
 
@@ -1109,7 +1107,7 @@ function buildAgentTimelineRowsFromSteps({
     const normalizedKind = normalizeAgentStepKind(rawKind, step.tool || "");
     const rowKey = `${normalizedKind}-${sourceIndex}`;
     if (normalizedKind === "assistant") {
-      const answer = step.summary;
+      const answer = step.authorRole !== "runtime" && step.summary;
       if (answer) {
         rows.push(renderPlanReplyRow(answer, planLabel, renderQuestionActions?.(answer), rowKey));
       }
@@ -1485,7 +1483,7 @@ export function normalizeAgentSteps(steps: AgentRuntimeResponse["steps"]): Order
 function normalizeAgentStepKind(kind: string, tool = ""): string {
   const normalizedKind = kind.toLowerCase();
   const normalizedTool = tool.toLowerCase();
-  if (normalizedKind.includes("assistant") || normalizedKind.includes("final") || normalizedKind.includes("reply")) {
+  if (isStepKindAnswer(kind)) {
     return "assistant";
   }
   if (normalizedKind.includes("reason") || normalizedKind.includes("think")) {
@@ -1516,11 +1514,6 @@ function normalizeAgentStepKind(kind: string, tool = ""): string {
     return "plan";
   }
   return normalizedKind || "unknown";
-}
-
-function isStepKindAnswer(kind?: string): boolean {
-  const normalized = (kind || "").toLowerCase();
-  return normalized.includes("assistant") || normalized.includes("final") || normalized.includes("reply");
 }
 
 function isStepKindError(kind?: string): boolean {

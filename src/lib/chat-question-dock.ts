@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentQuestion, AgentRuntimeResponse } from "./api";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
-import { isCancellationMarkerAssistantText, isCancellationMarkerTimelineEvent } from "./chat-timeline-presentation";
+import { isRuntimeAssistantEvent, materializeRuntimeTimeline } from "./chat-timeline-presentation";
 import { includesQuestionText, visibleAgentDialogueText } from "./conversation-utils";
 import { assistantReplyTimestamp, parseMessageTimestamp } from "./message-time";
 
@@ -13,7 +13,7 @@ function assistantUtterances(conversation: ConversationItem[], sessionId: string
   const utterances = new Map<string, Utterance>();
   const collect = (event: AssistantEvent, owner: string): Utterance | undefined => {
     if (event.kind !== "assistant" || (sessionId && event.sessionId && event.sessionId !== sessionId)
-      || isCancellationMarkerTimelineEvent(event)) return;
+      || isRuntimeAssistantEvent(event)) return;
     const text = event.payload?.summary?.trim();
     if (!text) return;
     const turn = event.clientTurnId || owner || event.turnId || "";
@@ -34,17 +34,19 @@ function assistantUtterances(conversation: ConversationItem[], sessionId: string
     const turn = item.type === "agent"
       ? item.response.clientTurnId || item.response.turnId || item.response.turn_id || item.id
       : item.clientTurnId || item.turnId || item.id;
-    const timeline = item.type === "agent" ? [...(item.response.timeline || []), ...(item.timeline || [])] : item.timeline || [];
+    const timeline = item.type === "agent"
+      ? materializeRuntimeTimeline({ ...item.response, timeline: [...(item.response.timeline || []), ...(item.timeline || [])] })
+      : item.timeline || [];
     let last: Utterance | undefined;
     for (const event of timeline) last = collect(event, turn) || last;
     if (item.type === "streaming") {
       const text = item.text.trim();
-      if (!text || text === last?.text || isCancellationMarkerAssistantText(text)) continue;
+      if (!text || text === last?.text) continue;
       const key = `stream:${turn}:${last?.key || ""}`;
       utterances.set(key, { key, turn, text, live: true });
-    } else if (!last && (item.response.plan?.reply || item.response.plan?.publicMessages?.length)) {
+    } else if (!last && item.response.plan?.publicMessages?.length) {
       const text = visibleAgentDialogueText(item.response).trim();
-      if (!text || isCancellationMarkerAssistantText(text)) continue;
+      if (!text) continue;
       const key = `reply:${turn}`;
       utterances.set(key, { key, turn, text, at: assistantReplyTimestamp(item) });
     }

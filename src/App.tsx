@@ -1,7 +1,7 @@
 import { projectDiscoveryState } from "./lib/project-discovery-state";
 import { useChatDeepLinks } from "./hooks/use-chat-deep-links";
 import { chatDeepLink, ChatLinkTitlesContext, OpenChatLinkContext } from "./lib/chat-deep-link";
-import { agentRelaySource } from "./lib/chat-relay-presentation";
+import { agentRelaySource, goalRunTrigger } from "./lib/chat-relay-presentation";
 import { conversationQuoteFromSelection, dismissConversationQuoteOnOutsidePointerDown } from "./lib/chat-selection-quote";
 import { hasRecentConnectorSelfTest } from "./lib/connector-verification";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -1393,19 +1393,12 @@ export default function App() {
         updateChat(targetChat.id, (chat) => applyReadOnlyCompactionReceipt({
           ...touchChat(chat, completedAt),
           sessionId: response.sessionId || response.session_id || chat.sessionId,
-          title: chat.title || resumePrompt,
+          title: chat.title || goal?.title || t("chat.backgroundGoalResumed"),
           items: [
             ...chat.items.filter(
               (item) => item.id !== delivery.userItemId && item.id !== delivery.agentItemId && item.type !== "streaming",
             ),
-            {
-              id: delivery.userItemId,
-              type: "user",
-              goalDeliveryId: delivery.deliveryId,
-              text: resumePrompt,
-              attachments: [],
-              ...(delivery.createdAt ? { createdAt: delivery.createdAt } : {}),
-            },
+            goalRunTrigger(delivery, resumePrompt),
             {
               id: delivery.agentItemId,
               type: "agent",
@@ -3293,6 +3286,7 @@ export default function App() {
     let userIndex = chat.items[index].type === "user" ? index : -1;
     if (userIndex < 0) {
       for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+        if (chat.items[cursor].type === "system_trigger") break;
         if (chat.items[cursor].type === "user") {
           userIndex = cursor;
           break;

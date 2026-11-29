@@ -17,7 +17,7 @@ import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay } from "../../lib/chat-timeline-presentation";
-import { agentRelaySource, displayedUserMessageText } from "../../lib/chat-relay-presentation";
+import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
 import { elapsedSecondsSince, providerWaitingWindow, type AgentRuntimePhase } from "../../lib/chat-streaming";
@@ -198,6 +198,30 @@ export function ConversationCard({
     const timer = window.setInterval(() => setStreamingNowMs(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, [streamingCreatedAt]);
+  const goalTrigger = item.type === "user" ? goalTriggerFromLegacy(item)
+    : item.type === "system_trigger" && item.source === "goal" ? item : undefined;
+  if (goalTrigger) {
+    return (
+      <div role="status" data-chat-system-trigger="goal" data-goal-delivery-id={goalTrigger.goalDeliveryId}
+        className="min-w-0 border-l border-border px-3 py-1 text-xs text-muted-foreground">
+        {t("chat.backgroundGoalResumed")}
+      </div>
+    );
+  }
+  if (item.type === "system_trigger") {
+    return (
+      <div data-chat-system-trigger="subagent" className="group min-w-0 max-w-[78%] space-y-1">
+        <span className="block px-1 text-xs text-muted-foreground" data-user-message-author>
+          {userMessageAuthor || t("agent.subagentTask")}
+        </span>
+        <div className="rounded-xl bg-muted/70 px-3 py-2 text-chat-body text-foreground" data-chat-quote-content>
+          <ChatMarkdown text={item.text} />
+        </div>
+        <MessageActions align="left" createdAt={item.createdAt}
+          onCopy={onCopyItem ? () => onCopyItem(item) : undefined} />
+      </div>
+    );
+  }
   if (item.type === "user") {
     const attachments = restoredAttachments;
     const displayedText = editing ? editingText : item.text;
@@ -298,17 +322,20 @@ export function ConversationCard({
     }
 
     const sourceChatId = userMessageAuthor ? undefined : agentRelaySource(item);
+    const agentForwarded = sourceChatId !== undefined;
+    const humanUser = !userMessageAuthor && !agentForwarded;
     const text = userMessageAuthor ? item.text : displayedUserMessageText(item);
     return (
-      <div className={cn("group flex min-w-0", userMessageAuthor ? "justify-start" : "justify-end")} data-forwarded-by-agent={sourceChatId !== undefined ? "true" : undefined}>
-        <div className={cn("relative flex min-w-0 max-w-[78%] flex-col gap-1.5", userMessageAuthor ? "items-start" : "items-end")}>
+      <div className={cn("group flex min-w-0", humanUser ? "justify-end" : "justify-start")} data-forwarded-by-agent={agentForwarded || undefined}>
+        <div className={cn("relative flex min-w-0 max-w-[78%] flex-col gap-1.5", humanUser ? "items-end" : "items-start")}>
           {userMessageAuthor ? <span className="px-1 text-xs text-muted-foreground" data-user-message-author>{userMessageAuthor}</span> : null}
           <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
           {imageAttachments.length ? <UserImageAttachments messageId={item.id} attachments={imageAttachments} /> : null}
           <UserSelectedTextAttachments attachments={otherAttachments} />
           {text || item.planMode || item.unityCaptureRequested ? (
             <div className={cn("min-w-0 max-w-full rounded-2xl px-4 py-2 text-chat-body text-foreground [&_.chat-markdown]:[overflow-wrap:anywhere]",
-              userMessageAuthor ? "bg-muted/70" : "bg-primary/[0.14] dark:bg-primary/20")} data-user-message-bubble data-chat-quote-content>
+              humanUser ? "bg-primary/[0.14] dark:bg-primary/20" : "bg-muted/70")}
+              data-user-message-bubble={humanUser || undefined} data-agent-relay-message={agentForwarded || undefined} data-chat-quote-content>
               <UserMessageText text={text} message={item} />
             </div>
           ) : null}
@@ -318,7 +345,7 @@ export function ConversationCard({
             </div>
           ) : null}
           <MessageActions
-            align={userMessageAuthor ? "left" : "right"}
+            align={humanUser ? "right" : "left"}
             createdAt={item.createdAt}
             metadata={deliveryMetadata}
             onCopy={onCopyItem ? () => onCopyItem({ ...item, text }) : undefined}
@@ -633,7 +660,7 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
   if (sourceChatId === undefined) return null;
   const title = sourceChatId && (lookupChatTitle?.(sourceChatId)?.trim() || sourceChatId);
   return (
-    <div className="flex w-full flex-wrap items-center justify-end gap-1.5 text-2xs text-muted-foreground/80" data-forwarded-agent-attribution>
+    <div className="flex w-full flex-wrap items-center gap-1.5 text-2xs text-muted-foreground/80" data-forwarded-agent-attribution>
       <span>{t("chat.forwardedByAgent")}</span>
       {sourceChatId && onOpenChatById ? (
         <button
@@ -658,19 +685,23 @@ function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor,
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
 } & Omit<RelayAttributionProps, "sourceChatId">) {
   const sourceChatId = agentRelaySource(message);
+  const agentForwarded = sourceChatId !== undefined;
   const text = displayedUserMessageText(message);
   const attachments = resolveAttachmentPayloadReferences(message.attachments || [], attachmentPayloads);
   const images = attachments.filter((attachment) => attachment.dataUrl && attachment.type.startsWith("image/"));
   const otherAttachments = attachments.filter((attachment) => !attachment.dataUrl || !attachment.type.startsWith("image/"));
   const files = otherAttachments.filter((attachment) => !isSelectedTextAttachment(attachment));
   return (
-    <div className="group flex min-w-0 justify-end" data-chat-steering-message={message.id} data-chat-nav-anchor={navigationAnchor} data-forwarded-by-agent={sourceChatId !== undefined ? "true" : undefined}>
-      <div className="relative flex min-w-0 max-w-[78%] flex-col items-end gap-1.5">
+    <div className={cn("group flex min-w-0", agentForwarded ? "justify-start" : "justify-end")}
+      data-chat-steering-message={message.id} data-chat-nav-anchor={navigationAnchor} data-forwarded-by-agent={agentForwarded || undefined}>
+      <div className={cn("relative flex min-w-0 max-w-[78%] flex-col gap-1.5", agentForwarded ? "items-start" : "items-end")}>
         <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
         {images.length ? <UserImageAttachments messageId={message.id} attachments={images} /> : null}
         <UserSelectedTextAttachments attachments={otherAttachments} />
         {text || message.planMode || message.unityCaptureRequested ? (
-          <div className="min-w-0 max-w-full rounded-2xl bg-primary/[0.14] px-4 py-2 text-chat-body text-foreground dark:bg-primary/20 [&_.chat-markdown]:[overflow-wrap:anywhere]" data-user-message-bubble data-chat-quote-content>
+          <div className={cn("min-w-0 max-w-full rounded-2xl px-4 py-2 text-chat-body text-foreground [&_.chat-markdown]:[overflow-wrap:anywhere]",
+            agentForwarded ? "bg-muted/70" : "bg-primary/[0.14] dark:bg-primary/20")}
+            data-user-message-bubble={!agentForwarded || undefined} data-agent-relay-message={agentForwarded || undefined} data-chat-quote-content>
             <UserMessageText text={text} message={message} />
           </div>
         ) : null}
@@ -679,7 +710,7 @@ function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor,
             <AttachmentStrip attachments={files} compact />
           </div>
         ) : null}
-        <MessageActions createdAt={message.createdAt} onCopy={sourceChatId !== undefined && onCopyItem
+        <MessageActions align={agentForwarded ? "left" : "right"} createdAt={message.createdAt} onCopy={agentForwarded && onCopyItem
           ? () => onCopyItem({ ...message, text }) : undefined} />
       </div>
     </div>

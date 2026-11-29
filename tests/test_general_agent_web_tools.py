@@ -194,7 +194,7 @@ def test_web_image_becomes_validated_native_pixels_without_download(content_type
     step = {"tool": "vrcforge_web_fetch", "actionId": "web-image", "status": "executed", "result": result}
     content = collect_tool_images([step], resource_reader=None, project_path="")
     request = bind_tool_images({"messages": [{"role": "system", "content": "state"}]}, content)
-    assert request["messages"][0]["content"][1]["image_url"]["url"] == "data:image/png;base64," + image["data"]
+    assert request["messages"][0]["runtimeTurnMedia"][0]["image_url"]["url"] == "data:image/png;base64," + image["data"]
     assert "input_image" in str(build_responses_input(request["messages"]))
     assert len(client.calls) == 1
 

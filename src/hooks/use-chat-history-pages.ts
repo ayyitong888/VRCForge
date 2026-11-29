@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchChatRecord } from "../lib/api";
 import { ApiError } from "../lib/api/http";
+import { normalizeGoalTriggerItems } from "../lib/chat-relay-presentation";
 import { isStoredChat } from "../lib/chat-thread";
 import type { ChatThread } from "../lib/chat-types";
 
@@ -53,7 +54,7 @@ export function useChatHistoryPages(
       const chat = result.chats[0];
       if (!isStoredChat(chat) || chat.id !== chatId) throw new Error("Chat history is unavailable.");
       setFailedKey("");
-      setPage({ key, chat, nextBefore: result.nextBefore });
+      setPage({ key, chat: { ...chat, items: normalizeGoalTriggerItems(chat.items) }, nextBefore: result.nextBefore });
     }).catch((cause) => {
       if (controller.signal.aborted) return;
       if (!confirmed.current) {
@@ -96,7 +97,7 @@ export function useChatHistoryPages(
         nextBefore: result.nextBefore,
         chat: {
           ...visible.chat,
-          items: [...older.items, ...visible.chat.items],
+          items: normalizeGoalTriggerItems([...older.items, ...visible.chat.items]),
           attachmentPayloads: { ...older.attachmentPayloads, ...visible.chat.attachmentPayloads },
         },
       });
@@ -107,7 +108,7 @@ export function useChatHistoryPages(
           const result = await fetchChatRecord(endpoint, chatId, sourceProjectPath, { signal: controller.signal });
           const latest = result.chats[0];
           if (!controller.signal.aborted && isStoredChat(latest)) {
-            setPage({ key, chat: latest, nextBefore: result.nextBefore });
+            setPage({ key, chat: { ...latest, items: normalizeGoalTriggerItems(latest.items) }, nextBefore: result.nextBefore });
             return false;
           }
         } catch (refreshCause) {

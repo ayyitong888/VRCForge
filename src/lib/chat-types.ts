@@ -157,6 +157,7 @@ export type ChatTimelineEvent = {
     tool?: string;
     phase?: string;
     messageId?: string;
+    authorRole?: "model" | "runtime";
     actionId?: string;
     pagination?: RuntimeToolPagination;
     captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;
@@ -165,8 +166,20 @@ export type ChatTimelineEvent = {
   };
 };
 
+type SystemTriggerItem = {
+  id: string;
+  type: "system_trigger";
+  text: string;
+  clientTurnId?: string;
+  createdAt?: string;
+};
+
+export type GoalTriggerItem = SystemTriggerItem & { source: "goal"; goalDeliveryId: string };
+
 export type ConversationItem =
   | { id: string; type: "user"; text: string; computerUse?: boolean; unityCaptureRequested?: boolean; goalDeliveryId?: string; planMode?: boolean; attachments?: ChatAttachment[]; queuedFrom?: boolean; composerQueued?: boolean; queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled"; clientTurnId?: string; queueEnvelope?: { planMode?: boolean; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; projectPath?: string; projectType?: ProjectType; sessionId?: string; laneId?: string; computerUseRequested?: boolean; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; queueId?: string; sequence?: number }; deliveryMode?: "queue_only" | "trigger_turn"; forwardedByAgent?: boolean; forwardedFrom?: { sourceChatId?: string; sourceClientTurnId?: string; sourceActionId?: string }; createdAt?: string }
+  | GoalTriggerItem
+  | SystemTriggerItem & { source: "subagent" }
   | { id: string; type: "question_answer"; questionId: string; originClientTurnId?: string; originTurnId?: string; askedAt?: string; header?: string; question?: string; selectedOptionId?: string; text: string; revision?: number; updatedAt?: string; attachments?: ChatAttachment[] }
   | RuntimeTurnLineage & { id: string; type: "streaming"; clientTurnId: string; sessionId?: string; turnId?: string; text: string; phase?: AgentRuntimePhase; stopRequested?: boolean; timeline?: ChatTimelineEvent[]; providerLastActivityAt?: string; providerResponding?: boolean; providerRetry?: { attempt: number; max: number; reason?: "connection" | "timeout" | "rate_limit" | "capacity"; statusCode?: number; terminal?: "NO_MORE_RETRY" }; providerLabel?: string; model?: string; createdAt?: string }
   | { id: string; type: "agent"; response: AgentRuntimeResponse; timeline?: ChatTimelineEvent[]; compactionRecovery?: CompactionRecoveryEntry[]; elapsedSeconds?: number; providerLabel?: string; model?: string; createdAt?: string; completedAt?: string }

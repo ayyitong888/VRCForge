@@ -17,6 +17,9 @@ __all__ = [
     "stream_response",
 ]
 
+RUNTIME_TURN_CARRIER = "[Runtime turn trigger — no human message]"
+RUNTIME_MEDIA_CARRIER = "[Runtime tool image — no human message]"
+
 
 @dataclass(frozen=True)
 class NativeResponse:
@@ -54,6 +57,11 @@ def build_responses_input(
         role = str(message.get("role") or "")
         if role == "system":
             result.append({"role": system_role, "content": _responses_content(message.get("content"))})
+            if media := message.get("runtimeTurnMedia"):
+                label = RUNTIME_MEDIA_CARRIER if message.get("runtimeToolMedia") else RUNTIME_TURN_CARRIER
+                result.append({"role": "user", "content": _responses_content([
+                    {"type": "text", "text": label}, *media,
+                ])})
             continue
         if role == "developer":
             result.append({"role": "developer", "content": _responses_content(message.get("content"))})

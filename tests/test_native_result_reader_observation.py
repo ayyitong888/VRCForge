@@ -82,7 +82,7 @@ def test_explicitly_required_reader_failure_still_blocks_completion():
     assert gated["nextStep"] == "tool_failed"
 
 
-@pytest.mark.parametrize("followup", ["next-page", "other-field", "other-result"])
+@pytest.mark.parametrize("followup", ["next-page", "other-field", "other-result", "direct-final"])
 def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
     def result_reference(request, call_id):
         receipt = next(message for message in request["messages"] if message.get("tool_call_id") == call_id)
@@ -103,7 +103,7 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
             "resultRef": reference, "source": "result", "jsonPointer": "/findings", "offset": 15, "limit": 15,
         }
         arguments = {key: value for key, value in cursor.items() if key != "source"}
-        if followup == "other-field":
+        if followup in {"other-field", "direct-final"}:
             arguments.update(jsonPointer="/warnings", offset=0)
         if followup == "other-result":
             arguments.update(resultRef=result_reference(request, "second-report"))
@@ -113,6 +113,8 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
     original = "The validation report is available.\n\nThe wardrobe scene was saved."
 
     def final(request):
+        if followup == "direct-final":
+            return {"role": "assistant", "content": original}
         finishing = finish(request)
         final_call = finishing["tool_calls"][0]
         if any(item.get("tool_call_id") == final_call["id"] for item in request["messages"]):
@@ -146,6 +148,12 @@ def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
         assert len(model.requests) == 4 and not reminders
         assert (last_page["offset"], last_page["returnedItems"], last_page["totalItems"]) == (15, 10, 25)
         assert first_page["sourceKey"] == last_page["sourceKey"]
+    elif followup == "direct-final":
+        assert not reminders
+        prefix = "Runtime pagination notice (data): "
+        notice, = [item for item in model.requests[-1]["messages"] if item["content"] and str(item["content"]).startswith(prefix)]
+        assert notice["role"] == "system" and notice["runtimeObservation"] is True
+        assert json.loads(notice["content"][len(prefix):])["nextRequest"]["arguments"]["offset"] == 15
     else:
         assert first_page["sourceKey"] != last_page["sourceKey"]
         assert len(reminders) == 1

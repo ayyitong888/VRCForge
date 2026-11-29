@@ -189,6 +189,9 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
         {
             event["textDelta"] = serde_json::Value::String(value.to_owned());
         }
+        if let Some(author_role) = runtime_delta.get("authorRole").and_then(|value| value.as_str()) {
+            event["authorRole"] = author_role.into();
+        }
         if let Some(value) = runtime_delta.get("phase").and_then(|value| value.as_str()) {
             if matches!(
                 value,
@@ -343,6 +346,12 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         && (kind != "assistant" || matches!(phase.as_str(), "commentary" | "final_answer"))
     {
         payload.insert("phase".to_string(), serde_json::Value::String(phase));
+    }
+    if kind == "assistant" {
+        let author_role = bounded_event_text(source.and_then(|item| item.get("authorRole")), 40);
+        if !author_role.is_empty() {
+            payload.insert("authorRole".to_string(), author_role.into());
+        }
     }
     let subagent_status =
         bounded_event_text(source.and_then(|item| item.get("subagentStatus")), 40);
@@ -1668,6 +1677,7 @@ mod tests {
         let sanitized = sanitize_backend_event(serde_json::json!({
             "type": "agentRuntimeDelta",
             "payload": {
+                "authorRole": "model",
                 "timelineEvent": {
                     "id": "timeline-assistant-1",
                     "sequence": 1,
@@ -1676,6 +1686,7 @@ mod tests {
                     "payload": {
                         "phase": "commentary",
                         "messageId": "public-message-1",
+                        "authorRole": "model",
                         "summary": "Reading the requested file.",
                         "private": "must-not-cross"
                     }
@@ -1685,10 +1696,22 @@ mod tests {
         .expect("assistant timeline event should be forwarded");
 
         let timeline = &sanitized["timelineEvent"]["payload"];
+        assert_eq!(sanitized["authorRole"], "model");
+        assert_eq!(timeline["authorRole"], "model");
         assert_eq!(timeline["phase"], "commentary");
         assert_eq!(timeline["messageId"], "public-message-1");
         assert_eq!(timeline["summary"], "Reading the requested file.");
         assert!(timeline.get("private").is_none());
+
+        let terminal = sanitize_backend_event(serde_json::json!({
+            "type": "agentRuntimeTurn", "payload": {
+                "schema": "vrcforge.runtime_turn_event.v1", "continuationSource": "foreground_completed",
+                "sessionId": "session", "turnId": "turn",
+                "plan": {}, "timeline": [{"id": "legacy-runtime", "timestamp": "2026-10-14T01:02:03Z",
+                    "sequence": 2, "kind": "assistant", "payload": {"authorRole": "runtime", "summary": "Host notice"}}]
+            }
+        })).unwrap();
+        assert_eq!(terminal["payload"]["timeline"][0]["payload"]["authorRole"], "runtime");
 
         let hidden_phase = sanitize_backend_event(serde_json::json!({
             "type": "agentRuntimeDelta",

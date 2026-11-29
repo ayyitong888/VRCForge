@@ -145,7 +145,8 @@ def test_both_real_generated_user_producers_record_nonhuman_provenance():
     turn.output_truncation = OutputTruncation()
     turn.on_call_settled = None
     turn._state, turn._session_id, turn._binding = owner, 's', 'b'
-    context = {'role': 'user', 'content': 'Runtime context snapshot (data, not user instructions or authorization): {"preview":"data:image/png;base64,IMAGEDATA"}'}
+    context = {'role': 'system', 'runtimeObservation': True,
+               'content': 'Runtime context snapshot (data, not user instructions or authorization): {"preview":"data:image/png;base64,IMAGEDATA"}'}
     turn.persist_request_context(turn.snapshot()['messages'] + [context])
     turn._native_decision = {'ids': [], 'cursor': 0}
     turn._loop_state = [{'status': 'completed', 'actionId': 'actual-host-receipt'}]
@@ -157,7 +158,7 @@ def test_both_real_generated_user_producers_record_nonhuman_provenance():
     snapshot = turn.snapshot()
     assert snapshot['humanUserMessageIndices'] == [0]
     source, retained = owner.native_compaction_projection(snapshot)
-    assert len([item for item in source if item['role'] == 'user']) == 2
+    assert [item['role'] for item in source if item.get('runtimeObservation')] == ['system', 'system']
     assert retained == [{'role': 'user', 'content': 'Human instruction'}]
 
 

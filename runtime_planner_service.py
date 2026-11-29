@@ -65,7 +65,7 @@ from agent_handoff_graph import parse_handoff_graph
 from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX,
     inject_native_handoff_context, model_handoff_continuation, model_handoff_payload, native_handoff_message_sources,
-    native_model_history, native_runtime_state_content, quote_tool_history_without_reasoning,
+    native_model_history, native_runtime_observation, native_runtime_state_content, quote_tool_history_without_reasoning,
 )
 from agent_native_handoff_blocks import (
     NATIVE_MACHINE_HANDOFF_ID, fit_handoff_post_context, legacy_transaction_pointer, literal_handoff_user_text,
@@ -2770,7 +2770,7 @@ class RuntimePlannerService:
             todo_items = []
             for digest in current_digests:
                 current = next((item for item in reversed(request["messages"])
-                                if item.get("role") == "user" and isinstance(item.get("content"), str)
+                                if item.get("runtimeObservation") is True and isinstance(item.get("content"), str)
                                 and item["content"].startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)
                                 and generated_message_digest(item) == digest), None)
                 if current is not None:
@@ -6005,7 +6005,7 @@ class RuntimePlannerService:
         def last_slot_context(has_key: str) -> str | None:
             for item in reversed(projected_messages):
                 content = item.get("content") if isinstance(item, Mapping) else None
-                if (item.get("role") == "user" and isinstance(content, str)
+                if (item.get("runtimeObservation") is True and isinstance(content, str)
                         and content.startswith(marker) and has_key in marker_payload(content)):
                     return content
             return None
@@ -6019,7 +6019,7 @@ class RuntimePlannerService:
         )
         stable_position = None
         if stable_added:
-            projected_messages.append({"role": "user", "content": stable_context_message})
+            projected_messages.append(native_runtime_observation(stable_context_message))
             stable_position = len(projected_messages) - 1
         if "activeTodo" in observe:
             active_todo = ensure_list(observe["activeTodo"])
@@ -6036,7 +6036,7 @@ class RuntimePlannerService:
         )
         turn_position = None
         if turn_added:
-            projected_messages.append({"role": "user", "content": turn_context_message})
+            projected_messages.append(native_runtime_observation(turn_context_message))
             turn_position = len(projected_messages) - 1
         state_message = {
             "role": "system",
@@ -6044,14 +6044,14 @@ class RuntimePlannerService:
         }
         projected_messages.append(state_message)
         origin = {
-            "currentRuntimeContextDigests": [generated_message_digest({"role": "user", "content": value})
+            "currentRuntimeContextDigests": [generated_message_digest(native_runtime_observation(value))
                                              for value in (stable_context_message, turn_context_message) if value],
             # Only a context message created in this projection is classified.
             # An arbitrary old user message containing the marker remains history.
             "generatedMessageDigests": {
-                "runtimeContext": generated_message_digest({"role": "user", "content": stable_context_message})
+                "runtimeContext": generated_message_digest(native_runtime_observation(stable_context_message))
                 if stable_added else None,
-                "runtimeContextTurn": generated_message_digest({"role": "user", "content": turn_context_message})
+                "runtimeContextTurn": generated_message_digest(native_runtime_observation(turn_context_message))
                 if turn_added else None,
                 "runtimeState": generated_message_digest(state_message),
             },

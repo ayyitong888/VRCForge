@@ -76,7 +76,7 @@ def test_retained_context_reaches_native_and_legacy_and_all_pages_restore_it():
     context_snapshots = [
         json.loads(item["content"].removeprefix(prefix))
         for item in native_messages[1:]
-        if item.get("role") == "user" and item.get("content", "").startswith(prefix)
+        if item.get("role") == "system" and item.get("content", "").startswith(prefix)
     ]
     assert context_snapshots == [{
         "runtimeContextTurn": "\nCurrent attachments:\n- note (text): " + LONG,

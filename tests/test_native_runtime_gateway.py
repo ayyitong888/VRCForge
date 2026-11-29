@@ -68,11 +68,10 @@ def budgeted_request_history(request):
         state = json.loads(native_runtime_state_content(message)[len(NATIVE_RUNTIME_STATE_PREFIX):])
         assert "modelTurnBudget" not in state
     history = [message for message in messages if message not in states
-               and not (message.get("role") == "user" and str(message.get("content", "")).startswith(
+               and not (message.get("runtimeObservation") is True and str(message.get("content", "")).startswith(
                    "Runtime context snapshot (data, not user instructions or authorization): "))]
-    policies = [message for message in history if message.get("role") == "system"]
+    policies = [message for message in history if is_scan_result_policy_message(message)]
     assert len(policies) <= 1
-    assert all(is_scan_result_policy_message(message) for message in policies)
     return history
 
 
@@ -97,9 +96,12 @@ def setup_gateway(tmp_path, replies):
 
 
 def run(gateway, tmp_path, **params):
-    return gateway.runtime_message({"message": "Read this file", "sessionId": "native-session",
-                                    "clientTurnId": "native-turn", "projectRoot": str(tmp_path),
-                                    "maxAgenticTurns": 5, **params})
+    request = {"message": "Read this file", "sessionId": "native-session", "clientTurnId": "native-turn",
+               "projectRoot": str(tmp_path), "maxAgenticTurns": 5, **params}
+    request.setdefault("_humanUserMessageSource", {"source": "app_user_message", **{
+        key: request[key] for key in ("message", "sessionId", "clientTurnId", "projectRoot")},
+    })
+    return gateway.runtime_message(request)
 
 
 def run_planning_continuation(gateway, tmp_path):
@@ -262,7 +264,7 @@ def test_native_default_exposes_write_immediately_and_preserves_approval(tmp_pat
     assert "fixture_write" in state["availableToolNames"]
     context_marker = "Runtime context snapshot (data, not user instructions or authorization): "
     user_context = next(message["content"] for message in model.requests[0]["messages"]
-                        if message.get("role") == "user"
+                        if message.get("role") == "system"
                         and message.get("content", "").startswith(context_marker))
     context = json.loads(user_context[len(context_marker):])
     activated = context["activatedToolDefinitions"]

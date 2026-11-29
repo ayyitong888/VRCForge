@@ -2,6 +2,8 @@ import asyncio
 import copy
 import json
 
+import pytest
+
 from channel_runtime_adapter import ChannelRuntimeAdapter
 
 
@@ -43,7 +45,8 @@ def test_legacy_compact_and_uncovered_history_remain_in_projection():
     ]
 
 
-def test_actual_relay_and_goal_transcript_sources_survive_channel_and_compaction(request):
+@pytest.mark.parametrize("system_trigger", [True, False])
+def test_actual_relay_and_goal_transcript_sources_survive_channel_and_compaction(request, system_trigger):
     from context_compaction import compact_context
     from test_agent_goal_store import AgentGoalStoreTests
     from test_cross_session_conversation_service import Harness, trusted_context
@@ -56,17 +59,20 @@ def test_actual_relay_and_goal_transcript_sources_survive_channel_and_compaction
     request.addfinalizer(goal_fixture.tearDown)
     _, delivery = goal_fixture.start_delivery(goal_fixture.make_store())
     goal_text = delivery["resumePrompt"]
+    goal_row = {"id": delivery["userItemId"], "type": "user", "text": goal_text}
+    if system_trigger:
+        goal_row.update(type="system_trigger", source="goal", goalDeliveryId=delivery["deliveryId"])
     items = [
         relay,
-        {"id": delivery["userItemId"], "type": "user", "text": goal_text},
+        goal_row,
         {"id": delivery["agentItemId"], "type": "agent",
          "response": {"goalDeliveryId": delivery["deliveryId"], "plan": {"reply": "Goal still in progress."}}},
         {"type": "question_answer", "text": "Use navy blue."},
     ]
     history = ChannelRuntimeAdapter._runtime_history(items)
     assert history == [
-        {"role": "user", "authorRole": "agent_relay", "text": relay["text"]},
-        {"role": "user", "authorRole": "goal", "text": goal_text},
+        {"role": "runtime", "authorRole": "agent_relay", "text": relay["text"]},
+        {"role": "runtime", "authorRole": "goal", "text": goal_text},
         {"role": "agent", "text": "Goal still in progress."},
         {"role": "user", "text": "Use navy blue."},
     ]
@@ -80,6 +86,7 @@ def test_actual_relay_and_goal_transcript_sources_survive_channel_and_compaction
         {"role": "user", "text": "Use navy blue."},
     ]
     assert result["recovery"]["sourceEntries"] == entries
+    assert harness.service()._history_before({"items": items}, "")[1] == history[1]
 
 
 def test_control_context_keeps_recovery_separate_from_compact_model_history():

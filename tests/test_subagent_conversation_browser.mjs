@@ -83,6 +83,7 @@ const second = [
   event(0, "tool_call", "Read package", { tool: inspectionTool, actionId: "inspect-package", status: "running" }),
   event(1, "tool_result", "Package inspected", { tool: inspectionTool, actionId: "inspect-package", status: "success" }),
   event(2, "assistant", "Full second-turn report.", { phase: "final_answer", status: "completed" }),
+  event(3, "assistant", "Private harness final summary", { phase: "final_answer", status: "done", authorRole: "runtime" }),
 ];
 tasks[1].result = { rawResult: { ...firstResult, clientTurnId: "second", turnId: "runtime-second", turn_id: "runtime-second",
   startedAt: "2026-10-28T10:01:00Z", completedAt: "2026-10-28T10:01:01Z",
@@ -242,8 +243,7 @@ try {
   assert.equal(await surface.locator("[data-subagent-parent-model]").innerText(), "Main conversation model: original-parent-model");
   assert.match(await surface.locator("[data-subagent-duration]").innerText(), /3s/);
   assert.equal(await surface.locator("[data-agent-turn-metadata]").count(), 0);
-  await surface.locator("header [data-subagent-copy-reply]").click();
-  assert.equal(await page.evaluate(() => window.copiedReply), "Recorded package summary.");
+  assert.equal(await surface.locator("header [data-subagent-copy-reply]").count(), 0, "tool-only summary has no model reply to copy");
   assert.equal(await surface.getByRole("button", {name: "Retry as new task", exact: true}).count(), 0);
   assert.equal(await surface.getByRole("button", {name: "Use as input", exact: true}).count(), 0);
   assert.equal(requests.some(request => request.turn === "fixed"), false);
@@ -279,9 +279,7 @@ try {
     assert.equal(await card.locator("[data-agent-turn-metadata]").count(), 0);
     assert.equal(await card.locator("[data-chat-message-actions]").count(), 1, "only the user's timestamp remains in the thread");
     assert.equal(await surface.locator("header [data-subagent-duration]").count(), 0, "elapsed appears once in the shared process disclosure");
-    assert.equal(await surface.locator("header [data-subagent-copy-reply]").count(), 1);
-    await surface.locator("header [data-subagent-copy-reply]").click();
-    assert.match(await page.evaluate(() => window.copiedReply), new RegExp(`${summary.unityPackageCount} Unity packages`));
+    assert.equal(await surface.locator("header [data-subagent-copy-reply]").count(), 0, "the structured inspection conclusion stays in its status area");
     await toggle.click();
     const activity = process.locator("[data-subagent-inspection-activity]");
     assert.equal(await activity.locator("[data-subagent-inspection-evidence]").count(), 0);
@@ -314,6 +312,12 @@ try {
   await surface.getByText("Full original report beyond page 200.",{exact:true}).waitFor();
   const latestReply = surface.getByText("Full second-turn report.",{exact:true});
   await latestReply.waitFor();
+  assert.equal(await surface.getByText("Private harness final summary", { exact: true }).count(), 0);
+  await surface.locator("header [data-subagent-copy-reply]").click();
+  assert.equal(await page.evaluate(() => window.copiedReply), "Full second-turn report.", "copy comes from the ledger's model answer");
+  const secondTask = surface.locator('[data-subagent-conversation-turn="second"] [data-subagent-user-message]');
+  assert.equal(await secondTask.getAttribute("data-subagent-task-source"), "subagent");
+  assert.equal(await secondTask.locator("[data-user-message-bubble]").count(), 0);
   assert.equal(await latestReply.evaluate(node => {
     const text = node.getBoundingClientRect();
     const scroll = node.closest('[data-vrcforge-subagent-conversation-scroll]').getBoundingClientRect();

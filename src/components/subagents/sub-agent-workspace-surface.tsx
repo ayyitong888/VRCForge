@@ -10,7 +10,7 @@ import { groupSubAgentThreads } from "../../lib/subagent-threads";
 import { Badge } from "../ui/badge";
 import { MessageCopyButton } from "../chat/message-copy-button";
 import { Button } from "../ui/button";
-import { SubAgentConversation, subAgentConversationCopyItem, subAgentConversationModel, type SubAgentTimelineCache } from "./sub-agent-conversation";
+import { SubAgentConversation, subAgentConversationModel, type SubAgentTimelineCache } from "./sub-agent-conversation";
 import { subAgentInspectionConclusion } from "./sub-agent-inspection-report";
 import { SubAgentMark } from "./sub-agent-panel";
 import { useConversationScroll } from "../../hooks/use-conversation-scroll";
@@ -35,20 +35,22 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
   const { t } = useTranslation();
   const [resumeQuestion, setResumeQuestion] = useState("");
   const [resumeSubmitting, setResumeSubmitting] = useState(false);
-  const [readModel, setReadModel] = useState<{ taskId: string; model: string }>();
-  const recordReadModel = useCallback((taskId: string, model: string) => setReadModel({ taskId, model }), []);
+  const [readTurn, setReadTurn] = useState<{ taskId: string; endpoint: string; model: string; copyItem?: ConversationItem }>();
+  const recordReadTurn = useCallback((taskId: string, dialogue: { model: string; copyItem?: ConversationItem }) => {
+    setReadTurn({ taskId, endpoint, ...dialogue });
+  }, [endpoint]);
   const threads = useMemo(() => groupSubAgentThreads(tasks), [tasks]);
   const activeThread = threads.find((thread) => thread.turns.some((turn) => turn.id === selected?.id));
   const activeTask = activeThread ? selected?.id === activeThread.task.id ? selected : activeThread.task : null;
-  const activeModel = activeTask && (subAgentConversationModel(activeTask)
-    || (readModel?.taskId === activeTask.id ? readModel.model : ""));
+  const currentRead = readTurn?.taskId === activeTask?.id && readTurn?.endpoint === endpoint ? readTurn : undefined;
+  const activeModel = activeTask && (subAgentConversationModel(activeTask) || currentRead?.model);
   const localExecution = activeTask?.handler && activeTask.handler !== "llm_readonly" && !activeTask.childSessionId;
   const executionLabel = activeModel || t(localExecution ? "subagent.modelNotUsed"
     : activeTask && isActiveSubAgentStatus(activeTask.status) ? "subagent.modelPending" : "subagent.modelNotRecorded");
   const end = Date.parse(activeTask?.stoppedAt || "");
   const elapsed = activeTask && !activeTask.childSessionId && !subAgentInspectionConclusion(activeTask, t) && Number.isFinite(end)
     ? elapsedSecondsSince(activeTask.startedAt, end) : undefined;
-  const copyItem = useMemo(() => activeTask && onCopyItem ? subAgentConversationCopyItem(activeTask, t) : undefined, [activeTask, onCopyItem, t]);
+  const copyItem = currentRead?.copyItem;
   const conversationEndRef = useRef<HTMLDivElement>(null);
   const { onScroll } = useConversationScroll({ chatKey: activeThread?.id || "", endRef: conversationEndRef });
   const canCancel = activeTask ? canCancelSubAgentTask(activeTask) : false;
@@ -104,7 +106,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
         <div className="app-scrollbar min-h-0 flex-1 overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6" data-vrcforge-subagent-conversation-scroll data-chat-history-scroll onScroll={(event) => onScroll(event.currentTarget)}>
           <div className="mx-auto max-w-3xl space-y-6">
           <SubAgentConversation key={activeThread.id} endpoint={endpoint} developerOptionsEnabled={developerOptionsEnabled} onCopyItem={onCopyItem} onOpenChatById={onOpenChatById}
-            timelineCache={timelineCache} modelTaskId={activeTask.id} onModelChange={recordReadModel}
+            timelineCache={timelineCache} selectedTaskId={activeTask.id} onTurnRead={recordReadTurn}
             turns={activeThread.turns.map((turn) => turn.id === activeTask.id ? activeTask : turn)} />
           <div ref={conversationEndRef} />
           </div>

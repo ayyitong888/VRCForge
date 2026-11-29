@@ -55,6 +55,8 @@ def classify_history(entry: Mapping[str, object]) -> RuntimeInputSource:
             return source
     if entry.get("forwardedByAgent") is True or isinstance(entry.get("forwardedFrom"), Mapping):
         return RuntimeInputSource.AGENT_RELAY
+    if str(entry.get("clientTurnId") or "").startswith(AGENT_RELAY_INPUT_PREFIX):
+        return RuntimeInputSource.AGENT_RELAY
     if entry.get("goalDeliveryId"):
         return RuntimeInputSource.GOAL
     return RuntimeInputSource.USER if entry.get("role") == "user" else RuntimeInputSource.RUNTIME
@@ -69,6 +71,18 @@ def legacy_goal_input_ids(items: Sequence[object]) -> set[str]:
         and isinstance(response := item.get("response"), Mapping)
         and isinstance(delivery_id := response.get("goalDeliveryId"), str) and delivery_id
     }
+
+
+def chat_input_source(item: Mapping[str, object], goal_input_ids: set[str] | None = None) -> RuntimeInputSource:
+    """Use stored delivery identity for both current and older chat rows."""
+    if item.get("type") == "system_trigger":
+        return RuntimeInputSource.GOAL if item.get("source") == "goal" else RuntimeInputSource.RUNTIME
+    item_id = str(item.get("id") or "")
+    if item_id.startswith(f"user-{AGENT_RELAY_INPUT_PREFIX}"):
+        return RuntimeInputSource.AGENT_RELAY
+    if (goal_input_ids and item_id in goal_input_ids) or item_id.startswith("goal-user-goal_delivery_"):
+        return RuntimeInputSource.GOAL
+    return classify_history({**item, "role": "user"})
 
 
 def resolve_turn_source(*, child: bool, child_source: str, goal_delivery_id: str, client_turn_id: str,

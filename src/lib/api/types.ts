@@ -792,6 +792,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       tool?: string;
       phase?: string;
       messageId?: string;
+      authorRole?: "model" | "runtime";
       actionId?: string;
       pagination?: RuntimeToolPagination;
       captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;
@@ -805,6 +806,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     tool?: string;
     actionId?: string;
     summary?: string;
+    authorRole?: "model" | "runtime";
     status?: string;
     result?: unknown;
     provider?: string;

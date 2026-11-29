@@ -8,7 +8,8 @@ const bundle = await build({
     import React from "react";
     import { renderToStaticMarkup } from "react-dom/server";
     import { ConversationCard } from "./src/components/chat/conversation-card";
-    import { SubAgentConversation } from "./src/components/subagents/sub-agent-conversation";
+    import { SubAgentConversation, subAgentConversationCopyItem } from "./src/components/subagents/sub-agent-conversation";
+    import { conversationItemText } from "./src/lib/conversation-utils";
     import { mergeConversationTimelineItems, projectRuntimeResponseForDisplay } from "./src/lib/chat-timeline-presentation";
     const plan = { planner: "llm", reply: "", summary: "", nextStep: "waiting_for_tool", reason: "sub_agent_pending" };
     const card = (nextPlan) => renderToStaticMarkup(<ConversationCard item={{
@@ -88,9 +89,28 @@ const bundle = await build({
       result: { finalReport: legacyProtocolJson, rawResult: {
         sessionId: "empty-session", clientTurnId: "legacy-empty", turnId: "empty-run",
         plan: { ...plan, nextStep: "paused", reply: legacyProtocolJson, summary: legacyProtocolJson },
-        timeline: [event(1, "final_answer", "paused", legacyProtocolJson)],
+        timeline: [{ ...event(1, "final_answer", "paused", legacyProtocolJson), id: "legacy-empty:paused-report" }],
       } },
     }]} />);
+    const literalJson = '{"finalReport":"user requested JSON"}';
+    const oldChild = { id: "legacy-model", childSessionId: "legacy-session", status: "completed",
+      task: "Task from omitted legacy source", result: { finalReport: "Owned runtime metadata", rawResult: {
+        sessionId: "legacy-session", clientTurnId: "legacy-model", turnId: "legacy-run",
+        plan: { ...plan, reply: "Owned runtime metadata", nextStep: "done" },
+        timeline: [event(1, "final_answer", "done", literalJson)],
+      } },
+    };
+    export const childWithLegacyModelWords = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[oldChild]} />);
+    export const copiedChildModel = conversationItemText(subAgentConversationCopyItem(oldChild, key => key), key => key);
+    export const noChildModelToCopy = subAgentConversationCopyItem({ ...oldChild,
+      result: { finalReport: "Not model words" } }, key => key);
+    export const actualHumanChild = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{ ...oldChild, taskSource: "user" }]} />);
+    export const activityMissingTaskId = renderToStaticMarkup(<ConversationCard sharedProcess={{ open: true }} item={{
+      id: "parent", type: "agent", response: { plan, timeline: [{
+        id: "child-activity", sequence: 1, timestamp: "2026-01-01T00:00:00Z", kind: "subagent",
+        payload: { label: "Child activity label", status: "completed", summary: "**Private child diagnostic**" },
+      }] },
+    }} />);
   ` },
   bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
   external: ["react", "react-dom/server", "react/jsx-runtime", "i18next", "react-i18next"],
@@ -100,7 +120,8 @@ const compiled = new Module(filename);
 compiled.paths = Module._nodeModulePaths(process.cwd());
 compiled._compile(bundle.outputFiles[0].text, filename);
 const { childWait, shellWait, humanWait, paused, legacyBudget, restoredQuestion,
-  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply, legacyEmptyPaused, pendingVerificationChild } = compiled.exports;
+  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply, legacyEmptyPaused, pendingVerificationChild,
+  childWithLegacyModelWords, copiedChildModel, noChildModelToCopy, actualHumanChild, activityMissingTaskId } = compiled.exports;
 for (const {card, events} of shellWait) {
   assert.doesNotMatch(card, /internal process polling instruction|internal shell summary/);
   assert.deepEqual(events.map(e => e.payload.summary), ["Waiting for Unity to reload."]);
@@ -136,11 +157,20 @@ for (const card of [typedChildWithReply, typedChildWithoutReply]) {
 }
 assert.doesNotMatch(typedPauseWithoutReply, /data-chat-quote-content/);
 assert.equal(typedChildWithoutReply.match(/data-chat-quote-content="true"/g)?.length, 1, "only the child prompt has a message body");
-assert.match(typedChildWithoutReply, /data-user-message-bubble="true" data-chat-quote-content="true"/);
+assert.match(typedChildWithoutReply, /data-subagent-task-source="subagent"/);
+assert.doesNotMatch(typedChildWithoutReply, /data-user-message-bubble/);
 assert.match(legacyEmptyPaused, /data-subagent-paused-report/);
 assert.doesNotMatch(legacyEmptyPaused, /Protocol JSON field|partialEvidence|jsonPointer|\/hidden/);
 assert.match(pendingVerificationChild, /data-chat-quote-content="true"[^>]*><div[^>]*data-testid="chat-markdown-agent"[^>]*><p[^>]*>The child model completed the inspection/);
 assert.match(pendingVerificationChild, /data-vrcforge-terminal-status="tool_observation_unavailable" role="status"/);
 assert.match(pendingVerificationChild, /jobId: child-sample/);
 assert.doesNotMatch(pendingVerificationChild, /host words/);
+assert.match(childWithLegacyModelWords, /data-subagent-task-source="subagent"[\s\S]*?Task from omitted legacy source/);
+assert.doesNotMatch(childWithLegacyModelWords, /data-user-message-bubble/);
+assert.match(childWithLegacyModelWords, /data-testid="chat-markdown-agent"[\s\S]*?user requested JSON/);
+assert.equal(copiedChildModel, '{"finalReport":"user requested JSON"}');
+assert.equal(noChildModelToCopy, undefined);
+assert.match(actualHumanChild, /data-subagent-task-source="user"[\s\S]*?data-user-message-bubble/);
+assert.match(activityMissingTaskId, /Child activity label/);
+assert.doesNotMatch(activityMissingTaskId, /Private child diagnostic/);
 console.log("sub-agent waits and paused report: ok");

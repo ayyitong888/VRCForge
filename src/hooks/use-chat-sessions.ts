@@ -6,6 +6,7 @@ import { ApiError } from "../lib/api/http";
 import type { ProjectRecycleResult } from "../lib/api/project";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "../lib/app-view";
 import { DEVELOPER_OPTIONS_ENABLED_KEY } from "../lib/app-preferences";
+import { normalizeGoalTriggerItems } from "../lib/chat-relay-presentation";
 import { normalizeAttachmentPayloadVault, normalizeCompactedAttachmentReferences } from "../lib/attachment-payloads";
 import {
   applyRevisionedChatUpdate,
@@ -1429,7 +1430,7 @@ function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] 
       contextUsageCache: normalizeChatContextUsage(chat.contextUsageCache),
       attachmentPayloads: normalizeAttachmentPayloadVault(chat.attachmentPayloads),
       compactedAttachmentRefs: normalizeCompactedAttachmentReferences(chat.compactedAttachmentRefs),
-      items: stripTransientConversationItems(chat.items),
+      items: normalizeGoalTriggerItems(stripTransientConversationItems(chat.items)),
     };
     const cached = cacheChatContextUsageFast(cacheChatTimestampsFast(normalized));
     shouldPersist = shouldPersist

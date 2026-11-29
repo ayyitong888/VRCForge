@@ -21,7 +21,9 @@ const { outputFiles: [bundle] } = await build({
         setActiveProjectPath:noop,setActiveView:noop,setError:noop,expandProjectGroup:noop,initialChatState:initial});
       window.sessions=sessions;
       return <>{sessions.sidebarChats.map(chat=><button key={chat.id} onClick={()=>sessions.openChat(chat)}>{chat.title}</button>)}
-        <main>{sessions.displayChat?.items.map(item=><ConversationCard key={item.id} item={item}/>)}</main></>;
+        <main data-loaded-item-count={sessions.displayChat?.items.length}>
+          {sessions.displayChat?.items.map(item=><ConversationCard key={item.id} item={item}/>)}
+        </main></>;
     }
     void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<Fixture/>));
   ` }, bundle: true, write: false, format: "esm", jsx: "automatic",
@@ -33,7 +35,10 @@ const now = "2026-11-29T06:00:00Z";
 function storedChat(id, title, items) {
   return { id, title, items, sessionId: id, createdAt: now, updatedAt: now, projectPath: "", projectType: "general" };
 }
+const currentGoal = { id: "goal-user-current", type: "system_trigger", source: "goal", goalDeliveryId: "current",
+  clientTurnId: "goal-turn-current", text: "Resume goal: Current\nContext: scheduling context" };
 const paused = storedChat("paused", "Pause chat", [
+  { id: "goal-user-goal_delivery_archived", type: "user", text: "Resume goal: Archived\nContext: old scheduling context" },
   { id: "empty-pause", type: "agent", response: { plan: {
     planner: "llm", shellNeeded: false, nextStep: "paused", reply: "", summary: "", pauseStatus,
   } } },
@@ -45,10 +50,11 @@ const paused = storedChat("paused", "Pause chat", [
       pollTarget: { tool: "read_status", arguments: { jobId: "retained-job" } } },
   } } },
 ]);
-const other = storedChat("other", "Other chat", [{ id: "ordinary", type: "user", text: "Another conversation" }]);
+const other = storedChat("other", "Other chat", [{ id: "ordinary", type: "user", text: "Resume goal: typed by a human" }]);
 const chats = [paused, other];
 const source = { storeId: "chat.app", scope: "app", exists: true, digest: "a".repeat(64), status: "ok" };
 const reads = [];
+let includeCurrentGoal = false;
 const server = createServer((request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   if (url.pathname === "/fixture.js") {
@@ -60,8 +66,9 @@ const server = createServer((request, response) => {
       response.end(JSON.stringify({ ok: true, sources: [source], recoveries: [], writeBlocked: false, pendingChatIds: [],
         entries: chats.map(({ items, ...metadata }) => ({ ...metadata, sourceProjectPath: "", sourceStoreId: source.storeId })) }));
     } else {
-      const chat = chats.find(item => item.id === url.searchParams.get("chatId"));
-      if (!chat) { response.writeHead(404).end(); return; }
+      const stored = chats.find(item => item.id === url.searchParams.get("chatId"));
+      if (!stored) { response.writeHead(404).end(); return; }
+      const chat = stored === paused && includeCurrentGoal ? { ...stored, items: [currentGoal, ...stored.items] } : stored;
       reads.push(chat.id);
       response.end(JSON.stringify({ ok: true, chats: [chat], hasOlder: false, nextBefore: null, sourceRevision: source,
         chatDigests: { [chat.id]: createHash("sha256").update(JSON.stringify(chat)).digest("hex") },
@@ -78,6 +85,14 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 let browser;
 async function openPaused(page) {
   await page.getByRole("button", { name: "Pause chat" }).click();
+  const expectedItemCount = paused.items.length + Number(includeCurrentGoal);
+  await page.locator(`main[data-loaded-item-count="${expectedItemCount}"]`).waitFor();
+  assert.equal(await page.locator("main [data-user-message-bubble]").count(), 0, "background Goal is not authored by a human");
+  if (includeCurrentGoal) {
+    await page.locator('main [data-chat-system-trigger="goal"][data-goal-delivery-id="current"][role="status"]').waitFor();
+  }
+  await page.locator('main [data-chat-system-trigger="goal"][data-goal-delivery-id="goal_delivery_archived"][role="status"]').waitFor();
+  assert.doesNotMatch(await page.locator("main").textContent(), /scheduling context/);
   const pause = page.locator("main [data-agent-model-turn-budget-paused][role=status]");
   await pause.waitFor();
   assert.match(await pause.innerText(), /limit \(3\).*continue/i);
@@ -94,13 +109,14 @@ try {
   await page.goto(origin);
   await openPaused(page);
   await page.getByRole("button", { name: "Other chat" }).click();
-  await page.getByText("Another conversation").waitFor();
+  await page.locator("main [data-user-message-bubble]").getByText("Resume goal: typed by a human").waitFor();
   assert.equal(await page.locator("[data-agent-model-turn-budget-paused]").count(), 0);
   await openPaused(page);
+  includeCurrentGoal = true;
   await page.reload();
   await openPaused(page);
   assert.ok(reads.filter(id => id === paused.id).length >= 2, "reload fetched a new chat snapshot");
-  console.log("pause state and model reply beside both terminal channels survive switching and cold reload");
+  console.log("Goal authorship and terminal channels survive switching and cold reload");
 } finally {
   await browser?.close();
   server.closeAllConnections();

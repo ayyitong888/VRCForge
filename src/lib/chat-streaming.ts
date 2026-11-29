@@ -9,6 +9,7 @@ export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
   clientTurnId?: string;
   startedAt?: string;
   textDelta?: string;
+  authorRole?: ChatTimelineEvent["payload"]["authorRole"];
   phase?: string;
   timelineEvent?: unknown;
   activity?: boolean;
@@ -126,6 +127,10 @@ export function normalizeTimelineCaptures(value: unknown): NonNullable<ChatTimel
   });
 }
 
+export function normalizeTimelineAuthorRole(value: unknown): ChatTimelineEvent["payload"]["authorRole"] {
+  return value === "model" || value === "runtime" ? value : undefined;
+}
+
 /** Accept only the server's bounded, non-CoT timeline projection. */
 export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimelineEvent | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -141,6 +146,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
     : {};
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
   const messageId = boundedTimelineText(rawPayload.messageId, 180);
+  const authorRole = normalizeTimelineAuthorRole(rawPayload.authorRole);
   const phase = boundedTimelineText(rawPayload.phase, 80);
   const summary = kind === "assistant" && typeof rawPayload.summary === "string"
     ? rawPayload.summary
@@ -159,6 +165,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
       ...(boundedTimelineText(rawPayload.tool, 160) ? { tool: boundedTimelineText(rawPayload.tool, 160) } : {}),
       ...(phase ? { phase } : {}),
       ...(messageId ? { messageId } : {}),
+      ...(authorRole ? { authorRole } : {}),
       ...(boundedTimelineText(rawPayload.actionId, 96) ? { actionId: boundedTimelineText(rawPayload.actionId, 96) } : {}),
       ...(pagination ? { pagination } : {}),
       ...(captures.length ? { captures } : {}),
@@ -220,15 +227,23 @@ export function applyAgentRuntimeDeltaToStreamingItem(
   if (item.stopRequested) return item;
   const phase = normalizeAgentRuntimePhase(delta.phase);
   const timelineEvent = normalizeAgentRuntimeTimelineEvent(delta.timelineEvent);
+  if (timelineEvent?.kind === "assistant" && delta.authorRole && !timelineEvent.payload.authorRole) {
+    timelineEvent.payload.authorRole = delta.authorRole;
+  }
   const timeline = [...(item.timeline || [])];
   if (timelineEvent) {
     const existing = timeline.findIndex((event) => event.id === timelineEvent.id);
-    if (existing >= 0) timeline[existing] = timelineEvent;
+    if (existing >= 0) {
+      const previousAuthor = timeline[existing].payload.authorRole;
+      if (previousAuthor && !timelineEvent.payload.authorRole) timelineEvent.payload.authorRole = previousAuthor;
+      timeline[existing] = timelineEvent;
+    }
     else timeline.push(timelineEvent);
     timeline.sort((left, right) => left.sequence - right.sequence
       || left.timestamp.localeCompare(right.timestamp)
       || left.id.localeCompare(right.id));
   }
+  const textDelta = delta.authorRole === "runtime" || timelineEvent?.payload.authorRole === "runtime" ? "" : delta.textDelta || "";
   if (phase && item.phase !== phase) {
     const sequence = timeline.reduce((max, event) => Math.max(max, event.sequence), -1) + 1;
     timeline.push({
@@ -249,19 +264,19 @@ export function applyAgentRuntimeDeltaToStreamingItem(
       ? safeProviderActivity || enteringProviderCall
         ? nowIso
         : item.providerLastActivityAt
-      : phase || delta.textDelta
+      : phase || textDelta
         ? undefined
         : item.providerLastActivityAt;
   return {
     ...item,
     ...runtimeTurnLineage(delta),
     text: phase === "waiting_for_model" && item.phase !== "waiting_for_model"
-      ? (delta.textDelta || "")
-      : `${item.text}${delta.textDelta || ""}`,
-    phase: phase || (delta.textDelta ? "receiving_response" : item.phase),
+      ? textDelta
+      : `${item.text}${textDelta}`,
+    phase: phase || (textDelta ? "receiving_response" : item.phase),
     timeline,
     providerLastActivityAt,
-    providerResponding: effectivePhase === "waiting_for_model" && !executionEvent && !delta.providerRetry && !delta.textDelta
+    providerResponding: effectivePhase === "waiting_for_model" && !executionEvent && !delta.providerRetry && !textDelta
       && (delta.activity === true || (!phase && item.providerResponding)),
     providerRetry: delta.providerRetry || (delta.activity === true || (phase && phase !== "waiting_for_model") ? undefined : item.providerRetry),
   };
@@ -306,7 +321,8 @@ export function finalizeCancelledStreamingTurn(
       plan: {
         summary: options.cancelledText,
         reply: partialDialogue,
-        ...(partialDialogue && !timeline.some(event => event.kind === "assistant" && event.payload.summary === partialDialogue)
+        ...(partialDialogue && !timeline.some(event => event.kind === "assistant"
+          && event.payload.authorRole !== "runtime" && event.payload.summary === partialDialogue)
           ? { publicMessages: [{ id: `streamed-${item.clientTurnId}`, text: partialDialogue, phase: "final_answer" as const }] }
           : {}),
         planner: "runtime",

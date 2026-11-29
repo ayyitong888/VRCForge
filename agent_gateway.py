@@ -7053,6 +7053,7 @@ class AgentGateway:
             subagent_status: str = "",
             action_id: str = "",
             message_id: str = "",
+            author_role: str = "",
             capture_result: object = None,
             timing: dict[str, Any] | None = None,
             call_trace: dict[str, Any] | None = None,
@@ -7070,6 +7071,7 @@ class AgentGateway:
                 ("subagentStatus", subagent_status, 40),
                 ("actionId", action_id, 96),
                 ("messageId", message_id, 180),
+                ("authorRole", author_role, 40),
             ):
                 if kind == "assistant" and key == "summary":
                     bounded = str(value or "")
@@ -7165,7 +7167,7 @@ class AgentGateway:
                 append_timeline_event(
                     "assistant", label="Assistant", summary=item["text"],
                     status="progress" if phase == "commentary" else final_status,
-                    phase=phase, message_id=item["id"],
+                    phase=phase, message_id=item["id"], author_role="model",
                 )
                 published_model_ids.add(item["id"])
 

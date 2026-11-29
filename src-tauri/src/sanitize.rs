@@ -364,7 +364,7 @@ fn validated_plain_chat_text_path(
         let item = value.pointer(&item_path)?.as_object()?;
         let item_type = item.get("type")?.as_str()?;
         let valid = if parts[5] == "text" {
-            matches!(item_type, "user" | "streaming" | "error" | "compact" | "question_answer")
+            matches!(item_type, "user" | "system_trigger" | "streaming" | "error" | "compact" | "question_answer")
         } else {
             item_type == "compact"
         };
@@ -543,6 +543,23 @@ mod chat_snapshot_sanitizer_tests {
             {"type": "agent", "response": {"plan": plan}}
         ]}]}));
         assert_eq!(actual["chats"][0]["items"][0]["response"]["plan"], plan);
+    }
+
+    #[test]
+    fn chat_snapshot_keeps_goal_and_message_authorship() {
+        let trigger = json!({"id": "goal-user-delivery", "type": "system_trigger", "source": "goal",
+            "goalDeliveryId": "delivery", "text": "Resume goal: Review\nContext: api_key=local-fixture"});
+        let timeline = json!([
+            {"kind": "assistant", "payload": {"authorRole": "model", "summary": "Original response"}},
+            {"kind": "assistant", "payload": {"authorRole": "runtime", "summary": "Historical status"}}
+        ]);
+        let actual = sanitize_chat_snapshot_response(json!({
+            "_validatedChatTextPaths": ["/chats/0/items/0/text"],
+            "chats": [{"items": [trigger, {"type": "agent", "timeline": timeline}]}]
+        }));
+        let items = &actual["chats"][0]["items"];
+        assert_eq!(items[0], trigger);
+        assert_eq!(items[1]["timeline"], timeline);
     }
 
     #[test]

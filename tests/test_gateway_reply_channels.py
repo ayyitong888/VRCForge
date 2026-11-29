@@ -63,6 +63,7 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
     finals = [event["payload"] for event in result["timeline"] if event["kind"] == "assistant"
               and event["payload"].get("phase") == "final_answer"]
     assert finals[-1]["summary"] == REPORT and finals[-1]["messageId"], terminal
+    assert finals[-1]["authorRole"] == "model"
     assert sum(final["summary"] == REPORT for final in finals) == 1
     saved = gateway.get_runtime_session("native-session", client_turn_id="native-turn")["response"]["plan"]
     assert saved["reply"] == REPORT

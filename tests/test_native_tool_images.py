@@ -302,7 +302,10 @@ def test_binds_idempotently_before_final_system_without_mutating_history_or_side
     assert bound["messages"][-1] == original_messages[-1]
     assert bound.get("_diagnosticComposition") == original.get("_diagnosticComposition")
     assert bound.get("_diagnosticOrigin") == original.get("_diagnosticOrigin")
-    assert bound["messages"][1]["content"][1]["type"] == "image_url"
+    observation = bound["messages"][1]
+    assert observation["role"] == "system" and observation["runtimeToolMedia"] is True
+    assert "VRCForge tool image observation" in observation["content"]
+    assert observation["runtimeTurnMedia"][0]["type"] == "image_url"
     assert "data:image/png;base64" not in json.dumps(original)
     cleared = bind_tool_images(bound, [])
     assert len(cleared["messages"]) == 2
@@ -330,7 +333,7 @@ def test_missing_or_wrong_image_hash_still_reaches_provider_as_image():
     }):
         content = collect_tool_images([_successful_step("capture", {"content": [item]})], None, "D:/Project")
         request = bind_tool_images({"messages": [{"role": "user", "content": "inspect"}]}, content)
-        provider_content = request["messages"][-1]["content"]
-        assert provider_content[-1]["type"] == "image_url"
-        assert provider_content[-1]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-        assert "sha256" not in provider_content[0]["text"]
+        observation = request["messages"][-1]
+        assert observation["runtimeTurnMedia"][0]["type"] == "image_url"
+        assert observation["runtimeTurnMedia"][0]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        assert "sha256" not in observation["content"]

@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from agent_runtime_followup_queue import AGENT_RELAY_INPUT_PREFIX
-from agent_runtime_input import RuntimeInputSource, classify_history, legacy_goal_input_ids
+from agent_runtime_input import RuntimeInputSource, chat_input_source, legacy_goal_input_ids
 from background_goal_runtime import classify_runtime_plan_outcome
 
 MAX_CROSS_SESSION_AGENTIC_TURNS = 25
@@ -199,6 +199,7 @@ class CrossSessionConversationService:
                 wait_seconds = 0
             return self._read_followup(host, chat_id, target, client_turn_id, wait_seconds, text_offset or 0)
         items = target.get("items") if isinstance(target.get("items"), list) else []
+        goal_input_ids = legacy_goal_input_ids(items)
         try:
             offset = max(0, int(params.get("offset", 0)))
         except (TypeError, ValueError):
@@ -213,7 +214,7 @@ class CrossSessionConversationService:
         total = 0
         for item in items:
             start = (text_offset or 0) if total == offset else 0
-            message = self._public_message(item, text_offset=start)
+            message = self._public_message(item, text_offset=start, goal_input_ids=goal_input_ids)
             if message is None:
                 continue
             if offset <= total < offset + limit:
@@ -664,12 +665,13 @@ class CrossSessionConversationService:
             return MAX_CROSS_SESSION_AGENTIC_TURNS
 
     @classmethod
-    def _public_message(cls, item: Any, *, text_offset: int = 0) -> dict[str, Any] | None:
+    def _public_message(cls, item: Any, *, text_offset: int = 0,
+                        goal_input_ids: set[str] | None = None) -> dict[str, Any] | None:
         if not isinstance(item, Mapping):
             return None
         item_type = str(item.get("type") or "")
-        if item_type in {"user", "question_answer"}:
-            role = "agent_relay" if item.get("forwardedByAgent") is True or isinstance(item.get("forwardedFrom"), Mapping) else "user"
+        if item_type in {"user", "system_trigger", "question_answer"}:
+            role = chat_input_source(item, goal_input_ids).value
             text = item.get("text")
             if item_type == "question_answer" and str(item.get("question") or "").strip():
                 text = f"Question: {str(item.get('question')).strip()}\nAnswer: {str(text or '').strip()}"
@@ -733,30 +735,20 @@ class CrossSessionConversationService:
         for item in items:
             if isinstance(item, Mapping) and item.get("type") == "user" and item.get("clientTurnId") == client_turn_id:
                 break
-            public = cls._public_message(item)
+            public = cls._public_message(item, goal_input_ids=goal_input_ids)
             if public:
-                # The runtime history transport accepts user/agent roles. Keep
-                # relay provenance separate from that transport role; public
-                # readers and memory extraction must never call it user-authored.
                 if public["role"] == "agent_relay":
                     source = public.get("forwardedFrom", {})
                     text = public["text"]
                     if item.get("deliveryMode") == "queue_only":
                         text = cls._note_with_source(text, source.get("sourceChatId"))
-                    history.append({"role": "user", "text": text,
+                    history.append({"role": "runtime", "text": text,
                                     "authorRole": "agent_relay", "forwardedFrom": source,
                                     "clientTurnId": str(item.get("clientTurnId") or "")})
+                elif public["role"] in {RuntimeInputSource.GOAL, RuntimeInputSource.RUNTIME}:
+                    history.append({"role": "runtime", "text": public["text"], "authorRole": public["role"]})
                 else:
-                    entry = {"role": public["role"], "text": public["text"]}
-                    if public["role"] == "user" and item.get("type") == "user":
-                        source = classify_history({
-                            "role": "user",
-                            "goalDeliveryId": item.get("goalDeliveryId")
-                            or (isinstance(item.get("id"), str) and item["id"] in goal_input_ids),
-                        })
-                        if source is RuntimeInputSource.GOAL:
-                            entry["authorRole"] = source.value
-                    history.append(entry)
+                    history.append({"role": public["role"], "text": public["text"]})
         return history
 
     def _run(self) -> None:

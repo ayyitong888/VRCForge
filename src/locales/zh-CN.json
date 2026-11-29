@@ -1068,6 +1068,7 @@
     "contextUsageCached": "缓存上下文：{{value}}",
     "deletePermanentlyFailed": "删除聊天失败，已恢复聊天。",
     "deletePermanentlyPartialSuccess": "聊天已删除，但这次任务的部分记录还没清理完。",
+    "backgroundGoalResumed": "后台目标已续跑",
     "forwardedByAgent": "来自另一对话的 Agent",
     "openSourceConversation": "打开来源对话",
     "openConversation": "打开对话",

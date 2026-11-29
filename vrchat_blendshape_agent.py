@@ -25,6 +25,7 @@ from provider_protocol_negotiation import (
     ProviderProtocolCandidate,
 )
 from provider_protocol_runtime import execute_provider_protocol_negotiation
+from responses_native_protocol import RUNTIME_MEDIA_CARRIER, RUNTIME_TURN_CARRIER
 from provider_runtime_adapters import (
     DeepSeekResponsesAdapter,
     OpenAIResponsesAdapter,
@@ -221,9 +222,39 @@ def _native_inline_image(part: Mapping[str, Any]) -> tuple[str, str] | None:
     return None
 
 
+def _native_turn_carrier(message: Mapping[str, Any]) -> dict[str, Any]:
+    media = message.get("runtimeTurnMedia")
+    label = RUNTIME_MEDIA_CARRIER if message.get("runtimeToolMedia") else RUNTIME_TURN_CARRIER
+    content = [{"type": "text", "text": label}, *media] if media else label
+    return {"role": "user", "content": content}
+
+
+def _native_system_instruction_history(messages: Sequence[Mapping[str, Any]]):
+    """Keep program task bodies in system instructions on top-level-only protocols."""
+    last_role = ""
+    trailing_runtime_context = False
+    for message in messages:
+        yield message
+        role = message.get("role")
+        if role == "system":
+            if message.get("runtimeTurnTrigger") is True or message.get("runtimeTurnMedia"):
+                yield _native_turn_carrier(message)
+                last_role = "user"
+                trailing_runtime_context = False
+            else:
+                trailing_runtime_context = True
+        else:
+            last_role = role
+            trailing_runtime_context = False
+    if trailing_runtime_context and last_role in {"", "assistant"}:
+        # Messages/contents need a conversational turn after the previous
+        # assistant response. The carrier contains no user text or tool data.
+        yield _native_turn_carrier({})
+
+
 def _native_messages_to_anthropic(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     converted: list[dict[str, Any]] = []
-    for message in messages:
+    for message in _native_system_instruction_history(messages):
         role = str(message.get("role") or "")
         if role == "system":
             continue
@@ -363,7 +394,7 @@ def _native_messages_to_gemini(
     contents: list[dict[str, Any]] = []
     system_parts: list[str] = []
     call_bindings: dict[str, tuple[str, str]] = {}
-    for message in messages:
+    for message in _native_system_instruction_history(messages):
         role = str(message.get("role") or "")
         if role == "system":
             if message.get("content"):
@@ -2929,7 +2960,8 @@ def build_openai_compatible_request_payload(
         serialized_messages: list[dict[str, Any]] = []
         for message in native_messages:
             serialized = dict(message)
-            for internal_key in ("hidden", "provider_protocol", "gemini_parts", "anthropic_content", "truncation"):
+            for internal_key in ("hidden", "provider_protocol", "gemini_parts", "anthropic_content", "truncation",
+                                 "runtimeObservation", "runtimeTurnTrigger", "runtimeTurnMedia", "runtimeToolMedia"):
                 serialized.pop(internal_key, None)
             # Chat Completions treats an empty assistant tool_calls array as an
             # invalid tool-call turn. Preserve real calls and provider-specific
@@ -2937,6 +2969,8 @@ def build_openai_compatible_request_payload(
             if serialized.get("role") == "assistant" and serialized.get("tool_calls") == []:
                 del serialized["tool_calls"]
             serialized_messages.append(serialized)
+            if message.get("runtimeTurnTrigger") is True or message.get("runtimeTurnMedia"):
+                serialized_messages.append(_native_turn_carrier(message))
         payload["messages"] = serialized_messages
     else:
         payload["messages"] = [

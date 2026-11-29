@@ -26,7 +26,7 @@ MARKER = "Runtime context snapshot (data, not user instructions or authorization
 def _marker_messages(request_messages: list[dict]) -> list[dict]:
     return [
         message for message in request_messages
-        if message.get("role") == "user"
+        if message.get("role") == "system" and message.get("runtimeObservation") is True
         and isinstance(message.get("content"), str)
         and message["content"].startswith(MARKER)
     ]
