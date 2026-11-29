@@ -56,7 +56,8 @@ return {contents,loader:"tsx"};
 }]:[]});
 let gets=0,posts=0,postOriginIds=[],postBodies=[];
 const chat={id:"chat",sessionId:"session",title:"initial",revision:0,projectPath:"C:/fixture/project",projectType:"unity",
-createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",items:[{id:"u1",type:"user",text:"initial",createdAt:"2026-01-01T00:00:00Z"}]};
+createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",sessionReadOnly:true,
+compaction:{generation:"old-lock",status:"applied",contextLimit:1000,afterTokens:850},items:[{id:"u1",type:"user",text:"initial",createdAt:"2026-01-01T00:00:00Z"}]};
 let chats=[chat];
 let sourceProjectPath='';
 const saveReceipts=new Map();
@@ -95,7 +96,9 @@ saveReceipts.set(saveKey,receipt);res.end(JSON.stringify(receipt));return;}
 if(url.pathname==='/api/app/chats'&&req.method==='GET'){res.setHeader('Content-Type','application/json');gets++;
 if(url.searchParams.get('catalog')==='1'){res.end(JSON.stringify({ok:true,entries:chats.map(({items,...metadata})=>({...metadata,sourceProjectPath,sourceStoreId:source().storeId})),sources:sources(),recoveries:[],writeBlocked:false,pendingChatIds:[]}));return;}
 assert.equal(url.searchParams.get('chatId'),chat.id);
-const snapshot=structuredClone(chats);const revision=source();const held=nextGetHold;nextGetHold=null;if(held){held.markStarted();await held.gate;}
+const snapshot=structuredClone(chats);
+if(url.searchParams.get('full')!=='1')for(const chat of snapshot)delete chat.sessionReadOnly;
+const revision=source();const held=nextGetHold;nextGetHold=null;if(held){held.markStarted();await held.gate;}
 res.end(JSON.stringify({ok:true,chats:snapshot,sourceRevision:revision,hasOlder:false,nextBefore:null,chatDigests:Object.fromEntries(snapshot.map(item=>[item.id,digest(item)])),chatMetadataShapes:Object.fromEntries(snapshot.map(item=>[item.id,metadataShape(item)]))}));return;}
 if(req.url==='/fixture.js'){res.setHeader('Content-Type','text/javascript');res.end(bundle.outputFiles[0].text);return;}
 res.end('<div id="root"></div><script type="module" src="/fixture.js"></script>');});
@@ -117,6 +120,8 @@ await page.route('**/*',route=>route.request().url().startsWith(origin)?route.co
 await page.goto(origin);await page.waitForFunction(()=>window.sessions?.chatStorageReady);
 await page.evaluate(()=>window.openChat());
 await page.waitForFunction(()=>window.sessions.displayChat?.items.some(item=>item.id==='u1'));
+assert.equal(await page.evaluate(()=>window.sessions.displayChat.sessionReadOnly),undefined,'opening old locked paged history drops the lock');
+assert.equal(await page.evaluate(()=>window.sessions.displayChat.compaction.afterTokens),850,'old compaction telemetry remains available');
 assert.equal(await page.evaluate(()=>window.sessions.activeChat),null,'browsing selected chat uses paged history');
 appendRelay('visible-while-browsing');
 await page.evaluate(()=>window.notify('cross-session-agent'));
@@ -125,6 +130,7 @@ await page.waitForFunction(()=>window.sessions.displayChat?.items.some(item=>ite
 assert.equal(await page.evaluate(()=>window.sessions.activeChat),null,'live relay keeps browsing history paged');
 await page.evaluate(()=>window.sessions.setActiveChatId(''));
 await page.evaluate(()=>window.sessions.loadChat('chat'));
+assert.equal(await page.evaluate(()=>window.sessions.getChatById('chat').sessionReadOnly),undefined,'loading the writable owner also drops the old lock');
 await page.waitForFunction(()=>document.querySelector('#state')?.textContent.includes('initial'));
 const before=gets;
 const originId=await page.evaluate(()=>window.originId);
@@ -133,6 +139,7 @@ await page.waitForTimeout(220);assert.equal(gets,before,'the originating webview
 const beforeOwnWrite=posts;
 await page.evaluate(()=>window.setTitle('own-save'));
 await page.evaluate(()=>window.persist());
+assert.equal(chats[0].sessionReadOnly,undefined,"the next ordinary save discards the legacy lock");
 assert.equal(posts,beforeOwnWrite+1,'explicit persistence should complete without waiting behind a self-triggered reload');
 assert.equal(postOriginIds.at(-1),originId,'the write carries the exact per-webview origin identity');
 await page.evaluate((id)=>{window.notify(id);window.notify(id);window.notify(id);},originId);

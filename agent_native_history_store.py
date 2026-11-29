@@ -79,13 +79,6 @@ class NativeHistoryStore:
             files[identity] = {**{field: value for field, value in record.items() if field != "text"}, "textFile": key}
         return {**snapshot, "handoffArchive": {**archive, **files}} if files else snapshot
 
-    def session_is_read_only(self, session_id: str) -> bool:
-        return self._read_only_path(session_id).is_file()
-
-    def mark_session_read_only(self, session_id: str) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self._read_only_path(session_id).touch()
-
     def load(self, session_id: str, binding: str | None = None) -> dict[str, Any] | None:
         if binding is None:
             paths = self._paths(session_id)
@@ -118,11 +111,10 @@ class NativeHistoryStore:
             raise ValueError("Saved native history binding is invalid")
         return value
 
-    def save(self, session_id: str, snapshot: dict[str, Any], selections: dict[str, Any], *,
-             session_read_only: bool = False) -> None:
+    def save(self, session_id: str, snapshot: dict[str, Any], selections: dict[str, Any]) -> None:
         snapshot = self._with_attachment_files(session_id, snapshot)
         raw = json.dumps({"version": 1, "sessionId": session_id, "native": snapshot,
-                          "selections": selections, **({"sessionReadOnly": True} if session_read_only else {})},
+                          "selections": selections},
                          ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self._write_atomic(self._path(session_id, snapshot["binding"]), raw)
 

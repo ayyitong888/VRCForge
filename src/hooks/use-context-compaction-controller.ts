@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { compactAgentHistory, type AgentContextUsage, type ChatHistoryEntry, type CompactAgentHistoryResponse } from "../lib/api";
-import { isReadOnlySessionError } from "../lib/api/http";
 import type { ChatCompactionState, ChatThread, ConversationItem } from "../lib/chat-types";
 import {
+  contextPressureRatio,
   boundedCompactionAttempts,
   boundedCompactionLatencyMs,
   boundedCompactionSummaryCharacters,
@@ -24,6 +24,8 @@ import {
   mergeCompactionRecovery,
   projectRuntimeCompactionItems,
   resolveContextLimit,
+  CONTEXT_COMPACTION_HARD_LIMIT_RATIO,
+  CONTEXT_AUTO_COMPACT_RATIO,
   type ContextCompactionBudgetDecision,
 } from "../lib/context-compaction";
 import { buildChatHistory, latestAgentContextUsage, visibleAgentDialogueText } from "../lib/conversation-utils";
@@ -96,7 +98,7 @@ export function useContextCompactionController({
       return { status: "skipped" };
     }
     const snapshot = getChatById(request.chatId);
-    if (!snapshot || snapshot.sessionReadOnly) {
+    if (!snapshot) {
       return { status: "skipped" };
     }
     const allowPendingApproval = request.trigger === "manual";
@@ -221,6 +223,8 @@ export function useContextCompactionController({
       && snapshot.compaction.provider === request.provider
       && snapshot.compaction.model === request.model
       && snapshot.compaction.contextLimit === (contextLimit.known ? contextLimit.limit : undefined);
+    const priorPressure = contextLimit.known && snapshot.compaction?.contextLimit === contextLimit.limit
+      && contextPressureRatio(snapshot.compaction) !== undefined ? snapshot.compaction : undefined;
     const startState: ChatCompactionState = {
       generation,
       status: "compacting",
@@ -228,6 +232,7 @@ export function useContextCompactionController({
       phase: request.phase,
       sourceDigest: projectedDigest,
       beforeTokens,
+      ...(priorPressure ? { pressure: true, afterTokens: priorPressure.afterTokens } : {}),
       contextLimit: contextLimit.known ? contextLimit.limit : undefined,
       minimumReductionTokens: decision.minimumReductionTokens,
       provider: request.provider,
@@ -247,7 +252,6 @@ export function useContextCompactionController({
     let failureClassOverride: string | undefined;
     let compactionProviderUsage = priorCompactionUsage;
     let compactionResponseReceived = false;
-    let backendReadOnly = false;
 
     try {
       const payload: CompactAgentHistoryResponse = await compactAgentHistory(request.endpoint, {
@@ -271,8 +275,19 @@ export function useContextCompactionController({
         if (request.trigger === "manual") setError(t("compact.noContent"));
         return { status: "skipped", decision, chat: getChatById(request.chatId) };
       }
-      backendReadOnly = payload.ok === true && payload.sessionReadOnly === true;
       const compactedContextLimit = payload.contextLimit ?? startState.contextLimit;
+      if (payload.pressure && !payload.ok && payload.afterTokens !== undefined && compactedContextLimit !== undefined) {
+        updateChatIfRevision(request.chatId, workingRevision, (chat) => ({
+          ...chat,
+          compaction: { ...startState, status: "suppressed", pressure: true, attempts: 0,
+            contextLimit: compactedContextLimit, afterTokens: payload.afterTokens, providerUsage: compactionProviderUsage },
+        }));
+        return { status: "skipped", decision: {
+          ...decision,
+          level: payload.afterTokens + decision.incomingTokens >= Math.ceil(compactedContextLimit * CONTEXT_COMPACTION_HARD_LIMIT_RATIO)
+            ? "hard-limit" : "compact",
+        }, chat: getChatById(request.chatId) };
+      }
 
       const summary = String(payload.summary || "").trim();
       if (!summary) {
@@ -297,15 +312,10 @@ export function useContextCompactionController({
       const compactedHistoryTokens = payload.afterTokens ?? estimateHistoryTokens(buildChatHistory(replacementItems, t));
       const afterTokens = payload.afterTokens ?? (compactedHistoryTokens
         + estimateIncomingContextTokens(request.incomingText, request.incomingAttachments));
-      const triggerTokens = payload.triggerTokens ?? (contextLimit.known
-        ? Math.ceil(contextLimit.limit * decision.policy.triggerRatio) : undefined);
-      // A standalone compact has no native session measurement. Use
-      // its retained history without the unsent draft for the retirement test.
-      const sessionReadOnly = backendReadOnly || (payload.ok === true && !payload.nativeApplied
-        && triggerTokens !== undefined && Number.isFinite(triggerTokens) && triggerTokens > 0
-        && compactedHistoryTokens >= triggerTokens);
+      const pressure = payload.pressure ?? (compactedContextLimit !== undefined && compactedContextLimit > 0
+        && compactedHistoryTokens >= Math.ceil(compactedContextLimit * CONTEXT_AUTO_COMPACT_RATIO));
       const latestBeforeCommit = getChatById(request.chatId);
-      if (!backendReadOnly && latestBeforeCommit && hasUnresolvedRuntimeStateRef.current?.(request.chatId, latestBeforeCommit.sessionId, allowPendingApproval)) {
+      if (!payload.nativeApplied && latestBeforeCommit && hasUnresolvedRuntimeStateRef.current?.(request.chatId, latestBeforeCommit.sessionId, allowPendingApproval)) {
         markLatestGeneration(request.chatId, generation, "failed", "runtime_pending", t("compact.failed"), undefined, compactionProviderUsage);
         return { status: "skipped", decision, chat: latestBeforeCommit };
       }
@@ -313,7 +323,7 @@ export function useContextCompactionController({
         item.type === "compact" && item.id === generation ? { ...item, afterTokens } : item
       ));
 
-      if (!backendReadOnly && controller.signal.aborted) {
+      if (!payload.nativeApplied && controller.signal.aborted) {
         markLatestGeneration(request.chatId, generation, "cancelled", "cancelled", t("compact.cancelled"), undefined, compactionProviderUsage);
         return { status: "cancelled", decision, chat: getChatById(request.chatId) };
       }
@@ -324,7 +334,8 @@ export function useContextCompactionController({
         status: "applied",
         summaryDigest: payload.summaryDigest,
         beforeTokens: payload.beforeTokens ?? beforeTokens,
-        afterTokens,
+        afterTokens: compactedHistoryTokens,
+        pressure,
         contextLimit: compactedContextLimit,
         entryCount: payload.entryCount ?? history.length,
         retainedEntryCount: payload.retainedEntryCount,
@@ -339,8 +350,7 @@ export function useContextCompactionController({
       const committed = updateChatIfRevision(request.chatId, workingRevision, (chat) => ({
         ...chat,
         ...applyCompactedAttachmentReferences(chat, snapshotItems, appliedItems),
-        sessionId: payload.nativeApplied || sessionReadOnly ? chat.sessionId : "",
-        sessionReadOnly: sessionReadOnly || chat.sessionReadOnly,
+        sessionId: payload.nativeApplied ? chat.sessionId : "",
         items: appliedItems,
         compaction: appliedState,
       }));
@@ -357,7 +367,6 @@ export function useContextCompactionController({
         const restored = updateChatIfRevision(request.chatId, committedRevision, (chat) => ({
           ...chat,
           sessionId: snapshot.sessionId,
-          sessionReadOnly: backendReadOnly || snapshot.sessionReadOnly,
           items: snapshotItems,
           attachmentPayloads: snapshot.attachmentPayloads,
           compactedAttachmentRefs: snapshot.compactedAttachmentRefs,
@@ -377,11 +386,6 @@ export function useContextCompactionController({
       }
       return { status: "applied", decision, chat: getChatById(request.chatId) };
     } catch (cause) {
-      if (isReadOnlySessionError(cause)) {
-        backendReadOnly = true;
-        updateChatIfRevision(request.chatId, workingRevision, (chat) => ({ ...chat, compaction: snapshot.compaction }));
-        return { status: "skipped", decision, chat: getChatById(request.chatId) };
-      }
       if (!compactionResponseReceived) {
         compactionProviderUsage = mergeCompactionProviderUsage(compactionProviderUsage, {
           exact: false,
@@ -401,10 +405,6 @@ export function useContextCompactionController({
       );
       return { status: cancelled ? "cancelled" : "failed", decision, chat: getChatById(request.chatId) };
     } finally {
-      if (backendReadOnly && updateChat(request.chatId, (chat) => chat.sessionId !== snapshot.sessionId || chat.sessionReadOnly
-        ? chat : { ...chat, sessionReadOnly: true })) {
-        void persistChatsNow().catch(() => undefined);
-      }
       unlinkAbort();
       const active = jobsRef.current.get(request.chatId);
       if (active?.generation === generation) {
@@ -416,7 +416,7 @@ export function useContextCompactionController({
 
   async function prepareTurnContext(input: PrepareTurnContextInput): Promise<PreparedTurnContext | null> {
     const chat = getChatById(input.chatId);
-    if (!chat || chat.sessionReadOnly) {
+    if (!chat) {
       return null;
     }
     if (input.pinnedSessionId) return { baseItems: chat.items, sessionId: chat.sessionId };
@@ -436,7 +436,13 @@ export function useContextCompactionController({
       throw new Error(t("compact.cancelled"));
     }
     const latest = getChatById(input.chatId);
-    if (!latest || latest.sessionReadOnly) return null;
+    if (!latest) return null;
+    if (outcome.status === "applied" && !latest.sessionId && latest.compaction?.afterTokens !== undefined
+      && latest.compaction.contextLimit !== undefined
+      && latest.compaction.afterTokens + (outcome.decision?.incomingTokens ?? 0)
+        >= Math.ceil(latest.compaction.contextLimit * CONTEXT_COMPACTION_HARD_LIMIT_RATIO)) {
+      throw new Error(t("compact.contextSendLimit"));
+    }
     if (outcome.status === "failed" && outcome.decision?.level === "hard-limit") {
       throw new Error(t("compact.failed"));
     }

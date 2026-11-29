@@ -39,10 +39,11 @@ import { capturePreviewsForQuestion } from "../../lib/chat-timeline-presentation
 import { ChatPositionRail, type ChatPositionMarker } from "./chat-position-rail";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
 import { automaticTurnWaitStage, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
-import { chatCompactionStatusForDisplay } from "../../lib/chat-compaction-state";
+import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
+import { chatDeepLink } from "../../lib/chat-deep-link";
 import { useQuestionDockPresentation } from "../../lib/chat-question-dock";
 
-function NewSessionReminder({ chatId, generation, sessionReadOnly }: { chatId: string; generation: string; sessionReadOnly: boolean }) {
+function NewSessionReminder({ chatId, generation }: { chatId: string; generation: string }) {
   const { t } = useTranslation();
   const [dismissed, setDismissed] = useState(() => isNewSessionReminderDismissed(chatId, generation));
   if (dismissed) return null;
@@ -50,8 +51,8 @@ function NewSessionReminder({ chatId, generation, sessionReadOnly }: { chatId: s
     dismissNewSessionReminder(chatId, generation);
     setDismissed(true);
   }} action={{
-    title: t(sessionReadOnly ? "compact.sessionReadOnlyTitle" : "compact.newSessionReminderTitle"),
-    description: t(sessionReadOnly ? "compact.sessionReadOnlyDescription" : "compact.newSessionReminderDescription"),
+    title: t("compact.newSessionReminderTitle"),
+    description: t("compact.newSessionReminderDescription"),
     confirmLabel: t("compact.newSessionReminderButton"),
   }} />;
 }
@@ -152,7 +153,6 @@ export function ChatWorkspace({
   conversationPendingMessage,
   developerOptionsEnabled,
   readOnlyHistory = false,
-  sessionReadOnly = false,
   input,
   setInput,
   inputSuggestion,
@@ -187,6 +187,9 @@ export function ChatWorkspace({
   compaction,
   onCancelCompaction,
   onRetryCompaction,
+  onNewConversationWithHandoff,
+  selectedContextLimit,
+  handoffSourceChatId,
   providerLabel,
   model,
   providerReasoningEndpoint,
@@ -271,7 +274,6 @@ export function ChatWorkspace({
   conversationPending?: boolean;
   conversationPendingMessage?: string;
   readOnlyHistory?: boolean;
-  sessionReadOnly?: boolean;
   input: string;
   setInput: (value: string) => void;
   inputSuggestion?: string;
@@ -306,6 +308,9 @@ export function ChatWorkspace({
   compaction?: ChatCompactionState;
   onCancelCompaction?: () => void;
   onRetryCompaction?: () => void;
+  onNewConversationWithHandoff?: () => void;
+  selectedContextLimit?: number;
+  handoffSourceChatId?: string;
   providerLabel: string;
   model: string;
   providerReasoningEndpoint?: string;
@@ -488,11 +493,11 @@ export function ChatWorkspace({
       {question.question && showPrompt ? (
         <div data-chat-quote-content><ChatMarkdown text={question.question} /></div>
       ) : null}
-      {!sessionReadOnly && <button type="button" className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-sm hover:bg-muted"
+      <button type="button" className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-sm hover:bg-muted"
         onClick={() => onReopenQuestion?.(question.questionId)} data-chat-answer-question={question.questionId}>
         <HelpCircle className="h-4 w-4" aria-hidden="true" />
         {t("questionCard.answerQuestion")}
-      </button>}
+      </button>
     </div>
   );
   const conversationRenderScope = sessionHandoffSourceChatId || "chat";
@@ -780,16 +785,19 @@ export function ChatWorkspace({
 
   const visibleCompaction = chatCompactionStatusForDisplay(compaction, conversation);
   const hasHistory = conversation.length > 0;
-  const showNewSessionReminder = hasHistory && !conversationPending && !readOnlyHistory
+  const pressureRatio = contextPressureRatio(visibleCompaction, selectedContextLimit);
+  const showNewSessionReminder = pressureRatio === undefined && hasHistory && !conversationPending && !readOnlyHistory
     && visibleCompaction?.status === "applied"
-    && (sessionReadOnly || (typeof visibleCompaction.afterTokens === "number" && Number.isFinite(visibleCompaction.afterTokens)
+    && (typeof visibleCompaction.afterTokens === "number" && Number.isFinite(visibleCompaction.afterTokens)
       && typeof visibleCompaction.contextLimit === "number" && Number.isFinite(visibleCompaction.contextLimit)
-      && visibleCompaction.contextLimit > 0 && visibleCompaction.afterTokens > visibleCompaction.contextLimit / 2));
+      && visibleCompaction.contextLimit > 0
+      && (selectedContextLimit === undefined || selectedContextLimit <= visibleCompaction.contextLimit)
+      && visibleCompaction.afterTokens > visibleCompaction.contextLimit / 2);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {showNewSessionReminder && resourceChatId && visibleCompaction.generation ? (
         <NewSessionReminder key={`${resourceChatId}\n${visibleCompaction.generation}`} chatId={resourceChatId}
-          generation={visibleCompaction.generation} sessionReadOnly={sessionReadOnly} />
+          generation={visibleCompaction.generation} />
       ) : null}
       {!hasHistory ? (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-5 md:p-8" data-empty-chat-content>
@@ -799,8 +807,8 @@ export function ChatWorkspace({
                 <div className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />{conversationPendingMessage || t("common.loading")}</div>
                 <div aria-hidden="true" className="space-y-3 motion-safe:animate-pulse"><div className="h-4 w-3/4 rounded bg-muted" /><div className="h-4 w-full rounded bg-muted" /><div className="h-4 w-1/2 rounded bg-muted" /></div>
               </div>
-            ) : !sessionReadOnly && projectPromptTitle ? <h1 className="mb-5 text-center text-2xl font-semibold tracking-normal">{projectPromptTitle}</h1> : null}
-            {!sessionReadOnly && handoffSendOpen ? (
+            ) : projectPromptTitle ? <h1 className="mb-5 text-center text-2xl font-semibold tracking-normal">{projectPromptTitle}</h1> : null}
+            {handoffSendOpen ? (
               <div className="mb-3">
                 <SessionHandoffSend
                   endpoint={sessionHandoffEndpoint}
@@ -817,7 +825,7 @@ export function ChatWorkspace({
                 providerWarnings={backgroundGoalProviderWarnings}
                 onRendered={onBackgroundGoalCatchUpRendered}
                 onProviderWarningsRendered={onBackgroundGoalProviderWarningsRendered}
-                onDismiss={sessionReadOnly ? undefined : onBackgroundGoalCatchUpDismiss}
+                onDismiss={onBackgroundGoalCatchUpDismiss}
               />
             </div>
           </div>
@@ -833,7 +841,7 @@ export function ChatWorkspace({
           ref={historyScrollRef}
           className="app-scrollbar h-full overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
           data-chat-history-scroll
-          onMouseUp={readOnlyHistory || sessionReadOnly ? undefined : event => {
+          onMouseUp={readOnlyHistory ? undefined : event => {
             if (event.button === 0) onConversationMouseUp();
           }}
           onScroll={(event) => onConversationScroll(event.currentTarget)}
@@ -847,7 +855,7 @@ export function ChatWorkspace({
             providerWarnings={backgroundGoalProviderWarnings}
             onRendered={readOnlyHistory ? undefined : onBackgroundGoalCatchUpRendered}
             onProviderWarningsRendered={readOnlyHistory ? undefined : onBackgroundGoalProviderWarningsRendered}
-            onDismiss={sessionReadOnly ? undefined : onBackgroundGoalCatchUpDismiss}
+            onDismiss={onBackgroundGoalCatchUpDismiss}
           />
           {(() => {
             let recentAssistantTurns: ConversationItem[] = [];
@@ -876,7 +884,7 @@ export function ChatWorkspace({
                 <div key={renderKey} data-chat-nav-anchor={renderKey} {...historyInteraction}>
                 {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
                 <SessionHandoffCard
-                  readOnly={sessionReadOnly}
+                  readOnly={readOnlyHistory}
                   handoff={{
                     id: item.handoffId,
                     status: item.status || "pending_review",
@@ -900,7 +908,7 @@ export function ChatWorkspace({
               );
             }
             const liveAgent = item.type === "agent" && isLiveTurn(item);
-            const approval = !readOnlyHistory && !sessionReadOnly && liveAgent ? pendingApprovalForResponse(item.response) : null;
+            const approval = !readOnlyHistory && liveAgent ? pendingApprovalForResponse(item.response) : null;
             const turnId = item.type === "agent" ? item.response.clientTurnId : item.type === "streaming" ? item.clientTurnId : "";
             const turnSessionId = runtimeSessionId || (item.type === "agent" ? item.response.sessionId || item.response.session_id : "");
             const runtimeActive = turnId && turnSessionId ? runtimeTurnActivityStatus(runtimeRuns, turnSessionId, turnId) : undefined;
@@ -961,9 +969,9 @@ export function ChatWorkspace({
                       onOpenChatById={onOpenChatById}
                       lookupChatTitle={lookupChatTitle}
                       attachmentPayloads={attachmentPayloads}
-                      canRetry={!sessionReadOnly && !sending && queued.length === 0 && initialUser.id === latestRetryableItemId}
-                      canEdit={!sessionReadOnly && initialUser.id === latestEditableUserItemId}
-                      editing={!sessionReadOnly && editingItemId === initialUser.id}
+                      canRetry={!sending && queued.length === 0 && initialUser.id === latestRetryableItemId}
+                      canEdit={initialUser.id === latestEditableUserItemId}
+                      editing={editingItemId === initialUser.id}
                       editingText={editingText}
                       editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
                       editingAttachments={editingAttachments}
@@ -984,12 +992,12 @@ export function ChatWorkspace({
                 } : undefined}
                 attachmentPayloads={attachmentPayloads}
                 approval={approval}
-                hidePendingApproval={sessionReadOnly || !liveAgent}
+                hidePendingApproval={!liveAgent}
                 approvalAction={approval ? approvalActions[approval.id] : undefined}
                 approvalRuns={runtimeRuns}
-                canRetry={!sessionReadOnly && !sending && queued.length === 0 && item.id === latestRetryableItemId}
-                canEdit={!sessionReadOnly && item.id === latestEditableUserItemId}
-                editing={!sessionReadOnly && editingItemId === item.id}
+                canRetry={!sending && queued.length === 0 && item.id === latestRetryableItemId}
+                canEdit={item.id === latestEditableUserItemId}
+                editing={editingItemId === item.id}
                 editingText={editingText}
                 editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
                 editingAttachments={editingAttachments}
@@ -1004,7 +1012,7 @@ export function ChatWorkspace({
                 onReject={onReject}
                 onModifyApproval={onModifyApproval}
                 onOpenDoctor={onOpenDoctor}
-                saveOperationSummary={sessionReadOnly ? undefined : capturedOperation?.summary}
+                saveOperationSummary={capturedOperation?.summary}
                 saveOperationTool={capturedOperation?.tool}
                 onSaveOperationAsSkill={onSaveOperationAsSkill}
                 />
@@ -1034,19 +1042,29 @@ export function ChatWorkspace({
           <ArrowDown className="h-4 w-4" />
         </Button>
       ) : null}
-      <div className="shrink-0 bg-workspace/95 px-4 pb-4 pt-2 md:px-6 md:pb-5 md:pt-2" data-chat-composer-dock data-chat-composer-has-queue={!sessionReadOnly && queued.length ? "" : undefined}>
+      <div className="shrink-0 bg-workspace/95 px-4 pb-4 pt-2 md:px-6 md:pb-5 md:pt-2" data-chat-composer-dock data-chat-composer-has-queue={queued.length ? "" : undefined}>
         <div className="mx-auto max-w-3xl">
-          {sessionReadOnly ? (
-            <div className="flex items-start gap-3 rounded-xl border border-border bg-card p-3 text-sm" data-chat-session-read-only>
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-              <div>
-                <p className="font-medium">{t("compact.sessionReadOnlyTitle")}</p>
-                <p className="mt-0.5 text-muted-foreground">{t("compact.sessionReadOnlyDescription")}</p>
+          {handoffSourceChatId && (
+            <div className="mb-2 text-xs text-muted-foreground" data-chat-handoff-source>
+              <ChatMarkdown text={`[${t("compact.handoffSource")}](${chatDeepLink(handoffSourceChatId)})`} />
+            </div>
+          )}
+          {pressureRatio !== undefined && !readOnlyHistory && (
+            <div role="status" className="mb-2 space-y-2 rounded-lg border border-border bg-muted/45 px-3 py-2 text-sm" data-context-pressure>
+              <p className="flex items-center gap-2 font-medium">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+                {t("compact.contextPressureTitle", { percent: Math.floor(pressureRatio * 100) })}
+              </p>
+              <p className="text-xs text-muted-foreground">{t(pressureRatio >= 0.95 ? "compact.contextSendLimit" : "compact.contextPressureDescription")}</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-muted" onClick={onRetryCompaction}>{t("compact.manualAction")}</button>
+                <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-muted" onClick={onOpenModelSettings}>{t("compact.largerWindow")}</button>
+                <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-muted" onClick={onNewConversationWithHandoff}>{t("compact.newWithHumanHandoff")}</button>
               </div>
             </div>
-          ) : <>
+          )}
             {replyBanner}
-            <CompactionStatus state={visibleCompaction} onCancel={onCancelCompaction} onRetry={onRetryCompaction} />
+            <CompactionStatus state={pressureRatio !== undefined && visibleCompaction?.status === "suppressed" ? undefined : visibleCompaction} onCancel={onCancelCompaction} onRetry={onRetryCompaction} />
             {hasHistory && handoffSendOpen ? (
               <div className="mb-2">
                 <SessionHandoffSend
@@ -1063,7 +1081,6 @@ export function ChatWorkspace({
             {pendingQueue}
             {approvalCard}
             {composer(hasHistory)}
-          </>}
         </div>
       </div>
     </div>

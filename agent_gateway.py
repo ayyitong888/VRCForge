@@ -1029,7 +1029,6 @@ class AgentGateway:
                 ),
                 settle_skip=lambda seed: NativeRuntimeTurn.cancel_question(self._runtime_session_state, seed, skipped=True),
                 accept_visual=self._accept_todo_visual_receipt,
-                require_writable_session=self.require_writable_runtime_session,
             ),
         )
         # In-progress approved writes, keyed by approval id. This is a global,
@@ -1204,7 +1203,6 @@ class AgentGateway:
                 ),
                 native_result_observation=lambda step: RuntimePlannerService.native_result_observation(None, step),
                 session_checkpoint_choice=self._runtime_session_state.checkpoint_choice,
-                require_writable_session=self.require_writable_runtime_session,
             ),
             ApprovalGoalPorts(
                 deny_approval=self._goal.deny_agent_goal_approval,
@@ -2298,48 +2296,6 @@ class AgentGateway:
     def runtime_sessions(self) -> AgentRuntimeSessionState:
         return self._runtime_session_state
 
-    @staticmethod
-    def session_read_only_error_payload(session_id: str = "") -> dict[str, Any]:
-        sid = str(session_id or "").strip()
-        link = f"session://{sid}" if sid else ""
-        return {
-            "schema": "vrcforge.runtime_error.v1",
-            "code": "session_context_read_only",
-            "causeCode": "session_context_read_only",
-            "status": "denied",
-            "reason": "session_context_read_only",
-            "message": "该会话压缩后上下文占用仍达到或超过 85%，已锁定为只读。",
-            "what": "拒绝了在只读会话中的发消息、答问或审批操作。",
-            "why": "该会话在上下文压缩后占用仍达到或超过 85%（session_context_read_only），已锁定为只读。",
-            "next": {
-                "action": "follow_instruction",
-                "instruction": (
-                    f"请新开一个会话，并通过会话链接（{link}）读取本会话后继续处理。"
-                    if link
-                    else "请新开一个会话，并通过会话链接读取本会话后继续处理。"
-                ),
-            },
-            "sessionId": sid,
-            "sessionLink": link,
-        }
-
-    def require_writable_runtime_session(self, session_id: str) -> None:
-        if self._runtime_session_state.session_is_read_only(session_id):
-            payload = self.session_read_only_error_payload(session_id)
-            raise AgentGatewayError(
-                "session_context_read_only",
-                status_code=409,
-                cause_code="session_context_read_only",
-                details=payload,
-            )
-
-    def _lock_session_read_only(self, session_id: str) -> None:
-        sid = str(session_id or "").strip()
-        if not sid:
-            return
-        self._runtime_session_state.mark_session_read_only(sid)
-        self.approval_transactions.deny_pending_approvals_for_session(sid, reason="会话已只读")
-
     def compact_native_session(
         self, session_id: str, project_root: str, *, trigger: str, phase: str,
         record_provider_usage: Callable[[Mapping[str, Any]], None],
@@ -2347,7 +2303,6 @@ class AgentGateway:
         from project_instruction_context import load_project_instructions
         from runtime_planner_service import project_native_resume_reads
 
-        self.require_writable_runtime_session(session_id)
         planner = self.runtime_planner
         state = self.runtime_sessions
         binding = self._scoped_history_binding(session_id, project_root)
@@ -2380,8 +2335,6 @@ class AgentGateway:
         if audit.get("applied") is not True:
             return {"ok": False, "summary": "", **audit,
                     **({"status": "no_content"} if audit.get("failureClass") == "no_compactable_history" else {})}
-        if audit.get("sessionReadOnly") is True:
-            self._lock_session_read_only(session_id)
         summary = next(row["content"] for row in replacement["messages"] if model_handoff_payload(row) is not None)
         return {"ok": True, "nativeApplied": True, **audit, "summary": summary}
 
@@ -5223,7 +5176,6 @@ class AgentGateway:
             client_turn_id = str(params.get("client_turn_id") or params.get("clientTurnId") or "").strip()
             if len(session_id) > MAX_RUNTIME_SESSION_ID_LENGTH or len(client_turn_id) > MAX_RUNTIME_CLIENT_TURN_ID_LENGTH:
                 raise AgentGatewayError("Runtime sessionId or clientTurnId exceeds its length limit.", status_code=400)
-            self.require_writable_runtime_session(session_id)
             self._signal_background_activity("runtime_message")
             with self._bind_runtime_model(params) as metadata:
                 if params.pop("_requireNativeHistory", False):
@@ -6029,7 +5981,6 @@ class AgentGateway:
                 )
             try:
                 while True:
-                    self.require_writable_runtime_session(session_id)
                     if waiting_cancelled.is_set() or not self._runtime_continuation_accepting:
                         raise AgentGatewayError("The runtime turn was stopped before execution.", status_code=409)
                     pending_child = self._runtime_subagent_parent_delivery_pending
@@ -7368,6 +7319,7 @@ class AgentGateway:
         remaining_action: dict[str, Any] | None = None
         runtime_compaction: dict[str, Any] | None = None
         runtime_compaction_attempted = False
+        manual_pressure_send = input_source.is_human or approval_continuation
         planner_argument_failures = 0
         reminded_pagination_ids: set[str] = set()
         visual_correction_audits: list[Mapping[str, Any]] = []
@@ -7380,9 +7332,8 @@ class AgentGateway:
         pending_approval_outcome: dict[str, Any] | None = None
         def discard_runtime_compaction_for_cancel() -> None:
             nonlocal runtime_compaction
-            if native_binding or ((runtime_compaction or {}).get("sessionReadOnly") is True
-                                  and self._runtime_session_state.session_is_read_only(session_id)):
-                # Native compaction and a retired legacy session have already committed.
+            if native_binding:
+                # Native compaction has already committed.
                 return
             if runtime_compaction_usage_checkpoint is not None:
                 # Cancellation restores the prompt window, never already billed
@@ -7867,8 +7818,13 @@ class AgentGateway:
                     message=message, params=params, observe=observe, history=history, loop_state=[],
                     context_usage=context_usage, runtime_exposure_layer=runtime_exposure_layer, adopt_handoff=True,
                 )
-                if adoption and adoption.get("afterTokens", 0) >= adoption["triggerTokens"]:
+                if adoption and adoption.get("pressure"):
                     runtime_compaction_attempted = True
+                    runtime_compaction = adoption
+                    if not blocked and not manual_pressure_send:
+                        last_plan = planner_policy.context_pressure_pause_plan()
+                        iterations += 1
+                        break
                 if blocked:
                     runtime_compaction = adoption
                     last_plan = {
@@ -7884,6 +7840,9 @@ class AgentGateway:
                 usage_before_compaction = dict(context_usage)
                 if native_binding:
                     compaction_result, compaction_blocked = None, False
+                elif (runtime_compaction or {}).get("pressure"):
+                    last_plan = planner_policy.context_pressure_pause_plan()
+                    break
                 else:
                     history, compaction_result, compaction_blocked = self.runtime_planner.maybe_compact_runtime_history(
                         message=message,
@@ -7923,16 +7882,15 @@ class AgentGateway:
                     discard_runtime_compaction_for_cancel()
                     last_plan = cancelled_runtime_plan()
                     break
-                session_read_only = bool(compaction_result and compaction_result.get("applied") is True
-                                         and compaction_result.get("sessionReadOnly") is True)
                 if compaction_result and compaction_result.get("applied") is True:
-                    if session_read_only:
-                        self._lock_session_read_only(session_id)
                     append_timeline_event("context_compaction", status="completed")
-                if session_read_only or compaction_blocked:
+                    if compaction_result.get("pressure") and not compaction_blocked:
+                        last_plan = planner_policy.context_pressure_pause_plan()
+                        break
+                if compaction_blocked:
                     last_plan = {
                         "businessStatus": {
-                            "code": "session_context_read_only" if session_read_only else "context_compaction_required",
+                            "code": "context_compaction_required",
                             "message": "Context compaction could not free enough space to continue. Retry manual compaction or switch to a model with a larger context window.",
                         },
                         "planner": "runtime",
@@ -8015,6 +7973,7 @@ class AgentGateway:
                     pending_legacy_steer_ids, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
                 )
                 pending_legacy_steer_ids.clear()
+            native_turn.allow_pressure_send = step_index == 0 and manual_pressure_send
             planner_started = time.perf_counter()
             plan = self.runtime_planner.plan_agent_turn(
                 message,
@@ -8061,8 +8020,6 @@ class AgentGateway:
                 runtime_compaction = native_turn.compaction
             iterations += 1
             if native_compaction_applied:
-                if (native_turn.compaction or {}).get("sessionReadOnly") is True:
-                    self._lock_session_read_only(session_id)
                 append_timeline_event("context_compaction", status="completed")
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
@@ -10211,9 +10168,9 @@ class AgentGateway:
                 "plan": top_plan,
                 "timeline": timeline,
                 "contextUsage": context_usage,
+                "contextCompaction": planner_policy.runtime_compaction_audit_view(runtime_compaction),
                 **memory_attribution,
                 **stop_flags,
-                **({"sessionReadOnly": True} if (runtime_compaction or {}).get("sessionReadOnly") is True else {}),
                 **({"model": actual_response_model} if actual_response_model else {}),
             }
         )
@@ -10371,10 +10328,7 @@ class AgentGateway:
 
     def enqueue_runtime_followup(self, params: dict[str, Any]) -> dict[str, Any]:
         lane_id = str(params.get("sessionId") or params.get("session_id") or "")
-        runtime_session_id = str(params.get("runtimeSessionId") or lane_id).strip()
         with self._lock:
-            if self._runtime_session_state.session_is_read_only(runtime_session_id):
-                return {**self.session_read_only_error_payload(runtime_session_id), "ok": False, "accepted": False, "reason": "session_context_read_only"}
             return self._runtime_followup_queue.enqueue(
                 session_id=lane_id,
                 client_turn_id=str(params.get("clientTurnId") or params.get("client_turn_id") or ""),
@@ -10595,8 +10549,6 @@ class AgentGateway:
                 session_id=session_id,
                 client_turn_id=client_turn_id,
             )
-            if self._runtime_session_state.session_is_read_only(session_id):
-                final_response["sessionReadOnly"] = True
             if final_response.get("status") != "missing":
                 return final_response
             continuation = self._runtime_run_ledger.read_terminal_continuation(
@@ -10619,7 +10571,6 @@ class AgentGateway:
                 "clientTurnId": continuation["clientTurnId"],
                 "status": "completed",
                 "response": response,
-                **({"sessionReadOnly": True} if final_response.get("sessionReadOnly") is True else {}),
             }
         session = self._runtime_session_state.get_session(session_id)
         if not session:

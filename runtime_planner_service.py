@@ -1650,7 +1650,7 @@ def runtime_compaction_audit_view(value: dict[str, object] | None) -> dict[str, 
             "triggerTokens",
             "hardLimitTokens",
             "targetAfterTokens",
-            "sessionReadOnly",
+            "pressure",
             "entryCount",
             "retainedEntryCount",
             "summaryDigest",
@@ -1667,10 +1667,23 @@ def runtime_compaction_audit_view(value: dict[str, object] | None) -> dict[str, 
         if source.get(key) not in (None, "")
     }
 
+def context_pressure_pause_plan() -> dict[str, object]:
+    return {
+        "planner": "runtime",
+        "shellNeeded": False,
+        "nextStep": "context_compaction_required",
+        **runtime_failure_channel(
+            "context_compaction_required",
+            message="Automatic continuation paused because context is still at or above 85% after compaction.",
+            retryable=False,
+        ),
+    }
+
+
 def runtime_compaction_cancelled_view(value: dict[str, object] | None) -> dict[str, object]:
     source = ensure_dict(value)
     return {
-        **{key: item for key, item in source.items() if key not in {"summary", "suppressionReason", "sessionReadOnly"}},
+        **{key: item for key, item in source.items() if key not in {"summary", "suppressionReason", "pressure"}},
         "applied": False,
         "failureClass": "cancelled",
         "blocked": False,
@@ -2694,7 +2707,7 @@ class RuntimePlannerService:
             view_snapshot = None
         guard = self.native_context_guard(request, context_usage=context_usage, handoff_snapshot=view_snapshot,
                                          resume_read_projection=resume_read_projection)
-        if guard is None or native_turn.session_is_read_only() or (not force and
+        if guard is None or (not force and
             not guard["blocked"]
             and guard.get("softProjectedTokens", guard["beforeTokens"]) < guard["triggerTokens"]
         ):
@@ -2705,30 +2718,33 @@ class RuntimePlannerService:
         if expected_snapshot is not None and expected_snapshot != snapshot:
             native_turn.compaction = runtime_compaction_audit_view({**metadata, "failureClass": "snapshot_changed"})
             return request, guard
-        # Only the history and its projection boundaries affect compaction;
-        # tool exposure/recovery metadata must not restart a failed attempt.
-        def compaction_source(value):
-            return {"contextLimit": guard["contextLimit"],
-                    "messages": [row for row in value["messages"] if not native_runtime_state_content(row)],
-                    "activeTurnStart": value.get("activeTurnStart"),
-                    "humanUserMessageIndices": value.get("humanUserMessageIndices")}
-
-        compaction_snapshot = compaction_source(snapshot)
-        same_attempted_snapshot = native_turn.compaction_attempted_snapshot == compaction_snapshot
-        if same_attempted_snapshot or self._compactor is None:
-            metadata["failureClass"] = (
-                "suppressed_after_attempt" if same_attempted_snapshot else
-                "compactor_unavailable"
-            )
+        pressure_limit = snapshot.get("compactionPressureLimit")
+        if not force and pressure_limit in (0, guard["contextLimit"]) and guard["beforeTokens"] >= guard["triggerTokens"]:
+            # Saved post-compaction pressure survives a new manual turn. The
+            # request is still measured independently at the 95% send line.
+            if not (native_turn.compaction or {}).get("applied"):
+                native_turn.compaction = {**metadata, "pressure": True, "afterTokens": guard["beforeTokens"],
+                                          "suppressionReason": "post_compaction_pressure"}
+            return request, guard
+        if self._compactor is None:
             if native_turn.compaction is None:
-                native_turn.compaction = metadata
+                native_turn.compaction = {**metadata, "failureClass": "compactor_unavailable"}
             return request, guard
         if native_turn.has_pending_tool_calls(snapshot) and not preserve_pending:
             metadata["failureClass"] = "pending_tool_calls"
             native_turn.compaction = runtime_compaction_audit_view(metadata)
             return request, guard
-        # Suppress a failed retry only while its history snapshot is unchanged.
-        native_turn.compaction_attempted_snapshot = compaction_snapshot
+        if not force:
+            source = {
+                "messages": [row for row in snapshot["messages"] if not native_runtime_state_content(row)],
+                "activeTurnStart": snapshot.get("activeTurnStart"),
+                "humanUserMessageIndices": snapshot.get("humanUserMessageIndices"),
+            }
+            digest = hashlib.sha256(json.dumps(source, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+            if not native_turn.begin_auto_compaction(digest, guard["contextLimit"]):
+                if native_turn.compaction is None:
+                    native_turn.compaction = {**metadata, "failureClass": "suppressed_after_attempt"}
+                return request, guard
         # Earlier state snapshots now belong to history. Only this request's
         # final state has not yet been persisted; never re-append old snapshots.
         runtime_messages = [deepcopy(request["messages"][-1])]
@@ -2895,20 +2911,17 @@ class RuntimePlannerService:
             blocked = after_tokens >= guard["hardLimitTokens"]
             if not (graph_valid or narrative) and blocked:
                 raise ValueError("still_over_threshold")
-            session_read_only = after_tokens >= guard["triggerTokens"]
+            pressure = after_tokens >= guard["triggerTokens"]
             # The facade checks cancellation and exact snapshot identity inside
             # the owner's existing lock. No mutation precedes this commit.
             native_turn.replace_compacted_history(snapshot, MODEL_HANDOFF_PREFIX + summary, recovery=recovery,
                                                   current_context=current_context, handoff_blocks=blocks,
-                                                  session_read_only=session_read_only)
+                                                  compaction_pressure_limit=guard["contextLimit"] if pressure else None)
             runtime_messages = candidate_runtime_messages
-            saved = native_turn.snapshot()
-            native_turn.compaction_attempted_snapshot = (compaction_source(saved)
-                                                         if after_tokens >= guard["triggerTokens"] else None)
             summary_digest = (hashlib.sha256(summary.encode("utf-8")).hexdigest() if summary != full_summary
                               else result.get("summaryDigest"))
             metadata.update({"applied": True, "blocked": blocked, "afterTokens": after_tokens,
-                             "sessionReadOnly": session_read_only,
+                             "pressure": pressure,
                              "entryCount": result.get("entryCount"), "retainedEntryCount": result.get("retainedEntryCount"),
                              "summaryDigest": summary_digest, "fidelity": result.get("fidelity"),
                              "failureClass": "still_over_threshold" if blocked else result.get("fallbackReason"),
@@ -3552,13 +3565,17 @@ class RuntimePlannerService:
                     if native_guard is not None and context_usage is not None:
                         context_usage["nativeContextGuard"] = native_guard
                     last_compaction = native_turn.compaction or {}
-                    session_read_only = native_turn.session_is_read_only()
-                    if (native_turn.cancelled() or session_read_only or native_guard is not None and native_guard.get("blocked")
+                    pause_for_pressure = bool(last_compaction.get("pressure")
+                        and last_compaction.get("contextLimit") == metadata.verified_context_limit
+                        and (last_compaction.get("applied") or not native_turn.allow_pressure_send))
+                    if (native_turn.cancelled() or pause_for_pressure or native_guard is not None and native_guard.get("blocked")
                             or last_compaction.get("applied") and last_compaction.get("blocked")
                             and last_compaction.get("contextLimit") == metadata.verified_context_limit):
                         cancelled = native_turn.cancelled()
-                        if not cancelled and not session_read_only and self._refresh_request_metadata() != metadata:
+                        if not cancelled and self._refresh_request_metadata() != metadata:
                             raise _RequestRouteChanged(retry_attempts)
+                        if pause_for_pressure and not cancelled and not (native_guard or {}).get("blocked") and not last_compaction.get("blocked"):
+                            return context_pressure_pause_plan()
                         blocked_plan = self._planner_failure_plan(
                              cause_code="cancelled" if cancelled else "context_compaction_required",
                              phase=phase, planner_label=planner_label,
@@ -4542,7 +4559,7 @@ class RuntimePlannerService:
                 summary, blocks, measured = fit_handoff_post_context(summary, blocks, fit_limit,
                     lambda text, projection: provider_overhead + prompt_tokens(adopted_rows(text, projection), loop_state))
                 blocked = measured >= hard_limit_tokens
-                metadata.update({"afterTokens": measured, "blocked": blocked, "attempts": 0,
+                metadata.update({"afterTokens": measured, "pressure": measured >= trigger_tokens, "blocked": blocked, "attempts": 0,
                                  "failureClass": "still_over_threshold" if blocked else None})
                 return adopted_rows(summary, blocks), metadata, blocked
 
@@ -4737,7 +4754,7 @@ class RuntimePlannerService:
                         "applied": True,
                         "summary": summary,
                         "afterTokens": after_tokens,
-                        "sessionReadOnly": after_tokens >= trigger_tokens,
+                        "pressure": after_tokens >= trigger_tokens,
                         "compactedLoopStepCount": compacted_loop_steps,
                         "entryCount": result.get("entryCount"),
                         "retainedEntryCount": result.get("retainedEntryCount"),

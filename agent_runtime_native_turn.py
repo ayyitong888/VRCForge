@@ -202,8 +202,8 @@ class NativeRuntimeTurn:
         self._argument_failure_counted = False
         self._scan_result_policy_persisted = False
         self.admitted_tool_names: set[str] | None = None
-        self.compaction_attempted_snapshot: dict[str, Any] | None = None
         self.compaction: dict[str, Any] | None = None
+        self.allow_pressure_send = False
         # The gateway owns reader scope and lifecycle; the turn owns no store.
         self.retain_recovery = retain_recovery
         self.retain_recovery_catalog: Callable[[list[dict[str, Any]]], str] | None = None
@@ -357,12 +357,12 @@ class NativeRuntimeTurn:
     def snapshot(self) -> dict[str, Any]:
         return self._state.native_conversation(self._session_id, binding=self._binding) or {}
 
+    def begin_auto_compaction(self, source_digest: str, context_limit: int) -> bool:
+        return self._state.begin_native_auto_compaction(self._session_id, source_digest, context_limit)
+
     @property
     def session_id(self) -> str:
         return self._session_id
-
-    def session_is_read_only(self) -> bool:
-        return self._state.session_is_read_only(self._session_id)
 
     @property
     def consumed_steer_input_ids(self) -> list[str]:
@@ -506,7 +506,7 @@ class NativeRuntimeTurn:
                                  current_context: list[dict[str, Any]] | None = None,
                                  tail_from: int | None = None,
                                  handoff_blocks: dict[str, Any] | None = None,
-                                 session_read_only: bool = False) -> None:
+                                 compaction_pressure_limit: int | None = None) -> None:
         # Check Stop and compare-and-replace under the same existing state lock.
         with self._state.shared_state_lock:
             if self.cancelled():
@@ -514,7 +514,7 @@ class NativeRuntimeTurn:
             compacted = self._state.replace_native_compacted_history(
                 self._session_id, binding=self._binding,
                 expected_snapshot=expected_snapshot, summary=summary, recovery=recovery, current_context=current_context,
-                tail_from=tail_from, handoff_blocks=handoff_blocks, session_read_only=session_read_only,
+                tail_from=tail_from, handoff_blocks=handoff_blocks, compaction_pressure_limit=compaction_pressure_limit,
             )
             if handoff_blocks is not None:
                 # Any steer already consumed by this history enters the handoff

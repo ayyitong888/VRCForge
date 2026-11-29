@@ -191,6 +191,7 @@ export function buildDurableCompactionStateEntries(
 }
 
 export type PreviousCompactionWindow = {
+  pressure?: boolean;
   sourceDigest?: string;
   contextLimit?: number;
   beforeTokens?: number;
@@ -518,12 +519,17 @@ export function evaluateCompactionBudget(
     return baseUnavailableDecision("unknown_context_limit", input, policy, incomingTokens);
   }
 
+  const previous = input.previousCompaction;
+  const pressureTokens = previous?.contextLimit === limit && previous.afterTokens !== undefined
+    && previous.afterTokens >= Math.ceil(limit * CONTEXT_AUTO_COMPACT_RATIO)
+    && (previous.pressure === true || (previous.pressure === undefined && previous.status === "applied"))
+    ? previous.afterTokens : undefined;
   const observed = resolveContextInputTokens(input.usage);
-  if (!observed) {
+  if (!observed && pressureTokens === undefined) {
     return baseUnavailableDecision("usage_unavailable", input, policy, incomingTokens, limit);
   }
 
-  const projectedTokens = observed.tokens + incomingTokens;
+  const projectedTokens = Math.max(observed?.tokens ?? 0, pressureTokens ?? 0) + incomingTokens;
   const projectedRatio = projectedTokens / limit;
   const triggerTokens = Math.ceil(limit * policy.triggerRatio);
   const hardLimitTokens = Math.ceil(limit * policy.hardLimitRatio);
@@ -547,7 +553,7 @@ export function evaluateCompactionBudget(
     ? undefined
     : previousReductionTokens >= previousMinimumReduction;
   const thresholdReached = level === "compact" || level === "hard-limit";
-  const eligible = thresholdReached && !duplicateSource;
+  const eligible = thresholdReached && !duplicateSource && pressureTokens === undefined;
 
   return {
     level,
@@ -564,8 +570,8 @@ export function evaluateCompactionBudget(
             : "below_threshold",
     contextLimit: limit,
     contextLimitKnown: true,
-    inputTokenSource: observed.source,
-    observedInputTokens: observed.tokens,
+    inputTokenSource: observed?.source,
+    observedInputTokens: observed?.tokens,
     incomingTokens,
     projectedTokens,
     projectedRatio,

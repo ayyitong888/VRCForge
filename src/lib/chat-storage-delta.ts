@@ -70,6 +70,8 @@ function buildChatStoragePatch(
   const baselineMetadata = projectMetadataToShape(withoutItems(baseline), serverShape);
   const currentMetadata = withoutItems(current);
   const metadataPatch = compare(baselineMetadata, currentMetadata);
+  // Old records can still carry the retired 85% lock in their raw metadata.
+  if ("sessionReadOnly" in serverShape) metadataPatch.push({ op: "remove", path: "/sessionReadOnly" });
   assertAllowedOperations(metadataPatch, "metadata");
 
   const itemPatches: Record<string, Operation[]> = {};

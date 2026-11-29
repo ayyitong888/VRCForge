@@ -10,7 +10,7 @@ import { questionContinuationOwner } from "../lib/runtime-scope";
 import { runtimeParentOwner, runtimeTurnLineage } from "../lib/runtime-turn-lineage";
 import type { RuntimeTurnLineage } from "../lib/api/types";
 import { isInterruptedRuntimeTurn } from "../lib/runtime-run-status";
-import { applyReadOnlyCompactionReceipt } from "../lib/chat-compaction-state";
+import { applyContextPressureReceipt } from "../lib/chat-compaction-state";
 
 export { RUNTIME_ACTIVITY_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 
@@ -76,7 +76,6 @@ export type RuntimeTurnEvent = RuntimeTurnLineage & {
   schema?: string;
   ok?: boolean;
   status?: string;
-  sessionReadOnly?: boolean;
   dispatchStopped?: boolean;
   unityWriteMayHaveExecuted?: boolean;
   sessionId?: string;
@@ -418,7 +417,6 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
   return {
     ok: event.ok ?? true,
     ...(event.status ? { status: event.status } : {}),
-    ...(event.sessionReadOnly === true ? { sessionReadOnly: true } : {}),
     ...(event.continuationSource === "foreground_interrupted" ? { status: isInterruptedRuntimeTurn(event) ? "interrupted" : "blocked" } : {}),
     ...runtimeTurnLineage(event),
     ...(event.dispatchStopped && { dispatchStopped: true }),
@@ -538,9 +536,9 @@ export function useRuntimeTurnContinuationDelivery({
       }
     }
     pendingRef.current.delete(key);
-    if (event.sessionReadOnly === true || event.contextCompaction?.sessionReadOnly) {
+    if (event.contextCompaction?.pressure) {
       updateChatRef.current?.(ownerChat.id, (chat) => chat.sessionId === event.sessionId
-        ? applyReadOnlyCompactionReceipt(chat, event.contextCompaction, event.turnId!, event.sessionReadOnly) : chat);
+        ? applyContextPressureReceipt(chat, event.contextCompaction, event.turnId!) : chat);
     }
     const finish = () => {
       onContinuationRef.current?.(event, ownerChat);

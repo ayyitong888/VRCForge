@@ -58,7 +58,7 @@ def test_oversized_native_input_preserves_a_fixed_excerpt_and_the_full_file(tmp_
     _, planner, _, turn = fixture(compactor, current=message, limit=16000, store=store)
     with planner.bind_turn({}):
         planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
-    assert turn.compaction["applied"] is True and turn.compaction["sessionReadOnly"] is False
+    assert turn.compaction["applied"] is True and turn.compaction["pressure"] is False
     assert turn.compaction["afterTokens"] < turn.compaction["triggerTokens"]
     quotes = [quote for prompt in compactor.prompts for quote in _quotes(prompt) if question in quote]
     assert len(quotes) == 1 and "pasted-text-1.txt" in quotes[0]
@@ -98,7 +98,7 @@ def test_many_ordinary_quotes_stay_one_per_page_set_then_fit_below_read_only(tmp
     assert len(compactor.prompts) >= 2
     quoted = [quote for prompt in compactor.prompts for quote in _quotes(prompt)]
     assert quoted == [*reversed(ordinary), "请保留构建结果。"]
-    assert turn.compaction["applied"] is True and turn.compaction["sessionReadOnly"] is False
+    assert turn.compaction["applied"] is True and turn.compaction["pressure"] is False
     assert turn.compaction["afterTokens"] < turn.compaction["triggerTokens"]
     saved = turn.snapshot()
     projected = native_model_history(saved["messages"], handoff_snapshot=saved)

@@ -1050,7 +1050,6 @@ class ApprovalTransactionPorts:
     native_result_observation: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     session_checkpoint_choice: Callable[[str], dict[str, Any] | None] | None = None
     resource_context_for_approval: Callable[[Mapping[str, Any]], AbstractContextManager[object]] = lambda _approval: nullcontext()
-    require_writable_session: Callable[[str], None] | None = None
     runtime_cancel_requested: Callable[..., bool] | None = None
 
 
@@ -2555,7 +2554,6 @@ class AgentApprovalTransactionService:
                     )
                 raise AgentGatewayError(f"Approval was not found: {approval_id}", status_code=404)
 
-            self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
             approval_status = str(approval.get("status") or "").strip().casefold()
             if approval_status == "applied":
@@ -3387,7 +3385,6 @@ class AgentApprovalTransactionService:
                 expected_project_root=expected_project_root,
                 global_only=global_only,
             )
-            self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
             if approval.get("status") != "pending":
                 return {"ok": False, "approval": redact_sensitive(dict(approval)), "message": f"Approval is {approval.get('status')}."}
@@ -6358,70 +6355,6 @@ class AgentApprovalTransactionService:
         if expected_key and candidate and normalize_filesystem_path(candidate) != expected_key:
             raise AgentGatewayError("Approval belongs to a different project.", status_code=409)
 
-    def _require_writable_approval_session(self, approval: Mapping[str, Any]) -> None:
-        if self._ports.require_writable_session is not None:
-            context = ensure_dict(approval.get("taskContext"))
-            self._ports.require_writable_session(str(context.get("sessionId") or approval.get("sessionId") or ""))
-
-    def deny_pending_approvals_for_session(
-        self,
-        session_id: str,
-        *,
-        reason: str = "会话已只读",
-    ) -> list[dict[str, Any]]:
-        """Settle all pending approvals owned by a newly read-only session to denied."""
-        sid = str(session_id or "").strip()
-        if not sid:
-            return []
-        denied_items: list[dict[str, Any]] = []
-        linked_goals: list[str] = []
-        now = utc_now_iso()
-        with self._ports.state.shared_state_lock:
-            changed = False
-            for aid, current in list(self._ports.state.approvals.items()):
-                if not isinstance(current, Mapping) or current.get("status") != "pending":
-                    continue
-                ctx = ensure_dict(current.get("taskContext"))
-                owner_session = str(ctx.get("sessionId") or current.get("sessionId") or "").strip()
-                if owner_session != sid:
-                    continue
-                updated = dict(current)
-                updated["status"] = "denied"
-                updated["reason"] = reason
-                updated["deniedAt"] = now
-                updated["what"] = "等待审批的写入已结清为被禁止（denied）。"
-                updated["why"] = f"{reason}：原会话上下文占用在压缩后仍达到或超过 85%，无法继续执行审批或写入。"
-                updated["next"] = {
-                    "action": "follow_instruction",
-                    "instruction": f"请新开一个会话，并通过会话链接读取本会话（session://{sid}）后，如仍需要请在新会话重新发起。",
-                }
-                self._ports.state.approvals[aid] = updated
-                changed = True
-                denied_items.append(redact_sensitive(dict(updated)))
-                if str(updated.get("goalDeliveryId") or "").strip():
-                    linked_goals.append(aid)
-            if changed:
-                self._persist_pending_approvals_locked()
-            for item in denied_items:
-                aid = str(item.get("id") or "")
-                self._ports.append_audit({"event": "approval_denied", "approval": item, "reason": reason})
-                self._runtime_run_append(
-                    {
-                        "event": "approval_denied",
-                        "status": "denied",
-                        "approvalId": aid,
-                        "approvalIds": [aid],
-                        "targetTool": item.get("targetTool") or "",
-                        "agent": item.get("agentName") or "",
-                        "projectRoot": self._approval_project_root(item),
-                        "reason": reason,
-                        "messageSummary": summarize_text(reason),
-                    }
-                )
-        for aid in linked_goals:
-            self._goal.deny_approval(aid, reason=reason)
-        return denied_items
-
     def _set_approval_status(
         self,
         approval_id: str,
@@ -6447,8 +6380,6 @@ class AgentApprovalTransactionService:
                 expected_project_root=expected_project_root,
                 global_only=global_only,
             )
-            if status in {"approved", "rejected"}:
-                self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
             if status == "approved" and approval.get("status") == "applied":
                 cached_receipt = approval.get("lastExecutionReceipt")
@@ -6523,7 +6454,6 @@ class AgentApprovalTransactionService:
                 expected_project_root=expected_project_root,
                 global_only=global_only,
             )
-            self._require_writable_approval_session(approval)
             approval = self._refresh_approval_expiry(approval)
             status = str(approval.get("status") or "")
             if status != "pending" and not (status in {"approved", "partial"} and any(t["id"] == approval_id for t in self._waiting_writes)):

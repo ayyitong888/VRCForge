@@ -6,6 +6,8 @@ import { build } from "esbuild";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const app = readFileSync("src/App.tsx", "utf8");
+const handoffStart = app.indexOf("  function openNewConversationWithHandoff()");
+const handoff = app.slice(handoffStart, app.indexOf("  async function compactChat()", handoffStart));
 const submit = app.slice(app.indexOf("  async function submitMessage("), app.indexOf("  function stopInteractiveActivity("));
 assert.match(app, /useComposerDraft\(\s*activeChatId,\s*activeProjectPath,\s*!activeChat \|\| !isUnstartedChat\(activeChat\),/);
 
@@ -15,6 +17,7 @@ import React, {useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {useComposerDraft} from "./src/hooks/use-composer-draft";
 import {isUnstartedChat} from "./src/lib/chat-thread";
+import {buildChatHistory} from "./src/lib/conversation-utils";
 function Fixture() {
   const initial = new URLSearchParams(location.search).get("chat") ?? "a";
   const [activeChatId,setChatId] = useState(initial);
@@ -24,9 +27,18 @@ function Fixture() {
   const nextChatId = useRef(0);
   const getChatById = id => chats.get(id);
   const activeChat = getChatById(activeChatId);
-  const {input,setInput,attachments,setAttachments,beginSubmission} = useComposerDraft(
+  const {input,setInput,attachments,setAttachments,beginSubmission,seedNewConversationDraft,unityCaptureRequested} = useComposerDraft(
     activeChatId, activeProjectPath, !activeChat || !isUnstartedChat(activeChat), pendingReplyQuestionId
   );
+  const displayChat = {id:activeChatId,projectPath:activeProjectPath,projectType:"general",items:[
+    {id:"human",type:"user",text:"  verbatim original  "},
+    {id:"relay",type:"user",text:"automated relay",forwardedByAgent:true},
+  ]};
+  const t = key=>key, activeProjectType = "general";
+  const setDraftHandoffSource = source => {window.handoffSource = source;};
+  const newConversation = (path, type) => {setChatId("");setProject(path);window.newProjectType=type;};
+  ${handoff}
+  window.handoff = openNewConversationWithHandoff;
   const activeChatPending = false, chatAvailable = true;
   const attachmentLoadsRef = useRef(0), setError = ()=>{}, setChatRunError = ()=>{};
   const validateMessageAttachmentCounts = () => true;
@@ -156,6 +168,13 @@ try {
   await page.goto(url + "/?chat=new-chat-2");
   await expectDraft("启动时继续写下一条");
   assert.equal(await page.evaluate(()=>window.lastTurn), undefined);
+  await page.evaluate(()=>{window.select("a","D:/project/pressure");});
+  await expectDraft("");
+  await page.evaluate(()=>window.handoff());
+  await expectDraft("  verbatim original  ");
+  assert.deepEqual(await page.evaluate(()=>window.handoffSource), {chatId:"a",projectPath:"D:/project/pressure"});
+  assert.equal(await page.evaluate(()=>window.newProjectType), "general");
+  assert.equal(await page.evaluate(()=>window.lastTurn), undefined, "handoff creates a draft without sending");
   console.log("PASS composer draft: independent chats and project scratch, reopen, send outcome, newer text and first-session transition");
 } finally {
   await browser?.close();

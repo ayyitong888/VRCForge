@@ -81,13 +81,13 @@ def test_catalog_and_pages_read_only_the_selected_page(chat_store):
         ("unopened", ""), ("selected", str(project)),
     ]
     assert catalog["entries"][1]["isTestChat"]
-    assert catalog["entries"][1]["sessionReadOnly"] is True
+    assert "sessionReadOnly" not in catalog["entries"][1]
     assert catalog["pendingChatIds"] == ["selected"]
     assert archive_reads == []
 
     scope = {"chatId": "selected", "chatProjectPath": str(project)}
     first = client.get("/api/app/chats", params=scope).json()
-    assert first["chats"][0]["sessionReadOnly"] is True
+    assert "sessionReadOnly" not in first["chats"][0]
     assert first["chats"][0]["items"] == [*recent[-11:], reply]
     assert first["hasOlder"] and first["nextBefore"]
     assert archive_reads == ["latest-reply"]

@@ -12,7 +12,7 @@ class NativePlannerFixture:
         self._active_turn_start = active_turn_start
         self.steer_attachments = {}
         self.compaction = None
-        self.compaction_attempted_snapshot = None
+        self.allow_pressure_send = False
         self.output_truncation = OutputTruncation()
         self.provider_route = ""
         self.provider_turn_state = {}
@@ -72,9 +72,6 @@ class NativePlannerFixture:
         return {"messages": self.messages(), "activeTurnStart": 0}
 
     def cancelled(self):
-        return False
-
-    def session_is_read_only(self):
         return False
 
     @property

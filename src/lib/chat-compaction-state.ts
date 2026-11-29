@@ -5,26 +5,33 @@ const MAX_COMPACTION_LATENCY_MS = 24 * 60 * 60 * 1_000;
 const MAX_COMPACTION_SUMMARY_CHARACTERS = 100_000;
 const MAX_COMPACTION_ATTEMPTS = 16;
 
-export function isCompactionSessionReadOnly(compaction: AgentRuntimeResponse["contextCompaction"]): boolean {
-  return compaction?.applied === true && compaction.sessionReadOnly === true;
+export function contextPressureRatio(state: { pressure?: boolean; applied?: boolean; status?: string;
+  afterTokens?: number; contextLimit?: number } | undefined, activeLimit?: number): number | undefined {
+  const { afterTokens, contextLimit } = state || {};
+  if (state?.pressure === false || (state?.pressure !== true && state?.applied !== true && state?.status !== "applied")
+    || typeof afterTokens !== "number" || !Number.isFinite(afterTokens)
+    || typeof contextLimit !== "number" || !Number.isFinite(contextLimit) || contextLimit <= 0
+    || (activeLimit !== undefined && activeLimit > contextLimit)) return undefined;
+  const ratio = afterTokens / contextLimit;
+  return ratio >= 0.85 ? ratio : undefined;
 }
 
-export function applyReadOnlyCompactionReceipt(
+export function applyContextPressureReceipt(
   chat: ChatThread,
   compaction: AgentRuntimeResponse["contextCompaction"],
   turnId: string,
-  sessionReadOnly?: boolean,
 ): ChatThread {
-  if (chat.sessionReadOnly) return chat;
-  if (!compaction || !isCompactionSessionReadOnly(compaction)) {
-    return sessionReadOnly === true ? { ...chat, sessionReadOnly: true } : chat;
-  }
+  if (!compaction || contextPressureRatio(compaction) === undefined) return chat;
+  if (chat.compaction?.status === "compacting") return chat;
+  const generation = `runtime-pressure-${turnId}`;
+  if (chat.compaction?.generation === generation) return chat;
   return {
     ...chat,
-    sessionReadOnly: true,
     compaction: {
-      generation: `runtime-compact-${turnId}-read-only`,
-      status: "applied",
+      ...chat.compaction,
+      generation,
+      status: compaction.applied ? "applied" : "suppressed",
+      pressure: true,
       trigger: compaction.trigger,
       phase: compaction.phase,
       beforeTokens: compaction.beforeTokens,

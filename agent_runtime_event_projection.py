@@ -266,7 +266,6 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
            if isinstance(payload.get(key), str) and (bounded := _text(payload[key], limit))},
         **{key: payload[key] for key in ("dispatchStopped", "unityWriteMayHaveExecuted")
            if isinstance(payload.get(key), bool)},
-        **({"sessionReadOnly": True} if payload.get("sessionReadOnly") is True else {}),
         "plan": {
             "summary": _text(plan.get("summary"), 1200),
             "reply": plan["reply"] if isinstance(plan.get("reply"), str) else "",
@@ -355,6 +354,17 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
     context_usage = _project_context_usage(payload.get("contextUsage"))
     if context_usage is not None:
         result["contextUsage"] = context_usage
+    compaction = payload.get("contextCompaction")
+    if (isinstance(compaction, Mapping) and compaction.get("pressure") is True
+            and type(compaction.get("contextLimit")) is int and compaction["contextLimit"] > 0
+            and type(compaction.get("afterTokens")) is int and compaction["afterTokens"] >= 0):
+        result["contextCompaction"] = {
+            "schema": "vrcforge.runtime_context_compaction.v1",
+            "applied": compaction.get("applied") is True,
+            "pressure": True,
+            "afterTokens": compaction["afterTokens"],
+            "contextLimit": compaction["contextLimit"],
+        }
     memory_usage = payload.get("memoryUsage")
     if isinstance(memory_usage, list):
         references = [

@@ -115,7 +115,7 @@ export function questionContinuationOwner(
 export function pendingQuestionReviewTargets(chats: ChatThread[], questions: AgentQuestion[], activeChatId: string) {
   const targets = questions.filter((question) => question.status === "pending" && question.sourceTool !== "runtime_tool_loop").flatMap((question) => {
     const chat = questionContinuationOwner(chats, question);
-    if (!chat || chat.archived || chat.sessionReadOnly
+    if (!chat || chat.archived
       || chat.items.some((item) => item.type === "question_answer" && item.questionId === question.questionId)) return [];
     return [{ chat, question }];
   });
@@ -181,7 +181,7 @@ function runtimeReviewKind(reason?: string): RuntimeReviewKind {
 export function runtimeReviewTargets(chats: ChatThread[], runs: AgentRuntimeRun[], questions: AgentQuestion[]) {
   return runs.flatMap((run) => {
     if (run.status !== "blocked" || !run.sessionId || !run.clientTurnId || !run.turnId) return [];
-    const candidates = chats.filter(chat => !chat.archived && !chat.sessionReadOnly && chat.sessionId === run.sessionId
+    const candidates = chats.filter(chat => !chat.archived && chat.sessionId === run.sessionId
       && (!run.projectRoot || sameProject(chat.projectPath, run.projectRoot)));
     const exact = candidates.filter(chat => runtimeTurnItemForChat(chat, run));
     const owners = exact.length ? exact : candidates;

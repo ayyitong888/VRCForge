@@ -107,6 +107,7 @@ export type ChatCompactionState = {
   summaryDigest?: string;
   beforeTokens?: number;
   afterTokens?: number;
+  pressure?: boolean;
   contextLimit?: number;
   minimumReductionTokens?: number;
   targetAfterTokens?: number;
@@ -222,7 +223,6 @@ export type ChatThread = {
   /** Last time this chat's completed output was viewed in the conversation. */
   lastViewedAt?: string;
   /** Successful compaction exhausted this conversation's input headroom. */
-  sessionReadOnly?: boolean;
   compaction?: ChatCompactionState;
   contextUsageCache?: AgentContextUsage;
   attachmentPayloads?: Record<string, ChatAttachmentPayload>;

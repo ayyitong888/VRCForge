@@ -81,7 +81,9 @@ const mergeCompactionProviderUsage = (prior, current) => {
   return result;
 };
 const evaluateCompactionBudget = () => ({ policy: { triggerRatio: 0.85 }, ...(globalThis.__compactionHarness.budget || { shouldCompact: true, level: "hard-limit", reason: "test", projectedTokens: 120, minimumReductionTokens: 1 }) });
-const isReadOnlySessionError = (cause) => cause === "session_context_read_only";
+const CONTEXT_COMPACTION_HARD_LIMIT_RATIO = 0.95;
+const CONTEXT_AUTO_COMPACT_RATIO = 0.85;
+const contextPressureRatio = (state) => state?.pressure ? state.afterTokens / state.contextLimit : undefined;
 ${implementation}
 `;
 const compiled = ts.transpileModule(harness, {
@@ -98,6 +100,7 @@ const historyEnd = conversationSource.indexOf("/** Recovery is sent", historySta
 const historyHarness = `${conversationSource.slice(historyStart, historyEnd)}
 const appendAttachmentSummary = (text) => text;
 const userMessageTextForHistory = (item) => item.text;
+const goalTriggerFromLegacy = (item, ids) => item.goalDeliveryId || ids?.has(item.id);
 const agentRelaySource = (item) => item.forwardedFrom?.sourceChatId ?? (item.forwardedByAgent ? "" : undefined);
 const visibleAgentDialogueText = (response) => typeof response === "string" ? response : String(response?.plan?.reply || response?.plan?.summary || "");
 const serializeChatAttachments = (attachments) => attachments;
@@ -176,34 +179,24 @@ function request() {
   return { chatId: "chat-1", endpoint: "http://test", trigger: "manual", phase: "standalone", provider: "test", model: "test" };
 }
 
-test("a successful native compact at the auto threshold retires the session and preserves the transcript", async () => {
+test("native compaction at 85% keeps the session writable and allows another manual compact", async () => {
   const chat = makeChat();
   let calls = 0;
   const h = makeHarness(chat, async () => {});
   h.compactAgentHistoryState.promise = async () => {
     calls += 1;
-    return { ok: true, nativeApplied: true, sessionReadOnly: true, summary: "handoff", afterTokens: 850, triggerTokens: 850 };
+    return { ok: true, nativeApplied: true, pressure: true, summary: "handoff", afterTokens: 850, contextLimit: 1000 };
   };
   const controller = h.render();
   assert.equal((await controller.compactChat(request())).status, "applied");
-  assert.equal(chat.sessionReadOnly, true);
+  assert.equal(chat.sessionReadOnly, undefined);
   assert.equal(chat.sessionId, "session-old");
+  assert.equal(chat.compaction.pressure, true);
   assert.equal(chat.compaction.afterTokens, 850);
   assert.deepEqual(chat.items.filter((item) => item.type !== "compact").map((item) => item.id), rawIds);
-  assert.equal(await controller.prepareTurnContext({ chatId: chat.id }), null);
-  assert.equal((await controller.compactChat(request())).status, "skipped");
-  assert.equal(calls, 1);
-});
-
-test("a missed native retirement is restored from the read-only denial", async () => {
-  const chat = makeChat();
-  const h = makeHarness(chat, async () => {});
-  h.compactAgentHistoryState.promise = async () => { throw "session_context_read_only"; };
-  const outcome = await h.render().compactChat(request());
-  assert.equal(outcome.status, "skipped");
-  assert.equal(chat.sessionReadOnly, true);
-  assert.equal(chat.compaction, undefined);
-  assert.deepEqual(chat.items.map((item) => item.id), rawIds);
+  assert.equal((await controller.prepareTurnContext({ chatId: chat.id, pinnedSessionId: chat.sessionId })).sessionId, chat.sessionId);
+  assert.equal((await controller.compactChat(request())).status, "applied");
+  assert.equal(calls, 2);
 });
 
 test("manual native compaction keeps the pending approval on its original session and sends all user statements", async () => {
@@ -422,8 +415,9 @@ test("a returned handoff is retained even when the active projection grows", asy
   });
   const result = await harness.render(() => false).compactChat(request());
   assert.equal(result.status, "applied");
-  assert.equal(chat.sessionReadOnly, true);
-  assert.equal(chat.sessionId, "session-old");
+  assert.equal(chat.compaction.pressure, true);
+  assert.equal(chat.sessionReadOnly, undefined);
+  assert.equal(chat.sessionId, "");
   assert.equal(chat.compaction.failureClass, undefined);
   assert.equal(typeof chat.compaction.beforeTokens, "number");
   assert.equal(typeof chat.compaction.afterTokens, "number");

@@ -66,6 +66,16 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
     update(scope, pending);
   }, [chatId, chatStarted, questionId, scope]);
 
+  function seedNewConversationDraft(projectPath: string, text: string, attachments: ChatAttachment[]) {
+    const target = `new:${normalizeProjectPathKey(projectPath)}`;
+    const draft = read(target);
+    const input = draft.input && text && draft.input !== text ? `${draft.input}
+
+${text}` : draft.input || text;
+    writeDraftText(target, input);
+    update(target, { ...draft, input, attachments: [...new Set([...draft.attachments, ...attachments])] });
+  }
+
   function setInput(value: SetStateAction<string>) {
     const draft = read(scope);
     const input = typeof value === "function" ? value(draft.input) : value;
@@ -161,5 +171,5 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
     };
   }
 
-  return { ...draft, setInput, setAttachments, reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
+  return { ...draft, setInput, setAttachments, seedNewConversationDraft, reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
 }

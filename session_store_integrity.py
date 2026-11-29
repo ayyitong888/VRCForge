@@ -1032,7 +1032,7 @@ def _is_valid_context_compaction(value: Any, *, applied_required: bool) -> bool:
         return False
     if "applied" in value and not isinstance(value.get("applied"), bool):
         return False
-    if any(field in value and not isinstance(value.get(field), bool) for field in ("blocked", "sessionReadOnly")):
+    if any(field in value and not isinstance(value.get(field), bool) for field in ("blocked", "pressure", "sessionReadOnly")):
         return False
     if any(
         field in value and not isinstance(value.get(field), str)

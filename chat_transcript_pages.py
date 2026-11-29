@@ -24,7 +24,6 @@ def sidebar_entry(chat: dict[str, Any]) -> dict[str, Any]:
         "projectPath": project_path,
         "projectType": project_type,
         **{key: chat[key] for key in ("pinned", "archived", "isTestChat") if key in chat},
-        **({"sessionReadOnly": True} if chat.get("sessionReadOnly") is True else {}),
         **{key: chat[key] for key in ("createdAt", "updatedAt", "lastViewedAt") if isinstance(chat.get(key), str)},
     }
 
@@ -67,7 +66,7 @@ def read_chat_page(chat: dict[str, Any], path: Path, end: int) -> tuple[dict[str
         tail.append(item)
 
     tail.reverse()
-    page = {key: value for key, value in chat.items() if key not in {"items", "attachmentPayloads", "compactedAttachmentRefs"}}
+    page = {key: value for key, value in chat.items() if key not in {"items", "attachmentPayloads", "compactedAttachmentRefs", "sessionReadOnly"}}
     page["items"] = tail
     payload_hashes = {
         attachment.get("payloadHash")

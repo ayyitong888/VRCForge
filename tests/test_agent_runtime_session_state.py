@@ -61,33 +61,26 @@ def test_gateway_owns_one_runtime_session_state_with_the_gateway_lock(tmp_path: 
     assert gateway.runtime_sessions.cancel_requested(turn_id="cancelled") is False
 
 
-def test_read_only_session_blocks_queued_input_approval_and_question_mutations(tmp_path: Path) -> None:
-    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    session_id = "retired-session"
-    approval = {"id": "pending-mutation", "status": "pending", "taskContext": {"sessionId": session_id}}
-    gateway._approvals[approval["id"]] = approval
-    approved = {**approval, "id": "already-approved", "status": "approved"}
-    gateway._approvals[approved["id"]] = approved
-    question = gateway.questions.create({"sessionId": session_id, "question": "Continue this task?"})["question"]
-    gateway.runtime_sessions.mark_session_read_only(session_id)
+def test_legacy_read_only_snapshot_reloads_as_context_pressure(tmp_path: Path) -> None:
+    import json
+    from agent_native_history_store import NativeHistoryStore
 
-    for mutate in (
-        lambda: gateway.approval_transactions.approve(approval["id"]),
-        lambda: gateway.approval_transactions.request_approval_revision(approval["id"]),
-        lambda: gateway.approval_transactions.apply_approved({"approvalId": approved["id"]}),
-        lambda: gateway.questions.answer(question["id"], {"sessionId": session_id, "answer": "Yes"}),
-    ):
-        with pytest.raises(AgentGatewayError, match="session_context_read_only") as rejected:
-            mutate()
-        assert rejected.value.status_code == 409
+    store = NativeHistoryStore(tmp_path)
+    state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), store))
+    state.begin_native_turn("legacy", binding="b", turn_id="first", message="  Original input  ")
+    path = store._path("legacy", "b")
+    saved = json.loads(path.read_bytes())
+    path.write_text(json.dumps({**saved, "sessionReadOnly": True}), encoding="utf-8")
+    store._read_only_path("legacy").touch()
 
-    assert approval["status"] == "pending" and approved["status"] == "approved"
-    assert gateway.questions.list(session_id=session_id)["questions"][0]["status"] == "pending"
-    assert gateway.enqueue_runtime_followup({"sessionId": "chat-lane", "runtimeSessionId": session_id,
-                                             "clientTurnId": "new", "message": "Continue"})["reason"] == "session_context_read_only"
-    assert gateway.submit_runtime_steer({"sessionId": session_id, "targetClientTurnId": "old",
-                                         "clientTurnId": "new", "message": "Continue"})["reason"] == "session_context_read_only"
-    assert not gateway.list_runtime_followups(session_id="chat-lane")
+    reloaded = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), store))
+    assert "sessionReadOnly" not in reloaded.get_session("legacy")
+    snapshot = reloaded.native_conversation("legacy", binding="b")
+    assert snapshot["compactionPressureLimit"] == 0
+    assert snapshot["messages"][0]["content"] == "  Original input  "
+    reloaded.begin_native_turn("legacy", binding="b", turn_id="new", message="Finish this.")
+    assert "sessionReadOnly" not in json.loads(path.read_bytes())
+    assert reloaded.native_conversation("legacy", binding="b")["messages"][-1]["content"] == "Finish this."
 
 
 def test_restore_append_bootstrap_and_clear_preserve_session_contract() -> None:
@@ -767,10 +760,7 @@ def test_native_compaction_tail_restores_exact_prefix_policy_in_same_save_and_is
         def load(self, session_id, binding=None):
             return None
 
-        def session_is_read_only(self, session_id):
-            return False
-
-        def save(self, session_id, snapshot, selections, *, session_read_only=False):
+        def save(self, session_id, snapshot, selections):
             if self.fail:
                 raise OSError("disk unavailable")
 
@@ -806,10 +796,10 @@ def test_native_compaction_tail_restores_exact_prefix_policy_in_same_save_and_is
     failing_store.fail = True
     with pytest.raises(OSError, match="disk unavailable"):
         failed_state.replace_native_compacted_history(
-            "s", binding="b", expected_snapshot=before, summary="summary", session_read_only=True,
+            "s", binding="b", expected_snapshot=before, summary="summary", compaction_pressure_limit=16_000,
         )
     assert failed_state.native_conversation("s", binding="b") == before
-    assert not failed_state.session_is_read_only("s")
+    assert "compactionPressureLimit" not in before
 
 
 def test_native_compaction_rejects_pending_calls_and_invalid_boundary_atomically() -> None:

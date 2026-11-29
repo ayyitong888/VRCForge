@@ -49,7 +49,10 @@ function Fixture() {
     providerLabel="" model="" activeGoal={null} onGoalChanged={noop} goalEndpoint=""
     projects={[]} onBindProject={noop} conversation={conversation} queued={[]}
     compaction={reminder.compaction} resourceChatId={reminder.chatId} readOnlyHistory={reminder.preview}
-    sessionReadOnly={reminder.sessionReadOnly}
+    selectedContextLimit={reminder.selectedContextLimit}
+    onNewConversationWithHandoff={() => { window.handoffCount = (window.handoffCount || 0) + 1; }}
+    onOpenModelSettings={() => { window.modelSettingsCount = (window.modelSettingsCount || 0) + 1; }}
+    onRetryCompaction={() => { window.manualCompactCount = (window.manualCompactCount || 0) + 1; }}
     agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
     onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
     onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
@@ -113,12 +116,12 @@ try {
 
   const newChatReminder = page.getByRole("dialog", { name: "这段对话已经很长" });
   const reminderState = ({ chatId = "older-chat", generation = "first", trigger = "auto", status = "applied",
-    afterTokens = 51, contextLimit = 100, preview = false, sessionReadOnly = false } = {}) => page.evaluate(
-    async ({ chatId, generation, trigger, status, afterTokens, contextLimit, preview, sessionReadOnly }) => {
+    afterTokens = 51, contextLimit = 100, preview = false, selectedContextLimit } = {}) => page.evaluate(
+    async ({ chatId, generation, trigger, status, afterTokens, contextLimit, preview, selectedContextLimit }) => {
       window.setChatScenario("ready");
-      window.setReminderFixture({ chatId, preview, sessionReadOnly, compaction: { generation, status, trigger, afterTokens, contextLimit } });
+      window.setReminderFixture({ chatId, preview, selectedContextLimit, compaction: { generation, status, trigger, afterTokens, contextLimit } });
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }, { chatId, generation, trigger, status, afterTokens, contextLimit, preview, sessionReadOnly },
+    }, { chatId, generation, trigger, status, afterTokens, contextLimit, preview, selectedContextLimit },
   );
   for (const state of [{ afterTokens: 49 }, { afterTokens: 50 }, { afterTokens: null }, { contextLimit: null },
     { contextLimit: 0 }, { status: "compacting" }, { status: "failed", afterTokens: 85 }, { status: "cancelled" }, { preview: true }]) {
@@ -151,23 +154,28 @@ try {
   await page.keyboard.press("Escape");
   await newChatReminder.waitFor({ state: "detached" });
 
-  await reminderState({ generation: "still-at-auto-line", afterTokens: 85, sessionReadOnly: true });
-  assert.equal(await composer.count(), 0, "a read-only session cannot send or edit drafts");
-  const retiredReminder = page.getByRole("dialog", { name: "此会话已转为只读" });
-  await retiredReminder.waitFor();
-  assert.equal(await retiredReminder.getByRole("button").count(), 1);
-  assert.equal(await newChatReminder.count(), 0, "the ordinary reminder is replaced by the read-only notice");
-  await retiredReminder.getByRole("button", { name: "知道了", exact: true }).click();
-  await retiredReminder.waitFor({ state: "detached" });
-  assert.equal(await page.locator("[data-chat-session-read-only]").count(), 1, "the reason remains visible after acknowledgment");
-  assert.equal(await warmMessage.count(), 1, "the original conversation remains readable");
-  const historyActions = page.locator('[data-conversation-item-id="warm-user"] [data-chat-message-actions] button');
-  assert.equal(await historyActions.count(), 1, "history keeps copy and suppresses retry and edit");
-  await reminderState({ chatId: "another-chat", afterTokens: 23 });
-  assert.equal(await composer.count(), 1, "another conversation remains writable");
-  await reminderState({ generation: "still-at-auto-line", afterTokens: 85, sessionReadOnly: true });
-  assert.equal(await retiredReminder.count(), 0, "a confirmed notice stays dismissed on return");
-  assert.equal(await composer.count(), 0, "returning to the retired chat keeps it read-only");
+  const pressure = page.locator("[data-context-pressure]");
+  await reminderState({ generation: "still-at-auto-line", afterTokens: 85 });
+  await pressure.waitFor();
+  assert.match(await pressure.innerText(), /85%/);
+  assert.equal(await composer.count(), 1, "the composer remains available under pressure");
+  assert.equal(await newChatReminder.count(), 0, "pressure uses a persistent status instead of the old modal");
+  assert.equal(await pressure.evaluate(node => Boolean(node.closest("[data-chat-history-scroll], [data-user-message-bubble]"))), false);
+  assert.deepEqual(await page.evaluate(() => window.getModelHistory()), initialModelHistory);
+  assert.match(await warmMessage.innerText(), /Original cached conversation body/);
+  for (const [name, counter] of [
+    ["手动压缩", "manualCompactCount"],
+    ["切换到更大窗口", "modelSettingsCount"],
+    ["带当前人话交接开新会话", "handoffCount"],
+  ]) {
+    await pressure.getByRole("button", { name }).click();
+    assert.equal(await page.evaluate(key => window[key], counter), 1);
+  }
+  await reminderState({ generation: "still-at-auto-line", afterTokens: 85, selectedContextLimit: 200 });
+  assert.equal(await pressure.count(), 0, "a larger window clears the old warning");
+  await reminderState({ generation: "at-send-line", afterTokens: 95 });
+  await pressure.waitFor();
+  assert.match(await pressure.innerText(), /95% 发送线/);
 
   const evidenceDirectory = process.env.VRCFORGE_CHAT_CACHE_EVIDENCE_DIR;
   if (evidenceDirectory) {
@@ -176,7 +184,7 @@ try {
     await page.screenshot({ path: screenshotPath, fullPage: true });
   }
   assert.deepEqual(errors, [], "real ChatWorkspace renders without browser errors");
-  console.log("PASS ChatWorkspace transcript loading, draft retention, compaction reminder, and read-only session");
+  console.log("PASS ChatWorkspace transcript loading, draft retention, compaction reminder, and writable pressure");
 } finally {
   await browser?.close();
   server.closeAllConnections();

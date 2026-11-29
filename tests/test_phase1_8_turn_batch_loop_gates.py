@@ -17,7 +17,7 @@ from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 
-def test_compaction_over_85_locks_readonly_denies_pending_approvals_and_links_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     project = tmp_path / "project"
     project.mkdir()
@@ -81,10 +81,6 @@ def test_compaction_over_85_locks_readonly_denies_pending_approvals_and_links_se
         },
     )
     approval_id = created["approval"]["id"]
-    asked = gateway.questions.create(
-        {"question": "Proceed?", "sessionId": session_id, "projectRoot": str(project)},
-    )
-    question_id = asked["question"]["questionId"]
 
     with planner.bind_turn({}):
         binding = planner.native_conversation_binding(str(project))
@@ -104,29 +100,22 @@ def test_compaction_over_85_locks_readonly_denies_pending_approvals_and_links_se
         "requireNative": True,
     })
     assert res.status_code == 200, res.text
-    assert res.json()["sessionReadOnly"] is True
+    assert res.json()["pressure"] is True and "sessionReadOnly" not in res.json()
+    assert res.json()["afterTokens"] == 10_200 and res.json()["blocked"] is False
 
     approvals = gateway.approval_transactions.list_approvals()
-    settled = next(item for item in approvals if item["id"] == approval_id)
-    assert settled["status"] == "denied"
-    assert settled["reason"] == "会话已只读"
-
-    for resp in (
-        client.post("/api/app/agent/message", json={"session_id": session_id, "message": "Hi"}),
-        client.post(f"/api/app/agent/questions/{question_id}/answer", json={"sessionId": session_id, "answer": "yes"}),
-        client.post(f"/api/app/agent/approvals/{approval_id}/approve", json={"expected_project_root": str(project), "global_only": False}),
-        client.post(f"/api/app/agent/approvals/{approval_id}/reject", json={"expected_project_root": str(project), "global_only": False}),
-    ):
-        assert resp.status_code == 409, resp.text
-        detail = resp.json()["detail"]
-        assert detail["code"] == "session_context_read_only"
-        assert detail["what"] and detail["why"] and detail["next"]
-        assert session_id in detail["next"]["instruction"]
-        assert detail["sessionLink"] == f"session://{session_id}"
-
+    pending = next(item for item in approvals if item["id"] == approval_id)
+    assert pending["status"] == "pending"
+    approval = client.post(f"/api/app/agent/approvals/{approval_id}/approve", json={
+        "expected_project_root": str(project), "global_only": False,
+    })
+    assert approval.status_code == 200 and approval.json()["ok"], approval.text
+    with planner.bind_turn({}):
+        manual = gateway.compact_native_session(session_id, str(project), trigger="manual", phase="standalone",
+                                                record_provider_usage=lambda _usage: None)
+    assert manual["ok"] is True and manual["pressure"] is True
     session_read = client.get(f"/api/app/agent/session/{session_id}")
-    assert session_read.status_code == 200
-    assert session_read.json()["session"]["sessionReadOnly"] is True
+    assert session_read.status_code == 200 and "sessionReadOnly" not in session_read.json()["session"]
 
 
 def _bind_test_planner(gateway: AgentGateway, *, native_binding: str = "") -> RuntimePlannerService:

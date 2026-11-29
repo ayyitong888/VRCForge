@@ -5,7 +5,6 @@ from unittest.mock import patch
 import pytest
 
 import runtime_planner_service
-from agent_gateway import AgentGateway, AgentGatewayError
 from agent_handoff_graph import HANDOFF_GRAPH_SCHEMA
 from context_compaction import MODEL_HANDOFF_PREFIX
 from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, estimate_runtime_context_tokens
@@ -13,11 +12,14 @@ from test_agent_loop_p0 import AgentLoopP0Tests
 from test_runtime_planner_service import FakeDesktop, FakeTurn
 
 
+ORIGINAL_COMMENTARY = "  I will run the fixture checks.\r\n"
+
+
 class SequentialLegacyModel:
     def __init__(self):
         self.prompts = []
         self.responses = [
-            {"action": "shell", "shell_command": "fixture action one", "summary": "Run first fixture action."},
+            {"action": "shell", "shell_command": "fixture action one", "summary": "Run first fixture action.", "reply": ORIGINAL_COMMENTARY},
             {"action": "shell", "shell_command": "fixture action two", "summary": "Run second fixture action."},
             {"action": "shell", "shell_command": "fixture action three", "summary": "Run third fixture action."},
             {"action": "shell", "shell_command": "fixture action four", "summary": "Run fourth fixture action."},
@@ -52,7 +54,7 @@ class DeterministicLegacyCompactor:
 
 
 @pytest.mark.parametrize("at_trigger", [False, True])
-def test_legacy_runtime_compaction_offsets_prompt_or_retires_at_trigger(monkeypatch, at_trigger):
+def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypatch, at_trigger):
     fixture = AgentLoopP0Tests("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
     gateway = fixture.gateway
@@ -137,18 +139,19 @@ def test_legacy_runtime_compaction_offsets_prompt_or_retires_at_trigger(monkeypa
         assert all(marker in source for marker in ("LONG_PRIOR_HISTORY_MARKER", "FIRST_OBSERVATION_MARKER", "LATEST_OBSERVATION_MARKER"))
         assert any(row["text"] == "VERBATIM_ORIGINAL_REQUEST" for row in compaction_request["_handoffTaskInputs"])
         if at_trigger:
-            session_id, client_turn_id = "legacy-compaction-replay-session", "legacy-compaction-replay-client"
+            session_id = "legacy-compaction-replay-session"
             receipt = result["contextCompaction"]
-            assert receipt["applied"] and receipt["sessionReadOnly"] and not receipt["blocked"]
+            assert receipt["applied"] and receipt["pressure"] and not receipt["blocked"]
+            assert "sessionReadOnly" not in receipt
             assert receipt["afterTokens"] == receipt["triggerTokens"] == 27_880
             assert result["plan"]["nextStep"] == "context_compaction_required"
             assert len(model.prompts) == shell_execute.call_count == 4
-            restarted = AgentGateway(gateway.config_path, gateway.audit_dir)
-            assert restarted.get_runtime_session(session_id)["session"]["sessionReadOnly"] is True
-            assert restarted.get_runtime_session(session_id, client_turn_id=client_turn_id)["sessionReadOnly"] is True
-            with pytest.raises(AgentGatewayError, match="session_context_read_only") as rejected:
-                restarted.runtime_message({"sessionId": session_id, "message": "Continue"})
-            assert rejected.value.status_code == 409
+            assert "sessionReadOnly" not in gateway.get_runtime_session(session_id)["session"]
+            assert "hardError" not in result["plan"]
+            assert result["plan"]["reply"] == ORIGINAL_COMMENTARY
+            assert any(item["text"] == ORIGINAL_COMMENTARY and item["phase"] == "commentary"
+                       for item in result["plan"]["publicMessages"])
+            assert result["plan"]["businessStatus"]["code"] == "context_compaction_required"
             return
         assert shell_execute.call_count == 5
 

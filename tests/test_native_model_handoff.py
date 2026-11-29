@@ -397,11 +397,12 @@ def test_verbatim_assistant_reply_is_never_cut_to_force_fit():
 
 
 @pytest.mark.parametrize("exact_trigger", [False, True])
-def test_successful_native_compaction_at_or_above_trigger_retires_session(tmp_path, monkeypatch, exact_trigger):
+def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking(tmp_path, monkeypatch, exact_trigger):
     import threading
 
     import runtime_planner_service
     from agent_native_history_store import NativeHistoryStore
+    from agent_runtime_native_turn import NativeRuntimeTurn
     from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
     from tests.test_native_context_compaction import Compactor, plan
 
@@ -427,14 +428,34 @@ def test_successful_native_compaction_at_or_above_trigger_retires_session(tmp_pa
         assert pressure["triggerTokens"] <= pressure["afterTokens"] < pressure["hardLimitTokens"]
         if exact_trigger:
             assert pressure["afterTokens"] == pressure["triggerTokens"] == 13_600
-    assert pressure["sessionReadOnly"] is True
+    assert pressure["pressure"] is True and "sessionReadOnly" not in pressure
     assert "failureClass" not in pressure
     assert plan(planner, turn)["nextStep"] == "context_compaction_required"
     assert not model.requests and len(compactor.calls) == 1
     restored = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), store))
-    assert restored.session_is_read_only("s")
-    assert not restored.session_is_read_only("another-session")
     assert restored.native_conversation("s", binding="b") == turn.snapshot()
+    assert "sessionReadOnly" not in restored.get_session("s")
+    assert not store._read_only_path("s").exists()
+    assert restored.native_conversation("s", binding="b")["compactionPressureLimit"] == 16_000
+
+    resumed = NativeRuntimeTurn(restored, planner, "s", "current", "b", "", [], None, None, None, compaction_only=True)
+    real_guard = planner.native_context_guard
+
+    measured = 14_000
+
+    def at_pressure(request, **kwargs):
+        guard = real_guard(request, **kwargs)
+        return {**guard, "beforeTokens": measured, "blocked": measured >= guard["hardLimitTokens"]}
+
+    monkeypatch.setattr(planner, "native_context_guard", at_pressure)
+    resumed.allow_pressure_send = True
+    assert plan(planner, resumed)["nextStep"] == "done"
+    resumed.allow_pressure_send = False
+    assert plan(planner, resumed)["nextStep"] == "context_compaction_required"
+    resumed.allow_pressure_send = True
+    measured = 15_200
+    assert plan(planner, resumed)["contextCompaction"]["blocked"] is True
+    assert len(model.requests) == len(compactor.calls) == 1
 
 
 @pytest.mark.parametrize(("detail_repetitions", "folded"), [(5_000, False), (12_000, True)])

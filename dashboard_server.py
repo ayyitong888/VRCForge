@@ -3352,16 +3352,6 @@ async def _execute_app_agent_runtime_message(
         return HTTPException(status_code=status_code, detail={**detail, "businessStatus": detail})
 
     runtime_params = agent_runtime_request_payload(runtime_request)
-    if runtime_request.session_id and (runtime_request.attachments or runtime_request.goal_delivery_id):
-        try:
-            await asyncio.to_thread(AGENT_GATEWAY.require_writable_runtime_session, runtime_request.session_id)
-        except AgentGatewayError as exc:
-            detail_payload = (
-                AGENT_GATEWAY.session_read_only_error_payload(runtime_request.session_id)
-                if exc.cause_code == "session_context_read_only"
-                else {"code": exc.cause_code, "message": str(exc)}
-            )
-            raise business_http_failure(exc.status_code, detail_payload) from exc
     # Composer uploads use the chat ID. Replies to an active question can
     # use that chat's runtime session ID. This scope is owned by the App runner.
     runtime_params["_attachmentInspectionOwners"] = tuple(
@@ -3481,9 +3471,7 @@ async def _execute_app_agent_runtime_message(
         admission_rejected = getattr(exc, "runtime_admitted", None) is False
         deferred_for_child = admission_rejected and exc.cause_code == "sub_agent_parent_delivery_pending"
         detail = {"code": exc.cause_code, "message": str(exc)}
-        if exc.cause_code == "session_context_read_only":
-            detail = AGENT_GATEWAY.session_read_only_error_payload(runtime_request.session_id or "")
-        elif admission_rejected and followup_claim_token:
+        if admission_rejected and followup_claim_token:
             code = "followup_queue_not_ready" if deferred_for_child else "followup_admission_rejected"
             detail = {"code": code, "message": str(exc)}
         raise business_http_failure(exc.status_code, detail) from exc
@@ -3672,8 +3660,6 @@ def app_agent_compact(request: AgentCompactRequest) -> dict[str, Any]:
         "provider": request.provider, "model": request.model, "_requestedContextLimit": request.real_context_limit,
     }) if request.provider or request.model or request.session_id else nullcontext()
     try:
-        if request.session_id:
-            AGENT_GATEWAY.require_writable_runtime_session(request.session_id)
         with ExitStack() as stack:
             try:
                 route = stack.enter_context(bind_turn)
@@ -3932,8 +3918,6 @@ async def app_agent_runtime_queue(queue_request: AgentRuntimeQueueRequest) -> di
         if steer_result.get("accepted") is True:
             await EVENT_BUS.broadcast("agentRuntimeQueue", steer_result)
             return steer_result
-        if steer_result.get("reason") == "session_context_read_only":
-            raise HTTPException(status_code=409, detail=AGENT_GATEWAY.session_read_only_error_payload(queue_request.session_id or ""))
         if steer_result.get("status") == "backpressure" or steer_result.get("reason") in {
             "reserved_input_id", "input_already_recorded",
         }:
@@ -3950,8 +3934,6 @@ async def app_agent_runtime_queue(queue_request: AgentRuntimeQueueRequest) -> di
             "model": queue_request.model, "projectPath": queue_request.project_path, "projectRoot": queue_request.project_root,
             "projectType": queue_request.project_type or ("unity" if (queue_request.project_path or queue_request.project_root) else "general"),
         })
-        if payload.get("reason") == "session_context_read_only":
-            raise HTTPException(status_code=409, detail=AGENT_GATEWAY.session_read_only_error_payload(queue_request.session_id or ""))
         await EVENT_BUS.broadcast("agentRuntimeQueue", payload)
         return payload
     raise HTTPException(status_code=409, detail={"code": "queue_submission_failed"})
@@ -21712,15 +21694,6 @@ def runtime_http_error(
     """
     if exc is not None and not message:
         message = str(exc)
-    if getattr(exc, "cause_code", None) == "session_context_read_only":
-        return HTTPException(
-            status_code=409,
-            detail=AGENT_GATEWAY.session_read_only_error_payload(
-                str((getattr(exc, "external_error", None) or {}).get("details", {}).get("sessionId") or "")
-                if isinstance(getattr(exc, "external_error", None), Mapping)
-                else ""
-            ),
-        )
     error = (
         runtime_error_from_exception(code, exc, message=message)
         if exc is not None

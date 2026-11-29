@@ -816,6 +816,21 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
     if let Some(context_usage) = payload.get("contextUsage").and_then(sanitize_context_usage) {
         result["contextUsage"] = context_usage;
     }
+    if let Some(compaction) = payload.get("contextCompaction") {
+        if let (Some(true), Some(after), Some(limit @ 1..)) = (
+            compaction.get("pressure").and_then(|value| value.as_bool()),
+            compaction.get("afterTokens").and_then(|value| value.as_u64()),
+            compaction.get("contextLimit").and_then(|value| value.as_u64()),
+        ) {
+            result["contextCompaction"] = serde_json::json!({
+                "schema": "vrcforge.runtime_context_compaction.v1",
+                "applied": compaction.get("applied").and_then(|value| value.as_bool()) == Some(true),
+                "pressure": true,
+                "afterTokens": after,
+                "contextLimit": limit,
+            });
+        }
+    }
     if let Some(consumed) = payload.get("consumedSteerInputIds").and_then(|item| item.as_array()) {
         let ids: Vec<serde_json::Value> = consumed.iter().take(256).filter_map(|item| {
             let id = item.as_str()?;
@@ -1335,6 +1350,35 @@ mod tests {
         assert!(usage.get("cacheWriteUsageComplete").is_none());
         assert!(usage.get("cacheWriteUsageRequestCount").is_none());
         assert_eq!(usage["cacheWriteTokens"], 0);
+    }
+
+    #[test]
+    fn runtime_turn_bridge_preserves_pressure_and_original_reply_in_separate_fields() {
+        let original = "  Original reply\r\n";
+        let event = sanitize_backend_event(serde_json::json!({
+            "type": "agentRuntimeTurn",
+            "payload": {
+                "schema": "vrcforge.runtime_turn_event.v1",
+                "continuationSource": "foreground_completed",
+                "sessionId": "session-owner",
+                "turnId": "turn-pressure",
+                "plan": {
+                    "reply": original,
+                    "businessStatus": {"code": "context_compaction_required", "message": "Automatic continuation paused."}
+                },
+                "contextCompaction": {
+                    "applied": true, "pressure": true, "afterTokens": 850, "contextLimit": 1000,
+                    "summary": "private handoff", "sessionReadOnly": true
+                }
+            }
+        })).expect("pressure is a valid terminal event");
+        let payload = &event["payload"];
+        assert_eq!(payload["plan"]["reply"], original);
+        assert!(payload["plan"].get("hardError").is_none());
+        assert_eq!(payload["contextCompaction"], serde_json::json!({
+            "schema": "vrcforge.runtime_context_compaction.v1",
+            "applied": true, "pressure": true, "afterTokens": 850, "contextLimit": 1000
+        }));
     }
 
     #[test]

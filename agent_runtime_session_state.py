@@ -393,7 +393,7 @@ class AgentRuntimeSessionState:
         "_stream_context",
         "_user_adjustments",
         "_native_loaded",
-        "_read_only_loaded",
+        "_native_compaction_attempts",
     )
 
     def __init__(self, ports: AgentRuntimeSessionStatePorts) -> None:
@@ -418,7 +418,7 @@ class AgentRuntimeSessionState:
         self._stream_context = threading.local()
         self._user_adjustments: dict[tuple[str, str], dict[str, Any]] = {}
         self._native_loaded: set[str] = set()
-        self._read_only_loaded: set[str] = set()
+        self._native_compaction_attempts: dict[str, tuple[str, set[int]]] = {}
 
     def _load_native(self, session_id: str, binding: str | None = None) -> None:
         current = self._native_conversations.get(session_id)
@@ -430,6 +430,8 @@ class AgentRuntimeSessionState:
             native = saved.get("native")
             if not isinstance(native, dict):
                 raise ValueError("Saved native history is invalid")
+            if saved.get("sessionReadOnly") is True and "compactionPressureLimit" not in native:
+                native = {**native, "compactionPressureLimit": 0}
             normalized = self._validate_native_snapshot(native, binding=native.get("binding"))
             selections = saved.get("selections")
             if not isinstance(selections, dict) or any(
@@ -442,8 +444,6 @@ class AgentRuntimeSessionState:
             session = self._sessions.setdefault(session_id, {"id": session_id, "turns": []})
             session["internalToolBlocks"] = sorted({"core", *selections})
             session["internalToolSelections"] = copy.deepcopy(selections)
-            if saved.get("sessionReadOnly") is True:
-                session["sessionReadOnly"] = True
         self._native_loaded.add(session_id)
 
     @classmethod
@@ -512,18 +512,13 @@ class AgentRuntimeSessionState:
                 return candidate
             return None
 
-    def _save_native(self, session_id: str, candidate: dict[str, Any], *, session_read_only: bool = False) -> None:
-        session = self._sessions.get(session_id) or {}
-        session_read_only = session_read_only or session.get("sessionReadOnly") is True
+    def _save_native(self, session_id: str, candidate: dict[str, Any]) -> None:
         store = self._ports.native_history_store
         if store:
-            selections = session.get("internalToolSelections") or {}
-            store.save(session_id, candidate, {k: sorted(v) if v is not None else None for k, v in selections.items()},
-                       **({"session_read_only": True} if session_read_only else {}))
+            selections = (self._sessions.get(session_id) or {}).get("internalToolSelections") or {}
+            store.save(session_id, candidate, {k: sorted(v) if v is not None else None for k, v in selections.items()})
         self._native_conversations[session_id] = candidate
         self._native_loaded.add(session_id)
-        if session_read_only:
-            self._sessions.setdefault(session_id, {"id": session_id, "turns": []})["sessionReadOnly"] = True
 
     def _save_native_selection(self, session_id: str) -> None:
         current = self._native_conversations.get(session_id)
@@ -558,7 +553,7 @@ class AgentRuntimeSessionState:
             self._steer_seen_ids.clear()
             self._native_conversations.clear()
             self._native_loaded.clear()
-            self._read_only_loaded.clear()
+            self._native_compaction_attempts.clear()
             self._user_adjustments.clear()
 
     def user_adjustment(self, session_id: str, project_root: str) -> dict[str, Any] | None:
@@ -636,7 +631,7 @@ class AgentRuntimeSessionState:
             if self._ports.native_history_store:
                 self._ports.native_history_store.delete(session_id)
             self._native_loaded.discard(session_id)
-            self._read_only_loaded.discard(session_id)
+            self._native_compaction_attempts.pop(session_id, None)
             self._sessions.pop(session_id, None)
             self._native_conversations.pop(session_id, None)
             for key in [key for key in self._waiting_turns if key[0] == session_id]:
@@ -662,32 +657,21 @@ class AgentRuntimeSessionState:
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._ports.shared_state_lock:
+            if session_id not in self._sessions:
+                self._load_native(session_id)
             session = self._sessions.get(session_id)
-            if self.session_is_read_only(session_id):
-                return {"id": session_id, "turns": [], **copy.deepcopy(session or {}), "sessionReadOnly": True}
             return copy.deepcopy(session) if session is not None else None
 
-    def session_is_read_only(self, session_id: str) -> bool:
-        if not session_id:
-            return False
+    def begin_native_auto_compaction(self, session_id: str, source_digest: str, context_limit: int) -> bool:
         with self._ports.shared_state_lock:
-            if (self._sessions.get(session_id) or {}).get("sessionReadOnly") is True:
-                return True
-            store = self._ports.native_history_store
-            if store and session_id not in self._read_only_loaded:
-                if store.session_is_read_only(session_id) or (store.load(session_id) or {}).get("sessionReadOnly") is True:
-                    self._sessions.setdefault(session_id, {"id": session_id, "turns": []})["sessionReadOnly"] = True
-                self._read_only_loaded.add(session_id)
-            return (self._sessions.get(session_id) or {}).get("sessionReadOnly") is True
-
-    def mark_session_read_only(self, session_id: str) -> None:
-        with self._ports.shared_state_lock:
-            session = self._sessions.setdefault(session_id, {"id": session_id, "turns": []})
-            session["sessionReadOnly"] = True
-            store = self._ports.native_history_store
-            if store:
-                store.mark_session_read_only(session_id)
-            self._read_only_loaded.add(session_id)
+            previous_source, windows = self._native_compaction_attempts.get(session_id, ("", set()))
+            if previous_source != source_digest:
+                windows = set()
+            if context_limit in windows:
+                return False
+            windows.add(context_limit)
+            self._native_compaction_attempts[session_id] = (source_digest, windows)
+            return True
 
     def session_summary(self, session_id: str) -> dict[str, Any]:
         with self._ports.shared_state_lock:
@@ -862,7 +846,7 @@ class AgentRuntimeSessionState:
     ) -> dict[str, Any]:
         required = {"binding", "turnId", "messages", "activeTurnStart"}
         if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
-            "toolOrder", "compactionRecovery", "handoffMessageSources", "toolBlockIds", "bindingToolDefinition",
+            "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "toolBlockIds", "bindingToolDefinition",
             "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
             "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex",
         }:
@@ -1018,6 +1002,11 @@ class AgentRuntimeSessionState:
             normalized["toolBlockIds"] = list(snapshot["toolBlockIds"])
         if "adoptedSubAgentTaskIds" in snapshot:
             normalized["adoptedSubAgentTaskIds"] = list(snapshot["adoptedSubAgentTaskIds"])
+        if "compactionPressureLimit" in snapshot:
+            limit = snapshot["compactionPressureLimit"]
+            if type(limit) is not int or limit < 0:
+                raise ValueError("Native compaction pressure window is invalid")
+            normalized["compactionPressureLimit"] = limit
         if "compactionRecovery" in snapshot:
             normalized["compactionRecovery"] = cls._merge_native_recoveries([], snapshot["compactionRecovery"])
         if "handoffMessageSources" in snapshot:
@@ -1526,7 +1515,7 @@ class AgentRuntimeSessionState:
         current_context: list[dict[str, Any]] | None = None,
         tail_from: int | None = None,
         handoff_blocks: dict[str, Any] | None = None,
-        session_read_only: bool = False,
+        compaction_pressure_limit: int | None = None,
     ) -> dict[str, Any]:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
@@ -1576,6 +1565,8 @@ class AgentRuntimeSessionState:
             for key in ("toolOrder", "toolBlockIds", "bindingToolDefinition", "adoptedSubAgentTaskIds", "relayInputIds", "activeDispatchCallId", "activeParallelReadIds"):
                 if key in current:
                     candidate[key] = copy.deepcopy(current[key])
+            if compaction_pressure_limit is not None:
+                candidate["compactionPressureLimit"] = compaction_pressure_limit
             if recovery is not None or "compactionRecovery" in current:
                 candidate["compactionRecovery"] = self._merge_native_recoveries(
                     current.get("compactionRecovery", []), [recovery] if recovery is not None else [])
@@ -1592,7 +1583,7 @@ class AgentRuntimeSessionState:
             normalized = self._validate_native_snapshot(candidate, binding=binding)
             if self._native_pending(current) != self._native_pending(normalized):
                 raise ValueError("native compaction would change pending calls")
-            self._save_native(session_id, normalized, session_read_only=session_read_only)
+            self._save_native(session_id, normalized)
             return copy.deepcopy(normalized)
 
     def append_native_user(self, session_id: str, *, binding: str, message: str, human: bool = True,
@@ -2391,21 +2382,6 @@ class AgentRuntimeSessionState:
         if not session_id or not target_client_turn_id or not input_id or not (message or attachments):
             return {"accepted": False, "mode": "followup", "reason": "invalid_request"}
         with self._ports.shared_state_lock:
-            if self.session_is_read_only(session_id):
-                return {
-                    "accepted": False,
-                    "status": "denied",
-                    "mode": "followup",
-                    "reason": "session_context_read_only",
-                    "what": "拒绝了向只读会话发送引导消息。",
-                    "why": "该会话在上下文压缩后占用仍达到或超过 85%（session_context_read_only），已锁定为只读。",
-                    "next": {
-                        "action": "follow_instruction",
-                        "instruction": f"请新开一个会话，并通过会话链接（session://{session_id}）读取本会话后继续。",
-                    },
-                    "sessionId": session_id,
-                    "sessionLink": f"session://{session_id}",
-                }
             key = (session_id, target_client_turn_id)
             turn_id = self._active_turns.get(key)
             if not turn_id or self.cancel_requested(

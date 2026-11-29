@@ -21,19 +21,34 @@ const stateTranspiled = ts.transpileModule(stateSource, {
 }).outputText;
 const statePolicy = await import(`data:text/javascript;base64,${Buffer.from(stateTranspiled).toString("base64")}`);
 
-test("a recovered receipt retires its chat only if compaction applied and marked it read-only", () => {
-  const { applyReadOnlyCompactionReceipt } = statePolicy;
-  const items = [{ id: "original", type: "user", text: "Preserve this transcript" }];
+test("a recovered pressure receipt leaves the transcript and session identity intact", () => {
+  const { applyContextPressureReceipt, contextPressureRatio } = statePolicy;
+  const items = [{ id: "original", type: "user", text: "  Preserve this transcript exactly.  " },
+    { id: "reply", type: "agent", response: { plan: { reply: "  Original model text.  " } } }];
   const chat = { id: "chat", sessionId: "session", items };
-  const base = { schema: "vrcforge.runtime_context_compaction.v1", contextLimit: 1000, afterTokens: 850 };
-  assert.equal(applyReadOnlyCompactionReceipt(chat, { ...base, applied: false, sessionReadOnly: true }, "turn"), chat);
-  assert.equal(applyReadOnlyCompactionReceipt(chat, { ...base, applied: true, afterTokens: 849 }, "turn"), chat);
-  const retired = applyReadOnlyCompactionReceipt(chat, { ...base, applied: true, sessionReadOnly: true }, "turn");
-  assert.equal(retired.sessionReadOnly, true);
-  assert.equal(retired.compaction.status, "applied");
-  assert.equal(retired.compaction.generation, "runtime-compact-turn-read-only");
-  assert.equal(retired.items, items);
-  assert.equal(applyReadOnlyCompactionReceipt(retired, { ...base, applied: true, sessionReadOnly: true }, "turn"), retired);
+  const base = { schema: "vrcforge.runtime_context_compaction.v1", applied: true, contextLimit: 1000 };
+  assert.equal(applyContextPressureReceipt(chat, { ...base, afterTokens: 849 }, "turn"), chat);
+  const warning = applyContextPressureReceipt(chat, { ...base, pressure: true, afterTokens: 850 }, "turn");
+  assert.equal(warning.sessionReadOnly, undefined);
+  assert.equal(warning.sessionId, chat.sessionId);
+  assert.equal(warning.items, items);
+  assert.equal(contextPressureRatio(warning.compaction), 0.85);
+  assert.equal(contextPressureRatio(warning.compaction, 2000), undefined);
+});
+
+test("a pressured window suppresses auto compaction across changed drafts and retains the 95% send line", () => {
+  const previousCompaction = { status: "applied", pressure: true, contextLimit: 1000, afterTokens: 850 };
+  const options = { previousCompaction, contextLimit: knownWindow(), sourceDigest: "changed draft" };
+  const allowed = policy.evaluateCompactionBudget(options);
+  assert.equal(allowed.level, "compact");
+  assert.equal(allowed.shouldCompact, false);
+  const blocked = policy.evaluateCompactionBudget({ ...options, usage: { exact: true, lastInputTokens: 950 } });
+  assert.equal(blocked.level, "hard-limit");
+  assert.equal(blocked.shouldCompact, false);
+  const switched = policy.evaluateCompactionBudget({
+    ...options, usage: { exact: true, lastInputTokens: 1700 }, contextLimit: { ...knownWindow(), limit: 2000 },
+  });
+  assert.equal(switched.shouldCompact, true);
 });
 
 test("a previous compaction cancellation stops appearing after a newer message is submitted", () => {
