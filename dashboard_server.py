@@ -1124,6 +1124,7 @@ from dashboard_api_models import (
     AgentNotesRequest,
     ChatTranscriptsRequest,
     SingleChatTranscriptRequest,
+    SessionForkRequest,
     SessionHandoffSendRequest,
     ChatAttachmentUploadBeginRequest,
     ChatAttachmentUploadFinishRequest,
@@ -1745,9 +1746,13 @@ def _load_handoff_chat(chat_id: str, scope: str) -> Mapping[str, Any] | None:
         if not normalized or normalize_chat_project_key(project_path) == normalized:
             target = project_chat_transcripts_path(project_path)
             if target is not None:
-                targets.append((target, normalized))
-    for path, target_scope in targets:
-        chats, _source, recovery = load_chat_transcript_file(chat_store_target(path, scope="project" if target_scope else "app", project_path=scope if target_scope else None), scope="project" if target_scope else "app")
+                targets.append((target, project_path))
+    for path, project_path in targets:
+        target_scope = normalize_chat_project_key(project_path) if project_path else ""
+        kind = "project" if project_path else "app"
+        chats, _source, recovery = load_chat_transcript_file(
+            chat_store_target(path, scope=kind, project_path=project_path or None), scope=kind,
+        )
         if recovery:
             raise ChatPortConflict("chat store recovery required")
         for chat in chats:
@@ -1861,10 +1866,49 @@ def _handoff_target_busy(chat_id: str, session_id: str, scope: str) -> bool:
     return any(snapshot.get(key) for key in ("active_stream", "pending_approval", "pending_question"))
 
 
-def _create_handoff_chat(chat: Mapping[str, Any], _scope: str) -> Mapping[str, Any]:
-    return _write_handoff_chat_snapshot(
-        str(chat.get("id") or ""), _scope, chat, expected_revision=None,
-    )
+def _create_handoff_chat(chat: Mapping[str, Any], scope: str) -> Mapping[str, Any]:
+    with CHAT_TRANSCRIPTS_LOCK:
+        target, kind, root = _chat_scope_target(str(chat.get("projectPath") or ""))
+        _, source, recovery = _read_packed_chat_source(target, kind, root)
+        _chat_source_blocked(recovery)
+        revisions = [source]
+        if root:
+            _, index_source, index_recovery = _read_packed_chat_source(chat_project_index_target(), "app-index")
+            _chat_source_blocked(index_recovery)
+            revisions.append(index_source)
+        chat_id = str(chat.get("id") or "")
+        write_single_chat_storage(SingleChatTranscriptRequest(
+            chatId=chat_id, projectPath=root, chat=dict(chat), sourceRevisions=revisions,
+        ))
+        saved = _load_handoff_chat(chat_id, scope)
+        if not isinstance(saved, Mapping):
+            raise ChatPortConflict("chat save did not persist")
+        return saved
+
+
+def _create_chat_with_initial_handoff(chat: Mapping[str, Any], scope: str,
+                                      handoff: Mapping[str, Any], source: Mapping[str, Any]) -> Mapping[str, Any]:
+    payload = dict(handoff)
+    author = "user" if payload.pop("handoffSource", None) == "user" else "agent"
+    card_id = f"initial-handoff-{chat['id']}"
+    card = {
+        "id": card_id, "type": "handoff_card", "cardId": card_id, "handoffId": card_id,
+        "kind": "handoff", "status": "materialized", "initialHandoff": True, "handoffSource": author,
+        "sourceChatId": source["id"], "targetChatId": chat["id"],
+        "sourceRevision": source.get("revision") or 0, "targetRevision": chat.get("revision") or 0,
+        "payloadDigest": hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+        "summary": payload,
+    }
+    return _create_handoff_chat({**chat, "items": [*chat["items"], card]}, scope)
+
+
+def _fork_project_checkpoint(chat: Mapping[str, Any], scope: str) -> str:
+    if not scope or chat.get("projectType") != "unity":
+        return ""
+    result = AGENT_GATEWAY.checkpoint_recovery.list_checkpoints({"projectRoot": chat["projectPath"], "limit": 1})
+    return next((str(item.get("id") or "") for item in result.get("checkpoints", [])), "")
 
 
 def cross_session_conversation_runtime() -> CrossSessionConversationService:
@@ -1875,6 +1919,8 @@ def cross_session_conversation_runtime() -> CrossSessionConversationService:
                 load_chat=_load_handoff_chat,
                 list_chats=_list_handoff_chats,
                 create_chat=_create_handoff_chat,
+                create_with_handoff=_create_chat_with_initial_handoff,
+                fork_checkpoint_id=_fork_project_checkpoint,
                 save_chat=_save_handoff_chat,
                 enqueue_followup=lambda params: RUNTIME_QUEUE_PORT.enqueue_runtime_followup(dict(params)),
                 list_followups=lambda: RUNTIME_QUEUE_PORT.list_runtime_followups(),
@@ -1962,7 +2008,7 @@ _HANDOFF_NEUTRALIZE_MARKERS = (
 )
 
 
-def _handoff_prompt_prefix(payload: Mapping[str, Any]) -> str:
+def _handoff_prompt_prefix(payload: Mapping[str, Any], *, author: str = "", source_chat_id: str = "") -> str:
     def neutralize(value: Any) -> Any:
         if isinstance(value, str):
             for marker in _HANDOFF_NEUTRALIZE_MARKERS:
@@ -1975,6 +2021,8 @@ def _handoff_prompt_prefix(payload: Mapping[str, Any]) -> str:
     bounded = json.dumps(
         {
             "goal": neutralize(payload.get("goal")),
+            **({"summary": neutralize(payload["summary"])} if isinstance(payload.get("summary"), str) and payload["summary"] else {}),
+            **({"source": {"author": author, "chatId": source_chat_id}} if author in {"user", "agent"} else {}),
             "decisions": neutralize(payload.get("decisions")),
             "blockers": neutralize(payload.get("blockers")),
             "nextAction": neutralize(payload.get("nextAction")),
@@ -1998,7 +2046,8 @@ def _handoff_prompt_prefix(payload: Mapping[str, Any]) -> str:
 
 
 def _consume_handoff_context(chat_id: str, client_turn_id: str, *,
-                             session_id: str = "", project_root: str = "") -> dict[str, Any] | None:
+                             session_id: str = "", project_root: str = "",
+                             initial_only: bool = False) -> dict[str, Any] | None:
     if not client_turn_id or len(client_turn_id) > 128:
         return None
     root = AGENT_GATEWAY.user_constraints_path.parent / "session-handoff"
@@ -2007,8 +2056,29 @@ def _consume_handoff_context(chat_id: str, client_turn_id: str, *,
         try: entries = json.loads(queue_path.read_text(encoding="utf-8")) if queue_path.exists() else []
         except (OSError, ValueError): entries = []
         if not isinstance(entries, list): return None
+        target = None
+        if session_id.startswith("session-handoff-") and not any(
+            isinstance(item, Mapping) and item.get("sessionId") == session_id and item.get("initialHandoff") is True
+            for item in entries
+        ):
+            target = _load_handoff_chat(chat_id, project_root)
+            if (target and target.get("sessionId") == session_id and normalize_chat_project_key(
+                str(target.get("projectPath") or "")
+            ) == normalize_chat_project_key(project_root)):
+                items = target.get("items", [])
+                initial = next((item for item in items if item.get("type") == "handoff_card"
+                                and item.get("initialHandoff") is True), None)
+                if initial and not any(item.get("type") == "agent" for item in items):
+                    entries.append({
+                        "contextId": initial["cardId"], "handoffId": initial["handoffId"], "chatId": chat_id,
+                        "sessionId": session_id, "initialHandoff": True, "payloadDigest": initial["payloadDigest"],
+                        "payload": initial.get("summary"), "handoffSource": initial.get("handoffSource"),
+                        "sourceChatId": initial.get("sourceChatId"),
+                    })
         for item in entries:
-            if not isinstance(item, Mapping) or item.get("chatId") != chat_id:
+            if (not isinstance(item, Mapping) or item.get("chatId") != chat_id
+                    or (initial_only and item.get("initialHandoff") is not True)
+                    or (item.get("initialHandoff") is True and item.get("sessionId") != session_id)):
                 continue
             # A durable turn binding closes the consume/provider crash window:
             # retries for the same client turn replay the same context, while a
@@ -2017,7 +2087,8 @@ def _consume_handoff_context(chat_id: str, client_turn_id: str, *,
             if item.get("deliveredAt") and bound != client_turn_id:
                 continue
             if session_id:
-                target = _load_handoff_chat(chat_id, project_root)
+                if target is None:
+                    target = _load_handoff_chat(chat_id, project_root)
                 if (not target or target.get("sessionId") != session_id
                         or normalize_chat_project_key(str(target.get("projectPath") or ""))
                         != normalize_chat_project_key(project_root)):
@@ -2027,6 +2098,7 @@ def _consume_handoff_context(chat_id: str, client_turn_id: str, *,
             else:
                 delivered = {**item, "clientTurnId": client_turn_id, "deliveredAt": datetime.now(timezone.utc).isoformat()}
                 index = entries.index(item); entries[index] = delivered
+                queue_path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_text(queue_path, json.dumps(entries[-256:], ensure_ascii=False, separators=(",", ":")))
                 try: os.chmod(queue_path, 0o600)
                 except OSError: pass
@@ -2035,7 +2107,9 @@ def _consume_handoff_context(chat_id: str, client_turn_id: str, *,
                 "contextId": delivered.get("contextId"),
                 "payloadDigest": delivered.get("payloadDigest"),
                 "payload": payload,
-                "promptPrefix": _handoff_prompt_prefix(payload) if isinstance(payload, Mapping) else "",
+                "promptPrefix": _handoff_prompt_prefix(
+                    payload, author=str(delivered.get("handoffSource") or ""), source_chat_id=str(delivered.get("sourceChatId") or ""),
+                ) if isinstance(payload, Mapping) else "",
                 "clientTurnId": client_turn_id,
             }
     return None
@@ -3411,7 +3485,8 @@ async def _execute_app_agent_runtime_message(
         try:
             context = _consume_handoff_context(
                 runtime_request.chat_id, runtime_request.client_turn_id, session_id=runtime_request.session_id,
-                project_root=str(runtime_request.project_root or runtime_request.project_path or "").strip(),
+                project_root=str(runtime_params.get("projectRoot") or runtime_params.get("projectPath") or "").strip(),
+                initial_only=bool(wake_chain),
             )
         except (OSError, ChatPortConflict):
             # Leave the handoff pending when the local owner cannot be read.
@@ -3507,7 +3582,10 @@ async def _execute_app_agent_runtime_message(
                 **({"desktop_foreground": True} if desktop_foreground and not agent_relay and not browser_requested else {}),
                 **({"wake_chain": wake_chain} if wake_chain else {}),
                 **({"take_session_handoff": take_session_handoff}
-                   if human_user_message and not agent_relay and runtime_request.chat_id else {}),
+                   if runtime_request.chat_id and (
+                       (human_user_message and not agent_relay)
+                       or (wake_chain and str(runtime_request.session_id or "").startswith("session-handoff-"))
+                   ) else {}),
                 **browser_options,
             )
         runtime_returned = True
@@ -5968,10 +6046,65 @@ def _public_session_handoff(value: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value[key] for key in allowed if key in value}
 
 
+def _app_conversation_context(source: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "chatId": source["id"], "sessionId": source.get("sessionId") or "",
+        "clientTurnId": secrets.token_hex(12), "actionId": "app-conversation",
+        "projectRoot": source.get("projectPath") or "", "projectType": source.get("projectType"),
+        "handoffSource": "user",
+    }
+
+
+def _app_handoff_destination(source: Mapping[str, Any], project_path: str) -> tuple[str, str]:
+    if not project_path.strip():
+        return "", "general"
+    key = normalize_chat_project_key(project_path)
+    source_path = str(source.get("projectPath") or "")
+    if key and source_path and key == normalize_chat_project_key(source_path):
+        return source_path, str(source.get("projectType") or "unity")
+    for entry in load_project_prefs().get("customProjects", []):
+        if key and key == normalize_chat_project_key(entry["path"]):
+            return entry["path"], entry["projectType"]
+    for path in registered_project_paths():
+        if key and key == normalize_chat_project_key(path):
+            return path, "unity" if is_unity_project_path(Path(path)) else "general"
+    raise HTTPException(status_code=404, detail="The selected project is unavailable for handoff.")
+
+
+@app.post("/api/app/session-handoff/fork")
+def app_session_fork(request: Request, body: SessionForkRequest) -> dict[str, Any]:
+    validate_app_session_handshake_request(request, dev_only=False)
+    source = _load_handoff_chat(body.source_chat_id, "")
+    if not isinstance(source, Mapping):
+        raise HTTPException(status_code=404, detail="Source conversation is unavailable.")
+    try:
+        return cross_session_conversation_runtime().fork_conversation({
+            **body.model_dump(by_alias=True, exclude_none=True),
+            "_trustedConversationContext": _app_conversation_context(source),
+        })
+    except (CrossSessionConversationError, ChatPortConflict) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.post("/api/app/session-handoff/send")
 def app_session_handoff_send(request: Request, body: SessionHandoffSendRequest) -> dict[str, Any]:
     validate_app_session_handshake_request(request, dev_only=False)
     source = _load_handoff_chat(body.source_chat_id, "")
+    if not isinstance(source, Mapping):
+        raise HTTPException(status_code=404, detail="Chat is unavailable for handoff.")
+    if body.target_chat_id is None:
+        context = _app_conversation_context(source)
+        if body.project_path is not None:
+            destination, project_type = _app_handoff_destination(source, body.project_path)
+            context.update(targetProjectRoot=destination, targetProjectType=project_type)
+        try:
+            return cross_session_conversation_runtime().create_conversation({
+                "title": body.title, "handoff": body.payload,
+                **({"projectPath": body.project_path} if body.project_path is not None else {}),
+                "_trustedConversationContext": context,
+            })
+        except (CrossSessionConversationError, ChatPortConflict) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     target = _load_handoff_chat(body.target_chat_id, "")
     if not isinstance(source, Mapping) or not isinstance(target, Mapping):
         raise HTTPException(status_code=404, detail="Chat is unavailable for handoff.")
@@ -29550,9 +29683,16 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_create_conversation",
-        "When to use: create an empty conversation attached to the trusted current project scope. When NOT to use: start a sub-agent or copy another conversation's history. Negative example: creating a conversation does not send it a task.",
+        "When to use: create a conversation in the trusted current project scope with an optional structured handoff goal, summary and next action. When NOT to use: start a sub-agent, start a model turn, or copy another conversation's history. Negative example: creating a conversation with a handoff does not dispatch work.",
         "plan/preview",
         lambda params: _invoke_cross_session_conversation("create_conversation", params or {}),
+        effect="session",
+    )
+    AGENT_GATEWAY.register_tool(
+        "vrcforge_fork_conversation",
+        "When to use: create a separate context branch of the current chat up to its latest complete dialogue or an exact saved messageId. A human cut is prefilled as a draft and an assistant cut keeps that reply. When NOT to use: edit the source, copy project files, or run the branch automatically. Negative example: a fork does not authorize changes in Unity.",
+        "plan/preview",
+        lambda params: _invoke_cross_session_conversation("fork_conversation", params or {}),
         effect="session",
     )
     AGENT_GATEWAY.register_tool(

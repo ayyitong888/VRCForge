@@ -6310,8 +6310,9 @@ class AgentGateway:
         observe = {} if handoff_terminal else self.runtime_observe(session_id=session_id, project_root=project_root)
         take_session_handoff = params.pop("_takeSessionHandoff", None)
         session_handoff = (
-            take_session_handoff() if authenticated_app_input and input_source.is_human
-            and callable(take_session_handoff) and handoff_terminal is None else ""
+            take_session_handoff() if callable(take_session_handoff) and handoff_terminal is None
+            and ((authenticated_app_input and input_source.is_human)
+                 or (wake_chain and input_source is RuntimeInputSource.AGENT_RELAY)) else ""
         )
         if fresh_handoff is not None:
             observe["userAdjustmentFreshRead"] = fresh_handoff

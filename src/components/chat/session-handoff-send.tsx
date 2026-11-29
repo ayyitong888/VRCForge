@@ -10,21 +10,30 @@ export type SessionHandoffTargetChat = {
   title: string;
 };
 
+const NEW_CONVERSATION = "__new_handoff_conversation__";
+
 export function SessionHandoffSend({
   endpoint,
   sourceChatId,
   targetChats,
+  targetProjects = [],
   open,
   onOpenChange,
+  beforeSend,
+  onCreated,
 }: {
   endpoint: string;
   sourceChatId: string;
   targetChats: SessionHandoffTargetChat[];
+  targetProjects?: Array<{ path: string; title: string }>;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  beforeSend?: () => Promise<void>;
+  onCreated?: (chatId: string) => void;
 }) {
   const { t } = useTranslation();
   const [targetChatId, setTargetChatId] = useState("");
+  const [projectSelection, setProjectSelection] = useState("inherit");
   const [goal, setGoal] = useState("");
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const availableTargets = useMemo(() => {
@@ -36,7 +45,8 @@ export function SessionHandoffSend({
       return true;
     });
   }, [sourceChatId, targetChats]);
-  const selectedTargetId = availableTargets.some((target) => target.id === targetChatId) ? targetChatId : "";
+  const createNew = targetChatId === NEW_CONVERSATION;
+  const selectedTargetId = createNew || availableTargets.some((target) => target.id === targetChatId) ? targetChatId : "";
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -44,9 +54,14 @@ export function SessionHandoffSend({
     if (!sourceChatId || !selectedTargetId || !boundedGoal || status === "sending") return;
     setStatus("sending");
     try {
-      await sendSessionHandoff(endpoint, {
+      if (createNew) await beforeSend?.();
+      const projectPath = projectSelection === "general" ? "" : targetProjects.find(
+        (project) => `project:${project.path}` === projectSelection,
+      )?.path;
+      const receipt = await sendSessionHandoff(endpoint, {
         sourceChatId,
-        targetChatId: selectedTargetId,
+        ...(createNew ? {} : { targetChatId: selectedTargetId }),
+        ...(createNew && projectPath !== undefined ? { projectPath } : {}),
         payload: {
           goal: boundedGoal,
           completed: false,
@@ -56,8 +71,13 @@ export function SessionHandoffSend({
           question: "",
         },
       });
+      if (!receipt.ok || (createNew && !receipt.chatId)) {
+        setStatus("failed");
+        return;
+      }
       setGoal("");
       setStatus("sent");
+      if (createNew && receipt.chatId) onCreated?.(receipt.chatId);
     } catch {
       setStatus("failed");
     }
@@ -76,37 +96,49 @@ export function SessionHandoffSend({
             className="rounded px-2 py-1.5"
             value={selectedTargetId}
             required
-            disabled={status === "sending" || availableTargets.length === 0}
+            disabled={status === "sending"}
             onValueChange={(value) => { setTargetChatId(value); setStatus("idle"); }}
             options={[
               { value: "", label: t("sessionHandoffSend.chooseTarget", { defaultValue: "Choose a chat" }) },
+              { value: NEW_CONVERSATION, label: t("sessionHandoffSend.newConversation", { defaultValue: "New conversation" }) },
               ...availableTargets.map((target) => ({ value: target.id, label: target.title.slice(0, 120) || target.id.slice(0, 32) })),
             ]}
           />
         </label>
+        {createNew ? (
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            {t("sessionHandoffSend.projectScope")}
+            <AppSelect className="rounded px-2 py-1.5" value={projectSelection} disabled={status === "sending"}
+              onValueChange={setProjectSelection} options={[
+                { value: "inherit", label: t("sessionHandoffSend.inheritProject") },
+                { value: "general", label: t("sessionHandoffSend.generalProject") },
+                ...targetProjects.map((project) => ({ value: `project:${project.path}`, label: project.title || project.path })),
+              ]} />
+          </label>
+        ) : null}
         <Textarea spellCheck
           className="min-h-16 resize-y px-2 py-1.5 text-xs"
           value={goal}
           maxLength={2000}
           required
-          disabled={status === "sending" || availableTargets.length === 0}
+          disabled={status === "sending"}
           placeholder={t("sessionHandoffSend.goalPlaceholder", { defaultValue: "What should the target chat continue?" })}
           onChange={(event) => { setGoal(event.target.value); setStatus("idle"); }}
         />
         <div className="flex items-center justify-between gap-2">
           <span className="text-2xs text-muted-foreground" aria-live="polite">
-            {availableTargets.length === 0
-              ? t("sessionHandoffSend.noTarget", { defaultValue: "No other chat is available in this scope." })
-              : status === "sent"
-                ? t("sessionHandoffSend.sent", { defaultValue: "Handoff sent." })
-                : status === "failed"
-                  ? t("sessionHandoffSend.unavailable", { defaultValue: "Handoff could not be sent." })
-                  : ""}
+            {status === "sent"
+              ? t("sessionHandoffSend.sent", { defaultValue: "Handoff sent." })
+              : status === "failed"
+                ? t("sessionHandoffSend.unavailable", { defaultValue: "Handoff could not be sent." })
+                : ""}
           </span>
           <Button type="submit" size="xs" disabled={!selectedTargetId || !goal.trim() || status === "sending"}>
             {status === "sending"
               ? t("sessionHandoffSend.sending", { defaultValue: "Sending…" })
-              : t("sessionHandoffSend.send", { defaultValue: "Send" })}
+              : createNew
+                ? t("sessionHandoffSend.createAndSend", { defaultValue: "Create with handoff" })
+                : t("sessionHandoffSend.send", { defaultValue: "Send" })}
           </Button>
         </div>
       </form>

@@ -3665,44 +3665,47 @@ pub async fn compact_agent_history(
 pub async fn session_handoff_action(
     request: DesktopSessionHandoffActionRequest,
 ) -> Result<serde_json::Value, String> {
-    let action = request.action.trim().to_string();
+    let path = session_handoff_action_path(&request)?;
+    blocking_backend_json_request(move || {
+        backend_json_request(
+            "POST",
+            path,
+            request.body,
+            request.timeout_ms.or(Some(60_000)),
+        )
+        .map(sanitize_webview_response)
+    })
+    .await
+}
+
+fn session_handoff_action_path(
+    request: &DesktopSessionHandoffActionRequest,
+) -> Result<String, String> {
+    let action = request.action.trim();
     if !matches!(
-        action.as_str(),
-        "send" | "deliver" | "accept" | "dismiss" | "cancel" | "pause" | "resume"
+        action,
+        "send" | "fork" | "deliver" | "accept" | "dismiss" | "cancel" | "pause" | "resume"
     ) {
         return Err("unsupported session handoff action".to_string());
     }
     let handoff_id = bounded_session_handoff_id(&request.handoff_id, "id", 180)?;
-    let (path, body) = if action == "send" {
-        if handoff_id != "send" {
-            return Err("invalid session handoff send id".to_string());
+    if matches!(action, "send" | "fork") {
+        if handoff_id != action {
+            return Err(format!("invalid session handoff {action} id"));
         }
-        (
-            "/api/app/session-handoff/send".to_string(),
-            Some(
-                request
-                    .body
-                    .ok_or_else(|| "session handoff send body is required".to_string())?,
-            ),
-        )
-    } else {
-        if request.body.is_some() {
-            return Err("session handoff action body is not accepted".to_string());
+        if request.body.is_none() {
+            return Err(format!("session handoff {action} body is required"));
         }
-        (
-            format!(
-                "/api/app/session-handoff/{}/{}",
-                percent_encode_query_component(&handoff_id),
-                action
-            ),
-            None,
-        )
-    };
-    blocking_backend_json_request(move || {
-        backend_json_request("POST", path, body, request.timeout_ms.or(Some(60_000)))
-            .map(sanitize_webview_response)
-    })
-    .await
+        return Ok(format!("/api/app/session-handoff/{action}"));
+    }
+    if request.body.is_some() {
+        return Err("session handoff action body is not accepted".to_string());
+    }
+    Ok(format!(
+        "/api/app/session-handoff/{}/{}",
+        percent_encode_query_component(&handoff_id),
+        action
+    ))
 }
 
 fn bounded_session_handoff_id(
@@ -3715,6 +3718,36 @@ fn bounded_session_handoff_id(
         return Err(format!("invalid session handoff {field}"));
     }
     Ok(normalized.to_string())
+}
+
+#[cfg(test)]
+mod session_handoff_transport_tests {
+    use super::{session_handoff_action_path, DesktopSessionHandoffActionRequest};
+    use serde_json::json;
+
+    #[test]
+    fn fork_and_new_handoff_use_collection_routes_with_their_original_body() {
+        for (action, body) in [
+            (
+                "fork",
+                json!({"sourceChatId": "parent", "messageId": "user-turn-1"}),
+            ),
+            (
+                "send",
+                json!({"sourceChatId": "parent", "payload": {"goal": "Open a new chat"}}),
+            ),
+        ] {
+            let request: DesktopSessionHandoffActionRequest = serde_json::from_value(json!({
+                "action": action, "handoffId": action, "body": body.clone(),
+            }))
+            .unwrap();
+            assert_eq!(
+                session_handoff_action_path(&request).unwrap(),
+                format!("/api/app/session-handoff/{action}")
+            );
+            assert_eq!(request.body, Some(body));
+        }
+    }
 }
 
 #[tauri::command]

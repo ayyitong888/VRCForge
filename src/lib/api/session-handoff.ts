@@ -14,15 +14,28 @@ export type SessionHandoffSummary = {
 
 export type SessionHandoffSend = {
   sourceChatId: string;
-  targetChatId: string;
+  targetChatId?: string;
+  projectPath?: string;
   payload: Record<string, unknown>;
   kind?: string;
   replyTo?: string;
 };
 
-export async function sendSessionHandoff(endpoint: string, request: SessionHandoffSend): Promise<{ ok: boolean; handoff: SessionHandoffSummary }> {
+export async function sendSessionHandoff(endpoint: string, request: SessionHandoffSend): Promise<{ ok: boolean; handoff?: SessionHandoffSummary; chatId?: string; chatLink?: string }> {
   if (hasTauriInternals()) return invokeTauriWithAbort("session_handoff_action", { request: { handoffId: "send", action: "send", body: request, timeoutMs: 60000 } });
   return requestJson(`${endpoint}/api/app/session-handoff/send`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+}
+
+export async function forkSession(endpoint: string, request: { sourceChatId: string; messageId?: string }) {
+  const body = { sourceChatId: request.sourceChatId, ...(request.messageId ? { messageId: request.messageId } : {}) };
+  if (hasTauriInternals()) {
+    return invokeTauriWithAbort<{ ok: boolean; chatId?: string; chatLink?: string }>("session_handoff_action", {
+      request: { handoffId: "fork", action: "fork", body, timeoutMs: 60000 },
+    });
+  }
+  return requestJson<{ ok: boolean; chatId?: string; chatLink?: string }>(`${endpoint}/api/app/session-handoff/fork`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
 }
 
 export async function actOnSessionHandoff(endpoint: string, handoffId: string, action: "deliver" | "accept" | "dismiss" | "cancel" | "pause" | "resume") {

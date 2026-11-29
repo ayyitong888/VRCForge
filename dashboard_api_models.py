@@ -928,10 +928,19 @@ class SingleChatTranscriptRequest(BaseModel):
 
 class SessionHandoffSendRequest(BaseModel):
     source_chat_id: str = Field(alias="sourceChatId", min_length=1, max_length=180)
-    target_chat_id: str = Field(alias="targetChatId", min_length=1, max_length=180)
+    target_chat_id: str | None = Field(default=None, alias="targetChatId", min_length=1, max_length=180)
+    project_path: str | None = Field(default=None, alias="projectPath", max_length=600)
+    title: str | None = Field(default=None, max_length=120)
     payload: dict[str, Any] = Field(default_factory=dict)
     kind: str = Field(default="handoff", max_length=32)
     reply_to: str | None = Field(default=None, alias="replyTo")
+    model_config = {"populate_by_name": True}
+
+
+class SessionForkRequest(BaseModel):
+    source_chat_id: str = Field(alias="sourceChatId", min_length=1, max_length=180)
+    message_id: str | None = Field(default=None, alias="messageId", min_length=1, max_length=256)
+    title: str | None = Field(default=None, max_length=120)
     model_config = {"populate_by_name": True}
 
 

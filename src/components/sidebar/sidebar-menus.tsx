@@ -6,6 +6,7 @@ import {
   ChevronRight,
   EyeOff,
   FolderOpen,
+  GitFork,
   Link,
   MessageSquare,
   Pencil,
@@ -56,6 +57,7 @@ type SidebarMenusProps = {
   onToggleTestChat: (chatId: string) => void;
   onStartRenameChat: (chat: ChatThread) => void;
   onCopyChatLink: (chatId: string) => void;
+  onForkLatest?: (chatId: string) => void;
   onDeleteChat: (chatId: string) => void;
   onCancelDeleteChat: () => void;
   onConfirmDeleteChat: (chatId: string) => void;
@@ -89,6 +91,7 @@ export function SidebarMenus({
   onToggleTestChat,
   onStartRenameChat,
   onCopyChatLink,
+  onForkLatest,
   onDeleteChat,
   onCancelDeleteChat,
   onConfirmDeleteChat,
@@ -157,6 +160,7 @@ export function SidebarMenus({
           onToggleTestChat={onToggleTestChat}
           onStartRenameChat={onStartRenameChat}
           onCopyChatLink={onCopyChatLink}
+          onForkLatest={onForkLatest}
           onDeleteChat={onDeleteChat}
         />
       ) : null}
@@ -348,6 +352,7 @@ function ChatContextMenu({
   onToggleTestChat,
   onStartRenameChat,
   onCopyChatLink,
+  onForkLatest,
   onDeleteChat,
 }: {
   menu: ChatMenuState;
@@ -357,6 +362,7 @@ function ChatContextMenu({
   onToggleTestChat: (chatId: string) => void;
   onStartRenameChat: (chat: ChatThread) => void;
   onCopyChatLink: (chatId: string) => void;
+  onForkLatest?: (chatId: string) => void;
   onDeleteChat: (chatId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -367,7 +373,7 @@ function ChatContextMenu({
         className="fixed z-popover w-48 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-floating"
         style={{
           left: Math.min(menu.x, window.innerWidth - 210),
-          top: Math.min(menu.y, window.innerHeight - 190),
+          top: Math.min(menu.y, window.innerHeight - (onForkLatest ? 223 : 190)),
         }}
       >
         <MenuButton
@@ -394,6 +400,10 @@ function ChatContextMenu({
             onClose();
           }}
         />
+        {onForkLatest ? (
+          <MenuButton icon={<GitFork className="h-4 w-4 shrink-0" />} label={t("chat.forkLatest")}
+            onClick={() => { onForkLatest(chat.id); onClose(); }} />
+        ) : null}
         <MenuButton
           icon={<Bug className={cn("h-4 w-4 shrink-0", chat.isTestChat ? "text-primary" : "")} />}
           label={chat.isTestChat

@@ -861,6 +861,12 @@
     "roslynFullAutoDesc": "AI が操作を直接実行し、操作ごとの確認は行いません。"
   },
   "chat": {
+    "forkLatest": "最新の会話から分岐",
+    "forkFromMessage": "このメッセージから分岐",
+    "forkFromTitle": "{{title}} から分岐",
+    "createdChatOpenFailed": "新しいチャットが作成されました。チャット一覧から開いてください。",
+    "forkCreateFailed": "チャットを分岐できませんでした。",
+    "forkCheckpointChanged": "分岐の作成後に Unity プロジェクトのチェックポイントが変更されました。",
     "captureBatch": "撮影 {{index}}",
     "positionNavigation": "会話内の位置",
     "jumpToTurn": "{{index}} 番目へ移動：{{preview}}",
@@ -2416,6 +2422,8 @@
     "created": "メモリを保存しました。"
   },
   "sessionHandoff": {
+    "initialAgent": "エージェントからの引き継ぎ",
+    "initialHuman": "ユーザーからの引き継ぎ",
     "defaultSummary": "セッション引き継ぎ",
     "kindStatus": "{{kind}} · {{status}}",
     "revisionPair": "ソース改訂 {{source}} → ターゲット改訂 {{target}}",
@@ -2441,6 +2449,11 @@
     }
   },
   "sessionHandoffSend": {
+    "newConversation": "新しいチャット",
+    "projectScope": "プロジェクト範囲",
+    "inheritProject": "現在の範囲を継承",
+    "generalProject": "一般 · Unity プロジェクトなし",
+    "createAndSend": "引き継いで作成",
     "title": "セッション引き継ぎを送信",
     "targetChat": "対象チャット",
     "chooseTarget": "チャットを選択",

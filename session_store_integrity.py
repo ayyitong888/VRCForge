@@ -1153,6 +1153,18 @@ def is_valid_chat_record(value: Any) -> bool:
         return False
     if "revision" in value and not _is_safe_nonnegative_integer(value.get("revision")):
         return False
+    if any(
+        field in value and (not isinstance(value[field], str) or not value[field].strip())
+        for field in ("forkedFromChatId", "forkPointMessageId", "forkCheckpointId")
+    ):
+        return False
+    if any(field in value and not isinstance(value[field], str) for field in ("forkDraft", "forkSourceTitle")):
+        return False
+    if any(
+        field in value and not _is_safe_nonnegative_integer(value[field])
+        for field in ("forkPointSeq", "forkInheritedItemCount")
+    ) or value.get("forkPointSeq") == 0:
+        return False
     if "attachmentPayloads" in value and not _is_valid_attachment_payload_vault(value.get("attachmentPayloads")):
         return False
     if "compactedAttachmentRefs" in value:
@@ -1175,6 +1187,8 @@ def is_valid_chat_record(value: Any) -> bool:
         if not isinstance(item_id, str) or not item_id.strip():
             return False
         if not isinstance(item_type, str) or item_type not in _CHAT_ITEM_TYPES:
+            return False
+        if "forkInherited" in item and not isinstance(item["forkInherited"], bool):
             return False
         if any(
             field in item and not isinstance(item.get(field), str)
@@ -1297,7 +1311,7 @@ def _is_valid_approval_revision_item(value: Any) -> bool:
 def _is_valid_handoff_card_item(value: Any) -> bool:
     allowed = {
         "id", "type", "cardId", "handoffId", "kind", "payloadDigest", "sourceChatId", "targetChatId",
-        "sourceRevision", "targetRevision", "summary", "status",
+        "sourceRevision", "targetRevision", "summary", "status", "initialHandoff", "handoffSource",
     }
     if not isinstance(value, dict) or not set(value).issubset(allowed):
         return False
@@ -1317,6 +1331,10 @@ def _is_valid_handoff_card_item(value: Any) -> bool:
     ):
         return False
     if "summary" in value and (not isinstance(value.get("summary"), dict) or not _is_json_safe_runtime_value(value["summary"])):
+        return False
+    if "initialHandoff" in value and not isinstance(value["initialHandoff"], bool):
+        return False
+    if "handoffSource" in value and value["handoffSource"] not in ("agent", "user"):
         return False
     return True
 

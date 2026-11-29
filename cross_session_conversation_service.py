@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 import threading
 import time
@@ -20,7 +21,7 @@ from agent_runtime_followup_queue import (
 )
 from agent_runtime_input import RuntimeInputSource, chat_input_source, legacy_goal_input_ids
 from background_goal_runtime import classify_runtime_plan_outcome
-from context_compaction import MODEL_HANDOFF_PREFIX
+from context_compaction import MODEL_HANDOFF_PREFIX, handoff_text_payload
 from runtime_error_schema import runtime_error
 
 MAX_CROSS_SESSION_AGENTIC_TURNS = 25
@@ -67,12 +68,16 @@ class CrossSessionConversationService:
         notify_chat_changed: Callable[[], None],
         normalize_scope: Callable[[str], str],
         read_runtime_result: Callable[[str, str], Mapping[str, Any]] | None = None,
+        create_with_handoff: Callable[[Mapping[str, Any], str, Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]] | None = None,
+        fork_checkpoint_id: Callable[[Mapping[str, Any], str], str | None] | None = None,
         make_id: Callable[[], str] | None = None,
         now: Callable[[], str] | None = None,
     ) -> None:
         self._load_chat = load_chat
         self._list_chats = list_chats
         self._create_chat = create_chat
+        self._create_with_handoff = create_with_handoff
+        self._fork_checkpoint_id = fork_checkpoint_id
         self._save_chat = save_chat
         self._enqueue_followup = enqueue_followup
         self._list_followups = list_followups
@@ -258,7 +263,7 @@ class CrossSessionConversationService:
     ) -> dict[str, Any]:
         public_offset = total_turns = 0
         recent: deque[dict[str, Any]] = deque(maxlen=limit)
-        latest_user = latest_handoff = None
+        latest_user = latest_handoff = latest_compaction = None
         current: dict[str, Any] | None = None
         for item in items:
             if isinstance(item, Mapping) and item.get("type") == "handoff_card" and item.get("kind") == "handoff":
@@ -279,7 +284,17 @@ class CrossSessionConversationService:
             role, text = source
             offset = public_offset
             public_offset += 1
-            if role not in {"user", "assistant"} or item.get("type") == "compact":
+            if item.get("type") == "compact":
+                if narrative := self._compaction_narrative(item):
+                    latest_compaction = {
+                        "source": "compaction_handoff",
+                        "text": narrative[:self.MAX_OVERVIEW_TEXT_CHARS],
+                        "truncated": len(narrative) > self.MAX_OVERVIEW_TEXT_CHARS,
+                        "offset": offset,
+                        "createdAt": self._text(item.get("createdAt"), max_chars=48),
+                    }
+                continue
+            if role not in {"user", "assistant"}:
                 continue
             if role == "user" and item.get("type") == "question_answer":
                 text = item.get("text")
@@ -305,7 +320,7 @@ class CrossSessionConversationService:
             "title": self._text(target.get("title"), max_chars=160),
             "projectPath": project_path,
             "projectType": self._project_type(target.get("projectType"), project_path),
-            "latestHumanHandoff": latest_handoff or latest_user,
+            "latestHumanHandoff": latest_compaction or latest_handoff or latest_user,
             "recentTurns": list(reversed(recent)),
             "totalTurns": total_turns,
             "total": public_offset,
@@ -436,29 +451,254 @@ class CrossSessionConversationService:
                 return response
         return None
 
-    def create_conversation(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        host = self._host(params)
-        title = self._text(params.get("title"), max_chars=120)
+    @staticmethod
+    def _compaction_narrative(item: Mapping[str, Any]) -> str:
+        detail = item.get("detail")
+        if item.get("status") not in (None, "completed") or not isinstance(detail, str) or not detail.strip():
+            return ""
+        narrative = handoff_text_payload(detail) or detail
+        fenced = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", narrative, flags=re.IGNORECASE)
+        if fenced.lstrip().startswith(("{", "[")):
+            try:
+                if isinstance(json.loads(fenced), (dict, list)):
+                    return ""
+            except (ValueError, RecursionError):
+                pass
+        return narrative
+
+    def _new_conversation_record(self, title: str, scope: str, project_type: str, *, handoff: bool = False) -> dict[str, Any]:
         now = self._now()
-        chat_id = f"chat-{self._make_id()}"
-        session_id = f"session-{self._make_id()}"
-        record = {
-            "id": chat_id,
-            "sessionId": session_id,
+        session_prefix = "session-handoff" if handoff else "session"
+        return {
+            "id": f"chat-{self._make_id()}",
+            "sessionId": f"{session_prefix}-{self._make_id()}",
             "title": title,
-            "projectPath": host["projectRoot"],
-            "projectType": host["projectType"],
+            "projectPath": scope,
+            "projectType": project_type,
             "createdAt": now,
             "updatedAt": now,
             "revision": 0,
             "items": [],
         }
-        saved = self._create_chat(record, host["projectRoot"])
+
+    def _created_conversation(self, record: Mapping[str, Any], saved: Mapping[str, Any]) -> dict[str, Any]:
+        chat_id, session_id = record["id"], record["sessionId"]
         if not isinstance(saved, Mapping) or saved.get("id") != chat_id or saved.get("sessionId") != session_id:
             raise CrossSessionConversationError("The stored conversation did not match the requested identity.")
         self._notify_chat_changed()
-        return {"ok": True, "chatId": chat_id, "chatLink": CHAT_LINK_PREFIX + quote(chat_id, safe=""),
-                "title": title, "created": True, "readbackVerified": True}
+        return {"ok": True, "chatId": chat_id, "sessionId": session_id,
+                "chatLink": CHAT_LINK_PREFIX + quote(chat_id, safe=""),
+                "title": record["title"], "created": True, "readbackVerified": True}
+
+    def _current_conversation(self, host: Mapping[str, Any], *, allow_unstored: bool = False) -> Mapping[str, Any]:
+        chat_id, session_id, scope = host["chatId"], host["sessionId"], host["projectRoot"]
+        if not chat_id or not session_id:
+            raise CrossSessionConversationError("The current conversation binding is unavailable.")
+        parent = self._load_chat(chat_id, scope)
+        if parent is None and allow_unstored:
+            return {"id": chat_id, "sessionId": session_id, "projectPath": scope}
+        self._assert_target_scope(parent, scope)
+        if parent.get("sessionId") != session_id:
+            raise CrossSessionConversationError("The current conversation has changed its session binding.")
+        return parent
+
+    def create_conversation(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        host = self._host(params)
+        context = params["_trustedConversationContext"]
+        scope = str(context.get("targetProjectRoot", host["projectRoot"]) or "").strip()
+        project_type = self._project_type(context.get("targetProjectType", host["projectType"]), scope)
+        if "projectPath" in params and self._normalize_scope(str(params["projectPath"] or "")) != self._normalize_scope(scope):
+            raise CrossSessionConversationError("The selected project is outside the trusted creation scope.")
+        handoff = params.get("handoff")
+        record = self._new_conversation_record(self._text(params.get("title"), max_chars=120), scope, project_type,
+                                               handoff=handoff is not None)
+        if handoff is None:
+            return self._created_conversation(record, self._create_chat(record, scope))
+        if not isinstance(handoff, Mapping) or any(
+            key in handoff and not isinstance(handoff[key], str) for key in ("goal", "summary", "nextAction")
+        ):
+            raise CrossSessionConversationError("The handoff must contain text fields.")
+        goal = handoff.get("goal") or handoff.get("summary") or ""
+        if not goal.strip():
+            raise CrossSessionConversationError("A handoff goal or summary is required.")
+        if self._create_with_handoff is None:
+            raise CrossSessionConversationError("Conversation handoff storage is unavailable.")
+        source = self._current_conversation(host, allow_unstored=True)
+        payload = {**{key: handoff[key] for key in ("summary", "nextAction") if key in handoff}, "goal": goal,
+                   "handoffSource": "user" if context.get("handoffSource") == "user" else "agent"}
+        saved = self._create_with_handoff(record, scope, payload, source)
+        return {**self._created_conversation(record, saved), "handoffAttached": True}
+
+    @staticmethod
+    def _fork_timeline_phase(payload: Mapping[str, Any], plan: Mapping[str, Any], text: str) -> str | None:
+        role = payload.get("authorRole")
+        phase = payload.get("phase")
+        status = str(payload.get("status") or "").lower()
+        if role == "model":
+            if phase in ("commentary", "final_answer"):
+                return phase
+            return "final_answer" if status in {
+                "done", "final", "completed", "failed", "error", "cancelled", "canceled", "tool_failed",
+                "needs_user_action", "awaiting_approval", "planner_failed", "loop_suppressed", "paused",
+                "context_compaction_required",
+            } else "commentary"
+        if role:
+            return None
+        if phase not in ("commentary", "final_answer") and status not in {"done", "final", "completed"}:
+            return None
+        # Legacy assistant events were public without a role. Exclude the
+        # unsigned copies of runtime status before assigning model provenance.
+        echo = text.strip()
+        for field in ("businessStatus", "hardError"):
+            notice = plan.get(field)
+            if isinstance(notice, Mapping) and isinstance(notice.get("message"), str) and notice["message"].strip() == echo:
+                return None
+        summary = plan.get("summary")
+        gate = plan.get("completionGate")
+        if isinstance(summary, str) and summary.strip() == echo:
+            if plan.get("planner") == "runtime":
+                return None
+            if (isinstance(gate, Mapping) and gate.get("reason") == "approval_pending"
+                    and status in {"needs_user_action", "awaiting_approval"}):
+                return None
+        reply = plan.get("reply")
+        if isinstance(reply, str) and reply.strip() == echo and status == plan.get("nextStep"):
+            if status in {"cancelled", "canceled", "planner_failed", "loop_suppressed"} or gate:
+                return None
+        return phase if phase in ("commentary", "final_answer") else "final_answer"
+
+    @classmethod
+    def _fork_public_messages(cls, item: Mapping[str, Any]) -> list[dict[str, str]]:
+        response = item.get("response") if isinstance(item.get("response"), Mapping) else {}
+        plan = response.get("plan") if isinstance(response.get("plan"), Mapping) else {}
+        raw_messages = plan.get("publicMessages")
+        canonical = {}
+        if isinstance(raw_messages, list):
+            for row in raw_messages:
+                if not isinstance(row, Mapping):
+                    continue
+                message_id, text, phase = row.get("id"), row.get("text"), row.get("phase")
+                if (isinstance(message_id, str) and 0 < len(message_id) <= 180
+                        and isinstance(text, str) and text.strip() and phase in (None, "commentary", "final_answer")):
+                    canonical[message_id] = {"id": message_id, "text": text, **({"phase": phase} if phase else {})}
+
+        timeline = [event for source in (response.get("timeline"), item.get("timeline")) if isinstance(source, list)
+                    for event in source if isinstance(event, Mapping) and event.get("kind") == "assistant"]
+        ordered = sorted(enumerate(timeline), key=lambda row: (
+            row[1]["sequence"] if isinstance(row[1].get("sequence"), (int, float)) else row[0]
+        ))
+        messages = {}
+        for index, event in ordered:
+            payload = event.get("payload")
+            if not isinstance(payload, Mapping) or payload.get("authorRole") == "runtime":
+                continue
+            message_id = payload.get("messageId") or event.get("id")
+            if not isinstance(message_id, str) or not 0 < len(message_id) <= 180:
+                message_id = f"{item['id'][:140]}:legacy-assistant:{index}"
+            public = canonical.get(message_id)
+            text = public["text"] if public else payload.get("summary")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            phase = (public.get("phase") if public else None) or cls._fork_timeline_phase(payload, plan, text)
+            if phase or public:
+                messages[message_id] = {"id": message_id, "text": text, "phase": phase or "final_answer"}
+        for message_id, row in canonical.items():
+            messages.setdefault(message_id, {"phase": "final_answer", **row})
+        return list(messages.values())
+
+    @classmethod
+    def _fork_dialogue_item(cls, item: Any, goal_ids: set[str]) -> dict[str, Any] | None:
+        if not isinstance(item, Mapping) or not isinstance(item.get("id"), str):
+            return None
+        kind = item.get("type")
+        common = {key: item[key] for key in ("id", "type", "createdAt") if key in item}
+        common["forkInherited"] = True
+        if kind in {"user", "question_answer"}:
+            source = chat_input_source(item, goal_ids)
+            if (item.get("composerQueued") or item.get("queuedFrom") or item.get("queueStatus")
+                    or source not in {RuntimeInputSource.USER, RuntimeInputSource.AGENT_RELAY}):
+                return None
+            fields = ("text", "clientTurnId", "forwardedFrom", "forwardedByAgent", "deliveryMode", "planMode",
+                      "questionId", "question", "header", "selectedOptionId", "askedAt", "revision", "updatedAt")
+            inherited = {**common, **{key: copy.deepcopy(item[key]) for key in fields if key in item}}
+            if source is RuntimeInputSource.AGENT_RELAY:
+                inherited["forwardedByAgent"] = True
+            if attachments := item.get("attachments"):
+                # Vault pointers belong to the parent. Ordinary inline payloads
+                # and attachment metadata remain part of the copied dialogue.
+                inherited["attachments"] = [
+                    {**{key: copy.deepcopy(value) for key, value in attachment.items()
+                        if key not in {"vaultRef", "vaultPayloadHash", "vaultKind"}},
+                     **({"payloadKind": "metadata"} if attachment.get("payloadKind") == "vault_file" else {})}
+                    for attachment in attachments if isinstance(attachment, Mapping)
+                ]
+            return inherited
+        if kind == "agent" and (messages := cls._fork_public_messages(item)):
+            # Project only model dialogue. Approvals, runtime statuses,
+            # tool receipts and parent execution IDs have no branch authority.
+            public_plan = {"planner": "runtime", "summary": "", "shellNeeded": False, "publicMessages": messages}
+            final = next((message["text"] for message in reversed(messages) if message["phase"] == "final_answer"), None)
+            if final is not None:
+                public_plan["reply"] = final
+            return {**common, **{key: item[key] for key in ("completedAt", "providerLabel", "model") if key in item},
+                    "response": {"ok": True, "plan": public_plan}}
+        if kind == "compact" and (narrative := cls._compaction_narrative(item)):
+            return {**common, **{key: copy.deepcopy(item[key]) for key in (
+                        "text", "blockHandoff", "summarizedItemIds", "lastPublicItemId", "entryCount",
+                        "beforeTokens", "afterTokens", "contextLimit",
+                    ) if key in item},
+                    "detail": narrative, "status": "completed"}
+        return None
+
+    def fork_conversation(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        host = self._host(params)
+        parent = self._current_conversation(host)
+        items = parent.get("items") if isinstance(parent.get("items"), list) else []
+        goal_ids = legacy_goal_input_ids(items)
+        inherited = [
+            (index, item) for index, raw in enumerate(items)
+            if (item := self._fork_dialogue_item(raw, goal_ids)) is not None
+        ]
+        draft = None
+        message_id = params.get("messageId")
+        if message_id is not None:
+            point = next((entry for entry in inherited if entry[1]["id"] == message_id), None)
+            if point is None:
+                raise CrossSessionConversationError("The selected message is not available in the current conversation.")
+            if (point[1]["type"] in {"user", "question_answer"}
+                    and chat_input_source(point[1], goal_ids) is RuntimeInputSource.USER):
+                draft = point[1]["text"]
+        else:
+            active_turn = self._active_client_turn(host["chatId"], host["sessionId"], host["projectRoot"])
+            active_ids = {turn_id for turn_id in (host["clientTurnId"], active_turn) if turn_id}
+            inherited = [entry for entry in inherited
+                         if entry[1]["type"] != "user" or entry[1].get("clientTurnId") not in active_ids]
+            point = next((entry for entry in reversed(inherited)
+                          if entry[1]["type"] == "compact"
+                          or (entry[1]["type"] == "agent" and "reply" in entry[1]["response"]["plan"])),
+                         inherited[-1] if inherited else None)
+        child_items = [item for index, item in inherited if point and index <= point[0] and (draft is None or index < point[0])]
+        scope = host["projectRoot"]
+        record = self._new_conversation_record(
+            self._text(params.get("title"), max_chars=120), scope, self._project_type(parent.get("projectType"), scope),
+        )
+        metadata = {"forkedFromChatId": parent["id"], "forkInheritedItemCount": len(child_items)}
+        if isinstance(parent.get("title"), str) and parent["title"]:
+            metadata["forkSourceTitle"] = parent["title"]
+        if point is not None:
+            metadata.update(forkPointMessageId=point[1]["id"], forkPointSeq=point[0] + 1)
+        if self._fork_checkpoint_id and (checkpoint := self._fork_checkpoint_id(parent, scope)):
+            metadata["forkCheckpointId"] = checkpoint
+        record.update(metadata, items=child_items, planMode=parent.get("planMode") is True)
+        if draft is not None:
+            record["forkDraft"] = draft
+        payloads = parent.get("attachmentPayloads")
+        if isinstance(payloads, Mapping):
+            payload_hashes = {attachment.get("payloadHash") for item in child_items for attachment in item.get("attachments", [])}
+            if retained := {key: copy.deepcopy(payloads[key]) for key in payload_hashes if key in payloads}:
+                record["attachmentPayloads"] = retained
+        saved = self._create_chat(record, scope)
+        return {**self._created_conversation(record, saved), **metadata}
 
     def send_message(self, params: Mapping[str, Any]) -> dict[str, Any]:
         """Queue a message for the target; do not start an idle target turn."""

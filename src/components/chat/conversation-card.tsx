@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ExternalLink,
   FilePlus2,
+  GitFork,
   Loader2,
   Pencil,
   SkipForward,
@@ -74,6 +75,7 @@ export function ConversationCard({
   onEditItemSave,
   onEditItemCancel,
   onCopyItem,
+  onForkItem,
   onRetryItem,
   onEditItem,
   onModifyApproval,
@@ -123,6 +125,7 @@ export function ConversationCard({
   canRetry?: boolean;
   canEdit?: boolean;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
+  onForkItem?: (itemId: string) => void;
   onRetryItem?: (itemId: string) => void;
   onEditItem?: (itemId: string) => void;
   onApprove?: (approvalId: string) => void;
@@ -172,6 +175,7 @@ export function ConversationCard({
       lookupChatTitle={lookupChatTitle}
       onOpenChatById={onOpenChatById}
       onCopyItem={onCopyItem}
+      onForkItem={onForkItem}
     />
   );
   const unplacedQuestions = new Set(pendingQuestions);
@@ -350,6 +354,7 @@ export function ConversationCard({
             createdAt={item.createdAt}
             metadata={deliveryMetadata}
             onCopy={onCopyItem ? () => onCopyItem({ ...item, text }) : undefined}
+            onFork={humanUser && !item.composerQueued && !item.queuedFrom && !item.queueStatus && onForkItem ? () => onForkItem(item.id) : undefined}
             onRetry={canRetry ? () => onRetryItem?.(item.id) : undefined}
             onEdit={canEdit ? () => onEditItem?.(item.id) : undefined}
           />
@@ -638,6 +643,7 @@ export function ConversationCard({
             createdAt={showReplyActions && !approvalWaitWithoutReply ? assistantReplyTimestamp(item) : undefined}
             memoryUsage={response.memoryUsage}
             onCopy={showReplyActions && copyableReply && onCopyItem ? () => onCopyItem({ ...item, response }) : undefined}
+            onFork={copyableReply && onForkItem ? () => onForkItem(item.id) : undefined}
             onRetry={showReplyActions && canRetry && !isInterruptedRuntimeTurn(response) ? () => onRetryItem?.(item.id) : undefined}
             onEdit={showReplyActions && canEdit ? () => onEditItem?.(item.id) : undefined}
             onSaveAsSkill={saveOperationSummary ? () => onSaveOperationAsSkill?.(saveOperationSummary) : undefined}
@@ -679,11 +685,12 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
   );
 }
 
-function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor, lookupChatTitle, onOpenChatById, onCopyItem }: {
+function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor, lookupChatTitle, onOpenChatById, onCopyItem, onForkItem }: {
   message: Extract<ConversationItem, { type: "user" }>;
   attachmentPayloads?: AttachmentPayloadVault;
   navigationAnchor?: string;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
+  onForkItem?: (itemId: string) => void;
 } & Omit<RelayAttributionProps, "sourceChatId">) {
   const sourceChatId = agentRelaySource(message);
   const agentForwarded = sourceChatId !== undefined;
@@ -711,8 +718,9 @@ function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor,
             <AttachmentStrip attachments={files} compact />
           </div>
         ) : null}
-        <MessageActions align={agentForwarded ? "left" : "right"} createdAt={message.createdAt} onCopy={agentForwarded && onCopyItem
-          ? () => onCopyItem({ ...message, text }) : undefined} />
+        <MessageActions align={agentForwarded ? "left" : "right"} createdAt={message.createdAt}
+          onCopy={agentForwarded && onCopyItem ? () => onCopyItem({ ...message, text }) : undefined}
+          onFork={!agentForwarded && !message.queuedFrom && onForkItem ? () => onForkItem(message.id) : undefined} />
       </div>
     </div>
   );
@@ -908,6 +916,7 @@ function MessageActions({
   metadata,
   memoryUsage,
   onCopy,
+  onFork,
   onRetry,
   onEdit,
   onSaveAsSkill,
@@ -920,6 +929,7 @@ function MessageActions({
   metadata?: ReactNode;
   memoryUsage?: AgentRuntimeResponse["memoryUsage"];
   onCopy?: () => Promise<boolean>;
+  onFork?: () => void;
   onRetry?: () => void;
   onEdit?: () => void;
   onSaveAsSkill?: () => void;
@@ -935,7 +945,7 @@ function MessageActions({
   const time = timestamp !== undefined && timeLabel ? (
     <time dateTime={new Date(timestamp).toISOString()} className="shrink-0 px-1 text-xs text-muted-foreground/80">{timeLabel}</time>
   ) : null;
-  const hasActions = Boolean(metadata || time || onCopy || onRetry || onEdit || onSaveAsSkill || memoryLabel);
+  const hasActions = Boolean(metadata || time || onCopy || onFork || onRetry || onEdit || onSaveAsSkill || memoryLabel);
   if (!hasActions) {
     return null;
   }
@@ -953,6 +963,13 @@ function MessageActions({
       {metadata}
       {onCopy ? (
         <MessageCopyButton onCopy={onCopy} className="text-muted-foreground hover:text-foreground" />
+      ) : null}
+      {onFork ? (
+        <button type="button"
+          className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          data-app-tooltip={t("chat.forkFromMessage")} aria-label={t("chat.forkFromMessage")} onClick={onFork}>
+          <GitFork className="h-3.5 w-3.5" />
+        </button>
       ) : null}
       {onSaveAsSkill ? (
         <button

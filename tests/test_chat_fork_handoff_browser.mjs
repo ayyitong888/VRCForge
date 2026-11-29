@@ -1,0 +1,321 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+import jsonPatch from "fast-json-patch";
+
+const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
+const project = "C:/fixture/branch-project";
+const otherProject = "C:/fixture/another-project";
+const parentId = "fixture-parent";
+const timestamp = "2026-01-01T00:00:00Z";
+const originalDraft = "\n  Original human wording 😀\nwith line breaks.  \n";
+const makeChat = (id, title, items, projectPath = project) => ({
+  id, title, sessionId: `runtime-${id}`, revision: 0, projectPath,
+  projectType: projectPath ? "unity" : "general", createdAt: timestamp, updatedAt: timestamp, items,
+});
+const user = (id, text) => ({ id, text, type: "user", createdAt: timestamp });
+const answer = (id, text, itemTimeline = false) => {
+  const timeline = [{ id: `${id}-public`, kind: "assistant", timestamp, payload: { phase: "final_answer", authorRole: "model", summary: text } }];
+  return {
+    id, type: "agent", createdAt: timestamp, completedAt: timestamp,
+    response: { plan: { nextStep: "done" }, ...(itemTimeline ? {} : { timeline }) },
+    ...(itemTimeline ? { timeline } : {}),
+  };
+};
+const parent = makeChat(parentId, "Fixture original", [
+  user("u1", "Prior original human input."),
+  answer("a1", "Prior public assistant answer.", true),
+  user("u2", originalDraft),
+  answer("a2", "Latest complete assistant answer."),
+]);
+const parentBefore = JSON.stringify(parent);
+const chats = [parent];
+const requests = [];
+const unexpected = [];
+let checkpoints = [{ id: "checkpoint-later" }];
+const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const shape = (value) => value && typeof value === "object" && !Array.isArray(value)
+  ? Object.fromEntries(Object.entries(value).map(([key, child]) => [key, shape(child)])) : true;
+const metadataShape = ({ items, ...chat }) => shape(chat);
+const sources = () => ["", project, otherProject].map((projectPath) => ({
+  storeId: `fixture:${projectPath || "app"}`, scope: projectPath ? "project" : "app",
+  ...(projectPath ? { projectPath } : {}),
+  digest: digest(chats.filter((chat) => chat.projectPath === projectPath)), status: "ok", exists: true,
+}));
+const sourceFor = (chat) => sources().find((source) => (source.projectPath || "") === chat.projectPath);
+
+const bundle = await build({
+  stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+import { useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { SidebarMenus } from "./src/components/sidebar/sidebar-menus";
+import { useChatSessions } from "./src/hooks/use-chat-sessions";
+import { useComposerDraft } from "./src/hooks/use-composer-draft";
+import { forkSession } from "./src/lib/api/session-handoff";
+import { chatIdFromDeepLink } from "./src/lib/chat-deep-link";
+import { initializeI18n } from "./src/i18n";
+const noop = () => {};
+const ownedProjects = [${JSON.stringify(project)}, ${JSON.stringify(otherProject)}];
+const general = [];
+const initial = { chats: [], activeChatId: sessionStorage.getItem("selected") || ${JSON.stringify(parentId)} };
+function Fixture() {
+  const [projectPath, setProjectPath] = useState(ownedProjects[0]);
+  const [chatMenu, setChatMenu] = useState(null);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [error, setError] = useState("");
+  const conversationEndRef = useRef(null);
+  const sessions = useChatSessions({
+    endpoint: location.origin, activeView: "chat", runtimeConnected: true, projectPrefsReady: true,
+    projectPaths: ownedProjects, customProjectPaths: general, activeProjectPath: projectPath,
+    setActiveProjectPath: setProjectPath, setActiveView: noop, setError, expandProjectGroup: noop,
+    initialChatState: initial,
+  });
+  const chat = sessions.displayChat;
+  const draft = useComposerDraft(sessions.activeChatId, projectPath, true, "", chat?.forkDraft);
+  const openCreated = async (id) => {
+    const ok = await sessions.openPersistedChat(id);
+    if (!ok) throw Error("created chat missing");
+    sessionStorage.setItem("selected", id);
+  };
+  const openLink = (id) => {
+    const chatId = chatIdFromDeepLink("vrcforge://chat/" + id);
+    const entry = sessions.sidebarChats.find((row) => row.id === chatId);
+    if (entry) { sessions.openChat(entry); sessionStorage.setItem("selected", entry.id); }
+  };
+  const fork = async (sourceChatId, messageId) => {
+    await sessions.persistChatsNow();
+    const response = await forkSession(location.origin, { sourceChatId, messageId });
+    await openCreated(response.chatId);
+  };
+  return <>
+    <output id="current-chat">{chat?.id || ""}</output>
+    <output id="current-project">{projectPath}</output>
+    <output id="storage-error">{error}</output>
+    <button onClick={() => setChatMenu({ chatId: sessions.activeChatId, x: 15, y: 20 })}>Options</button>
+    <button onClick={() => setHandoffOpen(true)}>Open handoff</button>
+    <SidebarMenus
+      chatMenu={chatMenu} projectMenu={null} selectionMenu={null} deleteTargetId=""
+      chats={sessions.sidebarChats} customPathSet={new Set()} collapsedProjects={{}} pinnedProjectSet={new Set()}
+      onCloseChatMenu={() => setChatMenu(null)} onForkLatest={(id) => void fork(id)}
+    />
+    <ChatWorkspace
+      projectPromptTitle="Fixture" input={draft.input} setInput={draft.setInput} sending={false} queueAllowed={false}
+      onSubmit={(event) => { event?.preventDefault(); window.sent = (window.sent || 0) + 1; }}
+      onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
+      attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
+      providerLabel="" model="" activeGoal={null} onGoalChanged={noop} goalEndpoint=""
+      projects={[]} onBindProject={noop} conversation={chat?.items || []} queued={[]}
+      resourceImageEndpoint={location.origin} resourceProjectPath={chat?.projectPath}
+      resourceChatId={chat?.id} runtimeSessionId={chat?.sessionId}
+      forkedFromChatId={chat?.forkedFromChatId} forkSourceTitle={chat?.forkSourceTitle} forkCheckpointId={chat?.forkCheckpointId}
+      onForkItem={(id) => void fork(chat.id, id)} onOpenChatById={openLink}
+      lookupChatTitle={(id) => sessions.sidebarChats.find((chat) => chat.id === id)?.title}
+      agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
+      onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
+      onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
+      conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
+      showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
+      approvalActions={{}} latestRetryableItemId="a1" latestEditableUserItemId="u1"
+      editingItemId="" editingText="" editingAttachments={[]} onEditItemChangeText={noop}
+      onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop}
+      onEditItemSave={noop} onEditItemCancel={noop} scopedPendingApprovals={[]}
+      onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop}
+      runtimeRuns={[]} onSaveOperationAsSkill={noop}
+      sessionHandoffEndpoint={location.origin} sessionHandoffSourceChatId={chat?.id || ""} sessionHandoffTargetChats={[]}
+      sessionHandoffTargetProjects={[{ path: ownedProjects[1], title: "Other fixture project" }]}
+      beforeHandoffSend={sessions.persistChatsNow}
+      onHandoffCreated={(id) => { setHandoffOpen(false); void openCreated(id); }}
+      handoffSendOpen={handoffOpen} onHandoffSendOpenChange={setHandoffOpen}
+    />
+  </>;
+}
+void initializeI18n().then(async (i18n) => {
+  await i18n.changeLanguage("en-US");
+  createRoot(document.getElementById("root")).render(<Fixture />);
+});
+` },
+  bundle: true, jsx: "automatic", platform: "browser", write: false,
+});
+
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url, "http://localhost");
+  const json = (value) => {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(value));
+  };
+  if (url.pathname === "/") {
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    response.end("<style>svg{width:16px;height:16px}[role=listbox]{z-index:10;background:white}[role=option]{display:flex}</style><main id=root></main><script src=/fixture.js></script>");
+  } else if (url.pathname === "/fixture.js") {
+    response.setHeader("Content-Type", "text/javascript");
+    response.end(bundle.outputFiles[0].text);
+  } else if (url.pathname === "/favicon.ico") {
+    response.writeHead(204).end();
+  } else if (url.pathname === "/api/app/chats" && url.searchParams.get("catalog") === "1") {
+    json({ ok: true, entries: chats.map(({ items, forkDraft, ...chat }) => ({
+      ...chat, sourceProjectPath: chat.projectPath, sourceStoreId: sourceFor(chat).storeId,
+    })), sources: sources(), recoveries: [], writeBlocked: false, pendingChatIds: [] });
+  } else if (url.pathname === "/api/app/chats" && request.method === "GET") {
+    const chat = chats.find((item) => item.id === url.searchParams.get("chatId"));
+    const items = chat ? [chat] : [];
+    json({ ok: true, chats: items, sourceRevision: chat && sourceFor(chat),
+      nextBefore: null, hasOlder: false, chatDigests: chat ? { [chat.id]: digest(chat) } : {},
+      chatMetadataShapes: chat ? { [chat.id]: metadataShape(chat) } : {} });
+  } else if (url.pathname === "/api/app/chats/single" && request.method === "POST") {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const { chatId, chat, chatPatch } = JSON.parse(raw);
+    const index = chats.findIndex((row) => row.id === chatId);
+    const previous = chats[index];
+    assert.notEqual(chatId, parentId, "creating the branches does not save the parent");
+    const { metadataPatch, itemOrder, newItems, itemPatches } = chatPatch || {};
+    const items = new Map(previous.items.map((item) => [item.id, item]));
+    const updated = chat || {
+      ...jsonPatch.applyPatch(previous, metadataPatch, true, false).newDocument,
+      items: itemOrder.map((id) => newItems[id] ?? jsonPatch.applyPatch(items.get(id), itemPatches[id] || [], true, false).newDocument),
+    };
+    chats[index] = updated;
+    json({ ok: true, sourceRevisions: sources(), chatDigests: { [chatId]: digest(updated) },
+      chatMetadataShapes: { [chatId]: metadataShape(updated) } });
+  } else if (url.pathname === "/api/app/checkpoints" && url.searchParams.get("projectRoot") === project) {
+    json({ ok: true, count: checkpoints.length, checkpoints });
+  } else if (url.pathname === "/api/app/session-handoff/fork" || url.pathname === "/api/app/session-handoff/send") {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = JSON.parse(raw);
+    requests.push(body);
+    let child;
+    if (url.pathname.endsWith("/fork")) {
+      const index = parent.items.findIndex((item) => item.id === body.messageId);
+      const selected = parent.items[index];
+      const copy = parent.items.slice(0, selected ? index + Number(selected.type === "agent") : undefined)
+        .map(({ timeline, ...item }) => {
+          if (item.type !== "agent") return { ...item, forkInherited: true };
+          const publicMessages = (timeline || item.response.timeline).map(({ id, payload }) => ({
+            id, phase: payload.phase, text: payload.summary,
+          }));
+          return { ...item, forkInherited: true, response: { ok: true, plan: { publicMessages, reply: publicMessages.at(-1).text } } };
+        });
+      const id = "branch-" + (body.messageId || "latest");
+      child = { ...makeChat(id, "Fixture branch", copy), forkedFromChatId: parentId, forkSourceTitle: parent.title,
+        forkPointMessageId: selected?.id || parent.items.at(-1).id,
+        forkPointSeq: selected ? index + 1 : parent.items.length, forkInheritedItemCount: copy.length,
+        forkCheckpointId: "checkpoint-before", ...(selected?.type === "user" ? { forkDraft: selected.text } : {}) };
+    } else {
+      child = makeChat("new-with-handoff", "Delivered handoff", [{
+        id: "initial-handoff", type: "handoff_card", cardId: "fixture-card", handoffId: "fixture-handoff",
+        kind: "handoff", initialHandoff: true, status: "materialized", sourceChatId: parentId,
+        handoffSource: "user", summary: { goal: body.payload.goal },
+      }], body.projectPath ?? project);
+    }
+    chats.push(child);
+    json({ ok: true, chatId: child.id, chatLink: `vrcforge://chat/${child.id}` });
+  } else {
+    unexpected.push(`${request.method} ${request.url}`);
+    response.writeHead(404).end();
+  }
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+
+let browser;
+try {
+  browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
+  const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, locale: "en-US" });
+  page.setDefaultTimeout(6500);
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", (route) => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await page.goto(origin);
+  const waitChat = async (id) => {
+    try {
+      await page.waitForFunction((id) => document.querySelector("#current-chat")?.textContent === id, id);
+    } catch (cause) {
+      const visible = await page.locator("#current-chat, #storage-error").allTextContents();
+      throw new Error(`Expected ${id}. ${JSON.stringify({ visible, requests, errors, unexpected })}`, { cause });
+    }
+  };
+  const row = (id) => page.locator(`[data-conversation-item-id="${id}"]`);
+  const divider = page.locator("[data-chat-fork-boundary]");
+  const parentLink = divider.getByRole("link", { name: "Forked from Fixture original" });
+  const composer = page.locator("[data-vrcforge-composer-dropzone] textarea");
+  await waitChat(parentId);
+  await page.getByRole("button", { name: "Options" }).click();
+  await page.getByRole("menuitem", { name: "Fork from latest" }).click();
+  await waitChat("branch-latest");
+  assert.deepEqual(requests.at(-1), { sourceChatId: parentId });
+  assert.equal(await page.locator("[data-fork-inherited]").count(), 4);
+  assert.equal(await row("a2").innerText().then((text) => text.includes("Latest complete assistant answer.")), true);
+  assert.equal(await parentLink.getAttribute("href"), `vrcforge://chat/${parentId}`);
+  assert.equal(await row("a2").evaluate((node) => node.nextElementSibling?.hasAttribute("data-chat-fork-boundary")), true);
+  await page.locator("[data-fork-checkpoint-change]").waitFor();
+  assert.equal(await page.locator("[data-fork-checkpoint-change]").evaluate((node) => node.closest("[data-chat-history-scroll]") === null), true);
+  await parentLink.click();
+  await waitChat(parentId);
+
+  checkpoints = [];
+  await row("a1").getByRole("button", { name: "Fork from this message" }).click();
+  await waitChat("branch-a1");
+  assert.deepEqual(requests.at(-1), { sourceChatId: parentId, messageId: "a1" });
+  assert.equal(await row("a1").count(), 1);
+  assert.match(await row("a1").innerText(), /Prior public assistant answer/);
+  assert.equal(await row("u2").count(), 0);
+  assert.equal(await composer.inputValue(), "");
+  await page.locator("[data-fork-checkpoint-change]").waitFor();
+  assert.equal(await row("u1").getByRole("button", { name: "Edit" }).count(), 0);
+  assert.equal(await row("a1").getByRole("button", { name: "Retry" }).count(), 0);
+  await parentLink.click();
+  await waitChat(parentId);
+
+  await row("u2").getByRole("button", { name: "Fork from this message" }).click();
+  await waitChat("branch-u2");
+  assert.deepEqual(requests.at(-1), { sourceChatId: parentId, messageId: "u2" });
+  assert.equal(await row("u2").count(), 0);
+  assert.equal(await composer.inputValue(), originalDraft);
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await waitChat("branch-u2");
+  await parentLink.waitFor();
+  assert.equal(await row("a1").count(), 1);
+  assert.equal(await composer.inputValue(), originalDraft, "cold storage history rehydrates the exact source text");
+  await composer.fill("");
+  await page.reload();
+  await waitChat("branch-u2");
+  assert.equal(await composer.inputValue(), "", "a deliberately cleared fork draft stays clear");
+  await parentLink.click();
+  await waitChat(parentId);
+
+  await page.getByRole("button", { name: "Open handoff" }).click();
+  const handoffForm = page.locator("[data-session-handoff-send]");
+  await handoffForm.getByRole("combobox").click();
+  await page.getByRole("option", { name: "New conversation", exact: true }).click();
+  await handoffForm.getByRole("combobox").last().click();
+  await page.getByRole("option", { name: "Other fixture project", exact: true }).click();
+  const handoffText = "Continue after the design review.\nUse the saved decisions.";
+  await handoffForm.locator("textarea").fill(handoffText);
+  await handoffForm.getByRole("button", { name: "Create with handoff" }).click();
+  await waitChat("new-with-handoff");
+  assert.equal(requests.at(-1).targetChatId, undefined);
+  assert.equal(requests.at(-1).projectPath, otherProject);
+  assert.equal(requests.at(-1).payload.goal, handoffText);
+  assert.equal(await page.locator("#current-project").innerText(), otherProject);
+  const card = page.locator("[data-initial-handoff]");
+  assert.equal(await card.locator("p").textContent(), handoffText);
+  assert.match(await card.innerText(), /Human handoff/);
+  assert.equal(await card.getByRole("link").getAttribute("href"), `vrcforge://chat/${parentId}`);
+  assert.equal(await page.locator("[data-user-message-bubble]").count(), 0);
+  assert.equal(await composer.inputValue(), "");
+  assert.equal(await page.evaluate(() => window.sent || 0), 0);
+  assert.equal(JSON.stringify(parent), parentBefore);
+  assert.equal(await page.locator("#storage-error").innerText(), "");
+  assert.deepEqual(unexpected, []);
+  assert.deepEqual(errors, []);
+  console.log("PASS Edge one-step handoff, fork cuts, parent deep link, checkpoint notice, and cold draft reload");
+} finally {
+  await browser?.close();
+  server.closeAllConnections();
+  await new Promise((done) => server.close(done));
+}

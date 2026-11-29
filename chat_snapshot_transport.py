@@ -296,6 +296,19 @@ def _validated_chat_text_paths(snapshot: dict[str, Any]) -> list[str]:
             return
         paths.append(path)
 
+    def append_fork_fields(path: str, chat: dict[str, Any], fields: tuple[str, ...]) -> None:
+        parent_id = chat.get("forkedFromChatId")
+        if isinstance(parent_id, str) and parent_id.strip():
+            for field in fields:
+                append_if_safe(f"{path}/{field}", chat.get(field))
+
+    fork_ids = ("forkedFromChatId", "forkPointMessageId", "forkCheckpointId")
+    entries = snapshot.get("entries")
+    if isinstance(entries, list):
+        for entry_index, entry in enumerate(entries):
+            if isinstance(entry, dict):
+                append_fork_fields(f"/entries/{entry_index}", entry, fork_ids)
+
     chats = snapshot.get("chats")
     if not isinstance(chats, list):
         return paths
@@ -303,6 +316,7 @@ def _validated_chat_text_paths(snapshot: dict[str, Any]) -> list[str]:
         if not isinstance(chat, dict):
             continue
         append_if_safe(f"/chats/{chat_index}/title", chat.get("title"))
+        append_fork_fields(f"/chats/{chat_index}", chat, (*fork_ids, "forkSourceTitle", "forkDraft"))
         if not isinstance(chat.get("items"), list):
             continue
         for item_index, item in enumerate(chat["items"]):

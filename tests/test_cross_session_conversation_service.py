@@ -160,7 +160,7 @@ class Harness:
         self.steers.append(copy.deepcopy(dict(params)))
         return {"accepted": self.accept_steer and params["sessionId"] == "offscreen-session"}
 
-    def service(self, *, max_turns: int = 25):
+    def service(self, *, max_turns: int = 25, **ports):
         return CrossSessionConversationService(
             load_chat=self.load,
             list_chats=self.list,
@@ -179,6 +179,7 @@ class Harness:
             normalize_scope=self.normalize_scope,
             make_id=self.make_id,
             now=lambda: "2026-11-03T00:00:00Z",
+            **ports,
         )
 
     def make_id(self):
@@ -244,6 +245,158 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         self.assertNotEqual(created["sessionId"], "source-session")
         self.assertEqual(created["projectPath"], "C:/FixtureProjects/Project")
         self.assertEqual(created["items"], [])
+
+    def test_create_attaches_handoff_through_one_store_call_without_waking(self):
+        harness = Harness()
+        saved_handoffs = []
+        original = copy.deepcopy(harness.chats["source"])
+
+        def create_with_handoff(record, scope, handoff, parent):
+            saved_handoffs.append((record["id"], scope, dict(handoff), parent["id"]))
+            return harness.create(record, scope)
+
+        service = harness.service(create_with_handoff=create_with_handoff)
+        handoff = {"goal": "Continue the review", "summary": "  Read these findings.\n", "nextAction": "Inspect notes"}
+        receipt = service.create_conversation({**trusted_context(), "title": "New handoff", "handoff": handoff})
+        self.assertTrue(receipt["handoffAttached"])
+        self.assertEqual(receipt["chatLink"], f"vrcforge://chat/{receipt['chatId']}")
+        self.assertTrue(receipt["sessionId"].startswith("session-handoff-"))
+        self.assertEqual(saved_handoffs, [(receipt["chatId"], "C:/FixtureProjects/Project", {**handoff, "handoffSource": "agent"}, "source")])
+        self.assertEqual(harness.chats["source"], original)
+        self.assertEqual(harness.chats[receipt["chatId"]]["items"], [])
+        self.assertEqual((harness.queue, harness.dispatched), ([], []))
+
+    def test_fork_cuts_at_public_dialogue_and_detaches_live_parent_context(self):
+        harness = Harness()
+        harness.active_client_turn = lambda *_: None
+        parent = harness.chats["source"]
+        parent["items"] = [
+            {"id": "first", "type": "user", "clientTurnId": "old-turn", "text": "  Original wording.\r\n"},
+            {"id": "reply", "type": "agent", "response": {"approvalId": "private-approval", "steps": [{"secret": "tool only"}],
+                "plan": {"reply": "  Exact reply.\n", "publicMessages": [{"id": "output", "phase": "final_answer",
+                    "text": "  Exact reply.\n"}], "businessStatus": {"code": "private status"}}}},
+            {"id": "again", "type": "user", "text": "  Preserve this exact unsent draft.\r\n"},
+            {"id": "second-reply", "type": "agent", "response": {"plan": {"publicMessages": [
+                {"id": "second-final", "phase": "final_answer", "text": "Second reply"},
+            ]}}},
+            {"id": "queue", "type": "user", "text": "Waiting", "composerQueued": True,
+             "queueEnvelope": {"queueId": "parent-queue"}},
+            {"id": "live-user", "type": "user", "clientTurnId": "source-turn", "text": "Live question"},
+            {"id": "live", "type": "streaming", "clientTurnId": "source-turn", "text": "Live answer"},
+        ]
+        original = copy.deepcopy(parent)
+        service = harness.service(fork_checkpoint_id=lambda chat, scope: "observed-checkpoint")
+
+        def branch(**params):
+            receipt = service.fork_conversation({**trusted_context(), **params})
+            child = harness.chats[receipt["chatId"]]
+            self.assertNotIn("forkDraft", receipt)
+            self.assertNotEqual(child["sessionId"], parent["sessionId"])
+            self.assertEqual(child["forkedFromChatId"], parent["id"])
+            self.assertEqual(child["forkSourceTitle"], "Source")
+            self.assertEqual(child["forkCheckpointId"], "observed-checkpoint")
+            self.assertEqual(child["forkInheritedItemCount"], len(child["items"]))
+            self.assertTrue(all(item["forkInherited"] is True for item in child["items"]))
+            return child
+
+        latest = branch()
+        self.assertEqual(latest["forkPointMessageId"], "second-reply")
+        self.assertEqual(latest["forkPointSeq"], 4)
+        self.assertEqual([item["id"] for item in latest["items"]], ["first", "reply", "again", "second-reply"])
+        assistant = branch(messageId="reply")
+        self.assertEqual(assistant["forkPointSeq"], 2)
+        self.assertEqual([item["id"] for item in assistant["items"]], ["first", "reply"])
+        response = assistant["items"][1]["response"]
+        self.assertEqual(response["plan"]["reply"], "  Exact reply.\n")
+        self.assertEqual(response["plan"]["publicMessages"], parent["items"][1]["response"]["plan"]["publicMessages"])
+        self.assertNotIn("approvalId", response)
+        self.assertNotIn("steps", response)
+        self.assertNotIn("businessStatus", response["plan"])
+        user = branch(messageId="again")
+        self.assertEqual(user["forkPointSeq"], 3)
+        self.assertEqual(user["forkDraft"], "  Preserve this exact unsent draft.\r\n")
+        self.assertEqual([item["id"] for item in user["items"]], ["first", "reply"])
+        first = branch(messageId="first")
+        self.assertEqual(first["items"], [])
+        self.assertEqual(first["forkDraft"], "  Original wording.\r\n")
+        live_user = branch(messageId="live-user")
+        self.assertEqual(live_user["forkDraft"], "Live question")
+        self.assertEqual(live_user["items"], latest["items"])
+        self.assertEqual(harness.chats["source"], original)
+        self.assertEqual((harness.queue, harness.dispatched), ([], []))
+
+    def test_fork_preserves_public_timeline_text_without_promoting_runtime_echoes(self):
+        harness = Harness()
+        public_final = "  " + "原" * 8500 + "\r\n"
+        source = harness.chats["source"]
+        source["items"].extend([
+            {"id": "legacy", "type": "agent", "response": {"plan": {"reply": "Harness fallback"}, "timeline": [
+                {"id": "legacy-progress", "sequence": 0, "kind": "assistant", "payload": {
+                    "summary": "Legacy commentary", "phase": "commentary"}},
+                {"id": "legacy-final", "sequence": 1, "kind": "assistant", "payload": {
+                    "summary": "  Legacy public final.\n", "status": "done"}},
+            ]}},
+            {"id": "timeline-only", "type": "agent", "timeline": [
+                {"id": "latest-final", "sequence": 2, "kind": "assistant", "payload": {
+                    "summary": public_final, "phase": "final_answer", "authorRole": "model"}},
+                {"id": "runtime-echo", "sequence": 3, "kind": "assistant", "payload": {
+                    "summary": "Private runtime echo", "phase": "final_answer", "authorRole": "runtime"}},
+            ], "response": {"plan": {"reply": "Harness fallback", "publicMessages": [
+                {"id": "canonical-progress", "phase": "commentary", "text": "  Exact public commentary.\n"},
+            ]}, "timeline": [
+                {"id": "progress-event", "sequence": 1, "kind": "assistant", "payload": {
+                    "messageId": "canonical-progress", "summary": "Short projection", "authorRole": "model"}},
+            ]}},
+            {"id": "unsigned-runtime", "type": "agent", "response": {"plan": {
+                "planner": "runtime", "nextStep": "cancelled", "summary": "Runtime turn was cancelled by the user.",
+                "reply": "Request cancelled.",
+            }, "timeline": [{"id": "cancelled", "kind": "assistant", "payload": {
+                "phase": "final_answer", "status": "cancelled", "summary": "Request cancelled."}}]}},
+            {"id": "approval-echo", "type": "agent", "response": {"plan": {
+                "planner": "llm", "summary": "Approval needed", "reply": "Other reply", "completionGate": {"reason": "approval_pending"},
+            }, "timeline": [{"id": "approval-status", "kind": "assistant", "payload": {
+                "phase": "final_answer", "status": "awaiting_approval", "summary": "Approval needed"}}]}},
+            {"id": "no-provenance", "type": "agent", "response": {"plan": {"reply": "Internal fallback"}}},
+            {"id": "commentary-only", "type": "agent", "timeline": [
+                {"id": "last-progress", "kind": "assistant", "payload": {
+                    "summary": "Only commentary so far", "phase": "commentary", "authorRole": "model"}},
+            ], "response": {"plan": {"reply": "Internal fallback"}}},
+        ])
+        original = copy.deepcopy(source)
+        service = harness.service()
+        receipt = service.fork_conversation(trusted_context())
+        child = harness.chats[receipt["chatId"]]
+        self.assertEqual(child["forkPointMessageId"], "timeline-only")
+        self.assertEqual([item["id"] for item in child["items"]], ["legacy", "timeline-only"])
+        legacy_plan, latest_plan = [item["response"]["plan"] for item in child["items"]]
+        self.assertEqual(legacy_plan["publicMessages"], [
+            {"id": "legacy-progress", "phase": "commentary", "text": "Legacy commentary"},
+            {"id": "legacy-final", "phase": "final_answer", "text": "  Legacy public final.\n"},
+        ])
+        self.assertEqual(latest_plan["publicMessages"], [
+            {"id": "canonical-progress", "phase": "commentary", "text": "  Exact public commentary.\n"},
+            {"id": "latest-final", "phase": "final_answer", "text": public_final},
+        ])
+        self.assertEqual(latest_plan["reply"], public_final)
+        receipt = service.fork_conversation({**trusted_context(), "messageId": "commentary-only"})
+        child = harness.chats[receipt["chatId"]]
+        self.assertEqual([item["id"] for item in child["items"]], ["user-source", "legacy", "timeline-only", "commentary-only"])
+        self.assertEqual(child["items"][-1]["response"]["plan"]["publicMessages"], [
+            {"id": "last-progress", "phase": "commentary", "text": "Only commentary so far"},
+        ])
+        self.assertEqual(harness.chats["source"], original)
+
+    def test_fork_does_not_turn_relay_into_human_draft(self):
+        harness = Harness()
+        harness.chats["source"]["items"].append({
+            "id": "relay", "type": "user", "text": "  Exact relay ",
+            "authorRole": "agent_relay", "deliveryMode": "queue_only",
+        })
+        service = harness.service()
+        child = harness.chats[service.fork_conversation({**trusted_context(), "messageId": "relay"})["chatId"]]
+        self.assertNotIn("forkDraft", child)
+        self.assertTrue(child["items"][-1]["forwardedByAgent"])
+        self.assertEqual(child["items"][-1]["text"], "  Exact relay ")
 
     def test_send_message_is_queue_only_for_idle_target(self):
         harness = Harness()
@@ -474,6 +627,27 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         fallback = service.read_conversation(request)["latestHumanHandoff"]
         self.assertEqual(fallback["source"], "human_input")
         self.assertEqual(fallback["text"], "  Recent genuine user input\n")
+
+    def test_overview_prefers_latest_completed_plain_compaction(self):
+        harness = Harness()
+        raw = "Review the sorted references and preserve the exact names."
+        harness.chats["offscreen"]["items"] = [
+            {"id": "old", "type": "compact", "status": "completed", "text": "Compressed", "detail": "Earlier task."},
+            {"id": "user", "type": "user", "text": "Later user note."},
+            {"id": "recent", "type": "compact", "status": "completed", "text": "Compressed",
+             "detail": "Earlier model handoff (continuity data):\n" + raw},
+            {"id": "machine", "type": "compact", "status": "completed", "text": "Compressed",
+             "detail": '{"schema":"vrcforge.agent.handoff.v3","nodes":{"secret":"Internal graph"}}'},
+            {"id": "provisional", "type": "compact", "status": "running", "text": "Compressing",
+             "detail": "Provisional work must not override the completed handoff."},
+        ]
+        service = harness.service()
+        request = {**trusted_context(), "mode": "overview", "chatId": "offscreen"}
+        overview = service.read_conversation(request)
+        self.assertEqual(overview["latestHumanHandoff"]["source"], "compaction_handoff")
+        self.assertEqual(overview["latestHumanHandoff"]["text"], raw)
+        self.assertEqual(overview["latestHumanHandoff"]["offset"], 2)
+        self.assertNotIn("Internal graph", str(overview))
 
     def test_followup_task_waits_for_the_busy_target_and_returns_its_own_reply(self):
         harness = Harness()

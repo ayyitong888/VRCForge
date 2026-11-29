@@ -21,6 +21,7 @@ import { ConversationCard, MessageDateSeparator, StreamingPhaseStatus } from "./
 import { ChatMarkdown } from "./chat-markdown";
 import { SessionHandoffCard } from "./session-handoff-card";
 import { SessionHandoffSend, type SessionHandoffTargetChat } from "./session-handoff-send";
+import { ChatForkBoundary, ChatForkCheckpointNotice } from "./chat-fork-boundary";
 import { ScopedPendingApprovalCard } from "../approvals/scoped-pending-approval-card";
 import { ActionDialog } from "../ui/action-dialog";
 import { Button } from "../ui/button";
@@ -226,6 +227,10 @@ export function ChatWorkspace({
   onReplyInChat,
   onOpenChatById,
   lookupChatTitle,
+  forkedFromChatId,
+  forkSourceTitle,
+  forkCheckpointId,
+  onForkItem,
   focusInput = false,
   onCancelReply,
   pendingReplyQuestionId = "",
@@ -267,8 +272,11 @@ export function ChatWorkspace({
   sessionHandoffEndpoint,
   sessionHandoffSourceChatId,
   sessionHandoffTargetChats,
+  sessionHandoffTargetProjects,
   handoffSendOpen,
   onHandoffSendOpenChange,
+  beforeHandoffSend,
+  onHandoffCreated,
 }: {
   projectPromptTitle: string;
   conversationPending?: boolean;
@@ -348,6 +356,10 @@ export function ChatWorkspace({
   /** Opens another conversation in this project scope by chat id. */
   onOpenChatById?: (chatId: string) => void;
   lookupChatTitle?: (chatId: string) => string | undefined;
+  forkedFromChatId?: string;
+  forkSourceTitle?: string;
+  forkCheckpointId?: string;
+  onForkItem?: (itemId: string) => void;
   focusInput?: boolean;
   onCancelReply?: () => void;
   pendingReplyQuestionId?: string;
@@ -389,8 +401,11 @@ export function ChatWorkspace({
   sessionHandoffEndpoint: string;
   sessionHandoffSourceChatId: string;
   sessionHandoffTargetChats: SessionHandoffTargetChat[];
+  sessionHandoffTargetProjects?: Array<{ path: string; title: string }>;
   handoffSendOpen: boolean;
   onHandoffSendOpenChange: (open: boolean) => void;
+  beforeHandoffSend?: () => Promise<void>;
+  onHandoffCreated?: (chatId: string) => void;
   developerOptionsEnabled?: boolean;
 }) {
   const { t } = useTranslation();
@@ -785,6 +800,11 @@ export function ChatWorkspace({
 
   const visibleCompaction = chatCompactionStatusForDisplay(compaction, conversation);
   const hasHistory = conversation.length > 0;
+  const forkBoundary = forkedFromChatId ? (
+    <ChatForkBoundary parentId={forkedFromChatId} onOpenParent={onOpenChatById}
+      parentTitle={lookupChatTitle?.(forkedFromChatId) || forkSourceTitle || forkedFromChatId} />
+  ) : null;
+  const firstOwnItem = forkBoundary ? conversationItems.findIndex((item) => !item.forkInherited) : -1;
   const pressureRatio = contextPressureRatio(visibleCompaction, selectedContextLimit);
   const showNewSessionReminder = pressureRatio === undefined && hasHistory && !conversationPending && !readOnlyHistory
     && visibleCompaction?.status === "applied"
@@ -802,6 +822,7 @@ export function ChatWorkspace({
       {!hasHistory ? (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-5 md:p-8" data-empty-chat-content>
           <div className="w-full max-w-3xl">
+            {forkBoundary}
             {conversationPending ? (
               <div role="status" data-chat-transcript-loading className="mx-auto max-w-2xl space-y-4 text-sm text-muted-foreground">
                 <div className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />{conversationPendingMessage || t("common.loading")}</div>
@@ -814,8 +835,11 @@ export function ChatWorkspace({
                   endpoint={sessionHandoffEndpoint}
                   sourceChatId={sessionHandoffSourceChatId}
                   targetChats={sessionHandoffTargetChats}
+                  targetProjects={sessionHandoffTargetProjects}
                   open={handoffSendOpen}
                   onOpenChange={onHandoffSendOpenChange}
+                  beforeSend={beforeHandoffSend}
+                  onCreated={onHandoffCreated}
                 />
               </div>
             ) : null}
@@ -881,10 +905,14 @@ export function ChatWorkspace({
             const renderKey = conversationItemRenderKey(item, conversationRenderScope, conversationItemKeyOccurrences);
             if (item.type === "handoff_card") {
               return (
-                <div key={renderKey} data-chat-nav-anchor={renderKey} {...historyInteraction}>
+                <div key={renderKey} data-chat-nav-anchor={renderKey} data-fork-inherited={item.forkInherited || undefined}
+                  data-initial-handoff={item.initialHandoff || undefined} {...historyInteraction}>
+                {itemIndex === firstOwnItem ? forkBoundary : null}
                 {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
                 <SessionHandoffCard
-                  readOnly={readOnlyHistory}
+                  readOnly={readOnlyHistory || item.forkInherited || item.initialHandoff}
+                  initialSource={item.initialHandoff ? item.handoffSource ?? "harness" : undefined}
+                  onOpenSource={onOpenChatById}
                   handoff={{
                     id: item.handoffId,
                     status: item.status || "pending_review",
@@ -907,7 +935,7 @@ export function ChatWorkspace({
                 </div>
               );
             }
-            const liveAgent = item.type === "agent" && isLiveTurn(item);
+            const liveAgent = !item.forkInherited && item.type === "agent" && isLiveTurn(item);
             const approval = !readOnlyHistory && liveAgent ? pendingApprovalForResponse(item.response) : null;
             const turnId = item.type === "agent" ? item.response.clientTurnId : item.type === "streaming" ? item.clientTurnId : "";
             const turnSessionId = runtimeSessionId || (item.type === "agent" ? item.response.sessionId || item.response.session_id : "");
@@ -933,16 +961,18 @@ export function ChatWorkspace({
             const questionPreparing = questionRuntime
               && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
             const initialUser = turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
-            const capturedOperation = item.type === "agent"
+            const capturedOperation = !item.forkInherited && item.type === "agent"
               ? matchPathToSkillRuntimeOperation(item.response, runtimeRuns)
               : null;
             return (
               <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+                data-fork-inherited={item.forkInherited || undefined}
                 {...historyInteraction}
                 tabIndex={item.type === "agent" ? -1 : undefined}
                 className={item.type === "agent" ? "rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" : undefined}
                 data-chat-task={taskId} data-chat-task-continuation={taskContinuation || undefined}
                 style={taskContinuation ? { marginTop: "0.75rem" } : undefined}>
+                {itemIndex === firstOwnItem ? forkBoundary : null}
                 {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
                 <ConversationCard
                 item={item}
@@ -955,7 +985,7 @@ export function ChatWorkspace({
                 onOpenSubAgent={onOpenSubAgent}
                 runtimeActive={itemRuntimeActive}
                 questionAlreadyShown={questionAlreadyShown}
-                pendingQuestions={pendingQuestionsByOrigin.get(item)}
+                pendingQuestions={item.forkInherited ? undefined : pendingQuestionsByOrigin.get(item)}
                 renderQuestionEntry={renderQuestionEntry}
                 onOpenChatById={onOpenChatById}
                 lookupChatTitle={lookupChatTitle}
@@ -969,15 +999,16 @@ export function ChatWorkspace({
                       onOpenChatById={onOpenChatById}
                       lookupChatTitle={lookupChatTitle}
                       attachmentPayloads={attachmentPayloads}
-                      canRetry={!sending && queued.length === 0 && initialUser.id === latestRetryableItemId}
-                      canEdit={initialUser.id === latestEditableUserItemId}
-                      editing={editingItemId === initialUser.id}
+                      canRetry={!initialUser.forkInherited && !sending && queued.length === 0 && initialUser.id === latestRetryableItemId}
+                      canEdit={!initialUser.forkInherited && initialUser.id === latestEditableUserItemId}
+                      editing={!initialUser.forkInherited && editingItemId === initialUser.id}
                       editingText={editingText}
                       editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
                       editingAttachments={editingAttachments}
                       onEditTextChange={onEditItemChangeText}
                       onEditAttachmentRemove={onEditItemRemoveAttachment}
                       onCopyItem={onCopyItem}
+                      onForkItem={onForkItem}
                       onRetryItem={onRetryItem}
                       onEditItem={onEditItem}
                       onEditItemSave={onEditItemSave}
@@ -995,15 +1026,16 @@ export function ChatWorkspace({
                 hidePendingApproval={!liveAgent}
                 approvalAction={approval ? approvalActions[approval.id] : undefined}
                 approvalRuns={runtimeRuns}
-                canRetry={!sending && queued.length === 0 && item.id === latestRetryableItemId}
-                canEdit={item.id === latestEditableUserItemId}
-                editing={editingItemId === item.id}
+                canRetry={!item.forkInherited && !sending && queued.length === 0 && item.id === latestRetryableItemId}
+                canEdit={!item.forkInherited && item.id === latestEditableUserItemId}
+                editing={!item.forkInherited && editingItemId === item.id}
                 editingText={editingText}
                 editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
                 editingAttachments={editingAttachments}
                 onEditTextChange={onEditItemChangeText}
                 onEditAttachmentRemove={onEditItemRemoveAttachment}
                 onCopyItem={onCopyItem}
+                onForkItem={onForkItem}
                 onRetryItem={onRetryItem}
                 onEditItem={onEditItem}
                 onEditItemSave={onEditItemSave}
@@ -1024,6 +1056,7 @@ export function ChatWorkspace({
             );
             });
           })()}
+            {firstOwnItem < 0 ? forkBoundary : null}
             <div ref={conversationEndRef} />
           </div>
         </div>
@@ -1071,11 +1104,16 @@ export function ChatWorkspace({
                   endpoint={sessionHandoffEndpoint}
                   sourceChatId={sessionHandoffSourceChatId}
                   targetChats={sessionHandoffTargetChats}
+                  targetProjects={sessionHandoffTargetProjects}
                   open={handoffSendOpen}
                   onOpenChange={onHandoffSendOpenChange}
+                  beforeSend={beforeHandoffSend}
+                  onCreated={onHandoffCreated}
                 />
               </div>
             ) : null}
+            <ChatForkCheckpointNotice endpoint={resourceImageEndpoint} projectPath={resourceProjectPath}
+              checkpointId={forkCheckpointId} runtimeRuns={runtimeRuns} />
             {activeGoalBar}
             {questionDock}
             {pendingQueue}

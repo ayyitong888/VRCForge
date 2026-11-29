@@ -184,6 +184,7 @@ for _runtime_name, _owner in {
         "vrcforge_list_conversations",
         "vrcforge_read_conversation",
         "vrcforge_create_conversation",
+        "vrcforge_fork_conversation",
         "vrcforge_send_message",
         "vrcforge_followup_task",
     )},
@@ -289,6 +290,7 @@ CONVERSATION_TOOL_NAMES = frozenset({
     "vrcforge_list_conversations",
     "vrcforge_read_conversation",
     "vrcforge_create_conversation",
+    "vrcforge_fork_conversation",
     "vrcforge_send_message",
     "vrcforge_followup_task",
 })

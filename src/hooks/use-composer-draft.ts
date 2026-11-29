@@ -8,15 +8,15 @@ const chatScope = (chatId: string) => `chat:${chatId}`;
 
 function readDraftText(scope: string) {
   try {
-    return window.localStorage.getItem(PREFIX + scope) ?? "";
+    return window.localStorage.getItem(PREFIX + scope);
   } catch {
-    return "";
+    return null;
   }
 }
 
-function writeDraftText(scope: string, input: string) {
+function writeDraftText(scope: string, input: string, preserveEmpty = false) {
   try {
-    if (input) window.localStorage.setItem(PREFIX + scope, input);
+    if (input || preserveEmpty) window.localStorage.setItem(PREFIX + scope, input);
     else window.localStorage.removeItem(PREFIX + scope);
     return true;
   } catch {
@@ -25,9 +25,10 @@ function writeDraftText(scope: string, input: string) {
   }
 }
 
-export function useComposerDraft(chatId: string, projectPath: string, chatStarted: boolean, questionId = "") {
+export function useComposerDraft(chatId: string, projectPath: string, chatStarted: boolean, questionId = "", forkDraft?: string) {
   const conversationScope = chatId && chatStarted ? chatScope(chatId) : `new:${normalizeProjectPathKey(projectPath)}`;
   const scope = questionId ? `question:${chatId}:${questionId}` : conversationScope;
+  const hasForkSeed = Boolean(forkDraft && chatId && scope === chatScope(chatId));
   const drafts = useRef(new Map<string, ComposerDraft>());
   const attachmentOrder = useRef({ next: 0, byAttachment: new WeakMap<ChatAttachment, number>() });
   const submissions = useRef(new Map<string, symbol>());
@@ -39,7 +40,7 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
   function read(scopeKey: string): ComposerDraft {
     const existing = drafts.current.get(scopeKey);
     if (existing) return existing;
-    const draft = { input: readDraftText(scopeKey), attachments: [] };
+    const draft = { input: readDraftText(scopeKey) ?? "", attachments: [] };
     drafts.current.set(scopeKey, draft);
     return draft;
   }
@@ -66,6 +67,14 @@ export function useComposerDraft(chatId: string, projectPath: string, chatStarte
     update(scope, pending);
   }, [chatId, chatStarted, questionId, scope]);
 
+  useLayoutEffect(() => {
+    if (!forkDraft || !hasForkSeed || readDraftText(scope) !== null) return;
+    const target = read(scope);
+    if (target.input) return;
+    writeDraftText(scope, forkDraft);
+    update(scope, { ...target, input: forkDraft });
+  }, [forkDraft, hasForkSeed, scope]);
+
   function seedNewConversationDraft(projectPath: string, text: string, attachments: ChatAttachment[]) {
     const target = `new:${normalizeProjectPathKey(projectPath)}`;
     const draft = read(target);
@@ -81,7 +90,8 @@ ${text}` : draft.input || text;
     const input = typeof value === "function" ? value(draft.input) : value;
     if (draft.input === input) return;
     submissions.current.delete(scope);
-    writeDraftText(scope, input);
+    // An explicitly cleared draft must win over the persisted fork seed after reload.
+    writeDraftText(scope, input, hasForkSeed);
     update(scope, { ...draft, input });
   }
 
@@ -134,7 +144,7 @@ ${text}` : draft.input || text;
       if (submissions.current.get(scope) !== submission) return;
       submissions.current.delete(scope);
       if (accepted) {
-        if (readDraftText(scope) === submitted.input) writeDraftText(scope, "");
+        if (readDraftText(scope) === submitted.input) writeDraftText(scope, "", hasForkSeed);
         return;
       }
       const recoveryScope = recoveredChatId ? chatScope(recoveredChatId) : scope;
@@ -166,7 +176,7 @@ ${text}` : draft.input || text;
     return (accepted: boolean) => {
       retainedSubmissions.current.delete(draft);
       if (!accepted || read(submittedScope) !== draft) return;
-      writeDraftText(submittedScope, "");
+      writeDraftText(submittedScope, "", hasForkSeed && submittedScope === scope);
       update(submittedScope, { input: "", attachments: [] });
     };
   }

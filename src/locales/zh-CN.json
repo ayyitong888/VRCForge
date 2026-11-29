@@ -861,6 +861,12 @@
     "roslynFullAutoDesc": "AI 可直接执行操作，不再逐项确认。"
   },
   "chat": {
+    "forkLatest": "从最新对话分支",
+    "forkFromMessage": "从此消息分支",
+    "forkFromTitle": "分支自 {{title}}",
+    "createdChatOpenFailed": "新会话已创建，请从会话列表打开。",
+    "forkCreateFailed": "无法创建会话分支。",
+    "forkCheckpointChanged": "创建此分支后，Unity 工程的检查点已变更。",
     "captureBatch": "第 {{index}} 次截图",
     "positionNavigation": "对话位置",
     "jumpToTurn": "跳到第 {{index}} 轮：{{preview}}",
@@ -2421,6 +2427,8 @@
     "created": "记忆已保存。"
   },
   "sessionHandoff": {
+    "initialAgent": "Agent 交接",
+    "initialHuman": "人工交接",
     "defaultSummary": "会话交接",
     "kindStatus": "{{kind}} · {{status}}",
     "revisionPair": "源修订 {{source}} → 目标修订 {{target}}",
@@ -2446,6 +2454,11 @@
     }
   },
   "sessionHandoffSend": {
+    "newConversation": "新会话",
+    "projectScope": "项目范围",
+    "inheritProject": "继承当前范围",
+    "generalProject": "通用 · 不绑定 Unity 工程",
+    "createAndSend": "带交接创建",
     "title": "发送会话交接",
     "targetChat": "目标会话",
     "chooseTarget": "选择会话",

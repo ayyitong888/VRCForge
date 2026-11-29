@@ -1028,13 +1028,19 @@ mod tests {
             "type": "chatStorageChanged",
             "timestamp": "2026-10-13T00:00:00Z",
             "source": "app",
-            "payload": {"chats": "must-not-cross"}
+            "payload": {
+                "chats": "must-not-cross",
+                "forkedFromChatId": "parent-chat",
+                "forkDraft": "Only the authenticated chat snapshot contains this draft"
+            }
         }))
         .expect("chat storage change event should be forwarded");
         assert_eq!(sanitized["type"], "chatStorageChanged");
         assert_eq!(sanitized["timestamp"], "2026-10-13T00:00:00Z");
         assert!(sanitized.get("source").is_none());
         assert!(sanitized.get("payload").is_none());
+        assert!(sanitized.get("forkedFromChatId").is_none());
+        assert!(sanitized.get("forkDraft").is_none());
     }
 
     #[test]

@@ -343,12 +343,23 @@ fn validated_plain_chat_text_path(
     let parts: Vec<_> = path.split('/').collect();
     let text = if parts.len() == 4
         && parts[0].is_empty()
-        && parts[1] == "chats"
-        && parts[3] == "title"
         && canonical_array_index(parts[2])
+        && match (parts[1], parts[3]) {
+            ("chats", "title" | "forkSourceTitle" | "forkDraft") => true,
+            (
+                "chats" | "entries",
+                "forkedFromChatId" | "forkPointMessageId" | "forkCheckpointId",
+            ) => true,
+            _ => false,
+        }
     {
-        let chat_path = format!("/chats/{}", parts[2]);
-        if !value.pointer(&chat_path)?.is_object() {
+        let chat_path = format!("/{}/{}", parts[1], parts[2]);
+        let chat = value.pointer(&chat_path)?.as_object()?;
+        if parts[3] != "title"
+            && !chat.get("forkedFromChatId")
+                .and_then(|id| id.as_str())
+                .is_some_and(|id| !id.trim().is_empty())
+        {
             return None;
         }
         value.pointer(path)?.as_str()?
@@ -602,6 +613,40 @@ mod chat_snapshot_sanitizer_tests {
     }
 
     use serde_json::json;
+
+    #[test]
+    fn fork_metadata_and_exact_draft_cross_only_the_authenticated_chat_snapshot() {
+        let draft = format!("  复述原话 🐈\r\n{}\t", synthetic_bearer("fixture-only-draft"));
+        let fork = json!({
+            "id": "child",
+            "forkedFromChatId": "task-parent",
+            "forkPointMessageId": "user-task-message",
+            "forkPointSeq": 3,
+            "forkInheritedItemCount": 2,
+            "forkCheckpointId": "checkpoint-41",
+            "forkSourceTitle": "Original authorization discussion",
+            "forkDraft": draft,
+            "items": [{"type": "user", "id": "kept", "forkInherited": true}],
+        });
+        let actual = sanitize_chat_snapshot_response(json!({
+            "_validatedChatTextPaths": [
+                "/chats/0/forkedFromChatId", "/chats/0/forkPointMessageId",
+                "/chats/0/forkCheckpointId", "/chats/0/forkDraft",
+                "/chats/0/forkSourceTitle", "/chats/1/forkDraft",
+                "/private/forkDraft", "/chats/0/items/0/forkDraft",
+                "/entries/0/forkedFromChatId", "/entries/0/forkDraft",
+            ],
+            "chats": [fork.clone(), {"id": "ordinary", "forkDraft": draft}],
+            "entries": [{"forkedFromChatId": "task-parent", "forkDraft": draft}],
+            "private": {"forkDraft": draft},
+        }));
+        assert_eq!(actual["chats"][0], fork);
+        assert_eq!(actual["chats"][1]["forkDraft"], "[redacted]");
+        assert_eq!(actual["entries"][0]["forkedFromChatId"], "task-parent");
+        assert_eq!(actual["entries"][0]["forkDraft"], "[redacted]");
+        assert_eq!(actual["private"]["forkDraft"], "[redacted]");
+        assert!(actual.get("_validatedChatTextPaths").is_none());
+    }
 
     #[test]
     fn preserves_only_host_validated_recoveries_in_known_chat_locations() {

@@ -177,7 +177,7 @@ type SystemTriggerItem = {
 
 export type GoalTriggerItem = SystemTriggerItem & { source: "goal"; goalDeliveryId: string };
 
-export type ConversationItem =
+export type ConversationItem = { forkInherited?: boolean } & (
   | { id: string; type: "user"; text: string; computerUse?: boolean; unityCaptureRequested?: boolean; goalDeliveryId?: string; planMode?: boolean; attachments?: ChatAttachment[]; queuedFrom?: boolean; composerQueued?: boolean; queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled"; clientTurnId?: string; queueEnvelope?: { planMode?: boolean; provider?: string; providerLabel?: string; model?: string; contextLimit?: number; projectPath?: string; projectType?: ProjectType; sessionId?: string; laneId?: string; computerUseRequested?: boolean; computerUseVisualTheme?: "light" | "dark"; computerUseVisualAccent?: string; queueId?: string; sequence?: number }; deliveryMode?: "queue_only" | "trigger_turn"; forwardedByAgent?: boolean; forwardedFrom?: { sourceChatId?: string; sourceClientTurnId?: string; sourceActionId?: string }; createdAt?: string }
   | GoalTriggerItem
   | SystemTriggerItem & { source: "subagent" }
@@ -201,7 +201,7 @@ export type ConversationItem =
   | { id: string; type: "error"; text: string; code?: string; createdAt?: string }
   | { id: string; type: "compact"; text: string; detail?: string; status?: "running" | "completed"; timelineEventId?: string; compactionRecovery?: CompactionRecoveryEntry[]; summarizedItemIds?: string[]; blockHandoff?: boolean; lastPublicItemId?: string; contextUsageBoundaryItemId?: string; entryCount?: number; beforeTokens?: number; afterTokens?: number; contextLimit?: number; createdAt?: string }
   | { id: string; type: "subagent"; task: SubAgentTask }
-  | { id: string; type: "handoff_card"; cardId: string; handoffId: string; kind: string; payloadDigest: string; sourceChatId?: string; targetChatId?: string; sourceRevision?: number; targetRevision?: number; summary?: Record<string, unknown>; status?: string };
+  | { id: string; type: "handoff_card"; cardId: string; handoffId: string; kind: string; payloadDigest: string; sourceChatId?: string; targetChatId?: string; sourceRevision?: number; targetRevision?: number; summary?: Record<string, unknown>; status?: string; initialHandoff?: boolean; handoffSource?: "agent" | "user" });
 
 export type ChatThread = {
   planMode?: boolean;
@@ -219,6 +219,13 @@ export type ChatThread = {
   agentName?: string;
   pinned?: boolean;
   archived?: boolean;
+  forkedFromChatId?: string;
+  forkSourceTitle?: string;
+  forkPointMessageId?: string;
+  forkPointSeq?: number;
+  forkInheritedItemCount?: number;
+  forkCheckpointId?: string;
+  forkDraft?: string;
   revision?: number;
   /** Last time this chat's completed output was viewed in the conversation. */
   lastViewedAt?: string;

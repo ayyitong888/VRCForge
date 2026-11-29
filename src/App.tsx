@@ -102,7 +102,7 @@ import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView, type SettingsSection } from "
 import { presentApproval } from "./lib/approval-presentation";
 import type { RuntimePendingItem, RuntimePendingItemTarget } from "./components/runtime/runtime-pending-items";
 import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
-import { replyToSessionHandoff } from "./lib/api/session-handoff";
+import { forkSession, replyToSessionHandoff } from "./lib/api/session-handoff";
 import { flushChatsBeforeQuit } from "./lib/app-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
@@ -393,6 +393,7 @@ export default function App() {
   const initialGlobalQuestionFetchRef = useRef(false);
   const [savingAdvancedSettings, setSavingAdvancedSettings] = useState(false);
   const [handoffSendOpen, setHandoffSendOpen] = useState(false);
+  const pendingConversationForks = useRef(new Set<string>());
   const [draftHandoffSource, setDraftHandoffSource] = useState<{ chatId: string; projectPath: string }>();
   const [appUpdatePrompt, setAppUpdatePrompt] = useState<AppUpdatePromptState | null>(null);
   const [backgroundRuntimeReady, setBackgroundRuntimeReady] = useState(false);
@@ -850,6 +851,7 @@ export default function App() {
     archiveProjectChats,
     recycleProjectWithChats,
     openChat,
+    openPersistedChat,
     selectProject,
   } = useChatSessions({
     activeView,
@@ -880,6 +882,10 @@ export default function App() {
     activeProjectPath,
     !activeChat || !isUnstartedChat(activeChat),
     pendingReplyQuestionId,
+    displayChat?.id === activeChatId && displayChat.forkDraft && !displayChat.items.some(
+      (item) => item.type === "user" && !item.forkInherited && item.queueStatus !== "cancelled"
+        && agentRelaySource(item) === undefined,
+    ) ? displayChat.forkDraft : undefined,
   );
   persistChatsNowRef.current = persistChatsNow;
   const openChatById = (chatId: string) => {
@@ -887,6 +893,30 @@ export default function App() {
     if (!chat) return false;
     openChat(chat);
     return true;
+  };
+  const openCreatedConversation = async (chatId: string) => {
+    try {
+      if (await openPersistedChat(chatId)) return;
+    } catch {
+      // The creation receipt is already durable. Report only the navigation problem.
+    }
+    setError(t("chat.createdChatOpenFailed"));
+  };
+  const forkConversation = async (sourceChatId: string, messageId?: string) => {
+    if (!sourceChatId) return;
+    const key = JSON.stringify([sourceChatId, messageId]);
+    if (pendingConversationForks.current.has(key)) return;
+    pendingConversationForks.current.add(key);
+    try {
+      await persistChatsNow();
+      const result = await forkSession(endpoint, { sourceChatId, messageId });
+      if (result.ok && result.chatId) await openCreatedConversation(result.chatId);
+      else setError(t("chat.forkCreateFailed"));
+    } catch {
+      setError(t("chat.forkCreateFailed"));
+    } finally {
+      pendingConversationForks.current.delete(key);
+    }
   };
   const openChatLink = (chatId: string) => {
     const missingChat = t("chat.linkTargetMissing");
@@ -4888,6 +4918,10 @@ export default function App() {
               onSwitchMode={switchMode}
               onOpenChatById={openChatById}
               lookupChatTitle={(chatId) => sidebarChats.find((chat) => chat.id === chatId)?.title}
+              forkedFromChatId={displayChat?.forkedFromChatId}
+              forkSourceTitle={displayChat?.forkSourceTitle}
+              forkCheckpointId={displayChat?.forkCheckpointId}
+              onForkItem={activeChatId && !previewChat ? (itemId) => void forkConversation(activeChatId, itemId) : undefined}
               commands={slashCommands}
               planMode={displayChat?.planMode === true}
               onRemoveUnityCapture={unityCaptureRequested ? removeUnityCapture : undefined}
@@ -5006,8 +5040,15 @@ export default function App() {
               sessionHandoffEndpoint={endpoint}
               sessionHandoffSourceChatId={activeChatId}
               sessionHandoffTargetChats={handoffTargetChats}
+              sessionHandoffTargetProjects={projectItems.flatMap((project) => project.path
+                ? [{ path: project.path, title: project.name || shortPath(project.path) }] : [])}
               handoffSendOpen={handoffSendOpen}
               onHandoffSendOpenChange={setHandoffSendOpen}
+              beforeHandoffSend={persistChatsNow}
+              onHandoffCreated={(chatId) => {
+                setHandoffSendOpen(false);
+                void openCreatedConversation(chatId);
+              }}
             />
           )}
         </section>
@@ -5194,6 +5235,7 @@ export default function App() {
             showTransientNotice("success", "copy", t("chat.copiedChatLink"));
           }
         }}
+        onForkLatest={(chatId) => void forkConversation(chatId)}
         onDeleteChat={setDeleteTargetId}
         onCancelDeleteChat={() => setDeleteTargetId("")}
         onConfirmDeleteChat={deleteChatPermanently}

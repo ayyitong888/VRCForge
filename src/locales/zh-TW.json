@@ -861,6 +861,12 @@
     "roslynFullAutoDesc": "AI 可直接執行操作，無須逐項確認。"
   },
   "chat": {
+    "forkLatest": "從最新對話分支",
+    "forkFromMessage": "從此訊息分支",
+    "forkFromTitle": "分支自 {{title}}",
+    "createdChatOpenFailed": "新對話已建立，請從對話列表開啟。",
+    "forkCreateFailed": "無法建立對話分支。",
+    "forkCheckpointChanged": "建立此分支後，Unity 專案的檢查點已變更。",
     "captureBatch": "第 {{index}} 次截圖",
     "positionNavigation": "對話位置",
     "jumpToTurn": "跳至第 {{index}} 輪：{{preview}}",
@@ -2416,6 +2422,8 @@
     "created": "記憶已儲存。"
   },
   "sessionHandoff": {
+    "initialAgent": "Agent 交接",
+    "initialHuman": "人工交接",
     "defaultSummary": "工作階段交接",
     "kindStatus": "{{kind}} · {{status}}",
     "revisionPair": "來源修訂 {{source}} → 目標修訂 {{target}}",
@@ -2441,6 +2449,11 @@
     }
   },
   "sessionHandoffSend": {
+    "newConversation": "新對話",
+    "projectScope": "專案範圍",
+    "inheritProject": "繼承目前範圍",
+    "generalProject": "通用 · 不綁定 Unity 專案",
+    "createAndSend": "帶交接建立",
     "title": "傳送工作階段交接",
     "targetChat": "目標工作階段",
     "chooseTarget": "選擇工作階段",

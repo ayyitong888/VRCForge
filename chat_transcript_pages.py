@@ -25,6 +25,8 @@ def sidebar_entry(chat: dict[str, Any]) -> dict[str, Any]:
         "projectType": project_type,
         **{key: chat[key] for key in ("pinned", "archived", "isTestChat") if key in chat},
         **{key: chat[key] for key in ("createdAt", "updatedAt", "lastViewedAt") if isinstance(chat.get(key), str)},
+        **{key: chat[key] for key in ("forkedFromChatId", "forkPointMessageId", "forkPointSeq",
+                                     "forkInheritedItemCount", "forkCheckpointId") if key in chat},
     }
 
 

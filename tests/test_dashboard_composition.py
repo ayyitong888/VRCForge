@@ -24,6 +24,7 @@ REVIEWED_ROUTES = (
     ("/api/app/settings/data-root", "GET", "read_agentic_app_data_root"),
     ("/api/app/settings/data-root", "POST", "update_agentic_app_data_root"),
     ("/api/app/agent/chats/{chat_id}", "DELETE", "app_delete_agent_chat"),
+    ("/api/app/session-handoff/fork", "POST", "app_session_fork"),
     ("/api/app/support-feedback/preview", "POST", "preview_app_support_feedback"),
     ("/api/app/support-feedback/bundle-preview", "GET", "preview_app_support_bundle"),
     ("/api/telegram/status", "GET", "status"),
@@ -54,6 +55,7 @@ def _without_reviewed_openapi_additions(openapi: dict) -> dict:
         ("ChatGPTAccountRequest", {"account_id"}, set()),
         ("ChatGPTActivationRequest", {"account_id", "model", "thinking_level"}, {"model"}),
         ("DataRootUpdateRequest", {"path"}, set()),
+        ("SessionForkRequest", {"sourceChatId", "messageId", "title"}, {"sourceChatId"}),
         ("SupportFeedbackPreviewRequest", {"summary", "steps", "expected", "actual", "supportBundleAvailable"}, set()),
         ("TelegramConfigurationRequest", {"token", "ownerId", "projects", "proxyMode", "proxyUrl"}, {"ownerId"}),
         ("ChatSnapshotPatch", {"baseDigest", "metadataPatch", "itemOrder", "itemPatches", "newItems"},
@@ -82,6 +84,18 @@ def _without_reviewed_openapi_additions(openapi: dict) -> dict:
     ):
         assert field not in schemas[name].get("required", [])
         assert schemas[name]["properties"].pop(field) == definition
+    handoff = schemas["SessionHandoffSendRequest"]
+    assert handoff["required"] == ["sourceChatId"]
+    for field, title, limits in (
+        ("targetChatId", "Targetchatid", {"minLength": 1, "maxLength": 180}),
+        ("projectPath", "Projectpath", {"maxLength": 600}),
+        ("title", "Title", {"maxLength": 120}),
+    ):
+        assert handoff["properties"].pop(field) == {
+            "anyOf": [{"type": "string", **limits}, {"type": "null"}], "title": title,
+        }
+    handoff["properties"]["targetChatId"] = {"type": "string", "title": "Targetchatid", "minLength": 1, "maxLength": 180}
+    handoff["required"].insert(1, "targetChatId")
     return openapi
 
 

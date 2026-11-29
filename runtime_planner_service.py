@@ -492,7 +492,8 @@ _PLANNER_SCHEMA_ANNOTATION_KEYS = frozenset({"description", "title", "examples"}
 _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {
     "vrcforge_list_conversations": ("offset?:integer", "limit?:integer"),
     "vrcforge_read_conversation": ("chatId:string", "mode?:string", "offset?:integer", "limit?:integer", "textOffset?:integer", "clientTurnId?:string", "waitSeconds?:integer"),
-    "vrcforge_create_conversation": ("title?:string",),
+    "vrcforge_create_conversation": ("title?:string", "projectPath?:string", "handoff?:object"),
+    "vrcforge_fork_conversation": ("messageId?:string", "title?:string"),
     "vrcforge_send_message": ("chatId:string", "message:string"),
     "vrcforge_followup_task": ("chatId:string", "message:string"),
     "vrcforge_list_internal_tool_blocks": ("block?:string",),
@@ -705,6 +706,15 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
             enum=["messages", "overview"],
             description="Omit or use messages for exact paged dialogue. Overview prioritizes the latest human handoff and recent turns.",
         )
+    if name == "vrcforge_create_conversation":
+        schema["properties"]["projectPath"]["description"] = "Optional exact project path in the current trusted scope. Omit to inherit."
+        schema["properties"]["handoff"].update({
+            "properties": {"goal": {"type": "string"}, "summary": {"type": "string"}, "nextAction": {"type": "string"}},
+            "additionalProperties": False,
+            "description": "Provide a goal or summary, with an optional next action, for the first turn. The new conversation remains idle.",
+        })
+    if name == "vrcforge_fork_conversation":
+        schema["properties"]["messageId"]["description"] = "Exact saved message ID in the current chat. Omit for the latest completed dialogue."
     if name in {"vrcforge_send_message", "vrcforge_followup_task"}:
         schema["properties"]["message"]["description"] = (
             "Human-readable message or task for the target conversation. Use actual line breaks for multiline text."

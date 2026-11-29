@@ -27,3 +27,79 @@ def test_local_chat_display_roundtrip_keeps_original_text_in_typed_slots():
             '/chats/0/items/1/response/plan/reply',
             '/chats/0/items/1/response/plan/publicMessages/0/text',
         ]
+
+
+def test_fork_metadata_survives_pages_without_putting_drafts_in_catalog(tmp_path, monkeypatch):
+    import chat_snapshot_transport as transport
+    from chat_transcript_pages import read_chat_page, sidebar_entry
+    from session_store_integrity import is_valid_chat_record
+
+    draft = "  原话 🐈\r\n" + "config api_key=fixture-only " * 400 + "\t"
+    branch = {
+        "id": "child",
+        "sessionId": "child-session",
+        "title": "Branch",
+        "forkedFromChatId": "task-parent",
+        "forkPointMessageId": "user-cut",
+        "forkPointSeq": 31,
+        "forkInheritedItemCount": 30,
+        "forkCheckpointId": "checkpoint-at-fork",
+        "forkSourceTitle": "Original authorization discussion",
+        "forkDraft": draft,
+        "items": [
+            {"id": f"user-{index}", "type": "user", "text": "Historical text", "forkInherited": True}
+            for index in range(30)
+        ],
+    }
+    index = sidebar_entry(branch)
+    for key in ("forkedFromChatId", "forkPointMessageId", "forkPointSeq", "forkInheritedItemCount", "forkCheckpointId"):
+        assert index[key] == branch[key]
+    assert "forkDraft" not in index
+    catalog_paths = transport._validated_chat_text_paths({"entries": [{**index, "forkDraft": "not catalog data"}]})
+    assert catalog_paths == [
+        "/entries/0/forkedFromChatId", "/entries/0/forkPointMessageId", "/entries/0/forkCheckpointId",
+    ]
+    assert is_valid_chat_record(branch)
+    assert not is_valid_chat_record({**branch, "forkPointSeq": 0})
+    assert not is_valid_chat_record({**branch, "forkDraft": ["untyped"]})
+    assert not is_valid_chat_record({
+        **branch, "items": [{**branch["items"][0], "forkInherited": "true"}],
+    })
+
+    page, start = read_chat_page(branch, tmp_path / "branch.json", len(branch["items"]))
+    assert start > 0
+    assert page["forkInheritedItemCount"] == 30
+    assert all(item["forkInherited"] is True for item in page["items"])
+    assert page["forkDraft"] == draft
+
+    monkeypatch.setattr(transport, "PAGE_CHARACTERS", 512)
+    envelope = transport.snapshot_page({"chats": [page], "private": {"forkDraft": "hidden"}})
+    assert envelope["hasMore"]
+    pieces = [envelope["text"]]
+    while envelope["hasMore"]:
+        envelope = transport.snapshot_page(
+            {"chats": [page], "private": {"forkDraft": "hidden"}},
+            text_offset=envelope["nextOffset"], snapshot_digest=envelope["snapshotDigest"],
+        )
+        pieces.append(envelope["text"])
+    hydrated = json.loads("".join(pieces))
+    assert hydrated["chats"] == [page]
+    assert "/chats/0/forkDraft" in hydrated["_validatedChatTextPaths"]
+    assert "/chats/0/forkSourceTitle" in hydrated["_validatedChatTextPaths"]
+    assert "/private/forkDraft" not in hydrated["_validatedChatTextPaths"]
+
+
+def test_initial_handoff_card_provenance_is_typed_and_separate_from_chat_input():
+    from session_store_integrity import is_valid_chat_record
+
+    handoff_card = {
+        "id": "handoff-note", "type": "handoff_card", "cardId": "handoff-note",
+        "handoffId": "handoff-1", "kind": "handoff", "payloadDigest": "handoff-digest",
+        "status": "materialized", "initialHandoff": True, "handoffSource": "agent",
+        "summary": {"goal": "Resume the agent's report."},
+    }
+    branch = {"id": "child", "sessionId": "session", "items": [handoff_card]}
+    assert is_valid_chat_record(branch)
+    assert is_valid_chat_record({**branch, "items": [{**handoff_card, "handoffSource": "user"}]})
+    assert not is_valid_chat_record({**branch, "items": [{**handoff_card, "handoffSource": "tool"}]})
+    assert not is_valid_chat_record({**branch, "items": [{**handoff_card, "initialHandoff": "true"}]})

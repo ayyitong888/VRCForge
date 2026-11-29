@@ -863,6 +863,12 @@
     "roslynFullAutoDesc": "AI can run actions directly without asking you to confirm each one."
   },
   "chat": {
+    "forkLatest": "Fork from latest",
+    "forkFromMessage": "Fork from this message",
+    "forkFromTitle": "Forked from {{title}}",
+    "createdChatOpenFailed": "The new conversation was created. Open it from the chat list.",
+    "forkCreateFailed": "The conversation could not be forked.",
+    "forkCheckpointChanged": "The Unity project checkpoint has changed since this fork.",
     "captureBatch": "Capture {{index}}",
     "positionNavigation": "Conversation position",
     "jumpToTurn": "Jump to turn {{index}}: {{preview}}",
@@ -2424,6 +2430,8 @@
     "created": "Memory saved."
   },
   "sessionHandoff": {
+    "initialAgent": "Agent handoff",
+    "initialHuman": "Human handoff",
     "defaultSummary": "Session handoff",
     "kindStatus": "{{kind}} · {{status}}",
     "revisionPair": "Source revision {{source}} → target revision {{target}}",
@@ -2449,6 +2457,11 @@
     }
   },
   "sessionHandoffSend": {
+    "newConversation": "New conversation",
+    "projectScope": "Project scope",
+    "inheritProject": "Inherit current scope",
+    "generalProject": "General · no Unity project",
+    "createAndSend": "Create with handoff",
     "title": "Send handoff",
     "targetChat": "Target chat",
     "chooseTarget": "Choose a chat",

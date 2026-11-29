@@ -1314,6 +1314,14 @@ export function useChatSessions({
     setChatMenu(null);
   }
 
+  async function openPersistedChat(chatId: string) {
+    await reloadChatStorageState();
+    const chat = await loadChat(chatId);
+    if (!chat) return false;
+    openChat(chat);
+    return true;
+  }
+
   function selectProject(projectPath: string, projectType: ProjectType = "unity") {
     setActiveView("chat");
     setActiveProjectPath(projectPath);
@@ -1373,6 +1381,7 @@ export function useChatSessions({
     archiveProjectChats,
     recycleProjectWithChats,
     openChat,
+    openPersistedChat,
     selectProject,
   };
 }
@@ -1423,6 +1432,13 @@ function normalizeStoredChatSnapshot(values: unknown[], liveChats: ChatThread[] 
       planMode: chat.planMode === true,
       pinned: chat.pinned === true,
       archived: chat.archived === true,
+      forkedFromChatId: typeof chat.forkedFromChatId === "string" ? chat.forkedFromChatId : undefined,
+      forkSourceTitle: typeof chat.forkSourceTitle === "string" ? chat.forkSourceTitle : undefined,
+      forkPointMessageId: typeof chat.forkPointMessageId === "string" ? chat.forkPointMessageId : undefined,
+      forkPointSeq: Number.isInteger(chat.forkPointSeq) ? chat.forkPointSeq : undefined,
+      forkInheritedItemCount: Number.isInteger(chat.forkInheritedItemCount) ? chat.forkInheritedItemCount : undefined,
+      forkCheckpointId: typeof chat.forkCheckpointId === "string" ? chat.forkCheckpointId : undefined,
+      forkDraft: typeof chat.forkDraft === "string" ? chat.forkDraft : undefined,
       revision: normalizeChatRevision(chat.revision),
       lastViewedAt: typeof chat.lastViewedAt === "string" ? chat.lastViewedAt : undefined,
       compaction: normalizeRestoredCompaction(chat.compaction, undefined, preserveActive),
