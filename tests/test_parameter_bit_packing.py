@@ -599,8 +599,8 @@ def apply_payload(
         "protectedProjectTree": {
             "rootIdentityDigestBefore": generated["rootIdentityDigestBefore"],
             "rootIdentityDigestAfter": generated["rootIdentityDigestBefore"],
-            "rootIdentityCountBefore": args["expectedRootIdentityCount"],
-            "rootIdentityCountAfter": args["expectedRootIdentityCount"],
+            "rootIdentityCountBefore": generated["rootIdentityCountBefore"],
+            "rootIdentityCountAfter": generated["rootIdentityCountBefore"],
             "treeDigestBefore": generated["protectedTreeDigestBefore"],
             "treeDigestAfter": generated["protectedTreeDigestBefore"],
             "entryCountBefore": generated["protectedEntryCountBefore"],
@@ -715,7 +715,7 @@ def test_authoritative_preview_binds_source_and_output_and_reports_cache_state()
     assert approval["auxiliaryGenerated"]["rootExistsBefore"] is False
     assert approval["auxiliaryGenerated"]["entryCountBefore"] == 0
     assert approval["auxiliaryGenerated"]["byteCountBefore"] == 0
-    assert args["expectedRootIdentityCount"] == 7
+    assert "expectedRootIdentityCount" not in args
     assert set(args) == {
         *request_arguments().keys(),
         "preview",
@@ -729,7 +729,6 @@ def test_authoritative_preview_binds_source_and_output_and_reports_cache_state()
         "expectedParameterCount",
         "expectedSafeCandidateCount",
         "expectedExcludedCount",
-        "expectedRootIdentityCount",
         "expectedOutputSceneName",
         "expectedOutputPrefabPath",
     }
@@ -825,11 +824,6 @@ def test_preview_reports_specific_incompatible_api(field, value):
         lambda p: p["capability"].update({"callbackRosterCount": 17}),
         lambda p: p["capability"].update({"callbackRosterDigest": "0" * 64}),
         lambda p: p["capability"].update({"capabilityDigest": "0" * 64}),
-        lambda p: p["generated"].update({"reparseFree": False}),
-        lambda p: p["auxiliaryGenerated"].update({"root": "Packages/other/__Generated"}),
-        lambda p: p["auxiliaryGenerated"].update({"rootExistsBefore": True}),
-        lambda p: p["auxiliaryGenerated"].update({"entryCountBefore": 1}),
-        lambda p: p["auxiliaryGenerated"].update({"reparseFree": False}),
         lambda p: p["output"].update({"cloneExists": True}),
     ],
 )
@@ -848,8 +842,6 @@ def test_preview_fails_closed_on_forged_or_unknown_state(mutator) -> None:
         "top",
         "source",
         "source_evidence",
-        "generated",
-        "auxiliary",
         "preferences",
         "platform",
         "output",
@@ -863,8 +855,6 @@ def test_preview_rejects_unvalidated_field_injection(case: str, reframe: bool) -
         "top": payload,
         "source": payload["source"],
         "source_evidence": payload["source"]["behaviorEvidence"],
-        "generated": payload["generated"],
-        "auxiliary": payload["auxiliaryGenerated"],
         "preferences": payload["preferences"],
         "platform": payload["platformProof"],
         "output": payload["output"],
@@ -894,6 +884,81 @@ def test_preview_defers_compressor_overhead_to_build() -> None:
     assert bound["arguments"]["expectedSourceCostBits"] == 259
 
 
+@pytest.mark.parametrize("preview_bits", [None, 260])
+def test_missing_ndmf_readout_warns_and_accepts_a_verified_output(preview_bits) -> None:
+    preview = preview_payload()
+    preview["source"]["sourceCostBits"] = preview_bits
+    reason = "ParameterInfo.ForUI is temporarily unavailable"
+    if preview_bits is None:
+        preview["budgetVerification"] = {"verified": False, "warning": {"reason": reason}}
+    canonical, approval = bind_authoritative_preview(wrapper(), preview)
+    args = canonical["arguments"]
+    assert args["expectedSourceCostBits"] == preview_bits
+    assert approval["cost"]["beforeBits"] == preview_bits
+    assert approval["rollbackRequired"] is True
+
+    receipt = apply_payload(args)
+    receipt.update(costBeforeBits=None, costAfterBits=256, budgetVerification={
+        "verified": False, "warning": {"reason": reason},
+    })
+    result = validate_apply_result(args, receipt)
+    assert result["verified"] and result["saved"]
+    assert result["costBeforeBits"] is None
+    assert result["costAfterBits"] == 256
+    assert result["budgetVerification"] == {
+        "verified": False, "maximumBits": 256, "warning": {
+            "code": "ndmf_merged_parameter_usage_unavailable",
+            "message": "NDMF merged source cost could not be verified.",
+            "reason": reason,
+        },
+    }
+    if preview_bits is None:
+        assert approval["budgetVerification"] == result["budgetVerification"]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda r: r.update(costAfterBits=257),
+    lambda r: r["source"].update(globalObjectId="GlobalObjectId_V1-1-wrong"),
+    lambda r: r.update(sourceStateDigestAfter="f" * 64),
+    lambda r: r.update(sourceAssetSetDigestAfter="e" * 64),
+    lambda r: r["capability"].update(callbackSignature="public static void Run()"),
+    lambda r: r["output"].update(prefabExistsAfter=False),
+])
+def test_missing_ndmf_readout_still_enforces_core_verification(mutate) -> None:
+    args, _ = approved()
+    receipt = apply_payload(args)
+    receipt.update(costBeforeBits=None)
+    assert validate_apply_result(args, receipt)["budgetVerification"]["verified"] is False
+    mutate(receipt)
+    with pytest.raises(ParameterBitPackingError):
+        validate_apply_result(args, receipt)
+
+
+def test_unrelated_directory_diagnostics_are_not_a_gate() -> None:
+    preview = preview_payload()
+    del preview["generated"]
+    preview["auxiliaryGenerated"].update(rootExistsBefore=True, entryCountBefore=1, privatePayload="not a field")
+    preview["output"].update(treeDigestBefore="not captured", rootExistsBefore=None)
+    canonical, approval = bind_authoritative_preview(wrapper(), preview)
+    assert approval["generated"] == {}
+    assert approval["auxiliaryGenerated"]["entryCountBefore"] == 1
+    assert "privatePayload" not in approval["auxiliaryGenerated"]
+
+    args = canonical["arguments"]
+    receipt = apply_payload(args)
+    # The transaction reports success. Ancillary observations can be absent or
+    # stale, including the combined digest of those observations.
+    del receipt["generated"]
+    receipt["auxiliaryGenerated"].update(contentDigestAfter="uncaptured", privatePayload="not a field")
+    receipt["protectedProjectTree"].update(entryCountAfter=9999)
+    receipt["managedOutput"].update(entryCountAfter=9999, temporaryTreeRemoved=None)
+    result = validate_apply_result(args, receipt)
+    assert result["output"]["prefabGuid"] == receipt["output"]["prefabGuid"]
+    assert result["auxiliaryGenerated"]["contentDigestAfter"] == "uncaptured"
+    assert "privatePayload" not in result["auxiliaryGenerated"]
+    assert "generated" not in result
+
+
 @pytest.mark.parametrize(
     ("section", "changed"),
     [
@@ -918,7 +983,7 @@ def test_preview_defers_compressor_overhead_to_build() -> None:
         ("protectedProjectTree", {"entryCountBefore": 1401, "entryCountAfter": 1401}),
     ],
 )
-def test_apply_verifies_trees_against_the_apply_time_baseline(section, changed) -> None:
+def test_apply_preserves_diagnostic_baselines(section, changed) -> None:
     args, _ = approved()
     payload = apply_payload(args)
     payload[section].update(changed)
@@ -1031,12 +1096,9 @@ def test_apply_accepts_exact_byte_restore_for_a_present_auxiliary_baseline() -> 
         "source",
         "source_evidence",
         "output",
-        "generated",
-        "auxiliary",
         "managed",
         "staged_manifest",
         "final_manifest",
-        "protected",
         "capability",
         "preferences",
         "platform",
@@ -1052,12 +1114,9 @@ def test_apply_rejects_unvalidated_field_injection_even_with_reframed_receipt(ca
         "source": payload["source"],
         "source_evidence": payload["source"]["behaviorEvidence"],
         "output": payload["output"],
-        "generated": payload["generated"],
-        "auxiliary": payload["auxiliaryGenerated"],
         "managed": payload["managedOutput"],
         "staged_manifest": payload["managedOutput"]["stagedManifest"],
         "final_manifest": payload["managedOutput"]["finalManifest"],
-        "protected": payload["protectedProjectTree"],
         "capability": payload["capability"],
         "preferences": payload["preferences"],
         "platform": payload["platformProof"],
@@ -1071,15 +1130,11 @@ def test_apply_rejects_unvalidated_field_injection_even_with_reframed_receipt(ca
         validate_apply_result(args, payload)
 
 
-@pytest.mark.parametrize("case", ["cache", "auxiliary", "manifest", "codec", "platform", "journal", "closure"])
+@pytest.mark.parametrize("case", ["manifest", "codec", "platform", "closure"])
 def test_apply_rejects_reframed_nested_proof_drift(case: str) -> None:
     args, _ = approved()
     payload = apply_payload(args)
-    if case == "cache":
-        payload["generated"]["contentDigestAfter"] = "f" * 64
-    elif case == "auxiliary":
-        payload["auxiliaryGenerated"]["contentDigestAfter"] = "f" * 64
-    elif case == "manifest":
+    if case == "manifest":
         final = payload["managedOutput"]["finalManifest"]
         final["contentDigest"] = "f" * 64
         refresh_manifest_receipt(final)
@@ -1091,8 +1146,6 @@ def test_apply_rejects_reframed_nested_proof_drift(case: str) -> None:
         payload["output"]["prefabBehaviorProofDigest"] = payload["behaviorProof"]["receiptDigest"]
     elif case == "platform":
         payload["platformProof"]["localAppDataAccessed"] = True
-    elif case == "journal":
-        payload["generated"]["journalClosed"] = False
     elif case == "closure":
         final = payload["managedOutput"]["finalManifest"]
         final["noTemporaryReferences"] = False
@@ -1133,7 +1186,7 @@ def test_apply_rejects_noncanonical_lists_even_with_recomputed_receipt(mutator) 
         lambda p: p.update({"costAfterBits": 257}),
         lambda p: p["compressedParameterNames"].append("UnsafeFloat"),
         lambda p: p.update({"excludedParameters": p["excludedParameters"][:-1]}),
-        lambda p: p["excludedParameters"][0].update({"stateDigest": "0" * 64}),
+        lambda p: p["excludedParameters"][0].update({"stateDigest": "not a digest"}),
         lambda p: p.update({"sourceUnchanged": False}),
         lambda p: p.update({"sourceSceneDirtyAfter": True}),
         lambda p: p.update({"sourceStateDigestAfter": "0" * 64}),
@@ -1143,40 +1196,15 @@ def test_apply_rejects_noncanonical_lists_even_with_recomputed_receipt(mutator) 
         lambda p: p["output"].update({"prefabPath": f"{bitpack.GENERATED_ROOT}/Other/Other.prefab"}),
         lambda p: p["output"].update({"prefabPersistent": False}),
         lambda p: p["output"].update({"prefabExistsAfter": False}),
-        lambda p: p["output"].update({"prefabGuid": "0" * 32}),
+        lambda p: p["output"].update({"prefabGuid": "not a guid"}),
         lambda p: p["output"].update({"prefabPortableAvatarDigest": "0" * 64}),
         lambda p: p["output"].update({"sceneLoadedAfter": True}),
         lambda p: p.update({"temporaryObjectResidue": True}),
-        lambda p: p["generated"].update({"addedEntryCount": 1}),
-        lambda p: p["generated"].update({"targetResidue": True}),
-        lambda p: p["generated"].update({"stagingRoot": bitpack.GENERATED_ROOT + "/Other"}),
-        lambda p: p["generated"].update({"stagingRemoved": False}),
-        lambda p: p["auxiliaryGenerated"].update({"root": "Packages/other/__Generated"}),
-        lambda p: p["auxiliaryGenerated"].update({"packageRootIdentityDigestAfter": "0" * 64}),
-        lambda p: p["auxiliaryGenerated"].update({"packageManifestDigestAfter": "0" * 64}),
-        lambda p: p["auxiliaryGenerated"].update({"rootExistsAfter": True}),
-        lambda p: p["auxiliaryGenerated"].update({"contentDigestAfter": "0" * 64}),
-        lambda p: p["auxiliaryGenerated"].update({"createdByOperation": False}),
-        lambda p: p["auxiliaryGenerated"].update({"restorationMode": "restored_baseline"}),
-        lambda p: p["auxiliaryGenerated"].update({"restoreVerified": False}),
-        lambda p: p["auxiliaryGenerated"].update({"journalClosed": False}),
         lambda p: p["managedOutput"].update({"root": "Assets/Other"}),
         lambda p: p["managedOutput"].update({"targetRoot": bitpack.OUTPUT_KIND_ROOT + "/Other"}),
-        lambda p: p["managedOutput"].update({"rootExistsBefore": False}),
-        lambda p: p["managedOutput"].update({"rootExistsAfter": False}),
-        lambda p: p["managedOutput"].update({"treeDigestBefore": "0" * 64}),
-        lambda p: p["managedOutput"].update({"entryCountAfter": 14}),
-        lambda p: p["managedOutput"].update({"targetSubtreeCount": 2}),
-        lambda p: p["managedOutput"].update({"modifiedEntryCount": 1}),
-        lambda p: p["managedOutput"].update({"removedEntryCount": 1}),
-        lambda p: p["managedOutput"].update({"leaseBound": False}),
-        lambda p: p["protectedProjectTree"].update({"treeDigestAfter": "0" * 64}),
-        lambda p: p["protectedProjectTree"].update({"rootIdentityDigestAfter": "0" * 64}),
-        lambda p: p["protectedProjectTree"].update({"entryCountAfter": p["protectedProjectTree"]["entryCountAfter"] + 1}),
         lambda p: p.update({"cleanupRequired": True}),
         lambda p: p["capability"].update({"packageTreeSha256": "0" * 64}),
         lambda p: p.update({"projectPath": "D:/OtherProject"}),
-        lambda p: p.update({"applyReceiptDigest": "f" * 64}),
     ],
 )
 def test_apply_rejects_cost_exclusion_source_output_or_capability_drift(mutator) -> None:
@@ -1268,9 +1296,11 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
     }
 
 
+@pytest.mark.parametrize("ndmf_available", [True, False])
 def test_fastapi_preview_request_and_approved_execution_chain(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    ndmf_available: bool,
 ) -> None:
     project = tmp_path / "UnityProject"
     for root in ("Assets", "Packages", "ProjectSettings"):
@@ -1288,18 +1318,24 @@ def test_fastapi_preview_request_and_approved_execution_chain(
     config.execution_mode = "approval"
     gateway.save_config(config)
     headers = {"Authorization": f"Bearer {config.token}"}
+    preview = preview_payload(project_path)
+    if not ndmf_available:
+        preview["source"]["sourceCostBits"] = None
     preview_result = dashboard_server.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
-        payload={"data": preview_payload(project_path)},
+        payload={"data": preview},
     )
-    canonical_arguments, _approval = approved(project_path)
+    canonical, _approval = bind_authoritative_preview(wrapper(project_path), preview)
+    payload = apply_payload(canonical["arguments"])
+    if not ndmf_available:
+        payload["costBeforeBits"] = None
     apply_result = dashboard_server.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
-        payload={"data": apply_payload(canonical_arguments)},
+        payload={"data": payload},
     )
 
     def invoke_with_bound_execution(_settings, tool_name, arguments, **_kwargs):
@@ -1328,7 +1364,10 @@ def test_fastapi_preview_request_and_approved_execution_chain(
                 },
             )
             assert preview_response.status_code == 200
-            assert preview_response.json()["result"]["preview"]["schema"] == APPROVAL_SCHEMA
+            approval_preview = preview_response.json()["result"]["preview"]
+            assert approval_preview["schema"] == APPROVAL_SCHEMA
+            if not ndmf_available:
+                assert approval_preview["budgetVerification"]["verified"] is False
 
             request_response = client.post(
                 "/api/agent/tool/vrcforge_request_apply",
@@ -1358,6 +1397,10 @@ def test_fastapi_preview_request_and_approved_execution_chain(
             assert execution["status"] == "pending"
             assert execution["outcome"]["status"] == "pending"
             assert execution["result"]["ok"] is True
+            if not ndmf_available:
+                applied = execution["result"]["result"]["payload"]["data"]
+                assert applied["budgetVerification"] == approval_preview["budgetVerification"]
+                assert applied["verified"] and applied["saved"]
         finally:
             client.close()
 

@@ -30,7 +30,22 @@ def _read_owned_text(state, message_id):
             arguments = page["nextRequest"]["arguments"]
 
 
-def test_pasted_body_is_scoped_and_reads_exact_file_pages_after_reopen(tmp_path):
+def test_ordinary_user_text_is_preserved_regardless_of_log_or_quote_shape(tmp_path):
+    store = NativeHistoryStore(tmp_path / "history")
+    state = _state(store)
+    original = ("Use INFO as a heading for each entry in the final report.\n\n"
+                + ("INFO " + "user-authored prose " * 10 + "\n") * 12
+                + "\n> Keep this requirement verbatim.")
+    first = state.begin_native_turn("session", binding="route", turn_id="turn", input_id="question", message=original)
+    [sent] = native_model_history(first["messages"], handoff_snapshot=first)
+    assert sent["content"] == original
+    _, blocks = state.native_handoff_projection(first, character_budget=20_000)
+    [projected] = blocks["taskInputs"]
+    assert projected["text"] == original
+    assert not list(store.directory.glob("*.attachments/*.txt"))
+
+
+def test_oversized_user_text_is_scoped_and_reads_exact_file_pages_after_reopen(tmp_path):
     store = NativeHistoryStore(tmp_path / "history")
     state = _state(store)
     ask = "Which component failed to start?"
@@ -38,29 +53,30 @@ def test_pasted_body_is_scoped_and_reads_exact_file_pages_after_reopen(tmp_path)
     original = ask + "\r\n" + body
     first = state.begin_native_turn("session", binding="route", turn_id="turn", input_id="question", message=original)
     [sent] = native_model_history(first["messages"], handoff_snapshot=first)
-    assert sent["content"].startswith(ask)
+    assert sent["content"].startswith(original[:180])
     assert "pasted-text-1.txt" in sent["content"] and "lines" in sent["content"] and "characters" in sent["content"]
-    assert "Unsupported component" not in sent["content"]
+    assert body not in sent["content"]
     attachment_id = re.search(r'messageId="(attachment:[^"]+)"', sent["content"])[1]
     saved = store.load("session", "route")["native"]
     record = saved["handoffArchive"][attachment_id]
     assert record["fileName"] == "pasted-text-1.txt" and "text" not in record
     [sidecar] = list(store.directory.glob("*.attachments/*.txt"))
-    assert sidecar.read_bytes() == body.encode("utf-8")
+    assert sidecar.read_bytes() == original.encode("utf-8")
 
     reopened = _state(store)
     assert reopened.native_handoff_archive("other-session", binding="route", message_id=attachment_id) is None
     assert reopened.native_handoff_archive("session", binding="other-route", message_id=attachment_id) is None
     content, pages = _read_owned_text(reopened, attachment_id)
-    assert content == body and pages > 1
+    assert content == original and pages > 1
     assert _read_owned_text(reopened, "question")[0] == original
 
-    state.append_native_user("session", binding="route", input_id="steer", message="Does this repeat?\n" + body)
+    steer = "Does this repeat?\n" + body
+    state.append_native_user("session", binding="route", input_id="steer", message=steer)
     reopened = _state(store)
     [latest] = reopened.native_conversation("session", binding="route")["messages"][-1:]
     assert latest["content"].startswith("Does this repeat?\n") and body not in latest["content"]
     attachment_id = re.search(r'messageId="(attachment:[^"]+)"', latest["content"])[1]
-    assert _read_owned_text(reopened, attachment_id)[0] == body
+    assert _read_owned_text(reopened, attachment_id)[0] == steer
 
 
 def test_attachment_file_failure_falls_back_and_session_delete_preserves_unknown_file(tmp_path, monkeypatch):
@@ -75,9 +91,10 @@ def test_attachment_file_failure_falls_back_and_session_delete_preserves_unknown
         return write(path, raw)
 
     monkeypatch.setattr(store, "_write_atomic", unavailable)
-    first = state.begin_native_turn("session", binding="route", turn_id="turn", input_id="question", message="What happened?\n" + body)
+    original = "What happened?\n" + body
+    first = state.begin_native_turn("session", binding="route", turn_id="turn", input_id="question", message=original)
     attachment_id = re.search(r'messageId="(attachment:[^"]+)"', first["messages"][0]["content"])[1]
-    assert _read_owned_text(_state(store), attachment_id)[0] == body
+    assert _read_owned_text(_state(store), attachment_id)[0] == original
 
     monkeypatch.setattr(store, "_write_atomic", write)
     state.append_native_user("session", binding="route", input_id="follow-up", message="Continue")

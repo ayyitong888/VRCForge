@@ -10342,8 +10342,13 @@ def repair_project_chat_store_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _repair_unity_bridge_doctor(context: dict[str, Any], mode: str, phases: PhaseLog) -> dict[str, Any]:
+    project_path = str(context.get("selected_project_path") or "").strip()
+    if not project_path:
+        # An explicitly projectless Doctor view has no bridge target.
+        phases.add("unity_project", "warning", "Select a Unity project before repairing its bridge.")
+        return {"status": "needs_user_action", "changed": False}
     request = UnityMcpRepairRequest(
-        projectPath=str(context.get("selected_project_path") or ""),
+        projectPath=project_path,
         allowUnityRelaunch=mode == "force",
         waitSeconds=120 if mode == "force" else 90,
         closeTimeoutSeconds=60,
@@ -10562,8 +10567,6 @@ def _merge_registered_doctor_checks(
 @app.get("/api/app/doctor")
 def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
     project_path = projectPath.strip() if projectPath is not None else None
-    if project_path and not Path(project_path).is_absolute():
-        raise runtime_http_error("invalid_project_path", 422, message="An absolute Unity project path is required.")
     try:
         report = (
             DOCTOR_READINESS_REPORT.build_app_doctor_report() if project_path is None
@@ -10662,8 +10665,6 @@ async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest)
                         PROVIDER_CONFIGURATION.reload_from_disk()
                     return result
             if project_override is not None and check_id in {"session.storage", "unity.mcp.package", "unity.mcp.bridge", "unity.mcp.instance"}:
-                if (project_override and not Path(project_override).is_absolute()) or (not project_override and check_id.startswith("unity.")):
-                    raise DoctorServiceError(422, "An absolute Unity project path is required.")
                 return app_doctor_service().fix(
                     check_id, request.mode, context_source=lambda: build_doctor_service_context(project_override),
                 )
@@ -20973,7 +20974,8 @@ def resolve_unity_mcp_repair_project(project_path: str) -> Path:
     candidate = Path(normalize_path_string(candidate_text))
     if not is_unity_project_path(candidate):
         raise RuntimeError("Selected path is not a Unity project root. Select the project root containing Assets, Packages, and ProjectSettings.")
-    return candidate
+    # Unity subprocesses have a different working directory from Doctor.
+    return candidate.absolute()
 
 
 def repair_unity_mcp_bridge_sync(request: UnityMcpRepairRequest) -> dict[str, Any]:

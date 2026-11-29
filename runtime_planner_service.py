@@ -57,6 +57,11 @@ from project_instruction_context import (
     project_instruction_prompt_block,
 )
 from agent_tool_result_contract import _views
+from parameter_bit_packing import (
+    APPROVAL_SCHEMA as BIT_PACKING_APPROVAL_SCHEMA,
+    MAX_PARAMETER_COST as BIT_PACKING_MAX_COST,
+    RESULT_SCHEMA as BIT_PACKING_RESULT_SCHEMA,
+)
 from agent_completion_verifier import _normalize_diagnostics
 from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_TOOL_SCHEMAS
 from agent_scan_result_policy import is_scan_result_policy_message, restored_scan_result_policy
@@ -814,36 +819,6 @@ def _planner_schema_issue(error: ValidationError):
     yield {"path": path or "$", "code": code, "expected": str(expected)}
 
 
-def _windows_tool_path_issues(value: object, path: str = "", *, path_value: bool = False):
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            key = str(key)
-            field = key.replace("_", "").casefold()
-            # A Unity hierarchy selector or animation binding can contain a
-            # colon. Only apply host path rules to filesystem arguments.
-            yield from _windows_tool_path_issues(
-                item, f"{path}.{key}" if path else key,
-                path_value=field in {"path", "paths", "projectroot", "source", "destination", "cwd"}
-                or field.rstrip("s").endswith((
-                    "projectpath", "filepath", "directorypath", "folderpath", "packagepath",
-                    "manifestpath", "sourcepath", "destinationpath", "outputpath",
-                )),
-            )
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            yield from _windows_tool_path_issues(item, f"{path}[{index}]", path_value=path_value)
-    elif path_value and isinstance(value, str):
-        drive, tail = ntpath.splitdrive(value)
-        if drive and (re.search(r"[\x00-\x1f]", value)
-                      or (drive.endswith(":") and not tail.startswith(("/", "\\")))):
-            yield {
-                "path": path, "code": "invalid_windows_path",
-                "expected": "Copy the exact path using forward slashes (e.g. <project-root>/Assets/Example.asset), "
-                            "or escape each Windows separator once in JSON. "
-                            "A Windows path must not contain control characters or be drive-relative.",
-            }
-
-
 def validate_planner_tool_arguments(
     schema: object,
     arguments: object,
@@ -860,8 +835,6 @@ def validate_planner_tool_arguments(
             for issue in _planner_schema_issue(error):
                 if issue not in issues:
                     issues.append(issue)
-        if tool_name and not issues:
-            issues.extend(_windows_tool_path_issues(arguments))
         if (tool_name in {"read_tool_result", "vrcforge_read_tool_result"}
                 and isinstance(arguments, Mapping) and "resultRef" in arguments
                 and len(issues) == 1 and issues[0]["path"] == "jsonPointer"
@@ -5074,6 +5047,25 @@ class RuntimePlannerService:
                 step = self._planner_result_read_step(step)
             result = step.get("result")
             fields: list[str] = []
+            for view in _views(result):
+                receipt = ensure_dict(view.get("preview")) or view
+                if receipt.get("schema") not in (BIT_PACKING_APPROVAL_SCHEMA, BIT_PACKING_RESULT_SCHEMA):
+                    continue
+                budget = ensure_dict(receipt.get("budgetVerification"))
+                if budget.get("verified") is not False:
+                    continue
+                warning = ensure_dict(budget.get("warning"))
+                projected_budget = {
+                    "verified": False,
+                    "maximumBits": BIT_PACKING_MAX_COST,
+                    "warning": {key: sanitize_planner_observation_text(warning[key], 240)
+                                for key in ("code", "message", "reason") if key in warning},
+                }
+                if native_fields is not None:
+                    native_fields["budgetVerification"] = projected_budget
+                else:
+                    fields.append("budgetVerification=" + json.dumps(projected_budget, ensure_ascii=False, separators=(",", ":")))
+                break
             if not native_contract:
                 from agent_handoff_operations import archive_source_read_for_step
 
@@ -6161,8 +6153,7 @@ class RuntimePlannerService:
             except json.JSONDecodeError:
                 envelope = None
             if not isinstance(envelope, dict):
-                return reject("invalid_json", "call_tool arguments must be a valid JSON object. "
-                              "Use forward slashes in Windows paths or escape each separator once.")
+                return reject("invalid_json", "call_tool arguments must be a valid JSON object.")
             validation = validate_planner_tool_arguments(tool.input_schema, envelope)
             if not validation.get("ok"):
                 if (
@@ -6238,9 +6229,7 @@ class RuntimePlannerService:
         if not isinstance(arguments, dict):
             return reject("type", "Tool arguments must be an object.")
         if name == "vrcforge_runtime_action":
-            validation = validate_planner_tool_arguments(
-                tool.input_schema, arguments, tool_name=name if arguments.get("action") == "shell" else "",
-            )
+            validation = validate_planner_tool_arguments(tool.input_schema, arguments)
             if not validation.get("ok"):
                 return None, {**validation, "kind": "control", "tool": name, "arguments": arguments}
             if (arguments.get("action") == "shell" and not str(arguments.get("shell_command") or "").strip()

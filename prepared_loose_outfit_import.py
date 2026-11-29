@@ -27,7 +27,7 @@ DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 
 
 def loose_outfit_target_folder(value: str) -> PurePosixPath:
-    folder = PurePosixPath(value.replace("\\", "/").strip())
+    folder = PurePosixPath(value.replace("\\", "/").strip().removeprefix("/"))
     if folder.is_absolute() or len(folder.parts) < 2 or folder.parts[0] != "Assets" or ".." in folder.parts:
         raise ValueError("Loose outfit targetFolder must name a folder under Assets/.")
     return folder

@@ -211,7 +211,7 @@ def test_outfit_zip_helper_refuses_materialization_when_temp_space_is_low(
     assert not list(temp_root.iterdir())
 
 
-@pytest.mark.parametrize("target", ["Assets/../ProjectSettings", "D:/Outside", "/Assets/External", "Assets"])
+@pytest.mark.parametrize("target", ["Assets/../ProjectSettings", "/Assets/../ProjectSettings", "D:/Outside", "/Outside", "//Assets/External", "Assets"])
 def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target: str) -> None:
     from dashboard_api_models import OutfitImportPlanRequest
     from prepared_loose_outfit_import import prepare_loose_outfit_import
@@ -231,6 +231,30 @@ def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target:
     assert "targetFolder" in preview["error"]
     with pytest.raises(ValueError, match="targetFolder"):
         prepare_loose_outfit_import(source_root=loose, project_root=project, target_folder=target)
+
+
+def test_loose_outfit_accepts_legacy_assets_prefix_in_preview_and_prepare(tmp_path: Path) -> None:
+    from dashboard_api_models import OutfitImportPlanRequest
+    from prepared_loose_outfit_import import prepare_loose_outfit_import
+
+    project = tmp_path / "UnityProject"
+    make_project(project)
+    loose = tmp_path / "LooselyPacked"
+    loose.mkdir()
+    (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
+    target = "/Assets/External"
+
+    preview = dashboard_server.app_outfit_import_plan(OutfitImportPlanRequest(
+        packagePath=str(loose), projectPath=str(project), targetFolder=target,
+    ))
+    assert preview["ok"] is True
+    assert preview["plan"]["readyToApply"] is True
+    assert preview["plan"]["targetFolder"] == "Assets/External"
+    assert preview["plan"]["expectedAssetPaths"] == ["Assets/External/Dress.prefab"]
+    prepared = prepare_loose_outfit_import(source_root=loose, project_root=project, target_folder=target)
+    assert prepared["targetFolder"] == "Assets/External"
+    assert prepared["files"][0]["target"]["targetRelativePath"] == "Assets/External/Dress.prefab"
+    assert not (project / "Assets" / "External").exists()
 
 
 def _legacy_outfit_import_handler_skips_installed_shader_support_package(tmp_path: Path, monkeypatch) -> None:

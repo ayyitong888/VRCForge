@@ -123,6 +123,30 @@ def _restore_workspaces(roots: dict[str, Path]) -> list[Path]:
     )
 
 
+def test_project_recovery_listing_keeps_legacy_ownerless_entries_without_assigning_a_project(tmp_path: Path) -> None:
+    service = _gateway(tmp_path).checkpoint_recovery
+    selected, other = str(tmp_path / "selected"), str(tmp_path / "other")
+    legacy = {"id": "old-recovery", "status": "needs_recovery"}
+    for record in (
+        legacy,
+        {"id": "selected-recovery", "status": "needs_recovery", "projectRoot": selected},
+        {"id": "other-recovery", "status": "needs_recovery", "projectRoot": other},
+    ):
+        service._append_apply_recovery_entry(record)
+    ledger = tmp_path / "audit" / "apply-recoveries.jsonl"
+    before = ledger.read_bytes()
+
+    listing = service.list_interrupted_apply_recoveries({"projectRoot": selected})
+
+    assert {row["id"] for row in listing["recoveries"]} == {"old-recovery", "selected-recovery"}
+    assert listing["count"] == listing["activeCount"] == 2
+    assert service.preview_interrupted_apply_recovery({"recoveryId": legacy["id"]})["recovery"].get("projectRoot") is None
+    assert {row["id"] for row in service.doctor_restore_diagnostics({"projectRoot": selected})["recoveries"]} == {
+        "old-recovery", "selected-recovery",
+    }
+    assert ledger.read_bytes() == before
+
+
 def test_apply_recovery_replays_unicode_separators_and_partial_updates(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
     ledger = tmp_path / "audit" / "apply-recoveries.jsonl"

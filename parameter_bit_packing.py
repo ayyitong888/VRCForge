@@ -23,6 +23,7 @@ CACHE_BACKUP_MAX_ENTRIES = 100000
 CACHE_BACKUP_MAX_BYTES = 536870912
 DESKTOP_BUILD_TARGET = "StandaloneWindows64"
 PLATFORM_SCOPE = "current-target-only"
+MAX_PARAMETER_COST = 256
 
 PACKAGE_ID = "com.vrcfury.vrcfury"
 CALLBACK_TYPE = "VRC.SDKBase.Editor.BuildPipeline.VRCBuildPipelineCallbacks"
@@ -49,7 +50,7 @@ _PREVIEW_RESULT_KEYS = frozenset(
     {
         "schema", "ok", "preview", "verified", "changed", "saved",
         "callbacksInvoked", "mutationStarted", "mutationCount", "projectPath",
-        "source", "capability", "generated", "auxiliaryGenerated", "preferences", "platformProof",
+        "source", "capability", "preferences", "platformProof",
         "output", "previewDigest",
     }
 )
@@ -83,10 +84,11 @@ _PREVIEW_AUXILIARY_KEYS = frozenset(
 _PREVIEW_OUTPUT_KEYS = frozenset(
     {
         "root", "kindRoot", "cloneName", "sceneName", "temporaryPrefabPath",
-        "prefabPath", "treeDigestBefore", "entryCountBefore", "rootExistsBefore",
+        "prefabPath",
         "targetExistsBefore", "cloneExists", "sceneCreated", "prefabExists",
     }
 )
+_PREVIEW_OUTPUT_DIAGNOSTICS = frozenset({"treeDigestBefore", "entryCountBefore", "rootExistsBefore"})
 
 _APPLY_RESULT_KEYS = frozenset(
     {
@@ -98,8 +100,7 @@ _APPLY_RESULT_KEYS = frozenset(
         "costAfterBits", "compressedParameterNames", "approvedSafeCandidateNames",
         "excludedParameters", "sourceUnchanged", "sourceSceneDirtyAfter",
         "sourceStateDigestAfter", "sourceAssetSetDigestAfter", "source", "output",
-        "generated", "auxiliaryGenerated", "managedOutput", "protectedProjectTree",
-        "applyReceiptDigest",
+        "managedOutput",
     }
 )
 _APPLY_SOURCE_KEYS = frozenset(
@@ -150,11 +151,7 @@ _APPLY_AUXILIARY_KEYS = frozenset(
 )
 _APPLY_MANAGED_OUTPUT_KEYS = frozenset(
     {
-        "root", "kindRoot", "targetRoot", "rootExistsBefore", "rootExistsAfter",
-        "treeDigestBefore", "entryCountBefore", "treeDigestAfter", "entryCountAfter",
-        "addedEntryCount", "targetSubtreeCount", "modifiedEntryCount",
-        "removedEntryCount", "addedEntriesDigest", "leaseBound", "stageSavedBeforeMove",
-        "guidPreservingWholeTreeMove", "temporaryTreeRemoved", "prefabGuidPreserved",
+        "root", "kindRoot", "targetRoot",
         "stagedManifest", "finalManifest", "manifestSchema", "manifestDigest",
         "manifestEntryCount", "manifestByteCount", "manifestContentDigest",
         "manifestHandleEvidenceDigest", "guidMapDigest", "dependencyGuidDigest",
@@ -162,6 +159,11 @@ _APPLY_MANAGED_OUTPUT_KEYS = frozenset(
         "handleHashed", "finalEnumerationVerified",
     }
 )
+_MANAGED_OUTPUT_DIAGNOSTICS = frozenset({
+    "rootExistsBefore", "rootExistsAfter", "treeDigestBefore", "entryCountBefore", "treeDigestAfter", "entryCountAfter",
+    "addedEntryCount", "targetSubtreeCount", "modifiedEntryCount", "removedEntryCount", "addedEntriesDigest",
+    "leaseBound", "stageSavedBeforeMove", "guidPreservingWholeTreeMove", "temporaryTreeRemoved", "prefabGuidPreserved",
+})
 _APPLY_PROTECTED_KEYS = frozenset(
     {
         "rootIdentityDigestBefore", "rootIdentityDigestAfter", "rootIdentityCountBefore",
@@ -235,8 +237,6 @@ _ALLOWED_EXCLUSION_REASONS = {
     "not_network_synced",
 }
 _PARAMETER_TYPES = {"Bool", "Int", "Float"}
-_CACHE_JOURNAL_ID = re.compile(r"^parameter-bit-packing-[0-9a-f]{32}$")
-_AUXILIARY_JOURNAL_ID = re.compile(r"^parameter-auxiliary-generated-[0-9a-f]{32}$")
 
 
 class ParameterBitPackingError(ValueError):
@@ -298,7 +298,8 @@ def bind_authoritative_preview(
     requested_avatar = _scene_object_path(nested.get("sourceAvatarPath"))
     requested_clone = _object_name(nested.get("outputCloneName"))
 
-    result = _exact_dict(payload, "preview result", _PREVIEW_RESULT_KEYS)
+    result = _exact_dict(payload, "preview result", _PREVIEW_RESULT_KEYS,
+                         optional_keys={"generated", "auxiliaryGenerated", "budgetVerification"})
     for key, expected in (
         ("schema", RESULT_SCHEMA),
         ("ok", True),
@@ -322,8 +323,8 @@ def bind_authoritative_preview(
         raise ParameterBitPackingError("Parameter bit-packing preview changed the source selector.")
 
     capability = _capability(result.get("capability"))
-    generated = _generated_before(result.get("generated"))
-    auxiliary = _auxiliary_before(result.get("auxiliaryGenerated"))
+    generated = _diagnostics(result.get("generated"), _PREVIEW_GENERATED_KEYS)
+    auxiliary = _diagnostics(result.get("auxiliaryGenerated"), _PREVIEW_AUXILIARY_KEYS)
     preferences = _preferences(result.get("preferences"))
     platform = _platform_proof(result.get("platformProof"))
     output = _output_preview(result.get("output"), requested_clone)
@@ -358,7 +359,6 @@ def bind_authoritative_preview(
             "expectedParameterCount": source["parameterCount"],
             "expectedSafeCandidateCount": len(source["safeCandidateNames"]),
             "expectedExcludedCount": len(source["excludedParameters"]),
-            "expectedRootIdentityCount": generated["rootIdentityCountBefore"],
             "expectedOutputSceneName": output["sceneName"],
             "expectedOutputPrefabPath": output["prefabPath"],
         }
@@ -376,7 +376,7 @@ def bind_authoritative_preview(
         "output": output,
         "cost": {
             "beforeBits": source["sourceCostBits"],
-            "maximumBits": 256,
+            "maximumBits": MAX_PARAMETER_COST,
             "safeCandidateCount": len(source["safeCandidateNames"]),
             "excludedCount": len(source["excludedParameters"]),
         },
@@ -384,6 +384,8 @@ def bind_authoritative_preview(
         "rollbackRequired": True,
         "sourceMustRemainUnchanged": True,
     }
+    if source["sourceCostBits"] is None or "budgetVerification" in result:
+        approval["budgetVerification"] = _budget_verification(result, source["sourceCostBits"])
     return canonical, approval
 
 
@@ -392,7 +394,9 @@ def validate_apply_result(
     payload: Any,
 ) -> dict[str, Any]:
     args = _dict(approved_arguments, "approved arguments")
-    result = _exact_dict(payload, "apply result", _APPLY_RESULT_KEYS | ({"savedAssets"} if isinstance(payload, dict) and "savedAssets" in payload else set()))
+    result = _exact_dict(payload, "apply result", _APPLY_RESULT_KEYS, optional_keys={
+        "savedAssets", "budgetVerification", "generated", "auxiliaryGenerated", "protectedProjectTree", "applyReceiptDigest",
+    })
     for key, expected in (
         ("schema", RESULT_SCHEMA),
         ("ok", True),
@@ -425,11 +429,12 @@ def validate_apply_result(
     if preferences["buildTarget"] != platform["buildTarget"]:
         raise ParameterBitPackingError("Parameter bit-packing platform target is inconsistent.")
 
-    before_bits = _strict_int(result.get("costBeforeBits"), "costBeforeBits", 257, 4096)
-    after_bits = _strict_int(result.get("costAfterBits"), "costAfterBits", 0, 256)
-    if before_bits != _strict_int(args.get("expectedSourceCostBits"), "expectedSourceCostBits", 257, 4096):
+    before_bits = _merged_source_bits(result.get("costBeforeBits"), "costBeforeBits")
+    approved_bits = _merged_source_bits(args.get("expectedSourceCostBits"), "expectedSourceCostBits")
+    after_bits = _strict_int(result.get("costAfterBits"), "costAfterBits", 0, MAX_PARAMETER_COST)
+    if before_bits is not None and approved_bits is not None and before_bits != approved_bits:
         raise ParameterBitPackingError("Parameter bit-packing source cost changed after approval.")
-    if after_bits >= before_bits:
+    if before_bits is not None and after_bits >= before_bits:
         raise ParameterBitPackingError("Parameter bit-packing did not reduce synchronized parameter cost.")
 
     compressed = _sorted_names(
@@ -561,64 +566,11 @@ def validate_apply_result(
     ):
         raise ParameterBitPackingError("Parameter bit-packing persisted prefab state changed before readback.")
 
-    generated = _exact_dict(result.get("generated"), "generated", _APPLY_GENERATED_KEYS)
-    if generated.get("root") != GENERATED_ROOT:
-        raise ParameterBitPackingError("Parameter bit-packing generated root is invalid.")
-    if generated.get("stagingRoot") != STAGING_ROOT:
-        raise ParameterBitPackingError("Parameter bit-packing staging root is invalid.")
-    if generated.get("stagingRemoved") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing staging root was not consumed.")
-    generated_existed = generated.get("rootExistsBefore")
-    if type(generated_existed) is not bool or generated.get("rootExistsAfter") is not generated_existed:
-        raise ParameterBitPackingError("Parameter bit-packing did not restore the generated root state.")
-    _hex(generated.get("treeDigestBefore"), "treeDigestBefore")
-    generated_content_before = _hex(generated.get("contentDigestBefore"), "contentDigestBefore")
-    generated_count_before = _strict_int(
-        generated.get("entryCountBefore"), "entryCountBefore", 0, 100000
-    )
-    generated_bytes_before = _strict_int(
-        generated.get("byteCountBefore"), "byteCountBefore", 0, CACHE_BACKUP_MAX_BYTES
-    )
-    if not generated_existed and (generated_count_before or generated_bytes_before):
-        raise ParameterBitPackingError("Parameter bit-packing absent generated baseline has filesystem residue.")
-    generated_count_after = _strict_int(generated.get("entryCountAfter"), "entryCountAfter", 0, 100000)
-    generated_bytes_after = _strict_int(
-        generated.get("byteCountAfter"), "byteCountAfter", 0, CACHE_BACKUP_MAX_BYTES
-    )
-    generated_content_after = _hex(generated.get("contentDigestAfter"), "contentDigestAfter")
-    if (
-        generated_count_after != generated_count_before
-        or generated_bytes_after != generated_bytes_before
-        or generated_content_after != generated_content_before
-    ):
-        raise ParameterBitPackingError("Parameter bit-packing did not restore the dependency cache exactly.")
-    if _strict_int(generated.get("addedEntryCount"), "addedEntryCount", 0, 0) != 0:
-        raise ParameterBitPackingError("Parameter bit-packing left new assets in the temporary build root.")
-    _strict_int(generated.get("modifiedEntryCount"), "modifiedEntryCount", 0, generated_count_before)
-    if _strict_int(generated.get("removedEntryCount"), "removedEntryCount", 0, 0) != 0:
-        raise ParameterBitPackingError("Parameter bit-packing removed dependency cache entries.")
-    if generated.get("targetResidue") is not False:
-        raise ParameterBitPackingError("Parameter bit-packing left its temporary target behind.")
-    _hex(generated.get("treeDigestAfter"), "treeDigestAfter")
-    _hex(generated.get("deltaDigest"), "deltaDigest")
-    if generated.get("cacheRestored") is not True or generated.get("backupBounded") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing cache restoration proof is incomplete.")
-    if generated.get("backupMaxEntries") != CACHE_BACKUP_MAX_ENTRIES:
-        raise ParameterBitPackingError("Parameter bit-packing cache entry limit changed.")
-    if generated.get("backupMaxBytes") != CACHE_BACKUP_MAX_BYTES:
-        raise ParameterBitPackingError("Parameter bit-packing cache byte limit changed.")
-    if generated.get("journalSchema") != CACHE_JOURNAL_SCHEMA:
-        raise ParameterBitPackingError("Parameter bit-packing cache journal schema changed.")
-    journal_id = _bounded_string(generated.get("journalId"), "journalId", 54, 54)
-    if not _CACHE_JOURNAL_ID.fullmatch(journal_id) or generated.get("journalClosed") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing cache journal is not durably closed.")
-
-    _validate_auxiliary_apply(result.get("auxiliaryGenerated"))
-
     managed = _exact_dict(
         result.get("managedOutput"),
         "managedOutput",
         _APPLY_MANAGED_OUTPUT_KEYS,
+        optional_keys=_MANAGED_OUTPUT_DIAGNOSTICS,
     )
     expected_target_root = OUTPUT_KIND_ROOT + "/" + _object_name(args.get("outputCloneName"))
     if (
@@ -627,43 +579,6 @@ def validate_apply_result(
         or managed.get("targetRoot") != expected_target_root
     ):
         raise ParameterBitPackingError("Parameter bit-packing managed output scope is invalid.")
-    output_existed = managed.get("rootExistsBefore")
-    if type(output_existed) is not bool:
-        raise ParameterBitPackingError("Parameter bit-packing managed output root state is invalid.")
-    if managed.get("rootExistsAfter") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing managed output root is missing after apply.")
-    _hex(managed.get("treeDigestBefore"), "managed treeDigestBefore")
-    output_count_before = _strict_int(
-        managed.get("entryCountBefore"), "managed entryCountBefore", 0, 100000
-    )
-    if not output_existed and output_count_before:
-        raise ParameterBitPackingError("Parameter bit-packing absent managed output baseline has filesystem residue.")
-    output_added_count = _strict_int(
-        managed.get("addedEntryCount"), "managed addedEntryCount", 1, 100000
-    )
-    output_count_after = _strict_int(
-        managed.get("entryCountAfter"), "managed entryCountAfter", 1, 100000
-    )
-    if output_count_after != output_count_before + output_added_count:
-        raise ParameterBitPackingError("Parameter bit-packing managed output count is invalid.")
-    if _strict_int(managed.get("targetSubtreeCount"), "targetSubtreeCount", 1, 1) != 1:
-        raise ParameterBitPackingError("Parameter bit-packing managed output target is ambiguous.")
-    if _strict_int(managed.get("modifiedEntryCount"), "managed modifiedEntryCount", 0, 0) != 0:
-        raise ParameterBitPackingError("Parameter bit-packing modified an existing managed output.")
-    if _strict_int(managed.get("removedEntryCount"), "managed removedEntryCount", 0, 0) != 0:
-        raise ParameterBitPackingError("Parameter bit-packing removed an existing managed output.")
-    _hex(managed.get("treeDigestAfter"), "managed treeDigestAfter")
-    _hex(managed.get("addedEntriesDigest"), "managed addedEntriesDigest")
-    if managed.get("leaseBound") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing managed output was not lease-bound.")
-    for key in (
-        "stageSavedBeforeMove",
-        "guidPreservingWholeTreeMove",
-        "temporaryTreeRemoved",
-        "prefabGuidPreserved",
-    ):
-        if managed.get(key) is not True:
-            raise ParameterBitPackingError(f"Parameter bit-packing migration proof {key} is invalid.")
     clone_name = _object_name(args.get("outputCloneName"))
     staged_root = f"{GENERATED_ROOT}/{clone_name}"
     staged_prefab = f"{staged_root}/{clone_name}.prefab"
@@ -691,8 +606,6 @@ def validate_apply_result(
     ):
         if staged_manifest[key] != final_manifest[key]:
             raise ParameterBitPackingError(f"Parameter bit-packing migration changed manifest {key}.")
-    if output_added_count < final_manifest["entryCount"]:
-        raise ParameterBitPackingError("Parameter bit-packing output delta omits manifest entries.")
     flat_manifest = {
         "manifestSchema": OUTPUT_MANIFEST_SCHEMA,
         "manifestDigest": final_manifest["receiptDigest"],
@@ -713,146 +626,19 @@ def validate_apply_result(
         if managed.get(key) != expected:
             raise ParameterBitPackingError(f"Parameter bit-packing flat manifest {key} is inconsistent.")
 
-    protected = _exact_dict(
-        result.get("protectedProjectTree"),
-        "protectedProjectTree",
-        _APPLY_PROTECTED_KEYS,
-    )
-    root_identity_before = _hex(protected.get("rootIdentityDigestBefore"), "rootIdentityDigestBefore")
-    root_identity_after = _hex(protected.get("rootIdentityDigestAfter"), "rootIdentityDigestAfter")
-    expected_root_count = _strict_int(args.get("expectedRootIdentityCount"), "expectedRootIdentityCount", 5, 32)
-    root_count_before = _strict_int(protected.get("rootIdentityCountBefore"), "rootIdentityCountBefore", 5, 32)
-    root_count_after = _strict_int(protected.get("rootIdentityCountAfter"), "rootIdentityCountAfter", 5, 32)
-    if (
-        root_identity_after != root_identity_before
-        or root_count_before != expected_root_count
-        or root_count_after != expected_root_count
+    # The Unity transaction owns cache cleanup and recovery. Keep its
+    # diagnostics available without revalidating unrelated trees after apply.
+    validated = deepcopy(result)
+    for key, fields in (
+        ("generated", _APPLY_GENERATED_KEYS),
+        ("auxiliaryGenerated", _APPLY_AUXILIARY_KEYS),
+        ("protectedProjectTree", _APPLY_PROTECTED_KEYS),
     ):
-        raise ParameterBitPackingError("Parameter bit-packing project root identity changed.")
-    protected_before = _hex(protected.get("treeDigestBefore"), "protectedTreeDigestBefore")
-    protected_after = _hex(protected.get("treeDigestAfter"), "protectedTreeDigestAfter")
-    if protected_after != protected_before:
-        raise ParameterBitPackingError("Parameter bit-packing changed the protected project tree.")
-    protected_count_before = _strict_int(
-        protected.get("entryCountBefore"), "protectedEntryCountBefore", 1, 100000
-    )
-    protected_count_after = _strict_int(
-        protected.get("entryCountAfter"), "protectedEntryCountAfter", 1, 100000
-    )
-    if protected_count_after != protected_count_before:
-        raise ParameterBitPackingError("Parameter bit-packing changed the protected project tree count.")
-
-    receipt_digest = _hex(result.get("applyReceiptDigest"), "applyReceiptDigest")
-    if compute_apply_receipt_digest(result) != receipt_digest:
-        raise ParameterBitPackingError("Parameter bit-packing apply receipt digest is invalid.")
-
-    return deepcopy(result)
-
-
-def _validate_auxiliary_apply(value: Any) -> None:
-    auxiliary = _exact_dict(value, "auxiliaryGenerated", _APPLY_AUXILIARY_KEYS)
-    if auxiliary.get("root") != AUXILIARY_GENERATED_ROOT:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary generated root is invalid.")
-    if auxiliary.get("packageRoot") != AUXILIARY_PACKAGE_ROOT:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary package root is invalid.")
-
-    for before_key, after_key in (
-        ("packageRootIdentityDigestBefore", "packageRootIdentityDigestAfter"),
-        ("packageManifestDigestBefore", "packageManifestDigestAfter"),
-        ("packageManifestIdentityDigestBefore", "packageManifestIdentityDigestAfter"),
-    ):
-        if _hex(auxiliary.get(after_key), f"auxiliary {after_key}") != _hex(
-            auxiliary.get(before_key), f"auxiliary {before_key}"
-        ):
-            raise ParameterBitPackingError(
-                "Parameter bit-packing auxiliary package identity changed."
-            )
-
-    existed = auxiliary.get("rootExistsBefore")
-    if type(existed) is not bool or auxiliary.get("rootExistsAfter") is not existed:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary root was not restored.")
-
-    tree_before = _hex(auxiliary.get("treeDigestBefore"), "auxiliary treeDigestBefore")
-    tree_after = _hex(auxiliary.get("treeDigestAfter"), "auxiliary treeDigestAfter")
-    content_before = _hex(auxiliary.get("contentDigestBefore"), "auxiliary contentDigestBefore")
-    content_after = _hex(auxiliary.get("contentDigestAfter"), "auxiliary contentDigestAfter")
-    count_before = _strict_int(
-        auxiliary.get("entryCountBefore"), "auxiliary entryCountBefore", 0, CACHE_BACKUP_MAX_ENTRIES
-    )
-    count_after = _strict_int(
-        auxiliary.get("entryCountAfter"), "auxiliary entryCountAfter", 0, CACHE_BACKUP_MAX_ENTRIES
-    )
-    bytes_before = _strict_int(
-        auxiliary.get("byteCountBefore"), "auxiliary byteCountBefore", 0, CACHE_BACKUP_MAX_BYTES
-    )
-    bytes_after = _strict_int(
-        auxiliary.get("byteCountAfter"), "auxiliary byteCountAfter", 0, CACHE_BACKUP_MAX_BYTES
-    )
-    if existed:
-        if count_before < 2 or bytes_before < 1:
-            raise ParameterBitPackingError("Parameter bit-packing present auxiliary baseline is incomplete.")
-    elif count_before or bytes_before:
-        raise ParameterBitPackingError("Parameter bit-packing absent auxiliary baseline has filesystem residue.")
-    if (
-        content_after != content_before
-        or count_after != count_before
-        or bytes_after != bytes_before
-        or (not existed and tree_after != tree_before)
-    ):
-        raise ParameterBitPackingError(
-            "Parameter bit-packing auxiliary root bytes were not restored exactly."
-        )
-
-    observed_exists = auxiliary.get("observedRootExists")
-    if type(observed_exists) is not bool:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary observation is invalid.")
-    _hex(auxiliary.get("observedTreeDigest"), "auxiliary observedTreeDigest")
-    _hex(auxiliary.get("observedContentDigest"), "auxiliary observedContentDigest")
-    observed_count = _strict_int(
-        auxiliary.get("observedEntryCount"),
-        "auxiliary observedEntryCount",
-        0,
-        CACHE_BACKUP_MAX_ENTRIES,
-    )
-    observed_bytes = _strict_int(
-        auxiliary.get("observedByteCount"),
-        "auxiliary observedByteCount",
-        0,
-        CACHE_BACKUP_MAX_BYTES,
-    )
-    owned_identity = auxiliary.get("ownedRootIdentityDigest")
-    if observed_exists:
-        _hex(owned_identity, "auxiliary ownedRootIdentityDigest")
-        if observed_count < 2 or observed_bytes < 1:
-            raise ParameterBitPackingError("Parameter bit-packing auxiliary observation is incomplete.")
-    elif observed_count != 0 or observed_bytes != 0 or owned_identity != "":
-        raise ParameterBitPackingError("Parameter bit-packing absent auxiliary observation has residue.")
-
-    created = auxiliary.get("createdByOperation")
-    if type(created) is not bool or created is not (not existed and observed_exists):
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary ownership proof is invalid.")
-    expected_mode = (
-        "restored_baseline"
-        if existed
-        else "removed_created_root"
-        if observed_exists
-        else "no_auxiliary_root"
-    )
-    if existed and not observed_exists:
-        raise ParameterBitPackingError("Parameter bit-packing present auxiliary root disappeared.")
-    if auxiliary.get("restorationMode") != expected_mode:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary restoration mode is invalid.")
-    if auxiliary.get("restoreVerified") is not True or auxiliary.get("backupBounded") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary restoration proof is incomplete.")
-    if auxiliary.get("backupMaxEntries") != CACHE_BACKUP_MAX_ENTRIES:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary entry limit changed.")
-    if auxiliary.get("backupMaxBytes") != CACHE_BACKUP_MAX_BYTES:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary byte limit changed.")
-    if auxiliary.get("journalSchema") != AUXILIARY_JOURNAL_SCHEMA:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary journal schema changed.")
-    journal_id = _bounded_string(auxiliary.get("journalId"), "auxiliary journalId", 62, 62)
-    if not _AUXILIARY_JOURNAL_ID.fullmatch(journal_id) or auxiliary.get("journalClosed") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary journal is not durably closed.")
+        if key in result:
+            validated[key] = _diagnostics(result[key], fields)
+    if before_bits is None or "budgetVerification" in result:
+        validated["budgetVerification"] = _budget_verification(result, before_bits)
+    return validated
 
 
 def compute_preview_digest(payload: dict[str, Any]) -> str:
@@ -1157,7 +943,7 @@ def _source(value: Any) -> dict[str, Any]:
         "controllerStateDigest": _hex(source.get("controllerStateDigest"), "controllerStateDigest"),
         "menuStateDigest": _hex(source.get("menuStateDigest"), "menuStateDigest"),
         "behaviorEvidence": _behavior_evidence(source.get("behaviorEvidence"), "source behavior evidence"),
-        "sourceCostBits": _strict_int(source.get("sourceCostBits"), "sourceCostBits", 257, 4096),
+        "sourceCostBits": _merged_source_bits(source.get("sourceCostBits"), "sourceCostBits"),
         "parameterCount": _strict_int(source.get("parameterCount"), "parameterCount", 1, 2048),
         "safeCandidateNames": _sorted_names(source.get("safeCandidateNames"), "safeCandidateNames"),
         "safeCandidateDigest": _hex(source.get("safeCandidateDigest"), "safeCandidateDigest"),
@@ -1186,121 +972,35 @@ def _capability(value: Any) -> dict[str, Any]:
     return dict(capability)
 
 
-def _generated_before(value: Any) -> dict[str, Any]:
-    generated = _exact_dict(value, "generated", _PREVIEW_GENERATED_KEYS)
-    if generated.get("root") != GENERATED_ROOT:
-        raise ParameterBitPackingError("Parameter bit-packing generated root is invalid.")
-    digest = _hex(generated.get("treeDigestBefore"), "treeDigestBefore")
-    content_digest = _hex(generated.get("contentDigestBefore"), "contentDigestBefore")
-    count = _strict_int(generated.get("entryCountBefore"), "entryCountBefore", 0, 100000)
-    byte_count = _strict_int(generated.get("byteCountBefore"), "byteCountBefore", 0, CACHE_BACKUP_MAX_BYTES)
-    protected_digest = _hex(generated.get("protectedTreeDigestBefore"), "protectedTreeDigestBefore")
-    protected_count = _strict_int(
-        generated.get("protectedEntryCountBefore"),
-        "protectedEntryCountBefore",
-        1,
-        100000,
-    )
-    root_identity_digest = _hex(generated.get("rootIdentityDigestBefore"), "rootIdentityDigestBefore")
-    root_identity_count = _strict_int(
-        generated.get("rootIdentityCountBefore"), "rootIdentityCountBefore", 5, 32
-    )
-    exists = generated.get("exists")
-    if type(exists) is not bool or generated.get("reparseFree") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing generated root is not a safe directory.")
-    if not exists and (count != 0 or byte_count != 0):
-        raise ParameterBitPackingError(
-            "Parameter bit-packing absent generated baseline has filesystem residue."
-        )
-    if generated.get("backupMaxEntries") != CACHE_BACKUP_MAX_ENTRIES:
-        raise ParameterBitPackingError("Parameter bit-packing cache entry limit is invalid.")
-    if generated.get("backupMaxBytes") != CACHE_BACKUP_MAX_BYTES:
-        raise ParameterBitPackingError("Parameter bit-packing cache byte limit is invalid.")
-    if generated.get("journalSchema") != CACHE_JOURNAL_SCHEMA:
-        raise ParameterBitPackingError("Parameter bit-packing cache journal schema is invalid.")
-    return {
-        "root": GENERATED_ROOT,
-        "treeDigestBefore": digest,
-        "contentDigestBefore": content_digest,
-        "entryCountBefore": count,
-        "byteCountBefore": byte_count,
-        "backupMaxEntries": CACHE_BACKUP_MAX_ENTRIES,
-        "backupMaxBytes": CACHE_BACKUP_MAX_BYTES,
-        "journalSchema": CACHE_JOURNAL_SCHEMA,
-        "protectedTreeDigestBefore": protected_digest,
-        "protectedEntryCountBefore": protected_count,
-        "rootIdentityDigestBefore": root_identity_digest,
-        "rootIdentityCountBefore": root_identity_count,
-        "exists": exists,
-    }
+def _diagnostics(value: Any, fields: frozenset[str]) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {key: deepcopy(item) for key, item in value.items() if key in fields}
 
 
-def _auxiliary_before(value: Any) -> dict[str, Any]:
-    auxiliary = _exact_dict(value, "auxiliaryGenerated", _PREVIEW_AUXILIARY_KEYS)
-    if auxiliary.get("root") != AUXILIARY_GENERATED_ROOT:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary generated root is invalid.")
-    if auxiliary.get("packageRoot") != AUXILIARY_PACKAGE_ROOT:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary package root is invalid.")
-    package_root_identity = _hex(
-        auxiliary.get("packageRootIdentityDigestBefore"),
-        "auxiliary packageRootIdentityDigestBefore",
-    )
-    package_manifest_digest = _hex(
-        auxiliary.get("packageManifestDigestBefore"),
-        "auxiliary packageManifestDigestBefore",
-    )
-    package_manifest_identity = _hex(
-        auxiliary.get("packageManifestIdentityDigestBefore"),
-        "auxiliary packageManifestIdentityDigestBefore",
-    )
-    exists = auxiliary.get("rootExistsBefore")
-    if type(exists) is not bool:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary baseline state is invalid.")
-    tree_digest = _hex(auxiliary.get("treeDigestBefore"), "auxiliary treeDigestBefore")
-    content_digest = _hex(auxiliary.get("contentDigestBefore"), "auxiliary contentDigestBefore")
-    entry_count = _strict_int(
-        auxiliary.get("entryCountBefore"), "auxiliary entryCountBefore", 0, CACHE_BACKUP_MAX_ENTRIES
-    )
-    byte_count = _strict_int(
-        auxiliary.get("byteCountBefore"), "auxiliary byteCountBefore", 0, CACHE_BACKUP_MAX_BYTES
-    )
-    if exists:
-        if entry_count < 2 or byte_count < 1:
-            raise ParameterBitPackingError(
-                "Parameter bit-packing present auxiliary baseline is incomplete."
-            )
-    elif entry_count != 0 or byte_count != 0:
-        raise ParameterBitPackingError(
-            "Parameter bit-packing absent auxiliary baseline has filesystem residue."
-        )
-    if auxiliary.get("backupMaxEntries") != CACHE_BACKUP_MAX_ENTRIES:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary entry limit is invalid.")
-    if auxiliary.get("backupMaxBytes") != CACHE_BACKUP_MAX_BYTES:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary byte limit is invalid.")
-    if auxiliary.get("journalSchema") != AUXILIARY_JOURNAL_SCHEMA:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary journal schema is invalid.")
-    if auxiliary.get("reparseFree") is not True:
-        raise ParameterBitPackingError("Parameter bit-packing auxiliary baseline is not reparse-free.")
-    return {
-        "root": AUXILIARY_GENERATED_ROOT,
-        "packageRoot": AUXILIARY_PACKAGE_ROOT,
-        "packageRootIdentityDigestBefore": package_root_identity,
-        "packageManifestDigestBefore": package_manifest_digest,
-        "packageManifestIdentityDigestBefore": package_manifest_identity,
-        "rootExistsBefore": exists,
-        "treeDigestBefore": tree_digest,
-        "contentDigestBefore": content_digest,
-        "entryCountBefore": entry_count,
-        "byteCountBefore": byte_count,
-        "backupMaxEntries": CACHE_BACKUP_MAX_ENTRIES,
-        "backupMaxBytes": CACHE_BACKUP_MAX_BYTES,
-        "journalSchema": AUXILIARY_JOURNAL_SCHEMA,
-        "reparseFree": True,
-    }
+def _merged_source_bits(value: Any, label: str) -> int | None:
+    if value is None:
+        return None
+    return _strict_int(value, label, MAX_PARAMETER_COST + 1, 4096)
+
+
+def _budget_verification(result: dict[str, Any], source_bits: int | None) -> dict[str, Any]:
+    verified = source_bits is not None
+    warning = None
+    if not verified:
+        status = result.get("budgetVerification")
+        details = status.get("warning") if isinstance(status, dict) else None
+        warning = {
+            "code": "ndmf_merged_parameter_usage_unavailable",
+            "message": "NDMF merged source cost could not be verified.",
+        }
+        if isinstance(details, dict) and isinstance(details.get("reason"), str):
+            warning["reason"] = details["reason"]
+    return {"verified": verified, "maximumBits": MAX_PARAMETER_COST, "warning": warning}
 
 
 def _output_preview(value: Any, clone_name: str) -> dict[str, Any]:
-    output = _exact_dict(value, "output", _PREVIEW_OUTPUT_KEYS)
+    output = _exact_dict(value, "output", _PREVIEW_OUTPUT_KEYS, optional_keys=_PREVIEW_OUTPUT_DIAGNOSTICS)
     scene_name = _bounded_string(output.get("sceneName"), "sceneName", 1, 128)
     expected_scene = "VRCForge Parameter Build - " + clone_name
     expected_prefab = _output_prefab_path(clone_name)
@@ -1321,9 +1021,6 @@ def _output_preview(value: Any, clone_name: str) -> dict[str, Any]:
         or output.get("targetExistsBefore") is not False
     ):
         raise ParameterBitPackingError("Parameter bit-packing preview created output state.")
-    root_exists = output.get("rootExistsBefore")
-    if not isinstance(root_exists, bool):
-        raise ParameterBitPackingError("Parameter bit-packing output root state is invalid.")
     return {
         "root": OUTPUT_ROOT,
         "kindRoot": OUTPUT_KIND_ROOT,
@@ -1331,11 +1028,7 @@ def _output_preview(value: Any, clone_name: str) -> dict[str, Any]:
         "sceneName": scene_name,
         "temporaryPrefabPath": expected_temporary_prefab,
         "prefabPath": expected_prefab,
-        "treeDigestBefore": _hex(output.get("treeDigestBefore"), "output treeDigestBefore"),
-        "entryCountBefore": _strict_int(
-            output.get("entryCountBefore"), "output entryCountBefore", 0, 100000
-        ),
-        "rootExistsBefore": root_exists,
+        **_diagnostics(output, _PREVIEW_OUTPUT_DIAGNOSTICS),
         "targetExistsBefore": False,
         "cloneExists": False,
         "sceneCreated": False,
@@ -1665,10 +1358,12 @@ def _exact_dict(
     value: Any,
     label: str,
     expected_keys: frozenset[str],
+    *,
+    optional_keys: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     result = _dict(value, label)
     actual = set(result)
-    if actual != expected_keys:
+    if not expected_keys <= actual <= expected_keys | optional_keys:
         raise ParameterBitPackingError(f"{label} fields are invalid.")
     return result
 

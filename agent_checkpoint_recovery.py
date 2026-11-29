@@ -898,6 +898,17 @@ class AgentCheckpointRecoveryService:
             self._ports.append_audit({"event": "checkpoint_archives_pruned", **summary})
         return summary
 
+    @staticmethod
+    def _project_visible_apply_recoveries(recoveries: list[dict[str, Any]], project_root: str) -> list[dict[str, Any]]:
+        # Old recovery rows have no project owner. Keep them discoverable
+        # without assigning them to the viewed project or changing restore scope.
+        expected = normalize_filesystem_path(project_root) if project_root else ""
+        return [
+            item for item in recoveries
+            if not (owner := str(item.get("projectRoot") or "").strip())
+            or normalize_filesystem_path(owner) == expected
+        ]
+
     def list_interrupted_apply_recoveries(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         include_resolved = bool(params.get("includeResolved") or params.get("include_resolved"))
@@ -905,11 +916,7 @@ class AgentCheckpointRecoveryService:
         project_filter = str(params.get("project_root") or params.get("projectRoot") or "").strip()
         recoveries = self._coalesced_apply_recoveries(include_resolved=include_resolved)
         if project_filter:
-            normalized = normalize_filesystem_path(project_filter)
-            recoveries = [
-                recovery for recovery in recoveries
-                if normalize_filesystem_path(str(recovery.get("projectRoot") or "")) == normalized
-            ]
+            recoveries = self._project_visible_apply_recoveries(recoveries, project_filter)
         active = [recovery for recovery in recoveries if self._recovery_is_unsettled(recovery)]
         total_count = len(recoveries)
         recoveries = recoveries[:limit]
@@ -1493,11 +1500,7 @@ class AgentCheckpointRecoveryService:
         recoveries = self._coalesced_apply_recoveries(include_resolved=include_resolved)
         project_scope = params.get("projectRoot")
         if project_scope is not None:
-            expected = normalize_filesystem_path(str(project_scope)) if project_scope else ""
-            recoveries = [
-                item for item in recoveries
-                if (normalize_filesystem_path(str(item["projectRoot"])) if item.get("projectRoot") else "") == expected
-            ]
+            recoveries = self._project_visible_apply_recoveries(recoveries, str(project_scope or "").strip())
         recovery_id = str(params.get("recoveryId") or params.get("recovery_id") or "").strip()
         if recovery_id:
             recoveries = [item for item in recoveries if str(item.get("id") or "") == recovery_id]

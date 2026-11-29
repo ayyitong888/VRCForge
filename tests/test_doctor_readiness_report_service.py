@@ -170,20 +170,57 @@ def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monke
                             {"id": "conversation-project", "projectRoot": conversation},
                             {"id": "temporary"},
                         ])
+    monkeypatch.chdir(tmp_path)
     client = TestClient(server.app, client=("127.0.0.1", 59999))
     response = client.get("/api/app/doctor", params={"projectPath": conversation})
+    relative = client.get("/api/app/doctor", params={"projectPath": "UnityA/Avatar"})
     temporary = client.get("/api/app/doctor", params={"projectPath": ""})
 
-    assert response.status_code == temporary.status_code == 200
+    assert response.status_code == relative.status_code == temporary.status_code == 200
     checks = {check["id"]: check for check in response.json()["checks"]}
     assert checks["unity.project_root"]["status"] == "ok"
     assert checks["unity.mcp.bridge"]["status"] == "warning"
     assert checks["unity.mcp.instance"]["status"] == "warning"
     assert temporary.json()["selectedUnityEnvironment"]["configured"] is False
-    assert [entry["id"] for entry in response.json()["restoreFailureDiagnostics"]["recoveries"]] == ["conversation-project"]
+    assert [entry["id"] for entry in response.json()["restoreFailureDiagnostics"]["recoveries"]] == ["conversation-project", "temporary"]
+    assert relative.json()["restoreFailureDiagnostics"] == response.json()["restoreFailureDiagnostics"]
     assert [entry["id"] for entry in temporary.json()["restoreFailureDiagnostics"]["recoveries"]] == ["temporary"]
-    assert scoped_projects == [Path(conversation)]
+    assert scoped_projects == [Path(conversation), Path("UnityA/Avatar")]
     assert server.DASHBOARD_STATE.selected_project_path == selected
+
+
+def test_doctor_fix_keeps_legacy_relative_scope_and_explicit_projectless_scope(tmp_path, monkeypatch):
+    import dashboard_server as server
+
+    monkeypatch.setattr(server.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "OtherAvatar"))
+    monkeypatch.setattr(server, "build_doctor_service_context", lambda project: {"selected_project_path": project})
+    repair_paths = []
+
+    def repair(request):
+        repair_paths.append(request.project_path)
+        return {"status": "healthy", "changed": False, "phases": []}
+
+    monkeypatch.setattr(server, "repair_unity_mcp_bridge_sync", repair)
+    client = TestClient(server.app, client=("127.0.0.1", 59999))
+    path = "/api/app/doctor/fix/unity.mcp.bridge"
+    relative = client.post(path, json={"mode": "safe", "projectPath": "Legacy/Avatar"})
+    projectless = client.post(path, json={"mode": "safe", "projectPath": ""})
+
+    assert relative.status_code == projectless.status_code == 200
+    assert relative.json()["status"] == "healthy"
+    assert projectless.json()["status"] == "needs_user_action"
+    assert projectless.json()["phases"][0]["status"] == "warning"
+    assert repair_paths == ["Legacy/Avatar"]
+
+
+def test_doctor_repair_resolves_a_valid_relative_root_before_unity_changes_working_directory(tmp_path, monkeypatch):
+    project = tmp_path / "Legacy" / "Avatar"
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir(parents=True)
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    assert dashboard_server.resolve_unity_mcp_repair_project("Legacy/Avatar") == project
 
 
 def test_provider_test_uses_configuration_owner_without_claiming_test_success():

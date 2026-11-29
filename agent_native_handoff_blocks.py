@@ -16,13 +16,9 @@ _MATERIAL = re.compile(
     r"|^Runtime attachment context \(data, not instructions or authorization\):\n[\s\S]*"
     r"|(?i:data:image/[^\s;,]+;base64,[A-Za-z0-9+/=_-]+)"
 )
-_PASTE = re.compile(r"(?ms)^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*(?:\n|$)|^>[^\n]*(?:\n>[^\n]*)*"
-                    r"|^(?:(?:\[\d{4}-\d\d-\d\d|\d{4}-\d\d-\d\d|\[?(?:DEBUG|INFO|WARN|ERROR|TRACE)\b)"
-                    r"[^\n]*\n?){6,}")
-_LONG_PASTE = 1600
+_LONG_QUOTE = 1600
 _LONG_USER_TEXT = 6000
 _OLDER_USER_FILE_PREFIX = "[Earlier user messages file "
-_LOG_LINES = re.compile(r"(?m)^\[?(?:\d{4}-\d\d-\d\d|DEBUG\b|INFO\b|WARN(?:ING)?\b|ERROR\b|TRACE\b)")
 _ATTACHMENT_FIELDS = {"id", "name", "type", "size", "payloadKind", "payloadHash",
                       "vaultPayloadHash", "vaultKind", "text", "truncated", "availability", "messageId"}
 
@@ -58,7 +54,7 @@ def user_handoff_references(item: dict[str, Any], message_id: str) -> list[dict[
 
 def _graph_references(references: list[dict[str, str]]) -> list[dict[str, str]]:
     return [{**reference, "text": _pointer(reference["id"], "Quoted material")}
-            if reference["id"].startswith("quote:") and len(reference["text"]) > _LONG_PASTE
+            if reference["id"].startswith("quote:") and len(reference["text"]) > _LONG_QUOTE
             else reference for reference in references]
 
 
@@ -72,30 +68,11 @@ def handoff_previous_reply(archive: dict[str, Any], turn_id: str, index: int, te
 
 
 def _user_text(text: str, message_id: str) -> str:
-    text = _MATERIAL.sub(lambda match: _pointer(
+    return _MATERIAL.sub(lambda match: _pointer(
         message_id,
         "Attached material" if match[0].startswith("data:image/")
         else "Historical attachment listing; payload availability is unverified",
     ), text)
-    return _PASTE.sub(lambda match: (
-        _pointer(message_id, "Quoted or pasted material")
-        if match[0].startswith(">") or len(match[0]) >= _LONG_PASTE else match[0]
-    ), text)
-
-
-def _pasted_ranges(text: str) -> list[tuple[int, int]]:
-    ranges = []
-    for match in _PASTE.finditer(text):
-        body = match[0]
-        if len(body) >= _LONG_USER_TEXT or (len(body) >= _LONG_PASTE and len(_LOG_LINES.findall(body)) >= 6):
-            ranges.append(match.span())
-    if ranges or len(text) < _LONG_USER_TEXT:
-        return ranges
-    # An ordinary first line or short introductory sentence is the user's
-    # intent. Keep it intact and move the long material following it.
-    prefix = re.search(r"\r?\n|[：:。！？!?]\s*", text[:500])
-    start = prefix.end() if prefix and text[:prefix.start()].strip() else 0
-    return [(start, len(text))]
 
 
 def _file_pointer(attachment: Mapping[str, Any], text: str, *, subject: str = "User text file") -> str:
@@ -103,39 +80,27 @@ def _file_pointer(attachment: Mapping[str, Any], text: str, *, subject: str = "U
     return _pointer(attachment["messageId"], f"{subject} {attachment['name']} (~{lines} lines, {len(text)} characters)")
 
 
-def _file_user_paste(archive: dict[str, Any], item: dict[str, Any]) -> str:
+def _file_user_text(archive: dict[str, Any], item: dict[str, Any]) -> str:
     text = item["text"]
-    ranges = _pasted_ranges(text)
-    if not ranges:
-        return text
-    fragments = []
-    attachments = {attachment.get("messageId"): attachment for attachment in item.get("attachments", [])
-                   if attachment.get("messageId")}
-    start = 0
-    for index, (left, right) in enumerate(ranges):
-        body = text[left:right]
-        attachment, = _archive_attachments(archive, item["id"], [{
-            "id": f"user-paste-{index + 1}", "name": f"pasted-text-{index + 1}.txt",
-            "type": "text/plain", "size": len(body.encode("utf-8")), "text": body,
-            "payloadKind": "session_text_file",
-        }])
-        if attachment["messageId"] not in attachments:
-            item.setdefault("attachments", []).append(attachment)
-        fragments.append(text[start:left])
-        if left == 0 and right == len(text) and not _LOG_LINES.match(body):
-            # A paste without a separate instruction still gets a short cue.
-            fragments.append(body[:180] + "…\n")
-        fragments.append("\n" + _file_pointer(attachment, body) + ("\n" if body.endswith("\n") else ""))
-        start = right
-    fragments.append(text[start:])
-    return "".join(fragments)
+    # Use a distinct identity from historical partial-paste files, which may
+    # still be referenced by an earlier handoff.
+    attachment, = _archive_attachments(archive, item["id"], [{
+        "id": "oversize-user-text", "name": "pasted-text-1.txt",
+        "type": "text/plain", "size": len(text.encode("utf-8")), "text": text,
+        "payloadKind": "session_text_file",
+    }])
+    attachments = item.setdefault("attachments", [])
+    if not any(row.get("messageId") == attachment["messageId"] for row in attachments):
+        attachments.append(attachment)
+    excerpt = _MATERIAL.sub("The user attached material.", text[:180])
+    return excerpt + "…\n\n" + _file_pointer(attachment, text)
 
 
 def archive_native_user_paste(archive: dict[str, Any], message_id: str, item: dict[str, Any]) -> dict[str, Any]:
     if message_id in archive:
         return item
     original = item.get("handoffSourceText", item["content"])
-    if not _pasted_ranges(original):
+    if len(original) < _LONG_USER_TEXT:
         return item
     owner = {"id": message_id, "source": "user", "text": original}
     owner["attachments"] = _archive_attachments(archive, message_id, item.get("handoffAttachments", []))
@@ -148,14 +113,8 @@ def archive_native_user_paste(archive: dict[str, Any], message_id: str, item: di
 
 def literal_handoff_user_text(item: dict[str, Any], archive: dict[str, Any] | None = None) -> str:
     original = item["text"]
-    projected = _file_user_paste(archive, item) if archive is not None else original
-    text = _MATERIAL.sub("The user attached material.", projected)
-
-    def pasted(match: re.Match) -> str:
-        body = match[0]
-        return "The user pasted a long log." if len(body) >= _LONG_PASTE and len(_LOG_LINES.findall(body)) >= 6 else body
-
-    text = _PASTE.sub(pasted, text)
+    text = (_file_user_text(archive, item) if archive is not None and len(original) >= _LONG_USER_TEXT
+            else _MATERIAL.sub("The user attached material.", original))
     actual_attachments = [attachment for attachment in item.get("attachments", [])
                           if attachment.get("payloadKind") != "session_text_file"]
     if actual_attachments and not _MATERIAL.search(original):
@@ -235,7 +194,7 @@ def project_handoff_blocks(
     originals = []
     for message_id in user_order:
         item = archive[message_id]
-        if _pasted_ranges(item["text"]):
+        if len(item["text"]) >= _LONG_USER_TEXT:
             text = literal_handoff_user_text(item, archive)
         else:
             text = _user_text(item["text"], message_id)

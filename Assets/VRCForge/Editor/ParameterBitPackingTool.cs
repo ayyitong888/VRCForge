@@ -218,6 +218,7 @@ namespace VRCForge.Editor
 
                 operationStage = "source_capture";
                 beforeSource = CaptureSource(sourceScenePath, sourceAvatarPath);
+                var budgetVerification = BuildBudgetVerification(beforeSource.CostBits, beforeSource.MergedUsage.unavailableReason);
                 operationStage = "capability_capture";
                 var capability = CaptureCapability();
                 operationStage = "generated_tree_capture";
@@ -261,7 +262,8 @@ namespace VRCForge.Editor
                             beforeRoots,
                             outputPreview,
                             preferences,
-                            previewDigest
+                            previewDigest,
+                            budgetVerification
                         )
                     );
                 }
@@ -316,7 +318,7 @@ namespace VRCForge.Editor
                     auxiliaryTransaction.ObserveMutation();
 
                     operationStage = "source_verification";
-                    var afterSource = CaptureSource(sourceScenePath, sourceAvatarPath);
+                    var afterSource = CaptureSource(sourceScenePath, sourceAvatarPath, beforeSource);
                     Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed during clone preprocessing.");
                     Require(afterSource.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest, "The source asset set changed during clone preprocessing.");
                     Require(afterSource.SourceDirty == beforeSource.SourceDirty && afterSource.ReferencedAssetsDirty == beforeSource.ReferencedAssetsDirty, "The source avatar became dirty during clone preprocessing.");
@@ -348,7 +350,7 @@ namespace VRCForge.Editor
                         AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
                         auxiliaryTransaction.ObserveMutation();
                         operationStage = "output_null_layer_mask_restore_source_readback";
-                        var normalizedSource = CaptureSource(sourceScenePath, sourceAvatarPath);
+                        var normalizedSource = CaptureSource(sourceScenePath, sourceAvatarPath, beforeSource);
                         Require(
                             normalizedSource.SourceStateDigest == beforeSource.SourceStateDigest
                                 && normalizedSource.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest
@@ -371,9 +373,7 @@ namespace VRCForge.Editor
                     operationStage = "output_parameter_verification";
                     var compressedNames = VerifyOutputParameters(beforeSource, outputState);
                     operationStage = "output_budget_verification";
-                    Require(outputState.CostBits <= VRCExpressionParameters.MAX_PARAMETER_COST,
-                        "The output clone remains above the synchronized parameter budget.");
-                    Require(outputState.CostBits < beforeSource.CostBits, "The output clone did not reduce synchronized parameter cost.");
+                    VerifyOutputBudget(beforeSource.CostBits, outputState.CostBits);
                     Require(compressedNames.Count > 0, "The output clone did not compress an approved parameter.");
                     operationStage = "output_behavior_capture";
                     var cloneEvidence = ParameterBitPackingEvidence.Capture(
@@ -532,7 +532,7 @@ namespace VRCForge.Editor
                         beforeRoots,
                         verifyOutputTree: false,
                         verifyAuxiliaryIdentity: false);
-                    afterSource = CaptureSource(sourceScenePath, sourceAvatarPath);
+                    afterSource = CaptureSource(sourceScenePath, sourceAvatarPath, beforeSource);
                     Require(afterSource.SourceStateDigest == beforeSource.SourceStateDigest, "The source avatar changed before final readback.");
                     var afterPreferences = CapturePreferences();
 
@@ -616,6 +616,7 @@ namespace VRCForge.Editor
                                 localAppDataAccessed = false
                             },
                             behaviorProof = behaviorProof.ToPayload(),
+                            budgetVerification,
                             costBeforeBits = beforeSource.CostBits,
                             costAfterBits = outputState.CostBits,
                             compressedParameterNames = compressedNames,
@@ -853,7 +854,8 @@ namespace VRCForge.Editor
             RootIdentitySnapshot roots,
             OutputPreview output,
             PreferenceSnapshot preferences,
-            string previewDigest)
+            string previewDigest,
+            object budgetVerification)
         {
             return new
             {
@@ -868,6 +870,7 @@ namespace VRCForge.Editor
                 mutationCount = 0,
                 projectPath = CurrentProjectPath(),
                 source = source.ToPayload(),
+                budgetVerification,
                 capability = capability.ToPayload(),
                 generated = new
                 {
@@ -978,7 +981,7 @@ namespace VRCForge.Editor
             var expectedOutputPrefabPath = (request["expectedOutputPrefabPath"]?.ToString() ?? string.Empty).Trim();
             if (!string.IsNullOrEmpty(expectedOutputPrefabPath) && expectedOutputPrefabPath != output.PrefabPath)
                 throw new VRCForgeTargetChangedException("The output prefab path changed before execution.");
-            if (request["expectedSourceCostBits"] != null && request["expectedSourceCostBits"].Type != JTokenType.Null
+            if (source.CostBits.HasValue && request["expectedSourceCostBits"] != null && request["expectedSourceCostBits"].Type != JTokenType.Null
                 && ReadExpectedInt(request, "expectedSourceCostBits") != source.CostBits)
                 throw new VRCForgeTargetChangedException("The source parameter cost changed before execution.");
             if (request["expectedParameterCount"] != null && request["expectedParameterCount"].Type != JTokenType.Null
@@ -986,7 +989,33 @@ namespace VRCForge.Editor
                 throw new VRCForgeTargetChangedException("The source parameter count changed before execution.");
         }
 
-        private static SourceSnapshot CaptureSource(string scenePath, string objectPath)
+        private static object BuildBudgetVerification(int? sourceCostBits, string unavailableReason)
+        {
+            if (sourceCostBits.HasValue)
+                Require(sourceCostBits.Value > VRCExpressionParameters.MAX_PARAMETER_COST,
+                    "The source avatar is already within the synchronized parameter budget.");
+            return new
+            {
+                verified = sourceCostBits.HasValue,
+                maximumBits = VRCExpressionParameters.MAX_PARAMETER_COST,
+                warning = sourceCostBits.HasValue ? null : new
+                {
+                    code = "ndmf_merged_parameter_usage_unavailable",
+                    message = "NDMF merged source cost could not be verified.",
+                    reason = unavailableReason
+                }
+            };
+        }
+
+        private static void VerifyOutputBudget(int? sourceBits, int outputBits)
+        {
+            Require(outputBits <= VRCExpressionParameters.MAX_PARAMETER_COST,
+                "The output clone remains above the synchronized parameter budget.");
+            if (sourceBits.HasValue)
+                Require(outputBits < sourceBits.Value, "The output clone did not reduce synchronized parameter cost.");
+        }
+
+        private static SourceSnapshot CaptureSource(string scenePath, string objectPath, SourceSnapshot baseline = null)
         {
             var scene = SceneManager.GetSceneByPath(scenePath);
             Require(scene.IsValid() && scene.isLoaded, "The source scene is not loaded.");
@@ -1006,11 +1035,12 @@ namespace VRCForge.Editor
             var menuUsage = CaptureMenuUsage(descriptor.expressionsMenu);
             var parameterState = CaptureParameterState(parameters, menuUsage);
             var mergedUsage = NdmfParameterUsageBridge.Inspect(avatar);
-            Require(mergedUsage.available,
-                "The NDMF synchronized parameter budget is unavailable: " + mergedUsage.unavailableReason);
-            var costBits = mergedUsage.totalBitUsage;
-            Require(costBits > VRCExpressionParameters.MAX_PARAMETER_COST,
-                "The source avatar is already within the synchronized parameter budget.");
+            int? measuredCost = mergedUsage.available ? mergedUsage.totalBitUsage : (int?)null;
+            if (baseline != null && baseline.CostBits.HasValue && measuredCost.HasValue)
+                Require(baseline.CostBits.Value == measuredCost.Value, "The source merged parameter cost changed during the build.");
+            // Keep the same budget input across readbacks so a temporarily unavailable
+            // introspection cannot look like a change to the source assets.
+            var digestCost = baseline != null ? baseline.CostBits : measuredCost;
             Require(parameterState.SafeCandidateNames.Count > 0, "The source avatar has no safe boolean toggle candidates.");
             Require(!parameterState.HasUnsafeCompressibleCandidate, "A dangerous parameter is exposed to the package compressor.");
 
@@ -1033,7 +1063,7 @@ namespace VRCForge.Editor
                 hierarchyDigest,
                 assetSetDigest,
                 parameterState.StateDigest,
-                Frame(costBits),
+                Frame(digestCost),
                 controllerDigest,
                 menuDigest,
                 behaviorEvidence.ReceiptDigest
@@ -1571,7 +1601,8 @@ namespace VRCForge.Editor
                 }
             }
             var descriptorNames = new HashSet<string>(before.Parameters.Select(row => row.Name), StringComparer.Ordinal);
-            foreach (var parameter in source.MergedUsage.parameterNames.Where(row => row.bitUsage > 0 && !descriptorNames.Contains(row.name)))
+            foreach (var parameter in source.MergedUsage.parameterNames.Where(row => source.MergedUsage.available
+                         && row.bitUsage > 0 && !descriptorNames.Contains(row.name)))
             {
                 Require(afterByName.TryGetValue(parameter.name, out var output)
                         && output.NetworkSynced && output.Type == parameter.parameterType,
@@ -2795,7 +2826,7 @@ namespace VRCForge.Editor
                 }
                 if (beforeSource != null)
                 {
-                    var sourceAfter = CaptureSource(beforeSource.ScenePath, beforeSource.ObjectPath);
+                    var sourceAfter = CaptureSource(beforeSource.ScenePath, beforeSource.ObjectPath, beforeSource);
                     Require(sourceAfter.SourceStateDigest == beforeSource.SourceStateDigest
                             && sourceAfter.SourceAssetSetDigest == beforeSource.SourceAssetSetDigest,
                         "The source avatar differs after cleanup.");
@@ -3021,7 +3052,7 @@ namespace VRCForge.Editor
         private static string ComputeApplyReceiptDigest(
             string projectPath,
             string previewDigest,
-            int costBeforeBits,
+            int? costBeforeBits,
             int costAfterBits,
             List<string> compressedNames,
             List<string> safeNames,
@@ -3700,7 +3731,7 @@ namespace VRCForge.Editor
             internal List<string> SourceAssetFilePaths;
             internal ParameterState ParameterState;
             internal NdmfParameterUsageSnapshot MergedUsage;
-            internal int CostBits => MergedUsage.totalBitUsage;
+            internal int? CostBits => MergedUsage.available ? MergedUsage.totalBitUsage : (int?)null;
             internal string ControllerStateDigest;
             internal string MenuStateDigest;
             internal ParameterBehaviorEvidence BehaviorEvidence;

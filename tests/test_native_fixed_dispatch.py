@@ -74,25 +74,36 @@ def test_dispatch_uses_current_loaded_scope_and_rejects_direct_dynamic_call():
     assert planner._native_action_payload(call("raw", "read_one", {"path": "x"}), loaded)[1]
 
 
-@pytest.mark.parametrize("path,code", [
-    (r"E:\new_avatar", "invalid_windows_path"),
-    (r"E:\trial", "invalid_windows_path"),
-    (r"E:\rig", "invalid_windows_path"),
-    (r"E:\u0061", "invalid_windows_path"),
-    (r"E:\fixture\projects\internal test", "invalid_json"),
-])
-def test_dispatch_rejects_underescaped_windows_path_before_routing(path, code):
+def test_dispatch_rejects_invalid_json_before_routing():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     _, tools = build(planner, blocks=("core", "fixture/read"))
     receipt = dispatch("read_one", {})
     receipt["tool_calls"][0]["function"]["arguments"] = (
-        '{"tool":"read_one","arguments":{"path":"' + path + '"}}'
+        r'{"tool":"read_one","arguments":{"path":"D:\scratch"}}'
     )
     payload, rejection = planner._native_action_payload(receipt, tools)
     assert payload is None
-    assert rejection["issues"][0]["code"] == code
-    if code == "invalid_windows_path":
-        assert rejection["issues"][0]["path"] == "path"
+    assert rejection["issues"][0]["code"] == "invalid_json"
+
+
+@pytest.mark.parametrize("value", ["D:relative.txt", "D:line one\nline two\tindent"])
+def test_dispatch_leaves_path_like_arguments_to_the_tool(value):
+    planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
+    _, tools = build(planner, blocks=("core", "fixture/read"))
+    fields = {"path": value, "text": "Keep D:literal as written"}
+    payload, rejection = planner._native_action_payload(dispatch("read_one", fields), tools)
+    assert rejection is None
+    assert payload["skill_params"] == fields
+
+
+def test_shell_action_preserves_drive_relative_working_directory_and_command():
+    planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
+    _, tools = build(planner, layer="execution")
+    shell = {"action": "shell", "shell_command": "Write-Output 'D:relative';\nWrite-Output 'second line'",
+             "shell_params": {"cwd": "D:relative"}}
+    payload, rejection = planner._native_action_payload(call("shell", "vrcforge_runtime_action", shell), tools)
+    assert rejection is None
+    assert payload == shell
 
 
 @pytest.mark.parametrize("path", [r"E:\new_avatar", r"E:\trial", r"E:\rig",

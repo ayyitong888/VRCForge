@@ -49,7 +49,7 @@ def test_direct_narrative_compactor_keeps_oversize_source_in_its_existing_recove
     assert result["recovery"]["sourceEntries"][int(index)]["text"] == raw
 
 
-def test_long_native_paste_preserves_the_question_and_only_sends_the_file_reference(tmp_path):
+def test_oversized_native_input_preserves_a_fixed_excerpt_and_the_full_file(tmp_path):
     question = "请根据日志判断哪个组件没有启动。"
     log = "".join(f"ERROR event {index} 原始故障细节\r\n" for index in range(4200))
     message = question + "\r\n" + log
@@ -62,12 +62,13 @@ def test_long_native_paste_preserves_the_question_and_only_sends_the_file_refere
     assert turn.compaction["afterTokens"] < turn.compaction["triggerTokens"]
     quotes = [quote for prompt in compactor.prompts for quote in _quotes(prompt) if question in quote]
     assert len(quotes) == 1 and "pasted-text-1.txt" in quotes[0]
-    assert "ERROR event 1 " not in "".join(compactor.prompts)
+    assert quotes[0].startswith(message[:180] + "…")
+    assert "ERROR event 20 " not in "".join(compactor.prompts)
     saved = turn.snapshot()
     model_history = native_model_history(saved["messages"], handoff_snapshot=saved)
     assert any(row["content"] == MODEL_HANDOFF_PREFIX + question for row in model_history)
     assert any("pasted-text-1.txt" in row["content"] for row in model_history)
-    assert log.encode("utf-8") in [entry.read_bytes() for entry in store.directory.glob("*.attachments/*.txt")]
+    assert message.encode("utf-8") in [entry.read_bytes() for entry in store.directory.glob("*.attachments/*.txt")]
 
 
 def test_paste_reference_and_direct_image_stay_on_the_same_active_user_message(tmp_path):

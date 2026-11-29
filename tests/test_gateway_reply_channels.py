@@ -7,6 +7,8 @@ import pytest
 import dashboard_server
 from agent_gateway import AgentGatewayError
 from agent_runtime_event_projection import project_runtime_turn_event
+from parameter_bit_packing import APPROVAL_SCHEMA, RESULT_SCHEMA
+from runtime_planner_service import RuntimePlannerService
 from tests.test_native_approval_success import _project
 from tests.test_native_permission_modes import _set_mode
 from tests.test_native_runtime_gateway import call, run, setup_gateway
@@ -15,6 +17,22 @@ from tests.test_native_runtime_gateway import call, run, setup_gateway
 START = "vrcforge_start_runtime_observation"
 POLL = "vrcforge_get_runtime_observation"
 REPORT = "已完成。\n\nGesture Manager 3.9.9 运行时采样 8 帧，衣柜恢复原装，已保存场景。\n"
+
+
+@pytest.mark.parametrize("carrier, schema", [("preview", APPROVAL_SCHEMA), ("structuredContent", RESULT_SCHEMA)])
+def test_ndmf_unavailable_budget_warning_remains_in_the_model_tool_channel(carrier, schema):
+    warning = {"code": "ndmf_merged_parameter_usage_unavailable", "message": "NDMF source cost is unknown."}
+    budget = {"verified": False, "maximumBits": 256, "warning": warning}
+    result = {"ok": True, carrier: {"schema": schema, "budgetVerification": budget, "details": "x" * 60_000}}
+    step = {"kind": "skill" if carrier == "preview" else "write", "status": "executed",
+            "tool": "vrcforge_preview_parameter_bit_packing" if carrier == "preview" else "vrcforge_unity_mcp_write",
+            "result": result, "outcome": {"status": "ok"}}
+
+    planner = RuntimePlannerService(catalog=None, desktop=None)
+    projected = planner.native_result_observation(step)
+    assert projected["budgetVerification"] == budget
+    assert "budgetVerification=" not in projected["observation"]
+    assert "reply" not in projected
 
 
 @pytest.mark.parametrize("verified", [True, False])
