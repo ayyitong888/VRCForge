@@ -453,30 +453,34 @@ class TelegramBotHost:
         if kind == "waiting_approval":
             return False
         truncation_notice = None
+        turn_notices = []
         if kind == "turn_returned":
             result = event.get("result")
             text = None
             if isinstance(result, Mapping):
                 plan = result.get("plan")
-                # Native turns carry user-facing text in plan; simple ports
-                # also return top-level reply/message.
-                candidates = []
                 if isinstance(plan, Mapping):
-                    candidates.extend((plan.get("reply"), plan.get("summary")))
+                    text = plan.get("reply")
+                    for channel in ("businessStatus", "hardError"):
+                        notice = plan.get(channel)
+                        if isinstance(notice, Mapping) and isinstance(notice.get("message"), str) and notice["message"]:
+                            turn_notices.append((channel, notice["message"]))
                     truncation = plan.get("outputTruncation")
                     if isinstance(truncation, Mapping) and truncation.get("reason") == OUTPUT_LIMIT_EXHAUSTED:
                         extensions = truncation.get("extensions")
                         if type(extensions) is int and extensions > 0:
                             truncation_notice = f"输出长度上限：已续写 {extensions} 次，回复仍被截断，本轮已停止。"
-                candidates.extend((result.get("reply"), result.get("message")))
-                text = next((value for value in candidates if isinstance(value, str) and value.strip()), None)
+                else:
+                    text = result.get("reply") or result.get("message")
+                if not isinstance(text, str) or not text.strip():
+                    text = None
         elif kind == "steer_accepted":
             text = "Steer accepted."
         elif kind == "turn_failed":
             text = "Turn failed (turn_failed)."
         else:
             return False
-        if not text and not truncation_notice:
+        if not text and not truncation_notice and not turn_notices:
             return False
         route = metadata.get("route")
         # The binding can change while this turn runs. Keep its original label
@@ -500,6 +504,9 @@ class TelegramBotHost:
         if text:
             for index, chunk in enumerate(split_telegram_text(source_label + text)):
                 self.store.enqueue_outbox(f"{event_id}:{index}", {**payload, "text": chunk})
+        for channel, notice in turn_notices:
+            for index, chunk in enumerate(split_telegram_text(source_label + notice)):
+                self.store.enqueue_outbox(f"{event_id}:{channel}:{index}", {**payload, "text": chunk})
         if truncation_notice:
             self.store.enqueue_outbox(f"{event_id}:output-truncation",
                 {**payload, "text": truncation_notice if text else source_label + truncation_notice})

@@ -1121,13 +1121,14 @@ def _is_valid_chat_timeline_event(value: Any) -> bool:
     if kind not in ("phase", "planner", "tool_call", "tool_result", "file_edit", "command", "subagent", "assistant", "context_compaction"):
         return False
     payload = value.get("payload")
-    limits = {"label": 160, "summary": 32_000 if kind == "assistant" else 1000,
+    limits = {"label": 160, "summary": None if kind == "assistant" else 1000,
               "status": 80, "tool": 160, "phase": 80, "actionId": 96, "messageId": 180, "subagentStatus": 40}
     if kind == "subagent":
         limits["dispatchBatchId"] = 24
     if not isinstance(payload, dict) or any(key not in limits for key in payload):
         return False
-    if any(not isinstance(text, str) or len(text) > limits[key] for key, text in payload.items()):
+    if any(not isinstance(text, str) or (limits[key] is not None and len(text) > limits[key])
+           for key, text in payload.items()):
         return False
     return "subagentStatus" not in payload or payload["subagentStatus"] in ("created", "started", "completed", "failed")
 
@@ -1513,12 +1514,12 @@ def _is_valid_agent_response(value: Any) -> bool:
         return False
     if "publicMessages" in plan:
         messages = plan["publicMessages"]
-        if not isinstance(messages, list) or len(messages) > 256:
+        if not isinstance(messages, list):
             return False
         for message in messages:
             if (not isinstance(message, dict) or set(message) - {"id", "text", "phase"}
                     or not isinstance(message.get("id"), str) or not 0 < len(message["id"]) <= 180
-                    or not isinstance(message.get("text"), str) or len(message["text"]) > 32_000
+                    or not isinstance(message.get("text"), str)
                     or ("phase" in message and message["phase"] not in {"commentary", "final_answer"})):
                 return False
     if "choices" in plan and not _is_valid_string_choices(plan.get("choices")):

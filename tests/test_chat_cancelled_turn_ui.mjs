@@ -52,7 +52,9 @@ const fixtures = [
       event("accepted", 3, "assistant", { summary: "The original file is valid.", phase: "final_answer", status: "done" }), marker],
   }), tools: true, final: "The original file is valid." },
   { name: "partial-reply", item: variant("partial-reply", {
-    plan: { ...base.response.plan, reply: "I checked the first renderer before stopping." },
+    plan: { ...base.response.plan, publicMessages: [
+      { id: "streamed-partial", phase: "final_answer", text: "I checked the first renderer before stopping." },
+    ] },
   }), final: "I checked the first renderer before stopping." },
   { name: "gateway-partial-reply", item: variant("gateway-partial-reply", {
     plan: { ...base.response.plan, reply: "I checked the first renderer before stopping." },

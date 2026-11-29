@@ -64,7 +64,7 @@ def _approve_restore_failure(gateway, initial):
     return gateway.resume_runtime_task_after_approval(approval, applied)
 
 
-def test_single_restore_failure_plan_overrides_first_plan_and_stops(tmp_path):
+def test_single_restore_failure_reports_separate_status_and_stops(tmp_path):
     gateway, model, invoked = _restore_failure_gateway(tmp_path, [
         call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
         call("restore", "vrcforge_restore_checkpoint", {"checkpointId": "cp", "preview": False}),
@@ -78,7 +78,10 @@ def test_single_restore_failure_plan_overrides_first_plan_and_stops(tmp_path):
     assert result["plan"]["nextStep"] == "tool_failed"
     assert result["plan"]["restoreFailureTurnStop"] is True
     assert result["plan"]["failureSummary"] == "恢复失败：Unity 重载未完成，已停止当前回合。"
-    assert result["plan"]["summary"] == result["plan"]["failureSummary"]
+    assert result["plan"]["businessStatus"] == {
+        "code": "restore_failure_turn_stop", "message": result["plan"]["failureSummary"],
+    }
+    assert not result["plan"].get("reply")
     assert result["plan"]["restoreFailure"]["error"] == "raw machine restore rejection"
     assert result["plan"]["restoreFailure"]["mutationStarted"] is True
     assert (tmp_path / "UnityProject/Assets/RecoveryProbe.txt").read_text(encoding="utf-8") == "restored on disk"
@@ -151,11 +154,9 @@ def test_restore_failure_cancels_every_remaining_native_call(tmp_path):
     assert json.loads(later_read_2["content"])["status"] == "not_executed"
 
 
-def test_bare_error_text_never_becomes_the_reply():
-    """Without a curated failureSummary, the reply is a controlled sentence and
-    the raw machine error stays in the data record, keyed by errorCode."""
+def test_bare_error_text_stays_out_of_model_reply_and_restore_status():
     plan = restore_failure_terminal_plan(
-        {"nextStep": "tool_failed"},
+        {"nextStep": "tool_failed", "reply": "I sent the checkpoint restore request."},
         "vrcforge_restore_checkpoint",
         {
             "ok": False,
@@ -166,16 +167,18 @@ def test_bare_error_text_never_becomes_the_reply():
         },
     )
     assert plan is not None
-    assert "secret machine rejection" not in plan["reply"]
-    assert "token.json" not in plan["reply"]
-    assert plan["reply"] == "Checkpoint restore failed. The project state was not changed; recovery remains required."
+    assert plan["reply"] == "I sent the checkpoint restore request."
+    assert plan["businessStatus"] == {
+        "code": "restore_failure_turn_stop",
+        "message": "Checkpoint restore failed. The project state was not changed; recovery remains required.",
+    }
     assert plan["errorCode"] == "checkpoint_restore_failed"
     assert plan["plannerFailure"]["code"] == "checkpoint_restore_failed"
     assert plan["plannerFailure"]["retryable"] is False
     assert plan["restoreFailure"]["error"] == "secret machine rejection C:/Users/x/token.json"
 
 
-def test_manual_approval_continuation_adds_plain_summary_preserves_raw_failure():
+def test_manual_approval_continuation_adds_status_and_preserves_raw_failure():
     prepared = prepare_approval_task_continuation(
         {
             "id": "approval-restore",
@@ -207,9 +210,11 @@ def test_manual_approval_continuation_adds_plain_summary_preserves_raw_failure()
     continuation = prepared["taskContinuation"]
     plan = continuation["terminalPlan"]
     observation = continuation["plannerObservation"]["result"]
-    assert plan["summary"] == "恢复失败：当前回合已停止。"
-    assert plan["reply"] == plan["summary"]
-    assert plan["failureSummary"] == plan["summary"]
+    assert plan["businessStatus"] == {
+        "code": "restore_failure_turn_stop", "message": "恢复失败：当前回合已停止。",
+    }
+    assert "reply" not in plan and "summary" not in plan
+    assert plan["failureSummary"] == plan["businessStatus"]["message"]
     assert observation["error"] == "raw machine rejection"
     assert observation["currentStateDigest"] == "e" * 64
     assert observation["turnControl"] == {"stopCurrentTurn": True, "automaticRetry": False}

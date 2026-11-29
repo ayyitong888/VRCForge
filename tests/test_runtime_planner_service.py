@@ -953,7 +953,7 @@ def test_provider_retries_only_pre_response_connection_failures() -> None:
     assert result["plannerFailure"]["retryDecision"] == "NO_MORE_RETRY"
     assert model.calls == 1
 
-    cancellable = RuntimeError("temporary connection")
+    cancellable = ConnectionError("temporary connection")
     cancellable.stream_started = False
     model = RetrySequenceModel([cancellable], PlannerModelResult('{"action":"reply","reply":"ok"}'))
     waits: list[float] = []
@@ -3127,7 +3127,7 @@ def test_llm_shell_plan_preserves_bounded_process_options_and_documents_them() -
 def test_post_tool_provider_failure_preserves_result_context_without_fake_disconnect() -> None:
     model = FakeModel(
         PlannerModelResult('{"action":"reply","reply":"unused"}'),
-        error=RuntimeError("upstream stream ended token=secret"),
+        error=ConnectionError("upstream stream ended token=secret"),
     )
     planner = service(model=model)
 
@@ -3149,14 +3149,15 @@ def test_post_tool_provider_failure_preserves_result_context_without_fake_discon
         "phase": "post_tool",
         "retryable": True,
         "providerError": {
-            "type": "RuntimeError",
+            "type": "ConnectionError",
             "message": "upstream stream ended token=<redacted>",
         },
     }
     assert plan["providerConnected"] is True
     assert plan["nextStep"] == "planner_failed"
-    assert "结果也已保留" in str(plan["reply"])
-    assert "没配置" not in str(plan["reply"])
+    assert plan["reply"] == ""
+    assert "结果也已保留" in plan["hardError"]["message"]
+    assert "没配置" not in plan["hardError"]["message"]
     assert "secret" not in str(plan)
 
 
@@ -3164,7 +3165,7 @@ def test_bootstrap_observation_does_not_mislabel_first_provider_failure_as_post_
     planner = service(
         model=FakeModel(
             PlannerModelResult('{"action":"reply","reply":"unused"}'),
-            error=RuntimeError("upstream connection failed"),
+            error=ConnectionError("upstream connection failed"),
         )
     )
 
@@ -3635,8 +3636,9 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
         and item.func.id == "getattr"
     ]
     assert sorted(metadata_accesses) == sorted([
-        "getattr(exc, '__dict__', {})",
         "getattr(exc, 'body', None)",
+        "getattr(exc, 'body', None)",
+        "getattr(exc, 'code', None)",
         "getattr(exc, 'headers', None)",
         "getattr(exc, 'no_more_retry', False)",
         "getattr(exc, 'provider_usage', None)",
@@ -3646,6 +3648,7 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
         "getattr(exc, 'response', None)",
         "getattr(exc, 'status_code', None)",
         "getattr(exc, 'stream_started', None)",
+        "getattr(exc, 'stream_error_code', None)",
         "getattr(getattr(exc, 'response', None), 'status_code', None)",
         "getattr(native_turn, 'persist_scan_result_policy', None)",
         "getattr(native_turn, 'provider_turn_state', None)",
@@ -3654,7 +3657,6 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
         "getattr(provider_exc, 'provider_usage', None)",
         "getattr(response, 'body', None)",
         "getattr(response, 'headers', None)",
-        "getattr(response, 'status_code', None)",
         "getattr(self, '_catalog', None)",
         "getattr(self._turn, 'refresh_request', None)",
     ])

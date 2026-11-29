@@ -63,7 +63,8 @@ def test_shell_runtime_turn_projection_is_bounded_and_drops_internal_state() -> 
             "result": {"stdout": "private raw output"},
             "plan": {
                 "summary": "finished",
-                "reply": "done" * 3000,
+                "reply": "done" * 9000 + "\n",
+                "publicMessages": [{"id": "final", "phase": "final_answer", "text": "done" * 9000 + "\n"}],
                 "planner": "runtime",
                 "nextStep": "done",
                 "taskCompletion": {
@@ -77,7 +78,8 @@ def test_shell_runtime_turn_projection_is_bounded_and_drops_internal_state() -> 
 
     assert projected is not None
     assert projected["sessionId"] == "owner-session"
-    assert len(projected["plan"]["reply"]) == 6000
+    assert projected["plan"]["reply"] == "done" * 9000 + "\n"
+    assert projected["plan"]["publicMessages"][0]["text"] == projected["plan"]["reply"]
     assert projected["plan"]["taskCompletion"]["evidenceActionIds"] == [
         "action-1",
         "action-2",

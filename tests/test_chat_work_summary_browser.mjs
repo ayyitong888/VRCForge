@@ -51,7 +51,7 @@ const legacy=questionAnswerItem(questionReceipt,'Skipped');
 const normal=questionAnswerItem({...questionReceipt,selectedOptionId:'custom'},'Keep the navy outfit.',[
   {id:'avatar-review',type:'image/png',name:'review.png',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j05kAAAAASUVORK5CYII='},
 ]);
-const withPlannerStep={id:'planner-step',type:'agent',response:{plan:{nextStep:'failed',reply:'Choose a project to continue.'},steps:[{kind:'planner',status:'failed',summary:'Internal planner output'}]}};
+const withPlannerStep={id:'planner-step',type:'agent',response:{plan:{nextStep:'failed',reply:'Legacy unproven text.',businessStatus:{code:'project_not_selected',message:'Choose a project to continue.'}},steps:[{kind:'planner',status:'failed',summary:'Internal planner output'}]}};
 const transitionTimeline=[e('transition-call',0,'tool_call',{actionId:'transition-action',tool:'vrcforge_read_text_file',status:'started'}),e('transition-result',1,'tool_result',{actionId:'transition-action',tool:'vrcforge_read_text_file',status:'ok'})];
 function RunningToTerminal(){const [terminal,setTerminal]=useState(false); const current=terminal
   ? {id:'transition',type:'agent',response:{clientTurnId:'transition-turn',status:'completed',plan:{nextStep:'done',reply:'The live inspection finished.'},timeline:[...transitionTimeline,e('transition-final',2,'assistant',{summary:'The live inspection finished.',phase:'final_answer',status:'done'})]}}
@@ -175,6 +175,7 @@ try {
   await recovered.locator('[data-agent-turn-process-title]').waitFor();
   assert.equal((await page.locator('#question-interrupted').innerText()).trim(), 'Your answer was saved. Send a message to continue the task.');
   assert.equal((await page.locator('#planner-step').innerText()).trim(), 'Choose a project to continue.');
+  assert.equal(await page.locator('#planner-step [data-chat-quote-content]').count(), 0);
   assert.equal(await recovered.locator('[data-agent-turn-process-title]').innerText(), 'Elapsed 3 min 10s', 'restored timeline keeps its known elapsed duration in the process heading');
   assert.equal(await page.locator('#duration-59m59s [data-agent-turn-process-title]').innerText(), 'Elapsed 59 min 59s', 'sub-hour duration keeps minutes and seconds');
   assert.equal(await page.locator('#duration-1h [data-agent-turn-process-title]').innerText(), 'Elapsed 1h 0min', 'one-hour duration switches to hours and minutes');

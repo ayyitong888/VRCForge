@@ -19,13 +19,13 @@ import {
   mergeCompactionRecovery,
   latestContextWindowUsage,
 } from "./context-compaction";
-import { isParentDeliveryPending, subAgentAdoptedHistoryText } from "./subagent-merge";
+import { isParentDeliveryPending, subAgentAdoptedHistoryText, subAgentResultSummaryText } from "./subagent-merge";
 import type { SubAgentTask } from "./api/sub-agents";
 import { automaticTurnWaitStage, matchesParentTurn, isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "./runtime-run-status";
 import { projectProcessRounds } from "./chat-process-rounds";
 import { formatCount } from "./utils";
 import type { CompactionRecoveryEntry } from "./api/types";
-import { buildTimelinePresentation, materializeRuntimeTimeline, isFinalAssistantPresentationEntry, timelineInvocationDisplayLabel, isCancellationMarkerAssistantText, projectApprovalWaitDialogue, publicFinalDialogue, type RuntimeDisplayResponse } from "./chat-timeline-presentation";
+import { buildTimelinePresentation, materializeRuntimeTimeline, isFinalAssistantPresentationEntry, timelineInvocationDisplayLabel, isCancellationMarkerAssistantText, publicFinalDialogue, type RuntimeDisplayResponse, type TimelinePresentationEntry } from "./chat-timeline-presentation";
 
 const CONTEXT_TOKEN_LIMIT_DISPLAY_ESTIMATE = 128000;
 export const MAX_FILES_PER_MESSAGE = 10;
@@ -316,71 +316,29 @@ export function includesQuestionText(reply: string, question: string): boolean {
 }
 
 export function agentReplyPreviewText(response: AgentRuntimeResponse): string {
-  response = projectApprovalWaitDialogue(response);
-  const assistantEntries = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
-    .filter((entry) => entry.type === "assistant");
-  const spoken = assistantEntries.filter((entry) => (
-    !["cancelled", "canceled"].includes(entry.status.toLowerCase())
-    && !isCancellationMarkerAssistantText(entry.text)
-  ));
-  const final = [...spoken].reverse().find(isFinalAssistantPresentationEntry);
-  if (final) return final.text;
-  const publicMessages = (response.plan?.publicMessages || [])
-    .filter((message) => !isCancellationMarkerAssistantText(message.text));
-  const finalMessage = [...publicMessages].reverse().find((message) => message.phase === "final_answer");
-  if (finalMessage) return finalMessage.text;
-  const terminalStatuses = [response.status, response.plan?.nextStep]
-    .map((status) => String(status || "").trim().toLowerCase());
-  const isFailedTerminal = terminalStatuses.some((status) => status === "failed" || status.endsWith("_failed"))
-    || Boolean(response.plan?.plannerFailure);
-  const reply = String(response.plan?.reply || "").trim();
-  if (reply && !isCancellationMarkerAssistantText(reply) && !isFailedTerminal) return reply;
-  return spoken.at(-1)?.text || publicMessages.at(-1)?.text || "";
+  const spoken = assistantDialogueEntries(response);
+  return publicFinalDialogue(response)?.text
+    || [...spoken].reverse().find(isFinalAssistantPresentationEntry)?.text
+    || spoken.at(-1)?.text || "";
+}
+
+function assistantDialogueEntries(response: AgentRuntimeResponse) {
+  return buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
+    .filter((entry): entry is Extract<TimelinePresentationEntry, { type: "assistant" }> => entry.type === "assistant" && (Boolean(entry.messageId)
+      || !isCancellationMarkerAssistantText(entry.text)));
 }
 
 export function visibleAgentDialogueText(response: AgentRuntimeResponse): string {
-  response = projectApprovalWaitDialogue(response);
-  const assistantEntries = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries.filter(
-    (entry) => entry.type === "assistant",
-  );
-  const finalEntry = [...assistantEntries].reverse().find(isFinalAssistantPresentationEntry);
-  const hasStructuredPhases = assistantEntries.some((entry) => entry.phase === "commentary" || entry.phase === "final_answer");
-  // The runtime's cancellation placeholder (a cancelled-status event or the
-  // "Request cancelled." text, phased or not) is a marker, never the model's
-  // final words; a real accepted final still survives cancellation.
-  const placeholderFinal = finalEntry
-    ? isCancellationMarkerAssistantText(finalEntry.text)
-      || ["cancelled", "canceled"].includes(finalEntry.status.toLowerCase())
-    : false;
-  if (finalEntry && !placeholderFinal && (finalEntry.phase === "final_answer" || hasStructuredPhases)) return finalEntry.text;
-  // Cancellation cannot roll back completed effects: keep the marker, the
-  // model's own words, and the executed work instead of a bare placeholder.
-  if (isCancelledRuntimeResponse(response) || placeholderFinal) return cancelledAgentDialogueText(response);
-
-  const publicMessages = response.plan?.publicMessages || [];
-  const finalMessage = [...publicMessages].reverse().find((message) => message.phase === "final_answer");
-  if (finalMessage) return String(finalMessage.text || "");
-
-  // Match the visible timeline: progress without an explicit final is not an answer.
-  if (assistantEntries.some((entry) => entry.phase === "commentary")
-    || publicMessages.some((message) => message.phase === "commentary")) return "";
-  return String(response.plan?.reply || (response.plan?.pauseStatus ? "" : response.plan?.summary || ""));
+  const final = publicFinalDialogue(response) || [...assistantDialogueEntries(response)].reverse().find(isFinalAssistantPresentationEntry);
+  if (final) return final.text;
+  // Keep recovery context separate from the transcript and copy action.
+  if (isCancelledRuntimeResponse(response)) return cancelledAgentDialogueText(response);
+  return "";
 }
 
 export function isCancelledRuntimeResponse(response: AgentRuntimeResponse): boolean {
   return String(response?.status || "").trim().toLowerCase() === "cancelled"
     || String(response?.plan?.nextStep || "").trim().toLowerCase() === "cancelled";
-}
-
-/** Only model words may become a reply; cancellation evidence stays in history. */
-export function cancelledAgentReplyText(response: AgentRuntimeResponse): string {
-  const reply = String(response.plan?.reply || "").trim();
-  if (!reply || isCancellationMarkerAssistantText(reply)) return "";
-  const assistantEntries = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
-    .filter((entry) => entry.type === "assistant");
-  if (assistantEntries.some((entry) => !["cancelled", "canceled"].includes(entry.status.toLowerCase())
-    && entry.text.trim() === reply)) return "";
-  return reply;
 }
 
 /**
@@ -489,42 +447,24 @@ export function cloneChatAttachments(attachments: ChatAttachment[]): ChatAttachm
   }));
 }
 
-export function copyableAgentDialogueText(display: RuntimeDisplayResponse): string {
-  const response = projectApprovalWaitDialogue(display);
-  if (display.terminalNotice || response.plan.plannerFailure || response.plan.outputTruncation) {
+export function copyableAgentDialogueText(response: RuntimeDisplayResponse): string {
+  if (response.terminalNotice || response.plan.businessStatus || response.plan.hardError
+    || response.plan.plannerFailure || response.plan.outputTruncation) {
     const final = publicFinalDialogue(response);
     if (final) return final.text;
   }
-  if (isCancelledRuntimeResponse(response)) {
-    const spoken = buildTimelinePresentation(materializeRuntimeTimeline(response)).entries
-      .filter((entry) => entry.type === "assistant"
-        && !["cancelled", "canceled"].includes(entry.status.toLowerCase())
-        && !isCancellationMarkerAssistantText(entry.text))
-      .map((entry) => entry.type === "assistant" ? entry.text.trim() : "");
-    return [...new Set([...spoken, cancelledAgentReplyText(response)].filter(Boolean))].join("\n\n");
+  const spoken = assistantDialogueEntries(response).map(entry => entry.text);
+  if (!spoken.length && response.continuationSource === "foreground_interrupted" && response.plan.nextStep === "interrupted") {
+    return response.plan.reply || "";
   }
-  const visibleTimelineProse = (response.timeline || [])
-    .filter((event) => event.kind === "planner" || event.kind === "assistant")
-    .map((event) => String(event.payload?.summary || "").trim())
-    .filter((text, index, all) => Boolean(text) && all.indexOf(text) === index);
-  if (visibleTimelineProse.length) {
-    return visibleTimelineProse.join("\n\n");
-  }
-  const explicitReply = String(response.plan?.reply || "").trim();
-  if (explicitReply) {
-    return explicitReply;
-  }
-  return (response.steps || [])
-    .filter((step) => /assistant|final|reply/i.test(step.kind || ""))
-    .map((step) => String(step.summary || "").trim())
-    .filter(Boolean)
-    .join("\n\n");
+  return [...new Set(spoken)].join("\n\n");
 }
 
 export function conversationItemText(item: ConversationItem, _t: TFunction): string {
   if (item.type === "user") {
     return item.text;
   }
+  if (item.type === "subagent") return subAgentResultSummaryText(item.task);
   return item.type === "agent" ? copyableAgentDialogueText(item.response) : "";
 }
 

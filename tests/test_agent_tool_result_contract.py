@@ -474,9 +474,9 @@ def test_unverified_write_requires_user_action_and_blocks_completion_claim() -> 
     )
     assert gated is not None
     assert gated["nextStep"] == "tool_failed"
-    assert "verification" not in str(gated["summary"]).lower() or "applied" in str(gated["summary"]).lower()
-    assert gated["reply"] == ""
-    assert "完成了" not in str(gated["reply"])
+    assert gated["businessStatus"]["message"] == outcome["summary"]
+    assert gated["summary"] == "The task is complete."
+    assert gated["reply"] == "完成了。"
 
 
 def test_completion_gate_preserves_explicit_honest_failure_reply() -> None:
@@ -495,14 +495,15 @@ def test_completion_gate_preserves_explicit_honest_failure_reply() -> None:
     assert gated["completionGate"]["modelFailureReplyPreserved"] is True
 
 
-def test_completion_gate_withholds_an_explicit_false_completion_claim() -> None:
+def test_completion_gate_keeps_model_words_beside_conflicting_tool_state() -> None:
     gated = completion_gate_plan(
         {"reply": "看起来完成了。", "completionClaim": {"satisfied": True}},
         {"status": "failed", "summary": "读取失败。"},
     )
     assert gated is not None
-    assert gated["reply"] == ""
-    assert gated["summary"] == "读取失败。"
+    assert gated["reply"] == "看起来完成了。"
+    assert "summary" not in gated
+    assert gated["businessStatus"] == {"code": "tool_failed", "message": "读取失败。"}
     assert "modelFailureReplyPreserved" not in gated["completionGate"]
 
 
@@ -573,7 +574,7 @@ def test_deferred_visual_proof_only_blocks_when_visual_verification_is_required(
     assert required["status"] == "awaiting_approval"
 
 
-def test_failed_outcome_replaces_model_completion_and_data_is_bounded() -> None:
+def test_failed_outcome_keeps_model_completion_text_and_data_is_bounded() -> None:
     outcome = normalize_agent_tool_result(
         {
             "ok": False,
@@ -599,8 +600,9 @@ def test_failed_outcome_replaces_model_completion_and_data_is_bounded() -> None:
     assert "not copied" not in str(outcome["data"])
     assert gated is not None
     assert gated["nextStep"] == "tool_failed"
-    assert gated["reply"] == ""
-    assert gated["summary"] == "read failed"
+    assert gated["reply"] == "完成了。"
+    assert gated["summary"] == "done"
+    assert gated["businessStatus"]["message"] == "read failed"
 
 
 def test_top_level_pending_approval_requires_action_without_misreading_nested_progress() -> None:
@@ -812,12 +814,12 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
     assert len(observation) <= RUNTIME_PLANNER_CAUSAL_OBSERVATION_MAX_CHARS
 
 
-def test_real_human_request_stays_in_waiting_status_and_summary():
+def test_real_human_request_stays_in_independent_waiting_status():
     gate = completion_gate_plan(
         {"reply": "Cannot finish the whole task.", "nextStep": "done", "completionClaim": {"satisfied": False}},
         {"status": "needs_user_action", "summary": "Which outfit should I use?"},
     )
-    assert gate["summary"] == "Which outfit should I use?"
+    assert gate["businessStatus"] == {"code": "verification_required", "message": "Which outfit should I use?"}
     assert gate["reply"] == "Cannot finish the whole task."
     assert gate["nextStep"] == "needs_user_action"
     assert gate["completionGate"]["modelFailureReplyPreserved"] is True

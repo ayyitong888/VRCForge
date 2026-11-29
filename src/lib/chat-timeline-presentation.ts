@@ -1,5 +1,5 @@
 import type { SubAgentTask } from "./api/sub-agents";
-import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, RuntimeToolPagination } from "./api/types";
+import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
 import { normalizeRuntimeToolPagination, normalizeTimelineCaptures } from "./chat-streaming";
 
@@ -239,9 +239,7 @@ export function isCancellationMarkerAssistantText(text: string): boolean {
 
 /** A terminal cancellation marker event; it is never the model's final answer. */
 export function isCancellationMarkerTimelineEvent(event: { kind?: string; payload?: ChatTimelineEvent["payload"] }): boolean {
-  if (event.kind !== "assistant") return false;
-  const status = String(event.payload?.status || "").toLowerCase();
-  if (status === "cancelled" || status === "canceled") return true;
+  if (event.kind !== "assistant" || event.payload?.messageId) return false;
   return isCancellationMarkerAssistantText(String(event.payload?.summary || ""));
 }
 
@@ -277,17 +275,14 @@ export function pendingApprovalFromReceipt(receipt: unknown): AgentApproval | un
     ? approval as AgentApproval : undefined;
 }
 
-export function projectApprovalWaitDialogue(response: AgentRuntimeResponse): AgentRuntimeResponse {
-  if (response.plan?.completionGate?.reason !== "approval_pending" || !response.plan.summary) return response;
-  // The host could promote receipt text or its own tool-call fallback to dialogue.
-  // Preserve provider-authored text and correlate any suppressed copy to the pending action.
-  const summary = response.plan.summary.trim();
-  if (response.plan.publicMessages?.some(message => message.text?.trim() === summary)
-    || response.timeline?.some(event => event.kind === "assistant" && event.payload?.messageId
-      && event.payload.summary?.trim() === summary)) return response;
+/** Old runtimes duplicated the matching approval receipt into an unsigned final. */
+function legacyApprovalReceiptEcho(response: AgentRuntimeResponse): string | undefined {
+  if (response.plan?.completionGate?.reason !== "approval_pending") return undefined;
+  const summary = response.plan.summary?.trim();
+  if (!summary || response.plan.publicMessages?.some(message => message.text?.trim() === summary)) return undefined;
 
-  const outerApprovalId = response.approvalId || response.approval_id;
-  const hostText = [
+  const approvalId = response.approvalId || response.approval_id;
+  const matchesReceipt = [
     { result: response.result, tool: response.plan.skillTool },
     { result: response.write?.result, tool: response.write?.tool },
     { result: response.shell?.result },
@@ -295,25 +290,13 @@ export function projectApprovalWaitDialogue(response: AgentRuntimeResponse): Age
     ...(response.steps ?? []),
   ].some(({ result, tool }) => {
     const approval = pendingApprovalFromReceipt(result);
-    if (!approval || (outerApprovalId && approval.id !== outerApprovalId)) return false;
+    if (!approval || (approvalId && approval.id !== approvalId)) return false;
     if (result && typeof result === "object" && "message" in result
       && typeof result.message === "string" && result.message.trim() === summary) return true;
     return tool && (summary === `调用 ${tool} 处理该请求。`
       || summary === `调用 ${tool.replace(/^vrcforge_/, "")} 处理该请求。`);
   });
-  if (!hostText) return response;
-  return {
-    ...response,
-    plan: {
-      ...response.plan,
-      reply: summary && response.plan.reply?.trim() === summary ? "" : response.plan.reply,
-      summary: "",
-    },
-    timeline: response.timeline?.filter(event => !(summary
-      && isFinalAssistantTimelineEvent(event)
-      && ["needs_user_action", "awaiting_approval"].includes(event.payload?.status ?? "")
-      && !event.payload?.messageId && event.payload?.summary?.trim() === summary)),
-  };
+  return matchesReceipt ? summary : undefined;
 }
 
 export function runtimeToolLoopMessageKey(
@@ -334,7 +317,7 @@ export function publicFinalDialogue(response: AgentRuntimeResponse): { id: strin
   const finalEvent = [...(response.timeline || [])].reverse().find(event => isFinalAssistantTimelineEvent(event)
     && event.payload?.messageId && !isCancellationMarkerTimelineEvent(event) && event.payload.summary?.trim());
   const publicMessages = (response.plan.publicMessages || []).filter(message => message.phase === "final_answer"
-    && message.id && message.text?.trim() && !isCancellationMarkerAssistantText(message.text));
+    && message.id && message.text?.trim());
   const id = finalEvent?.payload?.messageId;
   const text = finalEvent?.payload?.summary;
   if (id && text) {
@@ -343,8 +326,18 @@ export function publicFinalDialogue(response: AgentRuntimeResponse): { id: strin
   return publicMessages.at(-1);
 }
 
-export type RuntimeTerminalNotice = { code: string; label?: string; text: string };
-export type RuntimeDisplayResponse = AgentRuntimeResponse & { terminalNotice?: RuntimeTerminalNotice };
+export type RuntimeTerminalNotice = {
+  code: string;
+  label?: string;
+  text: string;
+  hardError?: true;
+  next?: RuntimeBusinessStatus["next"];
+  pollTarget?: RuntimeBusinessStatus["pollTarget"];
+};
+export type RuntimeDisplayResponse = AgentRuntimeResponse & {
+  terminalNotice?: RuntimeTerminalNotice;
+  businessNotice?: RuntimeTerminalNotice;
+};
 
 /** Project app-owned terminal messages while preserving model dialogue and execution evidence. */
 export function projectRuntimeResponseForDisplay(
@@ -352,7 +345,6 @@ export function projectRuntimeResponseForDisplay(
   translate: RuntimePresentationTranslator,
   retiredLoopPause?: boolean,
 ): RuntimeDisplayResponse {
-  response = projectApprovalWaitDialogue(response);
   const events = response.timeline;
   if (events?.some(isPendingShellResult)) {
     response = {
@@ -362,36 +354,23 @@ export function projectRuntimeResponseForDisplay(
         : event),
     };
   }
+  // Typed terminal states are display metadata. They never rewrite dialogue.
+  const { hardError, businessStatus } = response.plan;
+  if (hardError || businessStatus) {
+    const businessNotice = businessStatus && {
+      code: businessStatus.code, text: businessStatus.message, next: businessStatus.next, pollTarget: businessStatus.pollTarget,
+    };
+    const hardNotice: RuntimeTerminalNotice | undefined = hardError && {
+      code: hardError.code, text: hardError.message, hardError: true,
+    };
+    return { ...response, terminalNotice: hardNotice || businessNotice, ...(hardNotice && businessNotice ? { businessNotice } : {}) };
+  }
   const loopStop = runtimeToolLoopMessageKey(response, retiredLoopPause);
-  if (loopStop) {
-    const displayText = translate(loopStop);
-    return {
-      ...response,
-      plan: { ...response.plan, reply: displayText, summary: "" },
-      timeline: response.timeline?.map((event) => {
-        if (isFinalAssistantTimelineEvent(event) && !event.payload?.messageId
-          && event.payload?.status === response.plan.nextStep) {
-          return { ...event, payload: { ...event.payload, summary: displayText } };
-        }
-        if (retiredLoopPause && event.kind === "tool_result"
-          && /^when[- ]to[- ]use\s*:/i.test(event.payload?.summary || "")) {
-          // Older loop stops copied a registry tool description into the
-          // receipt summary. Retain the invocation and the actual result.
-          return { ...event, payload: { ...event.payload, summary: "" } };
-        }
-        return event;
-      }),
-    };
-  }
-  // Older turns persisted the automatic wait as a final assistant event.
-  if (response.plan.nextStep === "waiting_for_tool" && response.plan.completionGate?.reason === "action_not_terminal") {
-    return {
-      ...response,
-      plan: { ...response.plan, reply: "", summary: "" },
-      timeline: response.timeline?.filter(event => !(event.kind === "assistant"
-        && event.payload?.phase === "final_answer" && event.payload.status === "waiting_for_tool")),
-    };
-  }
+  if (loopStop) return { ...response, terminalNotice: {
+    code: response.plan.reason || "loop_suppressed", text: translate(loopStop),
+  }, ...(retiredLoopPause ? { timeline: response.timeline?.map(event => event.kind === "tool_result"
+    && /^when[- ]to[- ]use\s*:/i.test(event.payload?.summary || "")
+    ? { ...event, payload: { ...event.payload, summary: "" } } : event) } : {}) };
   const failureCode = String(response.plan.plannerFailure?.code || "");
   const phase = response.plan.plannerFailure?.phase;
   const lastOperation = [...(response.timeline ?? [])].reverse().find(event =>
@@ -425,23 +404,9 @@ export function projectRuntimeResponseForDisplay(
     : phase === "initial" || phase === "pre_tool" ? "chat.runtimeTerminal.noOperationsStarted"
     : undefined;
   const displayText = [progressKey && translate(progressKey), translate(failureMessageKey)].filter(Boolean).join(" ");
-  const final = publicFinalDialogue(response);
   const labelKey = runtimeTerminalStatusKey(failureCode);
-  const timeline = response.timeline;
-  // Older runtimes record their own terminal prose as the last unsigned
-  // assistant event. A public message identifies genuine model output.
-  const terminalEvent = [...(timeline || [])].reverse().find(event => isFinalAssistantTimelineEvent(event)
-    || (event.kind === "assistant" && !assistantPhase(event.payload?.phase) && Boolean(failureCode)));
   return {
     ...response,
-    plan: { ...response.plan, reply: final?.text || "", summary: "" },
-    timeline: timeline?.filter(event => event !== terminalEvent
-      || Boolean(event.payload?.messageId && isFinalAssistantTimelineEvent(event) && !isCancellationMarkerTimelineEvent(event)))
-      .map(event => final && event.kind === "assistant" && event.payload?.messageId === final.id
-        && event.payload.summary !== final.text
-        ? { ...event, payload: { ...event.payload, summary: final.text } }
-        : event),
-    steps: response.steps?.filter(step => !/assistant|final|reply/i.test(step.kind || "")),
     terminalNotice: {
       code: failureCode || (waitingForShellResult ? "shell_result_interrupted" : "question_continuation_interrupted"),
       ...(labelKey ? { label: translate(labelKey) } : {}),
@@ -734,22 +699,26 @@ export function buildTimelinePresentation(events: ChatTimelineEvent[] = [], elap
 /** Convert a backend response projection into a stable, safe durable timeline. */
 export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallbackTimestamp = new Date().toISOString()): ChatTimelineEvent[] {
   const source = Array.isArray(response.timeline) ? response.timeline : [];
-  const projected = source.map((raw, index) => {
-    const kind = TIMELINE_KINDS.has(raw.kind as ChatTimelineEvent["kind"])
-      ? raw.kind as ChatTimelineEvent["kind"]
-      : "assistant";
+  const publicMessages = new Map((response.plan?.publicMessages ?? [])
+    .filter(message => message.id && message.text?.trim() && assistantPhase(message.phase))
+    .map(message => [message.id, message]));
+  const represented = new Set<string>();
+  const approvalEcho = legacyApprovalReceiptEcho(response);
+  const projected = source.flatMap((raw, index) => {
+    if (!TIMELINE_KINDS.has(raw.kind as ChatTimelineEvent["kind"])) return [];
+    const kind = raw.kind as ChatTimelineEvent["kind"];
     const payload = raw.payload && typeof raw.payload === "object" ? raw.payload : {};
+    if (approvalEcho && isFinalAssistantTimelineEvent(raw) && !payload.messageId
+      && ["needs_user_action", "awaiting_approval"].includes(payload.status ?? "")
+      && payload.summary?.trim() === approvalEcho) return [];
     const captures = kind === "tool_result" ? normalizeTimelineCaptures(payload.captures) : [];
     const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(payload.pagination) : undefined;
-    // Final Markdown bodies have a separate bound from compact tool summaries.
-    // Keep aligned with the gateway's assistant timeline event projection.
-    const summaryLimit = kind === "assistant" ? 32_000 : 1000;
-    const summary = typeof payload.summary === "string"
-      ? kind === "assistant" && payload.summary.length > summaryLimit
-        ? payload.summary.slice(0, summaryLimit - 1) + "…"
-        : payload.summary.slice(0, summaryLimit)
-      : undefined;
-    return {
+    const message = kind === "assistant" && payload.messageId ? publicMessages.get(payload.messageId) : undefined;
+    if (message) represented.add(message.id);
+    const summary = message?.text ?? (typeof payload.summary === "string"
+      ? kind === "assistant" ? payload.summary : payload.summary.slice(0, 1000)
+      : undefined);
+    return [{
       id: typeof raw.id === "string" && raw.id ? raw.id : `timeline-${response.clientTurnId || response.turnId || response.turn_id || "turn"}-${index}`,
       sequence: Number.isFinite(raw.sequence) ? Number(raw.sequence) : index,
       timestamp: typeof raw.timestamp === "string" && raw.timestamp
@@ -764,7 +733,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(summary !== undefined ? { summary } : {}),
         ...(typeof payload.status === "string" ? { status: payload.status.slice(0, 80) } : {}),
         ...(typeof payload.tool === "string" ? { tool: payload.tool.slice(0, 160) } : {}),
-        ...(typeof payload.phase === "string" ? { phase: payload.phase.slice(0, 80) } : {}),
+        ...(message?.phase ? { phase: message.phase } : typeof payload.phase === "string" ? { phase: payload.phase.slice(0, 80) } : {}),
         ...(typeof payload.messageId === "string" && payload.messageId ? { messageId: payload.messageId.slice(0, 180) } : {}),
         ...(typeof payload.actionId === "string" ? { actionId: payload.actionId.slice(0, 96) } : {}),
         ...(pagination ? { pagination } : {}),
@@ -772,8 +741,17 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(payload.subagentStatus ? { subagentStatus: payload.subagentStatus } : {}),
         ...(kind === "subagent" && payload.dispatchBatchId ? { dispatchBatchId: payload.dispatchBatchId } : {}),
       },
-    } satisfies ChatTimelineEvent;
+    } satisfies ChatTimelineEvent];
   });
+  for (const message of publicMessages.values()) {
+    if (represented.has(message.id)) continue;
+    projected.push({
+      id: `public-${message.id}`, sequence: source.length + projected.length,
+      timestamp: response.completedAt || "",
+      kind: "assistant",
+      payload: { summary: message.text, phase: message.phase, messageId: message.id },
+    });
+  }
   return sortAndDedupeTimelineEvents(projected);
 }
 

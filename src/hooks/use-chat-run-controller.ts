@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { markRuntimeStreamStopping } from "../lib/runtime-stream-owner";
 import {
   applyAgentRuntimeDeltaToStreamingItem,
+  finalizeCancelledStreamingTurn,
   finalizeInterruptedStreamingTurn,
   normalizeAgentRuntimePhase,
   normalizeAgentRuntimeTimelineEvent,
@@ -228,7 +229,6 @@ type UseChatRunControllerParams = {
   getChatById: (chatId: string) => ChatThread | undefined;
   ensureActiveChat: () => string;
   updateChat: (chatId: string, updater: (chat: ChatThread) => ChatThread) => void;
-  appendToChat: (chatId: string, item: ConversationItem) => void;
   touchChat: (chat: ChatThread, timestamp?: string) => ChatThread;
   startRuntime: () => Promise<string | null>;
   refresh: (target?: string) => Promise<void>;
@@ -258,7 +258,6 @@ export function useChatRunController({
   getChatById,
   ensureActiveChat,
   updateChat,
-  appendToChat,
   touchChat,
   startRuntime,
   refresh,
@@ -1975,20 +1974,21 @@ export function useChatRunController({
       // Preserve its accepted dialogue as an interrupted transport placeholder;
       // the exact runtime receipt owns the eventual execution status.
       const interrupted = cause instanceof AgentTurnDeliveryUnconfirmedError
-        || abortController.signal.aborted || text.toLowerCase().includes("cancel");
+        || abortController.signal.aborted || text === "Request cancelled.";
       const stopped = lane?.dispatched?.clientTurnId === turn.id && lane.dispatched.sessionId === chatSessionId
         ? lane.dispatched.stopAcknowledgement : undefined;
       const deferredCode = "sub_agent_parent_delivery_pending";
       if (options?.onPendingChild && runtimeRequestStarted && !abortController.signal.aborted
-        && (cause === deferredCode || (cause instanceof ApiError && cause.status === 409 && cause.detail === deferredCode))) {
+        && (cause === deferredCode || (cause instanceof ApiError && cause.status === 409
+          && (cause.code === deferredCode || cause.detail === deferredCode)))) {
         options.onPendingChild(chatSessionId);
         return false;
       }
-      const queueFailure = cause instanceof ApiError && cause.detail && typeof cause.detail === "object"
-        ? cause.detail as { code?: string; message?: string } : null;
+      const queueFailure = cause instanceof ApiError
+        ? cause.code || (cause.detail as { code?: string } | undefined)?.code : undefined;
       if (presentingFollowup && !followup?.admitted) {
-        const rejected = queueFailure?.code === "followup_admission_rejected";
-        const notReady = queueFailure?.code === "followup_queue_not_ready" || text.includes("followup_queue_not_ready");
+        const rejected = queueFailure === "followup_admission_rejected";
+        const notReady = queueFailure === "followup_queue_not_ready" || text.includes("followup_queue_not_ready");
         const status = rejected || (!runtimeRequestStarted && abortController.signal.aborted) ? "paused"
           : !runtimeRequestStarted || notReady ? "waiting_for_resources" : "delivery_unverified";
         turn.queueStatus = status;
@@ -2077,14 +2077,34 @@ export function useChatRunController({
           else setError(t(runtimeRequestStarted ? "chat.runError" : "chat.sendNotStarted"), chatId);
         }
       } else {
-        if (!savingBeforeDispatch && !sessionFailure) {
-          appendToChat(chatId, { id: `error-${Date.now()}`, type: "error", text,
-            code: cause instanceof ApiError && cause.code ? cause.code : runtimeRequestStarted ? undefined : "send_not_started" });
-        }
-        updateChat(chatId, (current) => ({
-          ...touchChat(current),
-          items: current.items.filter((item) => item.type !== "streaming" || item.clientTurnId !== turn.id),
-        }));
+        updateChat(chatId, (current) => {
+          const items = current.items.filter((item) => item.type !== "streaming" || item.clientTurnId !== turn.id);
+          if (savingBeforeDispatch || sessionFailure) return { ...touchChat(current), items };
+          const apiFailure = cause instanceof ApiError ? cause : undefined;
+          const code = apiFailure?.code || (runtimeRequestStarted ? "request_failed" : "send_not_started");
+          const hardError = apiFailure?.failureChannel === "hardError";
+          const message = apiFailure?.code
+            ? t(`errors.runtime.${code}`, { defaultValue: text })
+            : t(runtimeRequestStarted ? "chat.runError" : "chat.sendNotStarted");
+          const stream = current.items.find((item): item is Extract<ConversationItem, { type: "streaming" }> =>
+            item.type === "streaming" && item.clientTurnId === turn.id);
+          const finished = finalizeCancelledStreamingTurn(
+            stream || { id: turn.id, type: "streaming", clientTurnId: turn.id, text: "" },
+            { sessionId: chatSessionId, cancelledText: "", elapsedSeconds: (Date.now() - startedAt) / 1000 },
+          );
+          const status = hardError ? "failed" : "blocked";
+          return { ...touchChat(current), items: [...items, {
+            ...finished,
+            id: `request-failed-${turn.id}`,
+            response: {
+              ...finished.response, status,
+              plan: {
+                ...finished.response.plan, nextStep: status,
+                ...(hardError ? { hardError: { code, message } } : { businessStatus: { code, message } }),
+              },
+            },
+          }] };
+        });
       }
       if (sessionFailure) handleRuntimeSessionFailure(text);
       return false;

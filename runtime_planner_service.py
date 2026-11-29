@@ -15,6 +15,7 @@ from agent_task_loop import _running_state, CONVERSATION_HANDOFF_TOOLS, SUB_AGEN
 from planner_structured_tool_evidence import project_structured_tool_evidence
 from general_agent_write_tools import GENERAL_AGENT_WRITE_INPUT_PROPERTIES
 from provider_runtime_adapters import (
+    ProviderResponseError,
     ProviderTokenLimitError,
     REPLY_FORMAT_DESCRIPTION,
     SHELL_COMMAND_FORMAT_DESCRIPTION,
@@ -22,6 +23,7 @@ from provider_runtime_adapters import (
     shell_poll_arguments,
 )
 from responses_native_protocol import public_assistant_messages
+from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel
 from profiled_tool_registry import UNITY_PROJECT_ACCESS
 import math
 import ntpath
@@ -31,9 +33,14 @@ import time
 import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Callable, Mapping, Protocol, Sequence
+from urllib.error import HTTPError
 
+import httpx
+from anthropic import APIConnectionError as AnthropicConnectionError, APITimeoutError as AnthropicTimeoutError
+from google.genai.errors import APIError as GeminiApiError
 from jsonschema import Draft202012Validator, ValidationError, validators
 from jsonschema.exceptions import best_match
+from openai import APIConnectionError, APITimeoutError
 from referencing import Registry
 
 if TYPE_CHECKING:
@@ -1278,7 +1285,7 @@ def parse_native_planner_tool_call(raw_response: str) -> dict[str, object] | Non
             "skill_tool": skill_tool.strip(),
             "skill_params": skill_params,
             "summary": str(parameters.get("summary") or "").strip(),
-            "reply": str(parameters.get("reply") or "").strip(),
+            "reply": parameters.get("reply") if isinstance(parameters.get("reply"), str) else "",
             "correction_for_action_id": str(
                 parameters.get("correction_for_action_id") or ""
             ).strip(),
@@ -3046,6 +3053,8 @@ class RuntimePlannerService:
             format_correction: Mapping[str, object] | None = None,
             retry_attempts: int = 0,
             retry_decision: str = "",
+            model_reply: str = "",
+            public_messages: list[dict[str, str]] | None = None,
         ) -> dict[str, object]:
             post_tool = phase == "post_tool"
             invalid_response = cause_code == "planner_invalid_response"
@@ -3054,42 +3063,54 @@ class RuntimePlannerService:
             not_configured = cause_code == "provider_not_configured"
             token_limit = cause_code == "provider_token_limit"
             if not_configured:
-                reply = (
+                message = (
                     "当前还没有配置可用的模型 Provider 或 API Key，所以这条请求没有执行任何工具。"
                     "请先在设置里完成 Provider 配置后重试。"
                 )
             elif token_limit:
-                reply = (
+                message = (
                     ("上一步工具已经执行，结果也已保留，但模型响应达到 token 限制，未形成完整答复。" if post_tool
                      else "模型响应达到 token 限制，未形成完整答复，本轮未执行工具。")
                     + "已停止，未自动重试或执行不完整工具调用。请缩小本轮读取范围，或确认输出预算后再继续。"
                 )
             elif image_transport_unsupported:
-                reply = "当前 Provider 协议无法在主规划请求中传输图片。本轮未调用独立识图模型，也未执行工具；请切换到支持图片的协议或启用独立识图模型。"
+                message = "当前 Provider 协议无法在主规划请求中传输图片。本轮未调用独立识图模型，也未执行工具；请切换到支持图片的协议或启用独立识图模型。"
             elif image_not_bound:
-                reply = "当前图片无法安全绑定到本轮用户消息，因此没有发送模型请求或执行工具；请重试。"
+                message = "当前图片无法安全绑定到本轮用户消息，因此没有发送模型请求或执行工具；请重试。"
             elif post_tool and invalid_response:
-                reply = (
+                message = (
                     "上一步工具已经执行，结果也已保留，但模型返回的下一步规划格式无效。"
                     "规划失败后未再执行工具，请重试。"
                 )
             elif cause_code == "native_history_save_failed":
-                reply = (
+                message = (
                     "本地会话历史保存失败，文件替换已作有限重试；已执行的工具没有重放。"
                     "本轮已停止，请排除本地文件占用或权限问题后继续。"
                 )
+            elif cause_code in PROVIDER_HARD_ERROR_CODES:
+                message = {
+                    "provider_connection_failed": "与模型 Provider 的连接中断。",
+                    "provider_timeout": "模型 Provider 请求超时。",
+                    "provider_rate_limited": "模型 Provider 限流（429）。",
+                    "provider_not_found": "模型 Provider 返回 404，所请求的模型或端点不存在。",
+                    "provider_server_error": "模型 Provider 返回服务器错误。",
+                    "provider_capacity": "模型 Provider 容量不足。",
+                    "provider_auth_failed": "模型 Provider 鉴权失败。",
+                }[cause_code]
+                if post_tool:
+                    message = "上一步工具已执行，结果也已保留。" + message
             elif post_tool:
-                reply = (
+                message = (
                     "上一步工具已经执行，结果也已保留，但读取结果后的下一次模型规划失败。"
                     "规划失败后未再执行工具，请重试；如果仍然失败，再检查 Provider 连接或账户状态。"
                 )
             elif invalid_response:
-                reply = (
+                message = (
                     "模型已返回响应，但规划格式无效，所以本轮没有执行工具。"
                     "请重试；如果持续出现，再检查所选模型是否支持结构化 JSON 输出。"
                 )
             else:
-                reply = (
+                message = (
                     "本轮模型规划请求失败，因此没有继续执行工具。"
                     "请重试；如果仍然失败，再检查 Provider 连接、账户或模型可用性。"
                 )
@@ -3125,7 +3146,18 @@ class RuntimePlannerService:
             plan: dict[str, object] = {
                 **({"formatCorrection": dict(format_correction)} if format_correction else {}),
                 "summary": "The model planner failed before producing a valid next action.",
-                "reply": reply,
+                "reply": model_reply,
+                **({"_modelReply": model_reply} if model_reply.strip() else {}),
+                **({"publicMessages": public_messages} if public_messages else {}),
+                **runtime_failure_channel(
+                    cause_code,
+                    message=message,
+                    detail={
+                        "phase": phase,
+                        "statusCode": provider_error_details.get("statusCode"),
+                    },
+                    retryable=planner_failure["retryable"],
+                ),
                 "planner": "llm",
                 "plannerLabel": planner_label,
                 "plannerFailed": True,
@@ -3169,7 +3201,7 @@ class RuntimePlannerService:
                     validation.get("summary")
                     or "Tool arguments do not match the registered shallow schema."
                 ),
-                "reply": "",
+                "reply": base.get("_modelReply", ""),
                 "argumentValidation": {
                     "ok": False,
                     "code": "planner_invalid_response",
@@ -3196,7 +3228,18 @@ class RuntimePlannerService:
             }
 
     @staticmethod
-    def _planner_failure_code(exc: Exception) -> str:
+    def _provider_http_status(exc: Exception) -> int | None:
+            if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception):
+                exc = exc.__cause__
+            status = getattr(exc, "status_code", None)
+            if type(status) is not int:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+            if type(status) is not int and isinstance(exc, (HTTPError, GeminiApiError)):
+                status = exc.code
+            return status if type(status) is int and 100 <= status <= 599 else None
+
+    @classmethod
+    def _planner_failure_code(cls, exc: Exception) -> str:
             from agent_native_history_store import NativeHistoryPersistenceError
             if isinstance(exc, NativeHistoryPersistenceError):
                 return "native_history_save_failed"
@@ -3204,39 +3247,55 @@ class RuntimePlannerService:
                 return "provider_not_configured"
             if isinstance(exc, ProviderTokenLimitError):
                 return "provider_token_limit"
+            if isinstance(exc, RuntimePlannerError):
+                return "planner_invalid_response"
+            transport_error = exc.__cause__ if type(exc) is RuntimeError and isinstance(exc.__cause__, Exception) else exc
             message = str(exc).casefold()
-            exception_fields = getattr(exc, "__dict__", {})
-            status_code = exception_fields.get("status_code") if isinstance(exception_fields, Mapping) else None
-            response = exception_fields.get("response") if isinstance(exception_fields, Mapping) else None
-            if not isinstance(status_code, int):
-                status_code = getattr(response, "status_code", None) if response is not None else None
+            status_code = cls._provider_http_status(exc)
+            if status_code in {401, 403}:
+                return "provider_auth_failed"
+            if status_code == 404:
+                return "provider_not_found"
+            if status_code == 408:
+                return "provider_timeout"
             if status_code == 429:
                 return "provider_rate_limited"
             if status_code in {502, 503, 504} and any(marker in message for marker in ("capacity", "overload", "busy", "unavailable")):
                 return "provider_capacity"
-            body = exception_fields.get("body") if isinstance(exception_fields, Mapping) else None
+            if status_code is not None and 500 <= status_code <= 599:
+                return "provider_server_error"
+            body = getattr(exc, "body", None)
             stream_error_code = str(
-                exception_fields.get("stream_error_code")
+                getattr(exc, "stream_error_code", None)
                 or (body.get("code") if isinstance(body, Mapping) else "")
             ).strip().casefold()
-            if stream_error_code in {"rate_limit_exceeded", "rate_limited", "rate_limit"}:
-                return "provider_rate_limited"
-            if stream_error_code in {
-                "capacity", "capacity_exceeded", "model_capacity_exceeded",
-                "server_overloaded", "server_is_overloaded", "overloaded",
-            }:
-                return "provider_capacity"
-            if isinstance(exc, TimeoutError) or any(marker in message for marker in ("timeout", "timed out", "deadline")):
-                return "provider_timeout"
-            if any(marker in message for marker in ("unauthorized", "forbidden", "authentication", "invalid api key")):
-                return "provider_auth_failed"
+            if status_code is None:
+                if stream_error_code in {"rate_limit_exceeded", "rate_limited", "rate_limit"}:
+                    return "provider_rate_limited"
+                if stream_error_code in {
+                    "capacity", "capacity_exceeded", "model_capacity_exceeded",
+                    "server_overloaded", "server_is_overloaded", "overloaded",
+                }:
+                    return "provider_capacity"
+                if stream_error_code in {"server_error", "internal_server_error"}:
+                    return "provider_server_error"
+                if stream_error_code in {"invalid_api_key", "authentication_error", "permission_denied"}:
+                    return "provider_auth_failed"
+                if stream_error_code == "model_not_found":
+                    return "provider_not_found"
+                if isinstance(transport_error, (TimeoutError, APITimeoutError, AnthropicTimeoutError, httpx.TimeoutException)) or (
+                    getattr(exc, "code", None) == "provider_timeout"
+                    and cls._planner_transport_phase(exc)
+                ):
+                    return "provider_timeout"
+                if isinstance(transport_error, (
+                    ConnectionError, APIConnectionError, AnthropicConnectionError, httpx.NetworkError, httpx.RemoteProtocolError,
+                )):
+                    return "provider_connection_failed"
+            if isinstance(exc, ProviderResponseError) and not stream_error_code:
+                return "planner_invalid_response"
             if any(marker in message for marker in ("quota", "credit", "billing", "insufficient balance")):
                 return "provider_credit_unavailable"
-            if isinstance(exc, (ConnectionError, OSError)) or any(
-                marker in message
-                for marker in ("connection", "network", "socket", "stream ended", "incomplete")
-            ):
-                return "provider_connection_failed"
             return "provider_request_failed"
 
     @classmethod
@@ -3255,10 +3314,7 @@ class RuntimePlannerService:
             # HTTP 503 is retryable without provider-specific capacity wording.
             # Keep its final diagnosis generic rather than claiming a connection
             # failure or capacity issue that the response did not establish.
-            status_code = getattr(exc, "status_code", None)
-            if not isinstance(status_code, int):
-                status_code = getattr(getattr(exc, "response", None), "status_code", None)
-            if code == "provider_request_failed" and status_code == 503:
+            if code == "provider_server_error" and cls._provider_http_status(exc) == 503:
                 return "server_error"
             return ""
 
@@ -3293,8 +3349,8 @@ class RuntimePlannerService:
                 pass
             return min(2.0, 0.25 * (2 ** max(0, attempt - 1)))
 
-    @staticmethod
-    def _planner_provider_error_details(exc: Exception | None) -> dict[str, object]:
+    @classmethod
+    def _planner_provider_error_details(cls, exc: Exception | None) -> dict[str, object]:
             if exc is None:
                 return {}
             message = re.sub(
@@ -3312,13 +3368,8 @@ class RuntimePlannerService:
                 response_fields = vars(response) if response is not None else {}
             except TypeError:
                 response_fields = {}
-            for candidate in (
-                exception_fields.get("status_code"),
-                response_fields.get("status_code"),
-            ):
-                if isinstance(candidate, int) and not isinstance(candidate, bool):
-                    details["statusCode"] = candidate
-                    break
+            if (status_code := cls._provider_http_status(exc)) is not None:
+                details["statusCode"] = status_code
             body = exception_fields.get("body")
             if isinstance(body, Mapping):
                 details["body"] = redact_sensitive(dict(body))
@@ -3536,11 +3587,17 @@ class RuntimePlannerService:
                         if not cancelled and not session_read_only and self._refresh_request_metadata() != metadata:
                             raise _RequestRouteChanged(retry_attempts)
                         blocked_plan = self._planner_failure_plan(
-                            cause_code="context_compaction_required", phase=phase, planner_label=planner_label,
+                             cause_code="cancelled" if cancelled else "context_compaction_required",
+                             phase=phase, planner_label=planner_label,
                         )
                         blocked_plan.update({
                             "summary": "Cancelled." if cancelled else "Native context could not create enough safe headroom.",
-                            "reply": "Request cancelled." if cancelled else "" if session_read_only else "This conversation is too long to send safely. Start a new conversation with the relevant details to continue.",
+                             **runtime_failure_channel(
+                                 "cancelled" if cancelled else "context_compaction_required",
+                                 message=("Request cancelled." if cancelled else
+                                          "This conversation is too long to send safely. Start a new conversation with the relevant details to continue."),
+                                 retryable=False,
+                             ),
                             "nextStep": "cancelled" if cancelled else "context_compaction_required",
                             "contextCompaction": native_turn.compaction or native_guard,
                         })
@@ -3681,11 +3738,14 @@ class RuntimePlannerService:
                                 }
                             if continuation != "tools":
                                 return {
-                                    "planner": "llm", "model": actual_model, "reply": "" if continuation == "continue" else continuation,
-                                    "summary": "Output length continuation" if continuation == "continue" else continuation,
+                                     "planner": "llm", "model": actual_model, "reply": "",
+                                     "summary": "Output length continuation" if continuation == "continue" else "",
                                     "_outputContinuation": continuation == "continue", "continueLoop": continuation == "continue",
                                     "nextStep": "continue" if continuation == "continue" else "output_length_limit",
-                                    **({"reason": "output_length_limit"} if continuation != "continue" else {}),
+                                     **({
+                                         "reason": "output_length_limit",
+                                         **runtime_failure_channel("output_length_limit", message=continuation),
+                                     } if continuation != "continue" else {}),
                                 }
                         calls = receipt.get("tool_calls") or []
                         if not isinstance(calls, list) or any(not isinstance(call, dict) or not isinstance(call.get("function"), dict) for call in calls):
@@ -3819,10 +3879,11 @@ class RuntimePlannerService:
                 )
 
             action = str(payload.get("action") or "").strip().lower()
-            summary = str(payload.get("summary") or "").strip()
-            reply = str(payload.get("reply") or "")
-            if not (native and native_turn.output_truncation.parts):
-                reply = reply.strip()
+            summary_value = payload.get("summary")
+            summary = str(summary_value or "").strip()
+            reply_value = payload.get("reply")
+            reply = reply_value if isinstance(reply_value, str) and reply_value.strip() else ""
+            public_messages = public_assistant_messages(receipt) if native else []
             skill_tool = str(payload.get("skill_tool") or payload.get("skillTool") or "").strip()
             skill_params, valid_skill_params = model_object_field(
                 payload,
@@ -3849,6 +3910,8 @@ class RuntimePlannerService:
                     invalid_response_preview=response_text,
                     invalid_response_stage="parameter_object_validation",
                     format_correction=format_correction,
+                    model_reply=reply,
+                    public_messages=public_messages,
                 )
             correction_for_action_id = str(
                 payload.get("correction_for_action_id")
@@ -3870,8 +3933,8 @@ class RuntimePlannerService:
 
             base = {
                 **({"nativeCallIds": native_call_ids} if native_call_ids else {}),
-                **({"publicMessages": public_assistant_messages(receipt)}
-                   if native and public_assistant_messages(receipt) else {}),
+                **({"publicMessages": public_messages} if public_messages else {}),
+                **({"_modelReply": reply} if reply else {}),
                 **({"formatCorrection": dict(format_correction)} if format_correction else {}),
                 "planner": "llm",
                 "plannerLabel": planner_label,
@@ -3981,37 +4044,16 @@ class RuntimePlannerService:
                             if managed_multi_visual_audit_consumed_without_retry(
                                 loop_state or []
                             ):
-                                latest_error = ""
-                                for prior_step in reversed(loop_state or []):
-                                    if not isinstance(prior_step, Mapping):
-                                        continue
-                                    if (
-                                        str(prior_step.get("tool") or "")
-                                        != "vrcforge_vision_audit_multi"
-                                    ):
-                                        continue
-                                    prior_result = ensure_dict(prior_step.get("result"))
-                                    latest_error = sanitize_planner_observation_text(
-                                        prior_result.get("error")
-                                        or prior_result.get("reason")
-                                        or "Visual provider request failed.",
-                                        300,
-                                    )
-                                    break
-                                reply_text = (
+                                message = (
                                     "The visual audit failed and the original images were discarded "
                                     "by the failure policy."
-                                )
-                                if latest_error:
-                                    reply_text += f" Provider result: {latest_error}"
-                                reply_text += (
                                     " Reattach images to continue, or approve a new capture if fresh "
                                     "screenshots are needed."
                                 )
                                 return {
                                     **base,
                                     "summary": "The visual audit failed without a reusable image capability.",
-                                    "reply": reply_text,
+                                    **runtime_failure_channel("visual_audit_image_discarded", message=message),
                                     "continueLoop": False,
                                     "nextStep": "needs_user_action",
                                     "completionGate": {
@@ -4172,12 +4214,13 @@ class RuntimePlannerService:
                     "nextStep": "classify_shell",
                 }
             elif action == "reply":
-                if native and public_assistant_messages(receipt) and not reply:
+                if public_messages and not reply:
                     return {
                         **base, "reply": "", "summary": "The model stopped without a final answer.",
                         "nextStep": "needs_user_action", "reason": "native_final_answer_missing",
+                        **runtime_failure_channel("native_final_answer_missing", message="The model stopped without a final answer."),
                     }
-                reply_text = reply or summary
+                reply_text = reply or (summary_value if summary and isinstance(summary_value, str) else "")
                 if reply_text or (native and native_turn.output_truncation.parts and not receipt.get("tool_calls")):
                     memory_usage = []
                     if payload.get("memory_ids"):
@@ -4190,6 +4233,7 @@ class RuntimePlannerService:
                         **base,
                         "summary": reply_text,
                         "reply": reply_text,
+                        **({"_modelReply": reply_text} if reply_text else {}),
                         **({"checkpointChoice": checkpoint_choice} if checkpoint_choice else {}),
                         "expectedResult": "Conversational reply.",
                         "completionClaim": completion_claim,
@@ -4259,6 +4303,8 @@ class RuntimePlannerService:
                 invalid_response_preview=response_text,
                 invalid_response_stage="action_validation",
                 format_correction=format_correction,
+                model_reply=reply,
+                public_messages=public_messages,
             )
 
     def record_context_usage(

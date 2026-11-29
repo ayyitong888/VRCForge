@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from agent_output_truncation import CONTINUE_MESSAGE, OUTPUT_FEEDBACK_PREFIX
+from agent_output_truncation import CONTINUE_MESSAGE, OUTPUT_FEEDBACK_PREFIX, OutputTruncation
 from responses_native_protocol import build_responses_input
 from runtime_planner_service import PlannerModelResult
 from tests.test_native_runtime_gateway import setup_gateway, run, call
@@ -125,6 +125,39 @@ def test_empty_truncation_at_model_limit_stops(tmp_path):
     result = run(gateway, tmp_path)
     assert len(model.requests) == 1
     assert result['plan']['reason'] == 'output_length_limit'
+    assert result['plan']['reply'] == ''
+    assert result['plan']['businessStatus']['code'] == 'output_length_limit'
+    assert not any(event['kind'] == 'assistant' for event in result.get('timeline', []))
+
+
+def test_provider_disconnect_after_truncation_preserves_model_text(tmp_path):
+    gateway, model, _ = scripted(tmp_path, [response('  已经取得的结果。\n', length=True)])
+    next_response = model.plan_native
+
+    def plan(request):
+        if model.requests:
+            raise ConnectionError('fixture stream disconnected')
+        return next_response(request)
+
+    model.plan_native = plan
+    result = run(gateway, tmp_path)
+    assert result['plan']['reply'] == '  已经取得的结果。\n'
+    assert result['plan']['hardError']['code'] == 'provider_connection_failed'
+    finals = [event['payload']['summary'] for event in result['timeline'] if event['kind'] == 'assistant']
+    assert finals == ['  已经取得的结果。\n']
+
+
+def test_truncation_never_treats_a_host_reply_as_a_model_fragment():
+    result = OutputTruncation(parts=[' first']).finish({
+        'reply': 'host notice',
+        'summary': 'host summary',
+        'hardError': {'code': 'provider_timeout', 'message': 'host notice'},
+    }, turn_id='fixture')
+    assert result['reply'] == ' first'
+    assert result['publicMessages'] == [{
+        'id': 'output-continuation-final:fixture', 'phase': 'final_answer', 'text': ' first',
+    }]
+    assert result['hardError']['message'] == 'host notice'
 
 
 def test_complete_tools_execute_discarded_call_never_enters_history(tmp_path):

@@ -130,7 +130,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
                       general_read_roots: tuple[str, ...] | None = None) -> dict:
     if cancel_event.is_set():
         return {"ok": False, "status": "cancelled", "childSessionId": child_session_id,
-                "finalReport": "Request cancelled.", "rawResult": {}, "stepCount": 0}
+                "finalReport": "", "summaryText": "Request cancelled.", "rawResult": {}, "stepCount": 0}
     client_turn_id = str(client_turn_id or "").strip() or child_session_id + ":initial"
     params = {
         "message": task, "session_id": child_session_id,
@@ -169,7 +169,8 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     provider_route = raw.pop("_resolvedSubAgentRoute", {}) if isinstance(raw, dict) else {}
     resumable = raw.pop("_subAgentResumable", False) is True if isinstance(raw, dict) else False
     plan = raw.get("plan") or {}
-    report = str(plan.get("reply") or plan.get("summary") or "")
+    report = str(plan.get("reply") or "")
+    notice = plan.get("hardError") or plan.get("businessStatus") or {}
     run_status = AgentRuntimeRunLedger.turn_run_status(
         top_plan=plan,
         shell_payload=raw.get("shell") if isinstance(raw.get("shell"), dict) else None,
@@ -184,6 +185,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
         "status": "cancelled" if cancelled else run_status,
         "childSessionId": child_session_id,
         "finalReport": report, "rawResult": raw,
+        **({"summaryText": notice["message"]} if notice.get("message") else {}),
         "stepCount": len(raw.get("steps") or []),
         "providerRoute": {
             key: provider_route[key]

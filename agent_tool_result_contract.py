@@ -1122,7 +1122,7 @@ def completion_gate_plan(
     plan: Mapping[str, Any],
     outcome: Mapping[str, Any],
 ) -> dict[str, Any] | None:
-    """Replace a completion claim when deterministic execution did not complete."""
+    """Record the deterministic completion state without editing model dialogue."""
 
     outcome_status = _status(outcome.get("status"))
     awaiting_statuses = {"awaiting_approval", "needs_user_action"}
@@ -1146,40 +1146,27 @@ def completion_gate_plan(
     summary = str(outcome.get("summary") or default_summary).strip()
     next_step = "needs_user_action" if is_awaiting else "tool_failed"
     gated = dict(plan)
-    completion_claim = gated.get("completionClaim")
-    if not isinstance(completion_claim, Mapping):
-        completion_claim = gated.get("completion_claim")
-    # Once a required operation fails, keep the model's explanation when it
-    # reports incomplete work. The tool error stays in the receipt summary.
-    honest_failure_reply = (
-        gated["reply"].strip()
-        if isinstance(completion_claim, Mapping)
-        and completion_claim.get("satisfied") is False
-        and isinstance(gated.get("reply"), str)
-        and gated["reply"].strip()
-        else ""
-    )
+    error = outcome.get("error")
+    reason = ("verification_required" if is_awaiting else "verification_failed"
+              if isinstance(error, Mapping) and error.get("code") == "verification_failed" else "tool_failed")
+    next_action = outcome.get("nextAction")
+    guidance = outcome.get("next")
     gated.update(
         {
-            "summary": summary,
-            "reply": honest_failure_reply,
+            "businessStatus": {
+                "code": reason, "message": summary,
+                **({"next": guidance} if guidance else {}),
+                **({"pollTarget": dict(next_action)} if isinstance(next_action, Mapping) else {}),
+            },
             "continueLoop": False,
             "nextStep": next_step,
-            "completionGate": {
-                "status": outcome_status,
-                "reason": (
-                    "verification_required"
-                    if is_awaiting
-                    else "verification_failed"
-                    if isinstance(outcome.get("error"), Mapping)
-                    and outcome["error"].get("code") == "verification_failed"
-                    else "tool_failed"
-                ),
-            },
+            "completionGate": {"status": outcome_status, "reason": reason},
         }
     )
-    if isinstance(outcome.get("error"), Mapping):
-        gated["error"] = dict(outcome["error"])
-    if honest_failure_reply:
+    if isinstance(error, Mapping):
+        gated["error"] = dict(error)
+    completion_claim = gated.get("completionClaim") or gated.get("completion_claim")
+    if (isinstance(completion_claim, Mapping) and completion_claim.get("satisfied") is False
+            and isinstance(gated.get("reply"), str) and gated["reply"].strip()):
         gated["completionGate"]["modelFailureReplyPreserved"] = True
     return gated

@@ -532,9 +532,8 @@ def restore_failure_terminal_plan(
     ):
         return None
     result = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
-    # Only trusted, curated summaries may become model-facing reply text; raw
-    # error fields stay in the restoreFailure data record. A bare exception
-    # string must never render as the assistant's answer.
+    # Use the curated description for the independent recovery status. The
+    # raw error remains in the restoreFailure data record.
     summary = str(
         (trusted or {}).get("failureSummary")
         or payload.get("failureSummary")
@@ -550,8 +549,7 @@ def restore_failure_terminal_plan(
     )
     terminal = dict(plan)
     terminal.update({
-        "summary": summary,
-        "reply": summary,
+        "businessStatus": {"code": "restore_failure_turn_stop", "message": summary},
         "failureSummary": summary,
         "errorCode": error_code,
         "plannerFailure": {

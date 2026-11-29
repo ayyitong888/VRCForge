@@ -89,7 +89,7 @@ const response = {
 const projected = projectRuntimeResponseForDisplay(response, (key) => key === "chat.runtimeTerminal.providerRequestFailedMessage" ? "localized failure" : key);
 assert.equal(projected.timeline[0].payload.summary, "same public text", "failure projection leaves commentary untouched");
 assert.deepEqual(projected.timeline[1], finalAnswer, "failure projection keeps the identified public model final");
-assert.equal(projected.plan.reply, finalAnswer.payload.summary);
+assert.equal(projected.plan.reply, response.plan.reply, "display does not rewrite stored reply");
 assert.equal(copyableAgentDialogueText(projected), finalAnswer.payload.summary);
 assert.equal(projected.terminalNotice.text, "localized failure");
 const commentaryOnlyResponse = {
@@ -103,7 +103,8 @@ assert.equal(projectedCommentaryOnly.plan.reply, "", "commentary-only projection
 assert.equal(projectedCommentaryOnly.timeline[0].payload.summary, "same public text");
 assert.equal(projectedCommentaryOnly.terminalNotice.text, "localized failure");
 const projectedFinalOnlyInPlan = projectRuntimeResponseForDisplay({ ...response, timeline: [commentary] }, () => "Failure notice.");
-assert.equal(projectedFinalOnlyInPlan.plan.reply, finalAnswer.payload.summary);
+assert.equal(projectedFinalOnlyInPlan.plan.reply, response.plan.reply);
+assert.equal(materializeRuntimeTimeline(projectedFinalOnlyInPlan).at(-1).payload.summary, finalAnswer.payload.summary);
 assert.equal(copyableAgentDialogueText(projectedFinalOnlyInPlan), finalAnswer.payload.summary);
 const timelineSource = await readFile(resolve(import.meta.dirname, "../src/components/chat/conversation-timeline.tsx"), "utf8");
 assert.match(timelineSource, /native_final_answer_missing/, "missing-final reason is handled explicitly");
@@ -112,6 +113,17 @@ assert.match(timelineSource, /data-vrcforge-missing-final-answer/, "missing-fina
 const materialized = materializeRuntimeTimeline(response);
 assert.equal(materialized[0].payload.phase, "commentary");
 assert.equal(materialized[0].payload.messageId, "public-message-1");
+
+const longModelReply = "  start\n\n" + "字".repeat(35_000) + "\n\n  end  ";
+const longModelEvent = { ...finalAnswer, payload: { ...finalAnswer.payload, summary: longModelReply } };
+assert.equal(normalizeAgentRuntimeTimelineEvent(longModelEvent).payload.summary, longModelReply);
+const longResponse = { ...response,
+  plan: { ...response.plan, publicMessages: [{ id: finalAnswer.payload.messageId, phase: "final_answer", text: longModelReply }] },
+  timeline: [finalAnswer],
+};
+assert.equal(materializeRuntimeTimeline(longResponse)[0].payload.summary, longModelReply,
+  "the exact public model text wins over the shorter timeline copy");
+assert.equal(copyableAgentDialogueText(longResponse), longModelReply);
 
 const chatStorageSource = await readFile(resolve(import.meta.dirname, "../src/lib/chat-thread.ts"), "utf8");
 assert.match(chatStorageSource, /items: referencedItems/, "chat persistence keeps durable response items in its storage projection");
@@ -130,7 +142,7 @@ console.log("chat public message phase contract: ok");
 
 const accepted = { ...finalAnswer, id: "accepted-control", sequence: 3,
   timestamp: "2026-10-14T01:00:03.000Z", payload: { summary: "Accepted final.", status: "done" } };
-const acceptanceResponse = { ...response, plan: { ...response.plan, reply: "Accepted final.", plannerFailure: undefined },
+const acceptanceResponse = { ...response, plan: { ...response.plan, reply: "Accepted final.", publicMessages: [response.plan.publicMessages[0]], plannerFailure: undefined },
   timeline: [commentary, accepted] };
 const roundtripped = JSON.parse(JSON.stringify(acceptanceResponse));
 const acceptanceTimeline = materializeRuntimeTimeline(roundtripped);
@@ -142,6 +154,7 @@ const cancelled = { ...accepted, payload: { summary: "Request cancelled.", statu
 const cancelledProjection = projectRuntimeResponseForDisplay({ ...acceptanceResponse,
   plan: { ...response.plan, plannerFailure: { code: "provider_request_failed" } }, timeline: [commentary, cancelled] }, () => "Failure notice.");
 assert.equal(cancelledProjection.timeline[0].payload.summary, "same public text", "failure projection preserves commentary");
-assert.equal(cancelledProjection.timeline.length, 1, "the unsigned runtime marker is not a model answer");
+assert.equal(cancelledProjection.timeline.length, 2, "display never mutates saved timeline entries");
+assert.doesNotMatch(copyableAgentDialogueText(cancelledProjection), /Request cancelled/);
 assert.equal(cancelledProjection.terminalNotice.text, "Failure notice.");
 assert.match(timelineSource, /\.find\(isFinalAssistantPresentationEntry\)/, "folding uses the shared final predicate");

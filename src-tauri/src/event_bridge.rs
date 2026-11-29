@@ -187,7 +187,7 @@ pub(crate) fn sanitize_backend_event(payload: serde_json::Value) -> Option<serde
             .get("textDelta")
             .and_then(|value| value.as_str())
         {
-            event["textDelta"] = serde_json::Value::String(value.chars().take(1000).collect());
+            event["textDelta"] = serde_json::Value::String(value.to_owned());
         }
         if let Some(value) = runtime_delta.get("phase").and_then(|value| value.as_str()) {
             if matches!(
@@ -322,7 +322,6 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
     let mut payload = serde_json::Map::new();
     for (key, limit) in [
         ("label", 160usize),
-        ("summary", if kind == "assistant" { 32_000 } else { 1_000 }),
         ("status", 80usize),
         ("tool", 160usize),
         ("actionId", 96usize),
@@ -331,6 +330,12 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         let bounded = bounded_event_text(source.and_then(|item| item.get(key)), limit);
         if !bounded.is_empty() {
             payload.insert(key.to_string(), serde_json::Value::String(bounded));
+        }
+    }
+    if let Some(summary) = source.and_then(|item| item.get("summary")).and_then(|value| value.as_str()) {
+        let summary = if kind == "assistant" { summary.to_owned() } else { summary.chars().take(1_000).collect() };
+        if !summary.is_empty() {
+            payload.insert("summary".to_string(), serde_json::Value::String(summary));
         }
     }
     let phase = bounded_event_text(source.and_then(|item| item.get("phase")), 80);
@@ -426,17 +431,16 @@ fn sanitize_public_messages(value: Option<&serde_json::Value>) -> Option<serde_j
     let messages = value?.as_array()?;
     let projected: Vec<serde_json::Value> = messages
         .iter()
-        .take(64)
         .filter_map(|message| {
             let object = message.as_object()?;
             let id = bounded_event_text(object.get("id"), 180);
-            let text = bounded_event_text(object.get("text"), 32000);
+            let text = object.get("text")?.as_str()?;
             if id.is_empty() || text.is_empty() {
                 return None;
             }
             let mut safe = serde_json::Map::new();
             safe.insert("id".to_string(), serde_json::Value::String(id));
-            safe.insert("text".to_string(), serde_json::Value::String(text));
+            safe.insert("text".to_string(), serde_json::Value::String(text.to_owned()));
             if let Some(phase) = object.get("phase").and_then(|item| item.as_str()) {
                 if !matches!(phase, "commentary" | "final_answer") {
                     return None;
@@ -713,7 +717,7 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
         "clientTurnId": bounded_event_text(payload.get("clientTurnId"), 240),
         "plan": {
             "summary": bounded_event_text(plan.and_then(|item| item.get("summary")), 1200),
-            "reply": bounded_event_text(plan.and_then(|item| item.get("reply")), 6000),
+            "reply": plan.and_then(|item| item.get("reply")).and_then(|value| value.as_str()).unwrap_or_default(),
             "planner": bounded_event_text(plan.and_then(|item| item.get("planner")), 80),
             "nextStep": bounded_event_text(plan.and_then(|item| item.get("nextStep")), 80),
             "taskCompletion": {
@@ -778,6 +782,11 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
             result["plan"]["completionGate"] = serde_json::Value::Object(projected_gate);
         }
     }
+    for field in ["businessStatus", "hardError"] {
+        if let Some(status) = plan.and_then(|item| item.get(field)).filter(|item| item.is_object()) {
+            result["plan"][field] = sanitize_webview_response(status.clone());
+        }
+    }
     if let Some(public_messages) = sanitize_public_messages(
         plan.and_then(|item| item.get("publicMessages")),
     ) {
@@ -823,6 +832,27 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
 mod turn_status_tests {
     use super::{sanitize_runtime_timeline_event, sanitize_runtime_turn_event};
     use serde_json::json;
+
+    #[test]
+    fn keeps_answer_and_terminal_channels_separate_without_clipping() {
+        let original = format!("  start\n\n{}\n\n  end  ", "字".repeat(35_000));
+        let business = json!({"code": "tool_observation_unavailable", "message": "Verify the operation.",
+            "pollTarget": {"tool": "vrcforge_get_runtime_observation", "arguments": {"jobId": "sample-job"}}});
+        let hard = json!({"code": "provider_not_found", "message": "Provider returned 404."});
+        let projected = sanitize_runtime_turn_event(&json!({
+            "schema": "vrcforge.runtime_turn_event.v1", "continuationSource": "foreground_completed",
+            "sessionId": "session", "turnId": "turn", "plan": {
+                "reply": original, "businessStatus": business, "hardError": hard,
+                "publicMessages": [{"id": "model-answer", "phase": "final_answer", "text": original}]
+            }, "timeline": [{"kind": "assistant", "id": "answer", "timestamp": "time", "sequence": 0,
+                "payload": {"summary": original, "phase": "final_answer", "messageId": "model-answer"}}],
+        })).unwrap();
+        assert_eq!(projected["plan"]["businessStatus"], business);
+        assert_eq!(projected["plan"]["hardError"], hard);
+        assert_eq!(projected["plan"]["reply"], original);
+        assert_eq!(projected["plan"]["publicMessages"][0]["text"], original);
+        assert_eq!(projected["timeline"][0]["payload"]["summary"], original);
+    }
 
     #[test]
     fn tool_pagination_and_budget_pause_survive_the_bridge_separately_from_model_text() {

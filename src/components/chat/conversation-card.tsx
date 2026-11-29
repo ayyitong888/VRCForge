@@ -16,7 +16,7 @@ import { useTranslation } from "react-i18next";
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { chatRunErrorKey, isFinalAssistantTimelineEvent, projectRuntimeResponseForDisplay, runtimeToolLoopMessageKey } from "../../lib/chat-timeline-presentation";
+import { chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
@@ -535,7 +535,6 @@ export function ConversationCard({
     );
   }
 
-  const loopStop = runtimeToolLoopMessageKey(item.response, retiredLoopPause);
   const response = projectRuntimeResponseForDisplay(item.response, (key) => t(key), retiredLoopPause);
   const sessionId = response.sessionId || response.session_id;
   const clientTurnId = response.clientTurnId || "";
@@ -552,8 +551,8 @@ export function ConversationCard({
   // historical labels tied to response metadata and omit them when the
   // backend does not report an actual model.
   const approvalWaitWithoutReply = response.plan.completionGate?.reason === "approval_pending"
-    && !response.plan.reply?.trim() && !response.timeline?.some(isFinalAssistantTimelineEvent);
-  const providerLine = compactAgentReply || approvalWaitWithoutReply || loopStop ? "" : formatRuntimeModelLine("", response.model);
+    && !materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent);
+  const providerLine = compactAgentReply || approvalWaitWithoutReply ? "" : formatRuntimeModelLine("", response.model);
   const replySource = providerLine;
   const showReplyActions = !sharedProcess || sharedProcess.last;
   const awaitingApproval = !hidePendingApproval && shell?.status === "pending_approval";

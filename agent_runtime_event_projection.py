@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from chat_resource_image import public_capture_previews
+from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
 
 
 _TIMELINE_EVENT_LIMIT = 256
@@ -255,7 +256,6 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
     completion = completion if isinstance(completion, Mapping) else {}
     evidence = completion.get("evidenceActionIds")
     evidence = evidence if isinstance(evidence, list) else []
-    reply_limit = 32_000 if source == "foreground_completed" else 6_000
     result = {
         "schema": RUNTIME_TURN_EVENT_SCHEMA,
         "continuationSource": source,
@@ -269,7 +269,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         **({"sessionReadOnly": True} if payload.get("sessionReadOnly") is True else {}),
         "plan": {
             "summary": _text(plan.get("summary"), 1200),
-            "reply": _text(plan.get("reply"), reply_limit),
+            "reply": plan["reply"] if isinstance(plan.get("reply"), str) else "",
             "planner": _text(plan.get("planner"), 80),
             "nextStep": _text(plan.get("nextStep"), 80),
             "taskCompletion": {
@@ -302,11 +302,20 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
     public_messages = plan.get("publicMessages")
     if isinstance(public_messages, list):
         result["plan"]["publicMessages"] = [
-            {"id": _text(item.get("id"), 180), "text": item["text"][:32_000],
+            {"id": _text(item.get("id"), 180), "text": item["text"],
              **({"phase": item["phase"]} if item.get("phase") in {"commentary", "final_answer"} else {})}
-            for item in public_messages[:256]
+            for item in public_messages
             if isinstance(item, Mapping) and isinstance(item.get("text"), str)
         ]
+    for field in ("businessStatus", "hardError"):
+        notice = plan.get(field)
+        if not isinstance(notice, Mapping) or not isinstance(notice.get("code"), str):
+            continue
+        if field == "hardError" and notice["code"] not in PROVIDER_HARD_ERROR_CODES:
+            continue
+        result["plan"][field] = {key: notice[key] for key in (
+            "schema", "code", "message", "detail", "retryable", "next", "pollTarget", "questionId",
+        ) if key in notice}
     pause = plan.get("pauseStatus")
     if (plan.get("nextStep") == "paused" and isinstance(pause, Mapping)
             and pause.get("reason") == "model_turn_budget_exhausted"
@@ -320,9 +329,6 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         result["plan"]["outputTruncation"] = {
             "reason": "output_limit_exhausted", "extensions": truncation["extensions"],
         }
-        for field, limit in (("reply", reply_limit), ("summary", 1200)):
-            if isinstance(plan.get(field), str):
-                result["plan"][field] = plan[field][:limit]
     if (plan.get("reason") in ("native_final_answer_missing", "sub_agent_pending")
             or plan.get("nextStep") == "loop_suppressed" and plan.get("reason") in (
                 "tool_loop_repeated", "tool_loop_no_progress", "tool_loop_write_unverified")):
@@ -374,13 +380,12 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             raw_payload = raw.get("payload")
             if isinstance(raw_payload, Mapping):
                 item["payload"] = {
-                    key: _text(raw_payload.get(key), 32_000 if key == "summary" and item["kind"] == "assistant" else 1000)
+                    key: _text(raw_payload.get(key), 1000)
                     for key in ("label", "summary", "status", "tool", "phase", "actionId", "messageId", "subagentStatus")
                     if raw_payload.get(key) is not None
                 }
-                if (item["kind"] == "assistant" and raw_payload.get("phase") == "final_answer"
-                        and item["payload"].get("messageId") and isinstance(raw_payload.get("summary"), str)):
-                    item["payload"]["summary"] = raw_payload["summary"][:32_000]
+                if item["kind"] == "assistant" and isinstance(raw_payload.get("summary"), str):
+                    item["payload"]["summary"] = raw_payload["summary"]
             if item["kind"] == "tool_result":
                 captures = public_capture_previews(raw.get("payload"))
                 if captures:

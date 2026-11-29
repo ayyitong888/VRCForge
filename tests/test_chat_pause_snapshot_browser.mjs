@@ -28,6 +28,7 @@ const { outputFiles: [bundle] } = await build({
 });
 
 const pauseStatus = { reason: "model_turn_budget_exhausted", limit: 3, canResume: true };
+const original = "The sampled wardrobe was restored and saved.";
 const now = "2026-11-29T06:00:00Z";
 function storedChat(id, title, items) {
   return { id, title, items, sessionId: id, createdAt: now, updatedAt: now, projectPath: "", projectType: "general" };
@@ -35,6 +36,13 @@ function storedChat(id, title, items) {
 const paused = storedChat("paused", "Pause chat", [
   { id: "empty-pause", type: "agent", response: { plan: {
     planner: "llm", shellNeeded: false, nextStep: "paused", reply: "", summary: "", pauseStatus,
+  } } },
+  { id: "retained-model-statuses", type: "agent", response: { clientTurnId: "retained-model-statuses", plan: {
+    planner: "llm", shellNeeded: false, nextStep: "blocked", reply: original, summary: "",
+    publicMessages: [{ id: "reloaded-model-reply", text: original, phase: "final_answer" }],
+    hardError: { code: "provider_not_found", message: "Provider returned 404." },
+    businessStatus: { code: "tool_observation_unavailable", message: "Verify the remaining operation.",
+      pollTarget: { tool: "read_status", arguments: { jobId: "retained-job" } } },
   } } },
 ]);
 const other = storedChat("other", "Other chat", [{ id: "ordinary", type: "user", text: "Another conversation" }]);
@@ -73,7 +81,11 @@ async function openPaused(page) {
   const pause = page.locator("main [data-agent-model-turn-budget-paused][role=status]");
   await pause.waitFor();
   assert.match(await pause.innerText(), /limit \(3\).*continue/i);
-  assert.equal(await page.locator("main [data-chat-quote-content]").count(), 0);
+  const reloaded = page.locator("main [data-vrcforge-agent-client-turn=retained-model-statuses]");
+  await reloaded.locator("[data-chat-quote-content]").getByText(original).waitFor();
+  assert.equal(await page.locator("main [data-chat-quote-content]").count(), 1);
+  assert.equal(await reloaded.getByRole("alert").innerText(), "Provider returned 404.");
+  await reloaded.getByRole("status").getByText("jobId: retained-job").waitFor();
 }
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
@@ -88,7 +100,7 @@ try {
   await page.reload();
   await openPaused(page);
   assert.ok(reads.filter(id => id === paused.id).length >= 2, "reload fetched a new chat snapshot");
-  console.log("pause state survives switching and cold reload with an empty reply");
+  console.log("pause state and model reply beside both terminal channels survive switching and cold reload");
 } finally {
   await browser?.close();
   server.closeAllConnections();

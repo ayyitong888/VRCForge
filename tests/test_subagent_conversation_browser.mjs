@@ -206,7 +206,8 @@ try {
   assert.equal(await surface.locator("[data-subagent-model]").innerText(), "Model: Not recorded");
   assert.doesNotMatch(await surface.innerText(), /unverified-route/);
   await surface.getByText("The sub-agent couldn’t finish this task. Try running it again.",{exact:true}).waitFor();
-  await surface.getByText("The source didn’t include a test scene. I checked the material list.", {exact:true}).waitFor();
+  await surface.locator("[data-subagent-result-status][role=status]")
+    .getByText("The source didn’t include a test scene. I checked the material list.", {exact:true}).waitFor();
   await surface.getByText("Couldn’t load the conversation history. Refresh to try again.", {exact:true}).waitFor();
   assert.doesNotMatch(await surface.innerText(), /OSError|fixture-internal-path|Fixture timeline backend failure/);
   await page.evaluate(() => window.setDeveloper(true));
@@ -219,7 +220,7 @@ try {
   assert.equal(await page.locator("[data-main-composer] textarea").inputValue(),"Keep this parent draft","back must preserve parent draft");
   await page.evaluate(()=>window.resetTasks());
   await page.locator('[data-vrcforge-open-subagent-thread="fixed"]').click();
-  await surface.getByText("Recorded package summary.", { exact: true }).waitFor();
+  await surface.locator("[data-subagent-result-status][role=status]").getByText("Recorded package summary.", { exact: true }).waitFor();
   await surface.locator("[data-user-message-author]").getByText("Delegated by the main assistant", { exact: true }).waitFor();
   assert.equal(await surface.getByText("Recorded package summary.", { exact: true }).count(), 1);
   assert.equal(await surface.locator("details").count(), 0, "default child view has no native raw result disclosure");

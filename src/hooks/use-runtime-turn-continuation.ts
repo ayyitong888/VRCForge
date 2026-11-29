@@ -98,6 +98,8 @@ export type RuntimeTurnEvent = RuntimeTurnLineage & {
     reason?: string;
     pauseStatus?: AgentRuntimeResponse["plan"]["pauseStatus"];
     outputTruncation?: AgentRuntimeResponse["plan"]["outputTruncation"];
+    businessStatus?: AgentRuntimeResponse["plan"]["businessStatus"];
+    hardError?: AgentRuntimeResponse["plan"]["hardError"];
     publicMessages?: Array<{
       id: string;
       text: string;
@@ -434,13 +436,15 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
     observe: {},
     plan: {
       summary: event.plan?.summary || "",
-      reply: event.plan?.reply || (pauseStatus || outputTruncation ? "" : event.plan?.summary || ""),
+      reply: event.plan?.reply || "",
       planner: event.plan?.planner || "runtime",
       shellNeeded: false,
       nextStep: event.plan?.nextStep || "done",
       reason: event.plan?.reason,
       ...(pauseStatus ? { pauseStatus } : {}),
       ...(outputTruncation ? { outputTruncation } : {}),
+      businessStatus: event.plan?.businessStatus,
+      hardError: event.plan?.hardError,
       publicMessages: event.plan?.publicMessages,
       plannerFailure,
       unresolvedArgumentValidation: event.plan?.unresolvedArgumentValidation,

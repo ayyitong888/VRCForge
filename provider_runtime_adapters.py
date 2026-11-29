@@ -607,7 +607,9 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                     raise stream_error(f"{self._provider_label} stream completed without a message or planner action.")
                 return ProviderRuntimeResponse(text=completed_text, usage=usage, reasoning_summary=_summaries(_as_list(_value(final_response, "output"))), model=str(_value(final_response, "model") or "").strip())
         if not final_seen:
-            raise stream_error(f"{self._provider_label} stream ended before response.completed.")
+            error = ConnectionError(f"{self._provider_label} stream ended before response.completed.")
+            error.stream_started = bool(text_parts or tool_args or tool_item is not None)
+            raise error
         raise stream_error(f"{self._provider_label} stream returned no response.")
 
 

@@ -64,9 +64,10 @@ def test_native_token_limit_is_distinct_without_reissue(monkeypatch, streaming, 
         assert plan["continueLoop"] is False
         assert plan["skillNeeded"] is False and plan["writeNeeded"] is False
         assert plan["providerConnected"] is True
-        assert "结果也已保留" in plan["reply"]
-        assert "token" in plan["reply"]
-        assert "连接或账户" not in plan["reply"]
+        assert plan["reply"] == ""
+        assert "结果也已保留" in plan["businessStatus"]["message"]
+        assert "token" in plan["businessStatus"]["message"]
+        assert "连接或账户" not in plan["businessStatus"]["message"]
     else:
         with pytest.raises(RuntimeError) as caught:
             request()
@@ -78,5 +79,6 @@ def test_token_limit_initial_failure_has_no_claim_of_prior_tools():
     plan = service()._planner_failure_plan(
         cause_code="provider_token_limit", phase="initial", planner_label="fixture")
     assert plan["plannerFailure"]["retryable"] is False
-    assert "结果也已保留" not in plan["reply"]
-    assert "token" in plan["reply"]
+    assert plan["reply"] == ""
+    assert "结果也已保留" not in plan["businessStatus"]["message"]
+    assert "token" in plan["businessStatus"]["message"]

@@ -10,7 +10,7 @@ const messages=JSON.parse(await readFile('src/locales/zh-CN.json','utf8'));
 const translate=key=>key.split('.').reduce((value,part)=>value?.[part],messages)||key;
 const fixture=process.env.VRCFORGE_TERMINAL_REPLAY
  ? JSON.parse(await readFile(process.env.VRCFORGE_TERMINAL_REPLAY,'utf8'))
- : {continuationEvent:{turnId:'failure-turn',sessionId:'session-fixture',plan:{reply:"Raw backend failure text.",nextStep:'planner_failed',plannerFailure:{code:'provider_connection_failed',phase:'post_tool',providerError:{type:'RuntimeError'}}},timeline:[{id:'final',sequence:1,kind:'assistant',payload:{phase:'final_answer',status:'planner_failed',summary:"Raw backend failure text."}}]},steps:[{tool:'vrcforge_scene_save',status:'executed',result:{success:true}}]};
+ : {continuationEvent:{turnId:'failure-turn',sessionId:'session-fixture',plan:{reply:"Raw backend failure text.",nextStep:'planner_failed',plannerFailure:{code:'provider_connection_failed',phase:'post_tool',providerError:{type:'RuntimeError'}}},timeline:[]},steps:[{tool:'vrcforge_scene_save',status:'executed',result:{success:true}}]};
 const originalTimeout = fixture.chat?.items.find(item => item.response?.plan.plannerFailure?.code === 'provider_timeout')?.response;
 const originalShellRun = process.env.VRCFORGE_SHELL_TERMINAL_REPLAY
   ? JSON.parse(await readFile(process.env.VRCFORGE_SHELL_TERMINAL_REPLAY,'utf8'))[0]
@@ -24,7 +24,7 @@ const expectedText = messages.chat.runtimeTerminal.previousResultsKept + ' ' + n
 assert.equal(response.plan.plannerFailure.phase,'post_tool');
 assert.ok(response.steps?.some(step=>JSON.stringify(step).includes('vrcforge_scene_save')&&step.status==='executed')
  || response.timeline?.some(event=>event.kind==='tool_result'&&event.payload.status==='ok'));
-assert.equal(projected.plan.reply, '');
+assert.equal(projected.plan.reply, response.plan.reply);
 assert.equal(projected.terminalNotice.text, expectedText, 'show retained results and the next action without a raw provider error');
 assert.equal(JSON.stringify(response),original,'display never mutates raw runtime facts');
 assert.deepEqual(projected.steps,response.steps);
@@ -36,7 +36,7 @@ if(process.env.VRCFORGE_TERMINAL_BEFORE_MODULE){
 }
 const polluted=structuredClone(response);
 polluted.plan.reply='Provider 在响应开始前连接失败。本轮未执行工具，请在连接恢复后重试。';
-for(const event of polluted.timeline||[])if(event.kind==='assistant'&&event.payload?.phase==='final_answer')event.payload.summary=polluted.plan.reply;
+
 const pollutedBefore=JSON.stringify(polluted);
 assert.equal(projectRuntimeResponseForDisplay(polluted,translate).terminalNotice.text,expectedText,'typed evidence repairs only the display of old polluted copies');
 assert.equal(JSON.stringify(polluted),pollutedBefore,'old history is never migrated');
@@ -70,7 +70,7 @@ const shellBefore = JSON.stringify(pendingShell);
 const shellDisplay = projectRuntimeResponseForDisplay(pendingShell, translate);
 const pendingReceipt = shellDisplay.timeline.find(event => event.kind === 'tool_result' && event.payload.tool === 'shell');
 assert.equal(pendingReceipt.payload.summary, messages.chat.runtimeTerminal.shellStillRunningReceipt);
-assert.equal(shellDisplay.plan.reply, "");
+assert.equal(shellDisplay.plan.reply, pendingShell.plan.reply);
 assert.equal(shellDisplay.terminalNotice.text, messages.chat.runtimeTerminal.shellResultInterruptedMessage);
 assert.equal(JSON.stringify(pendingShell), shellBefore);
 const originalFinal = "    Wardrobe default: 0\n\nI verified the wardrobe binding.\n\nThe saved default is original.";
@@ -88,8 +88,6 @@ const publicFailure = (fixture, onlyInPlan = false) => ({
     ...(onlyInPlan ? [{ id: "public-commentary", kind: "assistant", sequence: 3,
       timestamp: "2026-01-01T00:00:00Z", payload: { phase: "commentary", messageId: "commentary", summary: "Check in progress." } }]
       : [publicFinal]),
-    { id: "host-terminal", kind: "assistant", sequence: 6, timestamp: "2026-01-01T00:00:01Z",
-      payload: { phase: "final_answer", status: "planner_failed", summary: "HOST FAILURE PLACEHOLDER" } },
   ],
 });
 const identifiedFailures = [
@@ -100,6 +98,27 @@ const identifiedFailures = [
     turnId: "interrupted:question:fixture", plan: { nextStep: "needs_user_action" } }, true),
   messages.chat.runtimeTerminal.questionContinuationInterruptedMessage],
 ];
+const waitStatus = {
+  code: "tool_observation_unavailable",
+  message: "A separate operation still needs verification.",
+  next: { action: "follow_instruction", instruction: "Query the existing job." },
+  pollTarget: { tool: "vrcforge_get_runtime_observation", arguments: { jobId: "existing-observation-job" } },
+};
+const isolatedStatuses = [
+  ["observation-wait", waitStatus, false],
+  ...["plan_mode_blocked", "skill_policy_rejected", "shell_review", "write_readback_pending"].map(code =>
+    [code, { code, message: `Business status ${code}` }, false]),
+  ...["provider_not_found", "provider_rate_limited", "provider_server_error", "provider_timeout",
+    "provider_connection_failed", "provider_auth_failed"].map(code =>
+    [code, { code, message: `Infrastructure error ${code}` }, true]),
+].map(([id, channel, hard]) => [id, {
+  ...response,
+  plan: { nextStep: "blocked", reply: "HOST FAILURE PLACEHOLDER",
+    ...(hard ? { hardError: channel } : { businessStatus: channel }),
+    ...(id === "observation-wait" || hard ? { publicMessages: [{ id: "public-final", phase: "final_answer", text: originalFinal }] } : {}),
+  },
+  timeline: [], steps: [],
+}, channel, hard]);
 const legacyTool = {
   ...response, plan: { nextStep: "done" }, timeline: [], steps: [],
   shell: { status: "failed", error: toolError },
@@ -114,7 +133,14 @@ import React from 'react';import {createRoot} from 'react-dom/client';
 import {ConversationCard} from './src/components/chat/conversation-card';
 import i18n,{initializeI18n,setLocale} from './src/i18n';
 import {conversationItemText} from './src/lib/conversation-utils';
+import {responseFromRuntimeTurnEvent} from './src/hooks/use-runtime-turn-continuation';
 window.copied = [];
+const requests = ${JSON.stringify(isolatedStatuses)};
+for (const [id, raw] of requests) {
+  const converted = responseFromRuntimeTurnEvent({ sessionId: raw.sessionId || "session-fixture", turnId: id, ...raw });
+  window.requests ??= [];
+  window.requests.push(converted);
+}
 void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   createRoot(document.getElementById('card')).render(<ConversationCard item={{id:'old-failure',type:'agent',response:${JSON.stringify(polluted)}}}/>);
   createRoot(document.getElementById('partial')).render(<ConversationCard item={{id:'partial',type:'agent',response:${JSON.stringify(withoutFinal)}}}/>);
@@ -127,13 +153,13 @@ void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   ]) {
     createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',response}} developerOptionsEnabled={developerOptionsEnabled}/>);
   }
-  for (const [id,response] of ${JSON.stringify(identifiedFailures)}) {
+  for (const [id, response] of [...${JSON.stringify(identifiedFailures)}, ...requests.map(([id], index) => [id, window.requests[index]])]) {
     createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',response}}
       onCopyItem={async (item)=>{window.copied.push(conversationItemText(item,i18n.t));return true;}}/>);
   }
 });
 `},bundle:true,write:false,format:'iife',jsx:'automatic',platform:'browser'});
-const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div>${identifiedFailures.map(([id]) => `<section id="${id}"></section>`).join("")}<script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
+const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div>${[...identifiedFailures, ...isolatedStatuses].map(([id]) => `<section id="${id}"></section>`).join("")}<script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
 let browser;
 try{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));browser=await chromium.launch({headless:true,channel:'msedge'});
@@ -157,6 +183,24 @@ try{
    await section.getByRole("button", { name: messages.chat.copyMessage, exact: true }).click();
    assert.equal(await page.evaluate(() => window.copied.at(-1)), originalFinal);
  }
+ for (const [id, , channel, hard] of isolatedStatuses) {
+   const section = page.locator(`#${id}`);
+   const status = section.locator(`[data-vrcforge-terminal-status="${channel.code}"][role="${hard ? "alert" : "status"}"]`);
+   await status.getByText(channel.message).waitFor();
+   assert.doesNotMatch(await section.innerText(), /HOST FAILURE PLACEHOLDER/);
+   const reply = section.locator("[data-chat-quote-content]");
+   if (id === "observation-wait" || hard) {
+     await reply.getByText("The saved default is original.").waitFor();
+     assert.equal(await reply.locator("[role=status], [role=alert]").count(), 0);
+     await section.getByRole("button", { name: messages.chat.copyMessage, exact: true }).click();
+     assert.equal(await page.evaluate(() => window.copied.at(-1)), originalFinal);
+   } else {
+     assert.equal(await reply.count(), 0);
+   }
+ }
+ const wait = page.locator("#observation-wait [data-vrcforge-status-readback]");
+ await wait.getByText("vrcforge_get_runtime_observation").waitFor();
+ await wait.getByText("jobId: existing-observation-job").waitFor();
  assert.ok((await page.locator('#legacy').innerText()).includes(messages.chat.runError));
  assert.doesNotMatch(await page.locator('#legacy').innerText(),/stack trace sentinel/);
  await page.locator('#legacy-tool button[aria-expanded]').first().click();

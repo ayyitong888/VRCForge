@@ -296,7 +296,7 @@ def public_assistant_messages(receipt: Mapping[str, Any]) -> list[dict[str, str]
         text = _message_text(item)
         if not text.strip():
             continue
-        message = {"id": str(item.get("id") or f"message-{index}")[:180], "text": text[:32_000]}
+        message = {"id": str(item.get("id") or f"message-{index}")[:180], "text": text}
         if item.get("phase") is not None:
             message["phase"] = item["phase"]
         projected.append(message)
@@ -501,7 +501,7 @@ def stream_response(
                 terminal_response = result
                 request_succeeded = True
                 return result
-        raise RuntimeError(f"{provider_label} stream ended before response.completed.")
+        raise ConnectionError(f"{provider_label} stream ended before response.completed.")
     except Exception as exc:
         request_failure = type(exc).__name__
         try:

@@ -1,0 +1,122 @@
+import asyncio
+import json
+from unittest.mock import patch
+
+import pytest
+
+import dashboard_server
+from agent_gateway import AgentGatewayError
+from agent_runtime_event_projection import project_runtime_turn_event
+from tests.test_native_approval_success import _project
+from tests.test_native_permission_modes import _set_mode
+from tests.test_native_runtime_gateway import call, run, setup_gateway
+
+
+START = "vrcforge_start_runtime_observation"
+POLL = "vrcforge_get_runtime_observation"
+REPORT = "已完成。\n\nGesture Manager 3.9.9 运行时采样 8 帧，衣柜恢复原装，已保存场景。\n"
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_path, verified):
+    project = _project(tmp_path)
+    avatar = "Avatar/Face Tracking [HD+HD (Quest)]"
+    scope = {"avatarPath": avatar, "projectPath": str(project)}
+    identity = {"jobId": "a" * 32, "avatarPath": avatar,
+                "coreIdentity": "fixture-core|91"}
+    poll = {"tool": POLL, "arguments": {**scope, "jobId": identity["jobId"], "stateDetail": "resource"}}
+    next_page = {"tool": POLL, "arguments": {**poll["arguments"], "detailPage": 1, "stateDetail": "inline"}}
+    receipt = {"schema": "vrcforge.runtime_observation.v1", "ok": True, **identity}
+    observed = {**receipt, "status": "completed", "verified": verified, "committed": verified,
+                "readback": {"jobId": identity["jobId"], "avatarPath": avatar, "frameCount": 9},
+                "sampledFrameCount": 8, "hasMore": True, "truncated": True, "nextRequest": next_page}
+
+    def finish(request):
+        reads = [json.loads(message["content"]) for message in request["messages"] if message.get("role") == "tool"]
+        evidence = [item["actionId"] for raw in reads for item in raw.get("observations", [])
+                    if item.get("actionId")]
+        return call("final-observation-report", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "运行时采样已结束。" if verified else REPORT,
+            "completion_claim": {"satisfied": True, "evidence_action_ids": evidence},
+        })
+
+    read_calls = []
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("observe-start", START, scope),
+        call("observe-status", POLL, poll["arguments"]), finish,
+        {"role": "assistant", "content": REPORT},
+    ])
+    _set_mode(gateway, "roslyn_full_auto")
+
+    def start(_args):
+        return {**receipt, "status": "pending", "nextAction": poll, "mutationStarted": True, "commitState": "pending"}
+
+    gateway.register_tool(START, "When to use: start. When NOT to use: read.", "write", start, write=True)
+    gateway.approval_transactions.register_write_handler(START, "Start observation", "medium", start,
+                                                         pre_write_checkpoint_required=False)
+    gateway.register_tool(POLL, "When to use: read. When NOT to use: start.", "plan/preview",
+                          lambda args: read_calls.append(args) or observed, write=False, polling=True)
+    result = run(gateway, project, message="检查衣柜运行效果并回报")
+    terminal = {key: result["plan"].get(key) for key in ("nextStep", "reason", "businessStatus", "completionGate")}
+
+    assert result["plan"]["reply"] == REPORT
+    finals = [event["payload"] for event in result["timeline"] if event["kind"] == "assistant"
+              and event["payload"].get("phase") == "final_answer"]
+    assert finals[-1]["summary"] == REPORT and finals[-1]["messageId"], terminal
+    assert sum(final["summary"] == REPORT for final in finals) == 1
+    saved = gateway.get_runtime_session("native-session", client_turn_id="native-turn")["response"]["plan"]
+    assert saved["reply"] == REPORT
+    assert saved.get("businessStatus") == result["plan"].get("businessStatus")
+    read = next(step for step in result["steps"] if step.get("tool") == POLL)
+    assert read["outcome"]["status"] == "truncated"
+    assert read["outcome"]["nextRequest"] == next_page
+    if verified:
+        assert result["plan"]["nextStep"] == "done", terminal
+        assert result["plan"]["task"]["status"] == "completed"
+        assert "businessStatus" not in result["plan"]
+        assert len(read_calls) == 1
+    else:
+        assert result["plan"]["nextStep"] == "waiting_for_tool", terminal
+        assert result["plan"]["businessStatus"]["code"] == "tool_observation_unavailable"
+        assert result["plan"]["businessStatus"]["pollTarget"] == poll
+        assert result["plan"]["businessStatus"]["next"]["action"] == "follow_instruction"
+        assert len(read_calls) == 2
+        projected = project_runtime_turn_event({**result, "continuationSource": "foreground_completed"})
+        assert projected["plan"]["businessStatus"] == result["plan"]["businessStatus"]
+        assert projected["plan"]["publicMessages"][0]["text"] == REPORT
+
+
+def test_plan_mode_rejection_retains_model_commentary_and_never_fabricates_a_final(tmp_path):
+    commentary = "我想保存这次预览。"
+    gateway, _, _ = setup_gateway(tmp_path, [])
+    with patch.object(gateway.runtime_planner, "plan_agent_turn", return_value={
+        "planner": "llm", "summary": "A save proposal", "reply": commentary,
+        "skillNeeded": True, "skillTool": "no_tool_needed_for_this_fixture",
+    }):
+        result = run(gateway, tmp_path, planMode=True)
+
+    assert result["plan"]["nextStep"] == "plan_mode_blocked"
+    assert result["plan"]["businessStatus"]["code"] == "plan_mode_blocked"
+    assert result["plan"]["reply"] == commentary
+    assert [(event["payload"]["phase"], event["payload"]["summary"])
+            for event in result["timeline"] if event["kind"] == "assistant"] == [("commentary", commentary)]
+    assert "error" not in result["turnStatus"]
+
+
+@pytest.mark.parametrize("error,status,channel,code", [
+    (AgentGatewayError("Read only", 409, cause_code="session_context_read_only"), 409,
+     "businessStatus", "session_context_read_only"),
+    (AgentGatewayError("Job missing", 404, cause_code="job_not_found"), 404, "businessStatus", "job_not_found"),
+    (TimeoutError("transport deadline"), 504, "hardError", "provider_timeout"),
+    (ConnectionError("transport disconnected"), 502, "hardError", "provider_connection_failed"),
+])
+def test_dashboard_http_status_does_not_turn_business_failures_into_hard_errors(error, status, channel, code):
+    request = dashboard_server.AgentRuntimeMessageRequest(message="Continue", session_id="fixture")
+    with (
+        patch.object(dashboard_server.AGENT_GATEWAY, "runtime_message", side_effect=error),
+        pytest.raises(dashboard_server.HTTPException) as caught,
+    ):
+        asyncio.run(dashboard_server.app_agent_runtime_message(request))
+    assert caught.value.status_code == status
+    assert caught.value.detail[channel]["code"] == code
+    assert ("hardError" in caught.value.detail) is (channel == "hardError")

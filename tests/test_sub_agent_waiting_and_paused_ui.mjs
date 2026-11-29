@@ -21,18 +21,18 @@ const bundle = await build({
     const wait = event(2, "final_answer", "waiting_for_tool", "internal process polling instruction");
     export const shellWait = ["item", "response"].map(source => {
       const item = { id: "parent", type: "agent",
-        timeline: source === "item" ? [commentary, wait] : [],
+        timeline: source === "item" ? [commentary] : [],
         response: { plan: { nextStep: "waiting_for_tool", reply: wait.payload.summary, summary: "internal shell summary",
           completionGate: { status: "running", reason: "action_not_terminal" } },
-          timeline: source === "response" ? [commentary, wait] : [] } };
+          timeline: source === "response" ? [commentary] : [] } };
       const merged = mergeConversationTimelineItems([item])[0];
       return { card: renderToStaticMarkup(<ConversationCard item={merged} />),
         events: projectRuntimeResponseForDisplay(merged.response, key => key).timeline };
     });
-    export const humanWait = card({ ...plan, reply: "Which avatar should I inspect?", nextStep: "needs_user_action", reason: "question_pending" });
+    export const humanWait = card({ ...plan, reply: "Which avatar should I inspect?", nextStep: "needs_user_action", reason: "question_pending", businessStatus: { code: "question_pending", message: "Which avatar should I inspect?" } });
     export const restoredQuestion = renderToStaticMarkup(<ConversationCard item={{
       id: "restored", type: "agent", response: { status: "blocked", continuationSource: "foreground_interrupted",
-        plan: { ...plan, nextStep: "needs_user_action", reply: "Choose an avatar", taskCompletion: {status:"waiting_user"} } },
+        plan: { ...plan, nextStep: "needs_user_action", reply: "unproven legacy reply", businessStatus: { code: "question_pending", message: "Choose an avatar" }, taskCompletion: {status:"waiting_user"} } },
     }} />);
     export const paused = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
       id: "child", childSessionId: "session", status: "paused", reason: "model_turn_budget_exhausted",
@@ -60,7 +60,9 @@ const bundle = await build({
     }]} />);
     const pauseStatus = { reason: "model_turn_budget_exhausted", limit: 4, canResume: true };
     const typedPlan = { ...plan, nextStep: "paused", reason: pauseStatus.reason, pauseStatus, summary: "Runtime-only summary" };
-    export const typedPauseWithReply = card({ ...typedPlan, reply: "Unchanged model answer." });
+    export const typedPauseWithReply = card({ ...typedPlan, publicMessages: [{
+      id: "pause-model-answer", phase: "final_answer", text: "Unchanged model answer.",
+    }] });
     export const typedPauseWithoutReply = card(typedPlan);
     const typedChild = (reply) => renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
       id: "typed-child", childSessionId: "typed-session", status: "paused", task: "Inspect project",
@@ -71,6 +73,15 @@ const bundle = await build({
     }]} />);
     export const typedChildWithReply = typedChild("Child model answer.");
     export const typedChildWithoutReply = typedChild("");
+    export const pendingVerificationChild = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
+      id: "verifying-child", childSessionId: "verifying-session", status: "completed", task: "Inspect the child result",
+      result: { rawResult: { sessionId: "verifying-session", clientTurnId: "verifying-child", turnId: "verifying-run",
+        plan: { ...plan, reply: "host words", publicMessages: [{ id: "verified-model", phase: "final_answer", text: "The child model completed the inspection." }],
+          businessStatus: { code: "tool_observation_unavailable", message: "Verification still pending.",
+            pollTarget: { tool: "read_status", arguments: { jobId: "child-sample" } } },
+        },
+      } },
+    }]} />);
     const legacyProtocolJson = JSON.stringify({ finalReport: "Protocol JSON field", partialEvidence: [{ jsonPointer: "/hidden" }] });
     export const legacyEmptyPaused = renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
       id: "legacy-empty", childSessionId: "empty-session", status: "paused", task: "Inspect assets", canResume: true,
@@ -89,7 +100,7 @@ const compiled = new Module(filename);
 compiled.paths = Module._nodeModulePaths(process.cwd());
 compiled._compile(bundle.outputFiles[0].text, filename);
 const { childWait, shellWait, humanWait, paused, legacyBudget, restoredQuestion,
-  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply, legacyEmptyPaused } = compiled.exports;
+  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply, legacyEmptyPaused, pendingVerificationChild } = compiled.exports;
 for (const {card, events} of shellWait) {
   assert.doesNotMatch(card, /internal process polling instruction|internal shell summary/);
   assert.deepEqual(events.map(e => e.payload.summary), ["Waiting for Unity to reload."]);
@@ -128,4 +139,8 @@ assert.equal(typedChildWithoutReply.match(/data-chat-quote-content="true"/g)?.le
 assert.match(typedChildWithoutReply, /data-user-message-bubble="true" data-chat-quote-content="true"/);
 assert.match(legacyEmptyPaused, /data-subagent-paused-report/);
 assert.doesNotMatch(legacyEmptyPaused, /Protocol JSON field|partialEvidence|jsonPointer|\/hidden/);
+assert.match(pendingVerificationChild, /data-chat-quote-content="true"[^>]*><div[^>]*data-testid="chat-markdown-agent"[^>]*><p[^>]*>The child model completed the inspection/);
+assert.match(pendingVerificationChild, /data-vrcforge-terminal-status="tool_observation_unavailable" role="status"/);
+assert.match(pendingVerificationChild, /jobId: child-sample/);
+assert.doesNotMatch(pendingVerificationChild, /host words/);
 console.log("sub-agent waits and paused report: ok");

@@ -34,7 +34,7 @@ import json
 import math
 import os
 from atomic_file_replace import replace_with_retry, rotate_jsonl_if_large
-from runtime_error_schema import runtime_error, runtime_error_from_exception, runtime_turn_status
+from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel, runtime_turn_status
 import re
 import secrets
 import shutil
@@ -177,7 +177,7 @@ from external_tool_result_contract import (
 )
 from agent_budget_policy import freeze_agent_budget_policy
 from agent_general_no_progress import (
-    LOOP_REMINDER, LOOP_REASONS, ToolLoopProgress, general_read_observation_key, loop_stop_guidance,
+    LOOP_REMINDER, ToolLoopProgress, general_read_observation_key, loop_stop_guidance,
 )
 from general_agent_tools import (
     _authorized_path as _general_authorized_path,
@@ -5448,8 +5448,7 @@ class AgentGateway:
                 "turnId": f"interrupted:{suffix}:{stable_id}"[:180],
                 "clientTurnId": client_turn_id,
                 "plan": {
-                    "summary": notice,
-                    "reply": notice,
+                    "businessStatus": {"code": "runtime_continuation_interrupted", "message": notice},
                     "planner": "runtime",
                     "nextStep": "needs_user_action",
                     "taskCompletion": {
@@ -5710,7 +5709,6 @@ class AgentGateway:
         owned_params.pop("_runtimeTurnRecorded", None)
         response_payload: dict[str, Any] | None = None
         turn_raised = False
-        raised_error: BaseException | None = None
         recovery_failure: dict[str, Any] | None = None
         previous_stream_context = self._runtime_session_state.stream_context()
         resource_token = self._mcp_resource_context.set(self._mcp_resource_context.get())
@@ -5758,6 +5756,22 @@ class AgentGateway:
                     **({"settlementError": settlement_failure} if settlement_failure else {}),
                 })
                 recovery_failure = failure
+                failure_code = (
+                    exc.cause_code if isinstance(exc, AgentGatewayError)
+                    else planner_policy.RuntimePlannerService._planner_failure_code(exc)
+                )
+                if failure_code not in PROVIDER_HARD_ERROR_CODES:
+                    failure_code = "turn_failed"
+                model_messages = list(ensure_dict(progress.get("modelMessages")).values())
+                last_message = next((item for item in reversed(model_messages)
+                                     if item.get("phase") != "commentary"), None)
+                failure_plan = {
+                    "reply": last_message["text"] if last_message else "", "summary": "", "planner": "runtime",
+                    "nextStep": "failed", "continueLoop": False, "shellNeeded": False,
+                    "plannerFailure": {"code": failure_code, "phase": "turn", "retryable": False},
+                    **({"publicMessages": model_messages} if model_messages else {}),
+                    **runtime_failure_channel(failure_code, message="The runtime turn failed before it could finish."),
+                }
                 continuation = ensure_dict(task_continuation)
                 identity = continuation_identity(str(continuation.get("source") or ""), ensure_dict(continuation.get("context")))
                 failed_turn = redact_sensitive({
@@ -5766,8 +5780,7 @@ class AgentGateway:
                     "clientTurnId": str(owned_params.get("_resolvedRuntimeClientTurnId") or ""),
                     "createdAt": now, "status": "failed", "error": failure,
                     "message": str(owned_params.get("message") or ""),
-                    "plan": {"reply": "", "nextStep": "failed", "continueLoop": False,
-                             "plannerFailure": {"code": "turn_failed", "phase": "turn", "retryable": False}},
+                    "plan": failure_plan,
                     "steps": list(progress.get("steps") or []),
                     "timeline": list(progress.get("timeline") or []),
                     **({"contextUsage": progress["contextUsage"]} if progress.get("contextUsage") else {}),
@@ -5922,10 +5935,7 @@ class AgentGateway:
             if response_payload is not None and resolved_session_id and resolved_client_turn_id:
                 response_status = "failed" if turn_raised else "completed"
                 try:
-                    response_payload["turnStatus"] = self._terminal_turn_status(
-                        ensure_dict(response_payload.get("plan")),
-                        turn_error=raised_error if turn_raised else None,
-                    )
+                    response_payload["turnStatus"] = self._terminal_turn_status(ensure_dict(response_payload.get("plan")))
                     safe_response = planner_policy.public_runtime_payload(response_payload)
                     self._runtime_session_state.record_final_response(
                         session_id=resolved_session_id,
@@ -5957,16 +5967,12 @@ class AgentGateway:
                     "clientTurnId": resolved_client_turn_id,
                     "status": "failed",
                     "observe": {},
-                    "plan": {"reply": "", "nextStep": "failed"},
+                    "plan": {"reply": "", "summary": "", "planner": "runtime", "nextStep": "failed", "shellNeeded": False, **runtime_failure_channel(
+                        "turn_failed", message="The runtime turn failed before producing a response.",
+                    )},
                     "error": failure,
-                    "turnStatus": self._terminal_turn_status(
-                        {"nextStep": "failed"}, turn_error=None if isinstance(failure, Mapping) and failure.get("message") is None else None,
-                    ),
+                    "turnStatus": self._terminal_turn_status({"nextStep": "failed"}),
                 }
-                failed_response["turnStatus"]["error"] = runtime_error(
-                    str(failure.get("code") or "turn_failed") if isinstance(failure, Mapping) else "turn_failed",
-                    message=str(failure.get("message") or "")[:400] if isinstance(failure, Mapping) else "",
-                )
                 try:
                     self._runtime_session_state.record_final_response(
                         session_id=resolved_session_id,
@@ -6046,8 +6052,8 @@ class AgentGateway:
 
     @staticmethod
     def _user_adjustment_wait_plan(reason: str = "") -> dict[str, Any]:
-        reply = reason or "The adjustment proxy is ready. Finish the manual adjustment, then send a new message."
-        return {"planner": "runtime", "summary": reply, "reply": reply,
+        notice = reason or "The adjustment proxy is ready. Finish the manual adjustment, then send a new message."
+        return {"planner": "runtime", "businessStatus": {"code": "user_adjustment_handoff", "message": notice},
                 "continueLoop": False, "nextStep": "await_user_instruction",
                 "completionClaim": {"satisfied": False},
                 "completionGate": {"status": "awaiting_user", "reason": "user_adjustment_handoff"}}
@@ -6327,7 +6333,7 @@ class AgentGateway:
                         stop_plan = self._user_adjustment_stop_plan(cancellation)
                         if stop_plan["completionGate"]["reason"] == "user_adjustment_stop_unconfirmed":
                             handoff_terminal = stop_plan
-                            raise ValueError(stop_plan["reply"])
+                            raise ValueError(stop_plan["businessStatus"]["message"])
                     request = user_adjustment_fresh_read_request(handoff["receipt"], handoff["arguments"])
                     handler = self._write_handlers.get("vrcforge_user_adjustment_handoff")
                     if handler is None or handler.request_preparer is None:
@@ -6575,11 +6581,14 @@ class AgentGateway:
             return "pending" if pending_execution_receipt(payload) is not None else ""
 
         def observation_unconfirmed(plan, reason, target=None):
+            next_action = {"action": "follow_instruction", "instruction": "先读取原作业确认状态，不要重复发起。"}
             return {
-                **plan, "summary": "", "reply": "该操作仍待核验，已保留原操作的状态和查询入口。",
+                **plan,
+                "businessStatus": {"code": reason, "message": "该操作仍待核验，已保留原操作的状态和查询入口。",
+                                   "next": next_action, **({"pollTarget": target} if target else {})},
                 "nextStep": "waiting_for_tool", "continueLoop": False, "reason": reason,
                 "completionGate": {"status": "unknown", "reason": reason, "why": reason,
-                                   "next": {"action": "follow_instruction", "instruction": "先读取原作业确认状态，不要重复发起。"},
+                                   "next": next_action,
                                    **({"pollTarget": target} if target else {})},
             }
 
@@ -7025,10 +7034,9 @@ class AgentGateway:
                 cancellation_reason = reason
             return reason is not None
 
-        def cancelled_runtime_plan(reply: str = "") -> dict[str, Any]:
+        def cancelled_runtime_plan() -> dict[str, Any]:
             return {
-                "summary": "Runtime turn was cancelled by the user.",
-                "reply": reply or "Request cancelled.",
+                "businessStatus": {"code": "cancelled", "message": "Request cancelled."},
                 "planner": "runtime",
                 "shellNeeded": False,
                 "nextStep": "cancelled",
@@ -7064,13 +7072,7 @@ class AgentGateway:
                 ("messageId", message_id, 180),
             ):
                 if kind == "assistant" and key == "summary":
-                    # Final answers are Markdown bodies, not compact tool summaries.
-                    # Keep this body bound aligned with materializeRuntimeTimeline.
-                    body_limit = 32_000
-                    body = str(value or "")
-                    if phase != "final_answer" or not message_id:
-                        body = body.strip()
-                    bounded = body if len(body) <= body_limit else body[:body_limit - 1] + "…"
+                    bounded = str(value or "")
                 else:
                     bounded = summarize_text(str(value or ""), limit)
                 if bounded:
@@ -7135,6 +7137,38 @@ class AgentGateway:
                 "persistMs": round((persisted_at - persist_started) * 1000, 3),
                 "publishMs": round((time.perf_counter() - persisted_at) * 1000, 3),
             }
+
+        model_messages: dict[str, dict[str, Any]] = {}
+        published_model_ids: set[str] = set()
+        params["_runtimeFailureProgress"]["modelMessages"] = model_messages
+
+        def remember_model_messages(plan, *, from_planner=False):
+            messages = list(plan.get("publicMessages") or [])
+            if from_planner:
+                reply = plan.get("_modelReply")
+                if reply is None and plan.get("planner") == "llm" and not plan.get("plannerFailed"):
+                    reply = plan.get("reply")
+                if isinstance(reply, str) and reply.strip() and not any(item["text"] == reply for item in messages):
+                    has_action = any(plan.get(key) for key in ("shellNeeded", "writeNeeded", "skillNeeded"))
+                    messages.append({
+                        "id": f"{turn_id}:model:{iterations}", "text": reply,
+                        "phase": "commentary" if has_action else "final_answer",
+                    })
+            for item in messages:
+                model_messages[item["id"]] = item
+
+        def publish_model_messages(messages, *, final_status="done"):
+            for item in messages:
+                if item["id"] in published_model_ids:
+                    continue
+                phase = item.get("phase") or ""
+                append_timeline_event(
+                    "assistant", label="Assistant", summary=item["text"],
+                    status="progress" if phase == "commentary" else final_status,
+                    phase=phase, message_id=item["id"],
+                )
+                published_model_ids.add(item["id"])
+
         if vision_payload is not None:
             # 带标签的视觉分析 run step：记录真实执行的 provider/model 与该次
             # 调用自己的 token 用量（不进聊天 contextUsage）。
@@ -7198,8 +7232,7 @@ class AgentGateway:
                     "what": guidance["what"],
                     "why": guidance["why"],
                     "next": guidance["next"],
-                    "summary": guidance["what"],
-                    "reply": reply_text,
+                    "businessStatus": {"code": "tool_loop_repeated", "message": reply_text},
                 }
             return None
 
@@ -7837,8 +7870,8 @@ class AgentGateway:
                 if blocked:
                     runtime_compaction = adoption
                     last_plan = {
-                        "summary": "The retained conversation exceeds the provider's context limit.",
-                        "reply": "VRCForge kept the handoff and paused before sending it. A model with a larger verified context window can continue from it.",
+                        "businessStatus": {"code": "context_compaction_required", "message":
+                            "VRCForge kept the handoff and paused before sending it. A model with a larger verified context window can continue from it."},
                         "planner": "runtime",
                         "shellNeeded": False,
                         "nextStep": "context_compaction_required",
@@ -7896,8 +7929,10 @@ class AgentGateway:
                     append_timeline_event("context_compaction", status="completed")
                 if session_read_only or compaction_blocked:
                     last_plan = {
-                        "summary": "Context compaction could not create enough safe headroom.",
-                        "reply": "" if session_read_only else "VRCForge paused before another model request because the context was at its safety limit and compaction did not create enough headroom. The original conversation is still intact; retry manual compaction or switch to a model with a larger verified context window.",
+                        "businessStatus": {
+                            "code": "session_context_read_only" if session_read_only else "context_compaction_required",
+                            "message": "Context compaction could not free enough space to continue. Retry manual compaction or switch to a model with a larger context window.",
+                        },
                         "planner": "runtime",
                         "shellNeeded": False,
                         "nextStep": "context_compaction_required",
@@ -8022,8 +8057,6 @@ class AgentGateway:
                     and native_turn.compaction.get("applied") is True
                 )
                 runtime_compaction = native_turn.compaction
-            if continuation_shutdown_guard:
-                self._ensure_runtime_continuation_accepting()
             iterations += 1
             if native_compaction_applied:
                 if (native_turn.compaction or {}).get("sessionReadOnly") is True:
@@ -8031,15 +8064,9 @@ class AgentGateway:
                 append_timeline_event("context_compaction", status="completed")
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
-                # Cancellation cannot roll back completed effects: a provider
-                # response that already arrived keeps its model text instead of
-                # being overwritten by a content-free placeholder. A planner
-                # failure reply is host-generated diagnostics, not model text.
-                preserved_reply = (
-                    "" if plan.get("plannerFailed") is True
-                    else str(plan.get("reply") or plan.get("summary") or "").strip()
-                )
-                last_plan = cancelled_runtime_plan(preserved_reply)
+                if not plan.get("_outputContinuation"):
+                    remember_model_messages(plan, from_planner=True)
+                last_plan = cancelled_runtime_plan()
                 break
             if native_binding:
                 for issue in native_turn.output_truncation.notices:
@@ -8053,10 +8080,15 @@ class AgentGateway:
                         summary=f"工具：{summarize_text(issue['name'], 80)}；参数：{summarize_text(issue['arguments'], 400)}；原因：{summarize_text(issue['reason'], 180)}建议：{summarize_text(issue['suggestion'], 180)}")
                 native_turn.output_truncation.notices.clear()
                 if plan.get("_outputContinuation"):
+                    if continuation_shutdown_guard:
+                        self._ensure_runtime_continuation_accepting()
                     last_plan = plan
                     continue
                 if not (plan.get("skillNeeded") or plan.get("writeNeeded") or plan.get("shellNeeded")):
                     plan = native_turn.output_truncation.finish(plan, turn_id=turn_id)
+            remember_model_messages(plan, from_planner=True)
+            if continuation_shutdown_guard:
+                self._ensure_runtime_continuation_accepting()
             last_plan = plan
             if first_plan is None:
                 first_plan = plan
@@ -8111,12 +8143,11 @@ class AgentGateway:
                 or (plan.get("skillNeeded") and plan_tool is None)
             ):
                 last_plan = {
-                    "summary": "This turn permits read-only work only.",
-                    "reply": (
+                    "businessStatus": {"code": "plan_mode_blocked", "message": (
                         "This child can only research within its inherited scope."
                         if child_read_only else
                         "Plan allows inspection and bounded read-only delegation. Switch to Execute to make changes."
-                    ),
+                    )},
                     "planner": "runtime",
                     "shellNeeded": False,
                     "nextStep": "plan_mode_blocked",
@@ -8155,11 +8186,10 @@ class AgentGateway:
                 if correction_exhausted:
                     last_plan = {
                         **plan,
-                        "summary": "The model repeated invalid tool arguments.",
-                        "reply": (
+                        "businessStatus": {"code": "planner_invalid_response", "message": (
                             "The model returned invalid tool arguments twice, so VRCForge stopped "
                             "without executing the tool. Retry with corrected parameters."
-                        ),
+                        )},
                         "plannerFailed": True,
                         "continueLoop": False,
                         "nextStep": "planner_failed",
@@ -8186,8 +8216,6 @@ class AgentGateway:
                 unresolved_planner_argument_failure = None
                 planner_argument_failures = 0
 
-            planner_reply = str(plan.get("reply") or "").strip()
-            public_messages = plan.get("publicMessages") or []
             command = str(plan.get("shellCommand") or "").strip()
             if not command and step_index == 0 and plan.get("shellNeeded") is True:
                 command = param_command
@@ -8321,27 +8349,9 @@ class AgentGateway:
                     and ensure_dict(terminal_assessment.get("task")).get("status") == "failed")
             )
             if not needs_pagination_reminder:
-                for public_message in public_messages:
-                    message_phase = public_message.get("phase") or ""
-                    append_timeline_event(
-                        "assistant", label="Assistant", summary=public_message["text"],
-                        status=("progress" if message_phase == "commentary" else
-                                "output_length_limit" if plan.get("outputTruncation") else
-                                "failed" if message_phase == "final_answer" and failed_final else "done"),
-                        phase=message_phase, message_id=public_message["id"],
-                    )
-            if not public_messages and planner_reply and any(
-                (
-                    str(plan.get("shellCommand") or params.get("shell_command") or params.get("shellCommand") or "").strip(),
-                    plan.get("writeNeeded") and plan.get("writeTool"),
-                    plan.get("skillNeeded") and plan.get("skillTool"),
-                )
-            ):
-                append_timeline_event(
-                    "assistant",
-                    label="Assistant update",
-                    summary=planner_reply,
-                    status="progress",
+                publish_model_messages(
+                    model_messages.values(),
+                    final_status="output_length_limit" if plan.get("outputTruncation") else "failed" if failed_final else "done",
                 )
 
             planned_tool_name = str(plan.get("writeTool") or plan.get("skillTool") or "").strip()
@@ -8502,7 +8512,8 @@ class AgentGateway:
                     last_plan = {
                         **plan,
                         "summary": "Repeated Skill policy rejection was suppressed.",
-                        "reply": "VRCForge stopped after the same action was rejected by the loaded Skill policy three times. Choose an allowed action or revise the workflow.",
+                        "businessStatus": {"code": "skill_action_rejected", "message":
+                            "VRCForge stopped after the same action was rejected by the loaded Skill policy three times. Choose an allowed action or revise the workflow."},
                         "nextStep": "loop_suppressed",
                         "loopSuppression": repeated_failure_guard.snapshot(),
                     }
@@ -8563,11 +8574,10 @@ class AgentGateway:
                     if correction_exhausted:
                         last_plan = {
                             **plan,
-                            "summary": "The model repeated invalid tool arguments.",
-                            "reply": (
+                            "businessStatus": {"code": "planner_invalid_response", "message": (
                                 "The model returned invalid tool arguments twice, so VRCForge stopped "
                                 "without executing the tool. Retry with corrected parameters."
-                            ),
+                            )},
                             "plannerFailed": True,
                             "plannerFailure": {
                                 "code": "planner_invalid_response",
@@ -9487,11 +9497,10 @@ class AgentGateway:
                 break
 
             if checkpoint_correction_block_reason and not checkpoint_correction_retryable:
-                reply = checkpoint_correction_block_reason
                 last_plan = {
                     **plan,
-                    "summary": reply,
-                    "reply": reply,
+                    "businessStatus": {"code": "checkpoint_skip_correction_scope_unverified",
+                                       "message": checkpoint_correction_block_reason},
                     "continueLoop": False,
                     "nextStep": "needs_user_action",
                     "completionClaim": {"satisfied": False},
@@ -9580,7 +9589,7 @@ class AgentGateway:
                         "Repeated attempts were stopped; the request remains incomplete."
                     )
                 last_plan = {
-                    **plan, "summary": reply, "reply": reply,
+                    **plan, "businessStatus": {"code": scope_error_code, "message": reply},
                     "continueLoop": False, "nextStep": "needs_user_action",
                     "scopeDenied": True,
                     "completionClaim": {"satisfied": False},
@@ -9718,11 +9727,10 @@ class AgentGateway:
                     steps[-1]["failureClass"] = step_failure_class
                     last_plan = {
                         **plan,
-                        "summary": "Repeated tool failure was suppressed.",
-                        "reply": (
+                        "businessStatus": {"code": "tool_loop_repeated", "message": (
                             "VRCForge stopped after the same tool call failed three times. "
                             "Review the reported error or change the inputs before retrying."
-                        ),
+                        )},
                         "nextStep": "loop_suppressed",
                         "loopSuppression": suppression,
                     }
@@ -9905,9 +9913,8 @@ class AgentGateway:
         if actual_response_model and isinstance(top_plan, dict):
             top_plan["model"] = actual_response_model
         if budget_pause is not None:
-            reply = last_plan.get("reply") or ""
             top_plan.update(
-                budget_pause, stepLimitReached=True, continueLoop=False, reply=reply, summary=reply,
+                budget_pause, stepLimitReached=True, continueLoop=False,
                 multiStep=iterations > 1,
                 pauseStatus={"reason": budget_pause["reason"], "limit": task_loop.budget_policy.max_model_turns,
                              "canResume": True},
@@ -9934,11 +9941,10 @@ class AgentGateway:
         }:
             top_plan = {
                 **top_plan,
-                "summary": "The model did not complete a valid correction for rejected tool arguments.",
-                "reply": (
+                "businessStatus": {"code": "planner_invalid_response", "message": (
                     "The proposed tool arguments were invalid and no corrected tool action completed, "
                     "so this task is not marked done."
-                ),
+                )},
                 "plannerFailed": True,
                 "plannerFailure": {
                     "code": "planner_invalid_response",
@@ -10031,7 +10037,6 @@ class AgentGateway:
         elif shell_review_terminal_outcome is not None:
             top_plan = completion_gate_plan({
                 **top_plan,
-                "reply": shell_review_terminal_outcome["summary"],
                 "completionClaim": {"satisfied": False},
             }, shell_review_terminal_outcome) or top_plan
             top_plan["task"] = task_loop.snapshot()
@@ -10065,7 +10070,19 @@ class AgentGateway:
                 # terminal state. Its text should not replace the model fragments.
                 top_plan.update({field: last_plan[field] for field in (
                     "reply", "summary", "publicMessages", "outputTruncation",
-                )})
+                ) if field in last_plan})
+        remember_model_messages(top_plan)
+        final_message = next((item for item in reversed(model_messages.values())
+                              if item.get("phase") != "commentary"), None)
+        top_plan["reply"] = final_message["text"] if final_message else (
+            next(reversed(model_messages.values()))["text"] if model_messages else ""
+        )
+        top_plan.setdefault("summary", "")
+        top_plan.setdefault("shellNeeded", False)
+        if budget_pause is not None:
+            top_plan["summary"] = top_plan["reply"]
+        if model_messages:
+            top_plan["publicMessages"] = list(model_messages.values())
         native_turn.settle(top_plan)
         # Non-analyzed image state is rendered by the structured vision step.
         if (
@@ -10078,49 +10095,11 @@ class AgentGateway:
             # "image not analyzed" messaging in the user-facing chat flow.
             top_plan["visionStatus"] = vision_payload.get("status")
 
-        final_reply = str(top_plan.get("reply") or "").strip()
-        final_reply_status = (
-            "failed"
-            if (
-                (ensure_dict(top_plan.get("completionGate")).get("status") == "failed"
-                 and ensure_dict(top_plan.get("completionClaim")).get("satisfied") is False)
-                or (top_plan.get("nextStep") == "done"
-                    and ensure_dict(top_plan.get("task")).get("status") == "failed")
-            )
-            else str(top_plan.get("nextStep") or "done")
+        publish_model_messages(
+            model_messages.values(), final_status="output_length_limit" if top_plan.get("outputTruncation") else "done",
         )
-        public_final_already_emitted = False
-        truncated_final_id = next(
-            (message["id"] for message in top_plan.get("publicMessages") or ()
-             if message.get("phase") == "final_answer"),
-            None,
-        ) if top_plan.get("outputTruncation") else None
-        for event in timeline:
-            payload = event.get("payload", {})
-            if (
-                event.get("kind") == "assistant"
-                and (
-                    (truncated_final_id is not None and payload.get("messageId") == truncated_final_id)
-                    or (payload.get("summary") == final_reply
-                        and ((payload.get("status") == final_reply_status and payload.get("messageId"))
-                             or (final_reply_status == "paused" and budget_pause is not None)))
-                )
-            ):
-                public_final_already_emitted = True
-                break
-        if top_plan.get("reason") == "native_final_answer_missing":
-            # A stopped turn without a final answer is a runtime notice, not model text.
-            top_plan["reply"] = ""
-        elif final_reply and not public_final_already_emitted:
-            append_timeline_event(
-                "assistant",
-                label="Assistant",
-                summary=final_reply,
-                status=final_reply_status,
-                phase="final_answer",
-            )
-
-        memory_attribution = {"memoryUsage": memory_usage} if attributed_reply and final_reply == attributed_reply else {}
+        top_plan.pop("_modelReply", None)
+        memory_attribution = {"memoryUsage": memory_usage} if attributed_reply and top_plan["reply"].strip() == attributed_reply else {}
         turn = {
             "id": turn_id,
             **identity,
@@ -10466,8 +10445,6 @@ class AgentGateway:
         plan["steps"] = steps
         if not plan.get("planner"):
             plan["planner"] = first_plan.get("planner") or "llm"
-        if not plan.get("reply"):
-            plan["reply"] = last_plan.get("reply") or last_plan.get("summary") or ""
         return plan
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "") -> dict[str, Any]:
@@ -11595,28 +11572,12 @@ class AgentGateway:
     }
 
     @classmethod
-    def _terminal_turn_status(cls, plan: Mapping[str, Any], *, turn_error: BaseException | None = None) -> dict[str, Any]:
-        """Terminal turn status for every exit: model text in reply, failure in error.
-
-        Established terminal-event design: the plan reply stays
-        model-authored text and the failure detail rides in a structured
-        error keyed by the planner failure code or the raised exception.
-        """
+    def _terminal_turn_status(cls, plan: Mapping[str, Any]) -> dict[str, Any]:
+        """Keep business outcomes in the plan and hard errors in the error envelope."""
         plan = ensure_dict(plan)
         next_step = str(plan.get("nextStep") or "").strip().lower()
-        failure = ensure_dict(plan.get("plannerFailure"))
-        code = str(failure.get("code") or "").strip()
-        retryable = failure.get("retryable") if isinstance(failure.get("retryable"), bool) else None
-        if turn_error is not None:
-            error = runtime_error_from_exception(code or "turn_failed", turn_error)
-        elif code:
-            error = runtime_error(code, retryable=retryable)
-        elif next_step == "loop_suppressed" and (reason := str(plan.get("reason") or "")) in LOOP_REASONS:
-            error = runtime_error(reason, message=LOOP_REASONS[reason])
-        elif next_step in {"failed", "planner_failed", "tool_failed", "loop_suppressed", "context_compaction_required"}:
-            error = runtime_error("turn_failed", retryable=None)
-        else:
-            error = None
+        hard_error = ensure_dict(plan.get("hardError"))
+        error = hard_error if hard_error.get("code") in PROVIDER_HARD_ERROR_CODES else None
         status = cls._TURN_TERMINAL_STEP_MAP.get(next_step, "failed")
         return runtime_turn_status(status, error=error)
 

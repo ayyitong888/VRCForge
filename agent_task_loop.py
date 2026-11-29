@@ -30,7 +30,12 @@ from agent_tool_result_reader import PAGE_SCHEMA as RETAINED_RESULT_PAGE_SCHEMA
 from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
 from agent_tool_result_reader import RetainedResultPosition, retained_result_position
 from agent_budget_policy import AgentBudgetPolicy, freeze_agent_budget_policy
-from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, OPERATION_PROGRESS_FIELDS, read_page_views
+from external_tool_result_contract import (
+    INCOMPLETE_OPERATION_STATES,
+    OPERATION_PROGRESS_FIELDS,
+    PAGE_PROGRESS_FIELDS,
+    read_page_views,
+)
 from agent_action_targets import action_target
 from core_upgrade_readiness import core_action_binding, ready_process_binding
 from os.path import normcase, normpath
@@ -329,11 +334,12 @@ def _mapping_views(value: Any) -> list[Mapping[str, Any]]:
 
 def pending_question_plan(plan: Mapping[str, Any], prompt: str, question_id: str = "") -> dict[str, Any]:
     text = prompt or "The tool action needs user input before it can continue."
+    question = {"questionId": question_id} if question_id else {}
     return {
-        **plan, "summary": text, "reply": text, "continueLoop": False, "nextStep": "needs_user_action",
+        **plan, "continueLoop": False, "nextStep": "needs_user_action",
+        "businessStatus": {"code": "question_pending", "message": text, **question},
         "completionGate": {
-            "status": "needs_user_action", "reason": "question_pending",
-            **({"questionId": question_id} if question_id else {}),
+            "status": "needs_user_action", "reason": "question_pending", **question,
         },
     }
 
@@ -1266,8 +1272,7 @@ def prepare_approval_task_continuation(
     elif task_status == "completed" and context.get("continueAfterApproval") is False:
         summary = _bounded_text(outcome.get("summary"), 600) or "The approved task completed."
         terminal_plan = {
-            "summary": summary,
-            "reply": summary,
+            "businessStatus": {"code": "approved_write_completed", "message": summary},
             "planner": "runtime",
             "shellNeeded": False,
             "continueLoop": False,
@@ -1285,16 +1290,16 @@ def prepare_approval_task_continuation(
         terminal_plan = None
     elif task_status != "completed":
         summary = _bounded_text(outcome.get("summary"), 600) or "The approved task needs user action."
+        reason = "approval_rejected" if rejected else "approved_write_not_verified"
         terminal_plan = {
-            "summary": summary,
-            "reply": summary,
+            "businessStatus": {"code": reason, "message": summary},
             "planner": "runtime",
             "shellNeeded": False,
             "continueLoop": False,
             "nextStep": "tool_failed" if task_status == "failed" else "needs_user_action",
             "completionGate": {
                 "status": "failed" if task_status == "failed" else "needs_user_action",
-                "reason": "approval_rejected" if rejected else "approved_write_not_verified",
+                "reason": reason,
             },
         }
     requested_arguments = context.get("requestedArguments")
@@ -1358,8 +1363,7 @@ def prepare_approval_task_continuation(
         }
         summary = _failure_summary(execution)
         if summary and terminal_plan is not None:
-            terminal_plan["summary"] = summary
-            terminal_plan["reply"] = summary
+            terminal_plan["businessStatus"]["message"] = summary
             terminal_plan["failureSummary"] = summary
         if terminal_plan is not None and execution_result:
             terminal_plan["restoreFailure"] = dict(execution_result)
@@ -1368,6 +1372,7 @@ def prepare_approval_task_continuation(
             and terminal_plan is not None
         ):
             terminal_plan["restoreFailureTurnStop"] = True
+            terminal_plan["businessStatus"]["code"] = "restore_failure_turn_stop"
             terminal_plan["completionGate"] = {
                 **dict(terminal_plan.get("completionGate") or {}),
                 "status": "failed",
@@ -1621,8 +1626,7 @@ def prepare_sub_agent_task_continuation(
             "The delegated sub-agent task was cancelled."
         )
         prepared["taskContinuation"]["terminalPlan"] = {
-            "summary": summary,
-            "reply": summary,
+            "businessStatus": {"code": "sub_agent_cancelled", "message": summary},
             "planner": "runtime",
             "continueLoop": False,
             "nextStep": "cancelled",
@@ -2131,7 +2135,9 @@ class AgentTaskLoop:
         if observation and tool in {"vrcforge_start_runtime_observation", "vrcforge_get_runtime_observation"}:
             identity = {key: observation[key] for key in ("jobId", "avatarPath", "coreIdentity")}
             record["_runtimeObservation"] = identity
-            verified_completion = (outcome_status in {"ok", "done"} and observation.get("status") == "completed"
+            # The Core receipt describes the job. The read envelope can be
+            # truncated because it describes how much frame detail was returned.
+            verified_completion = (observation.get("status") == "completed"
                 and observation.get("verified") is True and isinstance(observation.get("readback"), Mapping))
             failed_completion = outcome_status in {"failed", "partial", "unknown", "not_executed", "rollback_failed"} and observation.get("status") in {"partial", "failed", "unknown", "timeout"}
             if tool == "vrcforge_get_runtime_observation" and (verified_completion or failed_completion):
@@ -2140,11 +2146,16 @@ class AgentTaskLoop:
                             and prior.get("status") == "running"
                             and prior.get("_runtimeObservation") == identity):
                         terminal_status = "completed" if verified_completion else "failed"
-                        prior_outcome = (
-                            {**effective, "status": "done"}
-                            if prior.get("kind") == "write" and terminal_status == "completed"
-                            else dict(effective)
-                        )
+                        prior_outcome = dict(effective)
+                        if verified_completion:
+                            for key in PAGE_PROGRESS_FIELDS:
+                                prior_outcome.pop(key, None)
+                            if outcome_status == "truncated":
+                                prior_outcome.pop("next", None)
+                            if prior.get("kind") == "write":
+                                prior_outcome["status"] = "done"
+                            elif outcome_status == "truncated":
+                                prior_outcome["status"] = "ok"
                         prior.update(status=terminal_status, runtimeStatus=terminal_status, outcome=prior_outcome,
                             completionReadActionId=action_id)
         if kind == "write" and effective.get("status") == "done":
@@ -2784,7 +2795,15 @@ class AgentTaskLoop:
                 if not isinstance(cited, list) or action.get("actionId") not in cited:
                     continue
                 if status == "pending":
-                    return {**gated, "nextStep": "paused", "reply": "", "continueLoop": False,
+                    next_action = outcome.get("nextAction")
+                    next_step = outcome.get("next")
+                    return {**gated, "nextStep": "paused", "continueLoop": False,
+                            "businessStatus": {
+                                "code": "write_readback_pending",
+                                "message": outcome.get("summary") or "The write is awaiting readback.",
+                                **({"next": next_step} if next_step else {}),
+                                **({"pollTarget": next_action} if isinstance(next_action, Mapping) else {}),
+                            },
                             "completionGate": {"status": status, "reason": "write_readback_pending"},
                             "task": self.snapshot("paused")}
             if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back", "partial", "unknown", "rollback_failed"} and isinstance(outcome, Mapping):
@@ -2806,7 +2825,9 @@ class AgentTaskLoop:
                         target = route
                 if target:
                     return {
-                        **gated, "summary": "", "reply": "正在等待原作业的最终结果。",
+                        **gated,
+                        "businessStatus": {"code": "tool_poll_required", "message": "正在等待原作业的最终结果。",
+                                           "pollTarget": target},
                         "continueLoop": False, "nextStep": "paused", "reason": "tool_poll_required",
                         "completionGate": {"status": "pending", "reason": "tool_poll_required", "pollTarget": target},
                         "task": self.snapshot("paused"),
@@ -2815,11 +2836,14 @@ class AgentTaskLoop:
             reason = "sub_agent_pending" if child_pending else "action_not_terminal"
             return {
                 **gated,
-                "summary": "",
-                "reply": "",
                 "continueLoop": False,
                 "nextStep": "waiting_for_tool",
                 "reason": reason,
+                "businessStatus": {
+                    "code": reason,
+                    "message": "Waiting for the delegated task to finish." if child_pending
+                               else "Waiting for the tool result.",
+                },
                 "completionGate": {"status": "running", "reason": reason},
                 "task": self.snapshot(),
             }

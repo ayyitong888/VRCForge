@@ -163,7 +163,10 @@ def _assert_stalled_without_question(gateway, result, *, session_id="observation
     assert plan["reason"] == "tool_loop_repeated", result
     assert "loopPause" not in plan
     assert result["turnStatus"]["status"] == "failed"
-    assert result["turnStatus"]["error"]["code"] == "tool_loop_repeated"
+    assert plan["businessStatus"]["code"] == "tool_loop_repeated"
+    assert "error" not in result["turnStatus"]
+    assert not any(event["kind"] == "assistant" and event["payload"].get("phase") == "final_answer"
+                   for event in result.get("timeline", []))
     questions = gateway.questions.list(session_id=session_id, include_answered=True)["questions"]
     assert not questions
 
@@ -269,3 +272,4 @@ def test_llm_child_reports_stalled_work_to_its_parent_without_asking_the_user(tm
     _assert_stalled_without_question(gateway, child["rawResult"], session_id=session_id)
     assert child["ok"] is False and child["status"] == "failed"
     assert child["finalReport"] == child["rawResult"]["plan"]["reply"]
+    assert child["summaryText"] == child["rawResult"]["plan"]["businessStatus"]["message"]

@@ -18,7 +18,7 @@ const response = replayDir ? {
   plan: { nextStep: "paused", reply: "Diagnostic pause text", summary: "Technical result" },
   timeline: [{
     id: "terminal", kind: "assistant", sequence: 1, timestamp: "2026-11-19T00:00:00Z",
-    payload: { phase: "final_answer", status: "paused", summary: "Diagnostic pause text" },
+    payload: { phase: "final_answer", status: "paused", summary: "The model verified the current outfit." },
   }],
 };
 const retired = {
@@ -92,7 +92,10 @@ try {
   assert.equal(await page.locator("#right-sidebar [data-vrcforge-status='runtime-question']").count(), 0);
   assert.equal(await page.getByText("反复尝试后仍没有新结果，本轮已结束。你可以发消息继续。", { exact: true }).count(), 1);
   const oldReply = response.plan.reply;
-  assert.equal(await page.getByText(oldReply, { exact: true }).count(), 0);
+  if (!replayDir) {
+    assert.equal(await page.getByText(oldReply, { exact: true }).count(), 0);
+    assert.equal(await page.getByText("The model verified the current outfit.", { exact: true }).count(), 1);
+  }
   const projectedToolResults = await page.evaluate(() => window.projectedToolResults);
   assert.ok(projectedToolResults.every(text => !/^when[- ]to[- ]use\s*:/i.test(text)));
   if (replayDir) assert.ok(projectedToolResults.some(text => text.includes("Unity compilation is stable")));

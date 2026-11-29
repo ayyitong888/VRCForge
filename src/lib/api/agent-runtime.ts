@@ -97,11 +97,10 @@ export type AgentTurnResponseReader = (
 ) => Promise<AgentTurnResponseRecovery>;
 
 function isTransportFailure(cause: unknown): boolean {
+  if (cause instanceof ApiError) return cause.status === 0 && cause.failureChannel === "hardError";
   const message = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
-  if (!/request timed out after\s+\d+(?:\.\d+)?s|vrcforge runtime is not reachable at /i.test(message)) {
-    return false;
-  }
-  return cause instanceof ApiError ? cause.status === 0 : true;
+  // Old desktop builds reported the same local transport failures as strings.
+  return /request timed out after\s+\d+(?:\.\d+)?s|vrcforge runtime is not reachable at /i.test(message);
 }
 
 function waitForRecoveryPoll(signal?: AbortSignal): Promise<void> {

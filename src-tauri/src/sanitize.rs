@@ -531,6 +531,21 @@ mod chat_snapshot_sanitizer_tests {
     }
 
     #[test]
+    fn chat_snapshot_keeps_model_text_and_both_terminal_channels() {
+        let answer = "  First check finished.\n\n  End.  ";
+        let plan = json!({
+            "publicMessages": [{"id": "model-answer", "phase": "final_answer", "text": answer}],
+            "hardError": {"code": "provider_timeout", "message": "Provider timed out."},
+            "businessStatus": {"code": "tool_observation_unavailable", "message": "Verification pending.",
+                "pollTarget": {"tool": "read_status", "arguments": {"jobId": "existing-job"}}},
+        });
+        let actual = sanitize_chat_snapshot_response(json!({"chats": [{"items": [
+            {"type": "agent", "response": {"plan": plan}}
+        ]}]}));
+        assert_eq!(actual["chats"][0]["items"][0]["response"]["plan"], plan);
+    }
+
+    #[test]
     fn local_chat_display_keeps_original_bearer_docs_code_and_user_text() {
         let mut texts = vec![
             "事件桥通过 WebSocket + Bearer 会话令牌连接。".to_string(),

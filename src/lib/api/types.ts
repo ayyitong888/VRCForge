@@ -601,6 +601,18 @@ export type RuntimeOutputTruncation = {
   extensions: number;
 };
 
+export type RuntimeHardError = { code: string; message: string };
+
+type RuntimeReadback = { tool?: string; arguments?: Record<string, unknown> };
+
+export type RuntimeBusinessStatus = {
+  code: string;
+  message: string;
+  next?: RuntimeReadback & { action?: string; instruction?: string };
+  pollTarget?: RuntimeReadback | string;
+  questionId?: string;
+};
+
 /** User-visible page coverage without the model's continuation arguments. */
 export type RuntimeToolPagination = {
   hasMore: boolean;
@@ -658,6 +670,8 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     reason?: string;
     pauseStatus?: RuntimePauseStatus;
     outputTruncation?: RuntimeOutputTruncation;
+    businessStatus?: RuntimeBusinessStatus;
+    hardError?: RuntimeHardError;
     publicMessages?: Array<{
       id: string;
       text: string;

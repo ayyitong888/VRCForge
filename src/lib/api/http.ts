@@ -9,18 +9,21 @@ export class ApiError extends Error {
   public readonly code?: string;
   public readonly status: number;
   public readonly detail?: unknown;
+  public readonly failureChannel?: "hardError" | "businessStatus";
 
   constructor(
     message: string,
     status: number,
     detail?: unknown,
     code?: string,
+    failureChannel?: ApiError["failureChannel"],
   ) {
     const schema = runtimeErrorSchema(detail);
     super(schema ? schema.message || `HTTP ${status}` : message);
     this.status = status;
     this.detail = detail;
     this.code = schema?.code ?? code;
+    this.failureChannel = schema?.failureChannel ?? failureChannel;
   }
 }
 
@@ -33,18 +36,24 @@ export function isReadOnlySessionError(cause: unknown): boolean {
     && "causeCode" in detail && detail.causeCode === code);
 }
 
-type RuntimeErrorSchema = { schema: string; code: string; message: string };
+type RuntimeErrorSchema = { schema: string; code: string; message: string; failureChannel?: ApiError["failureChannel"] };
 
 /** Detect the unified runtime error schema in an HTTP error detail. */
 function runtimeErrorSchema(detail: unknown): RuntimeErrorSchema | undefined {
   if (!detail || typeof detail !== "object") return undefined;
-  const candidate = detail as Partial<RuntimeErrorSchema>;
-  if (candidate.schema !== "vrcforge.runtime_error.v1") return undefined;
+  const envelope = detail as Partial<RuntimeErrorSchema> & {
+    hardError?: Partial<RuntimeErrorSchema>; businessStatus?: Partial<RuntimeErrorSchema>;
+  };
+  const failureChannel = typeof envelope.hardError?.code === "string" ? "hardError"
+    : typeof envelope.businessStatus?.code === "string" ? "businessStatus" : undefined;
+  const candidate = failureChannel ? envelope[failureChannel]! : envelope;
+  if (!failureChannel && candidate.schema !== "vrcforge.runtime_error.v1") return undefined;
   if (typeof candidate.code !== "string" || !candidate.code) return undefined;
   return {
-    schema: candidate.schema,
+    schema: "vrcforge.runtime_error.v1",
     code: candidate.code,
     message: typeof candidate.message === "string" ? candidate.message : "",
+    failureChannel,
   };
 }
 
@@ -93,12 +102,13 @@ export async function requestJson<T>(url: string, init: JsonRequestInit = {}): P
       if (init.signal?.aborted) {
         throw new ApiError("Request cancelled.", 0);
       }
-      throw new ApiError(`Request timed out after ${timeoutMs / 1000}s`, 0);
+      throw new ApiError(`Request timed out after ${timeoutMs / 1000}s`, 0, undefined, "runtime_transport_timeout", "hardError");
     }
     throw new ApiError(
       `VRCForge runtime is not reachable at ${runtimeOriginFromUrl(url)}. Use Retry to start the local backend, or open Doctor for logs and repair steps.`,
       0,
       cause instanceof Error ? cause.message : String(cause),
+      "runtime_unreachable", "hardError",
     );
   } finally {
     if (timeout !== undefined) {
@@ -135,6 +145,7 @@ type BackendJsonErrorEnvelope = {
   status: number;
   detail: string;
   code?: string;
+  failureChannel?: ApiError["failureChannel"];
 };
 
 function parseBackendJsonErrorEnvelope(cause: unknown): BackendJsonErrorEnvelope | null {
@@ -163,7 +174,9 @@ function parseBackendJsonErrorEnvelope(cause: unknown): BackendJsonErrorEnvelope
   const detail = envelope.detail.trim().slice(0, 500) || "VRCForge runtime request failed.";
   const code = typeof envelope.code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(envelope.code)
     ? envelope.code : undefined;
-  return { errorType: "backendJsonError", status: envelope.status, detail, code };
+  const failureChannel = envelope.failureChannel === "hardError" || envelope.failureChannel === "businessStatus"
+    ? envelope.failureChannel : undefined;
+  return { errorType: "backendJsonError", status: envelope.status, detail, code, failureChannel };
 }
 
 export function normalizeTauriInvokeError(cause: unknown): unknown {
@@ -174,7 +187,7 @@ export function normalizeTauriInvokeError(cause: unknown): unknown {
   if (!envelope) {
     return cause;
   }
-  return new ApiError(envelope.detail, envelope.status, envelope.detail, envelope.code);
+  return new ApiError(envelope.detail, envelope.status, envelope.detail, envelope.code, envelope.failureChannel);
 }
 
 export function invokeTauriWithAbort<T>(command: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {

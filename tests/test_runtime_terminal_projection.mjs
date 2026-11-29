@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { ApiError, normalizeTauriInvokeError } from "../src/lib/api/http.ts";
 import {
   buildTimelinePresentation,
   projectRuntimeResponseForDisplay,
   runtimeTerminalStatusKey,
 } from "../src/lib/chat-timeline-presentation.ts";
 
-const rawAssistantText = "opaque backend terminal body that must not be used for presentation";
+const rawAssistantText = "opaque legacy plan reply without known provenance";
+const legacyModelText = "The earlier model response survives an exceptional terminal.";
 const response = {
   turnId: "turn-no-progress",
   observe: {},
@@ -36,7 +38,7 @@ const response = {
       sequence: 1,
       timestamp: "2026-08-14T00:00:01.000Z",
       kind: "assistant",
-      payload: { status: "planner_failed", summary: rawAssistantText },
+      payload: { status: "planner_failed", phase: "final_answer", summary: legacyModelText },
     },
   ],
 };
@@ -56,11 +58,11 @@ const translations = {
   "chat.runtimeTerminal.providerRequestFailedMessage": "LOCALIZED_PROVIDER_REQUEST_FAILED",
 };
 const localized = projectRuntimeResponseForDisplay(response, (key) => translations[key] || key);
-assert.equal(localized.plan.reply, "");
+assert.equal(localized.plan.reply, rawAssistantText);
 assert.equal(localized.terminalNotice.text, `RESULTS_KEPT ${translations["chat.runtimeTerminal.noProgressMessage"]}`);
 assert.equal(localized.timeline[0].payload.summary, response.timeline[0].payload.summary,
   "earlier execution evidence must remain intact");
-assert.equal(localized.timeline.length, 1, "the unsigned backend failure is not an assistant event");
+assert.deepEqual(localized.timeline[1], response.timeline[1], "legacy model text retains its saved timeline without an ID");
 assert.doesNotMatch(localized.terminalNotice.text, /no repeated command/i,
   "terminal presentation must not make a global claim contradicted by earlier timeline evidence");
 assert.equal(runtimeTerminalStatusKey("planner_no_progress"),
@@ -87,7 +89,7 @@ const providerTimeout = projectRuntimeResponseForDisplay({
     plannerFailure: { code: "provider_timeout", phase: "post_tool", retryable: true },
   },
 }, (key) => translations[key] || key);
-assert.equal(providerTimeout.plan.reply, "");
+assert.equal(providerTimeout.plan.reply, rawAssistantText);
 assert.equal(providerTimeout.terminalNotice.text, "RESULTS_KEPT LOCALIZED_PROVIDER_TIMEOUT");
 assert.equal(runtimeTerminalStatusKey("provider_timeout"), "chat.runtimeTerminal.providerTimeoutStatus");
 
@@ -114,9 +116,9 @@ for (const terminal of providerTerminals) {
     },
     timeline: response.timeline.slice(1),
   }, (key) => translations[key] || key);
-  assert.equal(projected.plan.reply, "");
+  assert.equal(projected.plan.reply, rawAssistantText);
   assert.equal(projected.terminalNotice.text, `NO_OPERATIONS_STARTED ${translations[terminal.messageKey]}`);
-  assert.equal(projected.timeline.length, 0);
+  assert.equal(projected.timeline.length, 1);
   assert.equal(runtimeTerminalStatusKey(terminal.code), terminal.statusKey);
 }
 
@@ -152,7 +154,7 @@ const postToolCapacity = projectRuntimeResponseForDisplay({
     },
   },
 }, (key) => translations[key] || key);
-assert.equal(postToolCapacity.plan.reply, "");
+assert.equal(postToolCapacity.plan.reply, "raw overload");
 assert.equal(postToolCapacity.terminalNotice.text,
   "RESULTS_KEPT LOCALIZED_PROVIDER_CAPACITY");
 
@@ -211,7 +213,7 @@ const terminalBranch = timelineComponent.slice(
   timelineComponent.indexOf("function renderRuntimeTerminalStatus"),
   timelineComponent.indexOf("function parseTimelineTime"),
 );
-assert.match(terminalBranch, /role="status"/,
+assert.match(terminalBranch, /role=\{notice\.hardError \? "alert" : "status"\}/,
   "no-progress semantics must render as a structured Runtime terminal card");
 assert.doesNotMatch(
   terminalBranch,
@@ -220,5 +222,14 @@ assert.doesNotMatch(
 );
 assert.match(conversationCard, /onCopyItem\(\{ \.\.\.item, response \}\)/,
   "copy uses the same dialogue projection that the restored card displays");
+
+const hardDetail = { hardError: { schema: "vrcforge.runtime_error.v1", code: "provider_not_found", message: "Provider returned 404." } };
+assert.equal(new ApiError("HTTP 404", 404, hardDetail).failureChannel, "hardError");
+const conflict = { businessStatus: { code: "session_context_read_only", message: "This conversation is read-only." } };
+assert.equal(new ApiError("HTTP 409", 409, conflict).failureChannel, "businessStatus");
+assert.equal(normalizeTauriInvokeError({ errorType: "backendJsonError", status: 404, detail: hardDetail.hardError.message,
+  code: hardDetail.hardError.code, failureChannel: "hardError" }).failureChannel, "hardError");
+assert.equal(new ApiError("HTTP 500", 500, { code: "invalid_project_path" }).failureChannel, undefined,
+  "HTTP status alone does not turn a local rejection into a provider failure");
 
 console.log("runtime terminal projection contract: ok");

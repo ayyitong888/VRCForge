@@ -53,6 +53,10 @@ def test_cancelled_native_response_is_valid_for_saved_chat(
     assert len(model.requests) == model_calls
     assert len(invoked) == tool_calls
     assert response["plan"].get("shellNeeded") is False
+    assert response["plan"]["businessStatus"]["code"] == "cancelled"
+    assert not response["plan"].get("reply")
+    assert not any(event.get("kind") == "assistant" and event.get("payload", {}).get("phase") == "final_answer"
+                   for event in response.get("timeline", []))
     assert _is_valid_agent_response(response)
     assert is_valid_chat_record({
         "id": "cancelled-chat", "sessionId": "native-session",
@@ -91,7 +95,11 @@ def test_cancelled_after_model_reply_preserves_model_text(tmp_path, monkeypatch)
     assert response["plan"]["nextStep"] == "cancelled"
     assert response["task"]["status"] == "cancelled"
     assert response["plan"]["reply"] == "Checked the fixture before cancellation."
-    assert response["plan"]["summary"] == "Runtime turn was cancelled by the user."
+    assert response["plan"]["businessStatus"]["code"] == "cancelled"
+    assert response["plan"]["summary"] != "Runtime turn was cancelled by the user."
+    assert any(event.get("kind") == "assistant" and event["payload"].get("messageId")
+               and event["payload"].get("summary") == response["plan"]["reply"]
+               for event in response.get("timeline", []))
     assert _is_valid_agent_response(response)
     assert is_valid_chat_record({
         "id": "cancelled-replied-chat", "sessionId": "native-session",
@@ -282,6 +290,8 @@ def test_plan_mode_guard_terminal_is_valid_for_saved_chat(tmp_path, monkeypatch)
     response = run(gateway, tmp_path, planMode=True)
 
     assert response["plan"]["nextStep"] == "plan_mode_blocked"
+    assert response["plan"]["businessStatus"]["code"] == "plan_mode_blocked"
+    assert not response["plan"].get("reply")
     assert not model.requests and not invoked
     assert _is_valid_agent_response(response)
     assert response["plan"]["planner"] == "runtime"
@@ -308,6 +318,8 @@ def test_compaction_guard_terminal_is_valid_for_saved_chat(tmp_path, monkeypatch
     response = run(gateway, tmp_path)
 
     assert response["plan"]["nextStep"] == "context_compaction_required"
+    assert response["plan"]["businessStatus"]["code"] == "context_compaction_required"
+    assert not response["plan"].get("reply")
     assert not model.requests and len(invoked) == 1
     assert _is_valid_agent_response(response)
     assert response["plan"]["planner"] == "runtime"

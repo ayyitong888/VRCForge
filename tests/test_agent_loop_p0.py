@@ -508,7 +508,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
         self.assertEqual(result["plan"]["completionGate"]["status"], "needs_user_action")
-        self.assertIn("Continue after the loader correction?", result["plan"]["reply"], result)
+        self.assertEqual(result["plan"]["reply"], "")
+        self.assertEqual(result["plan"]["businessStatus"]["message"], "Continue after the loader correction?")
         self.assertEqual(result["steps"][0]["outcome"]["status"], "failed")
 
     def test_rejected_loader_then_different_valid_subset_can_finish(self) -> None:
@@ -596,7 +597,8 @@ class AgentLoopP0Tests(unittest.TestCase):
              ("awaiting_approval", "vrcforge_ask_user")],
         )
         self.assertEqual(result["plan"]["nextStep"], "needs_user_action", result)
-        self.assertIn("Continue after diagnostics?", result["plan"]["reply"])
+        self.assertEqual(result["plan"]["reply"], "")
+        self.assertEqual(result["plan"]["businessStatus"]["message"], "Continue after diagnostics?")
         self.assertTrue(any(item["status"] == "superseded" and item["outcome"]["status"] == "failed"
                             for item in result["plan"]["task"]["actions"]))
 
@@ -1786,6 +1788,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["plan"]["nextStep"], "loop_suppressed")
         self.assertEqual(result["plan"]["loopSuppression"]["consecutive"], 3)
         self.assertEqual(sum(step.get("status") == "blocked" for step in result["steps"]), 3)
+        self.assertEqual(result["plan"]["businessStatus"]["code"], "skill_action_rejected")
+        self.assertFalse(any(event["kind"] == "assistant" for event in result.get("timeline", [])))
 
     def test_shell_observation_keeps_bounded_output_after_old_summary_limit(self) -> None:
         observations = []
@@ -2079,7 +2083,9 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(plan.get("plannerFailure", {}).get("phase"), "initial")
         self.assertEqual(plan.get("plannerFailure", {}).get("code"), "provider_request_failed")
         self.assertEqual(plan.get("nextStep"), "planner_failed")
-        self.assertNotIn("还没接上可用的模型 Provider", plan.get("reply", ""))
+        self.assertEqual(plan["reply"], "")
+        self.assertEqual(plan["businessStatus"]["code"], "provider_request_failed")
+        self.assertNotIn("hardError", plan)
         self.assertNotIn("write", payload)
         self.assertNotIn("skill", payload)
         self.assertEqual(payload.get("steps", []), [])
@@ -2138,7 +2144,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(calls[0]["projectRoot"], "")
         self.assertEqual(initial["shell"]["sessionId"], "shell-fixture")
         self.assertEqual(initial["plan"]["nextStep"], "waiting_for_tool")
-        self.assertEqual((initial["plan"]["reply"], initial["plan"]["summary"]), ("", ""))
+        self.assertEqual(initial["plan"]["reply"], "")
+        self.assertEqual(initial["plan"]["businessStatus"]["code"], "action_not_terminal")
         self.assertFalse(any(event["kind"] == "assistant" and event["payload"].get("phase") == "final_answer"
                              for event in initial["timeline"]))
         self.assertIsNotNone(continuation)
@@ -2720,7 +2727,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         ), patch("agent_gateway.find_current_pending_question", return_value=pending):
             result = gateway.runtime_message({"message": "Inspect this project.", "projectRoot": str(project),
                                               "session_id": "native-human-final-session", "_projectContextActive": True})
-        assert result["plan"]["reply"] == prompt
+        assert result["plan"]["reply"] == "I cannot finish yet."
+        assert result["plan"]["businessStatus"]["message"] == prompt
         assert result["plan"]["completionGate"]["reason"] == "question_pending"
         assert result["plan"]["nextStep"] == "needs_user_action"
 
@@ -3244,7 +3252,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 usage={},
                 reasoning={},
             ),
-            RuntimeError("upstream stream ended token=secret"),
+            ConnectionError("upstream stream ended token=secret"),
         ]
         skill_calls: list[str] = []
 
@@ -3293,8 +3301,9 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(plan.get("plannerFailure", {}).get("phase"), "post_tool")
         self.assertEqual(plan.get("plannerFailure", {}).get("code"), "provider_connection_failed")
         self.assertTrue(plan.get("providerConnected"))
-        self.assertIn("结果也已保留", plan.get("reply", ""))
-        self.assertNotIn("没配置", plan.get("reply", ""))
+        self.assertEqual(plan["reply"], "")
+        self.assertEqual(plan["hardError"]["code"], "provider_connection_failed")
+        self.assertNotIn("businessStatus", plan)
         self.assertNotIn("secret", str(payload))
 
         completed = [
@@ -3450,9 +3459,8 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
-        self.assertEqual(payload["plan"]["reply"], "")
-        self.assertEqual(payload["plan"]["summary"], "material scan failed")
-        self.assertNotIn("完成了", payload["plan"]["reply"])
+        self.assertEqual(payload["plan"]["reply"], "完成了。")
+        self.assertEqual(payload["plan"]["businessStatus"]["message"], "material scan failed")
         completed = [
             event
             for event in gateway.runtime_runs.read_events()
@@ -3507,8 +3515,10 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
-        self.assertEqual(payload["plan"]["reply"], "")
-        self.assertEqual(payload["plan"]["summary"], "shell failed")
+        self.assertEqual(payload["plan"]["reply"], "done")
+        self.assertEqual(payload["plan"]["businessStatus"]["message"], "shell failed")
+        finals = [event["payload"]["summary"] for event in payload["timeline"] if event["kind"] == "assistant"]
+        self.assertEqual(finals, ["done"])
         self.assertEqual(payload["shell"]["outcome"]["status"], "failed")
         completed = [
             event
@@ -3602,8 +3612,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrcforge_health",
         ])
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
-        self.assertEqual(payload["plan"]["reply"], "")
-        self.assertEqual(payload["plan"]["summary"], "material scan failed")
+        self.assertEqual(payload["plan"]["reply"], "done")
+        self.assertEqual(payload["plan"]["businessStatus"]["message"], "material scan failed")
         completed = [
             event
             for event in gateway.runtime_runs.read_events()
@@ -5249,7 +5259,8 @@ class AgentLoopP0Tests(unittest.TestCase):
                 self.assertEqual(result["plan"]["nextStep"], "needs_user_action")
                 self.assertFalse(result["plan"]["continueLoop"])
                 self.assertFalse(result["plan"]["completionClaim"]["satisfied"])
-                self.assertIn("explicit", result["plan"]["reply"])
+                self.assertEqual(result["plan"]["reply"], "")
+                self.assertIn("explicit", result["plan"]["businessStatus"]["message"])
                 self.assertNotIn("not in project", str(result))
         # A new Quick Chat turn with an explicit path grants its own read scope;
         # the denied project turn must not poison that independently bound turn.
@@ -5863,7 +5874,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         restored = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(restored["timeline"][-1]["payload"]["summary"], reply)
 
-    def test_final_assistant_timeline_has_separate_explicit_body_bound(self) -> None:
+    def test_final_assistant_timeline_keeps_complete_model_body(self) -> None:
         reply = "Details:\n\n" + "- Verified item\n" * 3000
         with patch.object(self.gateway.runtime_planner, "plan_agent_turn", return_value={
             "planner": "llm", "reply": reply, "summary": "Finished.",
@@ -5872,11 +5883,14 @@ class AgentLoopP0Tests(unittest.TestCase):
             response = self.gateway.runtime_message({
                 "message": "Explain these supplied details.",
                 "session_id": "bounded-final-answer",
+                "clientTurnId": "long-final",
             })
         final = response["timeline"][-1]["payload"]["summary"]
-        self.assertEqual(len(final), 32000)
-        self.assertEqual(final, reply.strip()[:31999] + "…")
+        self.assertEqual(final, reply)
+        self.assertEqual(response["plan"]["publicMessages"][-1]["text"], reply)
         self.assertEqual(response["plan"]["reply"], reply)
+        recovered = self.gateway.get_runtime_session("bounded-final-answer", client_turn_id="long-final")["response"]
+        self.assertEqual(recovered["timeline"][-1]["payload"]["summary"], reply)
 
     def test_repeated_tool_steps_keep_their_own_results_in_execution_order(self) -> None:
         gateway = self.gateway

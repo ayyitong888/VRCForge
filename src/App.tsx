@@ -1120,7 +1120,6 @@ export default function App() {
     getChatById,
     ensureActiveChat,
     updateChat,
-    appendToChat,
     touchChat,
     startRuntime,
     refresh,
@@ -3092,8 +3091,8 @@ export default function App() {
   }
 
   async function copyConversationItem(item: ConversationItem): Promise<boolean> {
-    const text = item.type === "user" && agentRelaySource(item) !== undefined
-      ? item.text : conversationItemText(item, t).trim();
+    const content = conversationItemText(item, t);
+    const text = item.type === "user" && agentRelaySource(item) === undefined ? content.trim() : content;
     if (!text.trim()) {
       showTransientNotice("error", "copy", t("chat.copyNoText"));
       return false;

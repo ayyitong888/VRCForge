@@ -140,7 +140,8 @@ def test_running_job_keeps_the_bound_observation_route(after_approval, read_job)
     assert loop.snapshot()["actions"][0]["runtimeStatus"] == "polling"
 
 
-def test_runtime_observation_restores_approved_job_identity_for_terminal_read():
+@pytest.mark.parametrize("paged", [False, True])
+def test_runtime_observation_restores_approved_job_identity_for_terminal_read(paged):
     from agent_tool_result_contract import normalize_agent_tool_result
 
     start = "vrcforge_start_runtime_observation"
@@ -155,17 +156,32 @@ def test_runtime_observation_restores_approved_job_identity_for_terminal_read():
                                      outcome=normalize_agent_tool_result(job, fallback_summary="Started", write=True))
     loop = AgentTaskLoop.from_approval_context(context, completion)
 
-    def read(core_identity):
+    route = {"tool": poll, "arguments": {**scope, "jobId": job["jobId"], "detailPage": 1}}
+
+    def read(core_identity, **receipt_overrides):
         receipt = {**job, "status": "completed", "verified": True, "readback": identity,
-                   "coreIdentity": core_identity}
+                   "coreIdentity": core_identity,
+                   **({"hasMore": True, "truncated": True, "nextRequest": route} if paged else {}),
+                   **receipt_overrides}
         return loop.record_action(kind="skill", tool=poll, arguments={**scope, "jobId": job["jobId"]},
-                                  raw_result=receipt, outcome=ok_outcome())
+                                  raw_result=receipt,
+                                  outcome=normalize_agent_tool_result(receipt, fallback_summary="Observed", write=False))
 
     read("Example|92")
+    read(identity["coreIdentity"], avatarPath="Other Avatar")
+    read(identity["coreIdentity"], jobId="b" * 32)
+    read(identity["coreIdentity"], verified=False)
+    read(identity["coreIdentity"], readback=None)
     assert completion["actionId"] not in loop.completed_action_ids()
     observed = read(identity["coreIdentity"])
     assert completion["actionId"] in loop.completed_action_ids()
-    assert loop.planner_projection()["actions"][0]["completionReadActionId"] == observed["actionId"]
+    original = loop.planner_projection()["actions"][0]
+    assert original["completionReadActionId"] == observed["actionId"]
+    assert original["status"] == "completed"
+    if paged:
+        assert observed["outcome"]["status"] == "truncated"
+        assert loop.unfinished_pagination_info()["nextRequest"] == route
+        assert "hasMore" not in original["outcome"]
 
 
 def test_expired_job_read_preserves_expiry_as_an_unsuccessful_job():
@@ -770,6 +786,8 @@ def test_background_shell_running_cannot_be_claimed_complete() -> None:
 
     assert action["status"] == "running"
     assert gated["nextStep"] == "waiting_for_tool"
+    assert gated["reply"] == "done"
+    assert gated["businessStatus"]["code"] == "action_not_terminal"
     assert gated["completionGate"] == {
         "status": "running",
         "reason": "action_not_terminal",
@@ -1891,11 +1909,31 @@ def test_current_question_wait_precedes_older_failed_action_without_erasing_it()
     gated = loop.gate_terminal({"planner": "llm", "nextStep": "done", "reply": "done"})
 
     assert gated["nextStep"] == "needs_user_action"
-    assert gated["reply"] == "Continue after the correction?"
+    assert gated["reply"] == "done"
+    assert gated["businessStatus"] == {"code": "question_pending", "message": "Continue after the correction?"}
     assert gated["task"]["status"] == "needs_user_action"
     actions = gated["task"]["actions"]
     assert any(item["status"] == "failed" for item in actions)
     assert any(item["status"] == "needs_user_action" for item in actions)
+
+
+def test_cited_pending_write_keeps_model_reply_and_offers_receipt_read():
+    from agent_tool_result_contract import normalize_agent_tool_result
+
+    loop = AgentTaskLoop("Perform and inspect the write")
+    route = {"tool": "read_receipt", "arguments": {"executionId": "existing-write"}}
+    raw = {"status": "pending", "committed": True, "nextAction": route}
+    action = loop.record_action(kind="write", tool="update", arguments={}, raw_result=raw,
+                                outcome=normalize_agent_tool_result(raw, write=True, fallback_summary="Update"))
+    plan = {"planner": "llm", "nextStep": "done", "reply": "已发起写入，等待读回。",
+            "completionClaim": {"satisfied": True, "evidenceActionIds": [action["actionId"]]}}
+
+    gated = loop.gate_terminal(plan)
+
+    assert gated["nextStep"] == "paused"
+    assert gated["reply"] == plan["reply"]
+    assert gated["businessStatus"]["code"] == "write_readback_pending"
+    assert gated["businessStatus"]["pollTarget"] == route
 
 
 def test_inconclusive_write_points_to_receipt_read_and_does_not_block_later_work():

@@ -52,9 +52,9 @@ test('structured commentary followed by unphased status-done final is retained',
   assert.deepEqual(history(response), [{ role: 'agent', text: 'Actual terminal answer.' }]);
 });
 
-test('legacy protocols without recognized phases keep reply then summary fallback', () => {
-  assert.equal(visibleAgentDialogueText({ plan: { reply: 'Legacy reply.', summary: 'Legacy summary.' }, timeline: [event('old', 0, undefined, 'Old timeline.')] }), 'Legacy reply.');
-  assert.equal(visibleAgentDialogueText({ plan: { summary: 'Legacy summary.' } }), 'Legacy summary.');
+test('legacy assistant events survive, without promoting an unproven reply or summary', () => {
+  assert.equal(visibleAgentDialogueText({ plan: { reply: 'Legacy reply.', summary: 'Legacy summary.' }, timeline: [event('old', 0, undefined, 'Old timeline.')] }), 'Old timeline.');
+  assert.equal(visibleAgentDialogueText({ plan: { summary: 'Legacy summary.' } }), '');
 });
 
 for (const status of ['tool_failed', 'needs_user_action', 'planner_failed', 'loop_suppressed']) {

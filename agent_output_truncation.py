@@ -195,15 +195,30 @@ class OutputTruncation:
         if not self.parts:
             return plan
         result = dict(plan)
-        exhausted = plan.get("outputTruncation") is not None
-        separator = "\n\n" if plan.get("nextStep") == "output_length_limit" and not exhausted else ""
-        text = "".join(self.parts) + separator + str(plan.get("reply") or "")
-        result.update(reply=text, summary=text)
-        messages = plan.get("publicMessages") or []
-        if messages or exhausted:
-            finals = [m for m in messages if m.get("phase") != "commentary"]
-            result["publicMessages"] = [m for m in messages if m.get("phase") == "commentary"] + [
-                {"id": (finals[-1]["id"] if finals else f"output-continuation-final:{turn_id}"),
-                 "phase": "final_answer", "text": text}]
+        messages = list(plan.get("publicMessages") or [])
+        explicit_reply = plan.get("_modelReply")
+        final_index = next(
+            (index for index in range(len(messages) - 1, -1, -1)
+             if messages[index].get("phase") != "commentary"
+             and (not explicit_reply or messages[index]["text"] == explicit_reply)),
+            None,
+        )
+        final = messages[final_index] if final_index is not None else None
+        if plan.get("outputTruncation"):
+            # The receipt that threw the limit is already counted in parts.
+            suffix = ""
+        else:
+            suffix = explicit_reply or (final["text"] if final is not None else "")
+        text = "".join(self.parts) + suffix
+        combined = {
+            "id": final["id"] if final is not None else f"output-continuation-final:{turn_id}",
+            "phase": "final_answer",
+            "text": text,
+        }
+        if final_index is None:
+            messages.append(combined)
+        else:
+            messages[final_index] = combined
+        result.update(reply=text, summary=text, _modelReply=text, publicMessages=messages)
         self.parts.clear()
         return result

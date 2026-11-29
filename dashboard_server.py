@@ -64,7 +64,7 @@ AGENT_MCP_STDIO_MODE = "--agent-mcp-stdio" in sys.argv
 
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from runtime_error_schema import runtime_error, runtime_error_from_exception
+from runtime_error_schema import runtime_error, runtime_error_from_exception, runtime_failure_channel
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -3348,13 +3348,20 @@ async def _execute_app_agent_runtime_message(
     browser_available: bool = False,
     desktop_foreground: bool = False,
 ) -> dict[str, Any]:
+    def business_http_failure(status_code: int, detail: dict[str, Any]) -> HTTPException:
+        return HTTPException(status_code=status_code, detail={**detail, "businessStatus": detail})
+
     runtime_params = agent_runtime_request_payload(runtime_request)
     if runtime_request.session_id and (runtime_request.attachments or runtime_request.goal_delivery_id):
         try:
             await asyncio.to_thread(AGENT_GATEWAY.require_writable_runtime_session, runtime_request.session_id)
         except AgentGatewayError as exc:
-            detail_payload = AGENT_GATEWAY.session_read_only_error_payload(runtime_request.session_id) if exc.cause_code == "session_context_read_only" else exc.cause_code
-            raise HTTPException(status_code=exc.status_code, detail=detail_payload) from exc
+            detail_payload = (
+                AGENT_GATEWAY.session_read_only_error_payload(runtime_request.session_id)
+                if exc.cause_code == "session_context_read_only"
+                else {"code": exc.cause_code, "message": str(exc)}
+            )
+            raise business_http_failure(exc.status_code, detail_payload) from exc
     # Composer uploads use the chat ID. Replies to an active question can
     # use that chat's runtime session ID. This scope is owned by the App runner.
     runtime_params["_attachmentInspectionOwners"] = tuple(
@@ -3386,7 +3393,7 @@ async def _execute_app_agent_runtime_message(
                 browser_adult_confirmed = True
                 task = (adult[1] or "").strip()
             if not task:
-                raise HTTPException(status_code=400, detail="Add the browser task after /browser.")
+                raise business_http_failure(400, {"code": "browser_task_missing", "message": "Add the browser task after /browser."})
             browser_requested = True
             runtime_params["message"] = task
     followup_claim_token = ""
@@ -3394,9 +3401,10 @@ async def _execute_app_agent_runtime_message(
     admission_rejected = False
     deferred_for_child = False
     if runtime_request.followup_queue_id:
+        not_ready = {"code": "followup_queue_not_ready", "message": "The queued message is not ready to run."}
         followup_lane_id = runtime_request.followup_lane_id or runtime_request.session_id
         if not followup_lane_id or not runtime_request.client_turn_id:
-            raise HTTPException(status_code=409, detail={"code": "followup_queue_not_ready"})
+            raise business_http_failure(409, not_ready)
         claimed = await asyncio.to_thread(
             RUNTIME_QUEUE_PORT.claim_runtime_followups,
             session_id=followup_lane_id,
@@ -3405,7 +3413,7 @@ async def _execute_app_agent_runtime_message(
             limit=1,
         )
         if not claimed:
-            raise HTTPException(status_code=409, detail={"code": "followup_queue_not_ready"})
+            raise business_http_failure(409, not_ready)
         queued = claimed[0]
         followup_claim_token = str(queued.get("claimToken") or "")
         queued_session_id = str(queued.get("runtimeSessionId") or "").strip()
@@ -3415,7 +3423,7 @@ async def _execute_app_agent_runtime_message(
                 RUNTIME_QUEUE_PORT.release_runtime_followup, runtime_request.followup_queue_id,
                 followup_lane_id, followup_claim_token, keep_pending=True,
             )
-            raise HTTPException(status_code=409, detail={"code": "followup_queue_not_ready"})
+            raise business_http_failure(409, not_ready)
         # Replay retains the user's mode when this input was queued, including
         # after restart; a new composer's default cannot change that task.
         runtime_params["planMode"] = queued.get("planMode") is True
@@ -3468,24 +3476,29 @@ async def _execute_app_agent_runtime_message(
         runtime_returned = True
         payload = attach_agent_harness_journey_receipt(payload)
     except BackgroundGoalDeliveryError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=http_error_detail(exc)) from exc
+        raise business_http_failure(exc.status_code, http_error_detail(exc)) from exc
     except AgentGatewayError as exc:
         admission_rejected = getattr(exc, "runtime_admitted", None) is False
         deferred_for_child = admission_rejected and exc.cause_code == "sub_agent_parent_delivery_pending"
-        detail: str | dict[str, str] = str(exc)
+        detail = {"code": exc.cause_code, "message": str(exc)}
         if exc.cause_code == "session_context_read_only":
             detail = AGENT_GATEWAY.session_read_only_error_payload(runtime_request.session_id or "")
         elif admission_rejected and followup_claim_token:
             code = "followup_queue_not_ready" if deferred_for_child else "followup_admission_rejected"
             detail = {"code": code, "message": str(exc)}
-        elif deferred_for_child:
-            # The desktop message IPC preserves a string detail across the process boundary.
-            detail = exc.cause_code
-        raise HTTPException(status_code=exc.status_code, detail=detail) from exc
+        raise business_http_failure(exc.status_code, detail) from exc
+    except (ConnectionError, TimeoutError, RuntimePlannerProviderTimeoutError) as exc:
+        code, message, status_code = (
+            ("provider_timeout", "The runtime request timed out.", 504)
+            if isinstance(exc, (TimeoutError, RuntimePlannerProviderTimeoutError))
+            else ("provider_connection_failed", "The runtime connection was lost.", 502)
+        )
+        raise HTTPException(status_code=status_code, detail=runtime_failure_channel(code, message=message)) from exc
     except Exception as exc:
         admission_rejected = getattr(exc, "runtime_admitted", None) is False
         if admission_rejected and followup_claim_token:
-            raise HTTPException(status_code=500, detail={"code": "followup_admission_rejected", "message": str(exc)}) from exc
+            detail = {"code": "followup_admission_rejected", "message": str(exc)}
+            raise business_http_failure(500, detail) from exc
         raise
     finally:
         followup_lane_id = runtime_request.followup_lane_id or runtime_request.session_id

@@ -20,6 +20,8 @@ def test_rejected_followup_keeps_input_and_can_be_reclaimed(tmp_path, monkeypatc
     assert item["status"] == "paused"
     assert item["message"] == "do the requested task"
     assert failure.value.detail["code"] == "followup_admission_rejected"
+    assert failure.value.detail["businessStatus"]["code"] == "followup_admission_rejected"
+    assert "hardError" not in failure.value.detail
     assert gateway.claim_runtime_followups(session_id="lane", owner_id="manual-retry", queue_id=queued["queueId"])[0]["clientTurnId"] == "input"
 
 
@@ -149,7 +151,8 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
         direct = host.AgentRuntimeMessageRequest(message="Next input", session_id="parent", clientTurnId="queued")
         with pytest.raises(host.HTTPException) as direct_failure:
             asyncio.run(host.app_agent_runtime_message(direct))
-        assert (direct_failure.value.status_code, direct_failure.value.detail) == (409, "sub_agent_parent_delivery_pending")
+        assert direct_failure.value.status_code == 409
+        assert direct_failure.value.detail["businessStatus"]["code"] == "sub_agent_parent_delivery_pending"
         assert_deferred()
         worker_release.set()
         assert dispatching.wait(5)

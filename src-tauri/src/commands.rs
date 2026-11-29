@@ -901,8 +901,8 @@ pub async fn cancel_developer_options_challenge(
 #[tauri::command]
 pub async fn send_agent_message(
     request: DesktopAgentMessageRequest,
-) -> Result<serde_json::Value, String> {
-    blocking_backend_json_request(move || {
+) -> Result<serde_json::Value, BackendJsonErrorEnvelope> {
+    blocking_backend_json_request_with_error_envelope(move || {
         let mut payload = serde_json::json!({
             "agent_name": request.agent_name.unwrap_or_else(|| "desktop-agent".to_string()),
             "session_id": request.session_id,
@@ -934,7 +934,7 @@ pub async fn send_agent_message(
                 .expect("agent message payload is an object")
                 .remove("maxAgenticTurns");
         }
-        backend_json_request(
+        backend_json_request_with_error_envelope(
             "POST",
             "/api/app/agent/message".to_string(),
             Some(payload),

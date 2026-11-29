@@ -2324,7 +2324,7 @@ def _request_google_native_plan(
                 if text_delta and get_value(part, "thought") is not True:
                     stream_callback(text_delta)
         if last_chunk is None:
-            raise RuntimeError("Gemini stream ended without a response chunk.")
+            raise ConnectionError("Gemini stream ended without a response chunk.")
         response = SimpleNamespace(
             candidates=[SimpleNamespace(
                 finish_reason=finish_reason,
@@ -3200,7 +3200,7 @@ def request_openai_compatible_plan_with_metadata(
                     chunks.append(text)
                     stream_callback(text)
                 if normalize_provider_name(settings.llm_provider) == "openrouter" and not terminal_seen:
-                    raise RuntimeError("OpenRouter stream ended before a terminal finish_reason.")
+                    raise ConnectionError("OpenRouter stream ended before a terminal finish_reason.")
 
             def completed_stream_response() -> LlmPlanResponse:
                 if native_mode:
@@ -3217,6 +3217,8 @@ def request_openai_compatible_plan_with_metadata(
                         )
                         result.truncation = _truncation_metadata(settings, partial_calls)
                         return result
+                    if not native_finish_reason:
+                        raise ConnectionError("Native Chat stream ended before a terminal finish_reason.")
                     if finish not in {"stop", "tool_calls"} or (finish == "tool_calls" and not native_tool_calls):
                         raise RuntimeError("Native Chat stream ended without a complete assistant receipt.")
                     return _native_chat_response(

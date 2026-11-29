@@ -29,7 +29,7 @@ def _seeded_context() -> dict[str, object]:
 
 def test_legacy_provider_exception_marks_usage_incomplete_without_inventing_tokens():
     context = _seeded_context()
-    planner = service(model=FakeModel(PlannerModelResult("unused"), error=RuntimeError("provider timeout")))
+    planner = service(model=FakeModel(PlannerModelResult("unused"), error=TimeoutError("provider timeout")))
 
     result = planner.plan_agent_turn("continue", {}, {}, context_usage=context)
 
@@ -44,7 +44,7 @@ def test_legacy_provider_exception_marks_usage_incomplete_without_inventing_toke
 
 def test_first_provider_exception_creates_inexact_zero_token_accounting():
     context: dict[str, object] = {}
-    planner = service(model=FakeModel(PlannerModelResult("unused"), error=RuntimeError("provider timeout")))
+    planner = service(model=FakeModel(PlannerModelResult("unused"), error=TimeoutError("provider timeout")))
 
     result = planner.plan_agent_turn("continue", {}, {}, context_usage=context)
 

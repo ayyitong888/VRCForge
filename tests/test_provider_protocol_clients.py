@@ -12,6 +12,7 @@ from typing import Iterator
 import pytest
 
 import dashboard_server
+from runtime_planner_service import RuntimePlannerService
 from vrchat_blendshape_agent import (
     Settings,
     build_openai_compatible_request_payload,
@@ -264,11 +265,13 @@ def test_native_chat_stream_eof_fails_but_length_returns_partial_text_without_ca
 
     monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=FakeOpenAI))
     if finish_reason is None:
-        with pytest.raises(RuntimeError, match="Native Chat"):
+        with pytest.raises(RuntimeError, match="Native Chat") as failed:
             request_openai_compatible_plan_with_metadata(
                 _native_chat_settings(), "continue", stream_callback=lambda _text: None,
                 native_tools=[{"type": "function", "function": {"name": "read"}}],
             )
+        assert isinstance(failed.value.__cause__, ConnectionError)
+        assert RuntimePlannerService._planner_failure_code(failed.value) == "provider_connection_failed"
         return
     response = request_openai_compatible_plan_with_metadata(
             _native_chat_settings(), "continue", stream_callback=lambda _text: None,

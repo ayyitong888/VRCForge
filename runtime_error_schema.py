@@ -42,6 +42,16 @@ from typing import Any, Mapping
 
 RUNTIME_ERROR_SCHEMA = "vrcforge.runtime_error.v1"
 
+PROVIDER_HARD_ERROR_CODES = frozenset({
+    "provider_connection_failed",
+    "provider_timeout",
+    "provider_rate_limited",
+    "provider_not_found",
+    "provider_server_error",
+    "provider_capacity",
+    "provider_auth_failed",
+})
+
 RUNTIME_TURN_ACTIVE = frozenset({"running", "waiting_user"})
 RUNTIME_TURN_TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})
 
@@ -138,6 +148,18 @@ def runtime_error_from_exception(
     )
 
 
+def runtime_failure_channel(
+    code: str,
+    *,
+    message: str,
+    detail: Mapping[str, Any] | None = None,
+    retryable: bool | None = None,
+) -> dict[str, Any]:
+    """Choose the public failure channel by its classified provider cause."""
+    field = "hardError" if code in PROVIDER_HARD_ERROR_CODES else "businessStatus"
+    return {field: runtime_error(code, message=message, detail=detail, retryable=retryable)}
+
+
 def runtime_turn_status(
     status: str,
     *,
@@ -155,9 +177,8 @@ def runtime_turn_status(
     if not cleaned:
         raise ValueError(f"Unknown runtime turn status: {status!r}")
     payload: dict[str, Any] = {"schema": RUNTIME_ERROR_SCHEMA, "status": cleaned}
-    compact_reply = _safe_message(reply) if reply else ""
-    if compact_reply:
-        payload["reply"] = compact_reply
+    if reply:
+        payload["reply"] = reply
     if isinstance(error, Mapping) and error.get("schema") == RUNTIME_ERROR_SCHEMA:
         payload["error"] = dict(error)
     elif error is not None:

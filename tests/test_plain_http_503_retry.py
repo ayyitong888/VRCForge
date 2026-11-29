@@ -21,7 +21,7 @@ def run(errors, *, wait=lambda delay:True):
 
 def test_plain_http_503_can_recover_without_false_connection_or_capacity_claim():
     exc=error()
-    assert RuntimePlannerService._planner_failure_code(exc)=="provider_request_failed"
+    assert RuntimePlannerService._planner_failure_code(exc)=="provider_server_error"
     model,events,plan=run([exc])
     assert model.calls==2
     assert plan["nextStep"]=="done"
@@ -33,7 +33,9 @@ def test_plain_http_503_exhausts_existing_five_retry_budget():
     assert model.calls==6
     assert plan["plannerFailure"]["retryAttempts"]==5
     assert plan["plannerFailure"]["retryDecision"]=="NO_MORE_RETRY"
-    assert plan["plannerFailure"]["code"]=="provider_request_failed"
+    assert plan["plannerFailure"]["code"]=="provider_server_error"
+    assert plan["hardError"]["code"]=="provider_server_error"
+    assert plan["reply"]==""
     assert plan["plannerFailure"]["providerError"]["statusCode"]==503
     assert [event["attempt"] for event in events]==[1,2,3,4,5,5]
 

@@ -55,12 +55,13 @@ def test_turn_status_groups_and_rejects_unknown() -> None:
 
 
 def test_turn_status_reply_and_error_never_mix() -> None:
+    text = "  模型已生成的最后一段文本\n\n" + "正文 " * 200 + "\n"
     payload = runtime_turn_status(
         "failed",
-        reply="模型已生成的最后一段文本",
+        reply=text,
         error=runtime_error("context_window_exceeded", message="conversation too long"),
     )
-    assert payload["reply"] == "模型已生成的最后一段文本"
+    assert payload["reply"] == text
     assert payload["error"]["code"] == "context_window_exceeded"
     malformed = runtime_turn_status("failed", reply="r", error={"nope": 1})
     assert malformed["error"]["code"] == "internal_error"

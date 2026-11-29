@@ -126,7 +126,10 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
     first = gateway.runtime_message({**parent, "message": "Ask the specialists to read two fixtures."})
     assert first["plan"]["nextStep"] == "waiting_for_tool", first
     assert first["plan"]["reason"] == "sub_agent_pending"
-    assert first["plan"]["reply"] == ""
+    assert not first["plan"].get("reply")
+    assert first["plan"]["businessStatus"]["code"] == "sub_agent_pending"
+    assert not any(event.get("kind") == "assistant" and event.get("payload", {}).get("phase") == "final_answer"
+                   for event in first["timeline"])
     assert len(seeds) == 1
     child = {
         "subAgentTaskId": "child-1",
@@ -155,7 +158,8 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
     assert resumed["plan"]["nextStep"] == "waiting_for_tool"
     assert resumed["plan"]["reason"] == "sub_agent_pending"
     assert resumed["turnStatus"]["status"] == "running"
-    assert resumed["plan"]["reply"] == ""
+    assert not resumed["plan"].get("reply")
+    assert resumed["plan"]["businessStatus"]["code"] == "sub_agent_pending"
     assert "write" not in resumed
     assert "resumedApprovalId" not in resumed
     assert len(seeds) == 2

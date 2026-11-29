@@ -142,10 +142,9 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
   const messageId = boundedTimelineText(rawPayload.messageId, 180);
   const phase = boundedTimelineText(rawPayload.phase, 80);
-  const isPublicFinal = kind === "assistant" && phase === "final_answer" && messageId;
-  const summary = isPublicFinal && typeof rawPayload.summary === "string"
-    ? rawPayload.summary.slice(0, 32_000)
-    : boundedTimelineText(rawPayload.summary, kind === "assistant" ? 32_000 : 1000);
+  const summary = kind === "assistant" && typeof rawPayload.summary === "string"
+    ? rawPayload.summary
+    : boundedTimelineText(rawPayload.summary, 1000);
   const captures = kind === "tool_result" ? normalizeTimelineCaptures(rawPayload.captures) : [];
   const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(rawPayload.pagination) : undefined;
   return {
@@ -268,27 +267,21 @@ export function applyAgentRuntimeDeltaToStreamingItem(
   };
 }
 
-const PARTIAL_DIALOGUE_CHARACTER_LIMIT = 8_000;
-
 /**
- * Recover displayable dialogue from the raw partial stream: planner JSON
- * yields its partial reply/summary field; a plain-text protocol yields its
- * bounded text. Unparsed JSON fragments yield nothing rather than noise.
+ * Recover dialogue already received from the model. A planner's summary is
+ * internal, even if the stream ends before it emits an explicit reply.
  */
 function partialDialogueText(raw: string): string {
-  const text = (raw || "").trim();
-  if (!text) return "";
-  const extracted = extractDialogueTextFromPartialJson(text).text.trim();
-  if (extracted) return extracted.slice(0, PARTIAL_DIALOGUE_CHARACTER_LIMIT);
+  const text = raw.trimStart();
+  if (text.startsWith("{") && /"action"\s*:\s*"reply"/.test(text)) return extractReplyTextFromPartialJson(text);
   if (text.startsWith("{") || text.startsWith("[")) return "";
-  return text.slice(0, PARTIAL_DIALOGUE_CHARACTER_LIMIT);
+  return raw;
 }
 
 /**
  * Settle an aborted live turn without discarding its bounded runtime facts.
  * The safe tool timeline remains durable and auditable, and the partial model
- * dialogue is kept in plan.reply (never as an invented timeline event) so the
- * card and the next-turn history retain what was said before the stop.
+ * dialogue retains the public text already seen before the stop.
  */
 export function finalizeCancelledStreamingTurn(
   item: StreamingConversationItem,
@@ -312,7 +305,10 @@ export function finalizeCancelledStreamingTurn(
       observe: {},
       plan: {
         summary: options.cancelledText,
-        reply: partialDialogue || options.cancelledText,
+        reply: partialDialogue,
+        ...(partialDialogue && !timeline.some(event => event.kind === "assistant" && event.payload.summary === partialDialogue)
+          ? { publicMessages: [{ id: `streamed-${item.clientTurnId}`, text: partialDialogue, phase: "final_answer" as const }] }
+          : {}),
         planner: "runtime",
         plannerLabel: item.providerLabel,
         shellNeeded: false,
@@ -347,27 +343,19 @@ export function finalizeInterruptedStreamingTurn(
       plan: {
         ...response.plan,
         summary: "",
-        reply: response.plan.reply === options.cancelledText ? "" : response.plan.reply,
         nextStep: "interrupted",
       },
     },
   };
 }
 
-const STREAMING_DIALOGUE_FIELDS = ["reply", "summary"] as const;
-
 export function extractReplyTextFromPartialJson(value: string): string {
   return extractDialogueTextFromPartialJson(value).text;
 }
 
 export function extractDialogueTextFromPartialJson(value: string): { field: string; text: string } {
-  for (const field of STREAMING_DIALOGUE_FIELDS) {
-    const text = extractJsonStringField(value, field);
-    if (text) {
-      return { field, text };
-    }
-  }
-  return { field: "", text: "" };
+  const text = extractJsonStringField(value, "reply");
+  return text ? { field: "reply", text } : { field: "", text: "" };
 }
 
 function extractJsonStringField(value: string, field: string): string {

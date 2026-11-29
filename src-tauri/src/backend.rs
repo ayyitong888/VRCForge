@@ -209,6 +209,8 @@ pub(crate) struct BackendJsonErrorEnvelope {
     detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_channel: Option<&'static str>,
 }
 
 impl BackendJsonErrorEnvelope {
@@ -218,7 +220,17 @@ impl BackendJsonErrorEnvelope {
             status: 0,
             detail: bounded_backend_error_detail(detail.as_ref()),
             code: None,
+            failure_channel: None,
         }
+    }
+
+    fn typed_transport(detail: String, hard_code: Option<&str>) -> Self {
+        let mut error = Self::transport(detail);
+        if let Some(code) = hard_code {
+            error.code = Some(code.to_owned());
+            error.failure_channel = Some("hardError");
+        }
+        error
     }
 }
 
@@ -226,9 +238,14 @@ pub(crate) fn backend_json_error_from_response(
     status: u16,
     body: &serde_json::Value,
 ) -> BackendJsonErrorEnvelope {
-    let code = body
-        .get("detail")
-        .filter(|detail| detail["schema"] == "vrcforge.runtime_error.v1")
+    let detail = body.get("detail");
+    let failure_channel = detail.and_then(|detail| {
+        ["hardError", "businessStatus"].into_iter().find(|channel| detail[*channel]["code"].is_string())
+    });
+    let runtime_detail = failure_channel
+        .and_then(|channel| detail.and_then(|detail| detail.get(channel)))
+        .or_else(|| detail.filter(|detail| detail["schema"] == "vrcforge.runtime_error.v1"));
+    let code = runtime_detail
         .and_then(|detail| detail["code"].as_str())
         .filter(|code| {
             code.len() <= 64
@@ -238,11 +255,15 @@ pub(crate) fn backend_json_error_from_response(
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
         })
         .map(str::to_owned);
+    let detail_message = runtime_detail.and_then(|detail| detail["message"].as_str())
+        .map(bounded_backend_error_detail)
+        .unwrap_or_else(|| bounded_backend_error_detail(&webview_error_message(body)));
     BackendJsonErrorEnvelope {
         error_type: "backendJsonError",
         status,
-        detail: bounded_backend_error_detail(&webview_error_message(body)),
+        detail: detail_message,
         code,
+        failure_channel,
     }
 }
 
@@ -425,7 +446,13 @@ pub(crate) fn backend_json_request_with_error_envelope(
     timeout_ms: Option<u64>,
 ) -> Result<serde_json::Value, BackendJsonErrorEnvelope> {
     let context = backend_request_context(method, &path, timeout_ms, 30_000)
-        .map_err(BackendJsonErrorEnvelope::transport)?;
+        .map_err(|detail| {
+            // The fixed preflight message comes from the local socket probe,
+            // before any request or backend-authored content was read.
+            let connect_failed = detail == "Could not connect to the VRCForge runtime.";
+            BackendJsonErrorEnvelope::typed_transport(detail, connect_failed.then_some("runtime_unreachable"))
+        })?;
+    let mut hard_transport_code = None;
     let response = authenticated_backend_response(&context.token, || {
         let http_request = context.authenticated_request(method);
         let response = if let Some(body) = body.as_ref() {
@@ -435,9 +462,13 @@ pub(crate) fn backend_json_request_with_error_envelope(
         } else {
             http_request.call()
         };
+        hard_transport_code = match &response {
+            Err(ureq::Error::Transport(error)) => request_transport_error_code(error),
+            _ => None,
+        };
         app_api_response_from_ureq(response)
     })
-    .map_err(BackendJsonErrorEnvelope::transport)?;
+    .map_err(|detail| BackendJsonErrorEnvelope::typed_transport(detail, hard_transport_code))?;
     if response.ok {
         Ok(response.body)
     } else {
@@ -446,6 +477,24 @@ pub(crate) fn backend_json_request_with_error_envelope(
             &response.body,
         ))
     }
+}
+
+fn request_transport_error_code(error: &ureq::Transport) -> Option<&'static str> {
+    use std::io::ErrorKind;
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                ErrorKind::TimedOut | ErrorKind::WouldBlock => return Some("runtime_transport_timeout"),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::ConnectionRefused
+                | ErrorKind::NotConnected | ErrorKind::BrokenPipe => return Some("runtime_unreachable"),
+                _ => {}
+            }
+        }
+        source = cause.source();
+    }
+    matches!(error.kind(), ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns | ureq::ErrorKind::ProxyConnect)
+        .then_some("runtime_unreachable")
 }
 
 pub(crate) async fn blocking_backend_json_request_with_error_envelope<F>(
@@ -465,7 +514,7 @@ where
 mod memory_review_backend_error_tests {
     use super::{
         authenticated_backend_response_with_probe, backend_json_error_from_response,
-        bounded_backend_error_detail, bounded_backend_request_timeout, tauri_ipc_bridge_proof,
+        bounded_backend_error_detail, bounded_backend_request_timeout, request_transport_error_code, tauri_ipc_bridge_proof,
         AppApiResponse, BackendJsonErrorEnvelope, BackendRequestContext, BackendSessionProbe,
     };
     use std::time::Duration;
@@ -494,6 +543,32 @@ mod memory_review_backend_error_tests {
         assert_eq!(serialized["status"], 409);
         assert_eq!(serialized["detail"], "stale revision");
         assert!(!serialized.to_string().contains("must-not-cross-ipc"));
+    }
+
+    #[test]
+    fn http_error_envelope_preserves_the_explicit_error_channel() {
+        for (status, channel, code) in [(404, "hardError", "provider_not_found"), (409, "businessStatus", "session_context_read_only")] {
+            let body = serde_json::json!({"detail": {(channel): {"code": code, "message": "Typed terminal status."}}});
+            let projected = serde_json::to_value(backend_json_error_from_response(status, &body)).unwrap();
+            assert_eq!(projected["code"], code);
+            assert_eq!(projected["detail"], "Typed terminal status.");
+            assert_eq!(projected["failureChannel"], channel);
+        }
+    }
+
+    #[test]
+    fn request_transport_errors_use_io_kind_instead_of_message_text() {
+        use std::io::ErrorKind;
+        for (kind, expected) in [
+            (ErrorKind::TimedOut, Some("runtime_transport_timeout")),
+            (ErrorKind::ConnectionReset, Some("runtime_unreachable")),
+            (ErrorKind::InvalidData, None),
+        ] {
+            let ureq::Error::Transport(error) = std::io::Error::new(kind, "runtime is not reachable").into() else {
+                panic!("expected one transport error");
+            };
+            assert_eq!(request_transport_error_code(&error), expected);
+        }
     }
 
     #[test]
