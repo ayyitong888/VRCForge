@@ -24,6 +24,7 @@ MAX_INLINE_SCAN_CHARS = 4000
 RECEIPT_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,256}$"
 DEFAULT_PAGE_ITEMS = 6
 MAX_PAGE_ITEMS = 20
+_DEFAULT_RESULT_SOURCE = "result"
 _SCAN_PAGING_FIELDS = ("paging", "pagination", "nextRequest", "nextKeyRequest",
                        "nextOffset", "hasMore", "total", "totalCount", "returned", "complete", "readHints")
 
@@ -61,7 +62,7 @@ INPUT_SCHEMA = {
                        "description": "Only for an exact text field with offset=0: character offset in its sanitized text, independent of item offset/limit. Copy nextRequest to retrieve remaining text."},
         "matchNameOrPath": {"type": "string", "minLength": 1, "maxLength": 1024,
                             "description": "Find an exact known name or path among direct members of the selected retained array or object. Matches public name/path fields, object keys or string entries. Returns original JSON pointers and pages only the matches. Omit to browse all members. Does not search outside the retained collection."},
-        "source": {"type": "string", "enum": ["result", "owner_model"], "default": "result",
+        "source": {"type": "string", "enum": ["result", "owner_model"], "default": _DEFAULT_RESULT_SOURCE,
                    "description": "Use owner_model only with the owner-validated model payload attached to this exact result reference."},
     },
 }
@@ -80,6 +81,45 @@ INPUT_SCHEMA["oneOf"] = [
         ("archiveId", ("archiveId", "textOffset")),
     )
 ]
+
+
+@dataclass(frozen=True)
+class RetainedResultPosition:
+    result_ref: str
+    source: str
+    pointer: str
+    offset: int
+    text_offset: int | None
+    match_name_or_path: str | None
+
+    @classmethod
+    def from_request(cls, arguments: Mapping[str, Any]) -> "RetainedResultPosition":
+        return cls(
+            arguments.get("resultRef"), arguments.get("source", _DEFAULT_RESULT_SOURCE),
+            arguments.get("jsonPointer", ""), arguments.get("offset", 0),
+            arguments.get("textOffset"), arguments.get("matchNameOrPath"),
+        )
+
+
+def retained_result_position(arguments: Any) -> RetainedResultPosition | None:
+    """Identify a retained page even when unrelated arguments need correction."""
+    if not isinstance(arguments, Mapping):
+        return None
+    position = RetainedResultPosition.from_request(arguments)
+    ref, source, pointer = position.result_ref, position.source, position.pointer
+    offset, text_offset, match = position.offset, position.text_offset, position.match_name_or_path
+    if (not isinstance(ref, str) or not ref
+            or source not in (_DEFAULT_RESULT_SOURCE, "owner_model")
+            or not isinstance(pointer, str) or len(pointer) > 1024
+            or re.fullmatch(INPUT_SCHEMA["properties"]["jsonPointer"]["pattern"], pointer) is None
+            or type(offset) is not int or offset < 0
+            or ("textOffset" in arguments and (type(text_offset) is not int or text_offset < 0 or offset != 0))
+            or ("matchNameOrPath" in arguments and (not isinstance(match, str) or not 1 <= len(match) <= 1024
+                                                    or text_offset is not None))):
+        return None
+    return position
+
+
 # Existing owner-validated channels must not gain a generic raw-result escape.
 _RESTRICTED = frozenset({
     TOOL_NAME, "vrcforge_list_internal_tool_blocks", "vrcforge_load_internal_tool_block",
@@ -349,27 +389,22 @@ def page_next_request_arguments(page: Mapping[str, Any]) -> dict[str, Any] | Non
         return None
     args = request.get("arguments")
     required = {"resultRef", "jsonPointer", "offset", "limit"}
-    if not isinstance(args, dict) or not required <= set(args) or set(args) - required - {"textOffset", "source", "matchNameOrPath"}:
+    if (not isinstance(args, dict) or not required <= set(args)
+            or set(args) - required - {"textOffset", "source", "matchNameOrPath"}
+            or (position := retained_result_position(args)) is None
+            or re.fullmatch(INPUT_SCHEMA["properties"]["resultRef"]["pattern"], position.result_ref) is None):
         return None
     if "matchNameOrPath" in args:
         lookup = page.get("lookup")
-        target = args["matchNameOrPath"]
-        if ("textOffset" in args or not isinstance(target, str) or not 1 <= len(target) <= 1024
-                or not isinstance(lookup, Mapping) or lookup.get("matchNameOrPath") != target):
+        if not isinstance(lookup, Mapping) or lookup.get("matchNameOrPath") != position.match_name_or_path:
             return None
     elif "lookup" in page:
         return None
-    source = args.get("source", "result")
-    if source not in ("result", "owner_model") or source != page.get("source", "result"):
+    if (position.source != page.get("source", _DEFAULT_RESULT_SOURCE)
+            or position.result_ref != page.get("resultRef") or position.pointer != page.get("jsonPointer")):
         return None
-    ref, pointer = args.get("resultRef"), args.get("jsonPointer")
-    if (not isinstance(ref, str) or re.fullmatch(r"result_[0-9a-f]{32}", ref) is None
-            or ref != page.get("resultRef") or not isinstance(pointer, str)
-            or len(pointer) > 1024 or pointer != page.get("jsonPointer")
-            or re.fullmatch(INPUT_SCHEMA["properties"]["jsonPointer"]["pattern"], pointer) is None):
-        return None
-    offset, limit, current, count = args.get("offset"), args.get("limit"), page.get("offset"), page.get("totalItems")
-    if any(type(value) is not int for value in (offset, limit, current, count)) or not 1 <= limit <= 20:
+    offset, limit, current, count = position.offset, args.get("limit"), page.get("offset"), page.get("totalItems")
+    if any(type(value) is not int for value in (limit, current, count)) or not 1 <= limit <= MAX_PAGE_ITEMS:
         return None
     if "textOffset" in args:
         start, following, total = page.get("textOffset"), args["textOffset"], page.get("textTotalChars")
@@ -378,7 +413,7 @@ def page_next_request_arguments(page: Mapping[str, Any]) -> dict[str, Any] | Non
             return None
         items = page.get("items")
         if (not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
-                or not isinstance(items[0].get("value"), str) or items[0].get("jsonPointer") != pointer
+                or not isinstance(items[0].get("value"), str) or items[0].get("jsonPointer") != position.pointer
                 or following != start + len(items[0]["value"])):
             return None
     elif not 0 <= current < offset < count:
@@ -870,10 +905,11 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
             return result
 
         return _fit_text_page(offset, len(content), handoff_text_page)
-    source = params.get("source", "result")
+    position = RetainedResultPosition.from_request(params)
+    source = position.source
     if source not in ("result", "owner_model"):
         raise ValueError("source must be result or owner_model")
-    ref = params.get("resultRef")
+    ref = position.result_ref
     stale = {}
     host_verification = None
     descriptor_key = "modelInformationRead" if source == "owner_model" else "resultRead"
@@ -912,14 +948,14 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         root = model["payload"]
     else:
         root = step["result"]
-    pointer = params.get("jsonPointer", "")
+    pointer = position.pointer
     try:
         value = _select(root, pointer, sanitize)
     except _ResultFieldUnavailable as exc:
         return _unavailable_field_page(
             exc, result_ref=ref, source=source, step=step, sanitize=sanitize,
         )
-    offset, requested_limit = params.get("offset", 0), params.get("limit", DEFAULT_PAGE_ITEMS)
+    offset, requested_limit = position.offset, params.get("limit", DEFAULT_PAGE_ITEMS)
     if type(offset) is not int or offset < 0 or type(requested_limit) is not int or requested_limit < 1:
         raise ValueError("offset must be a nonnegative integer and limit must be a positive integer")
     limit = min(requested_limit, MAX_PAGE_ITEMS)
@@ -927,7 +963,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
     lookup = {}
     continuation_filters = {}
     if "matchNameOrPath" in params:
-        target = params["matchNameOrPath"]
+        target = position.match_name_or_path
         if not isinstance(target, str) or not 1 <= len(target) <= 1024:
             raise ValueError("matchNameOrPath must be a string of 1 to 1024 characters")
         if not isinstance(value, (dict, list)) or "textOffset" in params:
@@ -996,7 +1032,7 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
         # retained. Re-sanitizing serialized JSON would reinterpret escapes or
         # whitespace; raw-result reads keep the historical sanitizer.
         text = value if source == "owner_model" else sanitize(value, max(1, len(value) * 4 + 100))
-        start = params.get("textOffset", 0)
+        start = position.text_offset if "textOffset" in params else 0
         if type(start) is not int or start < 0:
             raise ValueError("textOffset is outside the sanitized text")
 

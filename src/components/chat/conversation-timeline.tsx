@@ -3,7 +3,7 @@ import { createContext, Fragment, ReactNode, useContext, useState } from "react"
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
 import { presentApproval } from "../../lib/approval-presentation";
-import type { AgentApproval, AgentRuntimeResponse, AgentRuntimeRun, AgentShellResult, AgentSkillResult } from "../../lib/api";
+import type { AgentApproval, AgentRuntimeResponse, AgentRuntimeRun, AgentShellResult, AgentSkillResult, RuntimeToolPagination } from "../../lib/api";
 import {
   buildRuntimeStepResultQueues,
   buildTimelinePresentation,
@@ -22,6 +22,7 @@ import {
   type TimelinePresentationEntry,
 } from "../../lib/chat-timeline-presentation";
 import type { ApprovalActionState, ChatTimelineEvent, ConversationItem } from "../../lib/chat-types";
+import { normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
 import { cancelledAgentReplyText, isCancelledRuntimeResponse } from "../../lib/conversation-utils";
 import { isAgentShellResult } from "../../lib/runtime-parsing";
 import { automaticTurnWaitStage, isInterruptedRuntimeTurn, type AutomaticWaitStage } from "../../lib/runtime-run-status";
@@ -136,6 +137,11 @@ export function buildAgentTimelineRows({
     && !response.plan.reason && !response.shell && response.plan.completionGate?.reason === "action_not_terminal");
   const interrupted = isInterruptedRuntimeTurn(response);
   const interruptedPartial = interrupted ? response.plan.reply?.trim() || "" : "";
+  const pause = normalizeRuntimePauseStatus(response.plan.pauseStatus);
+  if (pause) {
+    const publicFinal = [...(response.plan.publicMessages || [])].reverse().find(message => message.phase === "final_answer");
+    response = { ...response, plan: { ...response.plan, summary: "", reply: response.plan.reply || publicFinal?.text } };
+  }
   if (interrupted) {
     // A retained partial is public model text, not a confirmed final receipt.
     response = { ...response, plan: { ...response.plan, reply: "", summary: "" } };
@@ -185,6 +191,12 @@ export function buildAgentTimelineRows({
     <div key="turn-cancelled" data-agent-turn-cancelled role="status" className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
       <CircleStop className="h-3.5 w-3.5" aria-hidden="true" />
       <span>{t(response.unityWriteMayHaveExecuted ? "chat.stoppedUnityWriteUnconfirmed" : "chat.cancelled")}</span>
+    </div>,
+  ] : pause ? [...rows,
+    <div key="model-turn-budget-paused" data-agent-model-turn-budget-paused role="status" className="flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
+      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>{t("chat.runtimeTerminal.modelTurnBudgetPaused", { limit: pause.limit })}
+        {pause.canResume ? <> {t("chat.runtimeTerminal.modelTurnBudgetResume")}</> : null}</span>
     </div>,
   ] : (waitingForChild ? !visibleActiveChild : backgroundWait) && (!sharedProcess || sharedProcess.last) ? [...rows,
     <div key="waiting-for-tool" data-agent-waiting-for-subagent={waitingForChild ? true : undefined} role="status" className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
@@ -580,6 +592,7 @@ export function buildDurableTimelineRows(
           kind="tool"
           title={[...new Set(calls.map(({ invocation }) => invocationOperationTitle(invocation, i18n.t, true)))].slice(0, 2).join(" · ")}
           summaryMeta={i18n.t("agent.timeline.callTools", { count: calls.length })}
+          hasMoreResults={calls.some(({ invocation }) => invocation.pagination?.hasMore)}
           statusLabel={historicalFailureLabel(calls.map(({ invocation }) => invocation))}
           showStatus={calls.some(({ invocation }) => ["failed", "error"].includes(invocation.status.toLowerCase()))}
           statusTone="muted"
@@ -849,6 +862,7 @@ function renderDirectTimelineInvocation(
       statusTone={danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
       statusLabel={showToolFailure ? i18n.t("skillStatus.failed") : invocation.status}
       showCompactStatus={showToolFailure}
+      pagination={invocation.pagination}
       detailCard
     >
       <InvocationDetailCard invocation={invocation} detail={detail} />
@@ -1003,7 +1017,7 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
           </>
         ) : directory ? (
           <>
-            <DirectoryToolResult result={directory} />
+            <DirectoryToolResult result={invocation.pagination ? { ...directory, hasMore: false } : directory} />
             <ToolDiagnostics value={detail} />
           </>
         ) : inspection ? (
@@ -1575,6 +1589,7 @@ export function RunRow({
   timelineOrder,
   detailCard = false,
   showCompactStatus = false,
+  pagination,
 }: {
   icon: "shell" | "skill" | "plan" | "vision" | "subagent";
   title: string;
@@ -1584,6 +1599,7 @@ export function RunRow({
   timelineOrder?: number;
   detailCard?: boolean;
   showCompactStatus?: boolean;
+  pagination?: RuntimeToolPagination;
 }) {
   const [open, setOpen] = useState(false);
   const Icon = icon === "shell" ? TerminalSquare : icon === "skill" ? Wrench : icon === "vision" ? Eye : icon === "subagent" ? Bot : ListChecks;
@@ -1598,6 +1614,7 @@ export function RunRow({
       >
         <Icon className="h-3.5 w-3.5 shrink-0" />
         <span className="min-w-0 truncate text-chat-detail" data-app-tooltip={title}>{title}</span>
+        {pagination ? <ToolPageStatus pagination={pagination} /> : null}
         {!compactExecution || showCompactStatus ? <span className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : statusTone === "ok" ? "text-success" : "text-muted-foreground")}>
           {statusLabel}
         </span> : null}
@@ -1614,10 +1631,32 @@ export function RunRow({
   );
 }
 
+function ToolPageStatus({ pagination }: { pagination: RuntimeToolPagination }) {
+  const { t } = useTranslation();
+  const { offset, returnedItems, totalItems, textLength, totalChars, hasMore, remainingPages } = pagination;
+  const count = textLength ?? returnedItems;
+  const rangeLabel = textLength !== undefined ? "agent.timeline.toolTextPageRange" :
+    totalItems === undefined ? "agent.timeline.toolPageRange" : "agent.timeline.toolPageRangeWithTotal";
+  const range = offset !== undefined && count && Number.isSafeInteger(offset + count)
+    ? t(rangeLabel, {
+      from: offset + 1, to: offset + count, total: totalChars ?? totalItems,
+    })
+    : "";
+  const more = hasMore ? (remainingPages !== undefined
+    ? t("agent.timeline.toolPagesRemaining", { count: remainingPages })
+    : t("agent.timeline.toolPageHasMore")) : "";
+  if (!range && !more) return null;
+  return <span data-agent-tool-pagination className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+    {range ? <span>{range}</span> : null}
+    {more ? <span data-agent-tool-pagination-more>{more}</span> : null}
+  </span>;
+}
+
 export function WorkSegmentRow({
   kind,
   title,
   summaryMeta,
+  hasMoreResults,
   statusLabel,
   statusTone,
   showStatus = false,
@@ -1633,6 +1672,7 @@ export function WorkSegmentRow({
   kind: TimelineBatchKind;
   title: string;
   summaryMeta?: string;
+  hasMoreResults?: boolean;
   statusLabel: string;
   statusTone: "danger" | "warn" | "muted";
   showStatus?: boolean;
@@ -1663,6 +1703,7 @@ export function WorkSegmentRow({
         className={cn(
           "group/work-segment flex w-full min-w-0 items-center gap-y-0.5 px-1 text-left transition-colors hover:text-foreground focus-visible:text-foreground",
           kind === "tool" ? "min-h-8 gap-x-2 py-1" : "min-h-8 flex-wrap gap-x-2 py-1",
+          hasMoreResults && "flex-wrap",
         )}
       >
         {processHeader ? (
@@ -1678,6 +1719,7 @@ export function WorkSegmentRow({
             {kind === "command" ? <TerminalSquare className="h-3.5 w-3.5 shrink-0" /> : kind === "tool" || kind === "file_edit" ? <Wrench className="h-3.5 w-3.5 shrink-0" /> : <ListChecks className="h-3.5 w-3.5 shrink-0" />}
             <span className="min-w-0 truncate text-chat-detail" data-agent-tool-group-title>{title}</span>
             {summaryMeta ? <span className="shrink-0 text-xs opacity-70">{summaryMeta}</span> : null}
+            {hasMoreResults ? <span data-agent-tool-group-pagination className="shrink-0 text-xs opacity-70">{i18n.t("agent.timeline.toolPageHasMore")}</span> : null}
             {showStatus ? <span data-agent-operation-summary-status className={cn("shrink-0 text-xs", statusTone === "danger" ? "text-destructive" : statusTone === "warn" ? "text-warning" : "text-muted-foreground")}>{statusLabel}</span> : null}
             <span className="shrink-0">
               {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}

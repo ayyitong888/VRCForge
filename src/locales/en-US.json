@@ -927,6 +927,8 @@
       "diagnostics": "Technical details"
     },
     "runtimeTerminal": {
+      "modelTurnBudgetPaused": "Paused at the model turn limit ({{limit}})",
+      "modelTurnBudgetResume": "Send a message to continue.",
       "noOperationsStarted": "No actions started on this attempt.",
       "checkPreviousOperations": "Check what happened before sending another message.",
       "previousResultsKept": "The previous step’s results are still available.",
@@ -1113,6 +1115,12 @@
       "readFiles": "Read {{count}} files",
       "listDirectory": "Listed a directory",
       "directoryEntries": "{{shown}} of {{total}} entries",
+      "toolPageRange": "Items {{from}}–{{to}} read",
+      "toolPageRangeWithTotal": "Items {{from}}–{{to}} of {{total}} read",
+      "toolTextPageRange": "Characters {{from}}–{{to}} of {{total}} read",
+      "toolPageHasMore": "More results available",
+      "toolPagesRemaining_one": "{{count}} page remaining",
+      "toolPagesRemaining_other": "{{count}} pages remaining",
       "directoryHasMore": "More entries available",
       "directoryKind": { "directory": "Folder", "file": "File", "other": "Other" },
       "findFiles": "Found files",

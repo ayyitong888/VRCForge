@@ -925,6 +925,8 @@
       "diagnostics": "技術詳細"
     },
     "runtimeTerminal": {
+      "modelTurnBudgetPaused": "モデルターンが上限（{{limit}} 回）に達したため一時停止しました",
+      "modelTurnBudgetResume": "メッセージを送信すると再開できます。",
       "noOperationsStarted": "今回はまだ作業を開始していません。",
       "checkPreviousOperations": "メッセージを送り直す前に、前の作業結果を確認してください。",
       "previousResultsKept": "前の作業結果は残っています。",
@@ -1106,6 +1108,11 @@
       "readFiles": "{{count}} 件のファイルを読み取り",
       "listDirectory": "ディレクトリを一覧表示",
       "directoryEntries": "{{total}} 件中 {{shown}} 件",
+      "toolPageRange": "{{from}}～{{to}} 件目を読み取り済み",
+      "toolPageRangeWithTotal": "全 {{total}} 件中 {{from}}～{{to}} 件目を読み取り済み",
+      "toolTextPageRange": "全 {{total}} 文字中 {{from}}～{{to}} 文字目を読み取り済み",
+      "toolPageHasMore": "続きの結果があります",
+      "toolPagesRemaining_other": "残り {{count}} ページ",
       "directoryHasMore": "続きがあります",
       "directoryKind": { "directory": "フォルダー", "file": "ファイル", "other": "その他" },
       "findFiles": "ファイルを検索",

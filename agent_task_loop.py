@@ -26,8 +26,11 @@ from agent_tool_result_contract import (
     pending_execution_receipt,
     runtime_observation_receipt,
 )
+from agent_tool_result_reader import PAGE_SCHEMA as RETAINED_RESULT_PAGE_SCHEMA
+from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL
+from agent_tool_result_reader import RetainedResultPosition, retained_result_position
 from agent_budget_policy import AgentBudgetPolicy, freeze_agent_budget_policy
-from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, OPERATION_PROGRESS_FIELDS
+from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, OPERATION_PROGRESS_FIELDS, read_page_views
 from agent_action_targets import action_target
 from core_upgrade_readiness import core_action_binding, ready_process_binding
 from os.path import normcase, normpath
@@ -1670,7 +1673,8 @@ class AgentTaskLoop:
     _managed_visual_capture_action_ids: list[str] = field(default_factory=list)
     # Result references are scoped to this turn; retain exact call identities
     # only here, never reconstruct them from redacted summaries or persisted tasks.
-    _result_reader_targets: dict[str, tuple[str, str, int, str | None]] = field(default_factory=dict)
+    _result_reader_targets: dict[str, RetainedResultPosition] = field(default_factory=dict)
+    _pagination_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.objective = _bounded_text(self.objective, None)
@@ -1942,24 +1946,9 @@ class AgentTaskLoop:
         native_read_identity: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         action_id = _bounded_text(action_id, 80) or canonical_action_id(kind, tool, arguments)
-        reader_target = None
-        if kind == "skill" and tool == "vrcforge_read_tool_result" and isinstance(arguments, Mapping):
-            ref = arguments.get("resultRef")
-            pointer = arguments.get("jsonPointer", "")
-            offset = arguments.get("offset", 0)
-            match = arguments.get("matchNameOrPath")
-            if (
-                isinstance(ref, str) and ref
-                and isinstance(pointer, str) and len(pointer) <= 1024
-                and (not pointer or pointer.startswith("/"))
-                and "~" not in pointer.replace("~0", "").replace("~1", "")
-                and type(offset) is int and offset >= 0
-                and ("matchNameOrPath" not in arguments or isinstance(match, str) and 1 <= len(match) <= 1024)
-            ):
-                # Page size is intentionally excluded: correcting an invalid
-                # limit must still identify the same requested page start.
-                reader_target = (ref, pointer, offset, match)
-                self._result_reader_targets[action_id] = reader_target
+        reader_target = retained_result_position(arguments) if kind == "skill" and tool == RESULT_READER_TOOL else None
+        if reader_target is not None:
+            self._result_reader_targets[action_id] = reader_target
         correction_id = _bounded_text(correction_for_action_id, 80)
         accepted_correction_id = ""
         if correction_id and correction_id != action_id:
@@ -2171,23 +2160,37 @@ class AgentTaskLoop:
                 self._record_core_readiness(record, receipt)
         self._actions[action_id] = record
         self._latest_action_id = action_id
+        page = self._remember_pagination_receipt(action_id, raw_result, effective) if kind == "skill" else None
+        continuation_source_key = None
         # A continuation advances the same read obligation. Preserve every
         # page's original status, and move exact requirements onto the page
         # the tool actually requested, including intermediate partial pages.
         if kind == "skill" and outcome_status in {"ok", "truncated", "empty", "partial"}:
-            for prior in self._actions.values():
-                if prior is record or prior["kind"] != kind:
+            for prior in reversed(list(self._actions.values())):
+                if prior is record or prior["kind"] != kind or prior.get("continuedBy"):
                     continue
                 previous = prior["outcome"]
                 continuation = previous.get("nextRequest") or previous.get("nextAction")
                 if (previous.get("hasMore") is not True or not isinstance(continuation, Mapping)
-                        or continuation.get("tool") != tool or not isinstance(continuation.get("arguments"), Mapping)
-                        or _action_identity_arguments(continuation["arguments"]) != _action_identity_arguments(arguments)):
+                        or continuation.get("tool") != tool or not isinstance(continuation.get("arguments"), Mapping)):
+                    continue
+                expected = continuation["arguments"]
+                if reader_target is not None:
+                    if retained_result_position(expected) != reader_target:
+                        continue
+                elif _action_identity_arguments(expected) != _action_identity_arguments(arguments):
                     continue
                 prior["continuedBy"] = action_id
+                prior_page = self._pagination_receipts.get(prior["actionId"], {})
+                continuation_source_key = continuation_source_key or prior_page.get("sourceKey")
                 for requirement in self._requirements.values():
                     if requirement.get("actionId") == prior["actionId"]:
                         requirement["actionId"] = action_id
+        if page is not None:
+            if continuation_source_key is not None:
+                page["sourceKey"] = continuation_source_key
+            elif reader_target is not None or isinstance(page.get("nextRequest"), Mapping):
+                page["sourceKey"] = f"page:{action_id}"
         corrected_ids = [accepted_correction_id] if accepted_correction_id else []
         if native_read_identity and not accepted_correction_id and lifecycle == "completed" and outcome_status in {"ok", "empty", "truncated"}:
             semantic_id, receipt_id = native_read_identity
@@ -2599,8 +2602,71 @@ class AgentTaskLoop:
                 return True
         return False
 
+    def _remember_pagination_receipt(self, action_id: str, raw_result: Any, outcome: Mapping[str, Any]) -> dict[str, Any] | None:
+        # Use the same receipt route as the tool outcome. Prefer a page agreeing
+        # with the canonical hasMore flag when an envelope has multiple views.
+        pages = read_page_views(raw_result) if isinstance(raw_result, Mapping) else ()
+        has_more = outcome.get("hasMore")
+        page = next((view for view in pages if type(view.get("hasMore")) is bool
+                     and (type(has_more) is not bool or view["hasMore"] is has_more)), outcome)
+        facts = {
+            key: page[key]
+            for key in ("hasMore", "remainingPages", "pageCount", "currentPage",
+                        "offset", "textOffset", "returnedItems", "totalItems", "nextRequest", "nextCursor", "cursor",
+                        "nextOffset", "nextTextOffset", "nextPage", "nextPageTextOffset")
+            if key in page
+        }
+        if page.get("schema") == RETAINED_RESULT_PAGE_SCHEMA and page.get("ok") is True:
+            facts.update({key: page[key] for key in ("sourceTool", "sourceStep", "jsonPointer") if key in page})
+            if type(page.get("textOffset")) is int and type(page.get("textTotalChars")) is int:
+                chunk = page.get("text")
+                items = page.get("items")
+                if isinstance(items, list) and len(items) == 1 and isinstance(items[0], Mapping):
+                    chunk = items[0].get("value")
+                if isinstance(chunk, str):
+                    facts.update(textLength=len(chunk), totalChars=page["textTotalChars"])
+        if facts:
+            self._pagination_receipts[action_id] = facts
+            return facts
+        self._pagination_receipts.pop(action_id, None)
+        return None
+
+    def pagination_display(self, action_id: str) -> dict[str, Any] | None:
+        """Project page metadata for a tool row without returning the cursor or payload."""
+        page = self._pagination_receipts.get(action_id, {})
+        if type(page.get("hasMore")) is not bool:
+            return None
+        display = {"hasMore": page["hasMore"]}
+        text_offset = page.get("textOffset")
+        if type(text_offset) is int and text_offset >= 0:
+            display["offset"] = text_offset
+            for key in ("textLength", "totalChars"):
+                value = page.get(key)
+                if type(value) is int and value >= 0:
+                    display[key] = value
+        else:
+            for key in ("offset", "returnedItems", "totalItems"):
+                value = page.get(key)
+                if type(value) is int and value >= 0:
+                    display[key] = value
+        if source_key := page.get("sourceKey"):
+            display["sourceKey"] = source_key
+        if page["hasMore"] and (remaining := self._remaining_pagination_pages(page)) is not None:
+            display["remainingPages"] = remaining
+        return display
+
     @staticmethod
-    def _pagination_cursor_and_remaining(result: Mapping[str, Any], outcome: Mapping[str, Any]) -> tuple[Any, int] | None:
+    def _remaining_pagination_pages(page: Mapping[str, Any]) -> int | None:
+        remaining = page.get("remainingPages")
+        if type(remaining) is int and remaining > 0:
+            return remaining
+        total, current = page.get("pageCount"), page.get("currentPage")
+        if type(total) is int and type(current) is int and 0 < current < total:
+            return total - current
+        return None
+
+    @staticmethod
+    def _pagination_cursor_and_remaining(result: Mapping[str, Any], outcome: Mapping[str, Any]) -> tuple[Any, int | None] | None:
         sources = [source for source in (result, outcome) if isinstance(source, Mapping)]
         if any(source.get("hasMore") is False for source in sources):
             return None
@@ -2618,7 +2684,7 @@ class AgentTaskLoop:
         if cursor is None and isinstance(next_req, Mapping):
             req_args = next_req.get("arguments") if isinstance(next_req.get("arguments"), Mapping) else next_req
             if isinstance(req_args, Mapping):
-                for key in ("cursor", "nextCursor", "offset", "textOffset", "page"):
+                for key in ("cursor", "nextCursor", "textOffset", "offset", "page"):
                     val = req_args.get(key)
                     if val not in (None, ""):
                         cursor = val
@@ -2626,45 +2692,9 @@ class AgentTaskLoop:
         if not has_more and cursor is None and next_req is None:
             return None
 
-        import math
-        remaining_pages: int | None = None
-        for source in sources:
-            rem = source.get("remainingPages")
-            if isinstance(rem, int) and not isinstance(rem, bool) and rem > 0:
-                remaining_pages = rem
-                break
-            total_count = source.get("totalCount")
-            next_offset = source.get("nextOffset")
-            offset = source.get("offset")
-            items = source.get("items") or source.get("results") or source.get("matches")
-            page_size = (
-                source.get("pageSize")
-                or (next_offset - offset if isinstance(offset, int) and isinstance(next_offset, int) and next_offset > offset else None)
-                or (len(items) if isinstance(items, list) and items else None)
-            )
-            if (isinstance(total_count, int) and isinstance(next_offset, int)
-                    and isinstance(page_size, int) and page_size > 0 and total_count > next_offset):
-                remaining_pages = max(1, math.ceil((total_count - next_offset) / page_size))
-                break
-            total_chars = source.get("totalChars")
-            next_text_offset = source.get("nextTextOffset")
-            text_offset = source.get("textOffset")
-            text = source.get("text")
-            page_chars = (
-                source.get("pageChars")
-                or (next_text_offset - text_offset if isinstance(text_offset, int) and isinstance(next_text_offset, int) and next_text_offset > text_offset else None)
-                or (len(text) if isinstance(text, str) and text else None)
-            )
-            if (isinstance(total_chars, int) and isinstance(next_text_offset, int)
-                    and isinstance(page_chars, int) and page_chars > 0 and total_chars > next_text_offset):
-                remaining_pages = max(1, math.ceil((total_chars - next_text_offset) / page_chars))
-                break
-            page_count = source.get("pageCount")
-            current_page = source.get("currentPage") or source.get("page")
-            if isinstance(page_count, int) and isinstance(current_page, int) and page_count > current_page:
-                remaining_pages = page_count - current_page
-                break
-        return cursor, (remaining_pages if remaining_pages and remaining_pages > 0 else 1)
+        remaining_pages = next((count for source in sources
+                                if (count := AgentTaskLoop._remaining_pagination_pages(source)) is not None), None)
+        return cursor, remaining_pages
 
     def unfinished_pagination_info(self) -> dict[str, Any] | None:
         """Return unread pagination info for the newest uncontinued read action, if any."""
@@ -2677,8 +2707,7 @@ class AgentTaskLoop:
             if status in {"superseded", "failed", "cancelled"}:
                 continue
             outcome = action.get("outcome") if isinstance(action.get("outcome"), Mapping) else {}
-            raw_result = action.get("rawResult") if isinstance(action.get("rawResult"), Mapping) else {}
-            inner_result = raw_result.get("result") if isinstance(raw_result.get("result"), Mapping) else raw_result
+            inner_result = self._pagination_receipts.get(action["actionId"], {})
             if isinstance(outcome.get("readback"), Mapping) and not inner_result:
                 inner_result = outcome
             # Ignore in-progress async job polls; this only checks paged reads.
@@ -2688,7 +2717,10 @@ class AgentTaskLoop:
             source = (tool_name, target)
             info = self._pagination_cursor_and_remaining(inner_result, outcome)
             if info is None:
-                if tool_name and target and any(
+                # The retained reader has distinct projections, fields and filters
+                # on the same tool target. Only its exact continuation may close
+                # the progress associated with that position.
+                if tool_name and tool_name != RESULT_READER_TOOL and target and any(
                     src.get("hasMore") is False for src in (inner_result, outcome) if isinstance(src, Mapping)
                 ):
                     closed_sources.append(source)
@@ -2705,7 +2737,9 @@ class AgentTaskLoop:
                 "tool": str(action.get("tool") or ""),
                 "cursor": cursor,
                 "nextRequest": dict(next_req) if isinstance(next_req, Mapping) else None,
-                "remainingPages": remaining_pages,
+                **({"remainingPages": remaining_pages} if remaining_pages is not None else {}),
+                **{key: inner_result[key] for key in ("sourceKey", "sourceTool", "sourceStep", "jsonPointer")
+                   if key in inner_result},
             }
         return None
 

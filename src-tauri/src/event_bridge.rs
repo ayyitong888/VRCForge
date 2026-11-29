@@ -351,6 +351,20 @@ fn sanitize_runtime_timeline_event(value: &serde_json::Value) -> Option<serde_js
         );
     }
     if kind == "tool_result" {
+        if let Some(page) = source.and_then(|item| item.get("pagination")) {
+            if let Some(has_more) = page.get("hasMore").and_then(|value| value.as_bool()) {
+                let mut projected = serde_json::json!({"hasMore": has_more});
+                for key in ["offset", "returnedItems", "totalItems", "textLength", "totalChars", "remainingPages"] {
+                    if let Some(value) = page.get(key).and_then(|value| value.as_u64()) {
+                        projected[key] = value.into();
+                    }
+                }
+                if let Some(key) = bounded_safe_identifier(page.get("sourceKey")) {
+                    projected["sourceKey"] = key.into();
+                }
+                payload.insert("pagination".to_string(), projected);
+            }
+        }
         if let Some(captures) = source
             .and_then(|item| item.get("captures"))
             .and_then(|item| item.as_array())
@@ -730,6 +744,19 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
     if let Some(reason) = bounded_safe_identifier(plan.and_then(|item| item.get("reason"))) {
         result["plan"]["reason"] = serde_json::Value::String(reason);
     }
+    if result["plan"]["nextStep"] == "paused" {
+        if let Some(pause) = plan.and_then(|item| item.get("pauseStatus")) {
+            if let (Some("model_turn_budget_exhausted"), Some(limit @ 1..), Some(can_resume)) = (
+                pause.get("reason").and_then(|value| value.as_str()),
+                pause.get("limit").and_then(|value| value.as_u64()),
+                pause.get("canResume").and_then(|value| value.as_bool()),
+            ) {
+                result["plan"]["pauseStatus"] = serde_json::json!({
+                    "reason": "model_turn_budget_exhausted", "limit": limit, "canResume": can_resume,
+                });
+            }
+        }
+    }
     if let Some(gate) = plan.and_then(|item| item.get("completionGate")) {
         let mut projected_gate = serde_json::Map::new();
         for key in ["status", "reason"] {
@@ -774,6 +801,44 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod turn_status_tests {
+    use super::{sanitize_runtime_timeline_event, sanitize_runtime_turn_event};
+    use serde_json::json;
+
+    #[test]
+    fn tool_pagination_and_budget_pause_survive_the_bridge_separately_from_model_text() {
+        let tool = json!({
+            "id": "page-result", "kind": "tool_result", "sequence": 2, "timestamp": "2026-11-29T15:53:00Z",
+            "payload": {"summary": "Read findings", "pagination": {
+                "hasMore": true, "sourceKey": "page:page-one", "offset": 0, "returnedItems": 15,
+                "totalItems": 25, "nextRequest": {"private": true}
+            }}
+        });
+        let page = json!({
+            "hasMore": true, "sourceKey": "page:page-one", "offset": 0, "returnedItems": 15, "totalItems": 25
+        });
+        assert_eq!(sanitize_runtime_timeline_event(&tool).unwrap()["payload"]["pagination"], page);
+        for reply in ["Found the first 15 findings.", ""] {
+            let projected = sanitize_runtime_turn_event(&json!({
+                "schema": "vrcforge.runtime_turn_event.v1",
+                "sessionId": "session", "turnId": "turn", "clientTurnId": "client-turn",
+                "continuationSource": "foreground_completed", "ok": true, "status": "blocked",
+                "plan": {"reply": reply, "summary": reply, "nextStep": "paused",
+                         "reason": "model_turn_budget_exhausted",
+                         "pauseStatus": {"reason": "model_turn_budget_exhausted", "limit": 2,
+                                         "canResume": true, "private": "omit"}},
+                "timeline": [tool]
+            })).unwrap();
+            assert_eq!(projected["plan"]["reply"], reply);
+            assert_eq!(projected["plan"]["pauseStatus"], json!({
+                "reason": "model_turn_budget_exhausted", "limit": 2, "canResume": true
+            }));
+            assert_eq!(projected["timeline"][0]["payload"]["pagination"], page);
+        }
+    }
 }
 
 #[cfg(test)]

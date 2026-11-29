@@ -116,5 +116,90 @@ def test_missing_cursor_keeps_a_known_partial_source_unverified():
                                  "completionClaim": {"satisfied": True, "evidenceActionIds": [unrelated_id]}})
     assert result["nextStep"] == "done"
     info = loop.unfinished_pagination_info()
-    assert info is not None and info["remainingPages"] == 1
+    assert info is not None and "remainingPages" not in info
     assert "taskCompletion" not in result
+
+
+def retained_page(loop, request, *, total, returned, next_arguments=None, text=None):
+    raw = {
+        "ok": True,
+        "schema": "vrcforge.tool_result_page.v1",
+        "resultRef": request["resultRef"],
+        "source": request.get("source", "result"),
+        "sourceStep": 107,
+        "sourceTool": "vrcforge_run_validation_report",
+        "jsonPointer": request["jsonPointer"],
+        "offset": request["offset"],
+        "totalItems": total,
+        "returnedItems": returned,
+        "hasMore": next_arguments is not None,
+        **({"textOffset": request["textOffset"]} if "textOffset" in request else {}),
+    }
+    tool = "vrcforge_read_tool_result"
+    if next_arguments is not None:
+        raw["nextRequest"] = {"tool": tool, "arguments": next_arguments}
+    if text is not None:
+        raw.update(textTotalChars=516, items=[{"value": text}])
+    return loop.record_action(kind="skill", tool=tool, arguments=request, raw_result={"result": raw},
+                              outcome=normalize_agent_tool_result(raw, write=False, fallback_summary="Read page"))
+
+
+@pytest.mark.parametrize("limit", [20, 10])
+def test_retained_continuation_with_omitted_default_closes_parent_page(limit):
+    loop = AgentTaskLoop("Read avatar findings")
+    first_args = {"resultRef": "result_" + "a" * 32, "jsonPointer": "/findings", "offset": 0, "limit": 25}
+    followup = {**first_args, "source": "result", "offset": 15, "limit": 20}
+    first = retained_page(loop, first_args, total=25, returned=15, next_arguments=followup)
+    first_page = loop.pagination_display(first["actionId"])
+    assert first_page == {"hasMore": True, "offset": 0, "totalItems": 25, "returnedItems": 15,
+                          "sourceKey": first_page["sourceKey"]}
+    pending = loop.unfinished_pagination_info()
+    assert pending["sourceTool"] == "vrcforge_run_validation_report"
+    assert pending["sourceStep"] == 107 and pending["jsonPointer"] == "/findings"
+    assert pending["nextRequest"]["arguments"] == followup
+    assert "remainingPages" not in pending
+
+    final = retained_page(loop, {**first_args, "offset": 15, "limit": limit}, total=25, returned=10)
+
+    assert loop.unfinished_pagination_info() is None
+    assert loop.pagination_display(final["actionId"]) == {
+        "hasMore": False, "offset": 15, "totalItems": 25, "returnedItems": 10,
+        "sourceKey": first_page["sourceKey"],
+    }
+    assert loop.snapshot()["actions"][0]["continuedBy"] == final["actionId"]
+
+
+@pytest.mark.parametrize("other_selector", [
+    {"resultRef": "result_" + "b" * 32},
+    {"source": "owner_model"},
+    {"jsonPointer": "/warnings"},
+    {"offset": 16},
+    {"matchNameOrPath": "First warning"},
+])
+def test_different_retained_page_cannot_close_pending_page(other_selector):
+    loop = AgentTaskLoop("Read avatar findings")
+    first_args = {"resultRef": "result_" + "a" * 32, "jsonPointer": "/findings", "offset": 0, "limit": 20}
+    followup = {**first_args, "source": "result", "offset": 15}
+    first = retained_page(loop, first_args, total=25, returned=15, next_arguments=followup)
+    unrelated = retained_page(loop, {**followup, **other_selector}, total=25, returned=10)
+
+    assert loop.unfinished_pagination_info()["actionId"] == first["actionId"]
+    assert loop.pagination_display(first["actionId"])["sourceKey"] != loop.pagination_display(unrelated["actionId"])["sourceKey"]
+
+
+def test_retained_text_continuation_uses_its_own_cursor():
+    loop = AgentTaskLoop("Read complete findings text")
+    first_args = {"resultRef": "result_" + "a" * 32, "jsonPointer": "/details", "offset": 0, "textOffset": 0}
+    followup = {**first_args, "source": "result", "textOffset": 512, "limit": 6}
+    first = retained_page(loop, first_args, total=1, returned=1, next_arguments=followup)
+    wrong = retained_page(loop, {**first_args, "textOffset": 513}, total=1, returned=1)
+
+    assert loop.unfinished_pagination_info()["cursor"] == 512
+    source_key = loop.pagination_display(first["actionId"])["sourceKey"]
+    assert loop.pagination_display(wrong["actionId"])["sourceKey"] != source_key
+
+    final = retained_page(loop, {**first_args, "textOffset": 512}, total=1, returned=1, text="末页结果")
+    assert loop.unfinished_pagination_info() is None
+    assert loop.pagination_display(final["actionId"]) == {
+        "hasMore": False, "offset": 512, "textLength": 4, "totalChars": 516, "sourceKey": source_key,
+    }

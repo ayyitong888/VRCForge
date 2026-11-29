@@ -2,6 +2,8 @@
 import json
 import re
 
+import pytest
+
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 from agent_task_loop import AgentTaskLoop
 
@@ -78,3 +80,75 @@ def test_explicitly_required_reader_failure_still_blocks_completion():
         "completionClaim": {"satisfied": True},
     })
     assert gated["nextStep"] == "tool_failed"
+
+
+@pytest.mark.parametrize("followup", ["next-page", "other-field", "other-result"])
+def test_validation_findings_pagination_at_turn_end(tmp_path, followup):
+    def result_reference(request, call_id):
+        receipt = next(message for message in request["messages"] if message.get("tool_call_id") == call_id)
+        return re.search(r"\bresult_[0-9a-f]{32}\b", receipt["content"]).group()
+
+    def read_first_page(request):
+        return call("findings-first", "vrcforge_read_tool_result", {
+            "resultRef": result_reference(request, "report"), "source": "result",
+            "jsonPointer": "/findings", "offset": 0, "limit": 15,
+        })
+
+    def read_followup(request):
+        reference = result_reference(request, "report")
+        first = next(message for message in request["messages"] if message.get("tool_call_id") == "findings-first")
+        observation = json.loads(first["content"])["observations"][0]
+        cursor = observation["next"]["arguments"]
+        assert cursor == {
+            "resultRef": reference, "source": "result", "jsonPointer": "/findings", "offset": 15, "limit": 15,
+        }
+        arguments = {key: value for key, value in cursor.items() if key != "source"}
+        if followup == "other-field":
+            arguments.update(jsonPointer="/warnings", offset=0)
+        if followup == "other-result":
+            arguments.update(resultRef=result_reference(request, "second-report"))
+            assert arguments["resultRef"] != reference
+        return call("followup", "vrcforge_read_tool_result", arguments)
+
+    original = "The validation report is available.\n\nThe wardrobe scene was saved."
+
+    def final(request):
+        finishing = finish(request)
+        final_call = finishing["tool_calls"][0]
+        if any(item.get("tool_call_id") == final_call["id"] for item in request["messages"]):
+            final_call["id"] = "final-after-notice"
+        function = final_call["function"]
+        function["arguments"] = json.dumps({**json.loads(function["arguments"]), "reply": original})
+        return finishing
+
+    replies = [call("report", "vrcforge_get_gameobject", {"gameObjectPath": "Avatar"}), read_first_page]
+    if followup == "other-result":
+        replies.append(call("second-report", "vrcforge_get_gameobject", {"gameObjectPath": "Other"}))
+    gateway, model, _ = setup_gateway(tmp_path, [*replies, read_followup, final, final])
+    gateway.register_tool(
+        "vrcforge_get_gameobject", "When to use: inspect. When NOT to use: write.", "plan/preview",
+        lambda args: {"ok": True, "findings": [{"id": i} for i in range(25)], "warnings": ["fixture"]},
+        write=False,
+    )
+
+    result = run(gateway, tmp_path, maxAgenticTurns=10)
+    assert result["plan"]["nextStep"] == "done"
+    assert result["plan"]["reply"] == original
+    assert result["timeline"][-1]["payload"]["summary"] == original
+    page_events = [item["payload"]["pagination"] for item in result["timeline"]
+                   if item["kind"] == "tool_result" and item["payload"].get("tool") == "vrcforge_read_tool_result"]
+    first_page, last_page = page_events
+    assert (first_page["offset"], first_page["returnedItems"], first_page["totalItems"], first_page["hasMore"]) == (0, 15, 25, True)
+    assert last_page["hasMore"] is False
+    reminders = [item for item in model.requests[-1]["messages"] if item.get("role") == "tool"
+                 and "runtime_pagination_reminder" in item["content"]]
+    if followup == "next-page":
+        assert len(model.requests) == 4 and not reminders
+        assert (last_page["offset"], last_page["returnedItems"], last_page["totalItems"]) == (15, 10, 25)
+        assert first_page["sourceKey"] == last_page["sourceKey"]
+    else:
+        assert first_page["sourceKey"] != last_page["sourceKey"]
+        assert len(reminders) == 1
+        notice = json.loads(reminders[0]["content"])["observations"][0]
+        assert '"hasMore":true' in notice["observation"]
+        assert '"offset":15' in notice["observation"]

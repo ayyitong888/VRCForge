@@ -7848,6 +7848,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"]["nextStep"], "paused")
         self.assertEqual(payload["plan"]["reason"], "model_turn_budget_exhausted")
         self.assertTrue(payload["plan"]["stepLimitReached"])
+        self.assertEqual(payload["plan"]["reply"], "continuing")
+        self.assertEqual(payload["plan"]["pauseStatus"], {
+            "reason": "model_turn_budget_exhausted", "limit": 2, "canResume": True,
+        })
         self.assertIsNot(payload["plan"].get("completionSatisfied"), True)
 
     def test_budget_pause_preserves_budget_terminal_over_unresolved_tool_failure(self) -> None:
@@ -7883,7 +7887,10 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertEqual(payload["plan"]["nextStep"], "paused")
         self.assertEqual(payload["plan"]["reason"], "model_turn_budget_exhausted")
-        self.assertIn("attempting", payload["plan"]["reply"])
+        self.assertEqual(payload["plan"]["reply"], "attempting")
+        self.assertEqual(payload["plan"]["pauseStatus"], {
+            "reason": "model_turn_budget_exhausted", "limit": 1, "canResume": True,
+        })
         self.assertIsNot(payload["plan"].get("completionSatisfied"), True)
 
     def test_planner_does_not_observe_host_owned_model_turn_budget(self) -> None:

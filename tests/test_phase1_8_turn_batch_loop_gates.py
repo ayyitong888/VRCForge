@@ -146,7 +146,7 @@ def _bind_test_planner(gateway: AgentGateway, *, native_binding: str = "") -> Ru
     return planner
 
 
-def test_unread_pagination_reminds_once_and_appends_footer_on_direct_reply(tmp_path: Path) -> None:
+def test_unread_pagination_reminds_once_and_stays_in_tool_state_on_direct_reply(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     _bind_test_planner(gateway)
     gateway.register_tool(
@@ -156,6 +156,8 @@ def test_unread_pagination_reminds_once_and_appends_footer_on_direct_reply(tmp_p
         lambda params: {
             "ok": True,
             "items": [{"name": "item-1"}, {"name": "item-2"}],
+            "offset": 0,
+            "returnedItems": 2,
             "hasMore": True,
             "nextCursor": "cursor-p2",
             "remainingPages": 2,
@@ -195,8 +197,18 @@ def test_unread_pagination_reminds_once_and_appends_footer_on_direct_reply(tmp_p
     reminders = [item for item in planner_calls[2] if item.get("tool") == "runtime_pagination_reminder"]
     assert len(reminders) == 1
     assert reminders[0]["outcome"]["cursor"] == "cursor-p2"
+    assert reminders[0]["outcome"]["hasMore"] is True
+    assert reminders[0]["outcome"]["nextRequest"] == {
+        "tool": "vrcforge_test_paged_items", "arguments": {"cursor": "cursor-p2"},
+    }
     assert out["plan"]["nextStep"] == "done"
-    assert out["plan"]["reply"].endswith("还有 2 页没读")
+    assert out["plan"]["reply"] == "已读取第一页两条记录。"
+    event = next(item for item in out["timeline"] if item["kind"] == "tool_result")
+    pagination = event["payload"]["pagination"]
+    assert pagination["hasMore"] is True
+    assert pagination["remainingPages"] == 2
+    assert pagination["returnedItems"] == 2
+    assert out["timeline"][-1]["payload"]["summary"] == out["plan"]["reply"]
 
 
 def test_five_call_batch_with_invalid_second_call_executes_other_four(tmp_path: Path) -> None:

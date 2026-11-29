@@ -7078,6 +7078,8 @@ class AgentGateway:
                 captures = public_capture_previews(capture_result)
                 if captures:
                     payload["captures"] = captures
+            if kind == "tool_result" and (pagination := task_loop.pagination_display(action_id)):
+                payload["pagination"] = pagination
             event = {
                 "id": f"timeline-{turn_id}-{sequence}",
                 "sequence": sequence,
@@ -7242,7 +7244,7 @@ class AgentGateway:
         todo_tools = self._runtime_todo_tools(session_id, project_root)
         last_plan: dict[str, Any] = {}
         iterations = 0
-        cap_reached = False
+        budget_pause = None
         consumed_steer_input_ids: list[str] = []
         pending_legacy_steer_ids: list[str] = []
         consumed_steer_seen: set[str] = set()
@@ -7808,13 +7810,7 @@ class AgentGateway:
                 remaining_action=remaining_action,
             )
             if budget_decision.get("paused") and not (native_binding and native_turn.has_queued_calls):
-                cap_reached = True
-                last_plan = {
-                    "summary": "Runtime paused at a bounded budget.",
-                    "reply": "Runtime paused before the next action; the task is not complete.",
-                    "planner": "runtime",
-                    **budget_decision,
-                }
+                budget_pause = budget_decision
                 self._cancel_turn_questions_at_pause(session_id, turn_id, client_turn_id)
                 break
             if continuation_shutdown_guard:
@@ -7952,10 +7948,7 @@ class AgentGateway:
             # Steer may discard the queue after the first budget check. A fresh
             # provider request must still obey the original model-turn cap.
             if not queued_native_action and budget_decision.get("paused"):
-                cap_reached = True
-                last_plan = {"summary": "Runtime paused at a bounded budget.",
-                             "reply": "Runtime paused before the next model request; the task is not complete.",
-                             "planner": "runtime", **budget_decision}
+                budget_pause = budget_decision
                 self._cancel_turn_questions_at_pause(session_id, turn_id, client_turn_id)
                 break
             # The loop detector is host state, never a message from the user.
@@ -8423,18 +8416,10 @@ class AgentGateway:
                     + json.dumps(plan.get("skillParams"), ensure_ascii=False, sort_keys=True, default=str),
                 )
             elif needs_pagination_reminder and pagination_info is not None:
-                cursor_val = pagination_info.get("cursor")
-                next_req = pagination_info.get("nextRequest")
-                rem_pages = int(pagination_info.get("remainingPages") or 1)
-                cursor_desc = (
-                    json.dumps(next_req, ensure_ascii=False)
-                    if next_req
-                    else json.dumps(cursor_val, ensure_ascii=False)
-                )
-                reminder_summary = (
-                    f"分页结果还有约 {rem_pages} 页未读（cursor={cursor_desc}）。"
-                    "你可以调用读取工具继续查看下一页，也可以选择直接回复用户（直接回复将在回复下方注明剩余未读页数）。"
-                )
+                page_state = {"hasMore": True, **{key: pagination_info[key]
+                              for key in ("cursor", "remainingPages", "nextRequest")
+                              if pagination_info.get(key) is not None}}
+                reminder_summary = "More results are available. Use nextRequest if the remaining results are relevant."
                 loop_state.append(
                     {
                         "tool": "runtime_pagination_reminder",
@@ -8443,15 +8428,13 @@ class AgentGateway:
                         "outcome": {
                             "status": "ok",
                             "summary": reminder_summary,
-                            "cursor": cursor_val,
-                            "remainingPages": rem_pages,
-                            **({"nextAction": next_req, "nextRequest": next_req} if next_req else {}),
+                            **page_state,
                             "verification": {"state": "not_required", "checks": []},
                         },
                     }
                 )
                 if native_binding and not plan.get("nativeCallIds"):
-                    native_turn.append_hidden("Runtime pagination notice (data): " + reminder_summary)
+                    native_turn.append_hidden("Runtime pagination notice (data): " + json.dumps(page_state, ensure_ascii=False))
                 reminded_pagination_ids.add(pagination_key)
                 continue
             else:
@@ -9905,7 +9888,7 @@ class AgentGateway:
             }
         )
         top_plan = last_plan if terminal_override else (
-            first_plan if iterations <= 1 else self._summarize_loop_plan(
+            first_plan if iterations <= 1 and budget_pause is None else self._summarize_loop_plan(
                 message, first_plan, last_plan, steps
             )
         )
@@ -9917,16 +9900,14 @@ class AgentGateway:
         ).strip()
         if actual_response_model and isinstance(top_plan, dict):
             top_plan["model"] = actual_response_model
-        if cap_reached and isinstance(top_plan, dict):
-            top_plan["stepLimitReached"] = True
-            top_plan["nextStep"] = "paused"
-            top_plan["reason"] = "model_turn_budget_exhausted"
-            base_reply = str(top_plan.get("reply") or "").rstrip()
-            notice = (
-                f"（已暂停：达到本轮显式配置的 {task_loop.budget_policy.max_model_turns} 次模型轮次上限，任务尚未完成。"
-                "已有进展和会话记录已保留；可在当前聊天发送“继续”接着处理。）"
+        if budget_pause is not None:
+            reply = last_plan.get("reply") or ""
+            top_plan.update(
+                budget_pause, stepLimitReached=True, continueLoop=False, reply=reply, summary=reply,
+                multiStep=iterations > 1,
+                pauseStatus={"reason": budget_pause["reason"], "limit": task_loop.budget_policy.max_model_turns,
+                             "canResume": True},
             )
-            top_plan["reply"] = f"{base_reply}\n\n{notice}".strip() if base_reply else notice
         pending_question = find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
         # An asynchronous decision must not hide a later provider failure.
         pending_question_boundary = bool(pending_question) and not (
@@ -10088,19 +10069,6 @@ class AgentGateway:
             top_plan["visionStatus"] = vision_payload.get("status")
 
         final_reply = str(top_plan.get("reply") or "").strip()
-        pagination_footer = ""
-        if str(top_plan.get("nextStep") or "") == "done":
-            unread_pagination = task_loop.unfinished_pagination_info()
-            if unread_pagination is not None:
-                pagination_footer = f"还有 {unread_pagination['remainingPages']} 页没读"
-                if pagination_footer not in final_reply:
-                    final_reply = f"{final_reply}\n\n{pagination_footer}".strip() if final_reply else pagination_footer
-                    top_plan["reply"] = final_reply
-                    for public_msg in ensure_list(top_plan.get("publicMessages")):
-                        if isinstance(public_msg, dict) and public_msg.get("phase") == "final_answer":
-                            msg_text = str(public_msg.get("text") or "").rstrip()
-                            if pagination_footer not in msg_text:
-                                public_msg["text"] = f"{msg_text}\n\n{pagination_footer}".strip() if msg_text else pagination_footer
         final_reply_status = (
             "failed"
             if (
@@ -10113,17 +10081,15 @@ class AgentGateway:
         )
         public_final_already_emitted = False
         for event in timeline:
+            payload = event.get("payload", {})
             if (
                 event.get("kind") == "assistant"
-                and event.get("payload", {}).get("status") == final_reply_status
-                and event.get("payload", {}).get("messageId")
+                and payload.get("summary") == final_reply
+                and ((payload.get("status") == final_reply_status and payload.get("messageId"))
+                     or (final_reply_status == "paused" and budget_pause is not None))
             ):
-                if pagination_footer and pagination_footer not in str(event.get("payload", {}).get("summary") or ""):
-                    base_summary = str(event["payload"].get("summary") or "").rstrip()
-                    event["payload"]["summary"] = f"{base_summary}\n\n{pagination_footer}".strip() if base_summary else pagination_footer
-                if event.get("payload", {}).get("summary") == final_reply:
-                    public_final_already_emitted = True
-                    break
+                public_final_already_emitted = True
+                break
         if top_plan.get("reason") == "native_final_answer_missing":
             # A stopped turn without a final answer is a runtime notice, not model text.
             top_plan["reply"] = ""

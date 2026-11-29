@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../lib/api";
 import type { ChatThread, ConversationItem } from "../lib/chat-types";
 import type { AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
-import { applyAgentRuntimeDeltaToStreamingItem, elapsedSecondsFromTimeline } from "../lib/chat-streaming";
+import { applyAgentRuntimeDeltaToStreamingItem, elapsedSecondsFromTimeline, normalizeRuntimePauseStatus } from "../lib/chat-streaming";
 import { materializeRuntimeTimeline, mergeRuntimeTimelines } from "../lib/chat-timeline-presentation";
 import { coalesceRuntimeTurnStreams, isExternalRuntimeStream, QUESTION_CONTINUATION_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 
@@ -96,6 +96,7 @@ export type RuntimeTurnEvent = RuntimeTurnLineage & {
     planner?: string;
     nextStep?: string;
     reason?: string;
+    pauseStatus?: AgentRuntimeResponse["plan"]["pauseStatus"];
     publicMessages?: Array<{
       id: string;
       text: string;
@@ -408,6 +409,7 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
   const sessionId = event.sessionId!.trim();
   const turnId = event.turnId!.trim();
   const plannerFailure = sanitizePlannerFailure(event.plan?.plannerFailure);
+  const pauseStatus = normalizeRuntimePauseStatus(event.plan?.pauseStatus);
   return {
     ok: event.ok ?? true,
     ...(event.status ? { status: event.status } : {}),
@@ -429,11 +431,12 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
     observe: {},
     plan: {
       summary: event.plan?.summary || "",
-      reply: event.plan?.reply || event.plan?.summary || "",
+      reply: event.plan?.reply || (pauseStatus ? "" : event.plan?.summary || ""),
       planner: event.plan?.planner || "runtime",
       shellNeeded: false,
       nextStep: event.plan?.nextStep || "done",
       reason: event.plan?.reason,
+      ...(pauseStatus ? { pauseStatus } : {}),
       publicMessages: event.plan?.publicMessages,
       plannerFailure,
       taskCompletion: event.plan?.taskCompletion,

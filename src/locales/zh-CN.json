@@ -925,6 +925,8 @@
       "diagnostics": "技术详情"
     },
     "runtimeTerminal": {
+      "modelTurnBudgetPaused": "已达到模型轮次上限（{{limit}} 轮），任务暂停",
+      "modelTurnBudgetResume": "发送消息可继续。",
       "noOperationsStarted": "这次还没开始执行操作。",
       "checkPreviousOperations": "再次发送前，请先确认前面操作的结果。",
       "previousResultsKept": "上一步的结果已保留。",
@@ -1111,6 +1113,11 @@
       "readFiles": "读取了 {{count}} 个文件",
       "listDirectory": "列出了目录",
       "directoryEntries": "显示 {{shown}} 项，共 {{total}} 项",
+      "toolPageRange": "已读第 {{from}}–{{to}} 项",
+      "toolPageRangeWithTotal": "已读第 {{from}}–{{to}} 项，共 {{total}} 项",
+      "toolTextPageRange": "已读第 {{from}}–{{to}} 个字符，共 {{total}} 个字符",
+      "toolPageHasMore": "还有结果可读",
+      "toolPagesRemaining_other": "剩余 {{count}} 页",
       "directoryHasMore": "还有更多条目",
       "directoryKind": { "directory": "文件夹", "file": "文件", "other": "其他" },
       "findFiles": "查找了文件",

@@ -1,7 +1,7 @@
 import type { SubAgentTask } from "./api/sub-agents";
-import type { AgentApproval, AgentQuestion, AgentRuntimeResponse } from "./api/types";
+import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
-import { normalizeTimelineCaptures } from "./chat-streaming";
+import { normalizeRuntimeToolPagination, normalizeTimelineCaptures } from "./chat-streaming";
 
 export type TimelineBatchKind = "command" | "tool" | "file_edit" | "subagent" | "process";
 
@@ -12,6 +12,7 @@ export type TimelineInvocation = {
   label: string;
   summary: string;
   status: string;
+  pagination?: RuntimeToolPagination;
   startedAt: string;
   completedAt: string;
 };
@@ -566,6 +567,7 @@ function invocationIdentity(event: ChatTimelineEvent): string {
 function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation[] {
   const invocations: Array<{ first: ChatTimelineEvent; last: ChatTimelineEvent }> = [];
   const openToolCalls = new Map<string, number[]>();
+  const latestPageBySource = new Map<string, ChatTimelineEvent>();
   for (const event of events) {
     // Transport lifecycle phases belong to the single live status row. Once a
     // turn is durable they are neither Agent commentary nor user-meaningful
@@ -584,6 +586,10 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
     }
 
     if (event.kind === "tool_result") {
+      const page = normalizeRuntimeToolPagination(event.payload?.pagination);
+      // The server reuses a key only for a verified continuation. This also
+      // covers cursor/text pages whose successor is not an item offset.
+      if (page?.sourceKey) latestPageBySource.set(page.sourceKey, event);
       const pending = openToolCalls.get(identity) || [];
       const index = pending.shift();
       if (pending.length) openToolCalls.set(identity, pending);
@@ -600,6 +606,7 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
     .map(({ first, last }) => {
       const firstPayload = first.payload || {};
       const lastPayload = last.payload || {};
+      const page = last.kind === "tool_result" ? normalizeRuntimeToolPagination(lastPayload.pagination) : undefined;
       return {
         id: isSubAgentTimelineTool(firstPayload.tool || firstPayload.label) ? last.id : first.id,
         ...(firstPayload.actionId ? { actionId: firstPayload.actionId } : {}),
@@ -607,6 +614,8 @@ function materializeInvocations(events: ChatTimelineEvent[]): TimelineInvocation
         label: firstPayload.label || firstPayload.tool || firstPayload.phase || first.kind,
         summary: lastPayload.summary || firstPayload.summary || "",
         status: lastPayload.status || firstPayload.status || last.kind,
+        ...(page ? { pagination: { ...page, hasMore: page.hasMore
+          && (!page.sourceKey || latestPageBySource.get(page.sourceKey) === last) } } : {}),
         startedAt: first.timestamp,
         completedAt: last.timestamp,
       };
@@ -719,6 +728,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
       : "assistant";
     const payload = raw.payload && typeof raw.payload === "object" ? raw.payload : {};
     const captures = kind === "tool_result" ? normalizeTimelineCaptures(payload.captures) : [];
+    const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(payload.pagination) : undefined;
     // Final Markdown bodies have a separate bound from compact tool summaries.
     // Keep aligned with the gateway's assistant timeline event projection.
     const summaryLimit = kind === "assistant" ? 32_000 : 1000;
@@ -745,6 +755,7 @@ export function materializeRuntimeTimeline(response: AgentRuntimeResponse, fallb
         ...(typeof payload.phase === "string" ? { phase: payload.phase.slice(0, 80) } : {}),
         ...(typeof payload.messageId === "string" && payload.messageId ? { messageId: payload.messageId.slice(0, 180) } : {}),
         ...(typeof payload.actionId === "string" ? { actionId: payload.actionId.slice(0, 96) } : {}),
+        ...(pagination ? { pagination } : {}),
         ...(captures.length ? { captures } : {}),
         ...(payload.subagentStatus ? { subagentStatus: payload.subagentStatus } : {}),
         ...(kind === "subagent" && payload.dispatchBatchId ? { dispatchBatchId: payload.dispatchBatchId } : {}),

@@ -1,14 +1,19 @@
 import json
 
+import pytest
+
 from agent_runtime_input import RuntimeInputSource
 from agent_runtime_session_state import AgentRuntimeSessionState
 from tests.test_native_runtime_gateway import budgeted_request_history, call, finish, setup_gateway
 
 
-def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_path):
+@pytest.mark.parametrize("original_text", [None, "I checked the first file.\n\nNext is the comparison."])
+def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_path, original_text):
+    first_call = call("read-1", "vrcforge_read_text_file", {"path": "a.txt"})
+    first_call["content"] = original_text
     gateway, model, invoked = setup_gateway(
         tmp_path,
-        [call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}), finish],
+        [first_call, finish],
     )
 
     first = gateway.runtime_message({
@@ -22,9 +27,19 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
     assert first["plan"]["nextStep"] == "paused"
     assert first["plan"]["reason"] == "model_turn_budget_exhausted"
     assert first["plan"]["stepLimitReached"] is True
-    assert "1 次模型轮次上限" in first["plan"]["reply"]
-    assert "任务尚未完成" in first["plan"]["reply"]
-    assert "当前聊天" in first["plan"]["reply"]
+    assert first["plan"]["skillNeeded"] is False
+    assert first["plan"]["continueLoop"] is False
+    assert first["plan"]["reply"] == (original_text or "")
+    assert first["plan"]["summary"] == (original_text or "")
+    assert first["plan"]["pauseStatus"] == {
+        "reason": "model_turn_budget_exhausted", "limit": 1, "canResume": True,
+    }
+    assistant_texts = [item["payload"]["summary"] for item in first["timeline"] if item["kind"] == "assistant"]
+    assert assistant_texts == ([original_text] if original_text else [])
+    continuation = gateway.runtime_runs.read_terminal_continuation(
+        session_id="native-budget-session", client_turn_id="native-budget-turn-1",
+    )
+    assert continuation["plan"]["pauseStatus"] == first["plan"]["pauseStatus"]
     assert "modelTurnBudget" not in json.dumps(model.requests)
     assert len(model.requests) == 1
     assert len(invoked) == 1
@@ -81,4 +96,5 @@ def test_resume_preserves_sent_history_prefix_tools_and_runtime_state(tmp_path):
     prior_state = next(row for row in previous["messages"] if AgentRuntimeSessionState._is_native_runtime_state_message(row))
     assert current["messages"][-1] == prior_state
     assert "modelTurnBudget" not in json.dumps(model.requests)
-    assert stopped["plan"]["reply"] not in json.dumps(current, ensure_ascii=False)
+    assert stopped["plan"]["reply"] == ""
+    assert "pauseStatus" not in json.dumps(current, ensure_ascii=False)

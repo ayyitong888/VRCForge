@@ -1,4 +1,4 @@
-import type { AgentContextUsage, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeTurnLineage, SubAgentTask } from "./api";
+import type { AgentContextUsage, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeToolPagination, RuntimeTurnLineage, SubAgentTask } from "./api";
 import type { AgentRuntimePhase } from "./chat-streaming";
 
 export const SELECTED_TEXT_ATTACHMENT_NAME = "Selected text";
@@ -158,6 +158,7 @@ export type ChatTimelineEvent = {
     phase?: string;
     messageId?: string;
     actionId?: string;
+    pagination?: RuntimeToolPagination;
     captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;
     subagentStatus?: "created" | "started" | "completed" | "failed";
     dispatchBatchId?: string;

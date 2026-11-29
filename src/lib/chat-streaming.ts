@@ -1,5 +1,5 @@
 import type { ChatTimelineEvent, ChatTimelineEventKind, ConversationItem } from "./chat-types";
-import type { RuntimeTurnLineage } from "./api/types";
+import type { RuntimePauseStatus, RuntimeToolPagination, RuntimeTurnLineage } from "./api/types";
 import { runtimeTurnLineage } from "./runtime-turn-lineage";
 
 export type AgentRuntimeDeltaEvent = RuntimeTurnLineage & {
@@ -69,6 +69,41 @@ function boundedTimelineText(value: unknown, limit: number): string | undefined 
   return bounded || undefined;
 }
 
+function nonnegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function normalizeRuntimePauseStatus(value: unknown): RuntimePauseStatus | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const pause = value as Partial<RuntimePauseStatus>;
+  const limit = nonnegativeInteger(pause.limit);
+  if (pause.reason !== "model_turn_budget_exhausted" || !limit || typeof pause.canResume !== "boolean") return undefined;
+  return { reason: pause.reason, limit, canResume: pause.canResume };
+}
+
+export function normalizeRuntimeToolPagination(value: unknown): RuntimeToolPagination | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const page = value as Partial<RuntimeToolPagination>;
+  if (typeof page.hasMore !== "boolean") return undefined;
+  const offset = nonnegativeInteger(page.offset);
+  const returnedItems = nonnegativeInteger(page.returnedItems);
+  const totalItems = nonnegativeInteger(page.totalItems);
+  const textLength = nonnegativeInteger(page.textLength);
+  const totalChars = nonnegativeInteger(page.totalChars);
+  const remainingPages = nonnegativeInteger(page.remainingPages);
+  const sourceKey = typeof page.sourceKey === "string" && /^[A-Za-z0-9_.:-]{1,160}$/.test(page.sourceKey) ? page.sourceKey : undefined;
+  return {
+    hasMore: page.hasMore,
+    ...(offset !== undefined ? { offset } : {}),
+    ...(returnedItems !== undefined ? { returnedItems } : {}),
+    ...(totalItems !== undefined ? { totalItems } : {}),
+    ...(textLength !== undefined ? { textLength } : {}),
+    ...(totalChars !== undefined ? { totalChars } : {}),
+    ...(page.hasMore && remainingPages ? { remainingPages } : {}),
+    ...(sourceKey ? { sourceKey } : {}),
+  };
+}
+
 export function normalizeTimelineCaptures(value: unknown): NonNullable<ChatTimelineEvent["payload"]["captures"]> {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 32).flatMap((capture) => {
@@ -98,6 +133,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
     : {};
   const subagentStatus = boundedTimelineText(rawPayload.subagentStatus, 40);
   const captures = kind === "tool_result" ? normalizeTimelineCaptures(rawPayload.captures) : [];
+  const pagination = kind === "tool_result" ? normalizeRuntimeToolPagination(rawPayload.pagination) : undefined;
   return {
     id,
     sequence,
@@ -112,6 +148,7 @@ export function normalizeAgentRuntimeTimelineEvent(value: unknown): ChatTimeline
       ...(boundedTimelineText(rawPayload.phase, 80) ? { phase: boundedTimelineText(rawPayload.phase, 80) } : {}),
       ...(boundedTimelineText(rawPayload.messageId, 180) ? { messageId: boundedTimelineText(rawPayload.messageId, 180) } : {}),
       ...(boundedTimelineText(rawPayload.actionId, 96) ? { actionId: boundedTimelineText(rawPayload.actionId, 96) } : {}),
+      ...(pagination ? { pagination } : {}),
       ...(captures.length ? { captures } : {}),
       ...(subagentStatus && SUBAGENT_STATUSES.has(subagentStatus as "created" | "started" | "completed" | "failed")
         ? { subagentStatus: subagentStatus as "created" | "started" | "completed" | "failed" }

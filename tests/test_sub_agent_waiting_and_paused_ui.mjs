@@ -57,6 +57,19 @@ const bundle = await build({
         timeline: [event(1, "final_answer", "completed", legacyReply)],
       } },
     }]} />);
+    const pauseStatus = { reason: "model_turn_budget_exhausted", limit: 4, canResume: true };
+    const typedPlan = { ...plan, nextStep: "paused", reason: pauseStatus.reason, pauseStatus, summary: "Runtime-only summary" };
+    export const typedPauseWithReply = card({ ...typedPlan, reply: "Unchanged model answer." });
+    export const typedPauseWithoutReply = card(typedPlan);
+    const typedChild = (reply) => renderToStaticMarkup(<SubAgentConversation endpoint="" turns={[{
+      id: "typed-child", childSessionId: "typed-session", status: "paused", task: "Inspect project",
+      result: { summaryText: "Child status carrier", finalReport: "Child report fallback", rawResult: {
+        sessionId: "typed-session", clientTurnId: "typed-child", turnId: "typed-run", plan: { ...typedPlan, reply },
+        timeline: reply ? [event(1, "final_answer", "done", reply)] : [],
+      } },
+    }]} />);
+    export const typedChildWithReply = typedChild("Child model answer.");
+    export const typedChildWithoutReply = typedChild("");
   ` },
   bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
   external: ["react", "react-dom/server", "react/jsx-runtime", "i18next", "react-i18next"],
@@ -65,7 +78,8 @@ const filename = fileURLToPath(new URL("./sub-agent-waiting-fixture.cjs", import
 const compiled = new Module(filename);
 compiled.paths = Module._nodeModulePaths(process.cwd());
 compiled._compile(bundle.outputFiles[0].text, filename);
-const { childWait, shellWait, humanWait, paused, legacyBudget, restoredQuestion } = compiled.exports;
+const { childWait, shellWait, humanWait, paused, legacyBudget, restoredQuestion,
+  typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply } = compiled.exports;
 for (const {card, events} of shellWait) {
   assert.doesNotMatch(card, /internal process polling instruction|internal shell summary/);
   assert.deepEqual(events.map(e => e.payload.summary), ["Waiting for Unity to reload."]);
@@ -85,4 +99,12 @@ assert.doesNotMatch(paused, /Tool evidence excerpts|jsonPointer|\/internal/);
 assert.match(legacyBudget, /The folder contains five textures\./);
 assert.match(legacyBudget, /data-subagent-paused-report/);
 assert.doesNotMatch(legacyBudget, /在当前聊天发送/);
+for (const card of [typedPauseWithReply, typedPauseWithoutReply, typedChildWithReply, typedChildWithoutReply]) {
+  assert.equal(card.match(/data-agent-model-turn-budget-paused/g)?.length, 1);
+  assert.match(card, /role="status"[^>]*class="flex items-start/);
+  assert.doesNotMatch(card, /Runtime-only summary|Child status carrier|Child report fallback|data-subagent-paused-report/);
+}
+assert.match(typedPauseWithReply, /Unchanged model answer\./);
+assert.match(typedChildWithReply, /Child model answer\./);
+assert.doesNotMatch(typedPauseWithoutReply, /data-chat-quote-content/);
 console.log("sub-agent waits and paused report: ok");

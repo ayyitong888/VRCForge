@@ -307,6 +307,13 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             for item in public_messages[:256]
             if isinstance(item, Mapping) and isinstance(item.get("text"), str)
         ]
+    pause = plan.get("pauseStatus")
+    if (plan.get("nextStep") == "paused" and isinstance(pause, Mapping)
+            and pause.get("reason") == "model_turn_budget_exhausted"
+            and type(pause.get("limit")) is int and pause["limit"] > 0
+            and isinstance(pause.get("canResume"), bool)):
+        result["plan"]["pauseStatus"] = {key: pause[key] for key in ("reason", "limit", "canResume")}
+        result["plan"]["reason"] = pause["reason"]
     if (plan.get("reason") in ("native_final_answer_missing", "sub_agent_pending")
             or plan.get("nextStep") == "loop_suppressed" and plan.get("reason") in (
                 "tool_loop_repeated", "tool_loop_no_progress", "tool_loop_write_unverified")):
@@ -361,6 +368,16 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
                 captures = public_capture_previews(raw.get("payload"))
                 if captures:
                     item["payload"]["captures"] = captures
+                pagination = raw_payload.get("pagination") if isinstance(raw_payload, Mapping) else None
+                if isinstance(pagination, Mapping) and isinstance(pagination.get("hasMore"), bool):
+                    page = {"hasMore": pagination["hasMore"]}
+                    for key in ("offset", "returnedItems", "totalItems", "textLength", "totalChars", "remainingPages"):
+                        value = pagination.get(key)
+                        if type(value) is int and value >= 0:
+                            page[key] = value
+                    if source_key := _planner_failure_identifier(pagination.get("sourceKey")):
+                        page["sourceKey"] = source_key
+                    item["payload"]["pagination"] = page
             projected_timeline.append(item)
         if projected_timeline:
             result["timeline"] = projected_timeline

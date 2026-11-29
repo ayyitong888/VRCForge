@@ -590,6 +590,24 @@ export type RuntimeTurnLineage = {
   continuationSource?: string;
 };
 
+export type RuntimePauseStatus = {
+  reason: "model_turn_budget_exhausted";
+  limit: number;
+  canResume: boolean;
+};
+
+/** User-visible page coverage without the model's continuation arguments. */
+export type RuntimeToolPagination = {
+  hasMore: boolean;
+  offset?: number;
+  returnedItems?: number;
+  totalItems?: number;
+  textLength?: number;
+  totalChars?: number;
+  remainingPages?: number;
+  sourceKey?: string;
+};
+
 export type AgentRuntimeResponse = RuntimeTurnLineage & {
   sessionReadOnly?: boolean;
   ok: boolean;
@@ -633,6 +651,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     summary: string;
     reply?: string;
     reason?: string;
+    pauseStatus?: RuntimePauseStatus;
     publicMessages?: Array<{
       id: string;
       text: string;
@@ -754,6 +773,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
       phase?: string;
       messageId?: string;
       actionId?: string;
+      pagination?: RuntimeToolPagination;
       captures?: Array<{ angle?: string; preview: { schema: string; mimeType: string; captureId: string; resourceUri: string } }>;
       subagentStatus?: "created" | "started" | "completed" | "failed";
       dispatchBatchId?: string;

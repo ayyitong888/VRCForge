@@ -364,7 +364,7 @@ export function visibleAgentDialogueText(response: AgentRuntimeResponse): string
   // Match the visible timeline: progress without an explicit final is not an answer.
   if (assistantEntries.some((entry) => entry.phase === "commentary")
     || publicMessages.some((message) => message.phase === "commentary")) return "";
-  return String(response.plan?.reply || response.plan?.summary || "");
+  return String(response.plan?.reply || (response.plan?.pauseStatus ? "" : response.plan?.summary || ""));
 }
 
 export function isCancelledRuntimeResponse(response: AgentRuntimeResponse): boolean {
