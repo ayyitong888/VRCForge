@@ -21,6 +21,7 @@ const bundle = await build({
         const [confirmedProjectPath, setConfirmedProjectPath] = useState(restored ? "" : "/fixture/original");
         const [projectType, setProjectType] = useState("unity");
         const [activeChatId, setActiveChatId] = useState(restored ? "chat-1" : "");
+        const [navigationOnly, setNavigationOnly] = useState(false);
         const [runtimeConnected, setRuntimeConnected] = useState(!restored);
         const [navigations, setNavigations] = useState([]);
         useEffect(() => {
@@ -34,6 +35,7 @@ const bundle = await build({
           projectPath,
           projectType,
           activeChatId,
+          navigationOnly,
           confirmedProjectPath,
           onConfirmedProjectPath: (path) => {
             setNavigations((current) => [...current, path]);
@@ -53,6 +55,8 @@ const bundle = await build({
           <button id="same-project-chat" onClick={() => setActiveChatId("chat-2")}>same project, another chat</button>
           <button id="general" onClick={() => setProjectType("general")}>general</button>
           <button id="clear-project" onClick={() => setProjectPath("")}>clear project</button>
+          <button id="open-deep-link" onClick={() => { setNavigationOnly(true); setActiveChatId("linked"); setProjectPath("/fixture/linked"); }}>open link</button>
+          <button id="confirm-deep-link-project" onClick={() => setNavigationOnly(false)}>manual action</button>
           <pre id="state">{JSON.stringify({ projectPath, confirmedProjectPath, projectType, activeChatId, runtimeConnected, navigations })}</pre>
         </>;
       }
@@ -127,6 +131,19 @@ try {
     await page.locator("#connect").click();
     await page.waitForFunction(() => JSON.parse(document.querySelector("#state").textContent).confirmedProjectPath === "/fixture/original", undefined, { timeout: 3000 });
     assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), ["/fixture/original"]);
+    await page.close();
+  }
+
+  {
+    const page = await openFixture();
+    await page.locator("#open-deep-link").click();
+    const linked = await readState(page);
+    assert.equal(linked.projectPath, "/fixture/linked");
+    assert.equal(linked.activeChatId, "linked");
+    assert.equal(linked.confirmedProjectPath, "/fixture/original");
+    assert.deepEqual(await page.evaluate(() => window.__fixtureSelectionCalls), [], "deep-link navigation does not select a backend project");
+    await page.locator("#confirm-deep-link-project").click();
+    await page.waitForFunction(() => window.__fixtureSelectionCalls.includes("/fixture/linked"));
     await page.close();
   }
 

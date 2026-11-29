@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod engine;
+mod deep_link_registration;
 mod models;
 mod platform;
 mod payload;

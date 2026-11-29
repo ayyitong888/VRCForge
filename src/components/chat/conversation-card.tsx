@@ -35,6 +35,8 @@ import { ChatImagePreview } from "./chat-image-preview";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
+import { ChatDeepLink } from "./chat-deep-link";
+import { chatDeepLink } from "../../lib/chat-deep-link";
 import { ComposerToolLabel } from "./composer-tool-label";
 import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection";
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
@@ -669,17 +671,16 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
   return (
     <div className="flex w-full flex-wrap items-center gap-1.5 text-2xs text-muted-foreground/80" data-forwarded-agent-attribution>
       <span>{t("chat.forwardedByAgent")}</span>
-      {sourceChatId && onOpenChatById ? (
-        <button
-          type="button"
+      {sourceChatId ? (
+        <ChatDeepLink chatId={sourceChatId} href={chatDeepLink(sourceChatId)}
           className="inline-flex min-w-0 items-center gap-1 underline-offset-2 hover:text-foreground hover:underline"
           data-app-tooltip={t("chat.openSourceConversation")}
           data-open-conversation={sourceChatId}
-          onClick={() => onOpenChatById(sourceChatId)}
+          onOpenFallback={onOpenChatById ? () => onOpenChatById(sourceChatId) : undefined}
         >
           <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">{title}</span>
-        </button>
+        </ChatDeepLink>
       ) : title ? <span className="truncate">{title}</span> : null}
     </div>
   );
@@ -701,7 +702,8 @@ function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor,
   const files = otherAttachments.filter((attachment) => !isSelectedTextAttachment(attachment));
   return (
     <div className={cn("group flex min-w-0", agentForwarded ? "justify-start" : "justify-end")}
-      data-chat-steering-message={message.id} data-chat-nav-anchor={navigationAnchor} data-forwarded-by-agent={agentForwarded || undefined}>
+      data-chat-steering-message={message.id} data-conversation-item-id={message.id}
+      data-chat-nav-anchor={navigationAnchor} data-forwarded-by-agent={agentForwarded || undefined}>
       <div className={cn("relative flex min-w-0 max-w-[78%] flex-col gap-1.5", agentForwarded ? "items-start" : "items-end")}>
         <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
         {images.length ? <UserImageAttachments messageId={message.id} attachments={images} /> : null}

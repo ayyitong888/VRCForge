@@ -229,7 +229,11 @@ export function ChatWorkspace({
   lookupChatTitle,
   forkedFromChatId,
   forkSourceTitle,
+  forkPointMessageId,
   forkCheckpointId,
+  deepLinkAnchor,
+  onDeepLinkAnchorMissing,
+  onRevealDeepLinkItem,
   onForkItem,
   focusInput = false,
   onCancelReply,
@@ -358,7 +362,11 @@ export function ChatWorkspace({
   lookupChatTitle?: (chatId: string) => string | undefined;
   forkedFromChatId?: string;
   forkSourceTitle?: string;
+  forkPointMessageId?: string;
   forkCheckpointId?: string;
+  deepLinkAnchor?: { chatId: string; messageId: string; sequence: number };
+  onDeepLinkAnchorMissing?: () => void;
+  onRevealDeepLinkItem?: (id: string) => boolean;
   onForkItem?: (itemId: string) => void;
   focusInput?: boolean;
   onCancelReply?: () => void;
@@ -583,6 +591,65 @@ export function ChatWorkspace({
     return { navigationMarkers: markers, steeringAnchorsByOwner };
   }, [conversationItems, conversationRenderScope, steeringProjection.initialUsersByTurnId, steeringProjection.messagesByTurnId, steeringProjection.questionMessages, processRounds]);
   const historyScrollRef = useRef<HTMLDivElement>(null);
+  const [deepLinkHighlight, setDeepLinkHighlight] = useState<{ chatId: string; messageId: string; sequence: number } | null>(null);
+  const deepLinkHighlightTimer = useRef<number | null>(null);
+  const deepLinkHighlightTarget = useRef<HTMLElement | null>(null);
+  const deepLinkHighlightOriginalClass = useRef<string | null>(null);
+  const deepLinkHighlightOriginalData = useRef<string | null>(null);
+  const deepLinkAnchorMissingCallback = useRef(onDeepLinkAnchorMissing);
+  deepLinkAnchorMissingCallback.current = onDeepLinkAnchorMissing;
+  const clearDeepLinkHighlightTarget = () => {
+    if (!deepLinkHighlightTarget.current) return;
+    deepLinkHighlightTarget.current.className = deepLinkHighlightOriginalClass.current || "";
+    if (deepLinkHighlightOriginalData.current === null) delete deepLinkHighlightTarget.current.dataset.deepLinkHighlight;
+    else deepLinkHighlightTarget.current.dataset.deepLinkHighlight = deepLinkHighlightOriginalData.current;
+    deepLinkHighlightTarget.current = null;
+    deepLinkHighlightOriginalClass.current = null;
+    deepLinkHighlightOriginalData.current = null;
+  };
+  useEffect(() => {
+    const anchor = deepLinkAnchor;
+    if (!anchor || anchor.chatId !== sessionHandoffSourceChatId || conversationPending) {
+      setDeepLinkHighlight(null);
+      return;
+    }
+    const target = Array.from(historyScrollRef.current?.querySelectorAll<HTMLElement>("[data-conversation-item-id]") || [])
+      .find((item) => item.dataset.conversationItemId === anchor.messageId);
+    if (!target) {
+      setDeepLinkHighlight(null);
+      deepLinkAnchorMissingCallback.current?.();
+      return;
+    }
+    const revealed = onRevealDeepLinkItem ? onRevealDeepLinkItem(anchor.messageId) : (target.scrollIntoView({ block: "center", behavior: "smooth" }), true);
+    if (!revealed) {
+      setDeepLinkHighlight(null);
+      deepLinkAnchorMissingCallback.current?.();
+      return;
+    }
+    clearDeepLinkHighlightTarget();
+    deepLinkHighlightTarget.current = target;
+    deepLinkHighlightOriginalClass.current = target.className;
+    deepLinkHighlightOriginalData.current = target.dataset.deepLinkHighlight ?? null;
+    target.dataset.deepLinkHighlight = "true";
+    target.classList.add("rounded-md", "ring-2", "ring-accent", "ring-offset-2", "ring-offset-background");
+    setDeepLinkHighlight(anchor);
+    if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
+    deepLinkHighlightTimer.current = window.setTimeout(() => {
+      deepLinkHighlightTimer.current = null;
+      if (deepLinkHighlightTarget.current === target) clearDeepLinkHighlightTarget();
+      setDeepLinkHighlight(current => current?.sequence === anchor.sequence && current.chatId === anchor.chatId ? null : current);
+    }, 1800);
+    return () => {
+      if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
+      deepLinkHighlightTimer.current = null;
+      if (deepLinkHighlightTarget.current === target) clearDeepLinkHighlightTarget();
+    };
+  }, [conversationPending, deepLinkAnchor?.chatId, deepLinkAnchor?.messageId, deepLinkAnchor?.sequence,
+    sessionHandoffSourceChatId, onRevealDeepLinkItem]);
+  useEffect(() => () => {
+    if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
+    clearDeepLinkHighlightTarget();
+  }, []);
   const questionCapturePreviews = (question: AgentQuestion) => readOnlyHistory ? [] : capturePreviewsForQuestion(question, conversationItems);
   const questionResourceImageContext = (question: AgentQuestion) => {
     const capturePreviews = questionCapturePreviews(question);
@@ -801,7 +868,7 @@ export function ChatWorkspace({
   const visibleCompaction = chatCompactionStatusForDisplay(compaction, conversation);
   const hasHistory = conversation.length > 0;
   const forkBoundary = forkedFromChatId ? (
-    <ChatForkBoundary parentId={forkedFromChatId} onOpenParent={onOpenChatById}
+    <ChatForkBoundary parentId={forkedFromChatId} forkPointMessageId={forkPointMessageId} onOpenParent={onOpenChatById}
       parentTitle={lookupChatTitle?.(forkedFromChatId) || forkSourceTitle || forkedFromChatId} />
   ) : null;
   const firstOwnItem = forkBoundary ? conversationItems.findIndex((item) => !item.forkInherited) : -1;
@@ -905,8 +972,11 @@ export function ChatWorkspace({
             const renderKey = conversationItemRenderKey(item, conversationRenderScope, conversationItemKeyOccurrences);
             if (item.type === "handoff_card") {
               return (
-                <div key={renderKey} data-chat-nav-anchor={renderKey} data-fork-inherited={item.forkInherited || undefined}
-                  data-initial-handoff={item.initialHandoff || undefined} {...historyInteraction}>
+                <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+                  data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined} data-fork-inherited={item.forkInherited || undefined}
+                  data-initial-handoff={item.initialHandoff || undefined}
+                  className={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id ? "rounded-md ring-2 ring-accent ring-offset-2 ring-offset-background" : undefined}
+                  {...historyInteraction}>
                 {itemIndex === firstOwnItem ? forkBoundary : null}
                 {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
                 <SessionHandoffCard
@@ -966,10 +1036,11 @@ export function ChatWorkspace({
               : null;
             return (
               <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+                data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined}
                 data-fork-inherited={item.forkInherited || undefined}
                 {...historyInteraction}
                 tabIndex={item.type === "agent" ? -1 : undefined}
-                className={item.type === "agent" ? "rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" : undefined}
+                className={`${item.type === "agent" ? "rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" : ""} ${deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id ? "rounded-md ring-2 ring-accent ring-offset-2 ring-offset-background" : ""}` || undefined}
                 data-chat-task={taskId} data-chat-task-continuation={taskContinuation || undefined}
                 style={taskContinuation ? { marginTop: "0.75rem" } : undefined}>
                 {itemIndex === firstOwnItem ? forkBoundary : null}

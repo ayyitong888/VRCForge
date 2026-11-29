@@ -1094,19 +1094,27 @@ export function useChatSessions({
     updateChat(chatId, (chat) => touchChat({ ...chat, items: [...chat.items, item] }));
   }
 
-  function ensureActiveChat(): string {
-    const existing = chatsRef.current.find((chat) => chat.id === activeChatId);
-    if (existing) {
-      return existing.id;
-    }
-    const id = `chat-${Date.now()}`;
+  function makeDraftChat(id: string, projectPath: string, projectType: ProjectType) {
     const now = new Date().toISOString();
-    markChatsDirty();
-    const created: ChatThread = { id, sessionId: "", title: "", projectPath: activeProjectPath, projectType: activeProjectType || (activeProjectPath ? "unity" : "general"), createdAt: now, updatedAt: now, revision: 0, items: [] };
+    const created: ChatThread = { id, sessionId: "", title: "", projectPath, projectType, createdAt: now, updatedAt: now, revision: 0, items: [] };
     chatsRef.current = [created, ...chatsRef.current];
     setChats(chatsRef.current);
-    setActiveChatId(id);
-    return id;
+    return created;
+  }
+
+  function createLinkedDraft(projectPath: string, projectType: ProjectType) {
+    const draft = makeDraftChat(`chat-${crypto.randomUUID()}`, projectPath, projectType);
+    openChat(draft);
+    return draft.id;
+  }
+
+  function ensureActiveChat(): string {
+    const existing = getChatById(activeChatId);
+    if (existing) return existing.id;
+    markChatsDirty();
+    const draft = makeDraftChat(`chat-${Date.now()}`, activeProjectPath, activeProjectType || (activeProjectPath ? "unity" : "general"));
+    setActiveChatId(draft.id);
+    return draft.id;
   }
 
   function getChatById(chatId: string) {
@@ -1382,6 +1390,7 @@ export function useChatSessions({
     recycleProjectWithChats,
     openChat,
     openPersistedChat,
+    createLinkedDraft,
     selectProject,
   };
 }

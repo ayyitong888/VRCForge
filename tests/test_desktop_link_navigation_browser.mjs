@@ -29,10 +29,16 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", 
     '<span id="note">Local note</span>',
     "[PDF report](file:///D:/project/report.pdf)",
     "[Local chat](vrcforge://chat/fixture-chat)",
+    "[Message anchor](vrcforge://chat/fixture-chat?msg=message-1)",
+    "[New draft](vrcforge://new?project=project-1&prompt=%E4%B8%AD%E6%96%87%20prompt&from=fixture-chat)",
+    "[Fork point](vrcforge://fork/fixture-chat?at=message-1)",
     "[External Codex chat](codex://threads/019f052c-5b66-7ad3-829b-825371654321)",
+    "Invalid duplicate query: vrcforge://fork/fixture-chat?at=message-1&at=another",
+    "Invalid Codex suffix: codex://threads/019f052c-5b66-7ad3-829b-825371654321?run=yes",
+    "Invalid route suffix: vrcforge://newness",
   ].join("\\n\\n");
   initializeI18n().then(() => createRoot(document.getElementById("root")).render(
-    <><AppTooltipLayer /><OpenChatLinkContext.Provider value={id => window.calls.push({ command: "open-local-chat", id })}>
+    <><AppTooltipLayer /><OpenChatLinkContext.Provider value={uri => window.calls.push({ command: "open-local-chat", uri })}>
       <ChatResourceImageContext.Provider value={{ endpoint: location.origin, chatId: "source-chat", projectPath: "D:/project", sessionId: "session", clientTurnId: "turn" }}>
         <ChatMarkdown text={body} />
       </ChatResourceImageContext.Provider>
@@ -92,12 +98,23 @@ try {
   assert.deepEqual(await page.evaluate(() => window.calls), [], "a synthetic click cannot open the external browser");
   for (const options of [{}, { button: "middle" }, { modifiers: ["Control"] }]) await link.click(options);
   await page.getByRole("link", { name: "Local chat" }).click({ button: "middle" });
+  await page.getByRole("link", { name: "Message anchor" }).click();
+  await page.getByRole("link", { name: "New draft" }).click();
+  await page.getByRole("link", { name: "Fork point" }).click();
   await page.getByRole("link", { name: "External Codex chat" }).click();
   await page.getByRole("link", { name: "PDF report" }).click();
   assert.equal(await page.getByRole("link", { name: "Relative file" }).count(), 0);
+  assert.equal(await page.locator('a[href^="vrcforge://fork/fixture-chat?at=message-1&at="]').count(), 0);
+  assert.equal(await page.locator('a[href="codex://threads/019f052c-5b66-7ad3-829b-825371654321?run=yes"]').count(), 0);
+  assert.equal(await page.locator('a[href="vrcforge://newness"]').count(), 0);
   assert.deepEqual(await page.evaluate(() => window.calls), [
     ...Array.from({ length: 3 }, () => ({ command: "open_chat_web_link", payload: { url: origin + "/reference" } })),
-    { command: "open-local-chat", id: "fixture-chat" },
+    ...[
+      "vrcforge://chat/fixture-chat",
+      "vrcforge://chat/fixture-chat?msg=message-1",
+      "vrcforge://new?project=project-1&prompt=%E4%B8%AD%E6%96%87%20prompt&from=fixture-chat",
+      "vrcforge://fork/fixture-chat?at=message-1",
+    ].map(uri => ({ command: "open-local-chat", uri })),
     { command: "open_codex_chat_url", payload: { url: "codex://threads/019f052c-5b66-7ad3-829b-825371654321" } },
     { command: "open_chat_file", payload: { request: {
       path: "D:/project/report.pdf", chatId: "source-chat", projectPath: "D:/project", sessionId: "session", clientTurnId: "turn",

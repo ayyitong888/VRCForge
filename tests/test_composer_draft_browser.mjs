@@ -9,7 +9,7 @@ const app = readFileSync("src/App.tsx", "utf8");
 const handoffStart = app.indexOf("  function openNewConversationWithHandoff()");
 const handoff = app.slice(handoffStart, app.indexOf("  async function compactChat()", handoffStart));
 const submit = app.slice(app.indexOf("  async function submitMessage("), app.indexOf("  function stopInteractiveActivity("));
-assert.match(app, /useComposerDraft\(\s*activeChatId,\s*activeProjectPath,\s*!activeChat \|\| !isUnstartedChat\(activeChat\),/);
+assert.match(app, /useComposerDraft\(\s*activeChatId,\s*activeProjectPath,\s*activeChatId === linkedDraftChatId \|\| !activeChat \|\| !isUnstartedChat\(activeChat\),/);
 
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
@@ -41,6 +41,7 @@ function Fixture() {
   window.handoff = openNewConversationWithHandoff;
   const activeChatPending = false, chatAvailable = true;
   const attachmentLoadsRef = useRef(0), setError = ()=>{}, setChatRunError = ()=>{};
+  const setNavigationOnlyChatId = ()=>{};
   const validateMessageAttachmentCounts = () => true;
   const inputPrediction = { dismiss: () => 0 }, inputPredictionEnabled = false;
   const loadChat = async (id) => getChatById(id);

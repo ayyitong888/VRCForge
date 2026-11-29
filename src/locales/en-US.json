@@ -1055,6 +1055,8 @@
     "copied": "Copied",
     "copiedChatLink": "Chat link copied",
     "linkTargetMissing": "Chat not found.",
+    "linkAnchorMissing": "Chat opened. The linked message could not be found.",
+    "linkProjectUnavailable": "The linked project is unregistered or unavailable. Opened a draft without a project.",
     "externalLinkOpenFailed": "Could not open this Codex chat.",
     "webLinkOpenFailed": "Could not open this link.",
     "copyNoText": "There is no message text to copy.",

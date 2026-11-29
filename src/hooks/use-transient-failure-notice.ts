@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export const TRANSIENT_FAILURE_NOTICE_MS = 3_000;
 
-export type TransientFailureKind = "vision" | "upload" | "send" | "copy";
-export type TransientNoticeTone = "success" | "error";
+export type TransientFailureKind = "vision" | "upload" | "send" | "copy" | "deepLink";
+export type TransientNoticeTone = "success" | "error" | "warning";
 
 export type TransientFailureNotice = {
   id: number;

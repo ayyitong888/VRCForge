@@ -85,6 +85,10 @@ ${text}` : draft.input || text;
     update(target, { ...draft, input, attachments: [...new Set([...draft.attachments, ...attachments])] });
   }
 
+  function seedLinkedConversationDraft(chatId: string, text: string) {
+    update(chatScope(chatId), { input: text, attachments: [] });
+  }
+
   function setInput(value: SetStateAction<string>) {
     const draft = read(scope);
     const input = typeof value === "function" ? value(draft.input) : value;
@@ -181,5 +185,6 @@ ${text}` : draft.input || text;
     };
   }
 
-  return { ...draft, setInput, setAttachments, seedNewConversationDraft, reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
+  return { ...draft, setInput, setAttachments, seedNewConversationDraft, seedLinkedConversationDraft,
+    reserveAttachmentAppend, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission };
 }

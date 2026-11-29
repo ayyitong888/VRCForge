@@ -4,26 +4,25 @@ import { useTranslation } from "react-i18next";
 import type { AgentRuntimeRun } from "../../lib/api";
 import { fetchCheckpoints } from "../../lib/api/checkpoints";
 import { chatDeepLink } from "../../lib/chat-deep-link";
+import { ChatDeepLink } from "./chat-deep-link";
 import { normalizeProjectPathKey } from "../../lib/project-path";
 
-export function ChatForkBoundary({ parentId, parentTitle, onOpenParent }: {
+export function ChatForkBoundary({ parentId, parentTitle, forkPointMessageId, onOpenParent }: {
   parentId: string;
   parentTitle: string;
+  forkPointMessageId?: string;
   onOpenParent?: (id: string) => void;
 }) {
   const { t } = useTranslation();
   return (
     <div className="flex items-center gap-3 py-1 text-xs text-muted-foreground" data-chat-fork-boundary>
       <span className="h-px flex-1 bg-border" aria-hidden="true" />
-      <a className="inline-flex max-w-[80%] items-center gap-1.5 hover:text-foreground hover:underline"
-        href={chatDeepLink(parentId)}
-        onClick={onOpenParent ? (event) => {
-          event.preventDefault();
-          onOpenParent(parentId);
-        } : undefined}>
+      <ChatDeepLink chatId={parentId} href={chatDeepLink(parentId, forkPointMessageId)}
+        onOpenFallback={onOpenParent ? () => onOpenParent(parentId) : undefined}
+        className="inline-flex max-w-[80%] items-center gap-1.5 hover:text-foreground hover:underline">
         <GitFork aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">{t("chat.forkFromTitle", { title: parentTitle })}</span>
-      </a>
+      </ChatDeepLink>
       <span className="h-px flex-1 bg-border" aria-hidden="true" />
     </div>
   );

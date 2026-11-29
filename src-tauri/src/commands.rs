@@ -1646,6 +1646,60 @@ mod bootstrap_transport_tests {
     }
 
     #[test]
+    fn desktop_deep_link_queries_keep_encoded_unicode_and_delimiters() {
+        let cases = [
+            (
+                "vrcforge://chat/chat%20id?msg=%E6%B6%88%E6%81%AF%20%E4%B8%80%26k%3Dv",
+                "chat",
+                "chat%20id",
+                "msg",
+                "消息 一&k=v",
+            ),
+            (
+                "vrcforge://new?project=C%3A%5CProgram%20Files%5CAvatar&prompt=%E8%AF%B7%20%E6%AF%94%E8%BE%83%20A%26B&from=parent-chat",
+                "new",
+                "",
+                "prompt",
+                "请 比较 A&B",
+            ),
+            (
+                "vrcforge://fork/parent-chat?at=%E5%8E%86%E5%8F%B2%20%E6%B6%88%E6%81%AF%26%E4%B8%80",
+                "fork",
+                "parent-chat",
+                "at",
+                "历史 消息&一",
+            ),
+        ];
+
+        for (raw, expected_host, expected_path, key, expected_value) in cases {
+            let url = tauri::Url::parse(raw).expect("registered deep link parses");
+            assert_eq!(url.scheme(), "vrcforge");
+            assert_eq!(url.host_str(), Some(expected_host));
+            assert_eq!(url.path().trim_start_matches('/'), expected_path);
+            assert_eq!(
+                url.query_pairs().find(|(name, _)| name == key).map(|(_, value)| value.into_owned()),
+                Some(expected_value.to_string()),
+            );
+        }
+
+        let raw_space = tauri::Url::parse("vrcforge://new?prompt=two words")
+            .expect("URL parser safely escapes query whitespace");
+        assert_eq!(
+            raw_space.query_pairs().find(|(name, _)| name == "prompt").unwrap().1,
+            "two words",
+        );
+    }
+
+    #[test]
+    fn deep_link_registration_quotes_the_executable_and_entire_uri_argument() {
+        let installer = include_str!("../../installer/VRCForge_DeepLink.nsh");
+        assert!(installer.lines().any(|line| {
+            line.trim()
+                == r#"!define VRCFORGE_DEEP_LINK_COMMAND "$\"$INSTDIR\VRCForge.exe$\" $\"%1$\"""#
+        }));
+    }
+
+    #[test]
     fn chat_web_links_accept_only_web_and_explicit_contact_protocols() {
         for url in [
             "https://example.com/docs?q=1#section",

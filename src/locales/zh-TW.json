@@ -1048,6 +1048,8 @@
     "copied": "已複製",
     "copiedChatLink": "已複製對話連結",
     "linkTargetMissing": "找不到此對話。",
+    "linkAnchorMissing": "已開啟對話，但找不到連結中的訊息。",
+    "linkProjectUnavailable": "連結中的專案未登記或無法使用，已開啟無專案草稿。",
     "externalLinkOpenFailed": "無法開啟這個 Codex 對話連結。",
     "webLinkOpenFailed": "無法開啟這個連結。",
     "copyNoText": "沒有可複製的訊息文字。",

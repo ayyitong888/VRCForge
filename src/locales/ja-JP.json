@@ -1048,6 +1048,8 @@
     "copied": "コピーしました",
     "copiedChatLink": "チャットのリンクをコピーしました",
     "linkTargetMissing": "チャットが見つかりません。",
+    "linkAnchorMissing": "チャットを開きましたが、リンク先のメッセージが見つかりません。",
+    "linkProjectUnavailable": "リンク先のプロジェクトは未登録か利用できないため、プロジェクトなしの下書きを開きました。",
     "externalLinkOpenFailed": "Codex のチャットを開けませんでした。",
     "webLinkOpenFailed": "このリンクを開けませんでした。",
     "copyNoText": "コピーできるメッセージテキストがありません。",

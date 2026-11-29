@@ -9,6 +9,7 @@ type UseDashboardProjectSelectionParams = {
   projectPath: string;
   projectType: "general" | "unity";
   activeChatId: string;
+  navigationOnly?: boolean;
   confirmedProjectPath: string;
   onConfirmedProjectPath?: (projectPath: string) => void;
   setBootstrap: Dispatch<SetStateAction<AppBootstrap | null>>;
@@ -21,6 +22,7 @@ export function useDashboardProjectSelection({
   projectPath,
   projectType,
   activeChatId,
+  navigationOnly = false,
   confirmedProjectPath,
   onConfirmedProjectPath,
   setBootstrap,
@@ -37,6 +39,11 @@ export function useDashboardProjectSelection({
   onConfirmedProjectPathRef.current = onConfirmedProjectPath;
 
   useEffect(() => {
+    if (navigationOnly) {
+      pendingUserSelectionPathRef.current = null;
+      selectionSequenceRef.current += 1;
+      return;
+    }
     const normalizedProjectPath = normalizeProjectPathKey(projectPath);
     const normalizedConfirmedProjectPath = normalizeProjectPathKey(confirmedProjectPath);
     const previousWorkspace = previousWorkspaceRef.current;
@@ -144,5 +151,5 @@ export function useDashboardProjectSelection({
     return () => {
       active = false;
     };
-  }, [activeChatId, confirmedProjectPath, endpoint, projectPath, projectType, runtimeConnected, setBootstrap, setError]);
+  }, [activeChatId, confirmedProjectPath, endpoint, navigationOnly, projectPath, projectType, runtimeConnected, setBootstrap, setError]);
 }

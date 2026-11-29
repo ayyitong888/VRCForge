@@ -59,6 +59,7 @@ use windows::{
     },
 };
 use winreg::{enums::*, RegKey, RegValue};
+use crate::deep_link_registration::{deep_link_command, should_register_deep_link, DEEP_LINK_KEY};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\VRCForge";
 const USER_KEY: &str = r"Software\VRCForge";
@@ -547,6 +548,35 @@ pub fn register_install(user: &UserContext, directory: &Path, version: &str, siz
         create_shortcut(&group.join("Uninstall VRCForge.lnk"), &directory.join("Uninstall.exe"), "--uninstall", directory)?;
     }
     register_vsk(directory)?;
+    register_deep_link(directory)?;
+    Ok(())
+}
+
+fn register_deep_link(directory: &Path) -> Result<(), String> {
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let root_exists = match machine.open_subkey_with_flags(DEEP_LINK_KEY, KEY_QUERY_VALUE | KEY_WOW64_64KEY) {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("Could not inspect the VRCForge URL protocol registration: {error}")),
+    };
+    let command_path = format!(r"{DEEP_LINK_KEY}\shell\open\command");
+    let existing_command = read_default_value(&machine, &command_path)?;
+    let expected = deep_link_command(directory);
+    if should_register_deep_link(root_exists, existing_command.as_deref(), &expected) {
+        for (path, value) in [
+            (DEEP_LINK_KEY.to_owned(), "URL:VRCForge".to_owned()),
+            (format!(r"{DEEP_LINK_KEY}\DefaultIcon"), format!("\"{}\",0", directory.join("VRCForge.exe").display())),
+            (command_path, expected),
+        ] {
+            let (key, _) = machine.create_subkey_with_flags(&path, KEY_SET_VALUE | KEY_WOW64_64KEY)
+                .map_err(|error| format!("Could not open VRCForge URL protocol key '{path}' for setting its value: {error}"))?;
+            key.set_value("", &value).map_err(|error| format!("Could not write VRCForge URL protocol key '{path}': {error}"))?;
+            if path == DEEP_LINK_KEY {
+                key.set_value("URL Protocol", &"").map_err(|error| format!("Could not mark VRCForge as a URL protocol: {error}"))?;
+            }
+        }
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); }
+    }
     Ok(())
 }
 
@@ -634,6 +664,10 @@ pub fn remove_registration(user: &UserContext, directory: &Path) -> Result<(), S
         // Keep the owning command until both extension values are removed,
         // so an interrupted association cleanup remains retryable.
         delete_key_if_present(&machine, &format!(r"Software\Classes\{VSK_PROGID}"))?;
+    }
+    let deep_link_command_path = format!(r"{DEEP_LINK_KEY}\shell\open\command");
+    if read_default_value(&machine, &deep_link_command_path)?.as_deref() == Some(deep_link_command(directory).as_str()) {
+        delete_key_if_present(&machine, DEEP_LINK_KEY)?;
     }
     let users = RegKey::predef(HKEY_USERS);
     delete_key_if_present(&users, &format!(r"{}\Software\Classes\AppUserModelId\app.vrcforge.agentic", user.sid))?;
@@ -780,6 +814,7 @@ pub fn snapshot_registration(user: &UserContext, directory: &Path) -> Result<Reg
         (true, UNINSTALL_KEY.to_owned()),
         (true, format!(r"Software\Classes\{VSK_PROGID}")),
         (true, r"Software\Classes\.vsk".to_owned()),
+        (true, DEEP_LINK_KEY.to_owned()),
         (false, format!(r"{}\{USER_KEY}", user.sid)),
         (false, format!(r"{}\Software\Classes\AppUserModelId\app.vrcforge.agentic", user.sid)),
     ];

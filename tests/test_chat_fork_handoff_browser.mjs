@@ -54,8 +54,9 @@ import { ChatWorkspace } from "./src/components/chat/chat-workspace";
 import { SidebarMenus } from "./src/components/sidebar/sidebar-menus";
 import { useChatSessions } from "./src/hooks/use-chat-sessions";
 import { useComposerDraft } from "./src/hooks/use-composer-draft";
+import { useConversationScroll } from "./src/hooks/use-conversation-scroll";
 import { forkSession } from "./src/lib/api/session-handoff";
-import { chatIdFromDeepLink } from "./src/lib/chat-deep-link";
+import { OpenChatLinkContext, parseVrcforgeDeepLink } from "./src/lib/chat-deep-link";
 import { initializeI18n } from "./src/i18n";
 const noop = () => {};
 const ownedProjects = [${JSON.stringify(project)}, ${JSON.stringify(otherProject)}];
@@ -66,6 +67,9 @@ function Fixture() {
   const [chatMenu, setChatMenu] = useState(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [error, setError] = useState("");
+  const [deepLinkAnchor, setDeepLinkAnchor] = useState(null);
+  const [missingAnchorNotices, setMissingAnchorNotices] = useState(0);
+  const anchorSequence = useRef(0);
   const conversationEndRef = useRef(null);
   const sessions = useChatSessions({
     endpoint: location.origin, activeView: "chat", runtimeConnected: true, projectPrefsReady: true,
@@ -74,26 +78,36 @@ function Fixture() {
     initialChatState: initial,
   });
   const chat = sessions.displayChat;
+  const conversationScroll = useConversationScroll({ chatKey: chat?.id || "", endRef: conversationEndRef });
   const draft = useComposerDraft(sessions.activeChatId, projectPath, true, "", chat?.forkDraft);
   const openCreated = async (id) => {
     const ok = await sessions.openPersistedChat(id);
     if (!ok) throw Error("created chat missing");
     sessionStorage.setItem("selected", id);
   };
-  const openLink = (id) => {
-    const chatId = chatIdFromDeepLink("vrcforge://chat/" + id);
+  const openLink = (uri) => {
+    const link = parseVrcforgeDeepLink(uri);
+    if (link?.kind !== "chat") return;
+    const chatId = link.chatId;
     const entry = sessions.sidebarChats.find((row) => row.id === chatId);
-    if (entry) { sessions.openChat(entry); sessionStorage.setItem("selected", entry.id); }
+    if (entry) {
+      sessions.openChat(entry);
+      sessionStorage.setItem("selected", entry.id);
+      if (link.messageId !== undefined) setDeepLinkAnchor({ chatId, messageId: link.messageId, sequence: ++anchorSequence.current });
+    }
   };
   const fork = async (sourceChatId, messageId) => {
     await sessions.persistChatsNow();
     const response = await forkSession(location.origin, { sourceChatId, messageId });
     await openCreated(response.chatId);
   };
-  return <>
+  return <OpenChatLinkContext.Provider value={openLink}>
     <output id="current-chat">{chat?.id || ""}</output>
     <output id="current-project">{projectPath}</output>
     <output id="storage-error">{error}</output>
+    <output id="missing-anchor-notices">{missingAnchorNotices}</output>
+    <button onClick={() => setDeepLinkAnchor({ chatId: chat?.id, messageId: "a2", sequence: ++anchorSequence.current })}>Anchor latest message</button>
+    <button onClick={() => setDeepLinkAnchor({ chatId: chat?.id, messageId: "missing-message", sequence: ++anchorSequence.current })}>Anchor missing message</button>
     <button onClick={() => setChatMenu({ chatId: sessions.activeChatId, x: 15, y: 20 })}>Options</button>
     <button onClick={() => setHandoffOpen(true)}>Open handoff</button>
     <SidebarMenus
@@ -110,13 +124,15 @@ function Fixture() {
       projects={[]} onBindProject={noop} conversation={chat?.items || []} queued={[]}
       resourceImageEndpoint={location.origin} resourceProjectPath={chat?.projectPath}
       resourceChatId={chat?.id} runtimeSessionId={chat?.sessionId}
-      forkedFromChatId={chat?.forkedFromChatId} forkSourceTitle={chat?.forkSourceTitle} forkCheckpointId={chat?.forkCheckpointId}
+      forkedFromChatId={chat?.forkedFromChatId} forkSourceTitle={chat?.forkSourceTitle} forkPointMessageId={chat?.forkPointMessageId} forkCheckpointId={chat?.forkCheckpointId}
+      deepLinkAnchor={deepLinkAnchor} onDeepLinkAnchorMissing={() => setMissingAnchorNotices((count) => count + 1)}
+      onRevealDeepLinkItem={conversationScroll.revealItem}
       onForkItem={(id) => void fork(chat.id, id)} onOpenChatById={openLink}
       lookupChatTitle={(id) => sessions.sidebarChats.find((chat) => chat.id === id)?.title}
       agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
       onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
       onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
-      conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
+      conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={conversationScroll.onScroll}
       showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
       approvalActions={{}} latestRetryableItemId="a1" latestEditableUserItemId="u1"
       editingItemId="" editingText="" editingAttachments={[]} onEditItemChangeText={noop}
@@ -130,7 +146,7 @@ function Fixture() {
       onHandoffCreated={(id) => { setHandoffOpen(false); void openCreated(id); }}
       handoffSendOpen={handoffOpen} onHandoffSendOpenChange={setHandoffOpen}
     />
-  </>;
+  </OpenChatLinkContext.Provider>;
 }
 void initializeI18n().then(async (i18n) => {
   await i18n.changeLanguage("en-US");
@@ -249,12 +265,24 @@ try {
   assert.deepEqual(requests.at(-1), { sourceChatId: parentId });
   assert.equal(await page.locator("[data-fork-inherited]").count(), 4);
   assert.equal(await row("a2").innerText().then((text) => text.includes("Latest complete assistant answer.")), true);
-  assert.equal(await parentLink.getAttribute("href"), `vrcforge://chat/${parentId}`);
+  assert.equal(await parentLink.getAttribute("href"), `vrcforge://chat/${parentId}?msg=a2`);
   assert.equal(await row("a2").evaluate((node) => node.nextElementSibling?.hasAttribute("data-chat-fork-boundary")), true);
   await page.locator("[data-fork-checkpoint-change]").waitFor();
   assert.equal(await page.locator("[data-fork-checkpoint-change]").evaluate((node) => node.closest("[data-chat-history-scroll]") === null), true);
   await parentLink.click();
   await waitChat(parentId);
+  await page.waitForFunction(() => document.querySelector('[data-conversation-item-id="a2"]')?.getAttribute("data-deep-link-highlight") === "true",
+    null, { timeout: 6500 });
+  const history = page.locator("[data-chat-history-scroll]");
+  await history.evaluate((node) => { node.style.height = "190px"; node.style.maxHeight = "190px"; node.style.overflowY = "auto"; node.scrollTop = 0; node.dispatchEvent(new Event("scroll")); });
+  await page.getByRole("button", { name: "Anchor latest message" }).click();
+  await page.waitForFunction(() => document.querySelector('[data-conversation-item-id="a2"]')?.getAttribute("data-deep-link-highlight") === "true");
+  assert.ok(await history.evaluate((node) => node.scrollTop > 0), "deep-link anchor scrolls the target into view");
+  await page.waitForFunction(() => document.querySelector('[data-conversation-item-id="a2"]')?.getAttribute("data-deep-link-highlight") !== "true");
+  await page.getByRole("button", { name: "Anchor missing message" }).click();
+  await page.waitForFunction(() => document.querySelector("#missing-anchor-notices")?.textContent === "1");
+  assert.equal(await page.locator("[data-chat-history-scroll] [data-deep-link-highlight='true']").count(), 0,
+    "a missing anchor reports separately without highlighting or replacing chat content");
 
   checkpoints = [];
   await row("a1").getByRole("button", { name: "Fork from this message" }).click();
