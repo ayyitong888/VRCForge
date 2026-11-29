@@ -21,7 +21,7 @@ from agent_native_handoff_blocks import (
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
-from agent_runtime_input import RuntimeInputSource, classify_history, classify_steer
+from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_history, classify_steer
 from agent_user_path_context import confirmed_human_indices, human_indices, human_user_projection, missing_human_history
 from agent_scan_result_policy import (
     SCAN_RESULT_CONTINUATION_POLICY, SCAN_RESULT_CONTINUATION_POLICY_V2,
@@ -1200,7 +1200,7 @@ class AgentRuntimeSessionState:
                 text = item.get("text")
                 if not isinstance(text, str) or not text.strip():
                     continue
-                role = item.get("role")
+                role = canonical_history_role(item)
                 if role == "user":
                     history_humans.append(len(history_messages))
                     history_messages.append(_historical_native_user(item))
@@ -1997,12 +1997,10 @@ class AgentRuntimeSessionState:
                 return 0
             turns: list[dict[str, Any]] = []
             for index, entry in enumerate(history):
-                text = str(entry.get("text") or entry.get("message") or "").strip()
-                if not text:
+                text = str(entry.get("text") or entry.get("message") or "")
+                if not text.strip():
                     continue
-                role = str(entry.get("role") or "user").strip().lower()
-                if role not in ("user", "agent", "runtime"):
-                    role = "user"
+                role = canonical_history_role(entry) or "runtime"
                 turns.append(
                     {
                         "id": f"restored_{index:04d}",

@@ -44,7 +44,7 @@ function Fixture() {
   const validateMessageAttachmentCounts = () => true;
   const inputPrediction = { dismiss: () => 0 }, inputPredictionEnabled = false;
   const loadChat = async (id) => getChatById(id);
-  const sessionHandoff = {consume: async()=>({context:null})};
+  const sessionHandoff = {consume: async()=>({context:{promptPrefix:"HARNESS HANDOFF TEST DATA"}})};
   const resolveContextLimit = ()=>({known:false}), providerSnapshot = {}, currentModelInfo = null, apiConfig = null;
   function ensureActiveChat() {
     if (activeChatId) return activeChatId;
@@ -111,6 +111,8 @@ try {
   assert.equal(await page.locator("#attachments").textContent(), "a");
   await page.evaluate(()=>window.submit());
   await expectDraft("");
+  await page.waitForFunction(()=>window.lastTurn);
+  assert.equal(await page.evaluate(()=>window.lastTurn.text), "A 继续改模", "handoff data does not enter the submitted composer text");
   await page.evaluate(()=>window.select("b"));
   await expectDraft("B 的输入");
   await page.close();

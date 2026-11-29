@@ -435,7 +435,7 @@ export function ChatWorkspace({
   const historyQuestions = useChatQuestionSources(conversation, projectedAgentQuestions, resourceImageEndpoint,
     runtimeSessionId, resourceProjectPath);
   const steeringProjection = projectConversationSteeringMessages(mergeConversationTimelineItems(conversation.filter(
-    (item) => item.type !== "user" || !(item.composerQueued || (
+    (item) => item.type !== "user" || item.id === editingItemId || !(item.composerQueued || (
       item.queuedFrom && (item.queueStatus === "queued" || item.queueStatus === "waiting_for_resources"
         || item.queueStatus === "paused" || item.queueStatus === "cancelled")
     )),

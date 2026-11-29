@@ -105,13 +105,13 @@ def test_restore_append_bootstrap_and_clear_preserve_session_contract() -> None:
                 "createdAt": "before",
                 "restored": True,
                 "role": "user",
-                "message": "first",
+                "message": " first ",
             },
             {
                 "id": "restored_0001",
                 "createdAt": "now",
                 "restored": True,
-                "role": "user",
+                "role": "runtime",
                 "message": "second",
             },
         ],
@@ -712,7 +712,7 @@ def test_native_first_turn_hydrates_visible_history_once_and_tracks_active_bound
     history = [
         {"role": "user", "text": "earlier question", "createdAt": "old"},
         {"role": "system", "text": "display metadata only"},
-        {"role": "agent", "text": "earlier answer", "metadata": {"compact": True}},
+        {"role": "assistant", "text": "  earlier answer\r\n", "metadata": {"compact": True}},
         {"role": "agent", "text": "   ", "metadata": {"displayOnly": True}},
     ]
     first = state.begin_native_turn(
@@ -721,7 +721,7 @@ def test_native_first_turn_hydrates_visible_history_once_and_tracks_active_bound
     assert first["activeTurnStart"] == 2
     assert first["messages"] == [
         {"role": "user", "content": "earlier question"},
-        {"role": "assistant", "content": "earlier answer"},
+        {"role": "assistant", "content": "  earlier answer\r\n"},
         {"role": "user", "content": "current question"},
     ]
     assert state.begin_native_turn(

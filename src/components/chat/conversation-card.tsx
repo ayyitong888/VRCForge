@@ -223,6 +223,8 @@ export function ConversationCard({
     );
   }
   if (item.type === "user") {
+    const sourceChatId = userMessageAuthor ? undefined : agentRelaySource(item);
+    const agentForwarded = sourceChatId !== undefined;
     const attachments = restoredAttachments;
     const displayedText = editing ? editingText : item.text;
     const draftAttachments = editing ? editingAttachments || attachments : attachments;
@@ -250,8 +252,9 @@ export function ConversationCard({
 
     if (hasEditingState) {
       return (
-        <div className="group flex min-w-0 justify-end">
-          <div className="relative flex min-w-0 w-full max-w-[78%] flex-col items-end gap-1.5">
+        <div className={cn("group flex min-w-0", agentForwarded ? "justify-start" : "justify-end")}>
+          <div className={cn("relative flex min-w-0 w-full max-w-[78%] flex-col gap-1.5", agentForwarded ? "items-start" : "items-end")}>
+            <AgentRelayAttribution sourceChatId={sourceChatId} lookupChatTitle={lookupChatTitle} onOpenChatById={onOpenChatById} />
             <textarea
               value={displayedText}
               onChange={(event) => onEditTextChange?.(event.target.value)}
@@ -295,7 +298,7 @@ export function ConversationCard({
                 />
               </div>
             ) : null}
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2 pt-1">
               {deliveryMetadata}
               {editSaveDisabledReason ? <span role="status" className="text-xs text-muted-foreground">{editSaveDisabledReason}</span> : null}
               <Button
@@ -321,8 +324,6 @@ export function ConversationCard({
       );
     }
 
-    const sourceChatId = userMessageAuthor ? undefined : agentRelaySource(item);
-    const agentForwarded = sourceChatId !== undefined;
     const humanUser = !userMessageAuthor && !agentForwarded;
     const text = userMessageAuthor ? item.text : displayedUserMessageText(item);
     return (

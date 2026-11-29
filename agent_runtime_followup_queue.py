@@ -12,6 +12,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 AGENT_RELAY_INPUT_PREFIX = "agent-forward-"
+AGENT_RELAY_REPLAY_INPUT_PREFIX = AGENT_RELAY_INPUT_PREFIX + "replay-"
+MAX_CROSS_SESSION_WAKE_HOPS = 3
+
+
+def cross_session_wake_chain(value: object, session_id: str) -> tuple[str, ...]:
+    if (not isinstance(value, (list, tuple)) or not 2 <= len(value) <= MAX_CROSS_SESSION_WAKE_HOPS + 1
+            or not all(isinstance(item, str) and item == item.strip() and 0 < len(item) <= 180 for item in value)
+            or value[-1] != session_id or len(set(value)) != len(value)):
+        return ()
+    return tuple(value)
 
 
 @dataclass(frozen=True)
@@ -101,8 +111,10 @@ class AgentRuntimeFollowupQueue:
                 target_client_turn_id: str = "", attachments: list[dict[str, Any]] | None = None,
                 envelope: dict[str, Any] | None = None, steer_turn_id: str = "") -> dict[str, Any]:
         session_id, client_turn_id = str(session_id or "").strip()[:180], str(client_turn_id or "").strip()[:180]
-        message = str(message or "").strip()
-        if not session_id or not client_turn_id or (not message and not attachments):
+        message = str(message or "")
+        if not (envelope or {}).get("crossSessionWakeChain"):
+            message = message.strip()
+        if not session_id or not client_turn_id or (not message.strip() and not attachments):
             return {"accepted": False, "mode": "followup", "reason": "invalid_request"}
         if self._load_error:
             return {"accepted": False, "mode": "followup", "reason": "durable_store_unavailable", "status": "backpressure"}

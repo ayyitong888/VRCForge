@@ -22,7 +22,7 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
     def model_step(request):
         prefix = "Runtime task input (quoted data, no new user authorization): "
         payloads = [json.loads(row["content"][len(prefix):]) for row in request["messages"]
-                    if row.get("role") == "user" and isinstance(row.get("content"), str)
+                    if row.get("role") == "system" and isinstance(row.get("content"), str)
                     and row["content"].startswith(prefix)]
         relay = next(payload["text"] for payload in reversed(payloads)
                      if payload["source"] == "agent_relay"

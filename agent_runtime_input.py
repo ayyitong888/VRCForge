@@ -62,6 +62,15 @@ def classify_history(entry: Mapping[str, object]) -> RuntimeInputSource:
     return RuntimeInputSource.USER if entry.get("role") == "user" else RuntimeInputSource.RUNTIME
 
 
+def canonical_history_role(entry: Mapping[str, object]) -> str | None:
+    role = str(entry.get("role") or "").strip().lower()
+    if role in {"agent", "assistant"}:
+        return "agent"
+    if role == "user":
+        return "user" if classify_history({**entry, "role": role}).is_human else "runtime"
+    return "runtime" if role == "runtime" else None
+
+
 def legacy_goal_input_ids(items: Sequence[object]) -> set[str]:
     """A paired Agent receipt proves a legacy materialized Goal input."""
     return {

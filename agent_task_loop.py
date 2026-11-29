@@ -41,6 +41,7 @@ from core_upgrade_readiness import core_action_binding, ready_process_binding
 from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
+from agent_runtime_followup_queue import cross_session_wake_chain
 from checkpoint_user_policy import (
     checkpoint_skip_authority_for_context,
     checkpoint_skip_authority_from_policy,
@@ -1109,6 +1110,8 @@ def approval_task_context(
             context["_nativeAdmittedToolNames"] = copy.deepcopy(native_names)
     if seed.get("_attachmentInspectionAllowed") is True:
         context["_attachmentInspectionAllowed"] = True
+    if chain := cross_session_wake_chain(seed.get("_crossSessionWakeChain"), context["sessionId"]):
+        context["_crossSessionWakeChain"] = list(chain)
     return context
 
 

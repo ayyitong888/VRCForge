@@ -96,6 +96,8 @@ class Harness:
                 "projectRoot": params["projectRoot"],
                 "status": "pending",
             }
+            if "crossSessionWakeChain" in params:
+                entry["crossSessionWakeChain"] = copy.deepcopy(params["crossSessionWakeChain"])
             self.queue.append(entry)
             return {"accepted": True, "queueId": entry["queueId"], "sequence": entry["sequence"]}
 
@@ -315,7 +317,7 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         self.assertTrue(harness.assert_forward_only)
         self.assertEqual(params["maxAgenticTurns"], 8)
         self.assertEqual(params["projectRoot"], "C:/FixtureProjects/Project")
-        self.assertEqual(params["history"][0], {"role": "assistant", "text": "Earlier reply."})
+        self.assertEqual(params["history"][0], {"role": "agent", "text": "Earlier reply."})
         self.assertIn("Keep this note", params["history"][1]["text"])
         self.assertIn("Inspect this project now.", params["message"])
         persisted = harness.chats["offscreen"]["items"]
@@ -336,6 +338,142 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
         self.assertTrue(harness.queue[0]["planMode"])
         self.assertEqual(service.process_pending(), 1)
         self.assertTrue(harness.dispatched[0]["planMode"])
+
+    def test_background_wake_reconstructs_exact_unpaged_history(self):
+        harness = Harness()
+        original_user = "  Original user instruction:\n" + "好" * 9_000 + "\n"
+        original_reply = "  Original assistant reply:\n" + "答" * 9_001 + "\n\n"
+        harness.chats["offscreen"]["items"] = [
+            {"id": "old-user", "type": "user", "text": original_user},
+            {"id": "old-agent", "type": "agent", "response": {
+                "plan": {"publicMessages": [{"id": "old-final", "phase": "final_answer", "text": original_reply}]},
+            }},
+            {"id": "private", "type": "tool_result", "text": "Private Harness receipt"},
+        ]
+        service = harness.service()
+        service.followup_task({**trusted_context(), "chatId": "offscreen", "message": "Inspect the full history."})
+        self.assertEqual(service.process_pending(), 1)
+        history = harness.dispatched[0]["history"]
+        self.assertEqual([(row["role"], row["text"]) for row in history[:2]], [
+            ("user", original_user), ("agent", original_reply),
+        ])
+        self.assertNotIn("Private Harness receipt", str(history))
+        page = service.read_conversation({**trusted_context(), "chatId": "offscreen", "offset": 1, "limit": 1})
+        self.assertEqual(page["messages"][0]["role"], "assistant")
+        self.assertTrue(page["messages"][0]["truncated"])
+        rest = service.read_conversation({**trusted_context(), **page["messages"][0]["nextTextRequest"]})
+        self.assertEqual(page["messages"][0]["text"] + rest["messages"][0]["text"], original_reply)
+
+    def test_failed_followup_keeps_published_model_body_separate(self):
+        harness = Harness()
+        service = harness.service()
+        queued = service.followup_task({**trusted_context(), "chatId": "offscreen", "message": "Inspect this."})
+        client_turn = queued["clientTurnId"]
+        text = "  公布的模型原文\n" + "后续" * 5_000 + "\n"
+        service._read_runtime_result = lambda *_args: {"status": "failed"}
+        harness.chats["offscreen"]["items"].append({
+            "id": f"runtime-reply-{client_turn}", "type": "agent", "response": {
+                "status": "failed", "ok": False,
+                "plan": {"publicMessages": [{"id": "partial", "phase": "commentary", "text": text}],
+                         "businessStatus": {"message": "Failure belongs to status"}},
+            },
+        })
+        request = {**trusted_context(), "chatId": "offscreen", "clientTurnId": client_turn}
+        first = service.read_conversation(request)
+        self.assertEqual(first["status"], "failed")
+        self.assertFalse(first["completed"])
+        self.assertTrue(first["reply"]["truncated"])
+        rest = service.read_conversation({**request, **first["reply"]["nextTextRequest"]})
+        self.assertEqual(first["reply"]["text"] + rest["reply"]["text"], text)
+
+    def test_automatic_wake_chain_blocks_cycles_and_fourth_hop_across_restore(self):
+        harness = Harness()
+        for chat_id in ("third", "fourth", "fifth"):
+            harness.chats[chat_id] = {
+                "id": chat_id, "sessionId": f"{chat_id}-session",
+                "projectPath": "C:/FixtureProjects/Project", "revision": 1, "items": [],
+            }
+        service = harness.service()
+
+        def request(source, target, *, chain=None):
+            turn = f"{source}-turn"
+            params = trusted_context(chat_id=source, session_id=f"{source}-session", turn_id=turn, action_id=target)
+            if chain is not None:
+                params["_trustedConversationContext"]["_crossSessionWakeChain"] = chain
+            return {**params, "chatId": target, "message": "Continue the handoff."}
+
+        self.assertEqual(service.followup_task(request("source", "offscreen"))["status"], "queued")
+        self.assertEqual(harness.queue[0]["crossSessionWakeChain"], ["source-session", "offscreen-session"])
+        restarted = harness.service()
+        self.assertEqual(restarted.process_pending(), 1)
+        self.assertEqual(harness.queue[0]["status"], "acked")
+        chain = harness.queue[0]["crossSessionWakeChain"]
+        before = copy.deepcopy(harness.chats["source"])
+        loop = restarted.followup_task(request("offscreen", "source", chain=chain))
+        self.assertEqual(loop["reason"], "cross_session_wake_cycle")
+        self.assertEqual(loop["businessStatus"]["code"], loop["reason"])
+        self.assertNotIn("hardError", loop)
+        self.assertEqual(harness.chats["source"], before)
+        self.assertEqual(len(harness.queue), 1)
+        for source, target in (("offscreen", "third"), ("third", "fourth")):
+            self.assertEqual(restarted.followup_task(request(source, target, chain=chain))["status"], "queued")
+            chain = harness.queue[-1]["crossSessionWakeChain"]
+        limit = restarted.followup_task(request("fourth", "fifth", chain=chain))
+        self.assertEqual(limit["reason"], "cross_session_wake_hop_limit")
+        self.assertEqual(limit["status"], "blocked")
+        self.assertEqual(harness.chats["fifth"]["items"], [])
+        human = request("offscreen", "source")
+        human["_trustedConversationContext"]["clientTurnId"] = "fresh-human-turn"
+        human["_crossSessionWakeChain"] = chain  # Caller arguments cannot supply host lineage.
+        self.assertEqual(restarted.followup_task(human)["status"], "queued")
+        self.assertEqual(harness.queue[-1]["crossSessionWakeChain"], ["offscreen-session", "source-session"])
+
+    def test_automatic_worker_leaves_manually_queued_relay_replay_with_composer(self):
+        harness = Harness()
+        service = harness.service()
+        harness.queue.append({
+            "clientTurnId": "agent-forward-replay-manual",
+            "sessionId": "offscreen", "runtimeSessionId": "offscreen-session", "queueId": "manual",
+            "message": "Replay this directly.", "projectRoot": "C:/FixtureProjects/Project",
+            "status": "claimed", "leaseUntil": time.time() + 10,
+        })
+        self.assertIsNone(service._claim_retry_delay())
+        harness.queue[0]["status"] = "pending"
+        self.assertEqual(service.process_pending(), 0)
+        self.assertEqual(harness.dispatched, [])
+
+    def test_overview_prioritizes_human_handoff_without_runtime_noise(self):
+        harness = Harness()
+        harness.chats["offscreen"]["items"] = [
+            {"id": "one", "type": "user", "text": "First task."},
+            {"id": "two", "type": "agent", "response": {
+                "plan": {"reply": "First result.", "businessStatus": {"message": "Hidden harness state"}},
+            }},
+            {"id": "handoff", "type": "handoff_card", "kind": "handoff", "status": "materialized",
+             "sourceChatId": "source", "summary": {"goal": "Finish the review", "nextAction": "Read the checklist",
+                                                       "privateRuntimeState": "Hidden harness context"}},
+            {"id": "skip", "type": "tool_result", "text": "Hidden tool result"},
+            {"id": "goal", "type": "system_trigger", "source": "goal", "text": "Unrelated Goal wake"},
+            {"id": "relay", "type": "user", "forwardedByAgent": True, "text": "Unrelated agent relay"},
+            {"id": "recent", "type": "user", "text": "  Recent genuine user input\n"},
+        ]
+        service = harness.service()
+        request = {**trusted_context(), "chatId": "offscreen", "mode": "overview", "limit": 1}
+        overview = service.read_conversation(request)
+        self.assertEqual(overview["projectPath"], harness.chats["offscreen"]["projectPath"])
+        self.assertEqual(overview["projectType"], "unity")
+        self.assertEqual(overview["latestHumanHandoff"]["text"], "Finish the review")
+        self.assertEqual(overview["latestHumanHandoff"]["sourceChatId"], "source")
+        self.assertEqual(overview["totalTurns"], 2)
+        self.assertEqual(overview["recentTurns"][0]["user"]["text"], "  Recent genuine user input\n")
+        for hidden in ("Hidden harness state", "Hidden harness context", "Hidden tool result", "Unrelated Goal wake", "Unrelated agent relay"):
+            self.assertNotIn(hidden, str(overview))
+        exact = service.read_conversation({**trusted_context(), **overview["nextRequest"]})
+        self.assertEqual(exact["messages"][0]["text"], "  Recent genuine user input\n")
+        harness.chats["offscreen"]["items"][2]["status"] = "dismissed"
+        fallback = service.read_conversation(request)["latestHumanHandoff"]
+        self.assertEqual(fallback["source"], "human_input")
+        self.assertEqual(fallback["text"], "  Recent genuine user input\n")
 
     def test_followup_task_waits_for_the_busy_target_and_returns_its_own_reply(self):
         harness = Harness()

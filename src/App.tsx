@@ -1,7 +1,7 @@
 import { projectDiscoveryState } from "./lib/project-discovery-state";
 import { useChatDeepLinks } from "./hooks/use-chat-deep-links";
 import { chatDeepLink, ChatLinkTitlesContext, OpenChatLinkContext } from "./lib/chat-deep-link";
-import { agentRelaySource, goalRunTrigger } from "./lib/chat-relay-presentation";
+import { agentRelaySource, displayedUserMessageText, goalRunTrigger, isAgentRelayInput, replayInputIdentity } from "./lib/chat-relay-presentation";
 import { conversationQuoteFromSelection, dismissConversationQuoteOnOutsidePointerDown } from "./lib/chat-selection-quote";
 import { hasRecentConnectorSelfTest } from "./lib/connector-verification";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -269,6 +269,7 @@ type BackendEventMessage = {
 type EditingMessageDraft = {
   chatId: string;
   itemId: string;
+  withdrawnRelay?: boolean;
   priorInput: string;
   priorAttachments: ChatAttachment[];
   draftText: string;
@@ -900,7 +901,7 @@ export default function App() {
     () => new Map(sidebarChats.flatMap(chat => chat.title?.trim() ? [[chat.id, chat.title]] : [])),
     [sidebarChats],
   );
-  const sessionHandoff = useSessionHandoff(endpoint, activeChatId);
+  const sessionHandoff = useSessionHandoff(endpoint);
   const handoffTargetChats = useMemo(() => {
     const sourceScope = normalizeProjectPathKey(displayChat?.projectPath || "");
     return sidebarChats
@@ -3115,12 +3116,12 @@ export default function App() {
       || Boolean(editingMessage && hasUnresolvedRuntimeState(editingMessage.chatId, getChatById(editingMessage.chatId)?.sessionId || "")),
   };
 
-  async function editConversationMessage(itemId: string) {
+  async function editConversationMessage(itemId: string, withdrawnRelay = false) {
     const chat = await loadChat(activeChatId).catch(() => undefined);
     if (!chat) {
       return;
     }
-    if (latestConversationItemId(chat.items, (item) => item.type === "user") !== itemId) {
+    if (!withdrawnRelay && latestConversationItemId(chat.items, (item) => item.type === "user") !== itemId) {
       setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));
       return;
     }
@@ -3129,15 +3130,32 @@ export default function App() {
     if (!item || item.type !== "user") {
       return;
     }
+    if (withdrawnRelay && (item.queueStatus !== "cancelled" || agentRelaySource(item) === undefined)) return;
     setEditingMessage({
       chatId: chat.id,
       itemId,
+      withdrawnRelay,
       priorInput: input,
       priorAttachments: cloneChatAttachments(attachments),
-      draftText: item.text,
+      draftText: displayedUserMessageText(item),
       draftAttachments: cloneChatAttachments(item.attachments || []),
     });
     setRuntimeNotice(t("chat.editingMessage"));
+  }
+
+  async function editPendingConversationTurn(turnId: string) {
+    const relayInput = isAgentRelayInput(turnId);
+    const owner = getChatById(activeChatId) ?? (relayInput ? await loadChat(activeChatId).catch(() => undefined) : undefined);
+    const item = owner?.items.find((entry) => entry.type === "user" && entry.clientTurnId === turnId);
+    if (relayInput || (item?.type === "user" && agentRelaySource(item) !== undefined)) {
+      if (item && await editQueuedTurn(turnId, activeChatId)) await editConversationMessage(item.id, true);
+      return;
+    }
+    const appendAttachments = reserveAttachmentAppend();
+    const turn = await editQueuedTurn(turnId, activeChatId);
+    if (!turn) return;
+    setInput(current => current ? `${current}\n\n${turn.text}` : turn.text);
+    appendAttachments(current => turn.attachments.filter(item => !current.some(existing => existing.id === item.id)));
   }
 
   function cancelMessageEdit() {
@@ -3224,14 +3242,15 @@ export default function App() {
       const index = chat.items.findIndex((item) => item.id === draft.itemId);
       const item = index >= 0 ? chat.items[index] : null;
       if (!item || item.type !== "user") return true;
-      if (latestConversationItemId(chat.items, (entry) => entry.type === "user") !== draft.itemId) {
+      if (!draft.withdrawnRelay && latestConversationItemId(chat.items, (entry) => entry.type === "user") !== draft.itemId) {
         setError(t("chat.latestMessageActionOnly", { defaultValue: "Only the latest message can be changed." }));
         return true;
       }
       const turnContextLimit = resolveContextLimit(providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow);
+      const replay = replayInputIdentity(item, "edit");
       const turn: QueuedTurn = {
-        id: `edit-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        text: nextText,
+        ...replay,
+        text: replay.relayAttribution ? draft.draftText : nextText,
         planMode: item.planMode === true,
         unityCaptureRequested: item.unityCaptureRequested,
         attachments: nextAttachments,
@@ -3243,7 +3262,7 @@ export default function App() {
       setEditingMessage(null);
       setInput(draft.priorInput);
       setAttachments(cloneChatAttachments(draft.priorAttachments));
-      await runTurnNow(chat.id, turn, {
+      await runTurnNow(chat.id, turn, draft.withdrawnRelay ? undefined : {
         baseItems: chat.items.slice(0, index),
         sessionId: "",
         restoreOnFailure: {
@@ -3300,8 +3319,8 @@ export default function App() {
     }
     const turnContextLimit = resolveContextLimit(providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow);
     const turn: QueuedTurn = {
-      id: `retry-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      text: userItem.text,
+      ...replayInputIdentity(userItem, "retry"),
+      text: displayedUserMessageText(userItem),
       planMode: userItem.planMode === true,
       unityCaptureRequested: userItem.unityCaptureRequested,
       attachments: cloneChatAttachments(userItem.attachments || []),
@@ -3674,16 +3693,6 @@ export default function App() {
     const nextClientTurnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const ownerChatId = ensureActiveChat();
     const finishSubmission = beginSubmission();
-    try {
-      const handoff = activeChatId ? await sessionHandoff.consume(nextClientTurnId) : null;
-      // The backend owns the framing: a harness-authored header marks the
-      // transferred payload as data with no authority, and neutralizes
-      // channel imitation inside it.
-      const promptPrefix = handoff?.context?.promptPrefix;
-      if (promptPrefix) message = `${promptPrefix}\n\n${message}`;
-    } catch {
-      // A failed consume leaves the durable queue untouched for a later turn.
-    }
     const turnContextLimit = resolveContextLimit(providerSnapshot.provider, providerSnapshot.model, currentModelInfo, apiConfig?.contextWindow);
     const turn: QueuedTurn = {
       id: nextClientTurnId,
@@ -4870,13 +4879,7 @@ export default function App() {
               onStop={() => stopInteractiveActivity()}
               onResumeQueue={() => void resumeQueuedTurns(true, activeChatId)}
               onCancelQueue={() => void cancelQueuedTurns(activeChatId)}
-              onEditQueuedTurn={async (turnId) => {
-                const appendAttachments = reserveAttachmentAppend();
-                const turn = await editQueuedTurn(turnId, activeChatId);
-                if (!turn) return;
-                setInput(current => current ? `${current}\n\n${turn.text}` : turn.text);
-                appendAttachments(current => turn.attachments.filter(item => !current.some(existing => existing.id === item.id)));
-              }}
+              onEditQueuedTurn={editPendingConversationTurn}
               onRemoveQueuedTurn={(turnId) => void removeQueuedTurn(turnId, activeChatId)}
               onSteerQueuedTurn={(turnId) => {
                 const turn = visibleQueued.find((entry) => entry.id === turnId);

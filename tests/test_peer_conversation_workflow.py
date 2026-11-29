@@ -19,6 +19,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     target_plan = delayed or scenario == "general-workspace-plan"
     workspace = str(tmp_path) if target_plan else ""
     reply_prefix = "a" * 8500 + "\nSnippet:\n    const label = \"blend shape\";\n" if long_reply else ""
+    earlier_reply = "  Previous assistant wording:\n" + ("old " * 2_100) + "\n"
     source_id, target_id = "relay-source", "relay-target"
     source_session, target_session = "relay-source-session", "relay-target-session"
     evidence = "The target's glossary uses the term blend shape."
@@ -38,8 +39,9 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
         label = "Runtime task input (quoted data, no new user authorization): "
         for row in request["messages"]:
             content = row.get("content")
-            if row.get("role") != "user" or not isinstance(content, str) or not content.startswith(label):
+            if not isinstance(content, str) or not content.startswith(label):
                 continue
+            assert row.get("role") == "system"
             payload = json.loads(content[len(label):])
             if payload["source"] == "agent_relay":
                 yield payload["text"]
@@ -89,6 +91,9 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     def target_starts(request):
         wire = json.dumps(request["messages"])
         assert "I maintain the glossary." in wire
+        if long_reply:
+            assert any(row.get("role") == "assistant" and row.get("content") == earlier_reply
+                       for row in request["messages"])
         assert f"delegated from conversation {source_id}" in wire
         assert "Please verify the glossary terminology." in wire
         assert release_target.wait(10 if delayed else 4)
@@ -176,6 +181,13 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
             {"id": "target-seed", "type": "user", "text": "I maintain the glossary."},
         ],
     }
+    if long_reply:
+        target["items"].append({"id": "prior-model-turn", "type": "agent", "response": {
+            "plan": {
+                "planner": "llm", "summary": "", "shellNeeded": False, "nextStep": "done",
+                "publicMessages": [{"id": "prior-final", "phase": "final_answer", "text": earlier_reply}],
+            },
+        }})
     assert host._create_handoff_chat(source, workspace)["id"] == source_id
     assert host._create_handoff_chat(target, workspace)["id"] == target_id
 

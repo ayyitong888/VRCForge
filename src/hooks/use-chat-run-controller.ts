@@ -12,7 +12,7 @@ import {
   type AgentRuntimeDeltaEvent,
 } from "../lib/chat-streaming";
 import type { ChatAttachment, ChatThread, ConversationItem } from "../lib/chat-types";
-import { goalRunTrigger } from "../lib/chat-relay-presentation";
+import { displayedUserMessageText, goalRunTrigger, isAgentRelayInput, isRelayReplay, relayAttribution, replayInputIdentity, type AgentRelayAttribution } from "../lib/chat-relay-presentation";
 import { recordLocalChatInput } from "../lib/chat-local-inputs";
 import {
   isUnstartedChat,
@@ -73,6 +73,7 @@ export type QueuedTurn = {
   unityCaptureRequested?: boolean;
   id: string;
   text: string;
+  relayAttribution?: AgentRelayAttribution;
   attachments: ChatAttachment[];
   providerLabel: string;
   provider: string;
@@ -334,7 +335,7 @@ export function useChatRunController({
       const env = item.queueEnvelope;
       const staleBranch = !followsChatSession(chat, env.sessionId);
       if (staleBranch && !env.queueId) continue;
-      restored.push({ planMode: item.planMode === true, unityCaptureRequested: item.unityCaptureRequested, id: item.clientTurnId, text: item.text, attachments: item.attachments || [], provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "", model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId, projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType, computerUseRequested: env.computerUseRequested, computerUseVisualTheme: env.computerUseVisualTheme, computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId, queueLaneId: env.laneId || chat.id, queueSequence: env.sequence, staleBranch, queueStatus: staleBranch ? "paused" : item.queueStatus as QueuedTurn["queueStatus"] });
+      restored.push({ planMode: item.planMode === true, unityCaptureRequested: item.unityCaptureRequested, id: item.clientTurnId, text: item.text, relayAttribution: relayAttribution(item), attachments: item.attachments || [], provider: env.provider || "", providerLabel: env.providerLabel || env.provider || "", model: env.model || "", contextLimit: env.contextLimit, chatId: chat.id, sessionId: env.sessionId || chat.sessionId, projectPath: env.projectPath || chat.projectPath, projectType: env.projectType || chat.projectType, computerUseRequested: env.computerUseRequested, computerUseVisualTheme: env.computerUseVisualTheme, computerUseVisualAccent: env.computerUseVisualAccent, queuedFrom: true, queueId: env.queueId, queueLaneId: env.laneId || chat.id, queueSequence: env.sequence, staleBranch, queueStatus: staleBranch ? "paused" : item.queueStatus as QueuedTurn["queueStatus"] });
     }
     queueRef.current = restored;
     setQueued(restored);
@@ -384,7 +385,8 @@ export function useChatRunController({
         ));
         // The backend can dispatch this relay using the durable transcript.
         // Wait for its attributed row before restoring it into the local UI.
-        if (entry.clientTurnId.startsWith("agent-forward-") && savedItem?.deliveryMode !== "trigger_turn") continue;
+        if (isAgentRelayInput(entry.clientTurnId) && !(savedItem && (savedItem.deliveryMode === "trigger_turn"
+          || isRelayReplay(entry.clientTurnId)))) continue;
         const attachments = savedItem?.attachments || (entry.attachments || []) as ChatAttachment[];
         const unresolvedAttachment = attachments.some((attachment) => (
           !savedItem && attachment.payloadKind !== "vault_file"
@@ -398,6 +400,7 @@ export function useChatRunController({
           unityCaptureRequested: savedItem?.unityCaptureRequested,
           id: entry.clientTurnId,
           text: savedItem?.text || entry.message || "",
+          relayAttribution: savedItem && relayAttribution(savedItem),
           attachments,
           provider: entry.provider || "",
           providerLabel: entry.providerLabel || entry.provider || "",
@@ -447,6 +450,7 @@ export function useChatRunController({
               id: `user-${turn.id}`,
               type: "user",
               text: turn.text,
+              ...turn.relayAttribution,
               planMode: turn.planMode === true,
               attachments,
               queuedFrom: true,
@@ -861,6 +865,7 @@ export function useChatRunController({
               id: `user-${turn.id}`,
               type: "user",
               text: turn.text,
+              ...turn.relayAttribution,
               planMode: turn.planMode === true,
               attachments: storedAttachments,
               computerUse: turn.computerUseRequested || undefined,
@@ -1124,6 +1129,7 @@ export function useChatRunController({
         id: existing?.id || `user-${turn.id}`,
         type: "user",
         text: turn.text,
+        ...turn.relayAttribution,
         computerUse: turn.computerUseRequested || undefined,
         unityCaptureRequested: turn.unityCaptureRequested,
         planMode: turn.planMode === true,
@@ -1288,6 +1294,11 @@ export function useChatRunController({
       && (!ownerChatId || candidate.chatId === ownerChatId));
     if (!current || current.staleBranch) return "failed";
     if (current.queueStatus === "delivery_unverified" && !current.queueId) return "failed";
+    const chatId = current.chatId || current.queueLaneId;
+    const saved = getChatById(chatId || "")?.items.find(item => item.type === "user" && item.clientTurnId === turnId);
+    const relayItem = saved?.type === "user" && relayAttribution(saved) ? saved
+      : isAgentRelayInput(current.id) ? { ...current.relayAttribution, id: `user-${current.id}`,
+        type: "user" as const, text: current.text, clientTurnId: current.id } : undefined;
     if (current.queueId) {
       const cancelled = await cancelAgentRunFollowup(endpoint, current.queueId, {
         sessionId: current.queueLaneId || current.chatId || "",
@@ -1297,7 +1308,6 @@ export function useChatRunController({
     queueRef.current = queueRef.current.filter((candidate) => candidate.id !== turnId || candidate.chatId !== current.chatId
       || candidate.sessionId !== current.sessionId || candidate.queueId !== current.queueId);
     setQueued([...queueRef.current]);
-    const chatId = current.chatId || current.queueLaneId;
     if (chatId) {
       updateChat(chatId, (chat) => ({
         ...touchChat(chat),
@@ -1309,7 +1319,8 @@ export function useChatRunController({
     }
     return submitTurn({
       ...current,
-      id: createClientTurnId(current.id),
+      ...(relayItem ? { ...replayInputIdentity(relayItem, "retry"), text: displayedUserMessageText(relayItem) }
+        : { id: createClientTurnId(current.id) }),
       attachments: resolveAttachmentPayloadReferences(current.attachments, getChatById(chatId || "")?.attachmentPayloads),
       queueId: undefined,
       queueSequence: undefined,
@@ -1465,6 +1476,7 @@ export function useChatRunController({
         ? goalRunTrigger({ ...turn.goalDelivery, clientTurnId: turn.id, createdAt }, turn.text)
         : {
             ...savedFollowupInput,
+            ...turn.relayAttribution,
             id: `user-${turn.id}`,
             type: "user",
             text: turn.text,

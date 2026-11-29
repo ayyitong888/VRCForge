@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { requestInputPrediction, type InputPredictionContext } from "../lib/api/input-prediction";
 import type { ChatThread, ConversationItem } from "../lib/chat-types";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse } from "../lib/api/types";
+import { agentRelaySource } from "../lib/chat-relay-presentation";
 import { approvalIdFromResponse } from "../lib/runtime-parsing";
 import { latestConversationItemId, legacyGoalInputIds, visibleAgentDialogueText } from "../lib/conversation-utils";
 import { isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../lib/runtime-run-status";
@@ -31,7 +32,7 @@ export function recentPredictionInputs(items: ConversationItem[], currentInputId
   const legacyGoalInputs = legacyGoalInputIds(items);
   return items.flatMap((item) => {
     if (item.type === "question_answer") return item.selectedOptionId !== "skip" && item.text.trim() ? [item.text] : [];
-    if (item.type !== "user" || item.goalDeliveryId || item.forwardedByAgent || item.forwardedFrom
+    if (item.type !== "user" || item.goalDeliveryId || agentRelaySource(item) !== undefined
       || legacyGoalInputs.has(item.id) || item.composerQueued || item.queueStatus) return [];
     if (item.id === currentInputId) return currentText?.trim() ? [currentText] : [];
     // Keep the original input after the sealed, program-generated handoff block.

@@ -38,3 +38,90 @@ def test_expired_relay_lease_recovers_existing_terminal_result_without_dispatch(
     assert recovered["plan"]["reply"] == reply
     assert duplicate_model.requests == []
     assert restored.list_runtime_followups(session_id=lane)[0]["status"] == "acked"
+
+
+def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path, monkeypatch):
+    import json
+    from fastapi import HTTPException
+    import pytest
+    from tests.test_native_runtime_gateway import call
+
+    def bind(gateway):
+        monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
+        monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
+
+    monkeypatch.setattr(host, "EVENT_BUS", host.DashboardEventBus())
+    monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
+    monkeypatch.setattr(host, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
+    monkeypatch.setattr(host, "CHAT_REQUESTED_PROJECT_PATHS", {})
+
+    first, _, _ = setup_gateway(tmp_path, [])
+    bind(first)
+    for name in ("a", "b"):
+        assert host._create_handoff_chat({
+            "id": name, "sessionId": f"session-{name}", "title": name, "revision": 1,
+            "projectPath": "", "projectType": "general", "items": [],
+        }, "")["id"] == name
+    source = {"chatId": "a", "sessionId": "session-a", "clientTurnId": "source-turn", "actionId": "start"}
+    original = "  Check the original report verbatim.  "
+    started = host.cross_session_conversation_runtime().followup_task({
+        "_trustedConversationContext": source, "chatId": "b", "message": original,
+    })
+    queue_id, turn_id = started["queueId"], started["clientTurnId"]
+    assert first.list_runtime_followups(session_id="b")[0]["crossSessionWakeChain"] == ["session-a", "session-b"]
+
+    outcomes = []
+
+    def after_claim(request):
+        content = next(row["content"] for row in request["messages"]
+                       if row["role"] == "system" and row.get("content", "").startswith("Runtime task input"))
+        assert json.loads(content.split(": ", 1)[1])["text"].endswith(original)
+        assert all("tampered" not in row.get("content", "") for row in request["messages"] if row.get("content"))
+        return call("open-conversations", "load_internal_tool_block", {
+            "block": "project_environment/conversations", "tools": ["followup_task"],
+        })
+
+    return_to_a = lambda request: call("return-to-a", "followup_task", {"chatId": "a", "message": "Check A."})
+    reply = {"role": "assistant", "content": "The report is ready."}
+    manual_return = call("manual-return-to-a", "followup_task", {"chatId": "a", "message": "Check A."})
+    restored, model, _ = setup_gateway(tmp_path, [after_claim, return_to_a, reply, manual_return, reply])
+    bind(restored)
+    service = host.cross_session_conversation_runtime()
+
+    def tool(params):
+        outcome = service.followup_task(params)
+        outcomes.append(outcome)
+        return outcome
+
+    restored.register_tool("vrcforge_followup_task", "When to use: delegate work. When NOT to use: edit.",
+                           "plan/preview", tool, effect="session")
+    restored.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.",
+                           "read/debug", host.load_internal_tool_block, effect="session")
+    restored.runtime_planner._catalog = host._RuntimePlannerCatalog()
+
+    def run_queued(project=None):
+        return asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+            chatId="b", session_id="session-b", clientTurnId=turn_id,
+            message="tampered foreground request", followupQueueId=queue_id, followupLaneId="b",
+            projectPath=project,
+        )))
+
+    with pytest.raises(HTTPException) as refused:
+        run_queued(str(tmp_path))
+    assert refused.value.status_code == 409 and model.requests == []
+
+    automatic = run_queued()
+    assert automatic["plan"]["reply"] == reply["content"]
+    assert len(outcomes) == 1 and outcomes[0]["reason"] == "cross_session_wake_cycle"
+    assert outcomes[0]["businessStatus"]["code"] == "cross_session_wake_cycle"
+    assert "hardError" not in automatic["plan"]
+    assert restored.list_runtime_followups(session_id="a") == []
+    assert restored.list_runtime_followups(session_id="b")[0]["status"] == "acked"
+
+    manual = asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+        chatId="b", session_id="session-b", clientTurnId="manual-b", message="Please ask A for a second check.",
+    )))
+    assert manual["plan"]["reply"] == reply["content"], (manual["plan"], outcomes)
+    assert outcomes[1]["status"] == "queued"
+    assert restored.list_runtime_followups(session_id="a")[0]["crossSessionWakeChain"] == ["session-b", "session-a"]

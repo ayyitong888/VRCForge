@@ -108,7 +108,7 @@ from optimization_service import (
 )
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA, PATH_TO_SKILL_WRITE_INPUT_SCHEMA
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, latest_handoff_graph, model_handoff_payload
-from agent_runtime_input import classify_history, classify_steer, resolve_turn_source
+from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_steer, resolve_turn_source
 from agent_runtime_turn_identity import (
     MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH, continuation_client_turn_id, continuation_identity,
     dispatch_turn_id,
@@ -117,7 +117,9 @@ from agent_native_history_store import NativeHistoryStore, project_native_bindin
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt, completion_checks, matched_checks
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL, register_channel_project_selection
-from agent_runtime_followup_queue import AGENT_RELAY_INPUT_PREFIX, AgentRuntimeFollowupQueue, FollowupQueuePorts
+from agent_runtime_followup_queue import (
+    AGENT_RELAY_INPUT_PREFIX, AgentRuntimeFollowupQueue, FollowupQueuePorts, cross_session_wake_chain,
+)
 from agent_runtime_run_ledger import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
 from agent_runtime_event_projection import project_runtime_turn_event
 from request_usage_reconciliation import reconcile_request_usage
@@ -5168,9 +5170,13 @@ class AgentGateway:
         browser_requested: bool = False,
         browser_adult_confirmed: bool = False,
         desktop_foreground: bool = False,
+        wake_chain: tuple[str, ...] = (),
+        take_session_handoff: Callable[[], str] | None = None,
     ) -> dict[str, Any]:
         params = dict(params or {})
         params.pop("_runtimeAdmitted", None)
+        params["_crossSessionWakeChain"] = wake_chain
+        params["_takeSessionHandoff"] = take_session_handoff
         try:
             session_id = str(params.get("session_id") or params.get("sessionId") or "").strip()
             client_turn_id = str(params.get("client_turn_id") or params.get("clientTurnId") or "").strip()
@@ -6112,10 +6118,7 @@ class AgentGateway:
         )
         history = [{k: v for k, v in entry.items() if not k.startswith("_")}
                    for entry in ensure_list(params.get("history")) if isinstance(entry, dict)]
-        history = [
-            {**entry, "role": "runtime"} if entry.get("role") == "user" and not classify_history(entry).is_human else entry
-            for entry in history
-        ]
+        history = [{**entry, "role": role} for entry in history if (role := canonical_history_role(entry))]
         history = self._resolve_adopted_subagent_history(history, session_id=session_id, chat_id=chat_id)
         attachments = normalize_runtime_attachments(params.get("attachments"))
         params["_runtimeAttachments"] = attachments
@@ -6147,6 +6150,14 @@ class AgentGateway:
         )
         if not input_source.is_human:
             params.pop("_humanUserMessageSource", None)
+        if input_source is RuntimeInputSource.AGENT_RELAY:
+            message = str(params["message"])
+        claimed_wake_chain = params.pop("_crossSessionWakeChain", None)
+        if continuation_source in {"shell_process_finished", "sub_agent_finished"}:
+            claimed_wake_chain = continuation_context.get("_crossSessionWakeChain")
+        elif continuation_source or input_source.is_human:
+            claimed_wake_chain = None
+        wake_chain = cross_session_wake_chain(claimed_wake_chain, session_id)
         general_allowed_roots: list[str] = []
         root_candidates = [
             project_root,
@@ -6297,6 +6308,11 @@ class AgentGateway:
                     if handoff_terminal is None:
                         handoff_terminal = self._user_adjustment_wait_plan("The handoff could not be freshly verified: " + str(exc))
         observe = {} if handoff_terminal else self.runtime_observe(session_id=session_id, project_root=project_root)
+        take_session_handoff = params.pop("_takeSessionHandoff", None)
+        session_handoff = (
+            take_session_handoff() if authenticated_app_input and input_source.is_human
+            and callable(take_session_handoff) and handoff_terminal is None else ""
+        )
         if fresh_handoff is not None:
             observe["userAdjustmentFreshRead"] = fresh_handoff
         if attachments:
@@ -6609,6 +6625,8 @@ class AgentGateway:
             kwargs.setdefault("usage_parent_turn_id", turn_id)
             seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
             seed["clientTurnId"] = client_turn_id
+            if wake_chain:
+                seed["_crossSessionWakeChain"] = list(wake_chain)
             if params.get("_projectType") in ("unity", "general"):
                 seed["_projectType"] = params["_projectType"]
             if acceptance_goal_id:
@@ -7262,7 +7280,7 @@ class AgentGateway:
             return entries
 
         def record_consumed_steers(items: list[dict[str, Any]]) -> None:
-            nonlocal loop_reminder_pending
+            nonlocal loop_reminder_pending, wake_chain
             for item in items:
                 steer_attachments = ensure_list(item.get("attachments"))
                 if not steer_attachments:
@@ -7293,6 +7311,8 @@ class AgentGateway:
                 loop_reminder_pending = ""
                 human = any(classify_steer(str(item.get("inputId") or "")).is_human
                             or item.get("authenticatedAnswer") for item in items)
+                if human:
+                    wake_chain = ()
                 loop_state.append({
                     "tool": "user_steer" if human else "runtime_steer",
                     "kind": "user_interjection" if human else "runtime_input",
@@ -7847,7 +7867,7 @@ class AgentGateway:
                     history, compaction_result, compaction_blocked = self.runtime_planner.maybe_compact_runtime_history(
                         message=message,
                         params=params,
-                        observe={**observe, "runtimeInputSource": input_source,
+                        observe={**observe, "runtimeInputSource": input_source, "sessionHandoff": session_handoff,
                                  "_handoffLastPublicReply": next(
                                      (text for event in reversed(timeline) if event.get("kind") == "assistant"
                                       and isinstance(text := ensure_dict(event.get("payload")).get("summary"), str)), None,
@@ -7919,6 +7939,8 @@ class AgentGateway:
             # and capabilities without host-owned budget counters.
             planner_observe = dict(observe) if isinstance(observe, dict) else {}
             planner_observe["runtimeInputSource"] = input_source
+            if session_handoff:
+                planner_observe["sessionHandoff"] = session_handoff
             planner_observe["planMode"] = task_loop.plan_mode
             if child_read_only:
                 planner_observe["childReadOnly"] = True
@@ -9022,6 +9044,7 @@ class AgentGateway:
                         "projectRoot": project_root,
                         "projectType": "unity" if project_context_active and project_root else "general",
                         "maxAgenticTurns": task_loop.budget_policy.max_model_turns,
+                        "_crossSessionWakeChain": wake_chain,
                     }
                 if step_tool == "vrcforge_tool_registry":
                     # Bind the profile from the owned runtime, never from model input.
@@ -10322,9 +10345,16 @@ class AgentGateway:
 
     @staticmethod
     def _runtime_followup_envelope(params: Mapping[str, Any]) -> dict[str, Any]:
-        return {**{key: params.get(key) for key in (
+        envelope = {key: params.get(key) for key in (
             "runtimeSessionId", "provider", "model", "projectPath", "projectRoot", "projectType", "providerLabel",
-        )}, "planMode": params.get("planMode") is True}
+        )}
+        envelope["planMode"] = params.get("planMode") is True
+        if (params.get("deliveryMode") == "trigger_turn"
+                and str(params.get("clientTurnId") or "").startswith(AGENT_RELAY_INPUT_PREFIX)
+                and (chain := cross_session_wake_chain(params.get("crossSessionWakeChain"),
+                                                       str(envelope.get("runtimeSessionId") or "")))):
+            envelope.update(crossSessionWakeChain=list(chain), deliveryMode="trigger_turn", chatId=params.get("chatId"))
+        return envelope
 
     def enqueue_runtime_followup(self, params: dict[str, Any]) -> dict[str, Any]:
         lane_id = str(params.get("sessionId") or params.get("session_id") or "")
