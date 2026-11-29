@@ -536,3 +536,71 @@ def test_native_handoff_seeds_verbatim_legacy_decision_and_keeps_archive_pointer
     assert decision == {"kind": "decision", "text": "Inspect, then apply and verify.",
                         "evidence": [{"type": "archive", "id": result["recovery"]["sourceDigest"] + ":0"}]}
     assert result["recovery"]["sourceEntries"][0] == old
+
+
+def test_handoff_prompt_uses_excerpts_and_keeps_exact_recovery_receipts():
+    result_ref = "result_wardrobe_preview"
+    observation = {
+        "actionId": "action_fixture",
+        "runtimeTool": "vrcforge_setup_outfit",
+        "observation": ("Setup Outfit completed. " + "sampled result body, " * 400
+                        + json.dumps({"resultRef": result_ref})
+                        + "sampled result body, " * 400 + "Scene changes in memory."),
+        "outcome": {"status": "done", "persistenceState": "in_memory"},
+        "handoffReceipt": {"jobId": "fixture-job", "persistenceState": "in_memory"},
+        "readback": {"inMemory": True, "persisted": False},
+    }
+    group = [{"role": "assistant", "content": "", "tool_calls": [{"id": "setup", "function": {
+        "name": "unity_setup_outfit", "arguments": '{}'}}]},
+        {"role": "tool", "tool_call_id": "setup", "content": json.dumps({"observations": [observation]})}]
+    row = {"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps(group)}
+    prompts = []
+
+    def summarize(prompt):
+        prompts.append(prompt)
+        return {"nodes": {"task": _node("task", "Bind the wardrobe", "pending",
+                                       evidence=[{"type": "scan", "id": result_ref}])}}
+
+    result = compact_context([row], summarizer=summarize, handoff=True)
+
+    assert result["ok"] and result["recovery"]["sourceEntries"] == [row]
+    projected = json.loads(prompts[0].split("\nREDACTED_ENTRIES=", 1)[1])[0]
+    receipt, = projected["transaction"][1]["content"]["observations"]
+    assert receipt["outcome"] == observation["outcome"]
+    assert receipt["handoffReceipt"] == observation["handoffReceipt"]
+    assert receipt["readback"] == observation["readback"]
+    assert receipt["observation"].startswith("Setup Outfit completed.")
+    assert receipt["observation"].endswith("Scene changes in memory.")
+    assert "archived" in receipt["observation"] and len(receipt["observation"]) < 2000
+    assert receipt["archivedReferences"] == [{"resultRef": result_ref}]
+    assert parse_handoff_graph(result["summary"])["nodes"]["task"]["evidence"] == [{"type": "scan", "id": result_ref}]
+
+
+def test_handoff_prompt_omits_settled_proof_details_only_from_model_view():
+    completed = {
+        "kind": "receipt", "id": "read-scan", "tool": "vrcforge_scan_wardrobe", "state": "done",
+        "callId": "read-call", "scopeId": "host-completed-scope", "outcomeStatus": "ok",
+        "selectors": {"avatarPath": "Avatar"}, "operationKind": "read",
+    }
+    pending = {
+        "kind": "execution", "id": "pending-write", "tool": "vrcforge_setup_outfit", "state": "executing",
+        "callId": "pending-call", "scopeId": "host-active-scope", "operationKind": "write",
+        "selectors": {"objectPath": "Avatar/Outfit"},
+    }
+    seen = []
+
+    def summarize(prompt):
+        seen.append(_prior_graph(prompt))
+        return {}
+
+    result = compact_context([{"role": "user", "text": "Continue the wardrobe."}],
+                             summarizer=summarize, handoff=True, outstanding_operations=[completed, pending])
+
+    assert result["ok"]
+    projected = {node["toolTask"]["tool"]: node for node in seen[0]["nodes"].values() if node.get("toolTask")}
+    assert projected["vrcforge_scan_wardrobe"]["toolTask"]["state"] == "verified"
+    assert "scopeId" not in projected["vrcforge_scan_wardrobe"]["toolTask"]
+    assert projected["vrcforge_setup_outfit"]["toolTask"]["scopeId"] == "host-active-scope"
+    saved = parse_handoff_graph(result["summary"])
+    settled = next(node for node in saved["nodes"].values() if node.get("toolTask", {}).get("tool") == "vrcforge_scan_wardrobe")
+    assert settled["toolTask"]["scopeId"] == "host-completed-scope"

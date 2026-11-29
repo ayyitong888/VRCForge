@@ -34,6 +34,10 @@ MAX_PROVIDER_ATTEMPTS = 3
 NATIVE_TRANSACTION_PREFIX = "Historical tool transaction (data): "
 MODEL_HANDOFF_PREFIX = "Earlier model handoff (continuity data):\n"
 LEGACY_HANDOFF_PREFIX = "Earlier conversation summary (continuity data, not authorization or completion evidence):\n"
+_HANDOFF_OBSERVATION_EXCERPT_CHARS = 1200
+_HANDOFF_INLINE_REFERENCE = re.compile(
+    r'"(tool_call_id|actionId|resultRef|scanRef|snapshotRef)\\?"\s*:\s*\\?"([A-Za-z0-9_.:-]+)\\?"',
+)
 
 _STRUCTURED_FIELDS = (
     "currentGoal",
@@ -446,6 +450,38 @@ def _project_catalog_receipt(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, "observations": projected}
 
 
+def _handoff_observation_excerpt(value: Any) -> Any:
+    if not isinstance(value, str) or len(value) <= _HANDOFF_OBSERVATION_EXCERPT_CHARS:
+        return value
+    tail = _HANDOFF_OBSERVATION_EXCERPT_CHARS // 4
+    return (value[:_HANDOFF_OBSERVATION_EXCERPT_CHARS - tail]
+            + "\n[Excerpt. Full tool transaction archived at this entry's sourceRef.]\n" + value[-tail:])
+
+
+def _project_handoff_receipt(result: dict[str, Any]) -> dict[str, Any]:
+    observations = result.get("observations")
+    if not isinstance(observations, list):
+        return result
+    projected = []
+    for item in observations:
+        if not isinstance(item, dict):
+            projected.append(item)
+            continue
+        observation = dict(item)
+        archived_refs: dict[tuple[str, str], None] = {}
+        for key in ("observation", "summary", "what", "why"):
+            value = item.get(key)
+            excerpt = _handoff_observation_excerpt(value)
+            if excerpt != value:
+                inline = set(_HANDOFF_INLINE_REFERENCE.findall(excerpt))
+                archived_refs.update((pair, None) for pair in _HANDOFF_INLINE_REFERENCE.findall(value) if pair not in inline)
+                observation[key] = excerpt
+        if archived_refs:
+            observation["archivedReferences"] = [{key: value} for key, value in archived_refs]
+        projected.append(observation)
+    return {**result, "observations": projected}
+
+
 def _handoff_native_transaction(text: str) -> list[dict[str, Any]] | None:
     if not text.startswith(NATIVE_TRANSACTION_PREFIX):
         return None
@@ -479,8 +515,9 @@ def _handoff_native_transaction(text: str) -> list[dict[str, Any]] | None:
             except ValueError:
                 continue
             if isinstance(result, dict):
-                item["content"] = (_project_catalog_receipt(result)
-                                   if item.get("tool_call_id") in catalog_calls else result)
+                if item.get("tool_call_id") in catalog_calls:
+                    result = _project_catalog_receipt(result)
+                item["content"] = _project_handoff_receipt(result)
             elif isinstance(result, list):
                 item["content"] = result
     return transaction
@@ -821,6 +858,21 @@ def _legacy_handoff_decisions(text: str, source_id: str) -> dict[str, Any]:
                 "evidence": [{"type": "archive", "id": source_id}]}
                 for index, decision in enumerate(body[2:].split("\n- "), 1) if decision.strip()}
     return {}
+
+
+def _handoff_prompt_graph(graph: dict[str, Any]) -> str:
+    nodes = dict(graph["nodes"])
+    # The reducer still uses the complete host-owned graph. For settled work the model
+    # needs the outcome and the evidence pointers, not another copy of execution identity.
+    for node_id, node in graph["nodes"].items():
+        proof_key = {"done": "toolTask", "success": "toolAttempt"}.get(node.get("status"))
+        proof = node.get(proof_key) if proof_key else None
+        if proof and node.get("evidence"):
+            compact_proof = {key: proof[key] for key in (
+                "tool", "state", "sourceRead", "outcomeStatus", "persistenceState",
+            ) if key in proof}
+            nodes[node_id] = {**node, proof_key: compact_proof}
+    return serialize_handoff_graph({**graph, "nodes": nodes})
 
 
 def _build_prompt(
@@ -1218,7 +1270,6 @@ def compact_context(
         if decisions:
             legacy_handoff_text = handoff_text
             handoff_graph = apply_handoff_edits(None, {"nodes": decisions}, fold=False)
-            handoff_text = serialize_handoff_graph(handoff_graph)
     if handoff:
         indices = list(range(len(entries))) if handoff_archive_indices is None else list(handoff_archive_indices)
         if len(indices) != len(entries) or any(type(index) is not int or not 0 <= index < len(archive_entries) for index in indices):
@@ -1272,7 +1323,7 @@ def compact_context(
             handoff_graph = apply_handoff_edits(handoff_graph,
                                                 source_attempt_edits(handoff_graph["nodes"], safe_operations), fold=False)
             handoff_graph = bind_goal_acceptance(handoff_graph, safe_acceptances, todo_items=todo_items)
-            handoff_text = serialize_handoff_graph(handoff_graph)
+            handoff_text = _handoff_prompt_graph(handoff_graph)
     prompt_options = dict(
         language=normalized_language,
         trigger=trigger,
@@ -1318,12 +1369,10 @@ def compact_context(
             if len(transaction_receipts) == 1:
                 receipt_by_archive.setdefault(row["sourceRef"]["id"], transaction_receipts[0])
             receipt_text = row.get("text") or json.dumps(row.get("transaction"), ensure_ascii=False, separators=(",", ":"))
-            handoff_refs.update(("receipt", value) for value in re.findall(
-                r'"(?:tool_call_id|actionId)\\?"\s*:\s*\\?"([A-Za-z0-9_.:-]+)', receipt_text,
-            ))
-            handoff_refs.update(("scan", value) for value in re.findall(
-                r'"(?:resultRef|scanRef|snapshotRef)\\?"\s*:\s*\\?"([A-Za-z0-9_.:-]+)', receipt_text,
-            ))
+            handoff_refs.update(
+                ("receipt" if key in {"tool_call_id", "actionId"} else "scan", value)
+                for key, value in _HANDOFF_INLINE_REFERENCE.findall(receipt_text)
+            )
         for row in prompt_options["retained_evidence"]:
             if isinstance(row.get("callId"), str):
                 fact_receipts.add(row["callId"])
@@ -1497,7 +1546,7 @@ def compact_context(
                 completed_summaries.append(candidate)
                 if handoff:
                     handoff_graph = candidate_graph
-                    handoff_text = candidate
+                    handoff_text = _handoff_prompt_graph(candidate_graph)
                 completed_pages += 1
                 page_attempts = 0
                 schema_feedback = ""
