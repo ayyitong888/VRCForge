@@ -879,6 +879,8 @@ def _earlier_task_notes(graph: dict[str, Any]) -> str:
         if node.get("kind") == "attempt":
             text += " " + node["reason"]
         descriptions.append(f"{node['status']}: {text}" if node.get("status") else text)
+        if node["kind"] == "issue" and node.get("status") == "open":
+            descriptions.extend(f"- {fact['text']}" for fact in node.get("facts", ()))
     descriptions.extend(f"{nodes[source]['text']} {relation.replace('_', ' ')} {nodes[target]['text']}"
                         for source, relation, target, *_ in graph["edges"]
                         if relation in {"depends_on", "blocked_by", "replaced_by"}
@@ -945,6 +947,11 @@ def _build_prompt(
             "Respond in the user's language with ordinary prose or short bullets. Put the current step and the next action first. "
             "Describe the actual tasks in order: A finished and what it produced, B underway with what was done and what is missing, "
             "C still to do, and how the tasks and their results constrain each other. Use the actual task names. "
+            "Keep every named candidate in the requested scope that was already identified but has not been implemented, "
+            "including candidates from PRIOR_HANDOFF. List each by its exact name under pending confirmation or unfinished scope. "
+            "Narrow the scope only when the user's explicit words authorize dropping or deferring that work. "
+            "An assistant proposal, a generic continuation request, or selecting the first item does not dismiss the other candidates. "
+            "Never replace these candidates with an unnamed or conditional suggestion such as 'if more are needed'. "
             "For each relevant failed attempt, write one sentence: what was tried, why it did not work, and what to try instead. "
             "Carry forward the result, not the error text. Do not repeat or paraphrase the user messages; the runtime keeps them newest first. "
             "Keep raw receipts, execution metadata, evidence links, diagnostics and JSON out of the handoff. "
@@ -1680,7 +1687,8 @@ def compact_context(
                     rewrite_prompt = _build_prompt(
                         (), prior_handoff=candidate, **{**prompt_options, "task_inputs": ()},
                         handoff_schema_feedback=("Rewrite only PRIOR_HANDOFF as a handoff within 30,000 characters. "
-                                                 "Preserve the current task, next action and applicable pending writes."),
+                                                 "Preserve the current task, next action, all named pending candidates and their status, "
+                                                 "and applicable pending writes."),
                     )
                     rewrite_tokens = request_tokens(rewrite_prompt)
                     if rewrite_tokens <= request_budget:

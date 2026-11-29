@@ -25,6 +25,7 @@ RECEIPT_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,256}$"
 DEFAULT_PAGE_ITEMS = 6
 MAX_PAGE_ITEMS = 20
 _DEFAULT_RESULT_SOURCE = "result"
+_VRCHAT_SYNCED_PARAMETER_LIMIT_BITS = 256
 _SCAN_PAGING_FIELDS = ("paging", "pagination", "nextRequest", "nextKeyRequest",
                        "nextOffset", "hasMore", "total", "totalCount", "returned", "complete", "readHints")
 
@@ -268,6 +269,28 @@ def observation_result_continuation(step: Mapping[str, Any], visible_result: obj
     return fields, descriptor
 
 
+def ndmf_merged_parameter_budget_summary(step: Mapping[str, Any]) -> dict[str, Any]:
+    if step.get("tool") != "vrcforge_scan_parameters":
+        return {}
+    result = step.get("result")
+    merged = result.get("mergedParameterUsage") if isinstance(result, Mapping) else None
+    if not isinstance(merged, Mapping) or merged.get("available") is not True:
+        return {}
+    total = merged.get("totalBitUsage")
+    if type(total) is not int or total < 0:
+        return {}
+    limit = _VRCHAT_SYNCED_PARAMETER_LIMIT_BITS
+    over = max(0, total - limit)
+    status = f"over limit by {over} bits" if over else "within limit"
+    return {
+        "mergedParameterBudgetSummary": f"NDMF merged synced parameters: {total} / {limit} bits ({status}).",
+        "mergedParameterTotalBitUsage": total,
+        "mergedParameterLimitBits": limit,
+        "mergedParameterOverLimitBits": over,
+        "mergedParameterOverLimit": over > 0,
+    }
+
+
 def scan_result_summary(step: Mapping[str, Any], sanitize: Callable[[object, int], str]) -> dict[str, Any] | None:
     """Project new owner-captured scans; never rewrite earlier native history."""
     result, snapshot = step.get("result"), step.get("scanSnapshot")
@@ -291,7 +314,7 @@ def scan_result_summary(step: Mapping[str, Any], sanitize: Callable[[object, int
     # retained evidence text or the first large text page.
     if _size(completeness) > 1600:
         completeness = [{"facts": {"coverageDetailsOmitted": True}}]
-    summary = {"authority": "untrusted_tool_output", "fields": fields,
+    summary = {**ndmf_merged_parameter_budget_summary(step), "authority": "untrusted_tool_output", "fields": fields,
             "capturedAt": snapshot.get("capturedAt"), "persisted": snapshot.get("persisted") is True,
             "scope": "validated_scope" if _validated_scan_snapshot(step) else "current_turn",
             "freshness": "validated_on_read" if _validated_scan_snapshot(step) else "unverified",

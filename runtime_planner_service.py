@@ -4923,7 +4923,9 @@ class RuntimePlannerService:
                                    native_fields: dict[str, object] | None = None) -> str:
         if self is not None:
             step = self._planner_result_read_step(step)
-        from agent_tool_result_reader import observation_result_continuation, scan_result_summary
+        from agent_tool_result_reader import (
+            ndmf_merged_parameter_budget_summary, observation_result_continuation, scan_result_summary,
+        )
         scan_summary = scan_result_summary(step, sanitize_planner_observation_text)
         if scan_summary is not None:
             scan_summary["fields"], scan_continuation = observation_result_continuation(
@@ -4935,6 +4937,11 @@ class RuntimePlannerService:
             return (json.dumps(control, ensure_ascii=False, separators=(",", ":"))
                     + "; scanSummary=" + json.dumps(scan_summary, ensure_ascii=False, separators=(",", ":"))
                     + "; resultContinuation=" + json.dumps(scan_continuation, ensure_ascii=False, separators=(",", ":")))
+        parameter_budget = ndmf_merged_parameter_budget_summary(step)
+        budget_prefix = (
+            "scanSummary=" + json.dumps(parameter_budget, ensure_ascii=False, separators=(",", ":")) + "; "
+            if parameter_budget else ""
+        )
         retained = ensure_dict(step.get("modelInformation"))
         descriptor = ensure_dict(step.get("modelInformationRead"))
         page = ensure_dict(descriptor.get("page"))
@@ -4945,7 +4952,7 @@ class RuntimePlannerService:
                 and isinstance(payload.get("text"), str)
                 and page.get("ok") is True):
             if page.get("hasMore") is not True:
-                return payload["text"]
+                return budget_prefix + payload["text"]
             # Control facts remain directly available, independent of paging
             # supporting evidence. Raw/private result fields are not promoted.
             control_step = {key: step[key] for key in ("kind", "status", "actionId", "checkpointId", "supersededBy", "outcome") if key in step}
@@ -4971,8 +4978,8 @@ class RuntimePlannerService:
             continuation = {key: value for key, value in descriptor.items() if key != "page"}
             if isinstance(page.get("nextRequest"), dict):
                 continuation["nextRequest"] = page["nextRequest"]
-            return control + "; modelInformationPage=" + json.dumps(page, ensure_ascii=False, separators=(",", ":")) + "; modelInformationContinuation=" + json.dumps(continuation, ensure_ascii=False, separators=(",", ":"))
-        return RuntimePlannerService.complete_model_information(
+            return budget_prefix + control + "; modelInformationPage=" + json.dumps(page, ensure_ascii=False, separators=(",", ":")) + "; modelInformationContinuation=" + json.dumps(continuation, ensure_ascii=False, separators=(",", ":"))
+        return budget_prefix + RuntimePlannerService.complete_model_information(
             self, step, allowed_multi_capture_receipt=allowed_multi_capture_receipt,
             native_contract=native_contract, native_fields=native_fields,
         )
