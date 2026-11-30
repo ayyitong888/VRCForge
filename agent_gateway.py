@@ -8707,7 +8707,7 @@ class AgentGateway:
                         completion_requirement.get("verificationProfile") or ""
                     ),
                 )
-            elif action_kind != "skill":
+            elif action_kind == "shell" or (action_kind == "write" and not native_binding):
                 task_loop.require_action(
                     kind=action_kind,
                     tool=planned_tool,
@@ -9249,6 +9249,13 @@ class AgentGateway:
                         action_id=occurrence_id,
                     )
                 action_outcome = ensure_dict(step_payload.get("outcome"))
+                if (native_binding and action_kind == "write" and not completion_requirement
+                        and not (action_outcome.get("status") == "not_executed"
+                                 and reportable_pre_mutation_write_failure(action_outcome))):
+                    # A tool proposed by the model is an execution obligation
+                    # only once its preflight admits it. Separately declared
+                    # requirements remain bound before dispatch.
+                    task_loop.require_action(kind="write", tool=planned_tool, arguments=planned_arguments)
                 if step_payload.get("pendingInteraction") and str(
                     action_outcome.get("status") or ""
                 ).strip() in {"needs_user_action", "awaiting_approval"}:
@@ -9988,10 +9995,12 @@ class AgentGateway:
             "loop_suppressed",
             "paused",
         }:
-            gated_plan = completion_gate_plan(
-                top_plan,
-                next(iter(blocking_completion_outcomes.values())),
-            )
+            # A rejected proposal remains in history, but cannot explain a
+            # later execution failure or an uncertain write.
+            outstanding = list(blocking_completion_outcomes.values())
+            current_failure = next((item for item in reversed(outstanding)
+                                    if item.get("status") != "not_executed"), outstanding[-1])
+            gated_plan = completion_gate_plan(top_plan, current_failure)
             if gated_plan is not None:
                 top_plan = gated_plan
         elif terminal_planner_failure:

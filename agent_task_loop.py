@@ -36,7 +36,7 @@ from external_tool_result_contract import (
     PAGE_PROGRESS_FIELDS,
     read_page_views,
 )
-from agent_action_targets import action_target
+from agent_action_targets import action_target, property_assignment
 from core_upgrade_readiness import core_action_binding, ready_process_binding
 from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
@@ -235,6 +235,16 @@ def canonical_action_id(kind: str, tool: str, arguments: Any) -> str:
     payload = [_bounded_text(kind, 32), _bounded_text(tool, 160), _action_identity_arguments(arguments)]
     digest = hashlib.sha256(_canonical_json(payload).encode("utf-8")).hexdigest()
     return f"action_{digest[:24]}"
+
+
+def _property_assignment_id(kind, tool, arguments, outcome):
+    if kind == "write" and isinstance(arguments, Mapping) and outcome.get("status") in {"not_executed", "done"}:
+        assignment = property_assignment(tool, arguments)
+        if assignment is not None:
+            # Retain identity across an approval resume without copying the
+            # property's potentially large value into every task snapshot.
+            return canonical_action_id(kind, "component_property", assignment)
+    return ""
 
 
 def native_call_action_id(turn_id: str, call_id: str) -> str:
@@ -696,7 +706,7 @@ def _bounded_action(value: Mapping[str, Any]) -> dict[str, Any] | None:
         result["preProvider"] = True
     if value.get("_nativeReadObservation") is True:
         result["_nativeReadObservation"] = True
-    for key in ("_readSemanticId", "_readReceiptId"):
+    for key in ("_readSemanticId", "_readReceiptId", "_propertyAssignmentId"):
         if identifier := _bounded_text(value.get(key), 180):
             result[key] = identifier
     if isinstance(value.get("_conversationFollowup"), Mapping):
@@ -1794,6 +1804,9 @@ class AgentTaskLoop:
         )
         if transaction is not None:
             current_seed["writeTransaction"] = transaction
+        if assignment_id := _property_assignment_id(current_seed["kind"], current_seed["tool"],
+                                                   context.get("requestedArguments"), current_seed["outcome"]):
+            current_seed["_propertyAssignmentId"] = assignment_id
         current = _bounded_action(current_seed)
         if current is not None:
             self._actions[current["actionId"]] = current
@@ -2050,6 +2063,8 @@ class AgentTaskLoop:
         }
         if native_read_identity:
             record["_readSemanticId"], record["_readReceiptId"] = native_read_identity
+        if assignment_id := _property_assignment_id(kind, tool, arguments, effective):
+            record["_propertyAssignmentId"] = assignment_id
         target = action_target(arguments)
         if isinstance(arguments, Mapping) and type(effective.get("hasMore")) is bool:
             for key in ("source", "uri", "sourceId", "resourceUri", "query", "textSearch"):
@@ -2413,6 +2428,7 @@ class AgentTaskLoop:
         for item in self._actions.values():
             projected = dict(item)
             projected.pop("_nativeReadObservation", None)
+            projected.pop("_propertyAssignmentId", None)
             actions.append(projected)
         return {
             "schema": TASK_LOOP_SCHEMA,
@@ -2602,10 +2618,30 @@ class AgentTaskLoop:
         status = _status(action.get("status"))
         if status in {"completed", "superseded"}:
             return False
-        if (status != "failed" or action.get("_nativeReadObservation") is not True
-                or action.get("kind") != "skill" or action.get("writeTransaction")):
+        if status != "failed" or action.get("writeTransaction"):
             return True
         outcome = action.get("outcome") or {}
+        if action.get("kind") == "write":
+            if outcome.get("status") != "not_executed" or not reportable_pre_mutation_write_failure(outcome):
+                return True
+            # A rejected proposal is still useful as the current error until
+            # another route produces a verified write at the affected target.
+            # Keep the rejection in history. It never becomes success evidence.
+            assignment = action.get("_propertyAssignmentId")
+            if not assignment:
+                return True
+            for later in reversed(self._actions.values()):
+                if later is action:
+                    return True
+                if later.get("kind") != "write" or not self._action_completion_confirmed(later):
+                    continue
+                if (later.get("_propertyAssignmentId") == assignment
+                        and (later["outcome"].get("verification") or {}).get("state") == "passed"):
+                    break
+            else:
+                return True
+        elif action.get("kind") != "skill" or action.get("_nativeReadObservation") is not True:
+            return True
         verification = outcome.get("verification") or {}
         if _status(verification.get("state")) not in {"", "not_required", "passed"}:
             return True
