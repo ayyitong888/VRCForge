@@ -946,7 +946,7 @@ mod tests {
 
         let provider_refresh = sanitize_backend_event(serde_json::json!({
             "type": "config",
-            "payload": {"apiConfig": {"api_key": "should-not-reach-webview"}}
+            "payload": {"apiConfig": {"api_key": "fixture-key"}}
         }));
         assert_eq!(provider_refresh, Some(serde_json::json!({"type": "config"})));
 
