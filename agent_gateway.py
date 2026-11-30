@@ -7114,7 +7114,7 @@ class AgentGateway:
         published_model_ids: set[str] = set()
         params["_runtimeFailureProgress"]["modelMessages"] = model_messages
 
-        def remember_model_messages(plan, *, from_planner=False):
+        def remember_model_messages(plan, *, from_planner=False, include_finals=True):
             messages = list(plan.get("publicMessages") or [])
             if from_planner:
                 reply = plan.get("_modelReply")
@@ -7127,6 +7127,10 @@ class AgentGateway:
                         "phase": "commentary" if has_action else "final_answer",
                     })
             for item in messages:
+                if not isinstance(item, Mapping) or not item.get("id"):
+                    continue
+                if not include_finals and item.get("phase") == "final_answer":
+                    continue
                 model_messages[item["id"]] = item
 
         def publish_model_messages(messages, *, final_status="done"):
@@ -8073,12 +8077,15 @@ class AgentGateway:
                     continue
                 if not (plan.get("skillNeeded") or plan.get("writeNeeded") or plan.get("shellNeeded")):
                     plan = native_turn.output_truncation.finish(plan, turn_id=turn_id)
-            remember_model_messages(plan, from_planner=True)
             if continuation_shutdown_guard:
                 self._ensure_runtime_continuation_accepting()
             last_plan = plan
             if first_plan is None:
                 first_plan = plan
+            # Preserve model-authored commentary as soon as the provider
+            # response is accepted. A provisional final stays held until the
+            # pagination/completion gate below accepts it.
+            remember_model_messages(plan, from_planner=True, include_finals=False)
 
             # A quoted user instruction changes the checkpoint default for
             # this live session, including when the planner returns a reply
@@ -8215,6 +8222,14 @@ class AgentGateway:
             terminal_assessment = assess_task_terminal(plan) if final_candidate else {}
             completion_gate = ensure_dict(terminal_assessment.get("completionGate"))
             poll_target = completion_gate.get("pollTarget") if completion_gate.get("reason") == "tool_poll_required" else None
+            # A model-marked successful reply is already an authored result;
+            # retain it before the host-owned poll route can replace the
+            # terminal plan. Explicitly incomplete candidates stay held.
+            if (
+                final_candidate
+                and ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is True
+            ):
+                remember_model_messages(plan, from_planner=True)
             if poll_route := owned_poll_route(poll_target):
                 poll_tool, poll_arguments, shell_poll = poll_route
                 route_key = canonical_action_id("skill", poll_tool, poll_arguments)
@@ -8322,12 +8337,20 @@ class AgentGateway:
                 break
             pagination_info = task_loop.unfinished_pagination_info() if final_candidate else None
             pagination_key = str((pagination_info or {}).get("actionId") or "")
+            pagination_terminal_exception = (
+                completion_gate.get("status") in {"failed", "unknown", "needs_user_action"}
+                or completion_gate.get("reason") in {
+                    "tool_observation_unavailable", "tool_poll_timeout", "user_adjustment_handoff",
+                    "user_adjustment_stop_unconfirmed",
+                }
+            )
             needs_pagination_reminder = bool(
                 final_candidate
                 and not plan.get("outputTruncation")
                 and pagination_info is not None
                 and pagination_key
                 and pagination_key not in reminded_pagination_ids
+                and not pagination_terminal_exception
             )
             failed_final = (
                 (ensure_dict(plan.get("completionClaim")).get("satisfied") is False
@@ -8336,9 +8359,15 @@ class AgentGateway:
                     and ensure_dict(terminal_assessment.get("task")).get("status") == "failed")
             )
             if not needs_pagination_reminder:
+                remember_model_messages(plan, from_planner=True)
                 publish_model_messages(
                     model_messages.values(),
                     final_status="output_length_limit" if plan.get("outputTruncation") else "failed" if failed_final else "done",
+                )
+            else:
+                publish_model_messages(
+                    (item for item in model_messages.values() if item.get("phase") == "commentary"),
+                    final_status="progress",
                 )
 
             planned_tool_name = str(plan.get("writeTool") or plan.get("skillTool") or "").strip()

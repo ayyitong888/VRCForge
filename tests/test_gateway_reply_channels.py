@@ -19,6 +19,28 @@ POLL = "vrcforge_get_runtime_observation"
 REPORT = "已完成。\n\nGesture Manager 3.9.9 运行时采样 8 帧，衣柜恢复原装，已保存场景。\n"
 
 
+def test_pagination_only_publishes_the_accepted_final_in_live_and_saved_history(tmp_path):
+    first, last = "I have read the first page.", "I have checked the remaining results."
+    candidate = call("first-report", "vrcforge_runtime_action", {
+        "action": "reply", "reply": first, "completion_claim": {"satisfied": False},
+    })
+    gateway, _, _ = setup_gateway(tmp_path, [
+        call("paged-read", "vrcforge_read_text_file", {"path": "notes.txt"}),
+        candidate, {"role": "assistant", "content": last},
+    ])
+    gateway._tools["vrcforge_read_text_file"].handler = lambda _: {
+        "ok": True, "text": "first page", "hasMore": True,
+        "nextRequest": {"tool": "vrcforge_read_text_file", "arguments": {"path": "notes.txt", "offset": 1}},
+    }
+    response = run(gateway, tmp_path)
+    saved = gateway.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
+    for turn in (response, saved):
+        assert [message["text"] for message in turn["plan"]["publicMessages"]
+                if message["phase"] == "final_answer"] == [last]
+        assert [event["payload"]["summary"] for event in turn["timeline"]
+                if event["kind"] == "assistant" and event["payload"]["phase"] == "final_answer"] == [last]
+
+
 @pytest.mark.parametrize("carrier, schema", [("preview", APPROVAL_SCHEMA), ("structuredContent", RESULT_SCHEMA)])
 def test_ndmf_unavailable_budget_warning_remains_in_the_model_tool_channel(carrier, schema):
     warning = {"code": "ndmf_merged_parameter_usage_unavailable", "message": "NDMF source cost is unknown."}
