@@ -559,7 +559,8 @@ class AgentCheckpointRecoveryService:
         return labels
 
     def delete_checkpoint_archives(self, checkpoint_ids: Any) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock:
+        # Prevent a ledger append from changing protection between lookup and unlink.
+        with self._ports.state.checkpoint_storage_lock, self._ports.state.apply_recovery_ledger_lock:
             return self._delete_checkpoint_archives_locked(checkpoint_ids)
 
     def _delete_checkpoint_archives_locked(self, checkpoint_ids: Any) -> dict[str, Any]:
@@ -629,7 +630,7 @@ class AgentCheckpointRecoveryService:
         }
 
     def relocate_checkpoint_archives(self, target_directory: Any) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock:
+        with self._ports.state.checkpoint_storage_lock, self._ports.state.apply_recovery_ledger_lock:
             return self._relocate_checkpoint_archives_locked(target_directory)
 
     def _relocate_checkpoint_archives_locked(self, target_directory: Any) -> dict[str, Any]:
@@ -641,7 +642,7 @@ class AgentCheckpointRecoveryService:
         if not raw:
             return {"ok": False, "code": "directory_required", "error": "checkpoint archive directory required"}
         # 安全闸：有未结的写入恢复/回滚时拒绝迁移，避免迁移途中回滚找不到旧存档。
-        if self._active_apply_recoveries():
+        if next(self._archive_retaining_apply_recoveries(), None) is not None:
             return {
                 "ok": False,
                 "code": "active_recovery",
@@ -812,7 +813,7 @@ class AgentCheckpointRecoveryService:
         *,
         protected_checkpoint_ids: set[str] | None = None,
     ) -> dict[str, Any]:
-        with self._ports.state.checkpoint_storage_lock:
+        with self._ports.state.checkpoint_storage_lock, self._ports.state.apply_recovery_ledger_lock:
             return self._prune_checkpoint_archives_locked(
                 max_size_mb,
                 protected_checkpoint_ids=protected_checkpoint_ids,
@@ -4410,6 +4411,29 @@ class AgentCheckpointRecoveryService:
             )
         return archives
 
+    def _archive_retaining_apply_recoveries(self) -> Iterator[dict[str, Any]]:
+        settled_attempts: set[tuple[str, str]] = set()
+        for recovery in self._coalesced_apply_recoveries(include_resolved=True):
+            if self._recovery_is_unsettled(recovery):
+                yield recovery
+                continue
+            status = recovery.get("status")
+            resolution = recovery.get("resolution")
+            approval = str(recovery.get("approvalId") or "").strip()
+            checkpoint = str(recovery.get("checkpointId") or recovery.get("checkpoint_id") or
+                             ensure_dict(recovery.get("checkpoint")).get("id") or "").strip()
+            attempt = (approval, checkpoint)
+            if status == "partial" and resolution == "partial_step_stopped_resumable":
+                # The original checkpoint is reused by a retry. A later attempt
+                # for the same approval and checkpoint can close this reference.
+                if attempt not in settled_attempts:
+                    yield recovery
+            elif approval and checkpoint and (
+                status in {"done", "resolved", "restored", "rolled_back"}
+                or (status == "partial" and resolution == "verified_partial_import")
+            ):
+                settled_attempts.add(attempt)
+
     def _protected_checkpoint_archive_ids(
         self,
         *,
@@ -4418,17 +4442,18 @@ class AgentCheckpointRecoveryService:
         include_grace: bool = True,
     ) -> set[str]:
         protected: set[str] = set()
-        for recovery in self._active_apply_recoveries():
-            checkpoint_id = str(recovery.get("checkpointId") or recovery.get("checkpoint_id") or "").strip()
-            if checkpoint_id:
-                protected.add(checkpoint_id)
-            safety_id = str(recovery.get("restoreSafetyCheckpointId") or "").strip()
-            if safety_id:
-                protected.add(safety_id)
+        for recovery in self._archive_retaining_apply_recoveries():
+            references = [
+                recovery.get("checkpointId"),
+                recovery.get("checkpoint_id"),
+                ensure_dict(recovery.get("checkpoint")).get("id"),
+                recovery.get("restoreSafetyCheckpointId"),
+                ensure_dict(recovery.get("restoreSafetyCheckpoint")).get("id"),
+                *ensure_list(recovery.get("restoreSafetyCheckpointIds")),
+            ]
             protected.update(
-                str(item).strip()
-                for item in ensure_list(recovery.get("restoreSafetyCheckpointIds"))
-                if str(item).strip()
+                reference.strip() for reference in references
+                if isinstance(reference, str) and reference.strip()
             )
         if include_recent:
             candidates = archives if archives is not None else self._checkpoint_archive_files()

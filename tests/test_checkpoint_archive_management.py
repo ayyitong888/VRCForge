@@ -54,6 +54,65 @@ def test_manual_delete_still_protects_active_recovery(archive_gateway: AgentGate
     assert not drop.exists()
 
 
+@pytest.mark.parametrize("cleanup", ["manual", "quota"])
+def test_cleanup_keeps_legacy_recovery_references_until_closed(
+    archive_gateway: AgentGateway, cleanup: str,
+) -> None:
+    service = archive_gateway.checkpoint_recovery
+    main, previous_safety, current_safety, settled, *recent = make_archives(archive_gateway, 6)
+    for index, path in enumerate([main, previous_safety, current_safety, settled, *recent]):
+        timestamp = time.time() - 1_000 + index
+        os.utime(path, (timestamp, timestamp))
+    service._append_apply_recovery_entry({
+        "id": "rec_superseded_fields", "status": "applying", "checkpoint": {"id": main.stem},
+        "restoreSafetyCheckpointIds": [previous_safety.stem],
+    })
+    service._append_apply_recovery_entry({
+        "id": "rec_superseded_fields", "status": "restore_failed",
+        "restoreSafetyCheckpoint": {"id": current_safety.stem},
+    })
+    service._append_apply_recovery_entry({
+        "id": "rec_settled", "status": "partial", "resolution": "verified_partial_import",
+        "checkpointId": settled.stem,
+    })
+
+    if cleanup == "manual":
+        result = service.delete_checkpoint_archives([path.stem for path in [main, previous_safety, current_safety, settled]])
+    else:
+        config = archive_gateway.ensure_config()
+        config.checkpoint_archive_max_count = 2
+        archive_gateway.save_config(config)
+        result = service.prune_checkpoint_archives()
+
+    assert [entry["checkpointId"] for entry in result["deleted"]] == [settled.stem]
+    assert all(path.exists() for path in [main, previous_safety, current_safety, *recent])
+    service._append_apply_recovery_entry({"id": "rec_superseded_fields", "status": "resolved"})
+    assert service.delete_checkpoint_archives([main.stem, previous_safety.stem, current_safety.stem])["deletedCount"] == 3
+
+
+def test_resumable_partial_retains_original_checkpoint_until_retry_settles(
+    archive_gateway: AgentGateway,
+) -> None:
+    service = archive_gateway.checkpoint_recovery
+    original, unrelated = make_archives(archive_gateway, 2)
+    service._append_apply_recovery_entry({
+        "id": "rec_first", "approvalId": "appr_plan", "checkpointId": original.stem,
+        "status": "partial", "resolution": "partial_step_stopped_resumable", "resolvedAt": "2026-12-01T02:00:00Z",
+    })
+    service._append_apply_recovery_entry({
+        "id": "rec_other", "approvalId": "appr_plan", "checkpointId": unrelated.stem, "status": "done",
+    })
+    assert service.delete_checkpoint_archives([original.stem])["protectedSkipped"] == [original.stem]
+
+    service._append_apply_recovery_entry({
+        "id": "rec_retry", "approvalId": "appr_plan", "checkpointId": original.stem, "status": "applying",
+    })
+    assert service.delete_checkpoint_archives([original.stem])["protectedSkipped"] == [original.stem]
+
+    service._append_apply_recovery_entry({"id": "rec_retry", "status": "done"})
+    assert service.delete_checkpoint_archives([original.stem])["deletedCount"] == 1
+
+
 def test_empty_selection_does_not_delete(archive_gateway: AgentGateway) -> None:
     archives = make_archives(archive_gateway, 2)
     result = archive_gateway.checkpoint_recovery.delete_checkpoint_archives([])
