@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { assertLocaleKeysAndPlaceholders, flattenLocale } from "./fixtures/locale-contract.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => readFile(path.join(root, relativePath), "utf8");
@@ -130,25 +131,9 @@ const localeNames = ["en-US", "ja-JP", "zh-CN", "zh-TW"];
 const locales = await Promise.all(
   localeNames.map(async (name) => [name, JSON.parse(await read(`src/locales/${name}.json`))]),
 );
-const flatten = (value, prefix = "", output = new Map()) => {
-  for (const [key, entry] of Object.entries(value)) {
-    const next = prefix ? `${prefix}.${key}` : key;
-    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-      flatten(entry, next, output);
-    } else {
-      output.set(next, String(entry));
-    }
-  }
-  return output;
-};
-const flattened = locales.map(([name, locale]) => [name, flatten(locale)]);
-const referenceKeys = [...flattened[0][1].keys()].sort();
-const placeholders = (value) => [...value.matchAll(/{{\s*([^}\s]+)\s*}}/g)].map((match) => match[1]).sort();
+const flattened = locales.map(([name, locale]) => [name, flattenLocale(locale)]);
 for (const [name, entries] of flattened) {
-  assert.deepEqual([...entries.keys()].sort(), referenceKeys, `${name} locale keys differ`);
-  for (const key of referenceKeys) {
-    assert.deepEqual(placeholders(entries.get(key)), placeholders(flattened[0][1].get(key)), `${name}:${key} placeholders differ`);
-  }
+  assertLocaleKeysAndPlaceholders(name, entries, flattened[0][1]);
   for (const level of ["Error", "Warn", "Info", "Debug", "Trace"]) {
     const description = entries.get(`settings.logLevel${level}Desc`) || "";
     assert.ok(description.trim().length >= 20, `${name}:settings.logLevel${level}Desc must explain the level`);

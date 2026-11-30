@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertLocaleKeysAndPlaceholders, flattenLocale } from "./fixtures/locale-contract.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
@@ -187,24 +188,10 @@ assert.doesNotMatch(goalWake, /sendingRef|sending:/);
 
 const localeNames = ["en-US", "ja-JP", "zh-CN", "zh-TW"];
 const locales = localeNames.map((name) => [name, JSON.parse(read(`src/locales/${name}.json`))]);
-const flatten = (value, prefix = "", rows = new Map()) => {
-  for (const [key, item] of Object.entries(value)) {
-    const next = prefix ? `${prefix}.${key}` : key;
-    if (item && typeof item === "object" && !Array.isArray(item)) flatten(item, next, rows);
-    else rows.set(next, String(item));
-  }
-  return rows;
-};
-const reference = flatten(locales[0][1]);
-const placeholders = (value) => [...String(value || "").matchAll(/{{\s*([^}\s]+)\s*}}/g)]
-  .map((match) => match[1])
-  .sort();
+const reference = flattenLocale(locales[0][1]);
 for (const [name, locale] of locales) {
-  const entries = flatten(locale);
-  assert.deepEqual([...entries.keys()].sort(), [...reference.keys()].sort(), `${name} locale keys differ`);
-  for (const [key, value] of reference) {
-    assert.deepEqual(placeholders(entries.get(key)), placeholders(value), `${name}:${key} placeholders differ`);
-  }
+  const entries = flattenLocale(locale);
+  assertLocaleKeysAndPlaceholders(name, entries, reference);
   for (const required of [
     "settings.backgroundGoalNotifications",
     "settings.backgroundGoalNotificationsDesc",
