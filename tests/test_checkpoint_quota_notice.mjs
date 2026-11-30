@@ -19,6 +19,12 @@ assert.equal(show({ ...first, sizeBytes: first.sizeBytes - 1 }, first), false);
 assert.equal(show({ ...first, sizeBytes: first.sizeBytes + 1 }, first), true, "new growth can alert again");
 assert.equal(show({ ...first, key: "/other|1" }, first), true);
 assert.equal(show({ ...first, key: "/fixture|2" }, first), true, "new limit needs a new decision");
+const atProtectedLimit = warning({ ...usage, sizeBytes: 2_097_152, protectedSizeBytes: 1_048_576 });
+assert.equal(atProtectedLimit.protectedOverage, undefined);
+const protectedWarning = warning({ ...usage, sizeBytes: 2_097_152, protectedSizeBytes: 1_048_577 });
+assert.deepEqual(protectedWarning.protectedOverage, { sizeBytes: 1_048_577, excessBytes: 1 });
+assert.equal(show(protectedWarning, atProtectedLimit), true, "reopen when protected bytes alone exceed quota");
+assert.equal(show(protectedWarning, protectedWarning), false, "acknowledging this reason does not reopen every poll");
 
 const component = await readFile(new URL("../src/components/settings/checkpoint-quota-notice.tsx", import.meta.url), "utf8");
 assert.match(component, /fetchCheckpointArchiveUsage\(endpoint, abort.signal\)/);
@@ -37,6 +43,6 @@ assert.match(app, /<CheckpointQuotaNotice/);
 assert.match(app, /onManage=\{\(\) => openSettingsSection\("storage"\)\}/);
 for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
   const strings = JSON.parse(await readFile(new URL(`../src/locales/${locale}.json`, import.meta.url), "utf8")).settings;
-  for (const key of ["checkpointQuotaTitle", "checkpointQuotaDescription", "checkpointQuotaRetentionHint", "checkpointQuotaLater", "checkpointQuotaManage"]) assert.ok(strings[key], `${locale}: ${key}`);
+  for (const key of ["checkpointQuotaTitle", "checkpointQuotaDescription", "checkpointQuotaRetentionHint", "checkpointQuotaProtectedOverage", "checkpointQuotaLater", "checkpointQuotaManage"]) assert.ok(strings[key], `${locale}: ${key}`);
 }
 console.log("checkpoint quota thresholds, acknowledgement, and modal wiring passed");

@@ -479,6 +479,7 @@
     "checkpointQuotaTitle": "チェックポイントの容量が上限を超えています",
     "checkpointQuotaDescription": "実際の使用量は {{used}}、設定上限は {{limit}}、超過分は {{excess}} です。",
     "checkpointQuotaRetentionHint": "最近のアーカイブや未解決の復旧が参照するアーカイブにより、使用量が上限を超えることがあります。ストレージ設定で対象を選択し、影響を確認してから削除できます。",
+    "checkpointQuotaProtectedOverage": "自動整理から保護されているアーカイブだけで {{protected}} を使用し、上限を {{excess}} 超えています。上限を引き上げるか、影響を確認して不要なアーカイブを手動で削除してください。",
     "checkpointQuotaLater": "後で",
     "checkpointQuotaManage": "チェックポイントを管理",
     "checkpointArchiveDeleted": "{{count}} 件のアーカイブを削除しました。",

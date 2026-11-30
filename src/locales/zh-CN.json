@@ -479,6 +479,7 @@
     "checkpointQuotaTitle": "检查点存储已超过上限",
     "checkpointQuotaDescription": "实际占用 {{used}}，设置上限 {{limit}}，已超出 {{excess}}。",
     "checkpointQuotaRetentionHint": "近期归档和未结案恢复引用的归档可能让用量继续超限。你可以在存储设置中选中归档、查看影响，再确认删除。",
+    "checkpointQuotaProtectedOverage": "仅受自动清理保护的归档就占用 {{protected}}，比空间预算多 {{excess}}。请调高预算，或查看删除影响后手动删除不再需要的归档。",
     "checkpointQuotaLater": "稍后处理",
     "checkpointQuotaManage": "去管理检查点",
     "checkpointArchiveDeleted": "已删除 {{count}} 个归档。",

@@ -481,6 +481,7 @@
     "checkpointQuotaTitle": "Checkpoint storage is over its limit",
     "checkpointQuotaDescription": "Actual usage is {{used}} against a {{limit}} limit, exceeding it by {{excess}}.",
     "checkpointQuotaRetentionHint": "Recent archives and those referenced by unresolved recoveries can keep usage over the limit. In storage settings, you can select archives and review the impact before deleting them.",
+    "checkpointQuotaProtectedOverage": "Archives protected from automatic cleanup alone use {{protected}}, exceeding the budget by {{excess}}. Increase the budget or review the impact before manually deleting archives you no longer need.",
     "checkpointQuotaLater": "Later",
     "checkpointQuotaManage": "Manage checkpoints",
     "checkpointArchiveDeleted": "Deleted {{count}} archive(s).",

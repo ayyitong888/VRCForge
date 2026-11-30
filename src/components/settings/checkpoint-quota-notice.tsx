@@ -38,8 +38,11 @@ export function CheckpointQuotaNotice({ endpoint, connected, refreshTrigger, onM
         if (!next) {
           acknowledged.current = null;
           setNotice(null);
-        } else if (shouldShowCheckpointQuotaWarning(next, acknowledged.current)) {
-          setNotice(next);
+        } else {
+          if (acknowledged.current?.protectedOverage && !next.protectedOverage) {
+            acknowledged.current = { ...acknowledged.current, protectedOverage: undefined };
+          }
+          setNotice(shouldShowCheckpointQuotaWarning(next, acknowledged.current) ? next : null);
         }
       } catch {
         // Missing/temporarily unavailable measurements are not zero usage.
@@ -60,16 +63,29 @@ export function CheckpointQuotaNotice({ endpoint, connected, refreshTrigger, onM
     setNotice(null);
   }
 
-  const size = (bytes: number) => `${(bytes / 1024 / 1024).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB`;
+  const size = (bytes: number) => {
+    const mb = bytes / 1024 / 1024;
+    const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+    return mb > 0 && mb < 0.01 ? `<${format.format(0.01)} MB` : `${format.format(mb)} MB`;
+  };
   return (
-    <ModalShell open={Boolean(notice)} labelledBy="checkpoint-quota-title" describedBy="checkpoint-quota-description"
+    <ModalShell open={Boolean(notice)} labelledBy="checkpoint-quota-title"
+      describedBy="checkpoint-quota-description checkpoint-quota-guidance"
       onClose={dismiss} className="p-6">
       {notice ? <>
         <h2 id="checkpoint-quota-title" className="text-lg font-semibold">{t("settings.checkpointQuotaTitle")}</h2>
         <p id="checkpoint-quota-description" className="mt-3 text-sm text-muted-foreground">
           {t("settings.checkpointQuotaDescription", { used: size(notice.sizeBytes), limit: `${notice.maxSizeMb} MB`, excess: size(notice.excessBytes) })}
         </p>
-        <p className="mt-3 text-sm text-muted-foreground">{t("settings.checkpointQuotaRetentionHint")}</p>
+        {notice.protectedOverage ? (
+          <p id="checkpoint-quota-guidance" className="mt-3 text-sm text-warning">
+            {t("settings.checkpointQuotaProtectedOverage", {
+              protected: size(notice.protectedOverage.sizeBytes), excess: size(notice.protectedOverage.excessBytes),
+            })}
+          </p>
+        ) : (
+          <p id="checkpoint-quota-guidance" className="mt-3 text-sm text-muted-foreground">{t("settings.checkpointQuotaRetentionHint")}</p>
+        )}
         <div className="mt-5 flex justify-end gap-2">
           <Button autoFocus variant="outline" onClick={dismiss}>{t("settings.checkpointQuotaLater")}</Button>
           <Button onClick={() => { dismiss(); onManage(); }}>{t("settings.checkpointQuotaManage")}</Button>

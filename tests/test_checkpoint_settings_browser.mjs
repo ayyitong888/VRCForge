@@ -20,12 +20,14 @@ const bundle = await build({
     function Fixture() {
       const [revision, setRevision] = useState(0);
       const [archives, setArchives] = useState([
-        { checkpointId: "latest1", sizeBytes: 16, protected: false, autoCleanupProtected: true, protectionReason: "recent" },
-        { checkpointId: "latest2", sizeBytes: 16, protected: false, autoCleanupProtected: true, protectionReason: "recent" },
-        { checkpointId: "recovering", sizeBytes: 16, protected: true, autoCleanupProtected: true, protectionReason: "active_recovery" },
+        { checkpointId: "latest1", sizeBytes: 786432, protected: false, autoCleanupProtected: true, protectionReason: "recent" },
+        { checkpointId: "latest2", sizeBytes: 262144, protected: false, autoCleanupProtected: true, protectionReason: "recent" },
+        { checkpointId: "recovering", sizeBytes: 524288, protected: true, autoCleanupProtected: true, protectionReason: "active_recovery" },
       ]);
+      const sizeBytes = archives.reduce((sum, archive) => sum + archive.sizeBytes, 0);
       const status = { gateway: { checkpointArchiveMaxSizeMb: 1, checkpointArchiveUsage: {
-        directory: "/fixture", archives, sizeBytes: archives.length * 16, archiveCount: archives.length,
+        ok: true, directory: "/fixture", archives, sizeBytes, protectedSizeBytes: sizeBytes,
+        archiveCount: archives.length, maxSizeMb: 1,
         cleanupLogPath: "/fixture/checkpoint-archive-cleanup.jsonl",
         recentAutoCleanup: [{ deletedAt: "2026-01-01T12:00:00Z", maxSizeMb: 1,
           deleted: [{ checkpointId: "auto-deleted-1", path: "/fixture/auto-deleted-1.zip", sizeBytes: 64 }] }],
@@ -45,13 +47,14 @@ const bundle = await build({
 
 let used = 2_097_152;
 let limit = 1;
+let protectedBytes = 0;
 let reads = 0;
 // Loopback-only, fixture data without secrets; server/browser live only in this test.
 const server = createServer((request, response) => {
   if (request.url === "/api/app/checkpoint-archive-usage") {
     reads++;
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ ok: true, sizeBytes: used, maxSizeMb: limit, directory: "/fixture" }));
+    response.end(JSON.stringify({ ok: true, sizeBytes: used, maxSizeMb: limit, directory: "/fixture", protectedSizeBytes: protectedBytes }));
   } else if (request.url === "/fixture.js") {
     response.setHeader("Content-Type", "text/javascript");
     response.end(bundle.outputFiles[0].text);
@@ -82,12 +85,28 @@ try {
   }
   await refresh();
   assert.equal(await dialog.isVisible(), false, "unchanged overage must not reopen");
-  used++;
+  protectedBytes = 1_572_864;
   await refresh();
   await dialog.waitFor({ state: "visible" });
+  assert.match(await dialog.innerText(), /protected from automatic cleanup alone use 1.5 MB, exceeding the budget by 0.5 MB/);
   await page.getByRole("button", { name: "Manage checkpoints" }).click();
   assert.equal(await page.evaluate(() => window.managed), 1);
   assert.deepEqual(await page.evaluate(() => window.deleted), [], "quota warning cannot delete archives");
+  await refresh();
+  assert.equal(await dialog.isVisible(), false, "acknowledging protected overage suppresses an unchanged modal");
+  const inlineOverage = page.getByRole("status").filter({ hasText: "protected from automatic cleanup alone use" });
+  assert.match(await inlineOverage.innerText(), /1.5 MB, exceeding the budget by 0.5 MB/);
+  protectedBytes = 1_048_576;
+  await refresh();
+  assert.equal(await dialog.isVisible(), false, "protected bytes at the budget do not reopen the modal");
+  protectedBytes = 1_572_864;
+  await refresh();
+  await dialog.waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Later", exact: true }).click();
+  used++;
+  await refresh();
+  await dialog.waitFor({ state: "visible" });
+  await page.getByRole("button", { name: "Later", exact: true }).click();
 
   limit = 0;
   await refresh();
@@ -110,13 +129,14 @@ try {
   await page.getByRole("button", { name: /Delete 2 selected archive/ }).click();
   assert.deepEqual(await page.evaluate(() => window.deleted), [["latest1", "recovering"]]);
   assert.equal(await boxes.count(), 1, "list refreshes after deletion");
+  assert.equal(await inlineOverage.count(), 0, "the issue no longer appears when usage falls under budget");
   const cleanupId = page.getByText("auto-deleted-1", { exact: true });
   assert.equal(await cleanupId.isVisible(), false);
   await page.getByText("Automatic cleanup history", { exact: true }).click();
   assert.equal(await cleanupId.isVisible(), true);
   assert.equal(await page.getByText("/fixture/checkpoint-archive-cleanup.jsonl", { exact: true }).isVisible(), true);
   assert.deepEqual(errors, []);
-  console.log("PASS browser fixture: quota notice, unresolved recovery deletion warning, cancel, confirmed delete, and automatic cleanup history");
+  console.log("PASS browser fixture: generic/protected quota notice, persistent settings warning, cancel, confirmed delete, and automatic cleanup history");
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

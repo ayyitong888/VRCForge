@@ -479,6 +479,7 @@
     "checkpointQuotaTitle": "檢查點儲存已超過上限",
     "checkpointQuotaDescription": "實際使用 {{used}}，設定上限 {{limit}}，已超出 {{excess}}。",
     "checkpointQuotaRetentionHint": "近期封存及未結案復原引用的封存可能讓用量繼續超限。你可以在儲存設定中選取封存、查看影響，再確認刪除。",
+    "checkpointQuotaProtectedOverage": "受自動清理保護的封存本身就占用 {{protected}}，比空間預算多 {{excess}}。請提高預算，或查看刪除影響後手動刪除不再需要的封存。",
     "checkpointQuotaLater": "稍後處理",
     "checkpointQuotaManage": "管理檢查點",
     "checkpointArchiveDeleted": "已刪除 {{count}} 個封存。",

@@ -122,6 +122,44 @@ def test_quota_endpoint_returns_actual_summary(archive_gateway: AgentGateway, mo
     assert result["archiveCount"] == 1
 
 
+def test_quota_endpoint_reports_when_protected_archives_alone_exceed_budget(
+    archive_gateway: AgentGateway, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dashboard_server
+    from fastapi.testclient import TestClient
+
+    service = archive_gateway.checkpoint_recovery
+    config = archive_gateway.ensure_config()
+    config.checkpoint_archive_max_size_mb = 1
+    archive_gateway.save_config(config)
+    recovery, eligible, *recent = make_archives(archive_gateway, 4, size=400_000)
+    for index, path in enumerate([recovery, eligible, *recent]):
+        old = time.time() - 1800 + index
+        os.utime(path, (old, old))
+    service._append_apply_recovery_entry(
+        {"id": "recovery-in-progress", "checkpointId": recovery.stem, "status": "unknown"},
+    )
+    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", archive_gateway)
+
+    app = TestClient(dashboard_server.app)
+    try:
+        before = app.get("/api/app/checkpoint-archive-usage")
+        assert before.status_code == 200
+        summary = before.json()
+        assert summary["sizeBytes"] == 1_600_000
+        assert summary["protectedSizeBytes"] == 1_200_000
+        assert service.checkpoint_archive_usage()["protectedSizeBytes"] == summary["protectedSizeBytes"]
+        assert service.prune_checkpoint_archives()["deletedCount"] == 1
+        assert not eligible.exists() and all(path.exists() for path in [recovery, *recent])
+        after = app.get("/api/app/checkpoint-archive-usage")
+        assert after.status_code == 200
+    finally:
+        app.close()
+    remaining = after.json()
+    assert remaining["sizeBytes"] == remaining["protectedSizeBytes"] == 1_200_000
+    assert remaining["overLimitBytes"] == 1_200_000 - 1_048_576
+
+
 @pytest.mark.parametrize(
     ("size", "limit", "over_limit", "excess"),
     [(1_048_576, 1, False, 0), (1_048_577, 1, True, 1), (1_048_577, 0, False, 0)],

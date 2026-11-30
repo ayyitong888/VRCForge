@@ -7,6 +7,7 @@ import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
+import { checkpointQuotaWarning } from "./checkpoint-quota-warning";
 
 type ArchiveUsage = NonNullable<ExternalAgentConnectorStatus["gateway"]["checkpointArchiveUsage"]>;
 type ArchiveEntry = NonNullable<ArchiveUsage["archives"]>[number];
@@ -64,6 +65,7 @@ export function CheckpointStoragePanel({
   };
   const capacityText = sizeBytes === undefined ? "" : formatStorageSize(sizeBytes, sizeUnit, i18n.language);
   const capacityLimitText = maxBytes ? formatStorageSize(maxBytes, sizeUnit, i18n.language) : "";
+  const protectedOverage = usage && checkpointQuotaWarning(usage)?.protectedOverage;
   const countText = archiveCount === undefined ? "" : formatCount.format(archiveCount);
   const directory = usage?.directory || "";
 
@@ -205,6 +207,14 @@ export function CheckpointStoragePanel({
         </Button>
       </div>
       <div className="mt-2 text-xs text-muted-foreground">{t("settings.checkpointArchiveLimitHint")}</div>
+      {protectedOverage ? (
+        <p role="status" className="mt-2 text-sm text-warning">
+          {t("settings.checkpointQuotaProtectedOverage", {
+            protected: formatStorageSize(protectedOverage.sizeBytes, undefined, i18n.language),
+            excess: formatStorageSize(protectedOverage.excessBytes, undefined, i18n.language),
+          })}
+        </p>
+      ) : null}
       {prune ? (
         <div className="mt-3 text-xs text-muted-foreground">
           {t("settings.checkpointArchivePruned", {
