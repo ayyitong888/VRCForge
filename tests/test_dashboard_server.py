@@ -7142,17 +7142,20 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_agent_runtime_stop_cooperatively_cancels_blocked_provider_owner(self) -> None:
         client_turn_id = "client-cancel-blocked-provider"
-        started = threading.Event()
+        provider_started = threading.Event()
+        startup_observed = threading.Event()
+        release_provider = threading.Event()
         result: dict[str, object] = {}
         errors: list[BaseException] = []
         baseline_owners = dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count()
 
         def fake_request(_settings, _prompt, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
-            started.set()
-            while True:
+            provider_started.set()
+            startup_observed.set()
+            while not release_provider.wait(0.005):
                 if stream_callback is not None:
                     stream_callback("")
-                time.sleep(0.005)
+            raise AssertionError("Provider fixture released during cleanup before cooperative cancellation")
 
         def run_turn() -> None:
             try:
@@ -7167,6 +7170,8 @@ class DashboardServerTests(unittest.TestCase):
                 )
             except BaseException as exc:  # noqa: BLE001 - surfaced in the assertion thread.
                 errors.append(exc)
+            finally:
+                startup_observed.set()
 
         with (
             patch.object(dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=128_000),
@@ -7177,18 +7182,20 @@ class DashboardServerTests(unittest.TestCase):
             ),
             patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
+            deadline = time.monotonic() + 30.0
             caller = threading.Thread(target=run_turn, daemon=True)
             caller.start()
             try:
-                self.assertTrue(started.wait(1.0))
+                self.assertTrue(startup_observed.wait(max(0.0, deadline - time.monotonic())), "Provider did not start")
+                self.assertTrue(provider_started.is_set(), errors or result)
             finally:
                 dashboard_server.AGENT_GATEWAY.request_runtime_cancel(
                     {"clientTurnId": client_turn_id, "reason": "user_stop"}
                 )
-                caller.join(1.0)
+                caller.join(max(0.0, deadline - time.monotonic()))
                 cancelled_within_deadline = not caller.is_alive()
                 if not cancelled_within_deadline:
-                    # Keep provider mocks owned until failure-path cleanup ends.
+                    release_provider.set()
                     caller.join(15.0)
 
         self.assertTrue(cancelled_within_deadline)

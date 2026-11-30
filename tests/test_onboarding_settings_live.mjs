@@ -45,13 +45,18 @@ try {
     await click("设置");
     await click("重新引导");
   }
+  await waitFor(dialog);
+  const progress = String.raw`document.querySelector('[data-vrcforge-onboarding]').innerText.match(/第 (\d+) \/ (\d+) 步/)?.slice(1)`;
+  const initialStep = await evaluate(progress);
+  assert.equal(initialStep?.[0], "1", "Onboarding must start on step one");
+  assert.ok(["2", "3"].includes(initialStep[1]), "Onboarding must show a supported project flow");
   for (const entry of ["设置应用内 AI", "配置 MCP 客户端"]) {
     await click(entry);
     await waitFor("Boolean(document.querySelector('button[aria-label=\"返回应用\"]'))");
     // Exercise the real sidebar callback, including while a spotlight is active.
     await click("返回应用");
     await waitFor(dialog);
-    assert.ok(await evaluate("document.querySelector('[data-vrcforge-onboarding]').innerText.includes('第 1 / 3 步')"));
+    assert.deepEqual(await evaluate(progress), initialStep, "Settings return must preserve the onboarding step");
     assert.notEqual(await evaluate("localStorage.getItem('vrcforge_onboarded')"), "true");
   }
   console.log("AI and external MCP settings return restores the current step without marking completion: ok");
