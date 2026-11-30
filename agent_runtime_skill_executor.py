@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 from agent_tool_result_contract import normalize_agent_tool_result
+from desktop_operations import (
+    DESKTOP_REPLAY_SAFE_OPERATIONS,
+    canonical_desktop_operation,
+)
 from tool_failure_guidance import search_error
 from tool_effect import ToolEffect
 from external_tool_result_contract import (
@@ -59,6 +63,48 @@ def _result_approval_id(result: Any) -> str:
     if isinstance(approval, dict):
         return str(approval.get("id") or "").strip()
     return ""
+
+
+# Computer Use is exposed as a write-capable tool so interactive Unity input
+# remains behind the execution boundary, but individual operations do not all
+# have durable write semantics.  These operations only observe or affect the
+# transient desktop session; feeding them to the write receipt contract would
+# incorrectly turn a completed result into a pending readback obligation.
+_DESKTOP_NON_DURABLE_OPERATIONS = frozenset({
+    "launch_app",
+    "focus_window",
+    "move_pointer",
+})
+
+
+def _desktop_operations(params: Any, result: Any) -> tuple[str, ...]:
+    source = params.get("params") if isinstance(params, dict) else None
+    if not isinstance(source, dict):
+        source = result.get("result") if isinstance(result, dict) else None
+    if not isinstance(source, dict):
+        return ()
+    operation = canonical_desktop_operation(source.get("operation"))
+    if operation != "sequence":
+        return (operation,) if operation else ()
+    operations = []
+    for step in source.get("steps") or ():
+        if isinstance(step, dict):
+            step_operation = canonical_desktop_operation(step.get("operation"))
+            if step_operation:
+                operations.append(step_operation)
+    return tuple(operations)
+
+
+def _actual_write_effect(tool: RuntimeSkillTool, params: Any, result: Any = None) -> bool:
+    if tool.name != "vrcforge_agent_desktop_action":
+        return tool.effective_effect is ToolEffect.WRITE
+    operations = _desktop_operations(params, result)
+    if operations and all(
+        operation in DESKTOP_REPLAY_SAFE_OPERATIONS or operation in _DESKTOP_NON_DURABLE_OPERATIONS
+        for operation in operations
+    ):
+        return False
+    return tool.effective_effect is ToolEffect.WRITE
 
 
 class RuntimeSkillTool(Protocol):
@@ -156,8 +202,10 @@ class AgentRuntimeSkillExecutor:
         strip_deleted_status_fields(payload)
         return payload
 
-    def _direct_outcome(self, tool: RuntimeSkillTool, result: Any) -> tuple[dict[str, Any], str, str]:
-        write = tool.effective_effect is ToolEffect.WRITE
+    def _direct_outcome(
+        self, tool: RuntimeSkillTool, result: Any, params: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str, str]:
+        write = _actual_write_effect(tool, params or {}, result)
         outcome = normalize_agent_tool_result(result, fallback_summary=tool.description, write=write, tool_name=tool.name)
         approval_id = _result_approval_id(result)
         status = str(outcome["status"])
@@ -172,13 +220,16 @@ class AgentRuntimeSkillExecutor:
             return outcome, str(outcome["status"]), ""
         return outcome, "executed" if status in {"ok", "done", "empty", "truncated"} else status, approval_id
 
-    def _exception_evidence(self, tool: RuntimeSkillTool, error: Exception) -> dict[str, Any]:
+    def _exception_evidence(
+        self, tool: RuntimeSkillTool, error: Exception, write: bool | None = None,
+    ) -> dict[str, Any]:
+        write = tool.write if write is None else write
         raw = external_exception_raw_result(external_exception_details(error))
         failure = build_external_tool_error(
             exception=error, raw_result=raw, tool=tool.name,
             failure_layer="runtime_skill_executor", failure_phase="tool_invocation",
-            operation_kind="write" if tool.write else "read",
-            **({"mutation_started": False, "committed": False, "commit_state": "not_started"} if not tool.write else {}),
+            operation_kind="write" if write else "read",
+            **({"mutation_started": False, "committed": False, "commit_state": "not_started"} if not write else {}),
         )
         if raw is not None:
             original_source = raw
@@ -186,7 +237,7 @@ class AgentRuntimeSkillExecutor:
             if (raw.get("isError") is True and isinstance(structured, dict)
                     and structured.get("success") is False and isinstance(structured.get("data"), dict)):
                 original_source = {**structured["data"], **{key: value for key, value in structured.items() if key != "data"}}
-            original = normalize_agent_tool_result(original_source, fallback_summary=str(error), write=tool.write)
+            original = normalize_agent_tool_result(original_source, fallback_summary=str(error), write=write)
             if is_mcp_error_status(original["status"]):
                 failure.update(canonical_result_facts([original], success=False, status=original["status"]))
                 failure["error"] = original["summary"]
@@ -275,6 +326,7 @@ class AgentRuntimeSkillExecutor:
         params_summary = self._ports.tool_params_audit(tool.name, params)
         user_constraints = self._ports.read_user_constraints()
         tool_params = self._ports.inject_user_constraints(params, tool, user_constraints)
+        actual_write = _actual_write_effect(tool, tool_params)
         try:
             if read_scope is not None:
                 tool_params = read_scope(tool, tool_params)
@@ -283,13 +335,13 @@ class AgentRuntimeSkillExecutor:
             )
             if tool.name == "vrcforge_get_asset_info" and restored_absent_paths:
                 result = _interpret_restore_asset_readback(result, tool_params, restored_absent_paths)
-            outcome, status, approval_id = self._direct_outcome(tool, result)
+            outcome, status, approval_id = self._direct_outcome(tool, result, tool_params)
             outcome_status = str(outcome["status"])
             payload = {
                 "status": status,
                 "tool": tool.name,
                 "category": tool.category,
-                "write": tool.write,
+                "write": actual_write,
                 "advanced": tool.advanced,
                 "summary": tool.description,
                 "paramsSummary": params_summary,
@@ -323,10 +375,10 @@ class AgentRuntimeSkillExecutor:
                 }
             )
             payload = {
-                "status": "unknown" if tool.write else "failed",
+                "status": "unknown" if actual_write else "failed",
                 "tool": tool.name,
                 "category": tool.category,
-                "write": tool.write,
+                "write": actual_write,
                 "advanced": tool.advanced,
                 "summary": tool.description,
                 "paramsSummary": params_summary,
@@ -347,14 +399,14 @@ class AgentRuntimeSkillExecutor:
                 "category": type(exc).__name__,
                 "code": str(getattr(exc, "cause_code", "") or "runtime_tool_error"),
                 "message": str(exc)[:600],
-                "mutationStarted": None if tool.write else False,
-                "committed": None if tool.write else False,
+                "mutationStarted": None if actual_write else False,
+                "committed": None if actual_write else False,
             }
-            payload.update(self._exception_evidence(tool, exc))
+            payload.update(self._exception_evidence(tool, exc, actual_write))
             payload["outcome"] = normalize_agent_tool_result(
                 payload,
                 fallback_summary=str(exc),
-                write=tool.write,
+                write=actual_write,
             )
             payload["status"] = str(payload["outcome"].get("status") or payload["status"])
             strip_deleted_status_fields(payload)

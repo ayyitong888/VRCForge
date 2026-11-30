@@ -28,11 +28,12 @@ class FakeTool:
     write: bool = False
     advanced: bool = False
     requires_user_activation: bool = False
+    declared_effect: ToolEffect | None = None
     handler: Callable[[dict[str, Any]], Any] = lambda params: params
 
     @property
     def effect(self) -> ToolEffect:
-        return ToolEffect.WRITE if self.write else ToolEffect.READ
+        return self.declared_effect or (ToolEffect.WRITE if self.write else ToolEffect.READ)
 
     @property
     def effective_effect(self) -> ToolEffect:
@@ -184,6 +185,91 @@ def test_direct_tool_allowlist_injection_audit_and_failure_shapes() -> None:
     assert denied_result["failureClass"] == "permission_denied"
     assert denied_result["retryable"] is False
     assert denied_result["error"] == r"path is outside every authorized root: C:\logs"
+
+
+def test_desktop_read_result_uses_actual_operation_effect_not_declared_write() -> None:
+    tool = FakeTool(
+        name="vrcforge_agent_desktop_action",
+        category="read/debug",
+        declared_effect=ToolEffect.WRITE,
+        handler=lambda _params: {
+            "ok": True,
+            "schema": "vrcforge.desktop_action.v1",
+            "status": "completed",
+            "action": "computer_use",
+            "actionId": "desktop-read-1",
+            "result": {
+                "operation": "list_windows",
+                "count": 1,
+                "windows": [{"windowHandle": 7, "title": "Unity"}],
+            },
+        },
+    )
+    executor, _events = make_executor(tools={tool.name: tool}, model_invocable=True)
+
+    result = executor.execute(
+        tool.name,
+        {"action": "computer_use", "params": {"operation": "list_windows"}},
+        "agent",
+    )
+
+    assert result["status"] == "executed"
+    assert result["write"] is False
+    assert result["outcome"]["status"] == "ok"
+
+
+def test_desktop_nondurable_suboperation_does_not_require_write_readback() -> None:
+    tool = FakeTool(
+        name="vrcforge_agent_desktop_action",
+        category="read/debug",
+        declared_effect=ToolEffect.WRITE,
+        handler=lambda _params: {
+            "ok": True,
+            "schema": "vrcforge.desktop_action.v1",
+            "status": "completed",
+            "action": "computer_use",
+            "actionId": "desktop-focus-1",
+            "result": {"operation": "focus_window", "windowHandle": 7, "foreground": True},
+        },
+    )
+    executor, _events = make_executor(tools={tool.name: tool}, model_invocable=True)
+
+    result = executor.execute(
+        tool.name,
+        {"action": "computer_use", "params": {"operation": "focus_window", "windowHandle": 7}},
+        "agent",
+    )
+
+    assert result["status"] == "executed"
+    assert result["write"] is False
+    assert result["outcome"]["status"] == "ok"
+
+
+def test_desktop_interactive_write_keeps_pending_readback_contract() -> None:
+    tool = FakeTool(
+        name="vrcforge_agent_desktop_action",
+        category="read/debug",
+        declared_effect=ToolEffect.WRITE,
+        handler=lambda _params: {
+            "ok": True,
+            "schema": "vrcforge.desktop_action.v1",
+            "status": "completed",
+            "action": "computer_use",
+            "actionId": "desktop-click-1",
+            "result": {"operation": "click", "windowHandle": 7, "x": 10, "y": 20},
+        },
+    )
+    executor, _events = make_executor(tools={tool.name: tool}, model_invocable=True)
+
+    result = executor.execute(
+        tool.name,
+        {"action": "computer_use", "params": {"operation": "click", "windowHandle": 7, "x": 10, "y": 20}},
+        "agent",
+    )
+
+    assert result["write"] is True
+    assert result["status"] == "pending"
+    assert result["outcome"]["status"] == "pending"
 
 
 def test_runtime_result_preserves_executable_arguments_and_directory_cursor(tmp_path: Path) -> None:

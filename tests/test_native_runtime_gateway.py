@@ -136,6 +136,150 @@ def test_normal_turn_direct_image_reaches_native_provider_without_vision_runner(
         assert user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
+def test_native_desktop_read_receipt_settles_completed_dispatch_and_history(tmp_path):
+    first = call("desktop-read-1", "vrcforge_agent_desktop_action", {
+        "action": "computer_use", "params": {"operation": "list_windows"},
+    })
+    first["tool_calls"].extend(call("desktop-read-2", "vrcforge_agent_desktop_action", {
+        "action": "computer_use", "params": {"operation": "list_windows"},
+    })["tool_calls"])
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    invoked = []
+    desktop_invoked = []
+    gateway.register_tool(
+        "vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
+        "plan/preview", lambda params: invoked.append(params) or {"text": "fixture-body"}, write=False,
+    )
+
+    def list_windows(_params):
+        desktop_invoked.append(_params)
+        return {
+            "ok": True,
+            "schema": "vrcforge.desktop_action.v1",
+            "status": "completed",
+            "action": "computer_use",
+            "actionId": f"desktop-read-{len(desktop_invoked)}",
+            "result": {
+                "operation": "list_windows",
+                "count": 1,
+                "windows": [{"windowHandle": 7, "title": "Unity"}],
+            },
+        }
+
+    gateway.register_tool(
+        "vrcforge_agent_desktop_action",
+        "When to use: inspect the desktop. When NOT to use: perform unrelated writes.",
+        "read/debug", list_windows, write=False, effect="write",
+    )
+    model = NativeModel([first, finish])
+    planner = RuntimePlannerService(
+        catalog=_TestRuntimePlannerCatalog(gateway),
+        desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn(),
+    )
+    gateway.bind_runtime_planner(planner)
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.developer_options_enabled = True
+    config.computer_use_enabled = True
+    gateway.save_config(config)
+    scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
+    grant = gateway.desktop.issue_computer_use_turn_grant(scope)
+    gateway._runtime_session_state.record_desktop_bootstrap(
+        "native-session", now="fixture-now", status_summary="completed", result_summary={"count": 1},
+    )
+    result = run(
+        gateway, tmp_path, message="Inspect the current desktop windows",
+        _computerUseRequested=True, _computerUseGrantId=grant["grantId"],
+    )
+
+    assert len(desktop_invoked) == 2
+    assert result["plan"]["nextStep"] == "done"
+    assert result["task"]["status"] == "completed"
+    observations = [
+        json.loads(message["content"])["observations"][0]
+        for message in model.requests[1]["messages"]
+        if message.get("role") == "tool"
+    ]
+    assert [item["outcome"]["status"] for item in observations] == ["ok", "ok"]
+    assert all("runtime_interrupted" not in json.dumps(item) for item in observations)
+    snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
+    history_tools = [
+        message for message in snapshot["messages"]
+        if message.get("role") == "tool" and message.get("tool_call_id") in {"desktop-read-1", "desktop-read-2"}
+    ]
+    assert len(history_tools) == 2
+    assert all("execution_unknown" not in message["content"] for message in history_tools)
+
+
+def test_native_desktop_completed_interactive_write_reaches_next_model_as_pending(tmp_path):
+    first = call("desktop-click-1", "vrcforge_agent_desktop_action", {
+        "action": "computer_use",
+        "params": {"operation": "click", "windowHandle": 7, "x": 10, "y": 20},
+    })
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    desktop_invoked = []
+    gateway.register_tool(
+        "vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
+        "plan/preview", lambda _params: {"text": "fixture-body"}, write=False,
+    )
+
+    def click(_params):
+        desktop_invoked.append(_params)
+        return {
+            "ok": True,
+            "schema": "vrcforge.desktop_action.v1",
+            "status": "completed",
+            "action": "computer_use",
+            "actionId": "desktop-click-1",
+            "result": {"operation": "click", "windowHandle": 7, "x": 10, "y": 20},
+        }
+
+    gateway.register_tool(
+        "vrcforge_agent_desktop_action",
+        "When to use: inspect the desktop. When NOT to use: perform unrelated writes.",
+        "read/debug", click, write=False, effect="write",
+    )
+    model = NativeModel([first, finish])
+    gateway.bind_runtime_planner(RuntimePlannerService(
+        catalog=_TestRuntimePlannerCatalog(gateway),
+        desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn(),
+    ))
+    config = gateway.ensure_config()
+    config.enabled = True
+    config.developer_options_enabled = True
+    config.computer_use_enabled = True
+    gateway.save_config(config)
+    scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
+    grant = gateway.desktop.issue_computer_use_turn_grant(scope)
+    gateway._runtime_session_state.record_desktop_bootstrap(
+        "native-session", now="fixture-now", status_summary="completed", result_summary={"count": 1},
+    )
+    result = run(
+        gateway, tmp_path, message="Click the current desktop control",
+        _computerUseRequested=True, _computerUseGrantId=grant["grantId"],
+    )
+
+    assert len(desktop_invoked) == 1
+    assert len(model.requests) == 2
+    observation = next(
+        json.loads(message["content"])["observations"][0]
+        for message in model.requests[1]["messages"]
+        if message.get("role") == "tool" and message.get("tool_call_id") == "desktop-click-1"
+    )
+    assert observation["outcome"]["status"] == "pending"
+    assert observation["outcome"]["persistenceState"] == "unknown"
+    assert "runtime_interrupted" not in json.dumps(observation)
+    assert result["plan"]["nextStep"] == "paused"
+    assert result["plan"]["completionGate"] == {"status": "pending", "reason": "write_readback_pending"}
+    assert result["plan"]["completionClaim"] == {"satisfied": False}
+    assert result["task"]["status"] == "paused"
+    snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
+    history_click = next(message for message in snapshot["messages"] if message.get("tool_call_id") == "desktop-click-1")
+    assert "runtime_interrupted" not in history_click["content"]
+    history_observation = json.loads(history_click["content"])["observations"][0]
+    assert "do not repeat" in history_observation["next"]["instruction"]
+
+
 @pytest.mark.parametrize("invalid_index", [0, 4])
 def test_native_mixed_batch_keeps_schema_error_on_its_call(tmp_path, invalid_index):
     calls = [call(f"read-{i}", "vrcforge_read_text_file", {"path": f"{i}.txt"})["tool_calls"][0]

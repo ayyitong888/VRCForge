@@ -2792,15 +2792,24 @@ class AgentTaskLoop:
             outcome = action.get("outcome")
             if status in {"pending", "partial", "unknown", "rollback_failed"}:
                 claim = gated.get("completionClaim") or gated.get("completion_claim") or {}
-                if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
-                    continue
-                cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or []
-                if not isinstance(cited, list) or action.get("actionId") not in cited:
-                    continue
                 if status == "pending":
+                    # A completed dispatch with an unverified durable effect
+                    # must remain incomplete even when the model's final
+                    # reply omits or mis-cites the pending action. Otherwise a
+                    # native turn can claim success while the write is still
+                    # awaiting readback.
+                    outcome = outcome if isinstance(outcome, Mapping) else {}
+                    pending_write = (
+                        _status(action.get("kind")) == "write"
+                        or outcome.get("persistenceState") == "unknown"
+                        and outcome.get("safeToRetry") is False
+                    )
+                    if not pending_write:
+                        continue
                     next_action = outcome.get("nextAction")
                     next_step = outcome.get("next")
                     return {**gated, "nextStep": "paused", "continueLoop": False,
+                            "completionClaim": {"satisfied": False},
                             "businessStatus": {
                                 "code": "write_readback_pending",
                                 "message": outcome.get("summary") or "The write is awaiting readback.",
@@ -2809,6 +2818,11 @@ class AgentTaskLoop:
                             },
                             "completionGate": {"status": status, "reason": "write_readback_pending"},
                             "task": self.snapshot("paused")}
+                if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
+                    continue
+                cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or []
+                if not isinstance(cited, list) or action.get("actionId") not in cited:
+                    continue
             if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back", "partial", "unknown", "rollback_failed"} and isinstance(outcome, Mapping):
                 replacement = completion_gate_plan(gated, outcome)
                 if replacement is not None:

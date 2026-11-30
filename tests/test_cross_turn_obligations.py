@@ -103,7 +103,7 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
          "mutationStarted": False, "saved": False, "safeToRetry": True,
          "committed": False, "commitState": "not_started"},
         {"ok": True, "status": "completed", "committed": True, "commitState": "complete",
-         "checkpointRecoveryRequired": False, "result": {"applied": True}},
+         "checkpointRecoveryRequired": False, "readbackVerified": True, "readback": {"value": "a"}},
     ]
     calls = iter(results)
 
@@ -150,4 +150,5 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
     })
     assert str((third.get("plan") or {}).get("nextStep")) == "done"
+    assert third["write"]["outcome"]["verification"]["state"] == "passed"
     assert gateway._runtime_session_state.pending_obligations(session) == []  # noqa: SLF001

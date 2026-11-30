@@ -696,6 +696,17 @@ class NativeRuntimeTurn:
                     # work remains unverified, but the model needs this result
                     # before it can inspect or poll the existing operation.
                     return False
+                if outcome_status == "pending":
+                    result = item.get("result")
+                    if isinstance(result, Mapping) and result.get("ok") is True and str(
+                        result.get("status") or ""
+                    ).casefold() == "completed":
+                        # A synchronous handler completed its dispatch, but a
+                        # durable write still lacks readback. Forward the
+                        # pending/unverified receipt to the model; it is not an
+                        # interrupted orphan and must never be rewritten as
+                        # runtime_interrupted by session recovery.
+                        return False
                 result = item.get("result")
                 if item.get("kind") == "shell" and isinstance(result, Mapping) and result.get("pollTarget"):
                     return False
