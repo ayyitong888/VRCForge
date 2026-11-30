@@ -444,6 +444,7 @@ export type DataRootInfo = {
   pendingPath?: string;
   startupError?: string;
   environmentManaged?: boolean;
+  retainedRoots?: { path: string; bytes: number; sizeComplete: boolean; containsLiveData: boolean }[];
   split?: {
     currentPath: string;
     targetPath: string;

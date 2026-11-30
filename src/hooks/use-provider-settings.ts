@@ -166,8 +166,10 @@ export function useProviderSettings({
     }
     setVisionProvider(visionConfig.provider || "");
     setVisionBaseUrl(visionConfig.base_url || "");
-    setVisionModel(visionConfig.model || "");
-    setVisionEnabled(visionConfig.enabled === true);
+    const model = visionConfig.model || "";
+    const hasModel = hasExplicitProviderModel(visionConfig.provider || "", model);
+    setVisionModel(hasModel ? model : "");
+    setVisionEnabled(visionConfig.enabled === true && hasModel);
   }, [visionConfig?.provider, visionConfig?.base_url, visionConfig?.model, visionConfig?.enabled]);
 
   const apiKeySaved = hasSavedProviderKey(apiProvider, apiConfig, visionConfig);
@@ -336,23 +338,28 @@ export function useProviderSettings({
   function handleVisionProviderChange(provider: string) {
     setVisionProvider(provider);
     const model = provider ? defaultModelForProvider(provider) : "";
-    setVisionModel(hasExplicitProviderModel(provider, model) ? model : "");
+    const hasModel = hasExplicitProviderModel(provider, model);
+    setVisionModel(hasModel ? model : "");
     setVisionBaseUrl(provider ? defaultBaseUrlForProvider(provider) : "");
-    if (!provider) setVisionEnabled(false);
+    if (!hasModel) setVisionEnabled(false);
+  }
+
+  function handleVisionModelChange(model: string) {
+    const hasModel = hasExplicitProviderModel(visionProvider, model);
+    setVisionModel(hasModel ? model : "");
+    if (!hasModel) setVisionEnabled(false);
   }
 
   async function saveVisionProfile(event?: FormEvent) {
     event?.preventDefault();
+    const model = hasExplicitProviderModel(visionProvider, visionModel) ? visionModel.trim() : "";
+    const enabled = visionEnabled && Boolean(model);
     const visionKeySaved = hasSavedProviderKey(visionProvider, visionConfig, apiConfig);
-    if (visionEnabled && !visionProvider) {
+    if (enabled && !visionProvider) {
       setError(t("vision.providerRequired"));
       return;
     }
-    if (visionEnabled && !hasExplicitProviderModel(visionProvider, visionModel)) {
-      setError(t("provider.chooseModelToSave"));
-      return;
-    }
-    if (visionEnabled && visionProvider && providerNeedsApiKey(visionProvider) && !visionApiKey.trim() && !visionKeySaved) {
+    if (enabled && providerNeedsApiKey(visionProvider) && !visionApiKey.trim() && !visionKeySaved) {
       return;
     }
     setSavingVisionConfig(true);
@@ -366,8 +373,8 @@ export function useProviderSettings({
         provider: visionProvider,
         api_key: visionApiKey.trim(),
         base_url: visionBaseUrl.trim(),
-        model: visionModel.trim(),
-        enabled: visionEnabled,
+        ...(model ? { model } : {}),
+        enabled,
       });
       setVisionApiKey("");
       await refresh(targetEndpoint);
@@ -382,7 +389,7 @@ export function useProviderSettings({
     setSavingVisionConfig(true);
     setError("");
     try {
-      await updateVisionConfig(endpoint, { provider: "", api_key: "", base_url: "", model: "", enabled: false });
+      await updateVisionConfig(endpoint, { provider: "", api_key: "", base_url: "", enabled: false });
       setVisionProvider("");
       setVisionApiKey("");
       setVisionBaseUrl("");
@@ -532,7 +539,7 @@ export function useProviderSettings({
     visionBaseUrl,
     setVisionBaseUrl,
     visionModel,
-    setVisionModel,
+    setVisionModel: handleVisionModelChange,
     visionEnabled,
     setVisionEnabled,
     savingVisionConfig,

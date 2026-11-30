@@ -9,9 +9,10 @@ const saved = {
   provider: "deepseek", configured: true, apiKeyPresent: true, base_url: "https://api.deepseek.com",
   model: "deepseek-v4-pro", api_type: "responses", resolvedApiType: "responses",
 };
+let savedVision;
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
-    import React, { useState } from "react";
+    import React, { useEffect, useState } from "react";
     import { createRoot } from "react-dom/client";
     import { initializeI18n } from "./src/i18n";
     import { ProviderSetup, VisionProfileSetup } from "./src/components/settings/provider-settings";
@@ -19,9 +20,16 @@ const bundle = await build({
 
     function Fixture() {
       const [apiConfig, setApiConfig] = useState(${JSON.stringify(saved)});
+      const [visionConfig, setVisionConfig] = useState();
+      const refresh = async () => {
+        const payload = await (await fetch("/fixture-config")).json();
+        setApiConfig(payload.apiConfig);
+        setVisionConfig(payload.visionConfig);
+      };
+      useEffect(() => { void refresh(); }, []);
       const h = useProviderSettings({
-        endpoint: location.origin, runtimeConnected: true, apiConfig, startRuntime: async () => location.origin,
-        refresh: async () => setApiConfig(await (await fetch("/fixture-config")).json()), setError: console.error,
+        endpoint: location.origin, runtimeConnected: true, apiConfig, visionConfig, startRuntime: async () => location.origin,
+        refresh, setError: console.error,
       });
       return <>
         <section id="api"><ProviderSetup
@@ -37,7 +45,7 @@ const bundle = await build({
           onThinkingLevelChange={h.setApiThinkingLevel} onSubmit={h.saveApiProvider} /></section>
         <section id="vision"><VisionProfileSetup
           provider={h.visionProvider} apiKey={h.visionApiKey} baseUrl={h.visionBaseUrl} model={h.visionModel}
-          enabled={h.visionEnabled} saving={h.savingVisionConfig} runtimeConnected keySaved
+          enabled={h.visionEnabled} saving={h.savingVisionConfig} runtimeConnected keySaved={visionConfig?.apiKeyPresent}
           onProviderChange={h.handleVisionProviderChange} onApiKeyChange={h.setVisionApiKey}
           onBaseUrlChange={h.setVisionBaseUrl} onModelChange={h.setVisionModel} onEnabledChange={h.setVisionEnabled}
           onSubmit={h.saveVisionProfile} onClear={h.clearVisionProfile} /></section>
@@ -60,7 +68,7 @@ const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "text/javascript");
     res.end(bundle.outputFiles[0].text);
   } else if (req.url === "/fixture-config") {
-    sendJson(res, saved);
+    sendJson(res, { apiConfig: saved, visionConfig: savedVision });
   } else if (req.url === "/api/models") {
     sendJson(res, {
       provider: saved.provider, baseUrl: saved.base_url,
@@ -75,6 +83,11 @@ const server = createServer(async (req, res) => {
     writes.push([req.url, payload]);
     if (req.url === "/api/config") {
       Object.assign(saved, payload, { resolvedApiType: payload.api_type });
+    } else {
+      savedVision = {
+        provider: payload.provider, base_url: payload.base_url, model: payload.model ?? "",
+        enabled: payload.enabled, apiKeyPresent: Boolean(payload.api_key || savedVision?.apiKeyPresent),
+      };
     }
     sendJson(res, { ok: true });
   } else {
@@ -107,14 +120,46 @@ try {
 
   const vision = page.locator("#vision");
   const toggle = vision.getByRole("checkbox");
+  const saveVision = async () => {
+    const response = page.waitForResponse((item) => item.url().endsWith("/api/config/vision") && item.request().method() === "POST");
+    await vision.locator('button[type="submit"]').click();
+    assert.equal((await response).ok(), true);
+  };
   assert.equal(await toggle.isDisabled(), true);
   await vision.getByRole("combobox").click();
   await page.getByRole("option", { name: "DeepSeek" }).click();
+  const visionModel = vision.getByRole("textbox", { name: "Model", exact: true });
+  const visionBaseUrl = vision.getByRole("textbox", { name: "Base URL", exact: true });
+  await visionModel.waitFor();
+  assert.equal(await visionModel.inputValue(), "");
+  assert.equal(await toggle.isDisabled(), true);
+  await vision.locator('input[type="password"]').fill("fixture-vision-key");
+  await visionBaseUrl.fill("http://127.0.0.1:9/vision");
+  await saveVision();
+  assert.deepEqual(writes[1], ["/api/config/vision", {
+    provider: "deepseek", api_key: "fixture-vision-key", base_url: "http://127.0.0.1:9/vision", enabled: false,
+  }]);
+  await page.reload();
+  await visionModel.waitFor();
+  assert.equal(await visionModel.inputValue(), "");
+  assert.equal(await visionBaseUrl.inputValue(), "http://127.0.0.1:9/vision");
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await toggle.isDisabled(), true);
+
+  await visionModel.fill("deepseek-v4-pro");
   await toggle.check();
-  assert.equal(await vision.getByRole("textbox", { name: "Model", exact: true }).inputValue(), "");
-  assert.equal(await vision.locator('button[type="submit"]').isDisabled(), true);
-  assert.equal(writes.length, 1);
-  console.log("PASS provider form protocol, saved backend descriptor, and vision prerequisites");
+  await saveVision();
+  assert.equal(writes[2][1].model, "deepseek-v4-pro");
+  assert.equal(writes[2][1].enabled, true);
+
+  await visionModel.fill("");
+  await visionBaseUrl.fill("http://127.0.0.1:9/new-vision");
+  assert.equal(await toggle.isChecked(), false);
+  await saveVision();
+  assert.deepEqual(writes[3], ["/api/config/vision", {
+    provider: "deepseek", api_key: "", base_url: "http://127.0.0.1:9/new-vision", enabled: false,
+  }]);
+  console.log("PASS provider protocol and vision blank save, reload, explicit activation, and model clearing");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

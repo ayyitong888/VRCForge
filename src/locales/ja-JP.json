@@ -777,13 +777,21 @@
     "dataRootUseMerged": "再起動後に統合先を使用",
     "dataRootPendingPath": "再起動後に使用するディレクトリ：{{path}}",
     "dataRootStartupFailed": "切り替えに失敗しました。現在のディレクトリを使用しています。詳細：{{error}}",
-    "dataRootManage": "データディレクトリを管理"
+    "dataRootManage": "データディレクトリを管理",
+    "dataRootRetainedTitle": "以前のデータフォルダーはディスクに残っています",
+    "dataRootRetainedGuide": "現在のフォルダーに必要なデータがあることを確認してから、ファイルマネージャーで古いファイルを手動で削除できます。",
+    "dataRootRetainedSize": "ファイルの合計サイズ：{{size}}",
+    "dataRootRetainedPartialSize": "ファイルの合計サイズ：少なくとも {{size}}（計測が完了していません）",
+    "dataRootRetainedLiveData": "このフォルダーにはアプリの設定など、現在も使用中のデータがあります。フォルダーは残し、不要と確認した古いファイルだけを手動で削除してください。",
+    "dataRootRetainedReviewed": "現在のフォルダーに必要なデータがあることを確認しました",
+    "dataRootRetainedOpen": "以前のデータフォルダーを開く"
   },
   "vision": {
     "notConfigured": "未設定",
     "enabledLabel": "添付画像に専用画像モデルを使う",
     "disabledDescription": "オフの間は、添付画像を現在のチャットモデルへ直接送信します。",
     "providerRequired": "専用画像モデルを有効にする前に、プロバイダーを選んでください。",
+    "modelRequired": "専用画像モデルを有効にするにはモデルを選んでください。オフのまま他の設定を保存できます。",
     "clearProfile": "プロファイルを削除",
     "statusActive": "有効",
     "statusDisabled": "無効",

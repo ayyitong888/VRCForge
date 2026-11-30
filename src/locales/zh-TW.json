@@ -777,13 +777,21 @@
     "dataRootUseMerged": "重新啟動後使用已合併目錄",
     "dataRootPendingPath": "待啟用目錄：{{path}}",
     "dataRootStartupFailed": "切換未完成，應用仍使用目前目錄。詳細資訊：{{error}}",
-    "dataRootManage": "管理資料目錄"
+    "dataRootManage": "管理資料目錄",
+    "dataRootRetainedTitle": "舊資料目錄仍保留",
+    "dataRootRetainedGuide": "在目前目錄確認所需資料後，可以在檔案管理員中手動刪除舊檔案。",
+    "dataRootRetainedSize": "檔案總大小：{{size}}",
+    "dataRootRetainedPartialSize": "檔案總大小：至少 {{size}}（未能完整統計）",
+    "dataRootRetainedLiveData": "此目錄還包含正在使用的資料，例如應用程式設定。請保留此資料夾，只手動刪除已確認無用的個別舊檔案。",
+    "dataRootRetainedReviewed": "我已在目前目錄確認所需資料",
+    "dataRootRetainedOpen": "開啟舊目錄"
   },
   "vision": {
     "notConfigured": "未設定",
     "enabledLabel": "附件使用獨立識圖模型",
     "disabledDescription": "關閉時，附件會直接傳給目前對話模型。",
     "providerRequired": "請先選擇服務商，再啟用獨立視覺。",
+    "modelRequired": "選擇模型後才能啟用獨立視覺。關閉時仍可儲存其他設定。",
     "clearProfile": "清除設定檔",
     "statusActive": "已啟用",
     "statusDisabled": "已停用",

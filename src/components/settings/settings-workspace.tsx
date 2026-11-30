@@ -678,7 +678,7 @@ export function SettingsWorkspace({
                 saving={savingVisionConfig}
                 runtimeConnected={runtimeConnected}
                 keySaved={visionKeySaved}
-                configured={Boolean(visionConfig?.configured)}
+                configured={Boolean(visionConfig?.provider)}
                 onProviderChange={onVisionProviderChange}
                 onApiKeyChange={onVisionApiKeyChange}
                 onBaseUrlChange={onVisionBaseUrlChange}

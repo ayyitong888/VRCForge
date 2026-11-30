@@ -57,13 +57,13 @@ from pathlib import Path, PurePosixPath
 from difflib import get_close_matches
 from threading import Event, Lock, RLock, Thread
 from types import SimpleNamespace
-from typing import Any, Callable, Literal, Mapping
+from typing import Annotated, Any, Callable, Literal, Mapping
 from urllib.parse import urlsplit, urlencode
 
 AGENT_MCP_STDIO_MODE = "--agent-mcp-stdio" in sys.argv
 
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from runtime_error_schema import runtime_error, runtime_error_from_exception, runtime_failure_channel
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -3342,8 +3342,8 @@ def data_root_status_payload() -> dict[str, Any]:
 
 
 @app.get("/api/app/settings/data-root")
-def read_agentic_app_data_root() -> dict[str, Any]:
-    return data_root_status_payload()
+def read_agentic_app_data_root(includeRetained: Annotated[bool, Query(include_in_schema=False)] = True) -> dict[str, Any]:
+    return data_root_settings_status(LOG_DIR, include_retained=includeRetained)
 
 
 @app.post("/api/app/settings/data-root")

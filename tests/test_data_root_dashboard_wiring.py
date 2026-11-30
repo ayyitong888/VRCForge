@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 import dashboard_server
 import data_root_migration
+import data_root_settings_service
 import vrcforge_runtime_paths as runtime_paths
 
 
@@ -350,6 +354,52 @@ def test_failed_startup_copy_keeps_active_profile_and_reports_target_conflicts(t
     assert (current / "logs" / "keep.log").read_text(encoding="utf-8") == "log"
     assert (target / "logs" / "keep.log").read_text(encoding="utf-8") == "already present"
     assert not (target / "artifacts").exists()
+
+
+def test_retained_roots_report_logical_bytes_and_keep_the_live_profile(tmp_path, monkeypatch):
+    profile = isolate_desktop_data_root(monkeypatch, tmp_path)
+    archived = tmp_path / "archive"
+    gone = tmp_path / "already-removed"
+    replacement = tmp_path / "replacement"
+    (profile / "logs").mkdir(parents=True)
+    (profile / "logs" / "old.log").write_bytes(b"old logs")
+    archived.mkdir()
+    (archived / "history.json").write_bytes(b"abc")
+
+    runtime_paths.store_data_root(profile, replacement, previous=(archived, gone))
+    before = dashboard_server.read_agentic_app_data_root()
+    assert [root["path"] for root in before["retainedRoots"]] == [str(archived)]
+    runtime_paths.activate_pending_data_root()
+
+    with TestClient(dashboard_server.app) as client:
+        response = client.get("/api/app/settings/data-root")
+        lightweight = client.get("/api/app/settings/data-root?includeRetained=false")
+    roots = response.json()["retainedRoots"]
+    assert roots[0] == {"path": str(archived), "bytes": 3, "sizeComplete": True, "containsLiveData": False}
+    assert roots[1]["path"] == str(profile)
+    assert roots[1]["containsLiveData"] is True
+    assert roots[1]["sizeComplete"] is True
+    assert roots[1]["bytes"] == sum(path.stat().st_size for path in profile.rglob("*") if path.is_file())
+    assert "retainedRoots" not in lightweight.json()
+    assert (profile / "logs" / "old.log").read_bytes() == b"old logs"
+    assert (replacement / "logs" / "old.log").read_bytes() == b"old logs"
+
+
+def test_directory_size_skips_links_and_reports_an_unreadable_entry(tmp_path, monkeypatch):
+    valid = SimpleNamespace(
+        stat=lambda **_: SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_size=7), path=str(tmp_path / "valid"),
+    )
+    linked = SimpleNamespace(
+        stat=lambda **_: SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_size=10000), path=str(tmp_path / "linked"),
+    )
+
+    def unreadable(**_):
+        raise PermissionError("fixture")
+
+    blocked = SimpleNamespace(stat=unreadable, path=str(tmp_path / "unreadable"))
+    monkeypatch.setattr(data_root_settings_service.os, "scandir", lambda _: nullcontext((valid, linked, blocked)))
+    assert data_root_settings_service._measure_directory(tmp_path, float("inf")) == (7, False)
+    assert data_root_settings_service._measure_directory(tmp_path, 0) == (0, False)
 
 
 def test_environment_override_does_not_allow_a_silently_ignored_save(tmp_path, monkeypatch):

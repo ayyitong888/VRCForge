@@ -520,6 +520,7 @@ def test_provider_api_type_rejects_deepseek_auto_model() -> None:
 
 @pytest.mark.parametrize("body,reason", [
     ({"provider": "", "enabled": True}, "Choose a vision provider"),
+    ({"provider": "deepseek", "enabled": True}, "Choose a model"),
     ({"provider": "deepseek", "model": "deepseek-auto", "enabled": True}, "Select a DeepSeek model explicitly"),
     ({"provider": "deepseek", "model": "deepseek-auto", "enabled": False}, "Select a DeepSeek model explicitly"),
 ])
@@ -541,6 +542,40 @@ def test_vision_save_rejects_missing_provider_or_placeholder_model(tmp_path, mon
     assert reason in response.json()["detail"]["message"]
     assert owner.current_vision_config() == prior
     assert owner.config_path.read_bytes() == original
+
+
+def test_vision_save_keeps_an_unset_model_and_preserves_draft_settings(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import dashboard_server
+
+    path = tmp_path / "config.json"
+    owner = _config_owner(path)
+    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
+    monkeypatch.setattr(dashboard_server, "emit_log_async", _ignore_emission)
+    monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", _ignore_emission)
+    client = TestClient(dashboard_server.app)
+    saved = client.post("/api/config/vision", json={
+        "provider": "deepseek", "api_key": "fixture-vision-key",
+        "base_url": "http://127.0.0.1:9/vision", "enabled": False,
+    })
+    assert saved.status_code == 200
+    assert saved.json()["visionConfig"]["model"] == ""
+    draft = _config_owner(path).current_vision_config()
+    assert (draft.provider, draft.base_url, draft.model, draft.enabled) == (
+        "deepseek", "http://127.0.0.1:9/vision", "", False,
+    )
+    assert draft.api_key == "fixture-vision-key"
+
+    # Existing files can contain the old placeholder. A change in the API
+    # panel must leave the usable vision settings available for configuration.
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["vision"].update(model="deepseek-auto", enabled=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", _config_owner(path))
+    assert client.post("/api/config", json={"provider": "openai", "model": "gpt-4.1-mini"}).status_code == 200
+    assert _config_owner(path).current_vision_config() == draft
+    assert "deepseek-auto" not in path.read_text(encoding="utf-8")
 
 
 async def _ignore_emission(*_args, **_kwargs):

@@ -130,15 +130,22 @@ def saved_data_root() -> tuple[Path | None, Path | None]:
     return _absolute_path(saved.get("path")), _absolute_path(saved.get("pendingPath"))
 
 
+def previous_data_roots() -> tuple[Path, ...]:
+    saved = _read_json_object(CONFIG_DIR / "data-root.json").get("previousPaths", [])
+    if not isinstance(saved, list):
+        return ()
+    return tuple(dict.fromkeys(
+        path for value in saved if (path := _absolute_path(value)) is not None and path == Path(value)
+    ))
+
+
 def store_data_root(active: Path, pending: Path | None = None, *, previous: tuple[Path, ...] = ()) -> None:
     target = CONFIG_DIR / "data-root.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     record = {"path": str(active)}
     if pending is not None:
         record["pendingPath"] = str(pending)
-    remembered = _read_json_object(target).get("previousPaths", [])
-    previous_paths = [_absolute_path(value) for value in remembered] if isinstance(remembered, list) else []
-    origins = [str(path) for path in dict.fromkeys((*previous_paths, *previous)) if path is not None and path != active]
+    origins = [str(path) for path in dict.fromkeys((*previous_data_roots(), *previous)) if path != active]
     if origins:
         record["previousPaths"] = origins
     temporary = None
@@ -197,14 +204,8 @@ def rebase_migrated_archive(archive_path: Path, store_root: Path) -> Path:
     """Use the copy at the active default store for a recorded prior data root."""
     if not store_root.is_relative_to(DATA_DIR):
         return archive_path
-    previous = _read_json_object(CONFIG_DIR / "data-root.json").get("previousPaths", [])
-    if not isinstance(previous, list):
-        return archive_path
     relative_store = store_root.relative_to(DATA_DIR)
-    for value in previous:
-        origin = _absolute_path(value)
-        if origin is None:
-            continue
+    for origin in previous_data_roots():
         old_store = origin / relative_store
         if archive_path.is_relative_to(old_store):
             destination = (store_root / archive_path.relative_to(old_store)).resolve()

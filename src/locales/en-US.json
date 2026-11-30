@@ -779,13 +779,21 @@
     "dataRootUseMerged": "Use the merged directory on restart",
     "dataRootPendingPath": "Directory scheduled for restart: {{path}}",
     "dataRootStartupFailed": "The switch did not complete. The app is still using the current directory. Details: {{error}}",
-    "dataRootManage": "Manage data directories"
+    "dataRootManage": "Manage data directories",
+    "dataRootRetainedTitle": "Previous data directories are still on disk",
+    "dataRootRetainedGuide": "After verifying your data in the current directory, you can remove the old files manually in your file manager.",
+    "dataRootRetainedSize": "File size: {{size}}",
+    "dataRootRetainedPartialSize": "File size: at least {{size}} (measurement incomplete)",
+    "dataRootRetainedLiveData": "This folder also contains data still in use, such as the app profile or settings. Keep the folder and remove only individual old files you have verified.",
+    "dataRootRetainedReviewed": "I verified the data I need in the current directory",
+    "dataRootRetainedOpen": "Open old directory"
   },
   "vision": {
     "notConfigured": "Not configured",
     "enabledLabel": "Use dedicated image model for attachments",
     "disabledDescription": "Attachments go directly to the current chat model while this is off.",
     "providerRequired": "Choose a provider before enabling dedicated vision.",
+    "modelRequired": "Choose a model to enable dedicated vision. Other settings can be saved while it is off.",
     "clearProfile": "Clear profile",
     "statusActive": "Active",
     "statusDisabled": "Disabled",

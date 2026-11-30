@@ -26,18 +26,15 @@ export const defaultModelForProvider = () => "gpt-4.1-mini";
 export const providerDisplayName = (provider) => provider;
 export const providerNeedsApiKey = (provider) => provider === "openai";
 export const providerCapabilities = () => [];`,
-  "provider-protocol-options": `export const supportedApiTypeOptions = () => [];`,
   "context-compaction": `export const resolveContextLimit = () => ({ known: false });`,
   badge: `import React from "react"; export const Badge = ({ children, ...props }) => <span {...props}>{children}</span>;`,
   button: `import React from "react"; export const Button = ({ children, ...props }) => <button {...props}>{children}</button>;`,
-  "lucide-react": `import React from "react"; const Icon = (props) => <span {...props} />;
-export const Check=Icon, ChevronDown=Icon, Eye=Icon, Loader2=Icon, MessageSquare=Icon, RefreshCw=Icon;`,
 };
 
 const plugin = {
   name: "vision-test-mocks",
   setup(buildApi) {
-    buildApi.onResolve({ filter: /(?:^|[\\/])(?:i18n|react-i18next|api|provider-ui|provider-protocol-options|context-compaction|badge|button|lucide-react)$/ }, (args) => {
+    buildApi.onResolve({ filter: /(?:^|[\\/])(?:i18n|react-i18next|api|provider-ui|context-compaction|badge|button)$/ }, (args) => {
       const key = args.path.split(/[\\/]/).pop();
       return { path: key, namespace: "vision-test-mock" };
     });
@@ -100,7 +97,6 @@ try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const toggle = page.getByRole("checkbox");
-  const state = () => page.locator("[data-state]").textContent();
   await page.waitForFunction(() => document.querySelector("[data-state]")?.textContent.includes('"enabled":false'));
   assert.equal(await toggle.isChecked(), false, "missing enabled defaults off in the real hook");
   assert.equal(await page.getByRole("combobox").getAttribute("value"), "", "dedicated switch remains visible before a provider is selected");
@@ -118,7 +114,7 @@ try {
   await save.click();
   await page.waitForFunction(() => (globalThis.__visionUpdates || []).length === 3);
   assert.equal((await updates())[2].enabled, false, "off save persists enabled=false");
-  await page.evaluate(() => globalThis.__reloadVision({ enabled: true, provider: "openai" }));
+  await page.evaluate(() => globalThis.__reloadVision({ enabled: true, provider: "openai", model: "gpt-4.1-mini" }));
   await page.waitForFunction(() => document.querySelector("[data-state]")?.textContent.includes('"enabled":true'));
   assert.equal(await toggle.isChecked(), true, "reload preserves an existing enabled=true setting");
   await page.evaluate(() => globalThis.__reloadVision({ enabled: false }));
@@ -129,7 +125,7 @@ try {
   await save.click();
   await page.waitForFunction(() => (globalThis.__visionUpdates || []).length === 4);
   assert.deepEqual((await updates())[3], {
-    provider: "openai", api_key: "", base_url: "", model: "", enabled: false,
+    provider: "openai", api_key: "", base_url: "", enabled: false,
   }, "disabled incomplete profile can still be saved and remains disabled");
   console.log("vision routing browser: real VisionProfileSetup/useProviderSettings default, save, and reload persistence passed");
 } finally {

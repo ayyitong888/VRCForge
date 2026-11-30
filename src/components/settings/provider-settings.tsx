@@ -418,21 +418,25 @@ export function VisionProfileSetup({
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
   const missingModel = !hasExplicitProviderModel(provider, model);
   const saveDisabled =
-    !runtimeConnected || saving || Boolean(enabled && (!provider || missingModel || (providerNeedsApiKey(provider) && !apiKey.trim() && !keySaved)));
+    !runtimeConnected || saving || Boolean(enabled && !missingModel && providerNeedsApiKey(provider) && !apiKey.trim() && !keySaved);
 
   return (
     <Card as="form" onSubmit={onSubmit} className="p-4">
       <div className="grid gap-4">
         <label className="flex cursor-pointer items-start gap-2 text-sm">
           <Checkbox
-            checked={enabled}
-            disabled={!provider}
+            checked={enabled && !missingModel}
+            disabled={!provider || missingModel}
             onCheckedChange={(checked) => onEnabledChange(checked)}
             className="mt-0.5"
           />
           <span>
             <span className="block font-medium text-foreground">{i18n.t("vision.enabledLabel")}</span>
-            {!enabled ? <span className="block text-muted-foreground">{i18n.t(provider ? "vision.disabledDescription" : "vision.providerRequired")}</span> : null}
+            {(!enabled || missingModel) ? (
+              <span className="block text-muted-foreground">
+                {i18n.t(!provider ? "vision.providerRequired" : missingModel ? "vision.modelRequired" : "vision.disabledDescription")}
+              </span>
+            ) : null}
           </span>
         </label>
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")}>
@@ -453,7 +457,7 @@ export function VisionProfileSetup({
             ]}
           />
         </SettingsFieldLabel>
-        {provider && enabled ? (
+        {provider ? (
           <>
             <SettingsFieldLabel label={i18n.t("provider.apiKey")}>
               {providerNeedsApiKey(provider) ? (

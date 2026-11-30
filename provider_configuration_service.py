@@ -360,7 +360,12 @@ class ProviderConfigurationService:
             provider = self._policy.normalize_provider_name(provider)
             defaults = self._policy.get_provider_defaults(provider)
             model = str(vision_section.get("model") or "").strip()
-            require_explicit_provider_model(provider, model)
+            try:
+                require_explicit_provider_model(provider, model)
+            except ValueError:
+                # Old files may contain a model-selection placeholder. Keep
+                # the rest of the profile available as an inactive draft.
+                model = ""
             return ProviderVisionConfig(
                 provider=provider,
                 api_key=str(vision_section.get("api_key") or "").strip(),
@@ -372,7 +377,7 @@ class ProviderConfigurationService:
                 model=model,
                 # An existing vision profile must be explicitly enabled before
                 # it can receive image bytes; omitted legacy fields stay off.
-                enabled=bool(vision_section.get("enabled", False)),
+                enabled=bool(model and vision_section.get("enabled", False)),
             )
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return ProviderVisionConfig()

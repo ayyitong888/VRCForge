@@ -34,7 +34,7 @@ const props = {
  currentLanguage:'en-US', runningEnterAction:'queue', themeCustomization:DEFAULT_THEME_CUSTOMIZATION,
  apiKey:'fixture-secret-value',apiBaseUrl:'',apiModel:'',apiType:'openai',apiContextWindow:'',
  apiThinkingLevel:'',reasoningVariants:null,apiKeySaved:false,savingApiConfig:false,modelOptions:[],loadingModels:false,modelsError:'',testingProvider:'',providerTestMessage:'',providerTestPassed:false,
- visionProvider:'openai',visionApiKey:'',visionBaseUrl:'',visionModel:'',visionEnabled:false,savingVisionConfig:false,
+ visionApiKey:'',visionBaseUrl:'',visionModel:'',visionEnabled:false,savingVisionConfig:false,
  diagnosticsStatus:null,diagnosticsMessage:'',loadingDiagnostics:false,exportingSupportBundle:false,connectorStatus:null,loadingConnectors:false,connectorMessage:'',selectedProjectPath:'',isDesktop:false,
  checkpointArchiveLimitInput:'0',agentNotes:'fixture-private-notes',agentNotesLoaded:true,agentNotesPath:'',notesMessage:'',savingNotes:false,compactDebugEntries:[],
 };
@@ -45,9 +45,10 @@ function Fixture() {
  const [running,setRunning] = useState(false);
  const [model,setModel] = useState("a-model");
  const [predictionModels,setPredictionModels] = useState(loadInputPredictionModels);
- const [visionEnabled,setVisionEnabled] = useState(false);
+ const [visionProvider,setVisionProvider] = useState('');
+ const visionEnabled = false;
  const select = entry => {setSection(entry.section);setSelection(previous=>({entry,requestId:(previous?.requestId||0)+1}));};
- window.fixture = {select, setModel, setRunning, setDeveloper, setCollapsed, apiProvider, setApiProvider, visionEnabled, setVisionEnabled, language:code=>i18n.changeLanguage(code), entries:SETTINGS_SEARCH_ENTRIES,
+ window.fixture = {select, setModel, setRunning, setDeveloper, setCollapsed, apiProvider, setApiProvider, visionProvider, setVisionProvider, visionEnabled, language:code=>i18n.changeLanguage(code), entries:SETTINGS_SEARCH_ENTRIES,
   search:query=>searchSettings(query,key=>i18n.t(key),developer), label:key=>i18n.t(key), loadInputPredictionModels};
  return <div style={{display:'grid',gridTemplateColumns:(collapsed?'56px':'260px')+' minmax(0,1fr)',height:'100vh'}}>
  <AppSidebar collapsed={collapsed} activeView='settings' activeSettingsSection={section} developerOptionsEnabled={developer}
@@ -64,7 +65,7 @@ function Fixture() {
   }}
   reasoningVariants={{variants:[{key:'high',displayKey:'provider.reasoning_high'},{key:'low',displayKey:'provider.reasoning_low'}]}}
   onApiModelChange={model=>{window.pickedModel=model;setModel(model);}} onApiThinkingLevelChange={effort=>{window.pickedEffort=effort;}}
-  onSaveApiProvider={e=>{e.preventDefault();window.savedSelection=true;}} apiProvider={apiProvider} visionEnabled={visionEnabled} activeSection={section} developerOptionsEnabled={developer} searchSelection={selection}/>
+  onSaveApiProvider={e=>{e.preventDefault();window.savedSelection=true;}} apiProvider={apiProvider} visionProvider={visionProvider} visionEnabled={visionEnabled} activeSection={section} developerOptionsEnabled={developer} searchSelection={selection}/>
  </div>;
 }
 createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -196,10 +197,11 @@ try {
  assert.equal(await page.locator('[data-settings-panel="vision"]').evaluate(element=>element.open),true,'vision search opens its disclosure');
  assert.equal(await page.evaluate(()=>window.fixture.visionEnabled),false,'search does not enable the vision profile');
  assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('data-settings-panel')),'vision','an unavailable vision field lands on its visible disclosure');
- await page.evaluate(()=>window.fixture.setVisionEnabled(true));
- await page.waitForFunction(()=>window.fixture.visionEnabled);
+ await page.evaluate(()=>window.fixture.setVisionProvider('openai'));
+ await page.waitForFunction(()=>window.fixture.visionProvider === 'openai');
  await selectResult('vision:provider.apiKey');
  assert.equal(await page.evaluate(()=>document.activeElement?.textContent),await page.evaluate(()=>window.fixture.label('provider.apiKey')));
+ assert.equal(await page.evaluate(()=>window.fixture.visionEnabled),false,'a saved provider makes fields available while dedicated vision stays off');
  await selectResult('startup-animation:settings.startupAnimation');
  assert.equal(await page.locator('#settings-startup-animation-label').evaluate(element=>element===document.activeElement),true);
  // Every authored result has a visible landing panel in real settings; conditional controls land on their owning panel.

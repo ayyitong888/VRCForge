@@ -777,13 +777,21 @@
     "dataRootUseMerged": "重启后使用已合并目录",
     "dataRootPendingPath": "待启用目录：{{path}}",
     "dataRootStartupFailed": "切换未完成，应用仍使用当前目录。详情：{{error}}",
-    "dataRootManage": "管理数据目录"
+    "dataRootManage": "管理数据目录",
+    "dataRootRetainedTitle": "旧数据目录仍保留",
+    "dataRootRetainedGuide": "在当前目录核对所需数据后，可以在文件管理器中手动删除旧文件。",
+    "dataRootRetainedSize": "文件总大小：{{size}}",
+    "dataRootRetainedPartialSize": "文件总大小：至少 {{size}}（未能完整统计）",
+    "dataRootRetainedLiveData": "此目录还包含正在使用的数据，例如应用配置。请保留此文件夹，只手动删除已核实无用的个别旧文件。",
+    "dataRootRetainedReviewed": "我已在当前目录核对所需数据",
+    "dataRootRetainedOpen": "打开旧目录"
   },
   "vision": {
     "notConfigured": "未配置",
     "enabledLabel": "附件使用独立识图模型",
     "disabledDescription": "关闭时，附件会直接发送给当前对话模型。",
     "providerRequired": "请先选择服务商，再启用独立视觉。",
+    "modelRequired": "选择模型后才能启用独立视觉。关闭时仍可保存其他设置。",
     "clearProfile": "清除档案",
     "statusActive": "已启用",
     "statusDisabled": "已停用",

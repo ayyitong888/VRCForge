@@ -35,8 +35,14 @@ type DataRootSettingsPanelProps = {
   endpoint: string;
 };
 
+function formatDataRootSize(bytes: number, locale: string) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const order = bytes > 0 ? Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1) : 0;
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(bytes / 1024 ** order) + " " + units[order];
+}
+
 export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [dataRoot, setDataRoot] = useState<DataRootInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -45,6 +51,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveErrors, setSaveErrors] = useState<string[]>([]);
   const [mergeReviewed, setMergeReviewed] = useState(false);
+  const [reviewedOldRoot, setReviewedOldRoot] = useState("");
 
   const loadDataRoot = useCallback(async () => {
     setLoading(true);
@@ -56,6 +63,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
       setSaveSuccess(false);
       setSaveErrors([]);
       setMergeReviewed(false);
+      setReviewedOldRoot("");
     } catch (cause) {
       setLoadError(cause instanceof Error && cause.message ? cause.message : t("settings.dataRootLoadFailed"));
     } finally {
@@ -83,6 +91,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
       }
       setSaveSuccess(true);
       setMergeReviewed(false);
+      setReviewedOldRoot("");
       if (result.dataRoot) {
         setDataRoot(result.dataRoot);
         setDraftPath(result.dataRoot.pendingPath || result.dataRoot.path);
@@ -109,6 +118,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
 
   const split = dataRoot?.split;
   const managed = dataRoot?.environmentManaged;
+  const retainedRoots = dataRoot?.retainedRoots ?? [];
   return (
     <div data-vrcforge-data-root className="rounded-xl border border-border bg-card p-4">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -219,6 +229,44 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
               <p className="mt-1 font-medium text-foreground">{t("settings.dataRootRestartRequired")}</p>
             </>
           ) : null}
+        </div>
+      ) : null}
+      {retainedRoots.length ? (
+        <div data-vrcforge-data-root-retained className="mt-3 rounded-lg border border-border p-3 text-xs">
+          <p role="status" className="font-medium">{t("settings.dataRootRetainedTitle")}</p>
+          <p className="mt-1 text-muted-foreground">{t("settings.dataRootRetainedGuide")}</p>
+          <ul className="mt-2 space-y-2">
+            {retainedRoots.map((root) => {
+              const size = formatDataRootSize(root.bytes, i18n.language);
+              return (
+                <li key={root.path} className="break-all rounded border border-border p-2">
+                  <p>{root.path}</p>
+                  <p className="text-muted-foreground">
+                    {t(root.sizeComplete ? "settings.dataRootRetainedSize" : "settings.dataRootRetainedPartialSize", { size })}
+                  </p>
+                  {root.containsLiveData ? (
+                    <p className="mt-1 text-warning">{t("settings.dataRootRetainedLiveData")}</p>
+                  ) : null}
+                  {hasTauriInternals() ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-2">
+                        <Checkbox checked={reviewedOldRoot === root.path}
+                          onCheckedChange={(checked) => setReviewedOldRoot(checked === true ? root.path : "")} />
+                        {t("settings.dataRootRetainedReviewed")}
+                      </label>
+                      <Button type="button" variant="outline" size="sm" disabled={reviewedOldRoot !== root.path}
+                        onClick={() => {
+                          setReviewedOldRoot("");
+                          void openRoot(root.path);
+                        }}>
+                        {t("settings.dataRootRetainedOpen")}
+                      </Button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       ) : null}
     </div>

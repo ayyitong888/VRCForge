@@ -86,7 +86,47 @@ try {
   await success.waitFor();
   assert.deepEqual(posted.at(-1), { path: "D:/profile/plain", adoptExisting: false });
   assert.equal(await page.locator("[data-vrcforge-data-root-path]").innerText(), current);
-  console.log("PASS Edge: split, preserved roots guidance, reviewed adoption, and scheduled copy");
+
+  const desktop = await browser.newPage();
+  await desktop.addInitScript(({ activeRoot, oldRoot }) => {
+    window.openedFolders = [];
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd, args) => {
+        if (cmd === "fetch_data_root") {
+          return {
+            path: activeRoot, writable: true, inProgramFiles: false, migrated: false,
+            retainedRoots: [
+              { path: oldRoot, bytes: 1_610_612_736, sizeComplete: true, containsLiveData: true },
+              { path: "D:/profile/another", bytes: 3, sizeComplete: false, containsLiveData: false },
+            ],
+          };
+        }
+        if (cmd === "open_local_folder") {
+          window.openedFolders.push(args.path);
+          return;
+        }
+        throw new Error("Unexpected desktop invocation: " + cmd);
+      },
+    };
+  }, { activeRoot: migrated, oldRoot: current });
+  await desktop.goto(url);
+  const retained = desktop.locator("[data-vrcforge-data-root-retained]");
+  await retained.waitFor();
+  assert.match(await retained.innerText(), /Previous data directories are still on disk/);
+  assert.match(await retained.innerText(), /File size: 1.5 GB/);
+  assert.match(await retained.innerText(), /at least 3 B \(measurement incomplete\)/);
+  const oldProfile = retained.getByRole("listitem").filter({ hasText: current });
+  assert.match(await oldProfile.innerText(), /also contains data still in use, such as the app profile or settings/);
+  const openOldProfile = oldProfile.getByRole("button", { name: "Open old directory" });
+  assert.equal(await openOldProfile.isEnabled(), false);
+  await oldProfile.getByRole("checkbox").click();
+  assert.equal(await openOldProfile.isEnabled(), true);
+  assert.deepEqual(await desktop.evaluate(() => window.openedFolders), []);
+  await openOldProfile.click();
+  await desktop.waitForFunction(() => window.openedFolders.length === 1);
+  assert.deepEqual(await desktop.evaluate(() => window.openedFolders), [current]);
+  assert.equal(await openOldProfile.isEnabled(), false);
+  console.log("PASS Edge: split, reviewed adoption, scheduled copy, retained sizes, and confirmed manual folder access");
 } finally {
   await browser?.close();
   server.closeAllConnections();

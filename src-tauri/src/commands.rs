@@ -4253,7 +4253,7 @@ pub fn open_local_folder(path: String) -> Result<(), String> {
 pub async fn open_logs_folder() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
         let active = backend_json_request(
-            "GET", "/api/app/settings/data-root".to_string(), None, Some(5_000),
+            "GET", "/api/app/settings/data-root?includeRetained=false".to_string(), None, Some(5_000),
         );
         let folder = match active {
             Ok(payload) => resolve_logs_folder(&payload)?,
