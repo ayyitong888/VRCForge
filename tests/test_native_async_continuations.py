@@ -7,6 +7,7 @@ from copy import deepcopy
 import pytest
 
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
+from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import prepare_sub_agent_task_continuation
 
 
@@ -105,6 +106,64 @@ def test_subagent_terminal_projection_preserves_private_native_snapshot(tmp_path
     assert "private-fixture-replay" not in json.dumps(prepared["params"])
 
 
+def test_subagent_waits_are_recoverable_activity_until_the_parent_finishes(tmp_path):
+    gateway, model, _ = setup_gateway(tmp_path, [
+        call("delegate-one", "vrcforge_delegate_subagent", {"task": "Read fixture one."}),
+        call("delegate-two", "vrcforge_delegate_subagent", {"task": "Read fixture two."}),
+        {"role": "assistant", "content": "Both fixture reads are complete."},
+    ])
+    seeds = []
+
+    def delegate(params):
+        seeds.append(params["_taskSeed"])
+        return {"ok": True, "status": "running", "subAgentTaskId": f"child-{len(seeds)}"}
+
+    gateway.register_tool("vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", delegate, effect="session")
+
+    def child_finished(n):
+        seed = seeds[n - 1]
+        return gateway.resume_runtime_task_after_sub_agent({
+            "subAgentTaskId": f"child-{n}", "parentSessionId": seed["sessionId"],
+            "status": "completed", "summary": f"Read fixture {n}.", "taskSeed": seed,
+            "result": {"ok": True, "summaryText": f"Finding {n}"},
+        })
+
+    first = gateway.runtime_message({
+        "sessionId": "parent", "clientTurnId": "user-turn", "projectRoot": str(tmp_path),
+        "message": "Read two fixtures using specialists.",
+    })
+    second = child_finished(1)
+    for waiting in (first, second):
+        assert waiting["turnStatus"]["status"] == "running"
+        assert waiting["plan"]["nextStep"] == "waiting_for_tool"
+        assert waiting["plan"]["businessStatus"] == {"code": "sub_agent_pending"}
+        assert not waiting["plan"]["reply"]
+        assert "completedAt" not in waiting
+        assert gateway.runtime_runs.read_terminal_continuation(
+            session_id="parent", client_turn_id=waiting["clientTurnId"],
+        ) is None
+    assert second["parentClientTurnId"] == first["clientTurnId"]
+    assert second["parentTurnId"] == first["turnId"]
+    restored = gateway.runtime_runs.list_runtime_continuations()
+    assert [item["continuationSource"] for item in restored] == ["sub_agent_waiting", "sub_agent_waiting"]
+    assert all(item["status"] == "parked" and "completedAt" not in item for item in restored)
+
+    final = child_finished(2)
+    assert final["parentClientTurnId"] == second["clientTurnId"]
+    assert final["parentTurnId"] == second["turnId"]
+    assert final["completedAt"] and final["plan"]["reply"] == "Both fixture reads are complete."
+    assert len(model.requests) == 3 and child_finished(2) is None
+    events = gateway.runtime_runs.read_events(limit=0)
+    assert [(row["event"], row["turnId"]) for row in events if row["event"] in {
+        "runtime_turn_parked", "runtime_turn_completed",
+    }] == [("runtime_turn_parked", first["turnId"]), ("runtime_turn_parked", second["turnId"]),
+           ("runtime_turn_completed", final["turnId"])]
+    finals = [row["timelineEvent"]["payload"]["summary"] for row in events
+              if row.get("timelineEvent", {}).get("payload", {}).get("phase") == "final_answer"]
+    assert finals == ["Both fixture reads are complete."]
+    assert gateway.runtime_runs.list_runtime_continuations()[-1] == project_runtime_turn_event(final)
+
+
 @pytest.mark.parametrize("child_status", ["failed", "paused"])
 def test_child_result_then_second_delegation_preserves_wait_without_fabricating_write(tmp_path, child_status):
     gateway, model, _ = setup_gateway(tmp_path, [
@@ -152,7 +211,10 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
     preparing = next(p for p in phases if p["phase"] == "preparing" and p["turnId"] == resumed["turnId"])
     assert preparing["parentClientTurnId"] == first["clientTurnId"]
     assert preparing["parentTurnId"] == first["turnId"]
-    receipt = gateway.runtime_runs.read_terminal_continuation(session_id="parent", client_turn_id=resumed["clientTurnId"])
+    assert gateway.runtime_runs.read_terminal_continuation(session_id="parent", client_turn_id=resumed["clientTurnId"]) is None
+    receipt = next(item for item in gateway.runtime_runs.list_runtime_continuations()
+                   if item["clientTurnId"] == resumed["clientTurnId"])
+    assert receipt["continuationSource"] == "sub_agent_waiting"
     assert receipt["parentClientTurnId"] == first["clientTurnId"]
     assert receipt["parentTurnId"] == first["turnId"]
     assert resumed["plan"]["nextStep"] == "waiting_for_tool"

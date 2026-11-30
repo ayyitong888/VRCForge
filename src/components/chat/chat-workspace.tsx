@@ -1034,6 +1034,7 @@ export function ChatWorkspace({
             const capturedOperation = !item.forkInherited && item.type === "agent"
               ? matchPathToSkillRuntimeOperation(item.response, runtimeRuns)
               : null;
+            const forkOwnerTurnId = item.type === "agent" ? turnId || item.response.turnId || item.response.turn_id : undefined;
             return (
               <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
                 data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined}
@@ -1079,7 +1080,6 @@ export function ChatWorkspace({
                       onEditTextChange={onEditItemChangeText}
                       onEditAttachmentRemove={onEditItemRemoveAttachment}
                       onCopyItem={onCopyItem}
-                      onForkItem={onForkItem}
                       onRetryItem={onRetryItem}
                       onEditItem={onEditItem}
                       onEditItemSave={onEditItemSave}
@@ -1106,7 +1106,7 @@ export function ChatWorkspace({
                 onEditTextChange={onEditItemChangeText}
                 onEditAttachmentRemove={onEditItemRemoveAttachment}
                 onCopyItem={onCopyItem}
-                onForkItem={onForkItem}
+                onForkItem={item.type === "agent" && (!forkOwnerTurnId || turnOrigins.get(forkOwnerTurnId) === item) ? onForkItem : undefined}
                 onRetryItem={onRetryItem}
                 onEditItem={onEditItem}
                 onEditItemSave={onEditItemSave}

@@ -381,11 +381,13 @@ export function projectRuntimeResponseForDisplay(
     };
   }
   // Typed terminal states are display metadata. They never rewrite dialogue.
-  const { hardError, businessStatus } = response.plan;
-  if (hardError || businessStatus) {
-    const businessNotice = businessStatus && {
+  const { hardError } = response.plan;
+  // The owning process renders this wait state and retires it when parent work resumes.
+  const businessStatus = response.plan.businessStatus?.code === "sub_agent_pending" ? undefined : response.plan.businessStatus;
+  if (hardError || businessStatus?.message) {
+    const businessNotice = businessStatus?.message ? {
       code: businessStatus.code, text: businessStatus.message, next: businessStatus.next, pollTarget: businessStatus.pollTarget,
-    };
+    } : undefined;
     const hardNotice: RuntimeTerminalNotice | undefined = hardError && {
       code: hardError.code, text: hardError.message, hardError: true,
     };
@@ -494,8 +496,8 @@ function batchKind(event: ChatTimelineEvent): TimelineBatchKind {
   return "process";
 }
 
-export function subAgentTimelineTaskId(event: ChatTimelineEvent): string | undefined {
-  return event.kind === "subagent" ? event.id.match(/^subagent-event-(.+)-\d+$/)?.[1] : undefined;
+export function subAgentTimelineTaskId(event: { kind?: string; id?: string }): string | undefined {
+  return event.kind === "subagent" ? event.id?.match(/^subagent-event-(.+)-\d+$/)?.[1] : undefined;
 }
 
 export function isSubAgentTimelineTool(tool: string | undefined): boolean {

@@ -15,7 +15,7 @@ _TIMELINE_EVENT_LIMIT = 256
 RUNTIME_TURN_EVENT_SCHEMA = "vrcforge.runtime_turn_event.v1"
 RUNTIME_CONTINUATION_SOURCES = frozenset(
     {"approval_finished", "approval_revision_requested", "shell_process_finished", "sub_agent_finished",
-     "question_answered", "foreground_completed", "foreground_interrupted"}
+     "question_answered", "foreground_completed", "foreground_interrupted", "sub_agent_waiting"}
 )
 
 _CONTEXT_USAGE_FIELDS = (
@@ -238,8 +238,16 @@ def _terminal_timeline_indices(timeline: list) -> list[int]:
     return sorted([*important, *ordinary[:_TIMELINE_EVENT_LIMIT - len(important)]])
 
 
+def is_sub_agent_wait(plan: Mapping[str, Any]) -> bool:
+    notice = plan.get("businessStatus")
+    return plan.get("nextStep") == "waiting_for_tool" and (
+        plan.get("reason") == "sub_agent_pending"
+        or isinstance(notice, Mapping) and notice.get("code") == "sub_agent_pending"
+    )
+
+
 def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Expose only the chat-owned fields needed to render one terminal reply."""
+    """Expose only the chat-owned fields for a parked turn or terminal receipt."""
 
     if not isinstance(payload, Mapping):
         return None
@@ -252,6 +260,11 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         return None
     plan = payload.get("plan")
     plan = plan if isinstance(plan, Mapping) else {}
+    delegated_wait = is_sub_agent_wait(plan)
+    if delegated_wait:
+        source = "sub_agent_waiting"
+    elif source == "sub_agent_waiting":
+        return None
     completion = plan.get("taskCompletion")
     completion = completion if isinstance(completion, Mapping) else {}
     evidence = completion.get("evidenceActionIds")
@@ -286,7 +299,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
     # projection/reconnect time. Waiting boundaries do not supply this field.
     for field in ("completedAt", "startedAt"):
         timestamp = payload.get(field)
-        if isinstance(timestamp, str) and timestamp.strip():
+        if isinstance(timestamp, str) and timestamp.strip() and not (delegated_wait and field == "completedAt"):
             result[field] = timestamp.strip()[:80]
     for key in ("provider", "providerLabel", "model", "projectRoot"):
         bounded = _text(payload.get(key), 1000 if key == "projectRoot" else 160)
@@ -305,6 +318,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
              **({"phase": item["phase"]} if item.get("phase") in {"commentary", "final_answer"} else {})}
             for item in public_messages
             if isinstance(item, Mapping) and isinstance(item.get("text"), str)
+            and (not delegated_wait or item.get("phase") == "commentary")
         ]
     for field in ("businessStatus", "hardError"):
         notice = plan.get(field)
@@ -332,6 +346,10 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             or plan.get("nextStep") == "loop_suppressed" and plan.get("reason") in (
                 "tool_loop_repeated", "tool_loop_no_progress", "tool_loop_write_unverified")):
         result["plan"]["reason"] = plan["reason"]
+    if delegated_wait:
+        result["status"] = "parked"
+        result["plan"].update(reply="", summary="", reason="sub_agent_pending",
+                              businessStatus={"code": "sub_agent_pending"})
     if source == "foreground_interrupted":
         result["status"] = "blocked" if completion.get("status") == "waiting_user" else "interrupted"
         if reason := _planner_failure_identifier(plan.get("reason")):
@@ -381,13 +399,16 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             raw = timeline[index]
             if not isinstance(raw, Mapping):
                 continue
+            raw_payload = raw.get("payload")
+            if (delegated_wait and raw.get("kind") == "assistant" and isinstance(raw_payload, Mapping)
+                    and raw_payload.get("phase") == "final_answer"):
+                continue
             item = {
                 "id": _text(raw.get("id"), 180) or f"runtime-event-{index}",
                 "sequence": _sequence(raw.get("sequence"), index),
                 "timestamp": _text(raw.get("timestamp"), 80),
                 "kind": _text(raw.get("kind"), 40),
             }
-            raw_payload = raw.get("payload")
             if isinstance(raw_payload, Mapping):
                 item["payload"] = {
                     key: _text(raw_payload.get(key), 1000)
@@ -419,7 +440,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         if bounded:
             projected_completion[key] = bounded
     receipt = payload.get("harnessJourneyReceipt")
-    if isinstance(receipt, Mapping):
+    if isinstance(receipt, Mapping) and not delegated_wait:
         # Receipts contain only the already-bounded safe journey projection and
         # a process-local authentication envelope; raw results never enter it.
         result["harnessJourneyReceipt"] = dict(receipt)

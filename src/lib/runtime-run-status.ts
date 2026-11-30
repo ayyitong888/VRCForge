@@ -1,5 +1,6 @@
 import type { AgentRuntimeResponse, AgentRuntimeRun } from "./api/types";
 import type { SubAgentTask } from "./api/sub-agents";
+import { subAgentTimelineTaskId } from "./chat-timeline-presentation";
 
 /** Runtime lifecycle states shared by transcript recovery and the run ledger. */
 const ACTIVE_RUNTIME_RUN_STATUSES = new Set([
@@ -49,7 +50,24 @@ export function automaticTurnWaitStage(
   if (!isWaitingForSubAgent(plan)) return "shell";
   const children = tasks.filter(task => (!task.parentSessionId || !session || task.parentSessionId === session)
     && matchesParentTurn(owner, task.parentClientTurnId, task.parentTurnId));
-  if (!children.length || children.some(task => ["queued", "running", "cancelling"].includes(task.status))) return "waiting";
+  if (!children.length) {
+    // Before the registry loads on reopen, the archived lifecycle already knows
+    // whether delegation finished. Late older events must not bring the wait back.
+    const latest = new Map<string, { revision: number; status: string }>();
+    for (const event of response.timeline || []) {
+      const taskId = subAgentTimelineTaskId(event);
+      if (!taskId || !event.id || (event.sessionId && session && event.sessionId !== session)
+        || !matchesParentTurn(owner, event.clientTurnId, event.turnId)) continue;
+      const revision = Number(event.id.slice(event.id.lastIndexOf("-") + 1));
+      if ((latest.get(taskId)?.revision ?? -1) < revision) {
+        latest.set(taskId, { revision, status: event.payload?.status || event.payload?.subagentStatus || "" });
+      }
+    }
+    if (latest.size && [...latest.values()].every(({ status }) =>
+      ["completed", "failed", "cancelled", "interrupted", "paused"].includes(status))) return "handoff";
+    return "waiting";
+  }
+  if (children.some(task => ["queued", "running", "cancelling"].includes(task.status))) return "waiting";
   if (children.every(task => task.parentContinuationStatus === "interrupted")) return null;
   return "handoff";
 }

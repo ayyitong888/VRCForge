@@ -15,7 +15,7 @@ import { applyContextPressureReceipt } from "../lib/chat-compaction-state";
 export { RUNTIME_ACTIVITY_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 
 const RUNTIME_TURN_EVENT_SCHEMA = "vrcforge.runtime_turn_event.v1";
-const RUNTIME_CONTINUATION_SOURCES = new Set(["approval_finished", "approval_revision_requested", "shell_process_finished", "sub_agent_finished", "question_answered", "foreground_completed", "foreground_interrupted"]);
+const RUNTIME_CONTINUATION_SOURCES = new Set(["approval_finished", "approval_revision_requested", "shell_process_finished", "sub_agent_waiting", "sub_agent_finished", "question_answered", "foreground_completed", "foreground_interrupted"]);
 const MAX_PENDING_CONTINUATIONS = 32;
 const MAX_DELIVERED_CONTINUATIONS = 512;
 const PLANNER_FAILURE_RETRY_ATTEMPTS_LIMIT = 100;
@@ -376,7 +376,7 @@ export function runtimeContinuationDeliveryState(
 ): "append" | "defer" | "stored" | "replace-failed" {
   const clientTurnId = event.clientTurnId?.trim();
   const matches = (item: ConversationItem) => item.type === "agent" && continuationMatchesResponse(event, item.response);
-  if (event.continuationSource === "foreground_completed"
+  if ((event.continuationSource === "foreground_completed" || event.continuationSource === "sub_agent_waiting")
     && items.some((item) => item.type === "streaming" && clientTurnId && item.clientTurnId === clientTurnId
       && !isExternalRuntimeStream(item))) {
     return "defer";
@@ -482,11 +482,12 @@ export function useRuntimeTurnContinuationDelivery({
     if (!event) {
       return false;
     }
-    // A foreground retry can keep its client id and receive a new backend
-    // turn. Async continuations instead replay one logical delivery across runs.
+    // Foreground retries and parked receipts are scoped to their backend invocation.
+    // A resumed terminal continuation is otherwise deduplicated by its logical delivery.
     const continuationId = event.clientTurnId?.trim() || event.turnId!;
-    const foreground = event.continuationSource === "foreground_completed" || event.continuationSource === "foreground_interrupted";
-    const key = foreground
+    const invocationScoped = event.continuationSource === "foreground_completed" || event.continuationSource === "foreground_interrupted"
+      || event.continuationSource === "sub_agent_waiting";
+    const key = invocationScoped
       ? JSON.stringify([event.sessionId, continuationId, event.turnId, event.continuationSource])
       : runtimeContinuationKey(event.sessionId!, continuationId);
     if (deliveredRef.current.has(key)) {

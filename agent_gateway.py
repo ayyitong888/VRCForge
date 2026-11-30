@@ -121,7 +121,7 @@ from agent_runtime_followup_queue import (
     AGENT_RELAY_INPUT_PREFIX, AgentRuntimeFollowupQueue, FollowupQueuePorts, cross_session_wake_chain,
 )
 from agent_runtime_run_ledger import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
-from agent_runtime_event_projection import project_runtime_turn_event
+from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
 from request_usage_reconciliation import reconcile_request_usage
 from agent_runtime_skill_executor import (
     AgentRuntimeSkillExecutor,
@@ -8271,6 +8271,7 @@ class AgentGateway:
                 and str(plan.get("planner") or "").strip().casefold() == "llm"
             )
             terminal_assessment = assess_task_terminal(plan) if final_candidate else {}
+            delegated_wait = is_sub_agent_wait(terminal_assessment)
             incomplete_reply_reason = native_incomplete_reply_reason(
                 plan, terminal_assessment,
                 active_todo=planner_observe.get("activeTodo"),
@@ -8282,7 +8283,7 @@ class AgentGateway:
             # retain it before the host-owned poll route can replace the
             # terminal plan. Explicitly incomplete candidates stay held.
             if (
-                final_candidate
+                final_candidate and not delegated_wait
                 and ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is True
             ):
                 remember_model_messages(plan, from_planner=True)
@@ -8415,7 +8416,7 @@ class AgentGateway:
                     and ensure_dict(terminal_assessment.get("task")).get("status") == "failed")
             )
             exhausted_incomplete = incomplete_reply_reason == "native_incomplete_reply_limit"
-            if not needs_pagination_reminder and (not incomplete_reply_reason or exhausted_incomplete and
+            if not delegated_wait and not needs_pagination_reminder and (not incomplete_reply_reason or exhausted_incomplete and
                     ensure_dict(plan.get("completionClaim")).get("satisfied") is False):
                 remember_model_messages(plan, from_planner=True)
                 publish_model_messages(
@@ -10201,12 +10202,19 @@ class AgentGateway:
                 top_plan.update({field: last_plan[field] for field in (
                     "reply", "summary", "publicMessages", "outputTruncation",
                 ) if field in last_plan})
-        remember_model_messages(top_plan)
+        delegated_wait = is_sub_agent_wait(top_plan)
+        remember_model_messages(top_plan, include_finals=not delegated_wait)
         final_message = next((item for item in reversed(model_messages.values())
                               if item.get("phase") != "commentary"), None)
-        top_plan["reply"] = final_message["text"] if final_message else (
-            next(reversed(model_messages.values()))["text"] if model_messages else ""
-        )
+        if delegated_wait:
+            for message_id in [key for key, item in model_messages.items() if item.get("phase") != "commentary"]:
+                model_messages.pop(message_id)
+            top_plan.update(reply="", summary="")
+            top_plan.pop("publicMessages", None)
+        else:
+            top_plan["reply"] = final_message["text"] if final_message else (
+                next(reversed(model_messages.values()))["text"] if model_messages else ""
+            )
         top_plan.setdefault("summary", "")
         top_plan.setdefault("shellNeeded", False)
         if budget_pause is not None:
@@ -10315,7 +10323,7 @@ class AgentGateway:
         # A returned blocked invocation also has a durable response boundary;
         # its projected taskCompletion/nextStep remain blocked or waiting.
         foreground_source = (
-            "foreground_completed"
+            "sub_agent_waiting" if delegated_wait else "foreground_completed"
             if run_status in {"completed", "failed", "denied", "cancelled", "blocked"}
             else ""
         )
@@ -10347,7 +10355,7 @@ class AgentGateway:
         )
         terminal_record = self._runtime_run_ledger.append(
             {**self._runtime_run_ledger.build_run_from_turn(
-                event="runtime_turn_completed",
+                event="runtime_turn_parked" if delegated_wait else "runtime_turn_completed",
                 status=run_status,
                 agent_name=agent_name,
                 session_id=session_id,
@@ -10381,6 +10389,7 @@ class AgentGateway:
             "plan": top_plan,
             "task": ensure_dict(top_plan.get("task")) or task_loop.snapshot(),
             "modelReplyCount": task_loop.model_turns_used,
+            **({"status": "parked"} if delegated_wait else {}),
             **memory_attribution,
             **stop_flags,
         }
@@ -10732,6 +10741,7 @@ class AgentGateway:
             continuation = self._runtime_run_ledger.read_terminal_continuation(
                 session_id=session_id,
                 client_turn_id=client_turn_id,
+                include_parked=True,
             )
             if continuation is None:
                 return final_response

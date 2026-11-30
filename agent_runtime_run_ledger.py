@@ -13,10 +13,11 @@ from typing import Any, BinaryIO, Callable, NamedTuple
 
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
 from runtime_planner_service import public_runtime_payload
-from agent_runtime_event_projection import project_runtime_turn_event, capture_timeline_from_steps
+from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_agent_wait, project_runtime_turn_event
 
 
 _COMPLETED_RUN_STATUSES = frozenset({"completed", "failed", "denied", "cancelled"})
+_RUN_BOUNDARIES = frozenset({"runtime_turn_completed", "runtime_turn_parked"})
 _RUN_NOTIFICATION_FIELDS = (
     "sessionId", "clientTurnId", "turnId", "status", "startedAt", "createdAt", "updatedAt",
     "agent", "projectRoot", "completedAt", "nextStep", "reason", "cancellationReason", "messageSummary", "shellStatus",
@@ -43,13 +44,13 @@ def _terminal_continuation(event: dict[str, Any]) -> dict[str, Any] | None:
     same_project = not continuation.get("projectRoot") or (
         str(continuation["projectRoot"]).replace("\\", "/").rstrip("/").casefold()
         == str(event.get("projectRoot") or "").replace("\\", "/").rstrip("/").casefold())
-    if (event.get("event") == "runtime_turn_completed" and exact_owner and same_project
+    if (event.get("event") in _RUN_BOUNDARIES and exact_owner and same_project
             and event.get("projectRoot") and isinstance(event.get("steps"), list)
             and isinstance(continuation.get("timeline"), list)):
         projected["timeline"] = capture_timeline_from_steps(continuation["timeline"], event["steps"])
     if event.get("startedAt"):
         projected["startedAt"] = event["startedAt"]
-    if event.get("event") == "runtime_turn_completed":
+    if event.get("event") in _RUN_BOUNDARIES:
         # A runtime invocation can end at a question/approval boundary while
         # the user's task is still waiting. Only terminal runs own this time.
         projected.pop("completedAt", None)
@@ -250,7 +251,7 @@ class AgentRuntimeRunLedger:
         if entry.get("event") == "runtime_turn_started":
             source_entry["runtimeOwnerNonce"] = self._instance_nonce
             source_entry["startedAt"] = source_entry["createdAt"]
-        if entry.get("event") == "runtime_turn_completed":
+        if entry.get("event") in _RUN_BOUNDARIES:
             started_at = self._start_times().get((str(entry.get("sessionId") or ""), str(entry.get("turnId") or "")))
             if started_at:
                 source_entry["startedAt"] = started_at
@@ -404,7 +405,7 @@ class AgentRuntimeRunLedger:
                     item = event.get("timelineEvent")
                     if isinstance(item, dict):
                         timelines.setdefault(key, []).append(item)
-                elif name == "runtime_turn_completed":
+                elif name in _RUN_BOUNDARIES:
                     terminals.add(key)
                 elif name == "runtime_turn_interrupted":
                     interrupted.add(key)
@@ -527,16 +528,17 @@ class AgentRuntimeRunLedger:
             and row.get("sessionId") and row.get("turnId")
         }
 
-    def _exact_run_events(self, session_id: str, client_turn_id: str, *, contains: str = ""):
+    def _exact_run_events(self, session_id: str, client_turn_id: str, *, contains: str | tuple[str, ...] = ""):
         """Stream the owned ledger with exact identity filtering before paging.
 
         The request owns this read handle. Do not recover runs here: a read
         of a currently running turn must never change its lifecycle.
         """
+        needles = (contains,) if isinstance(contains, str) else contains
         try:
             with self.log_path.open("r", encoding="utf-8") as source:
                 for line in source:
-                    if contains and contains not in line:
+                    if contains and not any(needle in line for needle in needles):
                         continue
                     try:
                         event = json.loads(line)
@@ -556,9 +558,9 @@ class AgentRuntimeRunLedger:
             return
         project = self._ports.normalize_path(project_root)
         seen = set()
-        for event in self._exact_run_events(session_id, "", contains=receipt_id or '"runtime_turn_completed"'):
+        for event in self._exact_run_events(session_id, "", contains=receipt_id or tuple(f'"{name}"' for name in _RUN_BOUNDARIES)):
             event_project = event.get("projectRoot")
-            if (event.get("event") != "runtime_turn_completed" or not isinstance(event_project, str)
+            if (event.get("event") not in _RUN_BOUNDARIES or not isinstance(event_project, str)
                     or not event_project or self._ports.normalize_path(event_project) != project):
                 continue
             for step in _ensure_list(event.get("steps")):
@@ -623,7 +625,7 @@ class AgentRuntimeRunLedger:
             ]
         for row in timeline_rows:
             name = row.get("event")
-            if name == "runtime_turn_completed":
+            if name in _RUN_BOUNDARIES:
                 terminal = _terminal_continuation(row) or {}
                 for item in terminal.get("timeline", []):
                     if not isinstance(item, dict):
@@ -676,9 +678,9 @@ class AgentRuntimeRunLedger:
         }
 
     def read_terminal_continuation(
-        self, *, session_id: str, client_turn_id: str, turn_id: str = "",
+        self, *, session_id: str, client_turn_id: str, turn_id: str = "", include_parked: bool = False,
     ) -> dict[str, Any] | None:
-        """Return this invocation's persisted terminal, selecting the latest turn when omitted."""
+        """Read the exact invocation receipt, optionally including an accepted parked response."""
         session_id = str(session_id or "").strip()
         client_turn_id = str(client_turn_id or "").strip()
         requested_turn_id = str(turn_id or "").strip()
@@ -697,7 +699,7 @@ class AgentRuntimeRunLedger:
                 current_turn_id = row_turn_id
                 continue
             event = row.get("event")
-            if event not in {"runtime_turn_completed", "runtime_turn_interrupted"}:
+            if event not in _RUN_BOUNDARIES and event != "runtime_turn_interrupted":
                 continue
             # Recovery may append an interruption for an older dispatch after
             # a newer start or terminal already owns this client id.
@@ -713,6 +715,7 @@ class AgentRuntimeRunLedger:
             continuation = _terminal_continuation(row)
             if (
                 continuation is not None
+                and (include_parked or not is_sub_agent_wait(_ensure_dict(continuation.get("plan"))))
                 and continuation.get("sessionId") == session_id
                 and continuation.get("clientTurnId") == client_turn_id
                 and continuation.get("turnId") == row_turn_id
@@ -1086,6 +1089,10 @@ class AgentRuntimeRunLedger:
             continuation = _terminal_continuation(event)
             if not isinstance(continuation, dict):
                 continue
+            if is_sub_agent_wait(_ensure_dict(continuation.get("plan"))):
+                continuation = project_runtime_turn_event(continuation)
+                if continuation is None:
+                    continue
             session_id = str(continuation.get("sessionId") or "").strip()
             turn_id = str(continuation.get("turnId") or "").strip()
             client_turn_id = str(continuation.get("clientTurnId") or "").strip()

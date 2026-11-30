@@ -607,7 +607,7 @@ type RuntimeReadback = { tool?: string; arguments?: Record<string, unknown> };
 
 export type RuntimeBusinessStatus = {
   code: string;
-  message: string;
+  message?: string;
   next?: RuntimeReadback & { action?: string; instruction?: string };
   pollTarget?: RuntimeReadback | string;
   questionId?: string;

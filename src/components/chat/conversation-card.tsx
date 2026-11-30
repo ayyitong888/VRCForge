@@ -17,14 +17,14 @@ import { useTranslation } from "react-i18next";
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay } from "../../lib/chat-timeline-presentation";
+import { chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
 import { elapsedSecondsSince, providerWaitingWindow, type AgentRuntimePhase } from "../../lib/chat-streaming";
 import { copyableAgentDialogueText, includesQuestionText } from "../../lib/conversation-utils";
 import { projectVisionFailureNotice } from "../../lib/vision-failure-notice";
-import { isInterruptedRuntimeTurn } from "../../lib/runtime-run-status";
+import { isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../../lib/runtime-run-status";
 import type { PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
 import { cn, formatCount } from "../../lib/utils";
 import { assistantReplyTimestamp, formatLocalMessageTime, formatMessageDateSeparator, parseMessageTimestamp } from "../../lib/message-time";
@@ -42,6 +42,12 @@ import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
 import { AttachmentStrip } from "./composer";
 import { RunRow, SharedTurnProcessHeader, ToolDiagnosticsContext, buildAgentTimelineRows, buildDurableTimelineRows, formatPayload, formatRuntimeModelLine, type SharedTurnProcess } from "./conversation-timeline";
+
+const UNFINISHED_TURN_STATES = new Set([
+  "parked", "paused", "blocked", "waiting_user", "needs_user_action", "pending_approval", "awaiting_approval",
+  "pending_verification", "context_compaction_required", "output_length_limit",
+]);
+const ENDED_TURN_STATES = new Set(["done", "completed", "final", "failed", "cancelled", "canceled", "interrupted"]);
 
 export function ConversationCard({
   item,
@@ -177,7 +183,6 @@ export function ConversationCard({
       lookupChatTitle={lookupChatTitle}
       onOpenChatById={onOpenChatById}
       onCopyItem={onCopyItem}
-      onForkItem={onForkItem}
     />
   );
   const unplacedQuestions = new Set(pendingQuestions);
@@ -356,7 +361,6 @@ export function ConversationCard({
             createdAt={item.createdAt}
             metadata={deliveryMetadata}
             onCopy={onCopyItem ? () => onCopyItem({ ...item, text }) : undefined}
-            onFork={humanUser && !item.composerQueued && !item.queuedFrom && !item.queueStatus && onForkItem ? () => onForkItem(item.id) : undefined}
             onRetry={canRetry ? () => onRetryItem?.(item.id) : undefined}
             onEdit={canEdit ? () => onEditItem?.(item.id) : undefined}
           />
@@ -592,6 +596,12 @@ export function ConversationCard({
   const showReplyActions = !sharedProcess || sharedProcess.last;
   const awaitingApproval = !hidePendingApproval && shell?.status === "pending_approval";
   const completedAtMs = Date.parse(item.completedAt || response.completedAt || "");
+  const turnStates = [response.status, response.turnStatus?.status, response.plan.nextStep]
+    .map(status => status?.trim().toLowerCase() || "");
+  const forkableReply = onForkItem && showReplyActions && runtimeActive !== true
+    && !turnStates.some(status => UNFINISHED_TURN_STATES.has(status) || isActiveRuntimeRunStatus(status))
+    && (Number.isFinite(completedAtMs) || turnStates.some(status => ENDED_TURN_STATES.has(status)))
+    && publicFinalDialogue(response);
   const timelineRows = buildAgentTimelineRows({
     response,
     shell,
@@ -645,7 +655,7 @@ export function ConversationCard({
             createdAt={showReplyActions && !approvalWaitWithoutReply ? assistantReplyTimestamp(item) : undefined}
             memoryUsage={response.memoryUsage}
             onCopy={showReplyActions && copyableReply && onCopyItem ? () => onCopyItem({ ...item, response }) : undefined}
-            onFork={copyableReply && onForkItem ? () => onForkItem(item.id) : undefined}
+            onFork={forkableReply && onForkItem ? () => onForkItem(item.id) : undefined}
             onRetry={showReplyActions && canRetry && !isInterruptedRuntimeTurn(response) ? () => onRetryItem?.(item.id) : undefined}
             onEdit={showReplyActions && canEdit ? () => onEditItem?.(item.id) : undefined}
             onSaveAsSkill={saveOperationSummary ? () => onSaveOperationAsSkill?.(saveOperationSummary) : undefined}
@@ -686,12 +696,11 @@ function AgentRelayAttribution({ sourceChatId, lookupChatTitle, onOpenChatById }
   );
 }
 
-function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor, lookupChatTitle, onOpenChatById, onCopyItem, onForkItem }: {
+function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor, lookupChatTitle, onOpenChatById, onCopyItem }: {
   message: Extract<ConversationItem, { type: "user" }>;
   attachmentPayloads?: AttachmentPayloadVault;
   navigationAnchor?: string;
   onCopyItem?: (item: ConversationItem) => Promise<boolean>;
-  onForkItem?: (itemId: string) => void;
 } & Omit<RelayAttributionProps, "sourceChatId">) {
   const sourceChatId = agentRelaySource(message);
   const agentForwarded = sourceChatId !== undefined;
@@ -721,8 +730,7 @@ function InterleavedUserMessage({ message, attachmentPayloads, navigationAnchor,
           </div>
         ) : null}
         <MessageActions align={agentForwarded ? "left" : "right"} createdAt={message.createdAt}
-          onCopy={agentForwarded && onCopyItem ? () => onCopyItem({ ...message, text }) : undefined}
-          onFork={!agentForwarded && !message.queuedFrom && onForkItem ? () => onForkItem(message.id) : undefined} />
+          onCopy={agentForwarded && onCopyItem ? () => onCopyItem({ ...message, text }) : undefined} />
       </div>
     </div>
   );

@@ -182,7 +182,7 @@ from cross_session_conversation_service import (
     CrossSessionConversationError,
     CrossSessionConversationService,
 )
-from agent_runtime_event_projection import project_runtime_turn_event
+from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
 import runtime_queue_port as runtime_queue_ports
 from agent_goal_service import AgentGoalServiceError
 from approval_auto_review import review_auto_approval, review_auto_shell
@@ -1534,6 +1534,8 @@ def get_app_update_service() -> AppUpdateService:
 def attach_agent_harness_journey_receipt(payload: dict[str, Any]) -> dict[str, Any]:
     """Attach a receipt only after the complete Runtime-owned journey validates."""
 
+    if is_sub_agent_wait(ensure_dict(payload.get("plan"))):
+        return payload
     if isinstance(payload.get("harnessJourneyReceipt"), dict):
         return payload
     try:
@@ -1585,18 +1587,20 @@ def _notify_cross_session_runtime_available() -> None:
 
 
 def broadcast_runtime_turn_completed(payload: dict[str, Any]) -> None:
-    """Publish an app-owned async task continuation after its terminal event."""
+    """Publish the next visible boundary of an app-owned async continuation."""
 
     projected = persist_runtime_turn_journey_receipt(
         attach_agent_harness_journey_receipt(payload)
     )
     if projected is None:
         return
-    _notify_cross_session_runtime_available()
+    if projected.get("continuationSource") != "sub_agent_waiting":
+        _notify_cross_session_runtime_available()
     EVENT_BUS.broadcast_from_sync("agentRuntimeTurn", projected)
-    telegram_service = globals().get("TELEGRAM_SERVICE")
-    if telegram_service is not None:
-        telegram_service.observe_continuation(projected)
+    if projected.get("continuationSource") != "sub_agent_waiting":
+        telegram_service = globals().get("TELEGRAM_SERVICE")
+        if telegram_service is not None:
+            telegram_service.observe_continuation(projected)
     EVENT_BUS.broadcast_from_sync(
         "agentRuntimeRuns",
         AGENT_GATEWAY.runtime_runs.list_runs(
@@ -3644,13 +3648,15 @@ async def _execute_app_agent_runtime_message(
             session_id=str(payload.get("sessionId") or payload.get("session_id") or ""),
             client_turn_id=str(payload.get("clientTurnId") or ""),
             turn_id=str(payload.get("turnId") or payload.get("turn_id") or ""),
+            include_parked=True,
         )
     except AgentGatewayError:
         # A transient read failure cannot discard the already-completed HTTP
         # response. Subsequent exact timeline polling can retry the read.
         terminal_event = None
     await EVENT_BUS.broadcast("agentRuntimeTurn", terminal_event or payload)
-    TELEGRAM_SERVICE.notify_foreground_result(payload)
+    if not is_sub_agent_wait(ensure_dict(payload.get("plan"))):
+        TELEGRAM_SERVICE.notify_foreground_result(payload)
     await EVENT_BUS.broadcast(
         "agentRuntimeRuns",
         await asyncio.to_thread(
@@ -5077,8 +5083,10 @@ async def _publish_app_approval_result(payload: dict[str, Any]) -> None:
             continuation = dict(continuation)
             continuation.pop("harnessJourneyReceipt", None)
         payload["continuation"] = continuation
-        await EVENT_BUS.broadcast("agentRuntimeTurn", continuation)
-        TELEGRAM_SERVICE.observe_continuation(continuation)
+        delegated_wait = is_sub_agent_wait(ensure_dict(continuation.get("plan")))
+        await EVENT_BUS.broadcast("agentRuntimeTurn", (persisted or continuation) if delegated_wait else continuation)
+        if not delegated_wait:
+            TELEGRAM_SERVICE.observe_continuation(continuation)
         await EVENT_BUS.broadcast(
             "agentRuntimeRuns",
             await asyncio.to_thread(

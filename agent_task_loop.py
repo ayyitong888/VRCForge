@@ -2915,8 +2915,7 @@ class AgentTaskLoop:
                 "reason": reason,
                 "businessStatus": {
                     "code": reason,
-                    "message": "Waiting for the delegated task to finish." if child_pending
-                               else "Waiting for the tool result.",
+                    **({} if child_pending else {"message": "Waiting for the tool result."}),
                 },
                 "completionGate": {"status": "running", "reason": reason},
                 "task": self.snapshot(),

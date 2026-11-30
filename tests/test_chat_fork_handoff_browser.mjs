@@ -87,6 +87,10 @@ function Fixture() {
   };
   const openLink = (uri) => {
     const link = parseVrcforgeDeepLink(uri);
+    if (link?.kind === "fork") {
+      void fork(link.chatId, link.messageId);
+      return;
+    }
     if (link?.kind !== "chat") return;
     const chatId = link.chatId;
     const entry = sessions.sidebarChats.find((row) => row.id === chatId);
@@ -101,6 +105,7 @@ function Fixture() {
     const response = await forkSession(location.origin, { sourceChatId, messageId });
     await openCreated(response.chatId);
   };
+  window.openFixtureChatLink = openLink;
   return <OpenChatLinkContext.Provider value={openLink}>
     <output id="current-chat">{chat?.id || ""}</output>
     <output id="current-project">{projectPath}</output>
@@ -298,7 +303,8 @@ try {
   await parentLink.click();
   await waitChat(parentId);
 
-  await row("u2").getByRole("button", { name: "Fork from this message" }).click();
+  assert.equal(await row("u2").getByRole("button", { name: "Fork from this message" }).count(), 0);
+  await page.evaluate((chatId) => window.openFixtureChatLink(`vrcforge://fork/${chatId}?at=u2`), parentId);
   await waitChat("branch-u2");
   assert.deepEqual(requests.at(-1), { sourceChatId: parentId, messageId: "u2" });
   assert.equal(await row("u2").count(), 0);
