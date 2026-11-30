@@ -481,7 +481,18 @@ export function sortAndDedupeTimelineEvents(events: ChatTimelineEvent[] = []): C
     const previous = byId.get(event.id);
     byId.set(event.id, previous ? { ...previous, ...event, payload: { ...previous.payload, ...event.payload } } : event);
   }
-  return [...byId.values()].sort(compareTimelineEvents);
+  const uniqueEvents = [...byId.values()];
+  const projectedAssistantIds = new Set<string>();
+  for (const event of uniqueEvents) {
+    const messageId = event.payload?.messageId;
+    if (event.kind === "assistant" && messageId && event.payload.summary?.trim()
+      && !isRuntimeAssistantEvent(event) && event.id !== `public-${messageId}`) {
+      projectedAssistantIds.add(`public-${messageId}`);
+    }
+  }
+  // A bounded response may reconstruct a public message whose original row
+  // is still present in the durable conversation timeline.
+  return uniqueEvents.filter(event => event.kind !== "assistant" || !projectedAssistantIds.has(event.id)).sort(compareTimelineEvents);
 }
 
 export function hasDurableExecutionEvents(events: ChatTimelineEvent[] = []): boolean {

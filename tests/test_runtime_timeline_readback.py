@@ -39,6 +39,19 @@ def test_long_timeline_keeps_first_page_and_run_start(tmp_path):
     assert [row["sequence"] for row in last["events"]] == [10_003, 10_004]
 
 
+def test_terminal_projection_preserves_truncation_across_redispatch():
+    event = {"continuationSource": "sub_agent_finished", "sessionId": "session", "turnId": "turn",
+             "clientTurnId": "client", "plan": {"nextStep": "needs_user_action"}, "timeline": [
+                 {"id": f"event-{i}", "sequence": i, "kind": "tool_result", "payload": {"status": "partial"}}
+                 for i in range(260)
+             ]}
+    projected = project_runtime_turn_event(event)
+    assert projected["timelineTruncated"] is True
+    assert len(projected["timeline"]) < len(event["timeline"])
+    assert project_runtime_turn_event(projected)["timelineTruncated"] is True
+    assert "timelineTruncated" not in project_runtime_turn_event({**event, "timeline": event["timeline"][:2]})
+
+
 def test_reused_client_turn_id_readback_selects_latest_server_turn(tmp_path):
     ledger, _ = make_ledger(tmp_path)
     ledger.append({"event": "runtime_turn_started", "status": "running", "sessionId": "session",

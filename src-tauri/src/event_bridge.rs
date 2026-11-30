@@ -747,6 +747,9 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
             result[key] = value.into();
         }
     }
+    if payload.get("timelineTruncated").and_then(|v| v.as_bool()) == Some(true) {
+        result["timelineTruncated"] = true.into();
+    }
     if let Some(status) = bounded_safe_identifier(payload.get("status")) {
         result["status"] = status.into();
     }
@@ -840,6 +843,9 @@ fn sanitize_runtime_turn_event(payload: &serde_json::Value) -> Option<serde_json
         if !ids.is_empty() { result["consumedSteerInputIds"] = serde_json::Value::Array(ids); }
     }
     if let Some(timeline) = payload.get("timeline").and_then(|item| item.as_array()) {
+        if timeline.len() > 256 {
+            result["timelineTruncated"] = true.into();
+        }
         let projected: Vec<serde_json::Value> = timeline
             .iter()
             .take(256)
@@ -876,6 +882,26 @@ mod turn_status_tests {
         assert_eq!(projected["plan"]["reply"], original);
         assert_eq!(projected["plan"]["publicMessages"][0]["text"], original);
         assert_eq!(projected["timeline"][0]["payload"]["summary"], original);
+    }
+
+    #[test]
+    fn marks_a_terminal_timeline_that_needs_ledger_readback() {
+        let event = json!({
+            "schema": "vrcforge.runtime_turn_event.v1", "continuationSource": "foreground_completed",
+            "sessionId": "session", "turnId": "turn"
+        });
+        assert!(sanitize_runtime_turn_event(&event).unwrap().get("timelineTruncated").is_none());
+        let mut already_bounded = event.clone();
+        already_bounded["timelineTruncated"] = true.into();
+        assert_eq!(sanitize_runtime_turn_event(&already_bounded).unwrap()["timelineTruncated"], true);
+        let mut unbounded = event;
+        unbounded["timeline"] = json!((0..257).map(|sequence| json!({
+            "kind": "assistant", "id": format!("event-{sequence}"), "timestamp": "time", "sequence": sequence,
+            "payload": {"summary": "progress", "phase": "commentary"}
+        })).collect::<Vec<_>>());
+        let projected = sanitize_runtime_turn_event(&unbounded).unwrap();
+        assert_eq!(projected["timelineTruncated"], true);
+        assert_eq!(projected["timeline"].as_array().unwrap().len(), 256);
     }
 
     #[test]

@@ -393,6 +393,8 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         if references:
             result["memoryUsage"] = references
     timeline = payload.get("timeline")
+    if payload.get("timelineTruncated") is True or isinstance(timeline, list) and len(timeline) > _TIMELINE_EVENT_LIMIT:
+        result["timelineTruncated"] = True
     if isinstance(timeline, list):
         projected_timeline = []
         for index in _terminal_timeline_indices(timeline):

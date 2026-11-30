@@ -2,19 +2,21 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AgentRuntimeResponse, AgentRuntimeRun, AgentTurnResponseRecovery, RuntimeTurnLineage } from "../lib/api/types";
 import { runtimeParentOwner, runtimeTurnLineage } from "../lib/runtime-turn-lineage";
 import { fetchAgentRunTimeline, fetchAgentTurnResponse, type AgentRunTimelinePage } from "../lib/api/agent-runtime";
-import type { ChatThread } from "../lib/chat-types";
+import type { ChatThread, ChatTimelineEvent, ConversationItem } from "../lib/chat-types";
 import type { SubAgentTask } from "../lib/api/sub-agents";
 import { isParentDeliveryPending } from "../lib/subagent-merge";
-import { applyAgentRuntimeDeltaToStreamingItem, finalizeInterruptedStreamingTurn, type AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
-import { mergeRuntimeTimelines, materializeRuntimeTimeline } from "../lib/chat-timeline-presentation";
-import { normalizeAgentRuntimeTimelineEvent } from "../lib/chat-streaming";
+import { applyAgentRuntimeDeltaToStreamingItem, finalizeInterruptedStreamingTurn, normalizeAgentRuntimeTimelineEvent, type AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
+import { mergeRuntimeTimelines, materializeRuntimeTimeline, sortAndDedupeTimelineEvents } from "../lib/chat-timeline-presentation";
 import { type RuntimeTurnEvent } from "./use-runtime-turn-continuation";
 import { coalesceRuntimeTurnStreams, isExternalRuntimeStream, markRuntimeStreamStopping, RUNTIME_ACTIVITY_STREAM_PREFIX } from "../lib/runtime-stream-owner";
 import { isActiveRuntimeRunStatus, isInterruptedRuntimeTurn, isWaitingForSubAgent, matchesParentTurn } from "../lib/runtime-run-status";
 
 type Identity = RuntimeTurnLineage & { sessionId: string; clientTurnId: string; turnId?: string };
 type UpdateChat = (chatId: string, updater: (chat: ChatThread) => ChatThread) => boolean;
-type Activity = Identity & { chatId: string; nextSequence: number; stamp: string; controller: AbortController; reading: boolean; caughtUp: boolean; receiptRecovered?: boolean; timer?: number };
+type Activity = Identity & {
+  chatId: string; nextSequence: number; stamp: string; controller: AbortController; reading: boolean;
+  caughtUp: boolean; timelineBackfill?: boolean; receiptRecovered?: boolean; timer?: number;
+};
 
 function identityKey(identity: Identity): string {
   return JSON.stringify([identity.sessionId, identity.clientTurnId]);
@@ -133,6 +135,34 @@ function needsQuestionTimelineReadback(chat: ChatThread, identity: Identity): bo
       event.kind === "assistant" && event.payload?.phase === "final_answer"));
 }
 
+function truncatedTimelineReceipt(chat: ChatThread, identity: Identity) {
+  return chat.items.find((item): item is Extract<ConversationItem, { type: "agent" }> => item.type === "agent"
+    && !item.forkInherited && item.response.timelineTruncated === true && Boolean(identity.turnId)
+    && (item.response.turnId || item.response.turn_id) === identity.turnId && responseMatchesIdentity(item.response, identity));
+}
+
+function applyRuntimeActivityPage(chat: ChatThread, identity: Identity, events: ChatTimelineEvent[], completed: boolean): ChatThread {
+  if (chat.sessionId !== identity.sessionId) return chat;
+  const receipt = truncatedTimelineReceipt(chat, identity);
+  if (receipt) {
+    const visible = sortAndDedupeTimelineEvents([...materializeRuntimeTimeline(receipt.response), ...(receipt.timeline || [])]);
+    const visiblePayloads = new Map(visible.map(event => [event.id, event.payload]));
+    // Keep the ledger's occurrence order even when a snapshot already placed
+    // a later dialogue row at the end of its shorter, resequenced timeline.
+    const backfill = events.flatMap(raw => {
+      const event = normalizeAgentRuntimeTimelineEvent(raw);
+      return event ? [{ ...event, payload: { ...event.payload, ...visiblePayloads.get(event.id) } }] : [];
+    });
+    const timeline = sortAndDedupeTimelineEvents([...visible, ...backfill]);
+    const response = { ...receipt.response, timeline, ...(completed ? { timelineTruncated: false } : {}) };
+    return { ...chat, items: chat.items.map(item => item === receipt ? { ...receipt, response, timeline } : item) };
+  }
+  return events.reduce((current, event) => applyRuntimeActivityDelta(current, {
+    type: "agentRuntimeDelta", sessionId: identity.sessionId, clientTurnId: identity.clientTurnId,
+    turnId: identity.turnId, timelineEvent: event,
+  }), chat);
+}
+
 /** Exact durable receipts own completion, even after a storage merge restores a live row. */
 export function settleRuntimeTurnActivity(chat: ChatThread, identity: Identity): ChatThread {
   if (chat.sessionId !== identity.sessionId || !hasAuthoritativeReply(chat, identity)) return chat;
@@ -216,7 +246,7 @@ export function runtimeEventFromExactResponse(state: AgentTurnResponseRecovery, 
     ok: response.ok, status: response.turnStatus?.status || response.status, dispatchStopped: response.dispatchStopped,
     unityWriteMayHaveExecuted: response.unityWriteMayHaveExecuted,
     sessionId: identity.sessionId, clientTurnId: identity.clientTurnId, turnId,
-    plan: response.plan, timeline: response.timeline, contextUsage: response.contextUsage,
+    plan: response.plan, timeline: response.timeline, timelineTruncated: response.timelineTruncated, contextUsage: response.contextUsage,
     ...(response.contextCompaction ? { contextCompaction: response.contextCompaction } : {}),
     memoryUsage: response.memoryUsage,
     consumedSteerInputIds: response.consumedSteerInputIds, model: response.model,
@@ -259,20 +289,16 @@ export function useRuntimeTurnActivity(params: Params) {
         const page: AgentRunTimelinePage = await fetchAgentRunTimeline(endpoint, activity.sessionId, activity.clientTurnId, activity.nextSequence, activity.controller.signal);
         if (!valid() || !page.ok || !page.run || page.run.sessionId !== activity.sessionId
           || page.run.clientTurnId !== activity.clientTurnId || (activity.turnId && page.run.turnId !== activity.turnId)) return;
-        activity.turnId = page.run.turnId;
-        latest.current.updateChat(activity.chatId, (chat) => {
-          if (chat.sessionId !== activity.sessionId) return chat;
-          return page.events.reduce((current, event) => applyRuntimeActivityDelta(current, {
-            type: "agentRuntimeDelta", sessionId: activity.sessionId, clientTurnId: activity.clientTurnId,
-            turnId: activity.turnId, timelineEvent: event,
-          }), chat);
-        });
         if (!Number.isInteger(page.nextSequence) || page.nextSequence < activity.nextSequence
           || (page.hasMore && page.nextSequence === activity.nextSequence)) return;
+        activity.turnId = page.run.turnId;
         activity.nextSequence = page.nextSequence;
+        const terminal = !isActiveRuntimeRunStatus(page.run.status);
+        latest.current.updateChat(activity.chatId, chat => applyRuntimeActivityPage(chat, activity, page.events, terminal && !page.hasMore));
         if (!page.hasMore) {
           activity.caughtUp = true;
-          if (!isActiveRuntimeRunStatus(page.run.status)) {
+          const owner = runtimeActivityOwner(latest.current.chats, activity);
+          if (terminal && !activity.timelineBackfill && owner && !hasAuthoritativeReply(owner, activity)) {
             const state = await fetchAgentTurnResponse(endpoint, activity.sessionId, activity.clientTurnId, activity.controller.signal);
             if (!valid()) return;
             const event = runtimeEventFromExactResponse(state, activity);
@@ -302,11 +328,12 @@ export function useRuntimeTurnActivity(params: Params) {
     const key = identityKey(identity);
     const generation = generationKey(identity);
     if (finished.current.has(generation)) return;
+    const incompleteTimeline = Boolean(truncatedTimelineReceipt(owner, identity));
     let activity = activities.current.get(key);
     if (!activity) {
       // A persisted real terminal receipt is already authoritative after a
       // reload. Existing in-flight history readers still finish their catch-up.
-      if (hasAuthoritativeReply(owner, identity) && !needsQuestionTimelineReadback(owner, identity)) {
+      if (hasAuthoritativeReply(owner, identity) && !incompleteTimeline && !needsQuestionTimelineReadback(owner, identity)) {
         finished.current.add(generation);
         return;
       }
@@ -327,7 +354,12 @@ export function useRuntimeTurnActivity(params: Params) {
     // snapshots retry that read even when no later ledger event changes stamp.
     const awaitingReceipt = !isActiveRuntimeRunStatus(run.status)
       && !activity.receiptRecovered && !hasAuthoritativeReply(owner, identity);
-    if (activity.stamp !== stamp || awaitingReceipt) {
+    const beganBackfill = incompleteTimeline && !activity.timelineBackfill;
+    if (beganBackfill) {
+      activity.timelineBackfill = true;
+      activity.caughtUp = false;
+    }
+    if (activity.stamp !== stamp || awaitingReceipt || beganBackfill) {
       activity.stamp = stamp;
       void read(activity);
     }
@@ -340,7 +372,8 @@ export function useRuntimeTurnActivity(params: Params) {
       const newestTurnId = newestRuns.get(key)?.turnId?.trim();
       const superseded = Boolean(newestTurnId && activity.turnId && newestTurnId !== activity.turnId);
       const settled = owner && (activity.receiptRecovered || hasAuthoritativeReply(owner, activity));
-      if (superseded || !owner || owner.id !== activity.chatId || (settled && activity.caughtUp && !activity.reading)) {
+      if (superseded || !owner || owner.id !== activity.chatId
+        || (settled && activity.caughtUp && !activity.reading && !truncatedTimelineReceipt(owner, activity))) {
         activity.controller.abort();
         if (activity.timer !== undefined) window.clearTimeout(activity.timer);
         activities.current.delete(key);
@@ -355,6 +388,19 @@ export function useRuntimeTurnActivity(params: Params) {
       }
     }
     for (const run of newestRuns.values()) observe(run);
+    // A restored receipt can outlive the recent run list. Its exact owner can
+    // still ask the ledger for the omitted occurrences.
+    for (const chat of params.chats) {
+      for (const item of chat.items) {
+        if (item.type !== "agent" || item.forkInherited || item.response.timelineTruncated !== true) continue;
+        const { response } = item;
+        const identity = runIdentity({ ...response, sessionId: response.sessionId || response.session_id,
+          turnId: response.turnId || response.turn_id });
+        if (identity.sessionId !== chat.sessionId || !identity.clientTurnId || !identity.turnId
+          || newestRuns.has(identityKey(identity))) continue;
+        if (runtimeActivityOwner(params.chats, identity)?.id === chat.id) observe({ ...identity, status: response.status });
+      }
+    }
   }, [params.chats, newestRuns, params.runtimeConnected, params.endpoint, params.updateChat, observe]);
 
   useEffect(() => {

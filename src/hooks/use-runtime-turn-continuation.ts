@@ -110,6 +110,7 @@ export type RuntimeTurnEvent = RuntimeTurnLineage & {
     completionGate?: AgentRuntimeResponse["plan"]["completionGate"];
   };
   timeline?: AgentRuntimeResponse["timeline"];
+  timelineTruncated?: boolean;
 };
 
 export function questionContinuationDisplay(
@@ -450,6 +451,7 @@ export function responseFromRuntimeTurnEvent(event: RuntimeTurnEvent): AgentRunt
       completionGate: event.plan?.completionGate,
     },
     timeline: event.timeline,
+    ...(event.timelineTruncated === true ? { timelineTruncated: true } : {}),
   };
 }
 

@@ -39,8 +39,11 @@ import React, { useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useRuntimeTurnActivity } from './src/hooks/use-runtime-turn-activity';
 import { useRuntimeTurnContinuationDelivery } from './src/hooks/use-runtime-turn-continuation';
-import { capturePreviewsForQuestion } from './src/lib/chat-timeline-presentation';
+import { buildTimelinePresentation, capturePreviewsForQuestion, mergeConversationTimelineItems } from './src/lib/chat-timeline-presentation';
 window.questionCaptures = question => capturePreviewsForQuestion(question, window.visibleChats[0].items);
+window.projectedTimeline = item => buildTimelinePresentation(mergeConversationTimelineItems([item])[0].response.timeline).entries;
+window.projectedActions = item => window.projectedTimeline(item)
+  .flatMap(entry => entry.type === 'batch' ? entry.invocations.map(invocation => invocation.actionId).filter(Boolean) : []);
 const identity = ${JSON.stringify(run)};
 const initial = { id: 'owner', sessionId: identity.sessionId, projectPath: '', title: 'Visible chat', items: [{ id: 'user', type: 'user', text: 'Continue', clientTurnId: identity.clientTurnId }] };
 function Harness() {
@@ -69,6 +72,7 @@ function Harness() {
 }
 window.requests = [];
 window.pendingPages = [];
+window.receiptReads = 0;
 window.finalState = { ok: true, sessionId: identity.sessionId, clientTurnId: identity.clientTurnId, status: 'running' };
 window.identity = identity;
 window.root = createRoot(document.getElementById('root'));
@@ -84,7 +88,7 @@ export const fetchAgentRunTimeline = (endpoint, sessionId, clientTurnId, afterSe
   window.requests.push(request); window.pendingPages.push(resolve);
   signal.addEventListener('abort', () => { request.aborted = true; reject(new Error('aborted')); }, {once:true});
 });
-export const fetchAgentTurnResponse = async () => window.finalState;
+export const fetchAgentTurnResponse = async () => { window.receiptReads++; return window.finalState; };
 ` }));
   } }],
 });
@@ -171,6 +175,83 @@ try {
       window.questionCaptures(question).some(capture => capture.resourceUri.includes(id))), { question, lastCaptureIds });
     assert.equal(await page.evaluate(() => window.visibleChats[0].items.some(i => i.type === 'streaming')), false,
       'repairing saved question images never starts another turn');
+  }
+  {
+    const origin = { ...run, clientTurnId: `${run.clientTurnId}-cold`, turnId: `${run.turnId}-cold`, status: "completed" };
+    const message = { id: "captured-commentary", text: "Original accepted commentary", phase: "commentary" };
+    const final = { id: "captured-final", text: "Can you confirm the final selection?", phase: "final_answer" };
+    const last = events.at(-1);
+    const lateTool = { id: "original-late-tool", sequence: last.sequence + 1, timestamp: last.timestamp,
+      kind: "tool_result", payload: { tool: "late_tool", status: "ok", actionId: "late-tool" } };
+    const commentary = { id: "original-commentary", sequence: lateTool.sequence + 1, timestamp: last.timestamp,
+      kind: "assistant", payload: { messageId: message.id, summary: message.text, phase: message.phase } };
+    const subsequentTool = { ...lateTool, id: "original-subsequent-tool", sequence: commentary.sequence + 1,
+      payload: { tool: "subsequent_tool", status: "ok", actionId: "subsequent-tool" } };
+    const finish = { ...commentary, id: "original-final", sequence: subsequentTool.sequence + 1,
+      payload: { messageId: final.id, summary: final.text, phase: final.phase } };
+    const originalEvents = [...events, lateTool, commentary, subsequentTool, finish];
+    const visibleTool = { id: "visible-live-tool", sequence: 0, timestamp: events[0].timestamp,
+      kind: "tool_result", payload: { tool: "visible_tool", status: "ok", actionId: "visible-tool" } };
+    const terminal = { ...origin, schema: "vrcforge.runtime_turn_event.v1", continuationSource: "sub_agent_finished",
+      timelineTruncated: true, timeline: [...(replay?.terminal.timeline || events.slice(0, 255)), finish],
+      plan: { reply: final.text, nextStep: "done", publicMessages: [message, final] } };
+    const before = await page.evaluate(({ origin, visibleTool }) => {
+      window.replaceRuns([]);
+      window.resetChats([{ id: 'cold-owner', sessionId: origin.sessionId, items: [{
+        id: 'runtime-activity:' + origin.clientTurnId, type: 'streaming', clientTurnId: origin.clientTurnId,
+        turnId: origin.turnId, text: '', timeline: [visibleTool],
+      }] }]);
+      return { requests: window.requests.length, receiptReads: window.receiptReads };
+    }, { origin, visibleTool });
+    await page.waitForFunction(() => window.visibleChats[0]?.id === 'cold-owner');
+    await page.evaluate(terminal => window.deliver(terminal), terminal);
+    await page.waitForFunction(() => window.visibleChats[0].items.find(i => i.type === 'agent')?.response.timelineTruncated === true);
+    const previewActions = await page.evaluate(() => window.projectedActions(window.visibleChats[0].items[0]));
+    assert.ok(previewActions.includes("visible-tool"));
+    assert.ok(!previewActions.includes("late-tool"));
+    for (let offset = 0; offset < originalEvents.length; offset += 200) {
+      await page.waitForFunction(() => window.pendingPages.length === 1);
+      const portion = originalEvents.slice(offset, offset + 200);
+      await page.evaluate(({ origin, portion, hasMore }) => window.pendingPages.shift()({ ok: true, run: origin,
+        events: portion, nextSequence: portion.at(-1).sequence + 1, hasMore }),
+      { origin, portion, hasMore: offset + portion.length < originalEvents.length });
+    }
+    await page.waitForFunction(() => window.visibleChats[0].items.find(i => i.type === 'agent')?.response.timelineTruncated !== true);
+    await page.evaluate(terminal => window.deliver(terminal), terminal);
+    const backfill = await page.evaluate(() => ({ ...window.visibleChats[0], requests: window.requests, receiptReads: window.receiptReads }));
+    assert.equal(backfill.receiptReads, before.receiptReads, "history recovery does not redeliver an accepted terminal reply");
+    assert.equal(backfill.requests.length - before.requests, Math.ceil(originalEvents.length / 200));
+    assert.ok(backfill.requests.slice(before.requests).every(request => request.sessionId === origin.sessionId
+      && request.clientTurnId === origin.clientTurnId));
+    assert.equal(backfill.items.length, 1);
+    assert.equal(backfill.items[0].response.plan.reply, final.text);
+    assert.deepEqual(new Set(backfill.items[0].timeline.map(event => event.id)), new Set([...originalEvents, visibleTool].map(event => event.id)));
+    assert.equal(backfill.items[0].timeline.filter(event => event.payload.messageId === message.id).length, 1);
+    assert.equal(backfill.items[0].timeline.filter(event => event.payload.messageId === final.id).length, 1);
+    const recoveredActions = await page.evaluate(() => window.projectedActions(window.visibleChats[0].items[0]));
+    assert.ok(recoveredActions.includes("late-tool"));
+    assert.ok(previewActions.every(action => recoveredActions.includes(action)), "owned readback keeps every already-visible tool card");
+    const recoveredOrder = await page.evaluate(() => window.projectedTimeline(window.visibleChats[0].items[0]).flatMap(entry =>
+      entry.type === "batch" ? entry.invocations.map(invocation => invocation.id) : [entry.id]));
+    const affectedRows = [lateTool.id, commentary.id, subsequentTool.id, finish.id];
+    assert.deepEqual(recoveredOrder.filter(id => affectedRows.includes(id)), affectedRows,
+      "tool cards recover their original positions around the commentary and final reply");
+    console.log(`Truncated terminal readback: ${previewActions.length} visible tool actions before paging, ${recoveredActions.length} after paging`);
+
+    // The archived response contained a bounded inner timeline and a full
+    // top-level one. The same message was present as both a public fallback and
+    // its exact event; distinct messages with the same wording are still real.
+    const distinct = { ...message, id: "distinct-commentary" };
+    const distinctEvent = { ...commentary, id: "original-distinct-commentary", sequence: commentary.sequence + 1,
+      payload: { ...commentary.payload, messageId: distinct.id } };
+    const archived = { ...backfill.items[0],
+      timeline: [lateTool, commentary, distinctEvent, finish],
+      response: { ...backfill.items[0].response,
+        plan: { ...terminal.plan, publicMessages: [message, distinct, final] }, timeline: [finish] },
+    };
+    const dialogue = await page.evaluate(item => window.projectedTimeline(item).filter(entry => entry.type === "assistant"), archived);
+    assert.deepEqual(dialogue.map(entry => [entry.id, entry.text]),
+      [[commentary.id, message.text], [distinctEvent.id, distinct.text], [finish.id, final.text]]);
   }
   {
     const oldRun = { sessionId: "retry-session", clientTurnId: "retry-cid", turnId: "old-turn",

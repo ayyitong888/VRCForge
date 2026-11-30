@@ -653,6 +653,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
   backgroundGoalDeferred?: boolean;
   status?: string;
   turnStatus?: { status?: string };
+  timelineTruncated?: boolean;
   /** Provider-reported model actually used for this completed response. */
   model?: string;
   /** Ledger-backed terminal timestamp for the full runtime turn. */
