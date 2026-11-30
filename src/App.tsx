@@ -1537,6 +1537,7 @@ export default function App() {
     adjustmentBusyId,
     checkpointMessage,
     recoveryMessage,
+    recoveryRecheckFailure,
     adjustmentMessage,
     openCheckpoints,
     loadCheckpoints,
@@ -1544,6 +1545,7 @@ export default function App() {
     previewCheckpoint,
     restoreCheckpoint,
     previewRecovery,
+    recheckRecovery,
     closeRecoveryPreview,
     restoreRecovery,
     exportRecoveryBundle,
@@ -4680,6 +4682,8 @@ export default function App() {
           <RecoveryAttentionBanner
             recoveries={interruptedRecoveries}
             busyId={recoveryBusyId}
+            recheckFailure={recoveryRecheckFailure}
+            onRecheckRecovery={(recoveryId) => void recheckRecovery(recoveryId)}
             onPreviewRecovery={previewRecovery}
             onResolveRecovery={(recoveryId) => void resolveRecovery(recoveryId)}
             onOpenCheckpoints={() => void openCheckpoints()}

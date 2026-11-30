@@ -1,5 +1,5 @@
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
-import type { AdjustmentCheckpoint, AgentApproval, AgentCheckpoint, AgentCheckpointPreview, InterruptedApplyRecovery, InterruptedApplyRecoveryPreview } from "./types";
+import type { AdjustmentCheckpoint, AgentApproval, AgentCheckpoint, AgentCheckpointPreview, InterruptedApplyRecovery, InterruptedApplyRecoveryPreview, InterruptedApplyRecoveryRecheck } from "./types";
 
 export async function fetchCheckpoints(
   endpoint: string,
@@ -77,6 +77,21 @@ export async function previewInterruptedApplyRecovery(
   return requestJson(`${endpoint}/api/app/recoveries/${encodeURIComponent(recoveryId)}/preview`, {
     method: "POST",
     signal,
+  });
+}
+
+export async function recheckInterruptedApplyRecovery(
+  endpoint: string,
+  recoveryId: string,
+): Promise<{ ok: boolean; settled?: boolean; recheck?: InterruptedApplyRecoveryRecheck; recovery?: InterruptedApplyRecovery; error?: string }> {
+  if (hasTauriInternals()) {
+    return invokeTauriWithAbort("recheck_interrupted_apply_recovery", {
+      request: { recoveryId, timeoutMs: 60000 },
+    });
+  }
+  return requestJson(`${endpoint}/api/app/recoveries/${encodeURIComponent(recoveryId)}/recheck`, {
+    method: "POST",
+    timeoutMs: 60000,
   });
 }
 

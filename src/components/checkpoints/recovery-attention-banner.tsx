@@ -1,4 +1,4 @@
-import { AlertTriangle, ExternalLink, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, ExternalLink, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { InterruptedApplyRecovery } from "../../lib/api";
 import { Button } from "../ui/button";
@@ -6,12 +6,16 @@ import { Button } from "../ui/button";
 export function RecoveryAttentionBanner({
   recoveries,
   busyId,
+  recheckFailure,
+  onRecheckRecovery,
   onPreviewRecovery,
   onResolveRecovery,
   onOpenCheckpoints,
 }: {
   recoveries: InterruptedApplyRecovery[];
   busyId: string;
+  recheckFailure?: { id: string; message: string };
+  onRecheckRecovery: (recoveryId: string) => void;
   onPreviewRecovery: (recoveryId: string) => void;
   onResolveRecovery: (recoveryId: string) => void;
   onOpenCheckpoints: () => void;
@@ -50,11 +54,18 @@ export function RecoveryAttentionBanner({
       <div className="space-y-1.5">
         {attentionItems.slice(0, 4).map((recovery) => {
           const busy = Boolean(busyId);
+          const rechecking = busyId === `recheck:${recovery.id}`;
           const targets = recovery.unverifiedTargets?.length
             ? t("checkpoint.recoveryUnverifiedTargets", { targets: recovery.unverifiedTargets.join(", ") })
             : t("checkpoint.recoveryReviewRequired");
           const detail = (recovery.status === "partial" ? recovery.error : "")
             || recovery.autoReconcileReason || recovery.why || recovery.error || "";
+          const lastRecheck = recovery.lastRecheck;
+          const recheckDetail = recheckFailure?.id === recovery.id ? recheckFailure.message
+            : lastRecheck && lastRecheck.status !== "verified"
+              ? lastRecheck.reason || t(lastRecheck.status === "unavailable"
+                ? "checkpoint.recoveryRecheckUnavailable" : "checkpoint.recoveryRecheckIncomplete")
+              : "";
           return (
             <div
               key={recovery.id}
@@ -67,8 +78,22 @@ export function RecoveryAttentionBanner({
                 {detail ? (
                   <div className="truncate text-muted-foreground">{detail}</div>
                 ) : null}
+                {recheckDetail ? (
+                  <div role="status" className="mt-1 break-words text-muted-foreground">{recheckDetail}</div>
+                ) : null}
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busy}
+                  aria-busy={rechecking}
+                  onClick={() => onRecheckRecovery(recovery.id)}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5${rechecking ? " animate-spin" : ""}`} />
+                  {t(rechecking ? "checkpoint.recoveryRechecking" : "checkpoint.recoveryRecheck")}
+                </Button>
                 {recovery.checkpointId ? (
                   <Button
                     type="button"

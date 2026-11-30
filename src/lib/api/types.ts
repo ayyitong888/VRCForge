@@ -411,6 +411,13 @@ export type AgentMessageAttachment = {
   error?: string;
 };
 
+export type InterruptedApplyRecoveryRecheck = {
+  checkedAt: string;
+  status: "verified" | "unverified" | "unavailable";
+  reason?: string;
+  evidence?: Record<string, unknown>;
+};
+
 export type InterruptedApplyRecovery = {
   id: string;
   schema?: string;
@@ -430,6 +437,7 @@ export type InterruptedApplyRecovery = {
   needsUserAttention?: boolean;
   autoReconcileStatus?: string;
   autoReconcileReason?: string;
+  lastRecheck?: InterruptedApplyRecoveryRecheck;
   what?: string;
   why?: string;
   next?: unknown;

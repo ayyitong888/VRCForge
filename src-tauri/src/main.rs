@@ -356,6 +356,7 @@ fn main() {
             preflight_skill_package,
             preview_path_to_skill,
             preview_interrupted_apply_recovery,
+            recheck_interrupted_apply_recovery,
             preview_adjustment_checkpoint,
             preview_restore_checkpoint,
             record_agent_run_queued,

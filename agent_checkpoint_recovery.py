@@ -1248,6 +1248,34 @@ class AgentCheckpointRecoveryService:
         with self._ports.state.checkpoint_storage_lock:
             return self._preview_restore_checkpoint_locked(params)
 
+    def read_recheck_archive_scope(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Read SHA-256 evidence for a complete, exact file checkpoint."""
+        with self._ports.state.checkpoint_storage_lock:
+            checkpoint = self._load_checkpoint(str(params.get("checkpointId") or ""))
+            if (not checkpoint or checkpoint.get("status") != "ready"
+                    or self._checkpoint_requested_project_error(checkpoint, params)):
+                return {"ok": False}
+            files = ensure_string_list(checkpoint.get("archiveFiles"))
+            if not files or checkpoint.get("archiveAbsentFiles") or checkpoint.get("archiveAbsentDirectories"):
+                return {"ok": False}
+            try:
+                archive_path = self._resolve_checkpoint_archive_path(checkpoint, "archive")
+                with zipfile.ZipFile(archive_path) as archive:
+                    members = [row for row in archive.infolist() if not row.is_dir()]
+                    if len(members) != len(files) or {row.filename for row in members} != set(files):
+                        return {"ok": False}
+                    digests = {}
+                    for member in members:
+                        self._normalize_project_archive_member(member.filename, {"Assets"})
+                        with archive.open(member) as source:
+                            digest = hashlib.sha256()
+                            for block in iter(lambda: source.read(1024 * 1024), b""):
+                                digest.update(block)
+                            digests[member.filename] = digest.hexdigest()
+            except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+                return {"ok": False}
+            return {"ok": True, "checkpointId": checkpoint["id"], "archivedDigests": digests}
+
     @staticmethod
     def _checkpoint_requested_project_error(checkpoint: dict[str, Any], params: dict[str, Any]) -> dict[str, Any] | None:
         expected = str(checkpoint.get("projectRoot") or "").strip()

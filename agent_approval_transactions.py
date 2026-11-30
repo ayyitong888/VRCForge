@@ -33,6 +33,7 @@ from prepared_unity_execution import (
     PREPARED_EVIDENCE_KEY,
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
 )
+from apply_recovery_recheck import scene_save_asset_guids, scene_save_receipt
 from agent_gateway import (
     APPLY_RECOVERY_ACTIVE_STATUSES,
     APPLY_RECOVERY_EXEMPT_WRITE_TARGETS,
@@ -890,6 +891,9 @@ def _build_recovery_readback_hint(target_tool: str, arguments: Mapping[str, Any]
     expected_assets = merged.get("expectedAssetPaths")
     if isinstance(expected_assets, list):
         hint["expectedAssetPaths"] = [str(item)[:300] for item in expected_assets[:50] if isinstance(item, str) and item.strip()]
+    approved_guids = scene_save_asset_guids(target_tool, merged)
+    if approved_guids is not None:
+        hint["sceneSaveAssetGuids"] = approved_guids
     exec_target = merged.get("executionTarget")
     if isinstance(exec_target, Mapping):
         hint["executionTarget"] = copy.deepcopy(dict(exec_target))
@@ -4381,6 +4385,7 @@ class AgentApprovalTransactionService:
             "argumentsSummary",
             "affectedTargets",
             "unverifiedTargets",
+            "sceneSaveEvidence",
             "readbackHint",
             "restoreAttemptCount",
             "restoreAttemptLimit",
@@ -4523,6 +4528,9 @@ class AgentApprovalTransactionService:
                 ))
                 if unverified:
                     recovery = {**recovery, "unverifiedTargets": unverified}
+            scene_evidence = scene_save_receipt(failure_result)
+            if scene_evidence:
+                recovery = {**recovery, "sceneSaveEvidence": scene_evidence}
         else:
             status = "unknown"
             resolution = "write_failed_after_checkpoint"
@@ -4892,6 +4900,54 @@ class AgentApprovalTransactionService:
             if reconciled is not None:
                 updated.append(reconciled)
         return updated
+
+    def recheck_apply_recovery(
+        self, recovery_id: str, probe: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Read one incident under its project write lane and record the evidence."""
+        recovery = next((item for item in self._ports.checkpoint.active_apply_recoveries()
+                         if item.get("id") == recovery_id), None)
+        if recovery is None:
+            return None
+        project = str(recovery.get("projectRoot") or "").strip()
+        result: dict[str, Any] = {
+            "status": "unavailable",
+            "reason": "The project has a write in progress. Recheck after the operation settles.",
+        }
+        key, acquired = self._try_acquire_project_write(project)
+        try:
+            if not project:
+                result["reason"] = "This recovery has no recorded Unity project."
+            elif acquired and recovery.get("status") not in {"applying", "pending"}:
+                with self._ports.state.shared_state_lock:
+                    in_flight = self._project_has_in_flight_write(project)
+                if not in_flight:
+                    try:
+                        result = probe(recovery)
+                    except Exception as exc:  # noqa: BLE001
+                        result = {"status": "unavailable", "reason": str(exc)[:1000] or "Readback failed."}
+            checked_at = utc_now_iso()
+            verified = result.get("status") == "verified" and bool(result.get("evidence"))
+            check = {"checkedAt": checked_at, **result}
+            update = {"id": recovery_id, "createdAt": recovery.get("createdAt"), "lastRecheck": check}
+            if verified:
+                update.update(status="resolved", resolution="manual_recheck_verified",
+                              needsUserAttention=False, resolvedAt=checked_at)
+            saved = self._ports.checkpoint.append_apply_recovery_entry(update, expected=recovery)
+        finally:
+            if acquired:
+                self._release_project_write(key)
+        if saved is None:
+            check = {"checkedAt": checked_at, "status": "unavailable",
+                     "reason": "The recovery changed during readback. Refresh its current state."}
+        self._ports.append_audit({"event": "apply_recovery_rechecked", "recoveryId": recovery_id,
+                                  "projectRoot": project, "settled": bool(saved and verified), "recheck": check})
+        if saved is not None:
+            self._notify_recovery_changed()
+        return {
+            "ok": True, "settled": bool(saved and verified), "recheck": check,
+            **({"recovery": {**recovery, **saved}} if saved is not None else {}),
+        }
 
     def reconcile_apply_recoveries_for_target(
         self,

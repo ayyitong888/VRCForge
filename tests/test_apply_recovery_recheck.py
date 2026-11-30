@@ -1,0 +1,150 @@
+from types import SimpleNamespace
+from hashlib import sha256
+
+import pytest
+
+import dashboard_server as server
+from apply_recovery_recheck import probe_recovery_recheck
+from tests.test_phase1_7_interrupted_recovery_settlement import _make_gateway, _make_project
+
+
+SCENE = "Assets/Example.unity"
+ATTACHMENT = "Packages/com.example/Runtime/A.cs"
+SCENE_GUID = "a" * 32
+ATTACHMENT_GUID = "b" * 32
+HASH = "c" * 64
+
+
+def asset(path, guid, *, dirty=False, file_identity=HASH):
+    return {"ok": True, "assetPath": path, "guid": guid, "recoveryEvidence": {
+        "diskReadable": True, "diskGuid": guid, "dirty": dirty, "bytes": 42,
+        "sha256": HASH, "metaSha256": HASH, "fileIdentity": file_identity, "metaIdentity": HASH,
+    }}
+
+
+def recovery_record(project, *, full_scope=True):
+    return {
+        "id": "recovery-1", "createdAt": "2026-01-01T00:00:00+00:00",
+        "projectRoot": str(project), "targetTool": "vrcforge_save_new_scene",
+        "status": "partial", "resolution": "write_partial_failure", "needsUserAttention": True,
+        "affectedTargets": [SCENE], "unverifiedTargets": [ATTACHMENT],
+        "resultSummary": {"saved": True, "oldProof": "keep"},
+        "sceneSaveEvidence": {"path": SCENE, "guid": SCENE_GUID, "fileIdentity": HASH, "metaIdentity": HASH},
+        "readbackHint": {"sceneSaveAssetGuids": [ATTACHMENT_GUID]} if full_scope else {},
+    }
+
+
+@pytest.mark.parametrize("full_scope,dirty,different_scene,expected", [
+    (True, False, False, "verified"),
+    (False, False, False, "unverified"),
+    (True, True, False, "unverified"),
+    (True, False, True, "unverified"),
+])
+def test_scene_recheck_verifies_every_approved_asset(tmp_path, full_scope, dirty, different_scene, expected):
+    calls = []
+
+    def read(args):
+        calls.append(args)
+        return (asset(SCENE, SCENE_GUID, file_identity="d" * 64 if different_scene else HASH)
+                if args.get("assetPath") == SCENE else asset(ATTACHMENT, ATTACHMENT_GUID, dirty=dirty))
+
+    result = probe_recovery_recheck(
+        recovery_record(tmp_path, full_scope=full_scope), read_asset=read, read_archive=None,
+    )
+    assert result["status"] == expected and len(result["evidence"]["targets"]) == 2
+    assert all(row["projectPath"] == str(tmp_path) and row["includeRecoveryEvidence"] is True for row in calls)
+    assert result["evidence"]["scopeComplete"] == full_scope
+
+
+def test_checkpoint_fallback_requires_and_reads_the_full_exact_asset_scope(tmp_path):
+    path = "Assets/Main.asset"
+    side_effect = "Assets/Dependent.asset"
+    recovery = {"affectedTargets": [path], "projectRoot": str(tmp_path), "checkpointId": "checkpoint"}
+    calls = []
+    archive = {"ok": True, "checkpointId": "checkpoint", "archivedDigests": {
+        item: HASH for item in (path, path + ".meta", side_effect, side_effect + ".meta")
+    }}
+
+    def read(args):
+        calls.append(args["assetPath"])
+        return asset(args["assetPath"], "d" * 32, dirty=args["assetPath"] == side_effect)
+
+    result = probe_recovery_recheck(recovery, read_asset=read, read_archive=lambda _: archive)
+    assert result["status"] == "unverified" and result["evidence"]["scopeComplete"] is True
+    assert set(calls) == {path, side_effect}
+    verified = probe_recovery_recheck(recovery, read_asset=lambda args: asset(args["assetPath"], "d" * 32),
+                                      read_archive=lambda _: archive)
+    assert verified["status"] == "verified"
+    archive["archivedDigests"][side_effect] = "e" * 64
+    result = probe_recovery_recheck(recovery, read_asset=lambda args: asset(args["assetPath"], "d" * 32),
+                                    read_archive=lambda _: archive)
+    assert result["status"] == "unverified"
+    assert [row["path"] for row in result["evidence"]["targets"] if not row["verified"]] == [side_effect]
+
+
+def test_checkpoint_recheck_reads_the_original_archive_bytes(tmp_path):
+    project = _make_project(tmp_path)
+    owner = _make_gateway(tmp_path).checkpoint_recovery
+    files = {"Assets/Main.asset": b"original data", "Assets/Main.asset.meta": b"original meta"}
+    for path, content in files.items():
+        (project / path).write_bytes(content)
+    checkpoint = owner._create_archive_checkpoint(
+        project, {"id": "test-archive", "projectRoot": str(project), "targetTool": "fixture",
+                  "createdAt": "2026-01-01T00:00:00+00:00"}, exact_files=list(files),
+    )
+    assert checkpoint["ok"]
+    (project / "Assets/Main.asset").write_bytes(b"changed data")
+    scope = owner.read_recheck_archive_scope({"checkpointId": checkpoint["id"], "projectRoot": str(project)})
+    assert scope["ok"] and scope["archivedDigests"] == {path: sha256(data).hexdigest() for path, data in files.items()}
+    assert (project / "Assets/Main.asset").read_bytes() == b"changed data"
+
+
+def test_app_route_persists_each_recheck_and_only_closes_when_all_pass(tmp_path, monkeypatch):
+    project = _make_project(tmp_path)
+    gateway = _make_gateway(tmp_path)
+    owner = gateway.checkpoint_recovery
+    recovery = recovery_record(project)
+    owner._append_apply_recovery_entry(recovery)
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server, "build_agent_connection_request", lambda params: params)
+    monkeypatch.setattr(server, "load_dashboard_settings", lambda params: params)
+    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result.payload["data"])
+    calls = []
+    asset_dirty = True
+
+    def invoke(settings, tool, params, **_):
+        assert settings["projectPath"] == str(project) and tool == "vrc_get_asset_info"
+        calls.append(params)
+        answer = (asset(SCENE, SCENE_GUID) if params.get("assetPath") == SCENE
+                  else asset(ATTACHMENT, ATTACHMENT_GUID, dirty=asset_dirty))
+        return SimpleNamespace(exit_code=0, payload={"data": answer})
+
+    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    first = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    assert first["settled"] is False and first["recheck"]["status"] == "unverified"
+    assert owner._active_apply_recoveries()[0]["lastRecheck"] == first["recheck"]
+    asset_dirty = False
+    second = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    assert second["settled"] is True and second["recheck"]["status"] == "verified"
+    assert not owner._active_apply_recoveries() and len(calls) == 4
+    row = owner._coalesced_apply_recoveries(include_resolved=True)[0]
+    assert row["resultSummary"] == recovery["resultSummary"]
+    assert row["createdAt"] == recovery["createdAt"]
+    assert row["lastRecheck"] == second["recheck"] and row["resolvedAt"] == second["recheck"]["checkedAt"]
+    assert len([entry for entry in owner._iter_apply_recovery_entries() if "lastRecheck" in entry]) == 2
+
+
+def test_recheck_does_not_reopen_record_changed_during_probe(tmp_path):
+    project = _make_project(tmp_path)
+    gateway = _make_gateway(tmp_path)
+    owner = gateway.checkpoint_recovery
+    row = recovery_record(project)
+    owner._append_apply_recovery_entry(row)
+
+    def probe(_):
+        owner._append_apply_recovery_entry({"id": row["id"], "status": "restored", "resolution": "checkpoint_restored"})
+        return {"status": "verified", "evidence": {"basis": "test"}}
+
+    response = gateway.approval_transactions.recheck_apply_recovery(row["id"], probe)
+    assert response["settled"] is False and response["recheck"]["status"] == "unavailable"
+    assert owner._coalesced_apply_recoveries(include_resolved=True)[0]["status"] == "restored"

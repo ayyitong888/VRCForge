@@ -4812,6 +4812,31 @@ def app_preview_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
     return payload
 
 
+@app.post("/api/app/recoveries/{recovery_id}/recheck")
+def app_recheck_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
+    from apply_recovery_recheck import probe_recovery_recheck
+
+    def read_asset(params: dict[str, Any]) -> dict[str, Any]:
+        settings = load_dashboard_settings(build_agent_connection_request(params))
+        request = {key: params[key] for key in ("assetPath", "guid", "includeRecoveryEvidence") if key in params}
+        result = invoke_unity_mcp(settings, "vrc_get_asset_info", request, preserve_tool_error=True)
+        data = ensure_dict_payload(extract_tool_result_payload(result), "recovery asset readback")
+        if result.exit_code == 0 and not ensure_dict(result.payload).get("isError"):
+            data.setdefault("ok", True)
+        return data
+
+    def probe(recovery: dict[str, Any]) -> dict[str, Any]:
+        return probe_recovery_recheck(
+            recovery, read_asset=read_asset,
+            read_archive=AGENT_GATEWAY.checkpoint_recovery.read_recheck_archive_scope,
+        )
+
+    payload = AGENT_GATEWAY.approval_transactions.recheck_apply_recovery(recovery_id, probe)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Active write recovery was not found.")
+    return payload
+
+
 @app.post("/api/app/recoveries/{recovery_id}/restore")
 async def app_request_restore_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
     preview = AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery({"recoveryId": recovery_id})

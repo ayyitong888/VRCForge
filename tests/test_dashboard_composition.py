@@ -24,6 +24,7 @@ REVIEWED_ROUTES = (
     ("/api/app/settings/data-root", "GET", "read_agentic_app_data_root"),
     ("/api/app/settings/data-root", "POST", "update_agentic_app_data_root"),
     ("/api/app/agent/chats/{chat_id}", "DELETE", "app_delete_agent_chat"),
+    ("/api/app/recoveries/{recovery_id}/recheck", "POST", "app_recheck_interrupted_apply_recovery"),
     ("/api/app/session-handoff/fork", "POST", "app_session_fork"),
     ("/api/app/support-feedback/preview", "POST", "preview_app_support_feedback"),
     ("/api/app/support-feedback/bundle-preview", "GET", "preview_app_support_bundle"),

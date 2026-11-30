@@ -14,6 +14,7 @@ import {
   previewAdjustmentCheckpoint,
   previewInterruptedApplyRecovery,
   previewRestoreCheckpoint,
+  recheckInterruptedApplyRecovery,
   requestRestoreCheckpoint,
   requestRestoreInterruptedApplyRecovery,
   restorableRecoveryCheckpoint,
@@ -65,6 +66,7 @@ export function useCheckpointWorkspaceController({
   const [adjustmentBusyId, setAdjustmentBusyId] = useState("");
   const [checkpointMessage, setCheckpointMessage] = useState("");
   const [recoveryMessage, setRecoveryMessage] = useState("");
+  const [recoveryRecheckFailure, setRecoveryRecheckFailure] = useState<{ id: string; message: string }>();
   const [adjustmentMessage, setAdjustmentMessage] = useState("");
   const checkpointPreviewCacheRef = useRef(new Map<string, AgentCheckpointPreview>());
   const checkpointPreviewInflightRef = useRef(new Map<string, Promise<AgentCheckpointPreview>>());
@@ -90,6 +92,7 @@ export function useCheckpointWorkspaceController({
     setLoadingCheckpoints(activeView === "checkpoints" && runtimeConnected);
     setCheckpointMessage("");
     setRecoveryMessage("");
+    setRecoveryRecheckFailure(undefined);
     setAdjustmentMessage("");
   }
 
@@ -261,6 +264,36 @@ export function useCheckpointWorkspaceController({
         recoveryPreviewRequest.current = null;
         setRecoveryBusyId("");
       }
+    }
+  }
+
+  async function recheckRecovery(recoveryId: string) {
+    if (!inScope() || recoveryBusyId) return;
+    setRecoveryRecheckFailure(undefined);
+    setRecoveryBusyId(`recheck:${recoveryId}`);
+    try {
+      const payload = await recheckInterruptedApplyRecovery(endpoint, recoveryId);
+      if (!inScope()) return;
+      if (!payload.ok || !payload.recheck) {
+        setRecoveryRecheckFailure({ id: recoveryId, message: payload.error || t("checkpoint.recoveryRecheckFailed") });
+        return;
+      }
+      const { settled, recheck, recovery } = payload;
+      setInterruptedRecoveries((items) => settled
+        ? items.filter((item) => item.id !== recoveryId)
+        : items.map((item) => item.id === recoveryId
+          ? { ...item, ...(recovery?.id === recoveryId ? recovery : {}), lastRecheck: recheck }
+          : item));
+      if (settled) {
+        setRecoveryPreview((current) => current?.recovery?.id === recoveryId ? null : current);
+      }
+      await loadInterruptedRecoveries();
+    } catch (cause) {
+      if (inScope()) {
+        setRecoveryRecheckFailure({ id: recoveryId, message: cause instanceof Error ? cause.message : t("checkpoint.recoveryRecheckFailed") });
+      }
+    } finally {
+      if (inScope()) setRecoveryBusyId("");
     }
   }
 
@@ -501,6 +534,7 @@ export function useCheckpointWorkspaceController({
     adjustmentBusyId,
     checkpointMessage,
     recoveryMessage,
+    recoveryRecheckFailure,
     adjustmentMessage,
     openCheckpoints,
     loadCheckpoints,
@@ -508,6 +542,7 @@ export function useCheckpointWorkspaceController({
     previewCheckpoint,
     restoreCheckpoint,
     previewRecovery,
+    recheckRecovery,
     closeRecoveryPreview,
     restoreRecovery,
     exportRecoveryBundle,

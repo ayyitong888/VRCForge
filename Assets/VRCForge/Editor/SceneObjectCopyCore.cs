@@ -501,11 +501,20 @@ namespace VRCForge.Editor
             Action<byte[]> captureFileBytes = null,
             bool captureFileVersion = false,
             string expectedFileVersion = null,
-            StableAssetEvidence approvedMetadata = null)
+            StableAssetEvidence approvedMetadata = null,
+            bool forRecoveryReadback = false)
         {
-            var absolutePath = ToAbsoluteAssetPath(assetPath);
+            string recoveryRoot = null;
+            var absolutePath = forRecoveryReadback
+                ? ResolveRecoveryAssetDiskPath(assetPath, out recoveryRoot)
+                : ToAbsoluteAssetPath(assetPath);
             var metaPath = absolutePath + ".meta";
-            RejectProjectPathReparsePoints(metaPath);
+            void ValidateDiskPath(string path)
+            {
+                if (recoveryRoot != null) ValidateRecoveryDiskPath(path, recoveryRoot);
+                else RejectProjectPathReparsePoints(path);
+            }
+            ValidateDiskPath(metaPath);
             if (!File.Exists(absolutePath) || !File.Exists(metaPath))
             {
                 throw new SceneObjectCopyException("A required project asset is incomplete.");
@@ -523,8 +532,8 @@ namespace VRCForge.Editor
                     FileAccess.Read,
                     FileShare.Read))
                 {
-                    RejectProjectPathReparsePoints(absolutePath);
-                    RejectProjectPathReparsePoints(metaPath);
+                    ValidateDiskPath(absolutePath);
+                    ValidateDiskPath(metaPath);
                     var fileBefore = ReadFileHandleEvidence(fileStream, absolutePath, label);
                     if (maxFileBytes.HasValue && fileBefore.Length > (ulong)maxFileBytes.Value)
                         throw new SceneObjectCopyException(label + " exceeds the remaining batch size.");
@@ -541,7 +550,9 @@ namespace VRCForge.Editor
                             fileDigest = Hex(fileBytes == null ? sha256.ComputeHash(fileStream) : sha256.ComputeHash(fileBytes));
                     }
 
-                    var databaseGuid = ReadAssetGuid(assetPath, label);
+                    var databaseGuid = forRecoveryReadback
+                        ? NormalizeGuid(AssetDatabase.AssetPathToGUID(assetPath, AssetPathToGUIDOptions.OnlyExistingAssets), label)
+                        : ReadAssetGuid(assetPath, label);
                     string metaDigest = string.Empty;
                     string metaGuid;
                     if (metaStream == null)
@@ -563,8 +574,8 @@ namespace VRCForge.Editor
 
                     var fileAfter = captureFileVersion ? fileBefore : ReadFileHandleEvidence(fileStream, absolutePath, label);
                     var metaAfter = metaStream == null ? null : ReadFileHandleEvidence(metaStream, metaPath, label + " metadata");
-                    RejectProjectPathReparsePoints(absolutePath);
-                    RejectProjectPathReparsePoints(metaPath);
+                    ValidateDiskPath(absolutePath);
+                    ValidateDiskPath(metaPath);
                     if (!FileHandleEvidenceMatches(fileBefore, fileAfter)
                         || (metaStream != null && !FileHandleEvidenceMatches(metaBefore, metaAfter)))
                     {
@@ -589,6 +600,48 @@ namespace VRCForge.Editor
             {
                 throw new SceneObjectCopyException(
                     "A required project asset could not be locked for a stable read.");
+            }
+        }
+
+        private static string ResolveRecoveryAssetDiskPath(string assetPath, out string trustedRoot)
+        {
+            if (assetPath.StartsWith("Assets/", StringComparison.Ordinal))
+            {
+                trustedRoot = Path.GetFullPath(Application.dataPath);
+                var projectAssetPath = ToAbsoluteAssetPath(assetPath);
+                ValidateRecoveryDiskPath(projectAssetPath, trustedRoot);
+                return projectAssetPath;
+            }
+
+            if (!assetPath.StartsWith("Packages/", StringComparison.Ordinal))
+                throw new SceneObjectCopyException("The recovery target is outside Assets and registered Unity packages.");
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(assetPath);
+            if (package == null || string.IsNullOrWhiteSpace(package.assetPath)
+                || string.IsNullOrWhiteSpace(package.resolvedPath)
+                || !assetPath.StartsWith(package.assetPath + "/", StringComparison.Ordinal))
+                throw new SceneObjectCopyException("Unity did not resolve the recovery target to a registered package.");
+
+            var relativePath = assetPath.Substring(package.assetPath.Length + 1);
+            if (relativePath.Split('/').Any(segment => segment == "." || segment == ".." || segment.Length == 0))
+                throw new SceneObjectCopyException("The recovery package path is not canonical.");
+            trustedRoot = Path.GetFullPath(package.resolvedPath);
+            var packageAssetPath = Path.GetFullPath(Path.Combine(trustedRoot, relativePath));
+            ValidateRecoveryDiskPath(packageAssetPath, trustedRoot);
+            return packageAssetPath;
+        }
+
+        private static void ValidateRecoveryDiskPath(string fullPath, string trustedRoot)
+        {
+            var root = trustedRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var comparison = Application.platform == RuntimePlatform.WindowsEditor
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!fullPath.StartsWith(root + Path.DirectorySeparatorChar, comparison))
+                throw new SceneObjectCopyException("The recovery target escaped its resolved asset root.");
+            for (var candidate = fullPath; ; candidate = Path.GetDirectoryName(candidate))
+            {
+                if ((File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
+                    throw new SceneObjectCopyException("The recovery target travels through a filesystem link.");
+                if (string.Equals(candidate, root, comparison)) return;
             }
         }
 

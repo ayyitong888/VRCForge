@@ -225,6 +225,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("If true and the target .unity scene or .prefab is currently open in the Unity Editor, return live in-memory hierarchy/component inspection.", IsRequired = false)]
             public bool includeLiveInspection { get; set; } = false;
 
+            [VRCForgeInput("Read the same asset and metadata securely from disk and report whether Unity has unsaved edits (read-only).", IsRequired = false)]
+            public bool includeRecoveryEvidence { get; set; } = false;
+
             [VRCForgeInput("Exact signed decimal Unity local file ID of a persistent imported TextAsset child.", IsRequired = false)]
             public string localFileId { get; set; } = "";
 
@@ -248,6 +251,7 @@ namespace VRCForge.Editor
                 if ((request["includeObjects"] != null && request["includeObjects"].Type != JTokenType.Boolean)
                     || (request["includeRendererMaterials"] != null && request["includeRendererMaterials"].Type != JTokenType.Boolean)
                     || (request["includeLiveInspection"] != null && request["includeLiveInspection"].Type != JTokenType.Boolean)
+                    || (request["includeRecoveryEvidence"] != null && request["includeRecoveryEvidence"].Type != JTokenType.Boolean)
                     || (request["rendererOffset"] != null && request["rendererOffset"].Type != JTokenType.Integer)
                     || (request["rendererLimit"] != null && request["rendererLimit"].Type != JTokenType.Integer)
                     || (request["objectOffset"] != null && request["objectOffset"].Type != JTokenType.Integer)
@@ -346,9 +350,12 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("importedTextSearch requires an exact localFileId.");
                 if (p.importedTextSearch == null && !string.IsNullOrWhiteSpace(p.localFileId))
                     throw new InvalidOperationException("localFileId requires importedTextSearch.");
-                if (p.includeObjects || p.includeRendererMaterials || p.importedTextSearch != null || (p.includeLiveInspection && liveInspection != null))
+                if (p.includeObjects || p.includeRendererMaterials || p.includeRecoveryEvidence
+                    || p.importedTextSearch != null || (p.includeLiveInspection && liveInspection != null))
                 {
                     var expanded = JObject.FromObject(payload);
+                    if (p.includeRecoveryEvidence)
+                        expanded["recoveryEvidence"] = ReadRecoveryEvidence(path, asset, importer, isOpenDirtyInEditor);
                     if (p.includeLiveInspection && liveInspection != null)
                         expanded["liveInspection"] = liveInspection;
                     if (p.includeObjects)
@@ -383,7 +390,9 @@ namespace VRCForge.Editor
                     return VRCForgeToolResult.Completed(
                         isOpenInEditor && liveInspection != null
                             ? "Read live in-memory state from the open Unity Editor without parsing stale disk files."
-                            : "Read a bounded asset object page without importing or saving.",
+                            : p.includeRecoveryEvidence
+                                ? "Read current disk and Unity asset evidence without saving."
+                                : "Read a bounded asset object page without importing or saving.",
                         expanded);
                 }
                 return VRCForgeToolResult.Completed(
@@ -394,6 +403,34 @@ namespace VRCForge.Editor
             {
                 return VRCForgeToolResult.FailedWithException($"Get asset info failed: {ex.Message}", ex);
             }
+        }
+
+        private static JObject ReadRecoveryEvidence(string path, UnityEngine.Object mainAsset, AssetImporter importer, bool openDirty)
+        {
+            var dirty = openDirty
+                || (importer != null && EditorUtility.IsDirty(importer))
+                // Unity exposes scene objects through the loaded Scene, not the asset subobject reader.
+                || (mainAsset is SceneAsset
+                    ? EditorUtility.IsDirty(mainAsset)
+                    : AssetDatabase.LoadAllAssetsAtPath(path).Any(asset => asset != null && EditorUtility.IsDirty(asset)));
+            var result = new JObject { ["dirty"] = dirty, ["diskReadable"] = false, ["diskMatchesUnity"] = false };
+            try
+            {
+                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "recovery asset", forRecoveryReadback: true);
+                result["diskReadable"] = result["diskMatchesUnity"] = true;
+                result["diskGuid"] = evidence.Guid;
+                result["bytes"] = (long)evidence.File.Length;
+                result["sha256"] = evidence.File.Digest;
+                result["metaSha256"] = evidence.Meta.Digest;
+                result["fileIdentity"] = evidence.File.Identity;
+                result["metaIdentity"] = evidence.Meta.Identity;
+            }
+            catch (Exception ex) when (ex is SceneObjectCopyException || ex is IOException
+                || ex is UnauthorizedAccessException || ex is ArgumentException)
+            {
+                result["error"] = ex is SceneObjectCopyException ? ex.Message : "The recovery target or its metadata could not be read.";
+            }
+            return result;
         }
 
         private static void TryBuildOpenEditorState(

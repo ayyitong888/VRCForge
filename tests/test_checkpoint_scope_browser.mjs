@@ -38,6 +38,7 @@ const bundle = await build({
         return <section id="recovery">
           <RecoveryAttentionBanner recoveries={controller.interruptedRecoveries}
             busyId={controller.recoveryBusyId} onPreviewRecovery={controller.previewRecovery}
+            onRecheckRecovery={controller.recheckRecovery} recheckFailure={controller.recoveryRecheckFailure}
             onResolveRecovery={controller.resolveRecovery} onOpenCheckpoints={controller.openCheckpoints} />
           {view === "checkpoints" && <CheckpointWorkspace checkpoints={[]} selectedProjectPath={projectRoot}
             canCreateAdjustment={false} interruptedRecoveries={controller.interruptedRecoveries}
@@ -113,10 +114,28 @@ try {
   const changedFiles = ["A\tAssets/NewScene.unity", "A\tAssets/NewScene.unity.meta",
     "M\tAssets/Rig.prefab", "D\tProjectSettings/Settings.asset"];
   const recoveryRequests = [];
+  const recheckRequests = [];
+  let recoverySettled = false;
+  let finishFirstRecheck;
+  const firstRecheckStarted = new Promise(resolve => { finishFirstRecheck = resolve; });
   let previewMode = "missing";
   await page.route("http://recovery.test/**", route => {
     const pathname = new URL(route.request().url()).pathname;
-    if (pathname === "/api/app/recoveries") return route.fulfill({ json: { ok: true, recoveries: [recovery] } });
+    if (pathname === "/api/app/recoveries") return route.fulfill({ json: { ok: true, recoveries: recoverySettled ? [] : [recovery] } });
+    if (pathname === "/api/app/recoveries/partial/recheck") {
+      recheckRequests.push(route.request().method());
+      const checkedAt = "2026-11-08T16:20:00.000Z";
+      if (recheckRequests.length === 1) {
+        finishFirstRecheck(() => {
+          const recheck = { checkedAt, status: "unverified", reason: "Unity could not confirm the current scene." };
+          recovery.lastRecheck = recheck;
+          return route.fulfill({ json: { ok: true, settled: false, recheck, recovery } });
+        });
+        return;
+      }
+      recoverySettled = true;
+      return route.fulfill({ json: { ok: true, settled: true, recheck: { checkedAt, status: "verified" } } });
+    }
     if (pathname === "/api/app/recoveries/partial/preview") {
       recoveryRequests.push("preview");
       const fileList = previewMode === "missing" ? {} : {
@@ -185,6 +204,14 @@ try {
   const recoveryBanner = recoveryArea.locator("[data-vrcforge-recovery-attention-banner]");
   await recoveryBanner.getByText("Still unverified: Packages/BuiltIn/Example.cs", { exact: true }).waitFor();
   assert.doesNotMatch(await recoveryBanner.innerText(), /Assets\/NewScene.unity/);
+  await recoveryBanner.getByRole("button", { name: "Recheck", exact: true }).click();
+  const replyToFirstRecheck = await firstRecheckStarted;
+  assert.equal(await recoveryBanner.getByRole("button", { name: "Checking…", exact: true }).isDisabled(), true);
+  await replyToFirstRecheck();
+  await recoveryBanner.getByRole("status").getByText("Unity could not confirm the current scene.", { exact: true }).waitFor();
+  assert.equal(await recoveryArea.locator("[data-vrcforge-checkpoint-detail]").count(), 0);
+  assert.deepEqual(recheckRequests, ["POST"]);
+  assert.deepEqual(recoveryRequests, []);
   await recoveryBanner.getByRole("button", { name: "Preview Restore", exact: true }).click();
   const recoveryDetails = recoveryArea.locator("[data-vrcforge-checkpoint-detail]");
   await recoveryDetails.getByText("The restore impact could not be verified.", { exact: false }).waitFor();
@@ -210,6 +237,13 @@ try {
   assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview"]);
   await recoveryDetails.getByRole("button", { name: "Confirm Restore", exact: true }).click();
   await recoveryDetails.getByText("Write partially restored. Fields restored. Order unknown. Read the component list.", { exact: true }).waitFor();
+  assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview", "restore"]);
+  await Promise.all([
+    page.waitForRequest(request => request.url().startsWith("http://recovery.test/api/app/recoveries?")),
+    recoveryBanner.getByRole("button", { name: "Recheck", exact: true }).click(),
+  ]);
+  await recoveryBanner.waitFor({ state: "detached" });
+  assert.deepEqual(recheckRequests, ["POST", "POST"]);
   assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview", "restore"]);
   const scopedList = page.locator("#scoped-checkpoints");
   assert.equal(typeof checkpointA, "function");

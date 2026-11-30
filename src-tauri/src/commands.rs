@@ -1368,6 +1368,24 @@ pub async fn preview_interrupted_apply_recovery(
 }
 
 #[tauri::command]
+pub async fn recheck_interrupted_apply_recovery(
+    request: DesktopRecoveryIdRequest,
+) -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(move || {
+        backend_json_request(
+            "POST",
+            format!(
+                "/api/app/recoveries/{}/recheck",
+                percent_encode_query_component(&request.recovery_id)
+            ),
+            None,
+            request.timeout_ms.or(Some(60_000)),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn request_restore_interrupted_apply_recovery(
     request: DesktopRecoveryIdRequest,
 ) -> Result<serde_json::Value, String> {
