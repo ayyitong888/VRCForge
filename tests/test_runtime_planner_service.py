@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import agent_gateway
-from tests.native_planner_fixture import NativePlannerFixture
+from tests.native_planner_fixture import NativePlannerFixture, make_native_planner_turn
 from agent_tool_result_reader import MAX_PAGE_CHARS, bind_tool_result_context, read_tool_result, result_continuation, retain_model_information
 from runtime_planner_service import (
     EXPOSURE_LAYER_EXECUTION,
@@ -517,29 +517,42 @@ def test_native_request_projects_direct_images_into_main_user_message() -> None:
     ]
 
 
-def test_native_direct_image_projection_preserves_existing_multimodal_history() -> None:
-    prior = {"role": "user", "content": [
-        {"type": "text", "text": "older image"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,OLD"}},
-    ]}
-    current = {"role": "user", "content": "describe current"}
-    history = [prior, current]
+def test_native_direct_image_projection_preserves_existing_multimodal_history(tmp_path) -> None:
+    from agent_native_history_store import NativeHistoryStore
+
+    old_url = "data:image/png;base64,OLD"
+    current_url = "data:image/png;base64,CURRENT"
+    store = NativeHistoryStore(tmp_path / "native-history")
     model = NativeModel({"role": "assistant", "content": "ok"})
-    plan = service(model=model).plan_agent_turn(
+    planner = service(model=model)
+    native = make_native_planner_turn(
+        planner, "describe current", initial_history=[{"role": "user", "text": "older image"}],
+        store=store,
+    )
+    # Previous provider-visible media is bound to the older user slot for transport.
+    native.steer_attachments[0] = [{"type": "image/png", "dataUrl": old_url}]
+    plan = planner.plan_agent_turn(
         "describe current",
         {},
         {"turn": {"directImageInput": True, "attachments": [
-            {"type": "image/png", "dataUrl": "data:image/png;base64,CURRENT"},
+            {"type": "image/png", "dataUrl": current_url},
         ]}},
-        native_turn=NativePlannerFixture(history, active_turn_start=1),
+        native_turn=native,
     )
     assert plan["nextStep"] == "done"
-    request = model.requests[0]
-    assert request["messages"][0] == prior
-    assert request["messages"][1]["content"] == [
+    old, current = [item["content"] for item in model.requests[0]["messages"] if item["role"] == "user"]
+    assert old[0]["text"].splitlines()[0] == "older image"
+    assert old[1:] == [{"type": "image_url", "image_url": {"url": old_url}}]
+    assert current == [
         {"type": "text", "text": "describe current"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,CURRENT"}},
+        {"type": "image_url", "image_url": {"url": current_url}},
     ]
+    saved = store.load("session", binding="binding")
+    assert [item["content"] for item in saved["native"]["messages"] if item["role"] == "user"] == [
+        "older image", "describe current",
+    ]
+    saved_text = json.dumps(saved)
+    assert old_url not in saved_text and current_url not in saved_text
 
 
 @pytest.mark.parametrize("name,arguments,issue", [
@@ -609,12 +622,14 @@ def test_native_write_receipt_carries_structured_checkpoint_choice_through_dispa
         "tool": "write_file", "arguments": {"path": "Assets/item.asset"},
         "checkpoint_choice": {"mode": "skip", "quote": quote},
     })))
-    native = NativePlannerFixture([{"role": "user", "content": quote}])
-    plan = service(catalog=catalog, model=model).plan_agent_turn(
-        quote, {}, {}, exposure_layer=EXPOSURE_LAYER_EXECUTION, native_turn=native,
+    planner = service(catalog=catalog, model=model)
+    plan = planner.plan_agent_turn(
+        quote, {}, {}, exposure_layer=EXPOSURE_LAYER_EXECUTION,
+        native_turn=make_native_planner_turn(planner, quote),
     )
     assert plan["writeNeeded"] is True
     assert plan["writeTool"] == "write_file"
+    assert plan["writeParams"] == {"path": "Assets/item.asset"}
     assert plan["checkpointChoice"] == {"mode": "skip", "quote": quote}
     dispatcher = next(item for item in model.requests[0]["tools"]
                       if item["function"]["name"] == "call_tool")
@@ -631,9 +646,10 @@ def test_native_reply_can_switch_session_checkpoints_back_on():
         "action": "reply", "reply": "Checkpoints are on.",
         "checkpoint_choice": {"mode": "require", "quote": quote},
     })))
-    native = NativePlannerFixture([{"role": "user", "content": quote}])
-    plan = service(catalog=catalog, model=model).plan_agent_turn(
-        quote, {}, {}, exposure_layer=EXPOSURE_LAYER_EXECUTION, native_turn=native,
+    planner = service(catalog=catalog, model=model)
+    plan = planner.plan_agent_turn(
+        quote, {}, {}, exposure_layer=EXPOSURE_LAYER_EXECUTION,
+        native_turn=make_native_planner_turn(planner, quote),
     )
     assert plan["nextStep"] == "done"
     assert plan["checkpointChoice"] == {"mode": "require", "quote": quote}
@@ -641,6 +657,64 @@ def test_native_reply_can_switch_session_checkpoints_back_on():
                    if item["function"]["name"] == "vrcforge_runtime_action")
     choice_schema = control["function"]["parameters"]["properties"]["checkpoint_choice"]
     assert choice_schema["properties"]["mode"]["enum"] == ["skip", "require"]
+
+
+def test_native_session_checkpoint_require_is_applied_to_the_next_gateway_write(tmp_path):
+    from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
+    from tests.test_native_runtime_gateway import call, finish, run, runtime_state
+
+    skip = "Turn checkpoints off for this session."
+    require = "Turn checkpoints back on for this session."
+    project = tmp_path / "UnityProject"
+    gateway, model, writes = _write_gateway_for_mode(tmp_path, [
+        call("skip", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "Checkpoints are off.",
+            "checkpoint_choice": {"mode": "skip", "quote": skip},
+        }),
+        call("invalid-require", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "I checked the checkpoint setting.",
+            "checkpoint_choice": {"mode": "require", "quote": require},
+        }),
+        call("require", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "Checkpoints are on.",
+            "checkpoint_choice": {"mode": "require", "quote": require},
+        }),
+        call("write", "fixture_write", {"projectRoot": str(project), "value": "verified"}),
+        finish,
+    ])
+    _set_mode(gateway, "roslyn_full_auto")
+    prepared = []
+
+    def prepare_checkpoint(root):
+        assert not writes
+        prepared.append(root)
+        return {"ok": True}
+
+    gateway.approval_transactions.checkpoint_prepare_handler = prepare_checkpoint
+
+    run(gateway, project, message=skip, clientTurnId="turn-skip")
+    skipped = gateway.runtime_sessions.checkpoint_choice("native-session")
+    assert (skipped["mode"], skipped["quote"], skipped["clientTurnId"]) == ("skip", skip, "turn-skip")
+
+    run(gateway, project, message="What is the checkpoint setting?", clientTurnId="turn-check")
+    assert gateway.runtime_sessions.checkpoint_choice("native-session") == skipped
+
+    run(gateway, project, message=require, clientTurnId="turn-require")
+    required = gateway.runtime_sessions.checkpoint_choice("native-session")
+    assert (required["mode"], required["quote"], required["clientTurnId"]) == (
+        "require", require, "turn-require",
+    )
+
+    result = run(gateway, project, message="Write the file.", clientTurnId="turn-write")
+    assert runtime_state(model.requests[3])["checkpointChoice"] == {"mode": "require"}
+    assert gateway.runtime_sessions.checkpoint_choice("native-session") == required
+    assert prepared == [project]
+    assert len(writes) == 1 and writes[0]["value"] == "verified"
+    assert result["write"]["status"] == "done"
+    checkpoint, = gateway.checkpoint_recovery.list_checkpoints({"projectRoot": str(project)})["checkpoints"]
+    assert checkpoint["status"] == "ready"
+    assert checkpoint["targetTool"] == "fixture_write"
+    assert checkpoint["id"]
 
 
 def test_native_action_payload_rejects_ambiguous_exact_catalog_names() -> None:

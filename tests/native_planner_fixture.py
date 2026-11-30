@@ -1,8 +1,21 @@
-"""Minimal receipt owner for planner-port tests; gateway tests use the real owner."""
+"""Native planner test helpers for synthetic receipts and real runtime turns."""
 from copy import deepcopy
+from threading import RLock
+
+from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_scan_result_policy import is_scan_result_policy_message
-from agent_runtime_session_state import AgentRuntimeSessionState
+from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from agent_output_truncation import OutputTruncation
+
+
+def make_native_planner_turn(planner, message, *, initial_history=None, store=None):
+    state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(shared_state_lock=RLock()))
+    if store is not None:
+        state.configure_native_store(store)
+    return NativeRuntimeTurn(
+        state, planner, "session", "turn", "binding", message, [], None, None, None,
+        initial_history=initial_history,
+    )
 
 
 class NativePlannerFixture:
