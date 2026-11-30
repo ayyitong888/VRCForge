@@ -20,6 +20,50 @@ def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
 
 
+def test_full_permission_history_survives_downgrade_and_restart_without_acknowledgement(tmp_path: Path) -> None:
+    gateway = _gateway(tmp_path)
+    service = gateway.approval_transactions
+    assert service.permission_state()["roslynFullAutoEverEnabled"] is False
+    lower = service.update_permission_state("auto", acknowledge_roslyn_risk=True)["permission"]
+    assert lower["roslynFullAutoEverEnabled"] is False
+    assert lower["roslynRiskAcknowledged"] is False
+
+    full = service.update_permission_state("roslyn_full_auto")["permission"]
+    assert full["fullPermission"] is True
+    assert full["roslynFullAutoEverEnabled"] is True
+    assert full["roslynRiskAcknowledged"] is False
+    assert full["allowRoslynAdvanced"] is False
+    service.update_permission_state("approval")
+
+    restarted = _gateway(tmp_path)
+    readback = restarted.approval_transactions.permission_state()
+    assert readback["executionMode"] == "approval"
+    assert readback["fullPermission"] is False
+    assert readback["roslynFullAutoEverEnabled"] is True
+    assert readback["roslynRiskAcknowledged"] is False
+    assert restarted.advanced_settings_state()["roslynFullAutoEverEnabled"] is True
+
+
+@pytest.mark.parametrize(("last_mode", "risk_acknowledged"), [("roslyn_full_auto", False), ("approval", True)])
+def test_full_permission_history_uses_positive_evidence_in_legacy_config(
+    tmp_path: Path, last_mode: str, risk_acknowledged: bool,
+) -> None:
+    gateway = _gateway(tmp_path)
+    gateway.ensure_config()
+    raw = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+    raw.pop("roslyn_full_auto_ever_enabled", None)
+    raw.update(execution_mode=last_mode, roslyn_risk_acknowledged=risk_acknowledged)
+    gateway.config_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    service = _gateway(tmp_path).approval_transactions
+    readback = service.permission_state()
+    assert readback["executionMode"] == last_mode
+    assert readback["roslynFullAutoEverEnabled"] is True
+    assert readback["roslynRiskAcknowledged"] is risk_acknowledged
+    assert service.update_permission_state("approval")["permission"]["fullPermission"] is False
+    assert _gateway(tmp_path).approval_transactions.permission_state()["roslynFullAutoEverEnabled"] is True
+
+
 @pytest.mark.parametrize("error_type", [RuntimeError, AgentGatewayError])
 def test_internal_preparation_failure_reaches_native_observation_with_cause(tmp_path: Path, error_type) -> None:
     from test_runtime_planner_service import service as planner_service

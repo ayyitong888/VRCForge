@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 
@@ -18,6 +19,52 @@ LEGACY_RUNTIME_ITEMS = (
     "signing",
     "project-cache.json",
 )
+RUNTIME_DATA_ITEMS = (*LEGACY_RUNTIME_ITEMS, "sub-agents")
+
+
+def runtime_data_items(root: Path) -> list[str]:
+    """Known entries with data, ignoring directories created by startup alone."""
+    items = []
+    for name in RUNTIME_DATA_ITEMS:
+        path = root / name
+        if path.is_file() or (path.is_dir() and next(path.iterdir(), None) is not None):
+            items.append(name)
+    return items
+
+
+def copy_runtime_data_for_switch(source: Path, target: Path) -> list[str]:
+    """Copy a stopped profile without removing its original or overwriting any target item."""
+    if source == target or source in target.parents or target in source.parents:
+        raise ValueError("data root directories overlap")
+    names = runtime_data_items(source)
+    conflicts = [name for name in names if (target / name).exists() or (target / name).is_symlink()]
+    if conflicts:
+        raise FileExistsError(", ".join(conflicts))
+    target.mkdir(parents=True, exist_ok=True)
+
+    def check_links(directory: str, children: list[str]) -> set[str]:
+        for name in children:
+            child = Path(directory) / name
+            if child.is_symlink() or getattr(child, "is_junction", lambda: False)():
+                raise ValueError(f"linked runtime data: {name}")
+        return set()
+
+    # The current profile stays authoritative until the copy completes.
+    with tempfile.TemporaryDirectory(prefix=".vrcforge-staged-root-", dir=target) as stage:
+        staged_root = Path(stage)
+        check_links(str(source), names)
+        for name in names:
+            entry = source / name
+            if entry.is_dir():
+                shutil.copytree(entry, staged_root / name, ignore=check_links)
+            else:
+                shutil.copy2(entry, staged_root / name)
+        for name in names:
+            destination = target / name
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(name)
+            (staged_root / name).rename(destination)
+    return names
 
 
 def migrate_legacy_runtime_data(

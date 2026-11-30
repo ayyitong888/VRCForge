@@ -4677,6 +4677,15 @@ export default function App() {
             />
           ) : null}
 
+          {bootstrap?.health.dataRootNeedsReview && (activeView !== "settings" || activeSettingsSection !== "storage") ? (
+            <div role="status" className="flex flex-wrap items-center gap-2 border-b border-warning px-4 py-2 text-sm text-warning">
+              <span>{t("settings.dataRootSplitTitle")}</span>
+              <button type="button" className="font-medium underline" onClick={() => openSettingsSection("storage")}>
+                {t("settings.dataRootManage")}
+              </button>
+            </div>
+          ) : null}
+
           <RecoveryAttentionBanner
             recoveries={interruptedRecoveries}
             busyId={recoveryBusyId}
@@ -4817,7 +4826,7 @@ export default function App() {
               runtimeConnected={runtimeConnected}
               currentLanguage={i18n.language}
               inputPredictionEnabled={inputPredictionEnabled}
-              inputPredictionProvider={predictionProvider}
+              inputPredictionProvider={providerSnapshot.provider}
               inputPredictionModel={inputPredictionModel}
               effectiveInputPredictionModel={effectivePredictionModel}
               inputPredictionApiType={apiConfig?.api_type ?? apiConfig?.apiType ?? "auto"}
@@ -4832,7 +4841,7 @@ export default function App() {
               inputPredictionModelOptions={modelOptionsScope
                 && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
                 && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : []}
-              onInputPredictionModelChange={(model) => {
+              onSaveInputPredictionModel={(model) => {
                 const next = { ...inputPredictionModels };
                 if (model) next[predictionProvider] = model;
                 else delete next[predictionProvider];
@@ -4855,6 +4864,7 @@ export default function App() {
               apiBaseUrl={apiBaseUrl}
               apiModel={apiModel}
               apiType={apiType}
+              savedResolvedApiType={apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined}
               apiContextWindow={apiContextWindow}
               selectedModelCapabilities={selectedModelCapabilities}
               selectedModelCapabilitySource={selectedModelCapabilitySource}

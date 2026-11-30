@@ -1,5 +1,15 @@
 import type { ProviderApiType } from "./api";
 
+export function hasExplicitProviderModel(provider: string, model: string): boolean {
+  const modelId = model.trim();
+  return Boolean(modelId) && !(provider === "deepseek" && modelId === "deepseek-auto");
+}
+
+export function protocolForModelChange(provider: string, model: string, current: ProviderApiType): ProviderApiType {
+  const supported = supportedApiTypeOptions(provider, model);
+  return supported.includes(current) ? current : supported.find((option) => option !== "auto") ?? "auto";
+}
+
 export function supportedApiTypeOptions(provider: string, model: string): ProviderApiType[] {
   if (provider === "chatgpt") return ["auto", "responses"];
   if (provider === "deepseek") {

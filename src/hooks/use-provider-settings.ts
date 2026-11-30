@@ -13,7 +13,7 @@ import {
 } from "../lib/api";
 import { defaultBaseUrlForProvider, defaultModelForProvider, providerDisplayName, providerNeedsApiKey } from "../lib/provider-ui";
 import { hasSavedProviderKey } from "../lib/provider-key-state";
-import { supportedApiTypeOptions } from "../lib/provider-protocol-options";
+import { hasExplicitProviderModel, protocolForModelChange, supportedApiTypeOptions } from "../lib/provider-protocol-options";
 
 type ApiConfig = AppBootstrap["apiConfig"];
 type VisionConfig = AppBootstrap["visionConfig"];
@@ -224,7 +224,7 @@ export function useProviderSettings({
 
   async function saveApiProvider(event?: FormEvent) {
     event?.preventDefault();
-    if (apiProvider === "deepseek" && apiModel.trim() === "deepseek-auto") {
+    if (!hasExplicitProviderModel(apiProvider, apiModel)) {
       setModelsError(t("provider.selectModel"));
       return;
     }
@@ -284,6 +284,7 @@ export function useProviderSettings({
 
   function handleApiModelChange(model: string) {
     setApiModel(model);
+    setApiType((current) => protocolForModelChange(apiProvider, model, current));
     invalidateProviderTest();
   }
 
@@ -334,14 +335,21 @@ export function useProviderSettings({
 
   function handleVisionProviderChange(provider: string) {
     setVisionProvider(provider);
-    setVisionModel(provider ? defaultModelForProvider(provider) : "");
+    const model = provider ? defaultModelForProvider(provider) : "";
+    setVisionModel(hasExplicitProviderModel(provider, model) ? model : "");
     setVisionBaseUrl(provider ? defaultBaseUrlForProvider(provider) : "");
+    if (!provider) setVisionEnabled(false);
   }
 
   async function saveVisionProfile(event?: FormEvent) {
     event?.preventDefault();
     const visionKeySaved = hasSavedProviderKey(visionProvider, visionConfig, apiConfig);
-    if (visionEnabled && visionProvider && !visionModel.trim()) {
+    if (visionEnabled && !visionProvider) {
+      setError(t("vision.providerRequired"));
+      return;
+    }
+    if (visionEnabled && !hasExplicitProviderModel(visionProvider, visionModel)) {
+      setError(t("provider.chooseModelToSave"));
       return;
     }
     if (visionEnabled && visionProvider && providerNeedsApiKey(visionProvider) && !visionApiKey.trim() && !visionKeySaved) {
@@ -423,7 +431,7 @@ export function useProviderSettings({
   }
 
   async function runProviderTest(capability: "text" | "structured" | "vision") {
-    if (apiProvider === "deepseek" && apiModel.trim() === "deepseek-auto") {
+    if (apiProvider === "deepseek" && !hasExplicitProviderModel(apiProvider, apiModel)) {
       setModelsError(t("provider.selectModel"));
       return;
     }

@@ -1,4 +1,5 @@
 import { Loader2, RefreshCw } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,6 +12,8 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Checkbox } from "../ui/checkbox";
+import { hasTauriInternals } from "../../lib/api/http";
 
 /**
  * Pure classification of the POST /api/app/settings/data-root response so the
@@ -41,7 +44,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveErrors, setSaveErrors] = useState<string[]>([]);
-  const [migratedPaths, setMigratedPaths] = useState<string[]>([]);
+  const [mergeReviewed, setMergeReviewed] = useState(false);
 
   const loadDataRoot = useCallback(async () => {
     setLoading(true);
@@ -49,10 +52,10 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
     try {
       const info = await fetchDataRoot(endpoint);
       setDataRoot(info);
-      setDraftPath(info.path);
+      setDraftPath(info.pendingPath || info.path);
       setSaveSuccess(false);
       setSaveErrors([]);
-      setMigratedPaths([]);
+      setMergeReviewed(false);
     } catch (cause) {
       setLoadError(cause instanceof Error && cause.message ? cause.message : t("settings.dataRootLoadFailed"));
     } finally {
@@ -64,27 +67,26 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
     void loadDataRoot();
   }, [loadDataRoot]);
 
-  async function saveDataRoot(event: FormEvent) {
-    event.preventDefault();
-    const nextPath = draftPath.trim();
+  async function saveDataRoot(nextPath: string, adoptExisting = false) {
     if (!nextPath || saving) {
       return;
     }
     setSaving(true);
     setSaveSuccess(false);
     setSaveErrors([]);
-    setMigratedPaths([]);
     try {
-      const result = await updateDataRoot(endpoint, nextPath);
+      const result = await updateDataRoot(endpoint, nextPath, adoptExisting);
       const outcome = dataRootUpdateOutcome(result, t("settings.dataRootSaveFailed"));
       if (!outcome.ok) {
         setSaveErrors(outcome.errors);
         return;
       }
       setSaveSuccess(true);
-      setMigratedPaths(outcome.migrated);
-      setDataRoot({ path: nextPath, writable: true, inProgramFiles: false, migrated: false });
-      setDraftPath(nextPath);
+      setMergeReviewed(false);
+      if (result.dataRoot) {
+        setDataRoot(result.dataRoot);
+        setDraftPath(result.dataRoot.pendingPath || result.dataRoot.path);
+      }
     } catch (cause) {
       setSaveErrors([cause instanceof Error && cause.message ? cause.message : t("settings.dataRootSaveFailed")]);
     } finally {
@@ -92,6 +94,21 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
     }
   }
 
+  function submitDataRoot(event: FormEvent) {
+    event.preventDefault();
+    void saveDataRoot(draftPath.trim());
+  }
+
+  async function openRoot(path: string) {
+    try {
+      await invoke("open_local_folder", { path });
+    } catch (cause) {
+      setSaveErrors([cause instanceof Error ? cause.message : String(cause)]);
+    }
+  }
+
+  const split = dataRoot?.split;
+  const managed = dataRoot?.environmentManaged;
   return (
     <div data-vrcforge-data-root className="rounded-xl border border-border bg-card p-4">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -115,7 +132,46 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
           {t("settings.dataRootProgramFilesWarning")}
         </p>
       ) : null}
-      <form onSubmit={saveDataRoot} className="mt-3">
+      {managed ? <p role="status" className="mt-2 text-xs text-muted-foreground">{t("settings.dataRootEnvironmentManaged")}</p> : null}
+      {split ? (
+        <div data-vrcforge-data-root-split className="mt-3 rounded-lg border border-warning p-3 text-sm">
+          <p role="status" className="font-medium text-warning">{t("settings.dataRootSplitTitle")}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t("settings.dataRootSplitGuide")}</p>
+          <dl className="mt-2 grid gap-2">
+            {[
+              { label: t("settings.dataRootActivePath"), path: split.currentPath, items: split.currentItems },
+              { label: t("settings.dataRootMigratedPath"), path: split.targetPath, items: split.targetItems },
+            ].map(({ label, path, items }) => (
+              <div key={path}>
+                <dt className="text-xs font-medium">{label}</dt>
+                <dd className="break-all text-xs">{path}</dd>
+                {items.length ? <dd className="text-xs text-muted-foreground">{items.join(", ")}</dd> : null}
+                {hasTauriInternals() && items.length ? (
+                  <Button variant="outline" type="button" size="sm" className="mt-1" onClick={() => void openRoot(path)}>
+                    {t("settings.dataRootOpenFolder", { label })}
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </dl>
+          {split.conflicts.length ? (
+            <p className="mt-2 text-xs text-warning">{t("settings.dataRootSplitConflicts", { entries: split.conflicts.join(", ") })}</p>
+          ) : null}
+          {!managed && split.targetItems.length ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-xs">
+                <Checkbox checked={mergeReviewed} onCheckedChange={(checked) => setMergeReviewed(checked === true)} />
+                {t("settings.dataRootMergeReviewed")}
+              </label>
+              <Button type="button" size="sm" disabled={saving || !mergeReviewed}
+                onClick={() => void saveDataRoot(split.targetPath, true)}>
+                {t("settings.dataRootUseMerged")}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <form onSubmit={submitDataRoot} className="mt-3">
         <Input
           spellCheck={false}
           autoCorrect="off"
@@ -123,7 +179,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
           data-vrcforge-data-root-input
           value={draftPath}
           onChange={(event) => setDraftPath(event.target.value)}
-          disabled={saving || loading}
+          disabled={saving || loading || Boolean(managed) || Boolean(split)}
           placeholder={t("settings.dataRootPlaceholder")}
           className="w-full py-2 disabled:bg-muted"
         />
@@ -132,7 +188,7 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
             <RefreshCw className="h-4 w-4" />
             {t("settings.dataRootReload")}
           </Button>
-          <Button data-vrcforge-data-root-save type="submit" disabled={saving || loading || !draftPath.trim()}>
+          <Button data-vrcforge-data-root-save type="submit" disabled={saving || loading || Boolean(managed) || Boolean(split) || !draftPath.trim()}>
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             {t("common.save")}
           </Button>
@@ -145,15 +201,24 @@ export function DataRootSettingsPanel({ endpoint }: DataRootSettingsPanelProps) 
           ))}
         </ul>
       ) : null}
-      {saveSuccess ? (
-        <div data-vrcforge-data-root-success className="mt-3 text-xs">
-          <p className="font-medium text-foreground">{t("settings.dataRootSaveSuccess")}</p>
-          {migratedPaths.length ? (
-            <p data-vrcforge-data-root-migrated className="mt-1 text-muted-foreground">
-              {t("settings.dataRootMigratedCount", { count: migratedPaths.length })}
-            </p>
+      {dataRoot?.startupError ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <p role="status" className="text-xs text-destructive">{t("settings.dataRootStartupFailed", { error: dataRoot.startupError })}</p>
+          {!managed ? (
+            <Button type="button" variant="outline" size="sm" disabled={saving}
+              onClick={() => void saveDataRoot(dataRoot.path)}>{t("common.cancel")}</Button>
           ) : null}
-          <p className="mt-1 font-medium text-foreground">{t("settings.dataRootRestartRequired")}</p>
+        </div>
+      ) : null}
+      {saveSuccess || (dataRoot?.pendingPath && !dataRoot.startupError) ? (
+        <div data-vrcforge-data-root-success className="mt-3 text-xs">
+          {saveSuccess ? <p className="font-medium text-foreground">{t("settings.dataRootSaveSuccess")}</p> : null}
+          {dataRoot?.pendingPath ? (
+            <>
+              <p className="mt-1 break-all">{t("settings.dataRootPendingPath", { path: dataRoot.pendingPath })}</p>
+              <p className="mt-1 font-medium text-foreground">{t("settings.dataRootRestartRequired")}</p>
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

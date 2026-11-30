@@ -725,8 +725,10 @@ from unity_status_service import UnityStatusPorts, UnityStatusService
 from unity_dependency_preflight import build_unity_dependency_preflight_report
 import data_root_migration
 import vrcforge_runtime_paths as runtime_paths
+from data_root_settings_service import data_root_settings_status, update_data_root_settings
 
 
+runtime_paths.activate_pending_data_root()
 DASHBOARD_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_DASHBOARD_DIR", runtime_paths.ROOT_DIR / "dashboard")
 LOG_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_LOG_DIR", runtime_paths.DATA_DIR / "logs")
 ARTIFACTS_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_ARTIFACTS_DIR", runtime_paths.DATA_DIR / "artifacts")
@@ -1449,7 +1451,7 @@ PROJECT_SNAPSHOT_SELECTION = ProjectSnapshotSelectionService(
         utc_now_iso=lambda: utc_now_iso(),
         broadcast_projects=lambda payload: EVENT_BUS.broadcast_from_sync("projects", payload),
     ),
-    cache_path=runtime_paths.USER_DATA_DIR / "project-cache.json",
+    cache_path=runtime_paths.DATA_DIR / "project-cache.json",
     selection_path=runtime_paths.CONFIG_DIR / "selected-project.json",
     selection_schema=PROJECT_SELECTION_SCHEMA,
 )
@@ -3278,6 +3280,7 @@ def update_agentic_app_advanced_settings_guarded(request: AdvancedSettingsReques
 
 class DataRootUpdateRequest(BaseModel):
     path: str = Field(default="", max_length=4096)
+    adopt_existing: bool = Field(default=False, alias="adoptExisting")
 
     model_config = {"populate_by_name": True}
 
@@ -3310,10 +3313,11 @@ def migrate_legacy_runtime_data_on_startup() -> dict[str, Any] | None:
     crash. Returns the migration report on success, None on failure.
     """
     try:
+        source = runtime_paths.resolve_runtime_path("VRCFORGE_USER_DATA_DIR", runtime_paths.default_user_data_root())
+        if source == runtime_paths.DATA_DIR or runtime_paths.saved_data_root()[0] is not None or runtime_paths.data_root_split():
+            return None
         report = data_root_migration.migrate_legacy_runtime_data(
-            runtime_paths.resolve_runtime_path(
-                "VRCFORGE_USER_DATA_DIR", runtime_paths.default_user_data_root()
-            ),
+            source,
             runtime_paths.DATA_DIR,
         )
     except Exception as exc:  # noqa: BLE001 - migration must never block startup.
@@ -3334,73 +3338,19 @@ def migrate_legacy_runtime_data_on_startup() -> dict[str, Any] | None:
 
 
 def data_root_status_payload() -> dict[str, Any]:
-    return {
-        "path": str(runtime_paths.DATA_DIR),
-        "writable": runtime_paths.data_dir_writable(),
-        "inProgramFiles": runtime_paths.is_under_program_files(runtime_paths.DATA_DIR),
-    }
-
-
-def data_root_target_writable(target: Path) -> bool:
-    """Target itself when it exists, otherwise the nearest existing parent."""
-    probe = target if target.exists() else target.parent
-    while not probe.exists():
-        if probe.parent == probe:
-            return False
-        probe = probe.parent
-    return os.access(probe, os.W_OK)
-
-
-def data_root_update_errors(raw_path: str) -> list[str]:
-    errors: list[str] = []
-    value = (raw_path or "").strip()
-    if not value:
-        return ["data root path is required"]
-    target = Path(value).expanduser()
-    if not target.is_absolute():
-        errors.append("data root path must be absolute")
-        return errors
-    if runtime_paths.is_under_program_files(target):
-        errors.append("data root must not be under Program Files")
-    if target.exists() and not target.is_dir():
-        errors.append("data root path is not a directory")
-    if not errors and not data_root_target_writable(target):
-        errors.append("data root directory is not writable")
-    return errors
+    return data_root_settings_status(LOG_DIR)
 
 
 @app.get("/api/app/settings/data-root")
 def read_agentic_app_data_root() -> dict[str, Any]:
-    payload = data_root_status_payload()
-    payload["migrated"] = (runtime_paths.DATA_DIR / data_root_migration.MARKER_NAME).exists()
-    return payload
+    return data_root_status_payload()
 
 
 @app.post("/api/app/settings/data-root")
 async def update_agentic_app_data_root(request: DataRootUpdateRequest) -> dict[str, Any]:
-    errors = data_root_update_errors(request.path)
-    if errors:
-        return {"ok": False, "errors": errors}
-    target = Path(request.path.strip()).expanduser()
-    try:
-        report = await asyncio.to_thread(
-            data_root_migration.migrate_legacy_runtime_data,
-            runtime_paths.DATA_DIR,
-            target,
-        )
-    except Exception as exc:  # noqa: BLE001 - keep the 200 + ok:false frontend contract.
-        emit_log("error", "data-root", "Data root migration failed.", {"target": str(target), "error": str(exc)})
-        return {"ok": False, "errors": ["data root migration failed"]}
-    # This run keeps using the current DATA_DIR; the registry pointer is
-    # written so the next process start picks the new root up.
-    runtime_paths.write_registry_data_dir(str(target))
-    emit_log(
-        "info",
-        "data-root",
-        "Data root updated; restart to apply.",
-        {"target": str(target), "moved": report.get("moved"), "skipped": report.get("skipped")},
+    return await asyncio.to_thread(
+        update_data_root_settings, request.path, LOG_DIR, adopt_existing=request.adopt_existing,
     )
-    return {"ok": True, "errors": [], "migrated": list(report.get("moved") or [])}
 
 
 @app.post("/api/app/chat-title")
@@ -8603,7 +8553,7 @@ def app_preflight_skill_package(request: SkillPackagePathRequest) -> dict[str, A
 def app_official_skill_signing_key_status() -> dict[str, Any]:
     try:
         return SkillSigningKeyMigrationService(
-            skill_package_service(), runtime_paths.USER_DATA_DIR / "signing"
+            skill_package_service(), runtime_paths.DATA_DIR / "signing"
         ).status()
     except Exception as exc:  # noqa: BLE001
         raise skill_package_error_response(exc) from exc
@@ -8616,7 +8566,7 @@ def app_export_official_skill_signing_key(
     try:
         with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
             return SkillSigningKeyMigrationService(
-                skill_package_service(), runtime_paths.USER_DATA_DIR / "signing"
+                skill_package_service(), runtime_paths.DATA_DIR / "signing"
             ).export_backup(request.output_path, request.passphrase.get_secret_value())
     except Exception as exc:  # noqa: BLE001
         raise skill_package_error_response(exc) from exc
@@ -8629,7 +8579,7 @@ def app_import_official_skill_signing_key(
     try:
         with AGENT_GATEWAY.local_state_write_guard(), SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
             return SkillSigningKeyMigrationService(
-                skill_package_service(), runtime_paths.USER_DATA_DIR / "signing"
+                skill_package_service(), runtime_paths.DATA_DIR / "signing"
             ).import_backup(
                 request.backup_path,
                 request.passphrase.get_secret_value(),
@@ -9053,6 +9003,7 @@ def build_agentic_app_health(project_path: str | None = None) -> dict[str, Any]:
             "unityStatus": CURRENT_UNITY_STATUS,
         }
     payload.pop("apiConfig", None)
+    payload["dataRootNeedsReview"] = runtime_paths.data_root_split() is not None
     return payload
 
 
@@ -9180,6 +9131,7 @@ def build_bootstrap_app_health(
         "ok": not any(component["status"] == "error" for component in components.values()),
         "schema": "vrcforge.bootstrap_health.v1",
         "deferredDiagnostics": True,
+        "dataRootNeedsReview": runtime_paths.data_root_split() is not None,
         "version": app.version,
         "portableMode": runtime_paths.PORTABLE_MODE,
         "projectRoot": str(runtime_paths.ROOT_DIR),
@@ -11725,7 +11677,7 @@ app.include_router(build_chatgpt_oauth_router(
 async def update_vision_config(request: VisionConfigRequest) -> dict[str, Any]:
     try:
         config = PROVIDER_CONFIGURATION.resolve_vision_request(request)
-    except ProviderCredentialError as exc:
+    except ValueError as exc:
         raise runtime_http_error("config_request_failed", 400, exc) from exc
     PROVIDER_CONFIGURATION.save_vision_config(config)
     payload = {

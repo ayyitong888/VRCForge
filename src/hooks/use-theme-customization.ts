@@ -103,11 +103,13 @@ export function useThemeCustomization() {
       root.style.setProperty("--vrcforge-custom-surface-h", String(Math.round(customSurface.h * 10) / 10));
       root.style.setProperty("--vrcforge-custom-surface-s", `${Math.round(surfaceSaturation * 10) / 10}%`);
       root.style.setProperty("--vrcforge-custom-surface-muted-s", `${Math.round(mutedSaturation * 10) / 10}%`);
+      root.style.setProperty("--vrcforge-custom-surface-l", `${Math.round(customSurface.l * 10) / 10}%`);
     } else {
       delete root.dataset.vrcforgeCustomSurfaces;
       root.style.removeProperty("--vrcforge-custom-surface-h");
       root.style.removeProperty("--vrcforge-custom-surface-s");
       root.style.removeProperty("--vrcforge-custom-surface-muted-s");
+      root.style.removeProperty("--vrcforge-custom-surface-l");
     }
 
     const backgroundAssetUrl = themeBackgroundAssetUrl(authorizedBackgroundPath);

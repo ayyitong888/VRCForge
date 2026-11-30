@@ -1,8 +1,8 @@
 import { ChevronDown, Copy, Download, Loader2, RefreshCw, Shield, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { ExternalAgentConnectorClient, ExternalAgentConnectorStatus } from "../../lib/api";
-import { normalizeConnectorClient } from "../../lib/connector-ui";
+import { normalizeConnectorClient, readGenericMcpConfigPath, saveGenericMcpConfigPath, subscribeGenericMcpConfigPath } from "../../lib/connector-ui";
 import { hasRecentConnectorSelfTest } from "../../lib/connector-verification";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
@@ -10,28 +10,6 @@ import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { AppSelect } from "../ui/app-select";
 import { Input } from "../ui/input";
-
-const GENERIC_CONFIG_PATH_STORAGE_KEY = "vrcforge.genericMcpConfigPath";
-
-function readStoredGenericConfigPath(): string {
-  try {
-    return window.localStorage.getItem(GENERIC_CONFIG_PATH_STORAGE_KEY) || "";
-  } catch {
-    return "";
-  }
-}
-
-function storeGenericConfigPath(value: string) {
-  try {
-    if (value) {
-      window.localStorage.setItem(GENERIC_CONFIG_PATH_STORAGE_KEY, value);
-    } else {
-      window.localStorage.removeItem(GENERIC_CONFIG_PATH_STORAGE_KEY);
-    }
-  } catch {
-    // Persistence is best-effort; the input value still drives the action.
-  }
-}
 
 function sameConnectorConfigPath(left: string | undefined, right: string): boolean {
   const normalize = (value: string) => value.trim().replace(/[/\\]+/g, "\\").replace(/\\+$/, "").toLocaleLowerCase();
@@ -47,8 +25,8 @@ type ExternalAgentConnectorsPanelProps = {
   onRefresh: () => void;
   onToggleGateway: (enabled: boolean) => void;
   onRevoke: () => void;
-  onInstall: (client: ExternalAgentConnectorClient, configPath?: string) => void;
-  onUninstall: (client: ExternalAgentConnectorClient, configPath?: string) => void;
+  onInstall: (client: ExternalAgentConnectorClient) => void;
+  onUninstall: (client: ExternalAgentConnectorClient) => void;
   onCopy: (text: string, label: string) => void;
 };
 
@@ -67,7 +45,8 @@ export function ExternalAgentConnectorsPanel({
 }: ExternalAgentConnectorsPanelProps) {
   const { t } = useTranslation();
   const [setupClient, setSetupClient] = useState<ExternalAgentConnectorClient>("deepseekHarness");
-  const [genericConfigPath, setGenericConfigPath] = useState(readStoredGenericConfigPath);
+  const genericConfigPath = useSyncExternalStore(subscribeGenericMcpConfigPath, readGenericMcpConfigPath);
+  const genericPath = genericConfigPath.trim();
   const gateway = status?.gateway;
   const codexText = status?.clientConfigs?.codex?.text || "";
   const codexStdioText = status?.clientConfigs?.codexStdio?.text || "";
@@ -85,17 +64,17 @@ export function ExternalAgentConnectorsPanel({
   const deepseekHarnessText = status?.clientConfigs?.deepseekHarness?.text || "";
   const agentConfig = status?.clientConfigs?.generic?.text || "";
   const clients = status?.clients;
-  const setupState = clients?.[setupClient];
+  const setupResult = clients?.[setupClient];
+  const setupState = setupClient !== "generic" || sameConnectorConfigPath(
+    setupResult?.requestedConfigPath || setupResult?.configPath, genericPath,
+  ) ? setupResult : undefined;
   const setupAction = status?.connectorActions?.[setupClient];
   const setupActionVisible = setupAction?.action === "install"
-    && (setupClient !== "generic" || sameConnectorConfigPath(setupAction.configPath, genericConfigPath.trim()));
+    && (setupClient !== "generic" || sameConnectorConfigPath(setupAction.configPath, genericPath));
   const needsProject = setupClient === "claudeCode" && !selectedProjectPath;
   const bindingConflict = Boolean(setupState?.bindingConflict);
   const installable = setupState?.installable !== false && !needsProject;
-  const genericPath = genericConfigPath.trim();
-  const genericInstalledHere = setupClient === "generic" && Boolean(setupState?.installed)
-    && sameConnectorConfigPath(setupState?.requestedConfigPath || setupState?.configPath, genericPath);
-  const setupInstalled = setupClient === "generic" ? genericInstalledHere : Boolean(setupState?.installed);
+  const setupInstalled = Boolean(setupState?.installed);
   const gatewayState = !runtimeConnected || !gateway ? "unknown" : gateway.enabled ? "enabled" : "disabled";
   const configState = !setupState ? "unknown"
     : bindingConflict || setupState.conflict || setupState.lastError ? "attention"
@@ -222,7 +201,7 @@ export function ExternalAgentConnectorsPanel({
               />
             </label>
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant={gatewayState === "enabled" ? "primary" : "outline"} disabled={loading || !setupState || !installable || bindingConflict || (setupClient === "generic" && !genericPath)} onClick={() => onInstall(setupClient, setupClient === "generic" ? genericPath : undefined)}>
+              <Button type="button" variant={gatewayState === "enabled" ? "primary" : "outline"} disabled={loading || !setupResult || !installable || bindingConflict || (setupClient === "generic" && !genericPath)} onClick={() => onInstall(setupClient)}>
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                 {t("connector.install")}
               </Button>
@@ -231,7 +210,7 @@ export function ExternalAgentConnectorsPanel({
           {setupClient === "generic" ? (
             <label className="grid gap-1 text-xs font-medium text-muted-foreground" htmlFor="connector-agent-config-path">
               {t("connector.genericPathLabel")}
-              <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" id="connector-agent-config-path" type="text" value={genericConfigPath} disabled={loading} placeholder={t("connector.genericPathPlaceholder")} onChange={(event) => { setGenericConfigPath(event.target.value); storeGenericConfigPath(event.target.value.trim()); }} size="sm" className="w-full min-w-0 bg-card px-2 font-mono text-xs text-foreground" />
+              <Input spellCheck={false} autoCorrect="off" autoCapitalize="off" id="connector-agent-config-path" type="text" value={genericConfigPath} disabled={loading} placeholder={t("connector.genericPathPlaceholder")} onChange={(event) => saveGenericMcpConfigPath(event.target.value)} size="sm" className="w-full min-w-0 bg-card px-2 font-mono text-xs text-foreground" />
             </label>
           ) : null}
           {needsProject ? <div className="text-xs text-warning">{t("connector.needsProjectHint")}</div> : null}
@@ -293,7 +272,7 @@ export function ExternalAgentConnectorsPanel({
             {connectorRows.map((row) => (
               <ConnectorClientRow key={row.client} client={row.client} title={row.title} mode={row.mode} state={clients?.[row.client]} loading={loading} copyText={row.copyText} copyLabel={row.copyLabel} shared={row.shared} selectedProjectPath={selectedProjectPath} lastAction={status?.connectorActions?.[row.client]} onInstall={onInstall} onUninstall={onUninstall} onCopy={onCopy} />
             ))}
-            <GenericConnectorRow loading={loading} state={clients?.generic} lastAction={status?.connectorActions?.generic} stdioText={genericStdioText} httpText={genericHttpText} onInstall={onInstall} onUninstall={onUninstall} onCopy={onCopy} />
+            <GenericConnectorRow configPath={genericConfigPath} loading={loading} state={clients?.generic} lastAction={status?.connectorActions?.generic} stdioText={genericStdioText} httpText={genericHttpText} onInstall={onInstall} onUninstall={onUninstall} onCopy={onCopy} />
           </div>
           {status?.lastCalls?.length ? (
             <div className="overflow-hidden rounded-lg border border-border">
@@ -447,6 +426,7 @@ function ConnectorClientRow({
 }
 
 function GenericConnectorRow({
+  configPath,
   loading,
   state,
   lastAction,
@@ -456,17 +436,17 @@ function GenericConnectorRow({
   onUninstall,
   onCopy,
 }: {
+  configPath: string;
   loading: boolean;
   state?: ConnectorClientState;
   lastAction?: ExternalAgentConnectorStatus["lastConnectorAction"];
   stdioText: string;
   httpText: string;
-  onInstall: (client: ExternalAgentConnectorClient, configPath?: string) => void;
-  onUninstall: (client: ExternalAgentConnectorClient, configPath?: string) => void;
+  onInstall: (client: ExternalAgentConnectorClient) => void;
+  onUninstall: (client: ExternalAgentConnectorClient) => void;
   onCopy: (text: string, label: string) => void;
 }) {
   const { t } = useTranslation();
-  const [configPath, setConfigPath] = useState(readStoredGenericConfigPath);
   const trimmedPath = configPath.trim();
   const statusMatchesCurrent = sameConnectorConfigPath(state?.requestedConfigPath || state?.configPath, trimmedPath);
   const actionMatches =
@@ -539,18 +519,15 @@ function GenericConnectorRow({
             value={configPath}
             disabled={loading}
             placeholder={t("connector.genericPathPlaceholder")}
-            onChange={(event) => {
-              setConfigPath(event.target.value);
-              storeGenericConfigPath(event.target.value.trim());
-            }}
+            onChange={(event) => saveGenericMcpConfigPath(event.target.value)}
             size="sm" className="w-full min-w-0 px-2 font-mono text-xs text-foreground"
           />
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" size="sm" disabled={loading || !trimmedPath} onClick={() => onInstall("generic", trimmedPath)}>
+            <Button type="button" variant="outline" size="sm" disabled={loading || !trimmedPath} onClick={() => onInstall("generic")}>
               {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
               {t("connector.genericInstallStdio")}
             </Button>
-            <Button type="button" variant="danger" size="sm" disabled={loading || !installedHere} onClick={() => onUninstall("generic", trimmedPath)}>
+            <Button type="button" variant="danger" size="sm" disabled={loading || !installedHere} onClick={() => onUninstall("generic")}>
               <Trash2 className="h-3.5 w-3.5" />
               {t("connector.remove")}
             </Button>

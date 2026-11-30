@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { configureTelegram, fetchTelegramStatus, openTelegramBotFather, startTelegram, stopTelegram, testTelegramConnection, type TelegramStatus } from "../../lib/api/telegram";
 import { Badge } from "../ui/badge";
@@ -13,7 +13,7 @@ const copy = {
     environment: "Use environment proxy", direct: "Direct connection", custom: "Use a proxy",
     proxyHelp: "Enter your proxy app's HTTP or mixed listening address, for example http://127.0.0.1:7890. Use your actual port. HTTP/HTTPS proxies only; SOCKS and URLs with passwords are not supported. This affects Telegram only.",
     environmentHelp: "Uses HTTPX environment proxy settings; this does not mean Windows system proxy is detected. Choose Use a proxy if your proxy app requires an explicit address.",
-    test: "Test connection", tested: "Bot API connection verified", testHelp: "Save changes before testing. Testing checks the saved bot token and network; it does not send a chat message or start receiving messages. Disconnect before changing configuration.",
+    test: "Test connection", tested: "Bot API connection verified", testHelp: "Save changes before testing or connecting. Testing checks the saved bot token and network; it does not send a chat message or start receiving messages. Disconnect before changing configuration.",
     botStep: "1. Create your bot", botGuide: "Open the official @BotFather, send /newbot, and follow its prompts to choose a name and username. Paste the token it returns below. Already have a bot? Use its existing token.",
     openBot: "Open BotFather", openFailed: "Could not open Telegram. Open https://t.me/BotFather in your browser.",
     ownerStep: "2. Identify your account", ownerGuide: "Enter your own numeric user ID, not your @username or the bot ID. If you use a third-party ID lookup bot such as @userinfobot, send only /start; never send it your bot token.",
@@ -32,7 +32,7 @@ const copy = {
     environment: "沿用环境代理", direct: "直接连接", custom: "使用代理",
     proxyHelp: "填写代理软件的 HTTP 或混合代理地址，例如 http://127.0.0.1:7890，端口以你软件里显示的为准。目前支持 HTTP/HTTPS 代理，不支持 SOCKS 或带密码的地址。这里只影响 Telegram。",
     environmentHelp: "沿用程序启动时的环境代理，不代表会自动读取 Windows 系统代理。开了代理软件仍连不上时，选“使用代理”并填写地址。",
-    test: "测试连接", tested: "机器人接口连接成功", testHelp: "修改后先保存，再测试。测试只检查已保存的 Token 和网络，不会发送聊天消息，也不会开始接收消息。修改配置前请先断开。",
+    test: "测试连接", tested: "机器人接口连接成功", testHelp: "修改后先保存，再测试或连接。测试只检查已保存的 Token 和网络，不会发送聊天消息，也不会开始接收消息。修改配置前请先断开。",
     botStep: "1. 创建你的机器人", botGuide: "点击下方按钮，进入 Telegram 的官方 BotFather。发送 /newbot，按提示给机器人起名，再设置一个以 bot 结尾的用户名。完成后，把它发给你的整段 Token 复制到下面。已经创建过的机器人可以直接填现有 Token。",
     openBot: "打开 BotFather", openFailed: "无法打开 Telegram，请在浏览器打开 https://t.me/BotFather。",
     ownerStep: "2. 告诉它只听谁的话", ownerGuide: "这里填你自己的 Telegram 数字 ID。还不知道 ID？在 Telegram 搜索 @userinfobot，点击开始，把回复中的数字 ID 填在下面。它是第三方查询机器人，不要把 Token 发给它。这里不是填手机号、@用户名，也不是填机器人的 ID。",
@@ -62,41 +62,47 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<"saved" | "failed" | "invalid" | "openFailed" | null>(null);
   const lifecycle = useRef<AbortController | null>(null);
+  const applySavedConfiguration = useCallback((next: TelegramStatus | null) => {
+    setStatus(next);
+    setToken("");
+    setOwner(next?.ownerId ? String(next.ownerId) : "");
+    setProjects(next?.projects.join("\n") || "");
+    setProxyMode(next?.proxyMode || "environment");
+    setProxyUrl(next?.proxyUrl || "");
+  }, []);
   useEffect(() => { setTested(false); }, [token, owner, projects, proxyMode, proxyUrl, endpoint]);
 
   useEffect(() => {
     // This panel owns all requests; unmount/endpoint change cancels their lifetime.
     const controller = new AbortController();
     lifecycle.current = controller;
-    setStatus(null);
-    setToken("");
-    setOwner("");
-    setProjects("");
-    setProxyMode("environment");
-    setProxyUrl("");
+    applySavedConfiguration(null);
     setNotice(null);
     setBusy(true);
     fetchTelegramStatus(endpoint, controller.signal).then((next) => {
       if (controller.signal.aborted) return;
-      setStatus(next);
-      setOwner(next.ownerId ? String(next.ownerId) : "");
-      setProjects(next.projects.join("\n"));
-      setProxyMode(next.proxyMode || "environment");
-      setProxyUrl(next.proxyUrl || "");
+      applySavedConfiguration(next);
     }).catch(() => {
       if (!controller.signal.aborted) setNotice("failed");
     }).finally(() => {
       if (!controller.signal.aborted) setBusy(false);
     });
     return () => controller.abort();
-  }, [endpoint]);
+  }, [endpoint, applySavedConfiguration]);
+
+  const ownerId = Number(owner);
+  const allowed = projects.split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
+  const tokenEntered = Boolean(token.trim());
+  const draftProxyUrl = proxyMode === "custom" ? proxyUrl.trim() : "";
+  const canUseSavedConfiguration = Boolean(status?.configured && !tokenEntered
+    && owner === String(status.ownerId || "") && allowed.join("\n") === status.projects.join("\n")
+    && proxyMode === (status.proxyMode || "environment") && draftProxyUrl === (status.proxyUrl || ""));
 
   async function act(action: "save" | "start" | "stop" | "refresh" | "test") {
     const controller = lifecycle.current;
     if (busy || !controller || controller.signal.aborted) return;
-    const ownerId = Number(owner);
-    const allowed = projects.split(/\r?\n/).map((path) => path.trim()).filter(Boolean);
-    if (action === "save" && (!/^\d+$/.test(owner) || !Number.isSafeInteger(ownerId) || ownerId <= 0 || (!status?.configured && !token.trim()))) {
+    if ((action === "start" || action === "test") && !canUseSavedConfiguration) return;
+    if (action === "save" && (!/^\d+$/.test(owner) || !Number.isSafeInteger(ownerId) || ownerId <= 0 || (!status?.configured && !tokenEntered))) {
       setNotice("invalid");
       return;
     }
@@ -113,15 +119,16 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
         return;
       }
       const next = action === "save"
-        ? await configureTelegram(endpoint, { token: token.trim(), ownerId, projects: allowed, proxyMode, proxyUrl: proxyMode === "custom" ? proxyUrl.trim() : "" }, controller.signal)
+        ? await configureTelegram(endpoint, { token: token.trim(), ownerId, projects: allowed, proxyMode, proxyUrl: draftProxyUrl }, controller.signal)
         : action === "start" ? await startTelegram(endpoint, controller.signal)
           : action === "stop" ? await stopTelegram(endpoint, controller.signal)
             : await fetchTelegramStatus(endpoint, controller.signal);
       if (controller.signal.aborted) return;
-      setStatus(next);
       if (action === "save") {
-        setToken("");
+        applySavedConfiguration(next);
         setNotice("saved");
+      } else {
+        setStatus(next);
       }
     } catch {
       if (!controller.signal.aborted) {
@@ -138,13 +145,8 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
     : status.errorCode ? text.error : status.enabled ? text.pending
       : status.configured ? text.configured : text.disabled;
   const inputClass = "w-full rounded-md border border-border bg-background px-3 py-2 text-sm";
-  const tokenEntered = Boolean(token.trim());
   const tokenLabel = tokenEntered ? text.tokenDraft
     : !status ? text.tokenUnknown : status.configured ? text.tokenSaved : text.tokenMissing;
-  const unsaved = Boolean(token.trim()) || owner !== String(status?.ownerId || "")
-    || projects.split(/\r?\n/).map(value => value.trim()).filter(Boolean).join("\n") !== status?.projects.join("\n")
-    || proxyMode !== (status?.proxyMode || "environment")
-    || (proxyMode === "custom" && proxyUrl.trim() !== (status?.proxyUrl || ""));
   return (
     <section data-vrcforge-telegram className="space-y-4 rounded-xl border border-border bg-card p-4" aria-busy={busy}>
       <div className="flex flex-wrap items-center gap-2">
@@ -202,11 +204,11 @@ export function TelegramSettingsPanel({ endpoint, selectedProjectPath = "" }: { 
         <Input autoCorrect="off" autoCapitalize="off" className={inputClass} value={proxyUrl} placeholder="http://127.0.0.1:7890" autoComplete="off" spellCheck={false} disabled={busy || status?.enabled} onChange={event => setProxyUrl(event.target.value)} />
         <span className="block text-xs text-muted-foreground">{text.proxyHelp}</span>
       </label>}
-      <p className="text-sm text-muted-foreground">{text.testHelp}</p>
+      <p id="telegram-saved-configuration-help" className="text-sm text-muted-foreground">{text.testHelp}</p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" disabled={busy || status?.enabled} onClick={() => void act("save")}>{text.save}</Button>
-        <Button type="button" variant="outline" disabled={busy || !status?.configured || unsaved} onClick={() => void act("test")}>{text.test}</Button>
-        <Button type="button" variant="outline" disabled={busy || !status?.configured || status.enabled} onClick={() => void act("start")}>{text.start}</Button>
+        <Button type="button" variant="outline" disabled={busy || !canUseSavedConfiguration} onClick={() => void act("test")}>{text.test}</Button>
+        <Button type="button" variant="outline" aria-describedby="telegram-saved-configuration-help" disabled={busy || !canUseSavedConfiguration || status?.enabled} onClick={() => void act("start")}>{text.start}</Button>
         <Button type="button" variant="outline" disabled={busy || !status?.enabled} onClick={() => void act("stop")}>{text.stop}</Button>
         <Button type="button" variant="ghost" disabled={busy} onClick={() => void act("refresh")}>{text.refresh}</Button>
       </div>

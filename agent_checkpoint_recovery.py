@@ -2736,6 +2736,9 @@ class AgentCheckpointRecoveryService:
 
         archive_path = Path(raw_archive).resolve()
         store_root = self._ports.checkpoint_store_dir().resolve()
+        if not is_path_within(archive_path, store_root) and store_root == self._ports.default_checkpoint_store_dir().resolve():
+            from vrcforge_runtime_paths import rebase_migrated_archive
+            archive_path = rebase_migrated_archive(archive_path, store_root)
         if not is_path_within(archive_path, store_root):
             raise ValueError("Checkpoint archive is outside configured storage.")
         if archive_path.name != f"{checkpoint_id}.zip":

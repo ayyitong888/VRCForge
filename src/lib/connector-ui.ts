@@ -1,6 +1,35 @@
 import i18n from "../i18n";
 import type { ExternalAgentConnectorClient, ExternalAgentConnectorStatus } from "./api";
 
+const GENERIC_CONFIG_PATH_STORAGE_KEY = "vrcforge.genericMcpConfigPath";
+
+export function readGenericMcpConfigPath(): string {
+  try {
+    return window.localStorage.getItem(GENERIC_CONFIG_PATH_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveGenericMcpConfigPath(value: string): void {
+  try {
+    if (value) window.localStorage.setItem(GENERIC_CONFIG_PATH_STORAGE_KEY, value);
+    else window.localStorage.removeItem(GENERIC_CONFIG_PATH_STORAGE_KEY);
+  } catch {
+    return;
+  }
+  window.dispatchEvent(new Event(GENERIC_CONFIG_PATH_STORAGE_KEY));
+}
+
+export function subscribeGenericMcpConfigPath(onChange: () => void): () => void {
+  window.addEventListener(GENERIC_CONFIG_PATH_STORAGE_KEY, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(GENERIC_CONFIG_PATH_STORAGE_KEY, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
 export const CONNECTOR_CLIENT_LABELS: Record<ExternalAgentConnectorClient, string> = {
   codexApp: "Codex App",
   codexCli: "Codex CLI",

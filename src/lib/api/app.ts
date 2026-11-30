@@ -441,12 +441,23 @@ export type DataRootInfo = {
   writable: boolean;
   inProgramFiles: boolean;
   migrated: boolean;
+  pendingPath?: string;
+  startupError?: string;
+  environmentManaged?: boolean;
+  split?: {
+    currentPath: string;
+    targetPath: string;
+    currentItems: string[];
+    targetItems: string[];
+    conflicts: string[];
+  } | null;
 };
 
 export type DataRootUpdateResult = {
   ok: boolean;
   errors: string[];
   migrated: string[];
+  dataRoot?: DataRootInfo;
 };
 
 export async function fetchDataRoot(endpoint: string): Promise<DataRootInfo> {
@@ -458,16 +469,16 @@ export async function fetchDataRoot(endpoint: string): Promise<DataRootInfo> {
   return requestJson<DataRootInfo>(`${endpoint}/api/app/settings/data-root`);
 }
 
-export async function updateDataRoot(endpoint: string, path: string): Promise<DataRootUpdateResult> {
+export async function updateDataRoot(endpoint: string, path: string, adoptExisting = false): Promise<DataRootUpdateResult> {
   if (hasTauriInternals()) {
     return invokeTauriWithAbort<DataRootUpdateResult>("update_data_root", {
-      request: { path, timeoutMs: 120000 },
+      request: { path, adoptExisting, timeoutMs: 120000 },
     });
   }
   return requestJson<DataRootUpdateResult>(`${endpoint}/api/app/settings/data-root`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
+    body: JSON.stringify({ path, adoptExisting }),
     timeoutMs: 120000,
   });
 }

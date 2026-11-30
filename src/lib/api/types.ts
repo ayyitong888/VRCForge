@@ -1376,6 +1376,7 @@ export type AppBootstrap = {
     portableMode: boolean;
     components: Record<string, HealthComponent>;
     deferredDiagnostics?: boolean;
+    dataRootNeedsReview?: boolean;
     projectRoot?: string;
     projects?: ProjectSnapshot;
     state?: ProjectSelectionState;

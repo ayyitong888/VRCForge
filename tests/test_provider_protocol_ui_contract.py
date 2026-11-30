@@ -8,7 +8,6 @@ def test_provider_ui_separates_auto_negotiation_from_real_models() -> None:
     hook = Path("src/hooks/use-provider-settings.ts").read_text(encoding="utf-8")
     api = Path("src/lib/api/app.ts").read_text(encoding="utf-8")
 
-    assert "onProtocolAutoNegotiationChange(event.target.checked)" in settings
     assert 'id: "deepseek-auto"' not in settings
     assert "protocolAutoNegotiationHint" in settings
     assert "deepseekAutoRoute" not in settings

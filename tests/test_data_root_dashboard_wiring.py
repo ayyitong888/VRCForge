@@ -35,6 +35,23 @@ def isolate_program_files(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
 
 
+def isolate_desktop_data_root(monkeypatch, tmp_path: Path) -> Path:
+    current = tmp_path / "user-data"
+    isolate_program_files(monkeypatch, tmp_path)
+    for name in ("VRCFORGE_DATA_DIR", "VRCFORGE_LOG_DIR", "VRCFORGE_ARTIFACTS_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(current))
+    monkeypatch.setenv("VRCFORGE_CONFIG_DIR", str(current / "config"))
+    monkeypatch.setenv("VRCFORGE_TAURI_PID", "123")
+    monkeypatch.setattr(runtime_paths, "USER_DATA_DIR", current)
+    monkeypatch.setattr(runtime_paths, "CONFIG_DIR", current / "config")
+    monkeypatch.setattr(runtime_paths, "ROOT_DIR", tmp_path / "install")
+    monkeypatch.setattr(runtime_paths, "DATA_DIR", current)
+    monkeypatch.setattr(runtime_paths, "DATA_ROOT_STARTUP_ERROR", "")
+    monkeypatch.setattr(runtime_paths, "_read_registry_data_dir", lambda: None)
+    return current
+
+
 # ---------------------------------------------------------------------------
 # LOG_DIR / ARTIFACTS_DIR follow VRCFORGE_DATA_DIR
 # ---------------------------------------------------------------------------
@@ -187,11 +204,7 @@ def post_data_root(client, path_value: str):
 
 def test_post_rejects_program_files_target(tmp_path: Path, monkeypatch) -> None:
     pf = tmp_path / "Program Files"
-    isolate_program_files(monkeypatch, tmp_path)
-    monkeypatch.setattr(runtime_paths, "DATA_DIR", tmp_path / "current")
-    monkeypatch.setattr(runtime_paths, "default_user_data_root", lambda: tmp_path / "legacy")
-    registry_writes: list[str] = []
-    monkeypatch.setattr(runtime_paths, "write_registry_data_dir", registry_writes.append)
+    current = isolate_desktop_data_root(monkeypatch, tmp_path)
 
     with TestClient(dashboard_server.app) as client:
         response = post_data_root(client, str(pf / "VRCForgeData"))
@@ -201,7 +214,7 @@ def test_post_rejects_program_files_target(tmp_path: Path, monkeypatch) -> None:
         "ok": False,
         "errors": ["data root must not be under Program Files"],
     }
-    assert registry_writes == []
+    assert not (current / "config" / "data-root.json").exists()
 
 
 def test_post_rejects_relative_and_empty_paths(tmp_path: Path, monkeypatch) -> None:
@@ -219,17 +232,23 @@ def test_post_rejects_relative_and_empty_paths(tmp_path: Path, monkeypatch) -> N
     assert empty.json() == {"ok": False, "errors": ["data root path is required"]}
 
 
-def test_post_accepts_valid_path_migrates_and_writes_registry(
+def test_desktop_post_stages_switch_and_restart_consumes_the_saved_root(
     tmp_path: Path, monkeypatch
 ) -> None:
-    current = tmp_path / "current"
+    current = isolate_desktop_data_root(monkeypatch, tmp_path)
     target = tmp_path / "target-data"
     build_legacy_root(current)
-    isolate_program_files(monkeypatch, tmp_path)
-    monkeypatch.setattr(runtime_paths, "DATA_DIR", current)
-    monkeypatch.setattr(runtime_paths, "default_user_data_root", lambda: tmp_path / "legacy")
-    registry_writes: list[str] = []
-    monkeypatch.setattr(runtime_paths, "write_registry_data_dir", registry_writes.append)
+    (tmp_path / "install" / "dashboard").mkdir(parents=True)
+    archive = current / "artifacts" / "dashboard" / "agent_gateway" / "checkpoint-archives" / "local-state" / "ckpt_fixture.zip"
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(b"published checkpoint archive")
+    user_roles = current / "sub-agents" / "roles"
+    user_roles.mkdir(parents=True)
+    (user_roles / "owner-custom-role.json").write_text(json.dumps({
+        "id": "owner_custom_role", "title": "Owner custom role",
+        "description": "Local role fixture", "handler": "llm_readonly",
+        "systemPrompt": "Read the fixture.",
+    }), encoding="utf-8")
 
     with TestClient(dashboard_server.app) as client:
         response = post_data_root(client, str(target))
@@ -238,40 +257,108 @@ def test_post_accepts_valid_path_migrates_and_writes_registry(
     payload = response.json()
     assert payload["ok"] is True
     assert payload["errors"] == []
-    assert set(payload["migrated"]) == set(data_root_migration.LEGACY_RUNTIME_ITEMS)
-    assert registry_writes == [str(target)]
-    for name in data_root_migration.LEGACY_RUNTIME_ITEMS:
+    assert payload["dataRoot"]["path"] == str(current)
+    assert payload["dataRoot"]["pendingPath"] == str(target)
+    assert not target.exists()
+    assert runtime_paths.saved_data_root() == (current, target)
+
+    # Launch a fresh backend with the same environment as the desktop shell.
+    launch = subprocess.run(
+        [sys.executable, "-c",
+         "import json, sys, dashboard_server as s; "
+         "copied = s.AGENT_GATEWAY.checkpoint_recovery._resolve_checkpoint_archive_path("
+         "{'id':'ckpt_fixture','strategy':'local_state_archive','archivePath':sys.argv[1]}, 'local_state_archive'); "
+         "print('PROBE_RESULT:' + json.dumps([str(s.runtime_paths.DATA_DIR), str(s.LOG_DIR), "
+         "str(s.ARTIFACTS_DIR), str(s.PROJECT_SNAPSHOT_SELECTION.cache_path), str(s.PROJECT_MEMORY_INDEX_DIR), str(copied)]))",
+         str(archive)],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
+        env=os.environ | {
+            "VRCFORGE_APP_DIR": str(tmp_path / "install"),
+            "VRCFORGE_CONFIG_PATH": str(current / "config" / "config.json"),
+            "VRCFORGE_SETTINGS_PATH": str(current / "config" / "settings.json"),
+        },
+    )
+    assert launch.returncode == 0, launch.stderr
+    result_line = next(line for line in launch.stdout.splitlines() if line.startswith("PROBE_RESULT:"))
+    assert list(map(Path, json.loads(result_line.removeprefix("PROBE_RESULT:")))) == [
+        target, target / "logs", target / "artifacts", target / "project-cache.json", target / "project-indexes",
+        target / archive.relative_to(current),
+    ]
+    for name in data_root_migration.RUNTIME_DATA_ITEMS:
         assert (target / name).exists()
-        assert not (current / name).exists()
-    assert (target / data_root_migration.MARKER_NAME).exists()
-    # The running process keeps the old DATA_DIR; the registry pointer only
-    # takes effect after a restart.
+        assert (current / name).exists()
+    assert runtime_paths.saved_data_root() == (target, None)
     assert runtime_paths.DATA_DIR == current
 
 
-def test_post_migration_failure_returns_contract_error_without_registry_write(
-    tmp_path: Path, monkeypatch
-) -> None:
-    current = tmp_path / "current"
-    current.mkdir()
-    target = tmp_path / "target-data"
-    isolate_program_files(monkeypatch, tmp_path)
-    monkeypatch.setattr(runtime_paths, "DATA_DIR", current)
-    monkeypatch.setattr(runtime_paths, "default_user_data_root", lambda: tmp_path / "legacy")
-    registry_writes: list[str] = []
-    monkeypatch.setattr(runtime_paths, "write_registry_data_dir", registry_writes.append)
+def test_legacy_portable_default_with_data_is_detected_without_registry_setting(tmp_path, monkeypatch):
+    current = isolate_desktop_data_root(monkeypatch, tmp_path)
+    target = tmp_path / "install" / "data"
+    build_legacy_root(target)
+    (target / data_root_migration.MARKER_NAME).write_text(
+        json.dumps({"schema": data_root_migration.MARKER_SCHEMA, "migratedFrom": str(current)}),
+        encoding="utf-8",
+    )
+    assert runtime_paths.data_root_split()["targetPath"] == str(target)
+    assert runtime_paths.resolve_data_dir() == current
+    assert (target / "artifacts" / "keep.json").is_file()
 
-    def boom(old_root, new_dir, **kwargs) -> dict:
-        raise OSError("move failed")
 
-    monkeypatch.setattr(data_root_migration, "migrate_legacy_runtime_data", boom)
+def test_legacy_split_is_reviewed_and_adopted_without_writing_either_directory(tmp_path, monkeypatch):
+    current = isolate_desktop_data_root(monkeypatch, tmp_path)
+    target = tmp_path / "legacy-target"
+    build_legacy_root(current)
+    build_legacy_root(target)
+    marker = {"schema": data_root_migration.MARKER_SCHEMA, "migratedFrom": str(current)}
+    (target / data_root_migration.MARKER_NAME).write_text(json.dumps(marker), encoding="utf-8")
+    (target / "logs" / "keep.log").write_text("target copy", encoding="utf-8")
+    monkeypatch.setattr(runtime_paths, "_read_registry_data_dir", lambda: str(target))
 
     with TestClient(dashboard_server.app) as client:
-        response = post_data_root(client, str(target))
+        status = client.get("/api/app/settings/data-root").json()
+        assert status["path"] == str(current)
+        assert status["split"]["targetPath"] == str(target)
+        assert "logs" in status["split"]["conflicts"]
+        assert not post_data_root(client, str(target)).json()["ok"]
+        assert not client.post("/api/app/settings/data-root", json={
+            "path": str(tmp_path / "another"), "adoptExisting": True,
+        }).json()["ok"]
+        adopted = client.post("/api/app/settings/data-root", json={
+            "path": str(target), "adoptExisting": True,
+        }).json()
 
-    assert response.status_code == 200
-    assert response.json() == {"ok": False, "errors": ["data root migration failed"]}
-    assert registry_writes == []
+    assert adopted["ok"] and adopted["dataRoot"]["path"] == str(current)
+    assert adopted["dataRoot"]["pendingPath"] == str(target)
+    assert runtime_paths.resolve_data_dir() == target
+    assert (current / "logs" / "keep.log").read_text(encoding="utf-8") == "log"
+    assert (target / "logs" / "keep.log").read_text(encoding="utf-8") == "target copy"
+
+
+def test_failed_startup_copy_keeps_active_profile_and_reports_target_conflicts(tmp_path, monkeypatch):
+    current = isolate_desktop_data_root(monkeypatch, tmp_path)
+    target = tmp_path / "future"
+    build_legacy_root(current)
+    runtime_paths.store_data_root(current, target)
+    (target / "logs").mkdir(parents=True)
+    (target / "logs" / "keep.log").write_text("already present", encoding="utf-8")
+    runtime_paths.activate_pending_data_root()
+
+    status = dashboard_server.read_agentic_app_data_root()
+    assert status["path"] == str(current)
+    assert status["startupError"] == "logs"
+    assert status["split"]["conflicts"] == ["logs"]
+    assert (current / "logs" / "keep.log").read_text(encoding="utf-8") == "log"
+    assert (target / "logs" / "keep.log").read_text(encoding="utf-8") == "already present"
+    assert not (target / "artifacts").exists()
+
+
+def test_environment_override_does_not_allow_a_silently_ignored_save(tmp_path, monkeypatch):
+    current = isolate_desktop_data_root(monkeypatch, tmp_path)
+    monkeypatch.setenv("VRCFORGE_DATA_DIR", str(current))
+    with TestClient(dashboard_server.app) as client:
+        response = post_data_root(client, str(tmp_path / "new"))
+    assert response.json() == {"ok": False, "errors": ["data root is managed by the startup environment"]}
+    assert runtime_paths.saved_data_root() == (None, None)
 
 
 # ---------------------------------------------------------------------------

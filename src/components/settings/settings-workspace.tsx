@@ -27,13 +27,13 @@ import { hasSavedProviderKey } from "../../lib/provider-key-state";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { BackgroundGoalSettings } from "./background-goal-settings";
 import { CheckpointStoragePanel } from "./checkpoint-storage-panel";
 import { DeveloperOptionsControl } from "./developer-options-control";
 import { DiagnosticIdentityMap, DiagnosticsSettingsPanel } from "./diagnostics-settings-panel";
 import { ExternalAgentConnectorsPanel } from "./external-agent-connectors-panel";
+import { InputPredictionModelSetting } from "./input-prediction-model-setting";
 import { MemoryReviewSettings } from "./memory-review-settings";
 import { ProviderSetup, VisionProfileSetup } from "./provider-settings";
 import { ThemeCustomizationPanel } from "./theme-customization-panel";
@@ -74,7 +74,7 @@ type SettingsWorkspaceProps = {
   onInputPredictionReasoningChange: (effort: string) => void;
   inputPredictionProvider?: string;
   inputPredictionModelOptions: ProviderModelInfo[];
-  onInputPredictionModelChange: (model: string) => void;
+  onSaveInputPredictionModel: (model: string) => void;
   runningEnterAction: RunningEnterAction;
   onRunningEnterActionChange: (action: RunningEnterAction) => void;
   themeCustomization: ThemeCustomization;
@@ -84,6 +84,7 @@ type SettingsWorkspaceProps = {
   apiBaseUrl: string;
   apiModel: string;
   apiType: ProviderApiType;
+  savedResolvedApiType?: Exclude<ProviderApiType, "auto">;
   apiContextWindow: string;
   selectedModelCapabilities?: readonly string[];
   selectedModelCapabilitySource?: string;
@@ -161,7 +162,7 @@ type SettingsWorkspaceProps = {
   onRelocateCheckpointArchives: (directory: string) => void;
   onLoadConnectors: () => void;
   onUpdateGatewaySettings: (settings: { enabled?: boolean; revokeToken?: boolean }) => void;
-  onRunConnectorAction: (client: ExternalAgentConnectorClient, action: "install" | "uninstall", configPath?: string) => void;
+  onRunConnectorAction: (client: ExternalAgentConnectorClient, action: "install" | "uninstall") => void;
   onCopyConnectorText: (text: string, label: string) => void;
   onAgentNotesChange: (value: string) => void;
   onSaveNotes: (event: FormEvent) => void;
@@ -193,7 +194,7 @@ export function SettingsWorkspace({
   onInputPredictionReasoningChange,
   inputPredictionProvider,
   inputPredictionModelOptions = [],
-  onInputPredictionModelChange,
+  onSaveInputPredictionModel,
   runningEnterAction,
   onRunningEnterActionChange,
   themeCustomization,
@@ -203,6 +204,7 @@ export function SettingsWorkspace({
   apiBaseUrl,
   apiModel,
   apiType,
+  savedResolvedApiType,
   apiContextWindow,
   selectedModelCapabilities,
   selectedModelCapabilitySource,
@@ -528,6 +530,8 @@ export function SettingsWorkspace({
             {EXECUTION_MODES.map((mode) => {
               const modeVisual = permissionVisualState(undefined, mode.value);
               const selected = (permission?.executionMode || "approval") === mode.value;
+              const showFullPermissionHistory = mode.value === "roslyn_full_auto" && !selected
+                && permission?.roslynFullAutoEverEnabled === true;
               const titleColorClass = mode.value === "approval"
                 ? (selected ? "text-primary" : "text-foreground")
                 : modeVisual.textClass;
@@ -549,14 +553,17 @@ export function SettingsWorkspace({
                         {t("settings.highRisk")}
                       </Badge>
                     ) : null}
-                    {mode.value === "roslyn_full_auto" && !selected && (permission?.roslynFullAutoEverEnabled || permission?.roslynRiskAcknowledged) ? (
-                      <Badge tone="muted" className="shrink-0">
+                    {showFullPermissionHistory ? (
+                      <Badge tone="warn" className="shrink-0">
                         {t("settings.everEnabled")}
                       </Badge>
                     ) : null}
                     {selected ? <Check className={cn("ml-auto h-4 w-4 shrink-0", titleColorClass)} /> : null}
                   </div>
                   <div className="text-xs text-muted-foreground">{t(mode.descriptionKey)}</div>
+                  {showFullPermissionHistory ? (
+                    <div className="text-xs text-warning">{t("settings.fullPermissionHistoryNotice")}</div>
+                  ) : null}
                 </button>
               );
             })}
@@ -621,6 +628,7 @@ export function SettingsWorkspace({
                   baseUrl={apiBaseUrl}
                   model={apiModel}
                   apiType={apiType}
+                  savedResolvedApiType={savedResolvedApiType}
                   contextWindow={apiContextWindow}
                   modelCapabilities={selectedModelCapabilities}
                   capabilitySource={selectedModelCapabilitySource}
@@ -696,33 +704,15 @@ export function SettingsWorkspace({
               <p id="settings-input-prediction-model-description" className="mb-4 text-sm text-muted-foreground">
                 {t("settings.inputPredictionModelDesc")}
               </p>
-              <label className="mb-2 block text-sm font-medium" htmlFor="settings-input-prediction-model">{t("provider.model")}</label>
-              {completionModelOptions.length ? (
-                <AppSelect
-                  id="settings-input-prediction-model"
-                  aria-describedby="settings-input-prediction-model-description"
-                  value={inputPredictionModel}
-                  onValueChange={(value) => onInputPredictionModelChange(value)}
-                  className="w-full"
-                  options={[
-                    { value: "", label: t("settings.inputPredictionModelDefault") },
-                    ...(inputPredictionModel && !completionModelOptions.some((model) => model.id === inputPredictionModel) ? [{ value: inputPredictionModel, label: inputPredictionModel }] : []),
-                    ...completionModelOptions.map((model) => ({ value: model.id, label: model.label || model.id })),
-                  ]}
-                />
-              ) : (
-                <Input
-                  spellCheck={false}
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  id="settings-input-prediction-model"
-                  aria-describedby="settings-input-prediction-model-description"
-                  value={inputPredictionModel}
-                  onChange={(event) => onInputPredictionModelChange(event.currentTarget.value)}
-                  placeholder={t("settings.inputPredictionModelDefault")}
-                  className="w-full min-w-0"
-                />
-              )}
+              <InputPredictionModelSetting
+                key={completionReasoningScope}
+                endpoint={endpoint}
+                provider={completionProvider}
+                savedModel={inputPredictionModel}
+                models={completionModelOptions}
+                connected={runtimeConnected}
+                onSave={onSaveInputPredictionModel}
+              />
               <label className="mb-2 mt-4 block text-sm font-medium" htmlFor="settings-input-prediction-reasoning">
                 {t("provider.reasoningEffort")}
               </label>
@@ -842,8 +832,8 @@ export function SettingsWorkspace({
             onRefresh={onLoadConnectors}
             onToggleGateway={(enabled) => onUpdateGatewaySettings({ enabled })}
             onRevoke={() => onUpdateGatewaySettings({ revokeToken: true })}
-            onInstall={(client, configPath) => onRunConnectorAction(client, "install", configPath)}
-            onUninstall={(client, configPath) => onRunConnectorAction(client, "uninstall", configPath)}
+            onInstall={(client) => onRunConnectorAction(client, "install")}
+            onUninstall={(client) => onRunConnectorAction(client, "uninstall")}
             onCopy={onCopyConnectorText}
           />
           <Card as="details" className="p-3" data-settings-panel="telegram">

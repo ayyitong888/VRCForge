@@ -516,3 +516,32 @@ def test_provider_test_saved_key_preserves_requested_responses_transport(
 def test_provider_api_type_rejects_deepseek_auto_model() -> None:
     with pytest.raises(ValueError, match="Select a DeepSeek model explicitly"):
         normalize_provider_api_type("deepseek", "deepseek-auto", "auto")
+
+
+@pytest.mark.parametrize("body,reason", [
+    ({"provider": "", "enabled": True}, "Choose a vision provider"),
+    ({"provider": "deepseek", "model": "deepseek-auto", "enabled": True}, "Select a DeepSeek model explicitly"),
+    ({"provider": "deepseek", "model": "deepseek-auto", "enabled": False}, "Select a DeepSeek model explicitly"),
+])
+def test_vision_save_rejects_missing_provider_or_placeholder_model(tmp_path, monkeypatch, body, reason):
+    from fastapi.testclient import TestClient
+
+    import dashboard_server
+    from provider_configuration_service import ProviderVisionConfig
+
+    owner = _config_owner(tmp_path / "config.json")
+    prior = ProviderVisionConfig(provider="openai", api_key="fixture-key", model="gpt-4.1-mini", enabled=True)
+    owner.save_vision_config(prior)
+    original = owner.config_path.read_bytes()
+    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
+    monkeypatch.setattr(dashboard_server, "emit_log_async", _ignore_emission)
+    monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", _ignore_emission)
+    response = TestClient(dashboard_server.app).post("/api/config/vision", json=body)
+    assert response.status_code == 400
+    assert reason in response.json()["detail"]["message"]
+    assert owner.current_vision_config() == prior
+    assert owner.config_path.read_bytes() == original
+
+
+async def _ignore_emission(*_args, **_kwargs):
+    return None

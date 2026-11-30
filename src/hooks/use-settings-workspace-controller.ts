@@ -16,7 +16,7 @@ import {
   updateExternalAgentGateway,
 } from "../lib/api";
 import type { DiagnosticLogLevel, DiagnosticsStatus, ExternalAgentConnectorClient, ExternalAgentConnectorStatus } from "../lib/api";
-import { formatConnectorActionMessage } from "../lib/connector-ui";
+import { formatConnectorActionMessage, readGenericMcpConfigPath } from "../lib/connector-ui";
 import { markdownSmokeAgentNotes } from "../lib/markdown-smoke";
 
 type GatewaySettingsRequest = {
@@ -26,16 +26,6 @@ type GatewaySettingsRequest = {
   deleteCheckpointArchiveIds?: string[];
   checkpointArchiveDirectory?: string;
 };
-
-const GENERIC_CONFIG_PATH_STORAGE_KEY = "vrcforge.genericMcpConfigPath";
-
-function readStoredGenericConfigPath(): string {
-  try {
-    return window.localStorage.getItem(GENERIC_CONFIG_PATH_STORAGE_KEY)?.trim() || "";
-  } catch {
-    return "";
-  }
-}
 
 type UseSettingsWorkspaceControllerParams = {
   endpoint: string;
@@ -280,7 +270,7 @@ export function useSettingsWorkspaceController({
       const payload = await fetchExternalAgentConnectors(
         targetEndpoint,
         activeProjectPath || undefined,
-        readStoredGenericConfigPath() || undefined,
+        readGenericMcpConfigPath().trim() || undefined,
       );
       if (requestSequence === connectorsRequestSequenceRef.current) {
         setConnectorStatus(payload);
@@ -395,7 +385,9 @@ export function useSettingsWorkspaceController({
     await updateGatewaySettings({ checkpointArchiveDirectory: trimmed });
   }
 
-  async function runConnectorAction(client: ExternalAgentConnectorClient, action: "install" | "uninstall", configPath?: string) {
+  async function runConnectorAction(client: ExternalAgentConnectorClient, action: "install" | "uninstall") {
+    const configPath = client === "generic" ? readGenericMcpConfigPath().trim() : undefined;
+    if (client === "generic" && !configPath) return;
     setLoadingConnectors(true);
     setConnectorMessage("");
     setError("");
@@ -408,7 +400,7 @@ export function useSettingsWorkspaceController({
         }
         targetEndpoint = readyEndpoint;
       }
-      const request = { client, projectPath: activeProjectPath || undefined, configPath: configPath?.trim() || undefined };
+      const request = { client, projectPath: activeProjectPath || undefined, configPath };
       const payload =
         action === "install"
           ? await installExternalAgentConnector(targetEndpoint, request)

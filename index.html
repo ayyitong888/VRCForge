@@ -40,12 +40,17 @@
           const saturation = delta ? 100 * delta / (1 - Math.abs(2 * lightness - 1)) : 0;
           const surfaceSaturation = saturation < 3 ? 0 : Math.min(50, Math.max(10, saturation));
           const muted = surfaceSaturation ? Math.max(8, surfaceSaturation * 0.55) : 0;
+          const surfaceLightness = (100 * lightness).toFixed(1) + "%";
           root.dataset.vrcforgePalette = "custom";
           root.dataset.vrcforgeCustomSurfaces = "active";
           root.style.setProperty("--vrcforge-custom-surface-h", hue.toFixed(1));
           root.style.setProperty("--vrcforge-custom-surface-s", surfaceSaturation.toFixed(1) + "%");
           root.style.setProperty("--vrcforge-custom-surface-muted-s", muted.toFixed(1) + "%");
-          background = mode === "dark" ? `${hue.toFixed(1)} ${muted.toFixed(1)}% 9%` : `${hue.toFixed(1)} ${surfaceSaturation.toFixed(1)}% 98%`;
+          root.style.setProperty("--vrcforge-custom-surface-l", surfaceLightness);
+          // Match the custom theme's background before its stylesheet is loaded.
+          background = mode === "dark"
+            ? `${hue.toFixed(1)} ${muted.toFixed(1)}% calc(5% + ${surfaceLightness} * 0.09)`
+            : `${hue.toFixed(1)} ${surfaceSaturation.toFixed(1)}% calc(84% + ${surfaceLightness} * 0.14)`;
         }
         root.style.setProperty("--startup-background", background);
       })();

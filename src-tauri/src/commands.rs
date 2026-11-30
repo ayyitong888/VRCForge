@@ -966,6 +966,21 @@ pub async fn generate_chat_input_prediction(
 }
 
 #[tauri::command]
+pub async fn validate_chat_input_prediction_model(
+    request: DesktopJsonBodyRequest,
+) -> Result<serde_json::Value, BackendJsonErrorEnvelope> {
+    blocking_backend_json_request_with_error_envelope(move || {
+        backend_json_request_with_error_envelope(
+            "POST",
+            "/api/app/chat/input-prediction/validate".to_string(),
+            Some(request.body),
+            request.timeout_ms.or(Some(5_000)),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn cancel_chat_input_prediction(
     request: DesktopJsonBodyRequest,
 ) -> Result<serde_json::Value, String> {
@@ -4235,11 +4250,20 @@ pub fn open_local_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_logs_folder() -> Result<(), String> {
-    let user_data =
-        user_data_dir().map_err(|_| "Unable to resolve the logs folder.".to_string())?;
-    let folder = resolve_logs_folder(&user_data)?;
-    open_folder_in_shell(folder).map_err(|_| "Unable to open the logs folder.".to_string())
+pub async fn open_logs_folder() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let active = backend_json_request(
+            "GET", "/api/app/settings/data-root".to_string(), None, Some(5_000),
+        );
+        let folder = match active {
+            Ok(payload) => resolve_logs_folder(&payload)?,
+            Err(_) => {
+                let profile = user_data_dir().map_err(|_| "Unable to resolve the logs folder.".to_string())?;
+                resolve_startup_logs_folder(&profile)?
+            }
+        };
+        open_folder_in_shell(folder).map_err(|_| "Unable to open the logs folder.".to_string())
+    }).await.map_err(|_| "Unable to open the logs folder.".to_string())?
 }
 
 #[tauri::command]
@@ -4274,17 +4298,29 @@ pub(crate) fn open_folder_in_shell(folder: PathBuf) -> Result<(), String> {
     }
 }
 
-pub(crate) fn resolve_logs_folder(user_data: &Path) -> Result<PathBuf, String> {
+pub(crate) fn resolve_logs_folder(data_root_status: &serde_json::Value) -> Result<PathBuf, String> {
     const ERROR: &str = "Unable to prepare the logs folder.";
 
-    let logs = user_data.join("logs");
+    let logs = data_root_status.get("logPath").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ERROR.to_string())?;
+    validate_local_folder_to_open(logs).map_err(|_| ERROR.to_string())
+}
+
+pub(crate) fn resolve_startup_logs_folder(profile: &Path) -> Result<PathBuf, String> {
+    const ERROR: &str = "Unable to prepare the logs folder.";
+    let setting = fs::read_to_string(profile.join("config").join("data-root.json")).ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let saved = setting.as_ref().and_then(|value| value.get("path")).and_then(serde_json::Value::as_str)
+        .map(PathBuf::from).filter(|path| path.is_absolute());
+    let root = saved.as_deref().unwrap_or(profile);
+    let logs = root.join("logs");
     fs::create_dir_all(&logs).map_err(|_| ERROR.to_string())?;
-    let user_data = fs::canonicalize(user_data).map_err(|_| ERROR.to_string())?;
-    let logs = fs::canonicalize(logs).map_err(|_| ERROR.to_string())?;
-    if !logs.is_dir() || !logs.starts_with(&user_data) {
+    let canonical_root = fs::canonicalize(root).map_err(|_| ERROR.to_string())?;
+    let canonical_logs = fs::canonicalize(logs).map_err(|_| ERROR.to_string())?;
+    if !canonical_logs.is_dir() || !canonical_logs.starts_with(canonical_root) {
         return Err(ERROR.to_string());
     }
-    Ok(logs)
+    Ok(canonical_logs)
 }
 
 pub(crate) fn validate_local_folder_to_open(path: &str) -> Result<PathBuf, String> {
@@ -4387,6 +4423,8 @@ pub(crate) struct DesktopChatIdRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopDataRootUpdateRequest {
     path: String,
+    #[serde(default)]
+    adopt_existing: bool,
     timeout_ms: Option<u64>,
 }
 
@@ -4435,7 +4473,7 @@ pub async fn update_data_root(
         backend_json_request(
             "POST",
             "/api/app/settings/data-root".to_string(),
-            Some(serde_json::json!({ "path": request.path })),
+            Some(serde_json::json!({ "path": request.path, "adoptExisting": request.adopt_existing })),
             request.timeout_ms.or(Some(120_000)),
         )
         .map(sanitize_webview_response)

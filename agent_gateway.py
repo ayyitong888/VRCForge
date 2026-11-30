@@ -444,6 +444,7 @@ class AgentGatewayConfig:
     approval_timeout_seconds: int = 600
     execution_mode: str = "approval"
     roslyn_risk_acknowledged: bool = False
+    roslyn_full_auto_ever_enabled: bool = False
     developer_options_enabled: bool = False
     developer_options_ever_enabled: bool = False
     computer_use_enabled: bool = False
@@ -2695,6 +2696,12 @@ class AgentGateway:
                 raw["approval_token"] = secrets.token_urlsafe(32)
                 changed = True
 
+            execution_mode = normalize_execution_mode(raw.get("execution_mode"))
+            risk_acknowledged = bool(raw.get("roslyn_risk_acknowledged", False))
+            # Current mode and legacy acknowledgement are evidence of prior use.
+            full_permission_history = (
+                bool(raw.get("roslyn_full_auto_ever_enabled")) or execution_mode == "roslyn_full_auto" or risk_acknowledged
+            )
             defaults = {
                 "enabled": False,
                 "require_token": True,
@@ -2702,6 +2709,7 @@ class AgentGateway:
                 "approval_timeout_seconds": 600,
                 "execution_mode": "approval",
                 "roslyn_risk_acknowledged": False,
+                "roslyn_full_auto_ever_enabled": full_permission_history,
                 "developer_options_enabled": False,
                 "developer_options_ever_enabled": False,
                 "computer_use_enabled": False,
@@ -2728,8 +2736,9 @@ class AgentGateway:
                 token_rotated_at=str(raw.get("token_rotated_at") or ""),
                 allow_roslyn_advanced=bool(raw.get("allow_roslyn_advanced", False)),
                 approval_timeout_seconds=int(raw.get("approval_timeout_seconds", 600)),
-                execution_mode=normalize_execution_mode(raw.get("execution_mode")),
-                roslyn_risk_acknowledged=bool(raw.get("roslyn_risk_acknowledged", False)),
+                execution_mode=execution_mode,
+                roslyn_risk_acknowledged=risk_acknowledged,
+                roslyn_full_auto_ever_enabled=full_permission_history,
                 developer_options_enabled=bool(raw.get("developer_options_enabled", False)),
                 developer_options_ever_enabled=bool(raw.get("developer_options_ever_enabled", False)),
                 computer_use_enabled=bool(raw.get("computer_use_enabled", False)),
@@ -2775,6 +2784,7 @@ class AgentGateway:
                 "approval_timeout_seconds": int(config.approval_timeout_seconds),
                 "execution_mode": normalize_execution_mode(config.execution_mode),
                 "roslyn_risk_acknowledged": bool(config.roslyn_risk_acknowledged),
+                "roslyn_full_auto_ever_enabled": bool(config.roslyn_full_auto_ever_enabled),
                 "developer_options_enabled": bool(config.developer_options_enabled),
                 "developer_options_ever_enabled": bool(config.developer_options_ever_enabled),
                 "computer_use_enabled": bool(config.computer_use_enabled),
@@ -11047,7 +11057,7 @@ class AgentGateway:
             "computerUseEverEnabled": bool(config.computer_use_ever_enabled),
             "computerUseApps": list(config.computer_use_apps),
             "backgroundGoalNotificationsEnabled": bool(config.background_goal_notifications_enabled),
-            "roslynFullAutoEverEnabled": bool(config.roslyn_risk_acknowledged),
+            "roslynFullAutoEverEnabled": bool(config.roslyn_full_auto_ever_enabled),
             "maxAgenticTurns": freeze_agent_budget_policy(config.agent_budget_policy).max_model_turns,
         }
 

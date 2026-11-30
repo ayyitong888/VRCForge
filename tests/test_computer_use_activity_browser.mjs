@@ -25,9 +25,9 @@ const bundle = await build({
         root.dataset.theme = theme;
         root.classList.toggle("dark", theme === "dark");
       }, [theme]);
-      window.setTheme = (theme, palette) => flushSync(() => {
+      window.setTheme = (theme, palette, surfaceColor = "#b48769") => flushSync(() => {
         setTheme(theme);
-        updateThemeCustomization({ palette, accentColor: "#14b8a6", surfaceColor: "#b48769" });
+        updateThemeCustomization({ palette, accentColor: "#14b8a6", surfaceColor });
       });
       window.setActivity = (status, extra = {}) => {
         setAction({ actionId: "fixture", action: "computer_use", status, ...extra });
@@ -118,6 +118,13 @@ try {
     assert.equal(new Set([...colors.values()].map(snapshot => snapshot.accent)).size, 7);
     assert.notEqual(colors.get("custom").card, colors.get("default").card);
     assert.notEqual(colors.get("custom").background, colors.get("default").background);
+    const [low, high] = await page.evaluate((mode) => ["#202020", "#e0e0e0"].map(color => {
+      window.setTheme(mode, "custom", color);
+      return window.readAppearance(mode);
+    }), mode);
+    for (const surface of ["background", "card", "border", "mutedSurface"]) {
+      assert.ok(parseInt(low[surface].slice(1), 16) < parseInt(high[surface].slice(1), 16), `${mode}: native ${surface} uses saved lightness`);
+    }
   }
   await show("requested", "starting");
   assert.equal(Math.round((await banner.boundingBox()).height), 40);

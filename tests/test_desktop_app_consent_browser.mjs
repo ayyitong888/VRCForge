@@ -16,8 +16,8 @@ const { outputFiles } = await build({
     window.showConsent = () => root.render(<ComputerUseActivitySurface theme="light"
       actions={[{action: "computer_use", actionId: "a", status: "claimed", provider: "embedded-ctypes-win32", appConsent: "Fixture A"}]}
       cancellingActionIds={[]} onChooseApp={(...args) => window.answer = args} onCancel={() => window.stopped = true} />);
-    window.showPermissions = () => root.render(<SettingsWorkspace activeSection="permissions" developerOptionsEnabled={false}
-      visionProvider="" apiProvider="" inputPredictionModelOptions={[]} computerUseApps={["Fixture A"]}
+    window.showPermissions = (permission) => root.render(<SettingsWorkspace activeSection="permissions" developerOptionsEnabled={false}
+      visionProvider="" apiProvider="" inputPredictionModelOptions={[]} computerUseApps={["Fixture A"]} permission={permission}
       onRemoveDesktopApp={app => window.revoked = app} />);
   ` },
   bundle: true, write: false, platform: "browser", jsx: "automatic",
@@ -36,7 +36,16 @@ try {
   await page.evaluate(() => window.showPermissions());
   await page.getByRole("button", {name: "Remove access", exact: true}).click({ timeout: 4000 });
   assert.equal(await page.evaluate(() => window.revoked), "Fixture A");
-  console.log("Passed three consent choices and revocation with Developer Options off.");
+  assert.equal(await page.getByText("Enabled before", {exact:true}).count(), 0);
+  await page.evaluate(() => window.showPermissions({executionMode:"approval",roslynFullAutoEverEnabled:true,roslynRiskAcknowledged:false}));
+  const formerFull = page.getByText("Enabled before", {exact:true});
+  await formerFull.waitFor();
+  assert.match(await formerFull.getAttribute("class"), /text-warning/);
+  assert.ok(await page.getByText("The current permission mode controls approvals.", {exact:true}).isVisible());
+  await page.evaluate(() => window.showPermissions({executionMode:"roslyn_full_auto",roslynFullAutoEverEnabled:true,roslynRiskAcknowledged:false}));
+  await formerFull.waitFor({state:"hidden"});
+  assert.ok(await page.getByText("High Risk", {exact:true}).isVisible());
+  console.log("Passed consent, revocation, and the former full-permission safety notice.");
 } finally {
   await browser.close();
 }

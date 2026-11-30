@@ -19,6 +19,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
+from provider_protocol_negotiation import require_explicit_provider_model
+
 
 class ReentrantLockPort(Protocol):
     def __enter__(self) -> object: ...
@@ -357,6 +359,8 @@ class ProviderConfigurationService:
         try:
             provider = self._policy.normalize_provider_name(provider)
             defaults = self._policy.get_provider_defaults(provider)
+            model = str(vision_section.get("model") or "").strip()
+            require_explicit_provider_model(provider, model)
             return ProviderVisionConfig(
                 provider=provider,
                 api_key=str(vision_section.get("api_key") or "").strip(),
@@ -365,7 +369,7 @@ class ProviderConfigurationService:
                     provider,
                     defaults["base_url"],
                 ),
-                model=str(vision_section.get("model") or "").strip(),
+                model=model,
                 # An existing vision profile must be explicitly enabled before
                 # it can receive image bytes; omitted legacy fields stay off.
                 enabled=bool(vision_section.get("enabled", False)),
@@ -434,8 +438,14 @@ class ProviderConfigurationService:
     ) -> ProviderVisionConfig:
         provider = str(request.provider or "").strip()
         if not provider:
+            if request.enabled:
+                raise ValueError("Choose a vision provider before enabling the vision profile.")
             return ProviderVisionConfig()
         provider = self._policy.normalize_provider_name(provider)
+        model = str(request.model or "").strip()
+        require_explicit_provider_model(provider, model)
+        if request.enabled and not model:
+            raise ValueError("Choose a model before enabling the vision profile.")
         defaults = self._policy.get_provider_defaults(provider)
         return ProviderVisionConfig(
             provider=provider,
@@ -445,7 +455,7 @@ class ProviderConfigurationService:
                 provider,
                 defaults["base_url"],
             ),
-            model=str(request.model or "").strip(),
+            model=model,
             enabled=bool(request.enabled),
         )
 
@@ -650,6 +660,10 @@ class ProviderConfigurationService:
         """Persist both sections, then publish both in-memory values."""
 
         with self._lock:
+            if api_config is not None:
+                require_explicit_provider_model(api_config.provider, api_config.model)
+            if vision_config is not None:
+                require_explicit_provider_model(vision_config.provider, vision_config.model)
             document = self._load_config_document_locked()
             committed_api = self._api_config or self._load_initial_api_config_locked()
             committed_vision = self._vision_config or self._load_initial_vision_config_locked()

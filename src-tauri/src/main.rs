@@ -319,6 +319,7 @@ fn main() {
             fetch_chats,
             generate_chat_title,
             generate_chat_input_prediction,
+            validate_chat_input_prediction_model,
             cancel_chat_input_prediction,
             fetch_data_root,
             fetch_diagnostics,
@@ -522,7 +523,7 @@ mod tests {
         developer_options_challenge_path, diagnostics_update_body, extract_challenge_signature,
         force_child_exit, hmac_sha256_hex, percent_encode_query_component, prepare_app_quit,
         prepare_runtime_files, provider_config_body,
-        resolve_logs_folder, runtime_session_busy_error, runtime_session_probe_error,
+        resolve_logs_folder, resolve_startup_logs_folder, runtime_session_busy_error, runtime_session_probe_error,
         runtime_session_verification_error, sanitize_backend_event, sanitize_text_for_webview,
         sanitize_webview_response, send_backend_graceful_shutdown_request_to,
         stop_managed_backend_child, tauri_ipc_bridge_proof, try_ensure_agent_notes_file,
@@ -1307,14 +1308,14 @@ mod tests {
     #[test]
     fn logs_folder_resolution_is_internal_and_does_not_launch_shell() {
         let base = test_dir("logs-folder-resolution");
-        let user_data = base.join("nested").join("user-data");
+        let logs = base.join("custom-data").join("logs");
+        fs::create_dir_all(&logs).expect("fixture log folder should exist");
 
-        let resolved = resolve_logs_folder(&user_data)
-            .expect("logs folder should be created below the user data root");
+        let resolved = resolve_logs_folder(&serde_json::json!({"logPath": logs}))
+            .expect("use the active log folder returned by the backend");
 
         assert!(resolved.is_dir());
-        assert_eq!(resolved, user_data.join("logs").canonicalize().unwrap());
-        assert!(resolved.starts_with(user_data.canonicalize().unwrap()));
+        assert_eq!(resolved, logs.canonicalize().unwrap());
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1326,11 +1327,27 @@ mod tests {
         fs::write(user_data.join("logs"), "not a directory")
             .expect("logs path conflict should be created");
 
-        let error = resolve_logs_folder(&user_data)
+        let error = resolve_logs_folder(&serde_json::json!({"logPath": user_data.join("logs")}))
             .expect_err("a file at the logs path must block folder resolution");
 
         assert_eq!(error, "Unable to prepare the logs folder.");
         assert!(!error.contains(&base.display().to_string()));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn logs_folder_resolution_offline_reads_active_root_not_pending_target() {
+        let base = test_dir("startup-logs-folder");
+        let profile = base.join("profile");
+        let active = base.join("active");
+        let pending = base.join("pending");
+        fs::create_dir_all(profile.join("config")).unwrap();
+        fs::write(
+            profile.join("config").join("data-root.json"),
+            serde_json::json!({"path": active, "pendingPath": pending}).to_string(),
+        ).unwrap();
+        assert_eq!(resolve_startup_logs_folder(&profile).unwrap(), active.join("logs").canonicalize().unwrap());
+        assert!(!pending.exists());
         let _ = fs::remove_dir_all(base);
     }
 }

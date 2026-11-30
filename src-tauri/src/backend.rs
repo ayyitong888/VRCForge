@@ -1384,8 +1384,6 @@ pub(crate) fn start_backend_in_background(
         .env("VRCFORGE_APP_DIR", &root)
         .env("VRCFORGE_USER_DATA_DIR", &user_data)
         .env("VRCFORGE_CONFIG_DIR", user_data.join("config"))
-        .env("VRCFORGE_LOG_DIR", user_data.join("logs"))
-        .env("VRCFORGE_ARTIFACTS_DIR", user_data.join("artifacts"))
         .env("VRCFORGE_DASHBOARD_DIR", root.join("dashboard"))
         .env("VRCFORGE_DESKTOP_VERSION", env!("CARGO_PKG_VERSION"))
         .env(

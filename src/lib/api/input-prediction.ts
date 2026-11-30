@@ -8,6 +8,22 @@ export type InputPredictionContext = {
   reasoning_effort?: string;
 };
 
+export async function validateInputPredictionModel(
+  endpoint: string, provider: string, model: string, signal: AbortSignal,
+): Promise<{ model: string }> {
+  const body = { provider, model };
+  if (hasTauriInternals()) {
+    return invokeTauriWithAbort("validate_chat_input_prediction_model", { request: { body } }, signal);
+  }
+  return requestJson(`${endpoint}/api/app/chat/input-prediction/validate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+    timeoutMs: 5000,
+  });
+}
+
 export async function requestInputPrediction(endpoint: string, context: InputPredictionContext, signal: AbortSignal) {
   const request_id = crypto.randomUUID();
   const body = { ...context, request_id };

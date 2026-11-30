@@ -21,6 +21,13 @@ DEEPSEEK_FLASH_MODELS = frozenset({DEEPSEEK_FLASH_MODEL, DEEPSEEK_CURRENT_FLASH_
 DEEPSEEK_PRO_MODEL = "deepseek-v4-pro"
 
 
+def require_explicit_provider_model(provider: str, model: str) -> None:
+    if provider.strip().lower() == "deepseek" and model.strip() == DEEPSEEK_AUTO_MODEL:
+        raise ValueError(
+            "Select a DeepSeek model explicitly; automatic selection applies only to the communication protocol."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderProtocolCandidate:
     """One same-provider endpoint candidate, ordered by preference."""
@@ -46,10 +53,7 @@ def provider_protocol_candidates(
     model_id = str(model).strip()
     requested = str(requested_api_type or "auto").strip().lower()
 
-    if provider_id == "deepseek" and model_id == DEEPSEEK_AUTO_MODEL:
-        raise ValueError(
-            "Select a DeepSeek model explicitly; automatic selection applies only to the communication protocol."
-        )
+    require_explicit_provider_model(provider_id, model_id)
 
     if provider_id == "chatgpt":
         if requested not in {"auto", "responses"}:

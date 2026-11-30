@@ -41,10 +41,14 @@ REVIEWED_ROUTES = (
     ("/api/chatgpt/activate", "POST", "select"),
 )
 REVIEWED_PATHS = {path for path, _, _ in REVIEWED_ROUTES}
+REVIEWED_PRIVATE_ROUTES = (
+    ("/api/app/chat/input-prediction/validate", "POST", "validate_prediction_model"),
+)
 
 
 def _without_reviewed_openapi_additions(openapi: dict) -> dict:
     # Check additive routes directly, then compare the remaining original contract.
+    assert all(path not in openapi["paths"] for path, _, _ in REVIEWED_PRIVATE_ROUTES)
     for path, method, endpoint in REVIEWED_ROUTES:
         operation = openapi["paths"][path].pop(method.lower())
         assert operation["operationId"].startswith(endpoint + "_")
@@ -55,7 +59,7 @@ def _without_reviewed_openapi_additions(openapi: dict) -> dict:
     for name, properties, required in (
         ("ChatGPTAccountRequest", {"account_id"}, set()),
         ("ChatGPTActivationRequest", {"account_id", "model", "thinking_level"}, {"model"}),
-        ("DataRootUpdateRequest", {"path"}, set()),
+        ("DataRootUpdateRequest", {"path", "adoptExisting"}, set()),
         ("SessionForkRequest", {"sourceChatId", "messageId", "title"}, {"sourceChatId"}),
         ("SupportFeedbackPreviewRequest", {"summary", "steps", "expected", "actual", "supportBundleAvailable"}, set()),
         ("TelegramConfigurationRequest", {"token", "ownerId", "projects", "proxyMode", "proxyUrl"}, {"ownerId"}),
@@ -65,6 +69,10 @@ def _without_reviewed_openapi_additions(openapi: dict) -> dict:
         schema = schemas.pop(name)
         assert set(schema["properties"]) == properties
         assert set(schema.get("required", [])) == required
+        if name == "DataRootUpdateRequest":
+            assert schema["properties"]["adoptExisting"] == {
+                "type": "boolean", "title": "Adoptexisting", "default": False,
+            }
     for name in ("AgentRuntimeMessageRequest", "AgentRuntimeQueueRequest"):
         assert "planMode" not in schemas[name].get("required", [])
         assert schemas[name]["properties"].pop("planMode") == {
@@ -157,11 +165,13 @@ def test_route_table_contract_matches_the_entry_baseline() -> None:
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     assert contract["schema"] == "vrcforge.dashboard_composition_contract.v1"
     manifest = _route_manifest()
-    assert [item for item in manifest if item["path"] in REVIEWED_PATHS] == [
+    reviewed_routes = (*REVIEWED_PRIVATE_ROUTES, *REVIEWED_ROUTES)
+    reviewed_paths = {path for path, _, _ in reviewed_routes}
+    assert [item for item in manifest if item["path"] in reviewed_paths] == [
         {"kind": "APIRoute", "name": name, "path": path, "methods": [method]}
-        for path, method, name in REVIEWED_ROUTES
+        for path, method, name in reviewed_routes
     ]
-    manifest = [item for item in manifest if item["path"] not in REVIEWED_PATHS]
+    manifest = [item for item in manifest if item["path"] not in reviewed_paths]
     route_kinds = Counter(str(item["kind"]) for item in manifest)
     method_counts = Counter(
         method

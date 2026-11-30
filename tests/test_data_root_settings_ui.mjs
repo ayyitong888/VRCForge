@@ -13,7 +13,7 @@ assert.ok(appSource.includes('"/api/app/settings/data-root"') || appSource.inclu
 assert.ok(appSource.includes('"fetch_data_root"'), "GET must invoke the typed desktop command");
 assert.ok(appSource.includes('"update_data_root"'), "POST must invoke the typed desktop command");
 assert.ok(appSource.includes('method: "POST"'), "the update must use HTTP POST");
-assert.ok(appSource.includes("body: JSON.stringify({ path })"), "the update body must carry { path }");
+assert.ok(appSource.includes("body: JSON.stringify({ path, adoptExisting })"), "carry the path and merge confirmation");
 assert.ok(appSource.includes("export type DataRootInfo"), "DataRootInfo must be exported for the panel");
 assert.ok(appSource.includes("export type DataRootUpdateResult"), "DataRootUpdateResult must be exported for the panel");
 
@@ -26,7 +26,7 @@ assert.equal((workspaceSource.match(/<DataRootSettingsPanel/g) || []).length, 1,
 
 // Panel behavior: GET display, POST success/failure branches.
 assert.ok(panelSource.includes("fetchDataRoot(endpoint)"), "the panel must fetch the current data root");
-assert.ok(panelSource.includes("updateDataRoot(endpoint, nextPath)"), "the panel must post the edited path");
+assert.ok(panelSource.includes("updateDataRoot(endpoint, nextPath, adoptExisting)"), "the panel must post the edited path");
 assert.ok(panelSource.includes("data-vrcforge-data-root-path"), "the current path must be displayed");
 assert.ok(panelSource.includes("{dataRoot.path}"), "the displayed value must be the GET path");
 assert.ok(panelSource.includes("dataRoot.writable"), "the writable state must drive the status badge");
@@ -37,8 +37,8 @@ assert.ok(panelSource.includes("data-vrcforge-data-root-save"), "a save button m
 assert.ok(panelSource.includes("data-vrcforge-data-root-errors"), "POST errors must be rendered");
 assert.ok(panelSource.includes("setSaveErrors(outcome.errors)"), "ok:false must surface the backend error list");
 assert.ok(panelSource.includes("setSaveSuccess(true)"), "ok:true must surface success");
-assert.ok(panelSource.includes("setMigratedPaths(outcome.migrated)"), "the migration result must be surfaced");
-assert.ok(panelSource.includes("data-vrcforge-data-root-migrated"), "migrated items must be announced");
+assert.ok(panelSource.includes("setDataRoot(result.dataRoot)"), "show the active and staged paths returned by the backend");
+assert.ok(panelSource.includes("data-vrcforge-data-root-split"), "show the merge review for two detected directories");
 assert.ok(panelSource.includes('t("settings.dataRootRestartRequired")'), "a restart notice must be shown after a successful save");
 
 // Execute the real response classifier with local inputs.
@@ -94,6 +94,10 @@ const newKeys = [
   "settings.dataRootSaveFailed",
   "settings.dataRootMigratedCount",
   "settings.dataRootRestartRequired",
+  "settings.dataRootSplitGuide",
+  "settings.dataRootSplitConflicts",
+  "settings.dataRootPendingPath",
+  "settings.dataRootStartupFailed",
   "chat.deletePermanentlyFailed",
 ];
 const flattened = locales.map(([name, locale]) => [name, flatten(locale)]);

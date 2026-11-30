@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { build } from "esbuild";
 
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
@@ -39,12 +40,14 @@ try {
     }, "the first document suppresses desktop browser controls while leaving the app context action reachable");
     await page.close();
   }
+  const customBackgrounds = {};
   for (const [mode, customization, expected] of [
     ["light", {}, "rgb(248, 250, 252)"],
     ["dark", {}, "rgb(15, 19, 26)"],
     ["dark", { palette: "sakura" }],
     ["light", { palette: "forest" }],
     ["dark", { palette: "custom", surfaceColor: "#663399" }],
+    ...["light", "dark"].flatMap(mode => ["#202020", "#e0e0e0"].map(surfaceColor => [mode, { palette: "custom", surfaceColor }])),
   ]) {
     const page = await browser.newPage({ colorScheme: mode === "dark" ? "light" : "dark" });
     await page.route("**/*", route => route.request().url() === url
@@ -62,9 +65,62 @@ try {
     if (expected) assert.equal(first, expected);
     await page.addStyleTag({ content: appTheme });
     assert.equal(await readBackground(), first, "the loaded app palette matches the first paint");
+    if (["#202020", "#e0e0e0"].includes(customization.surfaceColor)) {
+      (customBackgrounds[mode] ??= []).push(Number(first.match(/\d+/)[0]));
+    }
     await page.close();
   }
-  console.log("startup browser controls and saved light, dark, and custom palette first paint passed");
+  for (const mode of ["light", "dark"]) {
+    assert.ok(customBackgrounds[mode][0] < customBackgrounds[mode][1], `${mode}: saved lightness affects first paint`);
+  }
+
+  const themeSettings = await build({
+    stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+      import { createRoot } from "react-dom/client";
+      import { initializeI18n, setLocale } from "./src/i18n";
+      import { ThemeCustomizationPanel } from "./src/components/settings/theme-customization-panel";
+      import { useThemeCustomization } from "./src/hooks/use-theme-customization";
+      function Settings() {
+        const { themeCustomization, updateThemeCustomization, resetThemeCustomization } = useThemeCustomization();
+        return <ThemeCustomizationPanel value={themeCustomization} onChange={updateThemeCustomization} onReset={resetThemeCustomization} />;
+      }
+      void initializeI18n().then(async () => {
+        await setLocale("en-US");
+        createRoot(document.getElementById("root")).render(<Settings />);
+      });
+    ` },
+    bundle: true, write: false, jsx: "automatic",
+  });
+  const settings = await browser.newPage();
+  await settings.route("**/*", route => route.request().url() === url
+    ? route.fulfill({ contentType: "text/html", body: html })
+    : route.abort());
+  await settings.addInitScript(() => localStorage.setItem("vrcforge_startup_animation", "false"));
+  await settings.goto(url, { waitUntil: "domcontentloaded" });
+  const mountSettings = async () => {
+    await settings.addStyleTag({ content: appTheme });
+    await settings.addScriptTag({ content: themeSettings.outputFiles[0].text });
+  };
+  await mountSettings();
+  await settings.getByRole("button", { name: "Custom", exact: true }).click();
+  const surfaceField = settings.getByRole("textbox", { name: "Background base color HEX" });
+  const actualBackground = () => settings.locator("html").evaluate(root => getComputedStyle(root).backgroundColor);
+  const savedColors = [];
+  for (const next of ["#202020", "#e0e0e0"]) {
+    await surfaceField.fill(next);
+    await surfaceField.press("Enter");
+    await settings.waitForFunction(next => JSON.parse(localStorage.getItem("vrcforge_theme_customization"))?.surfaceColor === next, next);
+    savedColors.push(await actualBackground());
+  }
+  assert.notEqual(savedColors[0], savedColors[1], "editing only brightness in settings changes the rendered color");
+  await settings.reload({ waitUntil: "domcontentloaded" });
+  assert.equal(await actualBackground(), savedColors[1], "the same saved brightness drives the next first paint");
+  await mountSettings();
+  await surfaceField.waitFor();
+  assert.equal(await surfaceField.inputValue(), "#E0E0E0");
+  assert.equal(await actualBackground(), savedColors[1], "mounting settings preserves the rendered color");
+  await settings.close();
+  console.log("startup controls, real theme settings, saved lightness and first paint after reload passed");
 } finally {
   await browser.close();
 }

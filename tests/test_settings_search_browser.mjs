@@ -57,7 +57,7 @@ function Fixture() {
   modelOptions={[{id:'a-model'},{id:'b-model'}]} apiModel={model} apiThinkingLevel="high"
   inputPredictionProvider={apiProvider} inputPredictionModel={predictionModels[apiProvider] || ""}
   inputPredictionModelOptions={apiProvider === "custom" ? [] : [{id:'api-fast',label:'API Fast'}]}
-  onInputPredictionModelChange={model=>{
+  onSaveInputPredictionModel={model=>{
     const next = {...predictionModels,[apiProvider]:model};
     setPredictionModels(next);
     persistInputPredictionModels(next);
@@ -79,6 +79,17 @@ const server=createServer((req,res)=>{
  else if(req.url==='/api/chatgpt/status'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({accounts:[{id:'fixture',label:'Fixture',connected:true}],activeAccountId:'fixture',activeModel:'a-model',activeThinkingLevel:'high'}));}
  else if(req.url==='/api/chatgpt/models'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({models:['a-model','b-model'].map(id=>({id,name:id,supportedReasoningLevels:[{effort:'low'},{effort:'high'}]}))}));}
  else if(req.url==='/api/chatgpt/activate'){res.setHeader('Content-Type','application/json');res.end('{"ok":true}');}
+ else if(req.url==='/api/app/chat/input-prediction/validate'){
+  let raw = ""; req.on("data", chunk => raw += chunk);
+  req.on("end", () => {
+   const {model}=JSON.parse(raw);
+   res.setHeader("Content-Type","application/json");
+   if (model === "incompatible-model") {
+    res.statusCode=400;
+    res.end(JSON.stringify({detail:{schema:"vrcforge.runtime_error.v1",code:"prediction_model_incompatible",message:"This model does not support the saved protocol."}}));
+   } else res.end(JSON.stringify({model}));
+  });
+ }
  else if(req.url?.includes('telegram')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({configured:false,enabled:false,state:'disabled',ownerId:0,projects:[],proxyMode:'environment'}));}
  else if(req.url?.includes('data-root')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({path:'/fixture',writable:true,inProgramFiles:false,migrated:false}));}
  else {res.statusCode=404;res.end('{}');}
@@ -235,11 +246,15 @@ try {
  assert.equal(await completionPanel.evaluate(panel=>panel.previousElementSibling?.getAttribute('data-settings-panel')),'vision');
  await selectResult('input-prediction-model:settings.inputPredictionModel');
  const completionModel=completionPanel.locator('#settings-input-prediction-model[role=combobox]');
+ const saveCompletion=completionPanel.locator('button').filter({hasText:await page.evaluate(()=>window.fixture.label('common.save'))});
  await appSelectOption(await openAppSelect(completionModel), 'b-model').waitFor();
  await completionModel.press('Escape');
  assert.equal(await completionModel.getAttribute('value'),'','completion follows the main model by default');
  await selectAppOption(completionModel, 'b-model');
  assert.equal(await model.getAttribute('value'),'a-model','completion selection does not change the main model');
+ assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{},'selection remains a draft before server validation');
+ await saveCompletion.click();
+ await page.waitForFunction(()=>window.fixture.loadInputPredictionModels().chatgpt==='b-model');
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model'});
  await page.locator('[aria-controls="api-model-settings"]').click();
  assert.equal(await completionModel.getAttribute('value'),'b-model','completion panel is shared between provider tabs');
@@ -258,8 +273,12 @@ try {
  const api=page.locator('[data-settings-panel="api"]');
  assert.equal(await completionModel.getAttribute('value'),'','a different provider defaults to its own main model');
  await selectAppOption(completionModel, 'api-fast');
+ await saveCompletion.click();
+ await page.waitForFunction(()=>window.fixture.loadInputPredictionModels().openai==='api-fast');
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model',openai:'api-fast'});
  await selectAppOption(completionModel, '');
+ await saveCompletion.click();
+ await page.waitForFunction(()=>!window.fixture.loadInputPredictionModels().openai);
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model'});
  await selectAppOption(api.locator('[data-onboarding-provider="model"]').getByRole('combobox'), 'b-model');
  await selectAppOption(api.getByRole('combobox',{name:await page.evaluate(()=>window.fixture.label('provider.reasoningEffort'))}), 'low');
@@ -273,6 +292,12 @@ try {
  const manualCompletionModel=completionPanel.locator('input');
  assert.equal(await manualCompletionModel.inputValue(),'');
  await manualCompletionModel.fill('local-model-id');
+ await saveCompletion.click();
+ await page.waitForFunction(()=>window.fixture.loadInputPredictionModels().custom==='local-model-id');
+ assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model',custom:'local-model-id'});
+ await manualCompletionModel.fill('incompatible-model');
+ await saveCompletion.click();
+ await completionPanel.getByRole('alert').filter({hasText:'does not support the saved protocol'}).waitFor();
  assert.deepEqual(await page.evaluate(()=>window.fixture.loadInputPredictionModels()),{chatgpt:'b-model',custom:'local-model-id'});
  assert.ok(await api.locator('button[type="submit"]').isDisabled());
  await api.getByText(await page.evaluate(()=>window.fixture.label('provider.chooseModelToSave')),{exact:true}).waitFor();

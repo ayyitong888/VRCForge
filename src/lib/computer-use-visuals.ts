@@ -39,26 +39,44 @@ export type ComputerUseAppearance = {
 export function resolveComputerUseAppearance(theme: ThemeMode, palette?: string): ComputerUseAppearance {
   const root = typeof document === "undefined" ? null : document.documentElement;
   const style = root ? getComputedStyle(root) : null;
-  const color = (name: string) => parseThemeColor(style?.getPropertyValue(name) ?? "") ?? "#000000";
+  let probe: HTMLSpanElement | undefined;
+  const color = (name: string) => {
+    const channels = style?.getPropertyValue(name) ?? "";
+    const hex = parseThemeColor(channels);
+    if (hex) return hex;
+    // CSS variables can keep calc() as text until a color property consumes it.
+    if (!root || !CSS.supports("color", `hsl(${channels})`)) return "#000000";
+    if (!probe) {
+      probe = document.createElement("span");
+      probe.hidden = true;
+      root.append(probe);
+    }
+    probe.style.color = `hsl(${channels})`;
+    return parseThemeColor(getComputedStyle(probe).color) ?? "#000000";
+  };
   const radius = style?.getPropertyValue("--radius").trim().match(/^(-?\d*\.?\d+)(px|rem)$/);
   const radiusPx = radius ? Number(radius[1]) * (radius[2] === "rem" ? Number.parseFloat(style?.fontSize || "16px") : 1) : 12;
-  return {
-    theme,
-    palette: palette || root?.dataset.vrcforgePalette || "default",
-    background: color("--background"),
-    accent: color("--primary"),
-    primaryForeground: color("--primary-foreground"),
-    card: color("--card"),
-    border: color("--border"),
-    mutedSurface: color("--muted"),
-    foreground: color("--foreground"),
-    muted: color("--muted-foreground"),
-    warning: color("--warning"),
-    success: color("--success"),
-    destructive: color("--destructive"),
-    destructiveForeground: color("--destructive-foreground"),
-    radius: Math.min(24, Math.max(0, radiusPx)),
-  };
+  try {
+    return {
+      theme,
+      palette: palette || root?.dataset.vrcforgePalette || "default",
+      background: color("--background"),
+      accent: color("--primary"),
+      primaryForeground: color("--primary-foreground"),
+      card: color("--card"),
+      border: color("--border"),
+      mutedSurface: color("--muted"),
+      foreground: color("--foreground"),
+      muted: color("--muted-foreground"),
+      warning: color("--warning"),
+      success: color("--success"),
+      destructive: color("--destructive"),
+      destructiveForeground: color("--destructive-foreground"),
+      radius: Math.min(24, Math.max(0, radiusPx)),
+    };
+  } finally {
+    probe?.remove();
+  }
 }
 
 export function resolveComputerUseVisualTokens(theme: ThemeMode, phase: ComputerUseVisualPhase) {

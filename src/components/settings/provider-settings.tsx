@@ -1,5 +1,5 @@
 import { Card } from "../ui/card";
-import { supportedApiTypeOptions } from "../../lib/provider-protocol-options";
+import { hasExplicitProviderModel, supportedApiTypeOptions } from "../../lib/provider-protocol-options";
 import { Check, Eye, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import i18n from "../../i18n";
@@ -21,6 +21,7 @@ type ProviderSetupProps = {
   baseUrl: string;
   model: string;
   apiType: ProviderApiType;
+  savedResolvedApiType?: Exclude<ProviderApiType, "auto">;
   contextWindow: string;
   modelCapabilities?: readonly string[];
   capabilitySource?: string;
@@ -76,6 +77,7 @@ export function ProviderSetup({
   baseUrl,
   model,
   apiType,
+  savedResolvedApiType,
   contextWindow,
   modelCapabilities,
   capabilitySource,
@@ -124,8 +126,10 @@ export function ProviderSetup({
   const hasUnsupportedReasoningVariant =
     thinkingLevel !== "default" && !supportedReasoningVariants.some((variant) => variant.key === thinkingLevel);
   const protocolAutoNegotiation = apiType === "auto";
-  const hasModelList = models.length > 0;
-  const missingModel = !model.trim() || model === "deepseek-auto";
+  const modelChoices = models.filter((item) => hasExplicitProviderModel(provider, item.id));
+  const hasModelList = modelChoices.length > 0;
+  const missingModel = !hasExplicitProviderModel(provider, model);
+  const testingBlocked = !runtimeConnected || saving || Boolean(testingProvider) || (provider === "deepseek" && missingModel);
   const readyForModel = Boolean(apiKey.trim() || keySaved || !providerNeedsApiKey(provider));
   const saveHint = missingModel && readyForModel ? i18n.t("provider.chooseModelToSave")
     : !modelsError && keySaved && !apiKey.trim() ? i18n.t("provider.savedKeyTestHint") : "";
@@ -250,12 +254,12 @@ export function ProviderSetup({
           <div className="flex min-w-0 items-center gap-2">
             {hasModelList ? (
               <AppSelect
-                value={model === "deepseek-auto" ? "" : model}
+                value={missingModel ? "" : model}
                 onValueChange={(value) => onModelChange(value)}
                 className="w-full"
                 options={[
-                  ...(!models.some((item) => item.id === model) ? [{ value: model === "deepseek-auto" ? "" : model, label: model && model !== "deepseek-auto" ? model : i18n.t("provider.selectModel"), disabled: !model || model === "deepseek-auto" }] : []),
-                  ...models.map((item) => ({ value: item.id, label: item.label || item.id })),
+                  ...(!modelChoices.some((item) => item.id === model) ? [{ value: missingModel ? "" : model, label: missingModel ? i18n.t("provider.selectModel") : model, disabled: missingModel }] : []),
+                  ...modelChoices.map((item) => ({ value: item.id, label: item.label || item.id })),
                 ]}
               />
             ) : (
@@ -263,7 +267,7 @@ export function ProviderSetup({
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
-                value={model === "deepseek-auto" ? "" : model}
+                value={missingModel ? "" : model}
                 onChange={(event) => onModelChange(event.target.value)}
                 placeholder={i18n.t("provider.modelPlaceholder")}
                 className="w-full min-w-0"
@@ -283,7 +287,7 @@ export function ProviderSetup({
           </div>
           {modelsError ? <div className="mt-1.5 text-xs text-destructive/80">{modelsError}</div> : null}
           {hasModelList && !modelsError ? (
-            <div className="mt-1.5 text-xs text-muted-foreground">{i18n.t("provider.fetchedModels", { count: models.length })}</div>
+            <div className="mt-1.5 text-xs text-muted-foreground">{i18n.t("provider.fetchedModels", { count: modelChoices.length })}</div>
           ) : null}
         </SettingsFieldLabel>
         <SettingsFieldLabel label={i18n.t("provider.contextWindow")}>
@@ -328,11 +332,19 @@ export function ProviderSetup({
         </SettingsFieldLabel>
         <SettingsFieldLabel label={i18n.t("provider.apiType")}>
           <AppSelect
-            value={apiTypeOptions.includes(apiType) ? apiType : "auto"}
+            value={apiType}
             onValueChange={(value) => onApiTypeChange(value as ProviderApiType)}
             className="w-full"
-            options={apiTypeOptions.map((option) => ({ value: option, label: i18n.t(`provider.apiType_${option}`) }))}
+            options={[
+              ...apiTypeOptions.map((option) => ({ value: option, label: i18n.t(`provider.apiType_${option}`) })),
+              ...(!apiTypeOptions.includes(apiType) ? [{ value: apiType, label: i18n.t(`provider.apiType_${apiType}`), disabled: true }] : []),
+            ]}
           />
+          {savedResolvedApiType ? (
+            <span className="text-xs text-muted-foreground">
+              {i18n.t("provider.effectiveApiType", { protocol: i18n.t(`provider.apiType_${savedResolvedApiType}`) })}
+            </span>
+          ) : null}
           <div className="mt-1.5 text-xs text-muted-foreground">{i18n.t("provider.apiTypeHint")}</div>
         </SettingsFieldLabel>
         {supportsReasoning || hasUnsupportedReasoningVariant ? (
@@ -355,15 +367,15 @@ export function ProviderSetup({
       </div>
       <div data-onboarding-provider="actions" className="mt-5 flex flex-wrap justify-end gap-2">
         <div aria-live="polite" className="min-h-5 w-full text-xs text-muted-foreground">{providerTestMessage || saveHint}</div>
-        <Button type="button" variant="outline" disabled={!runtimeConnected || saving || Boolean(testingProvider) || model === "deepseek-auto"} onClick={() => onTestProvider("text")}>
+        <Button type="button" variant="outline" disabled={testingBlocked} onClick={() => onTestProvider("text")}>
           {testingProvider === "text" ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageSquare className="h-4 w-4" />}
           {i18n.t("provider.testConnection")}
         </Button>
-        <Button type="button" variant="outline" disabled={!runtimeConnected || saving || Boolean(testingProvider) || model === "deepseek-auto"} onClick={() => onTestProvider("structured")}>
+        <Button type="button" variant="outline" disabled={testingBlocked} onClick={() => onTestProvider("structured")}>
           {testingProvider === "structured" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
           {i18n.t("provider.testStructured")}
         </Button>
-        <Button type="button" variant="outline" disabled={!runtimeConnected || saving || Boolean(testingProvider) || model === "deepseek-auto"} onClick={() => onTestProvider("vision")}>
+        <Button type="button" variant="outline" disabled={testingBlocked} onClick={() => onTestProvider("vision")}>
           {testingProvider === "vision" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
           {i18n.t("provider.testVision")}
         </Button>
@@ -404,8 +416,9 @@ export function VisionProfileSetup({
   onClear,
 }: VisionProfileSetupProps) {
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
+  const missingModel = !hasExplicitProviderModel(provider, model);
   const saveDisabled =
-    !runtimeConnected || saving || Boolean(enabled && provider && (!model.trim() || (providerNeedsApiKey(provider) && !apiKey.trim() && !keySaved)));
+    !runtimeConnected || saving || Boolean(enabled && (!provider || missingModel || (providerNeedsApiKey(provider) && !apiKey.trim() && !keySaved)));
 
   return (
     <Card as="form" onSubmit={onSubmit} className="p-4">
@@ -413,12 +426,13 @@ export function VisionProfileSetup({
         <label className="flex cursor-pointer items-start gap-2 text-sm">
           <Checkbox
             checked={enabled}
+            disabled={!provider}
             onCheckedChange={(checked) => onEnabledChange(checked)}
             className="mt-0.5"
           />
           <span>
             <span className="block font-medium text-foreground">{i18n.t("vision.enabledLabel")}</span>
-            {!enabled ? <span className="block text-muted-foreground">{i18n.t("vision.disabledDescription")}</span> : null}
+            {!enabled ? <span className="block text-muted-foreground">{i18n.t(provider ? "vision.disabledDescription" : "vision.providerRequired")}</span> : null}
           </span>
         </label>
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")}>
@@ -479,7 +493,7 @@ export function VisionProfileSetup({
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
-                value={model === "deepseek-auto" ? "" : model}
+                value={missingModel ? "" : model}
                 onChange={(event) => onModelChange(event.target.value)}
                 placeholder={i18n.t("provider.modelPlaceholder")}
                 className="w-full"

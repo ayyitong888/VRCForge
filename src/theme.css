@@ -234,18 +234,20 @@
   }
 
   html[data-vrcforge-palette="custom"][data-vrcforge-custom-surfaces="active"] {
-    --background: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) 98%;
+    /* Respond to the saved lightness while preserving contrast with the light theme's text. */
+    --vrcforge-custom-surface-base-l: calc(84% + var(--vrcforge-custom-surface-l) * 0.14);
+    --background: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) var(--vrcforge-custom-surface-base-l);
     --foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 14%;
-    --card: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 99%;
+    --card: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) calc(var(--vrcforge-custom-surface-base-l) + 1%);
     --card-foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 14%;
-    --sidebar: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) 97%;
-    --workspace: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) 98%;
+    --sidebar: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) calc(var(--vrcforge-custom-surface-base-l) - 1%);
+    --workspace: var(--background);
     --secondary: var(--vrcforge-custom-accent-h) var(--vrcforge-custom-accent-soft-s) 94%;
     --secondary-foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 14%;
-    --muted: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 94%;
+    --muted: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) calc(var(--vrcforge-custom-surface-base-l) - 4%);
     --muted-foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 42%;
-    --border: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 86%;
-    --input: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 86%;
+    --border: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) calc(var(--vrcforge-custom-surface-base-l) - 12%);
+    --input: var(--border);
   }
 
   html[data-theme="dark"][data-vrcforge-palette="ocean"],
@@ -332,18 +334,19 @@
 
   html[data-theme="dark"][data-vrcforge-palette="custom"][data-vrcforge-custom-surfaces="active"],
   html.dark[data-vrcforge-palette="custom"][data-vrcforge-custom-surfaces="active"] {
-    --background: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 9%;
+    --vrcforge-custom-surface-base-l: calc(5% + var(--vrcforge-custom-surface-l) * 0.09);
+    --background: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) var(--vrcforge-custom-surface-base-l);
     --foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 96%;
-    --card: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 13%;
+    --card: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) calc(var(--vrcforge-custom-surface-base-l) + 4%);
     --card-foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 96%;
-    --sidebar: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) 8%;
-    --workspace: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) 7%;
+    --sidebar: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) calc(var(--vrcforge-custom-surface-base-l) - 1%);
+    --workspace: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-s) calc(var(--vrcforge-custom-surface-base-l) - 2%);
     --secondary: var(--vrcforge-custom-accent-h) var(--vrcforge-custom-accent-soft-s) 22%;
     --secondary-foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 96%;
-    --muted: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 18%;
+    --muted: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) calc(var(--vrcforge-custom-surface-base-l) + 9%);
     --muted-foreground: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 70%;
-    --border: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 26%;
-    --input: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) 26%;
+    --border: var(--vrcforge-custom-surface-h) var(--vrcforge-custom-surface-muted-s) calc(var(--vrcforge-custom-surface-base-l) + 17%);
+    --input: var(--border);
   }
 
   html,

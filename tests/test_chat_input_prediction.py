@@ -18,6 +18,7 @@ from tests.test_provider_configuration_service import _owner, _real_provider_pol
 
 START = "/api/app/chat/input-prediction"
 CANCEL = START + "/cancel"
+VALIDATE = START + "/validate"
 
 
 def test_validates_raw_suggestions():
@@ -38,6 +39,30 @@ def test_validates_raw_suggestions():
         '{"suggestion":"继续"}',
     ):
         assert prediction.parse_suggestion(invalid) is None
+
+
+def test_prediction_model_save_validation_uses_the_active_provider_protocol(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    configuration = _owner(tmp_path / "providers.json", policy=_real_provider_policy())
+    configuration.save_api_config(ProviderApiConfig(
+        "deepseek", "fixture-key", "https://api.deepseek.com", "deepseek-v4-pro", "responses",
+    ))
+    document = configuration.config_path.read_bytes()
+    monkeypatch.setattr(prediction, "request_prediction_text", lambda *_a, **_k: pytest.fail("validation cannot request a prediction"))
+    app = FastAPI()
+    app.include_router(prediction.build_input_prediction_router(configuration, lambda _: None, None))
+    with TestClient(app) as client:
+        rejected = client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-chat"})
+        assert rejected.status_code == 400
+        detail = rejected.json()["detail"]
+        assert detail["code"] == "prediction_model_incompatible"
+        assert "Responses" in detail["message"] and "deepseek-chat" in detail["message"]
+        assert client.post(VALIDATE, json={"provider": "openai", "model": "gpt-4.1-mini"}).status_code == 409
+        assert client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-auto"}).status_code == 400
+        assert client.post(VALIDATE, json={"provider": "deepseek", "model": "deepseek-v4-flash"}).json() == {"model": "deepseek-v4-flash"}
+        assert client.post(VALIDATE, json={"provider": "deepseek", "model": ""}).json() == {"model": ""}
+    assert configuration.config_path.read_bytes() == document
 
 
 def test_chatgpt_prediction_uses_lowest_advertised_effort_or_suppresses(monkeypatch, tmp_path):

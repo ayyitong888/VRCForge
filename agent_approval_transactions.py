@@ -1743,7 +1743,7 @@ class AgentApprovalTransactionService:
             "fullPermission": permission_context["fullPermission"],
             "permissionLabel": permission_context["permissionLabel"],
             "roslynRiskAcknowledged": bool(config.roslyn_risk_acknowledged),
-            "roslynFullAutoEverEnabled": bool(config.roslyn_risk_acknowledged),
+            "roslynFullAutoEverEnabled": bool(config.roslyn_full_auto_ever_enabled),
             "allowRoslynAdvanced": self._ports.roslyn_available(config),
             "legacyRoslynEnvEnabled": False,
         }
@@ -1760,6 +1760,8 @@ class AgentApprovalTransactionService:
 
             previous = self.permission_state(config)
             config.execution_mode = mode
+            if entering_full_permission:
+                config.roslyn_full_auto_ever_enabled = True
             if acknowledge_roslyn_risk and entering_full_permission:
                 config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = False

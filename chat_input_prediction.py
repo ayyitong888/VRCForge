@@ -15,11 +15,12 @@ from ssl import SSLContext
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from provider_configuration_service import ProviderApiConfig, ProviderConfigurationService
 from provider_endpoint_policy import endpoint_for_protocol, normalize_provider_endpoint
+from runtime_error_schema import runtime_error
 from vrchat_blendshape_agent import (
     Settings,
     build_anthropic_request_payload,
@@ -58,6 +59,11 @@ class PredictInput(CancelPrediction):
     provider: str = ""
     model: str = ""
     reasoning_effort: str = ""
+
+
+class PredictionModelSelection(BaseModel):
+    provider: str = Field(min_length=1, max_length=32)
+    model: str = Field(max_length=256)
 
 
 def parse_suggestion(raw: str) -> str | None:
@@ -220,6 +226,25 @@ def build_input_prediction_router(
     router = APIRouter()
     active: dict[UUID, asyncio.Task[str | None]] = {}
     cancelled: dict[UUID, float] = {}
+
+    @router.post("/api/app/chat/input-prediction/validate", include_in_schema=False)
+    def validate_prediction_model(body: PredictionModelSelection) -> dict[str, str]:
+        current = configuration.current_api_config()
+        if body.provider != current.provider:
+            raise HTTPException(status_code=409, detail=runtime_error(
+                "prediction_provider_changed", message="The saved provider changed. Reopen model settings and try again.",
+            ))
+        model = body.model.strip()
+        if model:
+            try:
+                normalize_provider_api_type(current.provider, model, current.api_type)
+            except ValueError as exc:
+                protocol = current.api_type.replace("_", " ").title() if current.api_type else "provider default"
+                raise HTTPException(status_code=400, detail=runtime_error(
+                    "prediction_model_incompatible",
+                    message=f"Input prediction model '{model}' is incompatible with the saved protocol ({protocol}). {exc}",
+                )) from exc
+        return {"model": model}
 
     def expire_cancelled() -> None:
         now = time.monotonic()
