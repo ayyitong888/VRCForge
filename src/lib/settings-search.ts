@@ -58,7 +58,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...group("memory", "memory", [["settings.memoryEnabled", "settings.memoryEnabledDesc"], ["settings.crossSessionMemory", "settings.crossSessionMemoryDesc"], ["settings.memoryReviewTitle", "settings.memoryReviewDesc"]]),
   ...group("storage", "checkpoints", [
     ["settings.storage"], ["settings.checkpointArchiveCapacity"], ["settings.checkpointArchiveLimit", "settings.checkpointArchiveLimitHint"],
-    ["settings.checkpointArchiveCountLimit", "settings.checkpointArchiveCountLimitHint"], ["settings.checkpointArchiveDirectory"],
+    ["settings.checkpointArchiveDirectory"],
     ["settings.checkpointArchiveListTitle"], ["settings.checkpointArchiveCleanSelected"], ["settings.checkpointArchiveNewDirectory", "settings.checkpointArchiveNewDirectoryHint"],
   ]),
   ...group("storage", "data-root", [["settings.dataRootTitle", "settings.dataRootDesc"]]),

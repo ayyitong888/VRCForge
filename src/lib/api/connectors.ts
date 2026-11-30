@@ -35,7 +35,6 @@ export type ExternalAgentConnectorStatus = {
     restUrl?: string;
     pendingApprovalCount?: number;
     checkpointArchiveMaxSizeMb?: number;
-    checkpointArchiveMaxCount?: number;
     checkpointArchiveUsage?: {
       ok?: boolean;
       schema?: string;
@@ -48,12 +47,16 @@ export type ExternalAgentConnectorStatus = {
       protectedCount?: number;
       autoCleanupProtectedCount?: number;
       maxSizeMb?: number;
-      maxCount?: number;
-      countLimitEnabled?: boolean;
-      overCountLimit?: boolean;
       limitEnabled?: boolean;
       overLimit?: boolean;
       overLimitBytes?: number;
+      cleanupLogPath?: string;
+      cleanupLogError?: string;
+      recentAutoCleanup?: Array<{
+        deletedAt: string;
+        maxSizeMb: number;
+        deleted: Array<{ checkpointId: string; path: string; sizeBytes: number }>;
+      }>;
       archives?: Array<{
         checkpointId?: string;
         path?: string;
@@ -71,9 +74,6 @@ export type ExternalAgentConnectorStatus = {
       schema?: string;
       directory?: string;
       maxSizeMb?: number;
-      maxCount?: number;
-      countLimitEnabled?: boolean;
-      overCountLimit?: boolean;
       limitEnabled?: boolean;
       initialBytes?: number;
       remainingBytes?: number;
@@ -90,7 +90,6 @@ export type ExternalAgentConnectorStatus = {
       requestedCount?: number;
       deletedCount?: number;
       deletedBytes?: number;
-      protectedSkipped?: string[];
       archiveCount?: number;
     };
     checkpointArchiveRelocate?: {
@@ -243,7 +242,6 @@ export async function updateExternalAgentGateway(
     enabled?: boolean;
     revokeToken?: boolean;
     checkpointArchiveMaxSizeMb?: number;
-    checkpointArchiveMaxCount?: number;
     deleteCheckpointArchiveIds?: string[];
     checkpointArchiveDirectory?: string;
   },

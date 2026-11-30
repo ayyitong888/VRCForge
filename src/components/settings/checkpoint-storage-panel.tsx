@@ -20,18 +20,12 @@ function isAutoCleanupProtected(entry: ArchiveEntry) {
   return entry.autoCleanupProtected === true;
 }
 
-function getProtectionReason(entry: ArchiveEntry): "recent" | "active_recovery" {
-  return entry.protectionReason === "active_recovery" ? "active_recovery" : "recent";
-}
-
 type CheckpointStoragePanelProps = {
   status: ExternalAgentConnectorStatus | null;
   loading: boolean;
   isDesktop: boolean;
   limitInput: string;
-  countInput: string;
   onLimitInputChange: (value: string) => void;
-  onCountInputChange: (value: string) => void;
   onSaveLimit: () => void;
   onOpenFolder: (targetPath: string) => void;
   onPickDirectory: (currentPath: string) => Promise<string>;
@@ -44,9 +38,7 @@ export function CheckpointStoragePanel({
   loading,
   isDesktop,
   limitInput,
-  countInput,
   onLimitInputChange,
-  onCountInputChange,
   onSaveLimit,
   onOpenFolder,
   onPickDirectory,
@@ -57,14 +49,12 @@ export function CheckpointStoragePanel({
   const usage = status?.gateway?.checkpointArchiveUsage;
   const prune = status?.gateway?.checkpointArchivePrune;
   const maxSizeMb = status?.gateway?.checkpointArchiveMaxSizeMb ?? usage?.maxSizeMb;
-  const maxCount = status?.gateway?.checkpointArchiveMaxCount ?? usage?.maxCount;
   const maxBytes = maxSizeMb === undefined ? undefined : maxSizeMb * BYTES_PER_MB;
   const archiveCount = usage?.archiveCount;
   const sizeBytes = usage?.sizeBytes;
   const sizeUnit = (sizeBytes ?? 0) >= BYTES_PER_GB ? BYTES_PER_GB : BYTES_PER_MB;
   const formatCount = new Intl.NumberFormat(i18n.language);
   const capacityState = archiveLimitState(sizeBytes, maxBytes);
-  const countState = archiveLimitState(archiveCount, maxCount);
   const limitLabel = {
     at: t("settings.checkpointArchiveAtLimit"),
     over: t("settings.checkpointArchiveOverLimit"),
@@ -75,7 +65,6 @@ export function CheckpointStoragePanel({
   const capacityText = sizeBytes === undefined ? "" : formatStorageSize(sizeBytes, sizeUnit, i18n.language);
   const capacityLimitText = maxBytes ? formatStorageSize(maxBytes, sizeUnit, i18n.language) : "";
   const countText = archiveCount === undefined ? "" : formatCount.format(archiveCount);
-  const countLimitText = maxCount ? formatCount.format(maxCount) : "";
   const directory = usage?.directory || "";
 
   const archives = useMemo(
@@ -85,7 +74,7 @@ export function CheckpointStoragePanel({
     [usage?.archives],
   );
   const selectableIds = useMemo(
-    () => archives.filter((item) => !isActiveRecoveryProtection(item)).map((item) => item.checkpointId),
+    () => archives.map((item) => item.checkpointId),
     [archives],
   );
 
@@ -160,6 +149,8 @@ export function CheckpointStoragePanel({
   const selectedCount = selectableIds.filter((id) => selected.has(id)).length;
   const hasPendingDelete = pendingDeleteIds.length > 0;
   const pendingDeleteCount = hasPendingDelete ? pendingDeleteIds.length : selectedCount;
+  const pendingRecoveryArchives = archives.filter((item) =>
+    pendingDeleteIds.includes(item.checkpointId) && isActiveRecoveryProtection(item));
 
   return (
     <div className="rounded-xl border border-border bg-card p-5">
@@ -170,9 +161,11 @@ export function CheckpointStoragePanel({
 
       <dl className="mt-4 grid gap-3 sm:grid-cols-2">
         <ArchiveQuota label={t("settings.checkpointArchiveCapacity")} value={capacityText}
-          limit={capacityLimitText} state={capacityState} stateLabel={limitLabel[capacityState]} kind="capacity" />
-        <ArchiveQuota label={t("settings.checkpointArchiveCount")} value={countText}
-          limit={countLimitText} state={countState} stateLabel={limitLabel[countState]} kind="count" />
+          limit={capacityLimitText} state={capacityState} stateLabel={limitLabel[capacityState]} />
+        <div className="min-w-0 rounded-lg border border-border px-3 py-2">
+          <dt className="text-xs text-muted-foreground">{t("settings.checkpointArchiveCount")}</dt>
+          <dd className="mt-1 text-sm font-semibold tabular-nums">{countText || t("common.unavailable")}</dd>
+        </div>
       </dl>
       <div className="mt-4 grid gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -206,27 +199,12 @@ export function CheckpointStoragePanel({
             className="w-full min-w-0 disabled:bg-muted"
           />
         </label>
-        <label className="min-w-48 flex-1 text-sm">
-          <span className="mb-1 block font-medium">{t("settings.checkpointArchiveCountLimit")}</span>
-          <Input
-            spellCheck={false}
-            type="number"
-            min={0}
-            step={1}
-            value={countInput}
-            onChange={(event) => onCountInputChange(event.target.value)}
-            disabled={disabled}
-            className="w-full min-w-0 disabled:bg-muted"
-          />
-        </label>
         <Button type="button" disabled={disabled} onClick={onSaveLimit}>
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
           {t("common.save")}
         </Button>
       </div>
       <div className="mt-2 text-xs text-muted-foreground">{t("settings.checkpointArchiveLimitHint")}</div>
-      <div className="mt-1 text-xs text-muted-foreground">{t("settings.checkpointArchiveCountLimitHint")}</div>
-      {usage?.overCountLimit ? <p className="mt-2 text-xs text-muted-foreground">{t("settings.checkpointArchiveCountProtected")}</p> : null}
       {prune ? (
         <div className="mt-3 text-xs text-muted-foreground">
           {t("settings.checkpointArchivePruned", {
@@ -234,6 +212,29 @@ export function CheckpointStoragePanel({
             size: formatStorageSize(prune.deletedBytes, undefined, i18n.language),
           })}
         </div>
+      ) : null}
+      {usage?.cleanupLogPath ? (
+        <details className="mt-3 text-xs text-muted-foreground">
+          <summary className="w-fit cursor-pointer">{t("settings.checkpointArchiveCleanupHistory")}</summary>
+          <div className="mt-1 break-all font-mono">{usage.cleanupLogPath}</div>
+          {usage.cleanupLogError ? <div role="status" className="mt-1">{usage.cleanupLogError}</div> : null}
+          {usage.recentAutoCleanup?.length ? (
+            <ul className="mt-2 max-h-60 space-y-2 overflow-auto">
+              {usage.recentAutoCleanup.map((cleanup) => (
+                <li key={cleanup.deletedAt}>
+                  <time dateTime={cleanup.deletedAt}>
+                    {new Date(cleanup.deletedAt).toLocaleString(i18n.language, { dateStyle: "medium", timeStyle: "short" })}
+                  </time>
+                  <ul className="mt-1 space-y-1 pl-3">
+                    {cleanup.deleted.map((archive) => (
+                      <li className="break-all font-mono" key={archive.path} title={archive.path}>{archive.checkpointId}</li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </details>
       ) : null}
 
       <div className="mt-6 border-t border-border pt-4">
@@ -264,7 +265,19 @@ export function CheckpointStoragePanel({
           </div>
         ) : null}
         {hasPendingDelete ? (
-          <div className="mt-2 text-xs text-destructive">{t("settings.checkpointArchiveDeletePendingWarning")}</div>
+          <div role="alert" className="mt-2 text-xs text-destructive">
+            {t("settings.checkpointArchiveDeletePendingWarning")}
+            {pendingRecoveryArchives.length ? (
+              <>
+                <p className="mt-1 font-medium">{t("settings.checkpointArchiveDeleteRecoveryWarning")}</p>
+                <ul className="mt-1 break-all pl-3">
+                  {pendingRecoveryArchives.map((item) => (
+                    <li key={item.checkpointId}>{item.label ? item.label + " · " : ""}{item.checkpointId}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </div>
         ) : null}
 
         {archives.length ? (
@@ -273,11 +286,10 @@ export function CheckpointStoragePanel({
               const id = item.checkpointId;
               const isProtected = isActiveRecoveryProtection(item);
               const isAutoProtected = isAutoCleanupProtected(item);
-              const protectionReason = getProtectionReason(item);
-              const protectionLabel = protectionReason === "active_recovery"
+              const protectionLabel = isProtected
                 ? t("settings.checkpointArchiveRecoveryProtected")
                 : t("settings.checkpointArchiveRecentProtected");
-              const protectionHint = protectionReason === "active_recovery"
+              const protectionHint = isProtected
                 ? t("settings.checkpointArchiveRecoveryProtectedHint")
                 : t("settings.checkpointArchiveRecentProtectedHint");
               const checked = selected.has(id);
@@ -292,7 +304,7 @@ export function CheckpointStoragePanel({
                   <Checkbox
                     checked={checked}
                     aria-label={localTime ? title + ", " + localTime : title}
-                    disabled={disabled || isProtected}
+                    disabled={disabled}
                     onCheckedChange={() => toggleOne(id)}
                     className="disabled:opacity-50"
                   />
@@ -376,16 +388,15 @@ function archiveLimitState(used: number | undefined, limit: number | undefined) 
   return "within";
 }
 
-function ArchiveQuota({ label, value, limit, state, stateLabel, kind }: {
+function ArchiveQuota({ label, value, limit, state, stateLabel }: {
   label: string;
   value: string;
   limit: string;
   state: ReturnType<typeof archiveLimitState>;
   stateLabel: string;
-  kind: "capacity" | "count";
 }) {
   return (
-    <div className="min-w-0 rounded-lg border border-border px-3 py-2" data-checkpoint-archive-quota={kind} data-limit-state={state}>
+    <div className="min-w-0 rounded-lg border border-border px-3 py-2" data-checkpoint-archive-quota="capacity" data-limit-state={state}>
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1">
         {value ? <span className="text-sm font-semibold tabular-nums">{value}{limit ? " / " + limit : ""}</span> : null}

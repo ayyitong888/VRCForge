@@ -9866,14 +9866,14 @@ class DashboardServerTests(unittest.TestCase):
         config = gateway.ensure_config()
         config.execution_mode = "auto"
         gateway.save_config(config)
-        checkpoint_limits = (config.checkpoint_archive_max_size_mb, config.checkpoint_archive_max_count)
+        checkpoint_limit = config.checkpoint_archive_max_size_mb
         with TestClient(dashboard_server.app) as client:
             response = client.post("/api/app/external-agent/gateway", json={"enabled": True})
         self.assertEqual(response.status_code, 200, response.text)
         persisted = gateway.ensure_config()
         self.assertTrue(persisted.enabled)
         self.assertEqual(persisted.execution_mode, "auto")
-        self.assertEqual((persisted.checkpoint_archive_max_size_mb, persisted.checkpoint_archive_max_count), checkpoint_limits)
+        self.assertEqual(persisted.checkpoint_archive_max_size_mb, checkpoint_limit)
 
     def test_external_agent_gateway_checkpoint_archive_limit_prunes_old_archives(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -10038,8 +10038,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(old_zip.exists())
             self.assertFalse((new_root / "project" / "ckpt_guard.zip").exists())
 
-    def test_external_agent_gateway_delete_checkpoint_archives_protects_active_recovery(self) -> None:
-        # 多选清理时，活跃恢复检查点对应的存档必须被强制保护、跳过不删。
+    def test_external_agent_gateway_explicitly_deletes_selected_active_recovery_archive(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
@@ -10074,9 +10073,9 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             delete = payload["gateway"]["checkpointArchiveDelete"]
             self.assertTrue(delete["ok"])
-            self.assertEqual(delete["deletedCount"], 1)
-            self.assertIn("ckpt_protected", delete["protectedSkipped"])
-            self.assertTrue(keep.exists())
+            self.assertEqual(delete["deletedCount"], 2)
+            self.assertEqual(delete["deletedReferencedCheckpointIds"], ["ckpt_protected"])
+            self.assertFalse(keep.exists())
             self.assertTrue(recent.exists())
             self.assertFalse(drop.exists())
 

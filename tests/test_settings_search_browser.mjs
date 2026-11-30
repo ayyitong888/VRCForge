@@ -36,7 +36,7 @@ const props = {
  apiThinkingLevel:'',reasoningVariants:null,apiKeySaved:false,savingApiConfig:false,modelOptions:[],loadingModels:false,modelsError:'',testingProvider:'',providerTestMessage:'',providerTestPassed:false,
  visionProvider:'openai',visionApiKey:'',visionBaseUrl:'',visionModel:'',visionEnabled:false,savingVisionConfig:false,
  diagnosticsStatus:null,diagnosticsMessage:'',loadingDiagnostics:false,exportingSupportBundle:false,connectorStatus:null,loadingConnectors:false,connectorMessage:'',selectedProjectPath:'',isDesktop:false,
- checkpointArchiveLimitInput:'0',checkpointArchiveCountInput:'4',agentNotes:'fixture-private-notes',agentNotesLoaded:true,agentNotesPath:'',notesMessage:'',savingNotes:false,compactDebugEntries:[],
+ checkpointArchiveLimitInput:'0',agentNotes:'fixture-private-notes',agentNotesLoaded:true,agentNotesPath:'',notesMessage:'',savingNotes:false,compactDebugEntries:[],
 };
 function Fixture() {
  const [section,setSection] = useState('general'); const [selection,setSelection] = useState(null); const [developer,setDeveloper] = useState(false);
@@ -133,8 +133,8 @@ try {
  await page.setViewportSize({width:1280,height:900});
  // A help-text term, without a matching section name, must locate the actual field.
  await input.fill('oldest eligible');
- const countResult=page.locator('[data-settings-search-result="checkpoints:settings.checkpointArchiveCountLimit"]');
- await countResult.waitFor(); await countResult.click();
+ const limitResult=page.locator('[data-settings-search-result="checkpoints:settings.checkpointArchiveLimit"]');
+ await limitResult.waitFor(); await limitResult.click();
  await page.waitForFunction(()=>document.activeElement?.hasAttribute('data-settings-search-match'));
  assert.equal(await page.evaluate(()=>document.activeElement?.closest('[data-settings-panel]')?.getAttribute('data-settings-panel')),'checkpoints');
  assert.ok(await page.evaluate(()=>{const e=document.activeElement;const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}));

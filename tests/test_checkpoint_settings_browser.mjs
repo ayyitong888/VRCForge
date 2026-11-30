@@ -24,12 +24,17 @@ const bundle = await build({
         { checkpointId: "latest2", sizeBytes: 16, protected: false, autoCleanupProtected: true, protectionReason: "recent" },
         { checkpointId: "recovering", sizeBytes: 16, protected: true, autoCleanupProtected: true, protectionReason: "active_recovery" },
       ]);
-      const status = { gateway: { checkpointArchiveMaxSizeMb: 1, checkpointArchiveUsage: { directory: "/fixture", archives, sizeBytes: archives.length * 16 } } };
+      const status = { gateway: { checkpointArchiveMaxSizeMb: 1, checkpointArchiveUsage: {
+        directory: "/fixture", archives, sizeBytes: archives.length * 16, archiveCount: archives.length,
+        cleanupLogPath: "/fixture/checkpoint-archive-cleanup.jsonl",
+        recentAutoCleanup: [{ deletedAt: "2026-01-01T12:00:00Z", maxSizeMb: 1,
+          deleted: [{ checkpointId: "auto-deleted-1", path: "/fixture/auto-deleted-1.zip", sizeBytes: 64 }] }],
+      } } };
       return <>
         <button onClick={() => setRevision(v => v + 1)}>Refresh fixture</button>
         <CheckpointQuotaNotice endpoint={location.origin} connected={true} refreshTrigger={revision} onManage={() => window.managed++} />
-        <CheckpointStoragePanel status={status} loading={false} isDesktop={false} limitInput="1" countInput="4"
-          onCountInputChange={() => {}} onLimitInputChange={() => {}} onSaveLimit={() => {}} onOpenFolder={() => {}} onPickDirectory={async () => ""}
+        <CheckpointStoragePanel status={status} loading={false} isDesktop={false} limitInput="1"
+          onLimitInputChange={() => {}} onSaveLimit={() => {}} onOpenFolder={() => {}} onPickDirectory={async () => ""}
           onRelocate={() => {}} onDeleteSelected={ids => { window.deleted.push(ids); setArchives(v => v.filter(a => !ids.includes(a.checkpointId))); }} />
       </>;
     }
@@ -91,19 +96,27 @@ try {
   assert.equal(await boxes.count(), 3);
   assert.equal(await boxes.nth(0).isEnabled(), true);
   assert.equal(await boxes.nth(1).isEnabled(), true);
-  assert.equal(await boxes.nth(2).isEnabled(), false);
+  assert.equal(await boxes.nth(2).isEnabled(), true);
   await boxes.nth(0).check();
-  await boxes.nth(1).check();
+  await boxes.nth(2).check();
   await page.getByRole("button", { name: "Delete selected", exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.deleted), []);
+  const warning = page.getByRole("alert");
+  assert.match(await warning.innerText(), /Unresolved recoveries depend/);
+  assert.match(await warning.innerText(), /recovering/);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.deleted), []);
   await page.getByRole("button", { name: "Delete selected", exact: true }).click();
   await page.getByRole("button", { name: /Delete 2 selected archive/ }).click();
-  assert.deepEqual(await page.evaluate(() => window.deleted), [["latest1", "latest2"]]);
+  assert.deepEqual(await page.evaluate(() => window.deleted), [["latest1", "recovering"]]);
   assert.equal(await boxes.count(), 1, "list refreshes after deletion");
+  const cleanupId = page.getByText("auto-deleted-1", { exact: true });
+  assert.equal(await cleanupId.isVisible(), false);
+  await page.getByText("Automatic cleanup history", { exact: true }).click();
+  assert.equal(await cleanupId.isVisible(), true);
+  assert.equal(await page.getByText("/fixture/checkpoint-archive-cleanup.jsonl", { exact: true }).isVisible(), true);
   assert.deepEqual(errors, []);
-  console.log("PASS browser fixture: over-limit popup, acknowledgement, growth, unlimited, manage action, latest-two selection, cancel, confirmed delete, list refresh");
+  console.log("PASS browser fixture: quota notice, unresolved recovery deletion warning, cancel, confirmed delete, and automatic cleanup history");
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

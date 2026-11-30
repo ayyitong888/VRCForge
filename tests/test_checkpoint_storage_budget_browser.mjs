@@ -17,21 +17,20 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:
    setError:e=>window.errors.push(e),setDoctorMessage:()=>{}});
   useEffect(()=>{void c.loadConnectors()},[]);
   return <CheckpointStoragePanel status={c.connectorStatus} loading={c.loadingConnectors} isDesktop={false}
-   limitInput={c.checkpointArchiveLimitInput} countInput={c.checkpointArchiveCountInput}
-   onLimitInputChange={c.setCheckpointArchiveLimitInput} onCountInputChange={c.setCheckpointArchiveCountInput}
+   limitInput={c.checkpointArchiveLimitInput} onLimitInputChange={c.setCheckpointArchiveLimitInput}
    onSaveLimit={()=>void c.saveCheckpointArchiveLimit()} onOpenFolder={()=>{}} onPickDirectory={async()=>''}
    onDeleteSelected={()=>{}} onRelocate={()=>{}}/>;
  }
  createRoot(document.getElementById('root')).render(<Fixture/>);
 `},bundle:true,write:false,format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});
-let count=4;const writes=[];
-const status=()=>({ok:true,clients:[],gateway:{checkpointArchiveMaxCount:count,checkpointArchiveMaxSizeMb:10240,
- checkpointArchiveUsage:{directory:'/fixture',archiveCount:2,sizeBytes:256,maxCount:count,archives:[]}}});
+let budget=6000;const writes=[];
+const status=()=>({ok:true,clients:[],gateway:{checkpointArchiveMaxSizeMb:budget,
+ checkpointArchiveUsage:{directory:'/fixture',archiveCount:7,sizeBytes:256,maxSizeMb:budget,archives:[]}}});
 const server=createServer(async(req,res)=>{
  res.setHeader('Content-Type','application/json');
  if(req.url.startsWith('/api/app/external-agent/connectors'))return res.end(JSON.stringify(status()));
  if(req.url==='/api/app/external-agent/gateway'){
-  let data='';for await(const chunk of req)data+=chunk;const args=JSON.parse(data);writes.push(args);count=args.checkpointArchiveMaxCount;
+  let data='';for await(const chunk of req)data+=chunk;const args=JSON.parse(data);writes.push(args);budget=args.checkpointArchiveMaxSizeMb;
   return res.end(JSON.stringify(status()));
  }
  if(req.url==='/fixture.js'){res.setHeader('Content-Type','text/javascript');return res.end(bundle.outputFiles[0].text)}
@@ -42,30 +41,25 @@ try{
  browser=await chromium.launch({headless:true,channel:'msedge'});const page=await browser.newPage();
  const pageErrors=[];page.on('pageerror',e=>pageErrors.push(e.message));
  const origin=`http://127.0.0.1:${server.address().port}`;await page.goto(origin);
- const input=page.getByRole('spinbutton',{name:'Retained backup count (0 = unlimited)'});
- await page.waitForFunction(()=>document.querySelectorAll('input[type="number"]')[1]?.value==='4');
- assert.equal(await input.inputValue(),'4');
+ const input=page.getByRole('spinbutton');
+ await page.waitForFunction(()=>document.querySelector('input[type="number"]')?.value==='6000');
+ assert.equal(await input.count(),1);
+ assert.equal(await input.inputValue(),'6000');
  const capacity = page.locator('[data-checkpoint-archive-quota=capacity]');
- const archiveCount = page.locator('[data-checkpoint-archive-quota=count]');
  assert.equal(await capacity.getAttribute('data-limit-state',{timeout:1500}),'within');
- assert.equal(await archiveCount.getAttribute('data-limit-state',{timeout:1500}),'within');
- await input.fill('2');await page.getByRole('button',{name:'Save',exact:true}).click();
+ assert.equal(await page.getByText('7',{exact:true}).isVisible(),true);
+ await input.fill('4096');await page.getByRole('button',{name:'Save',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('input[type="number"]').disabled);
- assert.equal(writes.length,1);assert.equal(writes[0].checkpointArchiveMaxCount,2);assert.equal(writes[0].checkpointArchiveMaxSizeMb,10240);
- assert.equal(await capacity.getAttribute('data-limit-state',{timeout:1500}),'within');
- assert.equal(await archiveCount.getAttribute('data-limit-state',{timeout:1500}),'at');
- await input.fill('1');await page.getByRole('button',{name:'Save',exact:true}).click();
- await page.waitForFunction(()=>!document.querySelector('input[type="number"]').disabled);
- assert.equal(await archiveCount.getAttribute('data-limit-state',{timeout:1500}),'over');
+ assert.deepEqual(writes,[{checkpointArchiveMaxSizeMb:4096}]);
  await input.fill('0');await page.getByRole('button',{name:'Save',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('input[type="number"]').disabled);
- assert.equal(writes.length,3);assert.equal(writes[2].checkpointArchiveMaxCount,0);
- assert.equal(await archiveCount.getAttribute('data-limit-state',{timeout:1500}),'unlimited');
- await input.fill('1.5');await page.getByRole('button',{name:'Save',exact:true}).click();
- assert.equal(writes.length,3);assert.match((await page.evaluate(()=>window.errors)).at(-1),/whole backup count/);
+ assert.deepEqual(writes.at(-1),{checkpointArchiveMaxSizeMb:0});
+ assert.equal(await capacity.getAttribute('data-limit-state',{timeout:1500}),'unlimited');
+ await input.fill('-1');await page.getByRole('button',{name:'Save',exact:true}).click();
+ assert.equal(writes.length,2);assert.match((await page.evaluate(()=>window.errors)).at(-1),/0 or a positive number/i);
  await page.reload();await input.waitFor();
- await page.waitForFunction(()=>document.querySelectorAll('input[type="number"]')[1]?.value==='0');
+ await page.waitForFunction(()=>document.querySelector('input[type="number"]')?.value==='0');
  assert.equal(await input.inputValue(),'0');assert.deepEqual(pageErrors,[]);
- assert.match(await page.locator('body').innerText(),/in-flight operation/);
- console.log('PASS: default four, editable count save with size limit, explicit unlimited, integer validation, and reloaded server value via real controller/API.');
+ assert.match(await page.locator('body').innerText(),/default is 4 GB/i);
+ console.log('PASS: existing 6000 MB, adjustable space budget, unlimited, validation, and reload via the real settings controller/API.');
 }finally{await browser?.close();server.closeAllConnections();await new Promise(done=>server.close(done))}

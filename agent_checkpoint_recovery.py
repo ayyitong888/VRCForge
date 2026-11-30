@@ -13,6 +13,7 @@ import tempfile
 import time
 import zipfile
 import zlib
+from collections import deque
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -54,7 +55,6 @@ from agent_gateway import (
     fsync_file_path,
     normalize_checkpoint_archive_dir,
     normalize_checkpoint_archive_max_size_mb,
-    normalize_checkpoint_archive_max_count,
     redact_sensitive,
     utc_now_iso,
 )
@@ -486,7 +486,6 @@ class AgentCheckpointRecoveryService:
         total_bytes = sum(item["sizeBytes"] for item in archives)
         max_size_mb = normalize_checkpoint_archive_max_size_mb(config.checkpoint_archive_max_size_mb)
         excess_bytes = max(0, total_bytes - max_size_mb * CHECKPOINT_ARCHIVE_BYTES_PER_MB) if max_size_mb else 0
-        max_count = normalize_checkpoint_archive_max_count(config.checkpoint_archive_max_count)
         return {
             "ok": True,
             "directory": str(self._ports.checkpoint_store_dir()),
@@ -494,9 +493,6 @@ class AgentCheckpointRecoveryService:
             "sizeMb": round(total_bytes / CHECKPOINT_ARCHIVE_BYTES_PER_MB, 2),
             "archiveCount": len(archives),
             "maxSizeMb": max_size_mb,
-            "maxCount": max_count,
-            "countLimitEnabled": max_count > 0,
-            "overCountLimit": max_count > 0 and len(archives) > max_count,
             "limitEnabled": max_size_mb > 0,
             "overLimit": excess_bytes > 0,
             "overLimitBytes": excess_bytes,
@@ -508,7 +504,6 @@ class AgentCheckpointRecoveryService:
         active_recovery_ids = self._protected_checkpoint_archive_ids(include_recent=False)
         protected_ids = self._protected_checkpoint_archive_ids(
             include_recent=True, archives=archives,
-            include_grace=normalize_checkpoint_archive_max_count(config.checkpoint_archive_max_count) <= 0,
         )
         labels = self._checkpoint_archive_labels()
         items = [
@@ -539,7 +534,34 @@ class AgentCheckpointRecoveryService:
             "protectedCount": sum(1 for item in items if item["protected"]),
             "autoCleanupProtectedCount": len(protected_ids),
             "archives": items[:500],
+            **self._checkpoint_archive_cleanup_history(),
         }
+
+    def _checkpoint_archive_cleanup_history(self) -> dict[str, Any]:
+        path = self._ports.audit_dir() / "checkpoint-archive-cleanup.jsonl"
+        recent = []
+        try:
+            with path.open(encoding="utf-8") as handle:
+                lines = deque(handle, maxlen=5)
+        except FileNotFoundError:
+            lines = ()
+        except OSError as exc:
+            return {"cleanupLogPath": str(path), "cleanupLogError": str(exc)}
+        for line in reversed(lines):
+            try:
+                recent.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return {"cleanupLogPath": str(path), "recentAutoCleanup": recent}
+
+    def _record_checkpoint_archive_cleanup(self, *, max_size_mb: int, deleted: list[dict[str, Any]]) -> None:
+        path = self._ports.audit_dir() / "checkpoint-archive-cleanup.jsonl"
+        record = {"deletedAt": utc_now_iso(), "maxSizeMb": max_size_mb, "deleted": deleted}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._ports.ensure_jsonl_append_boundary_locked(path)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            flush_and_fsync(handle)
 
     def _checkpoint_archive_labels(self) -> dict[str, str]:
         """checkpointId -> 简短标签，便于前端列表辨认存档来源。"""
@@ -559,12 +581,11 @@ class AgentCheckpointRecoveryService:
         return labels
 
     def delete_checkpoint_archives(self, checkpoint_ids: Any) -> dict[str, Any]:
-        # Prevent a ledger append from changing protection between lookup and unlink.
         with self._ports.state.checkpoint_storage_lock, self._ports.state.apply_recovery_ledger_lock:
             return self._delete_checkpoint_archives_locked(checkpoint_ids)
 
     def _delete_checkpoint_archives_locked(self, checkpoint_ids: Any) -> dict[str, Any]:
-        """删除用户在面板里勾选的存档；活跃恢复检查点强制保护，不会被删。"""
+        """Delete exactly the archives selected in the user's confirmation."""
         from checkpoint_unity_evidence import cleanup_checkpoint_evidence
         requested = {
             str(cid).strip()
@@ -572,17 +593,11 @@ class AgentCheckpointRecoveryService:
             if str(cid).strip()
         }
         archives = self._checkpoint_archive_files()
-        # The recent-two floor belongs to automatic cleanup, not an explicit
-        # user selection. Only an active recovery can temporarily block deletion.
-        protected_ids = self._protected_checkpoint_archive_ids(include_recent=False)
+        referenced_ids = self._protected_checkpoint_archive_ids(include_recent=False)
         deleted: list[dict[str, Any]] = []
-        protected_skipped: list[str] = []
         for archive in archives:
             cid = archive["checkpointId"]
             if cid not in requested:
-                continue
-            if cid in protected_ids:
-                protected_skipped.append(cid)
                 continue
             path = archive["path"]
             try:
@@ -605,16 +620,17 @@ class AgentCheckpointRecoveryService:
             )
             cleanup_checkpoint_evidence(self, cid)
             self._remove_empty_checkpoint_archive_parents(path.parent)
+        deleted_referenced_ids = [entry["checkpointId"] for entry in deleted if entry["checkpointId"] in referenced_ids]
         if deleted:
             self._ports.append_audit(
                 {
                     "event": "checkpoint_archive_deleted",
                     "deletedCount": len(deleted),
                     "deletedBytes": sum(item["sizeBytes"] for item in deleted),
-                    "protectedSkipped": protected_skipped,
+                    "deletedReferencedCheckpointIds": deleted_referenced_ids,
                 }
             )
-        usage = self.checkpoint_archive_usage()
+        usage = self.checkpoint_archive_usage_summary()
         return {
             "ok": True,
             "schema": "vrcforge.checkpoint_archive_delete.v1",
@@ -622,7 +638,7 @@ class AgentCheckpointRecoveryService:
             "requestedCount": len(requested),
             "deletedCount": len(deleted),
             "deletedBytes": sum(item["sizeBytes"] for item in deleted),
-            "protectedSkipped": protected_skipped,
+            "deletedReferencedCheckpointIds": deleted_referenced_ids,
             "deleted": deleted[:50],
             "sizeBytes": usage["sizeBytes"],
             "sizeMb": usage["sizeMb"],
@@ -831,13 +847,11 @@ class AgentCheckpointRecoveryService:
         normalized_max = normalize_checkpoint_archive_max_size_mb(
             config.checkpoint_archive_max_size_mb if max_size_mb is None else max_size_mb
         )
-        max_count = normalize_checkpoint_archive_max_count(config.checkpoint_archive_max_count)
         archives = self._checkpoint_archive_files()
         total_bytes = sum(item["sizeBytes"] for item in archives)
         protected_ids = set(protected_checkpoint_ids or set())
-        protected_ids.update(self._protected_checkpoint_archive_ids(include_recent=True, archives=archives, include_grace=False))
-        size_protected_ids = protected_ids | self._protected_checkpoint_archive_ids(include_recent=True, archives=archives)
-        if normalized_max <= 0 and max_count <= 0:
+        protected_ids.update(self._protected_checkpoint_archive_ids(include_recent=True, archives=archives))
+        if normalized_max <= 0:
             return {
                 **self.checkpoint_archive_usage(config),
                 "maxSizeMb": normalized_max,
@@ -850,42 +864,37 @@ class AgentCheckpointRecoveryService:
         target_bytes = normalized_max * CHECKPOINT_ARCHIVE_BYTES_PER_MB
         deleted: list[dict[str, Any]] = []
         remaining_bytes = total_bytes
-        remaining_count = len(archives)
-        for archive in sorted(archives, key=lambda item: item["modifiedAt"]):
-            size_satisfied = normalized_max <= 0 or remaining_bytes <= target_bytes
-            count_satisfied = max_count <= 0 or remaining_count <= max_count
-            if size_satisfied and count_satisfied:
-                break
-            # Count retention applies immediately to ordinary backups; the
-            # existing recent-operation grace remains authoritative for byte-only cleanup.
-            if archive["checkpointId"] in protected_ids or (count_satisfied and archive["checkpointId"] in size_protected_ids):
-                continue
-            path = archive["path"]
-            try:
-                path.unlink()
-            except OSError as exc:
-                self._ports.append_audit(
-                    {
-                        "event": "checkpoint_archive_prune_failed",
-                        "path": str(path),
-                        "error": str(exc),
-                    }
-                )
-                continue
-            deleted.append({"path": str(path), "checkpointId": archive["checkpointId"], "sizeBytes": archive["sizeBytes"]})
-            cleanup_checkpoint_evidence(self, archive['checkpointId'])
-            remaining_bytes -= archive["sizeBytes"]
-            remaining_count -= 1
-            self._remove_empty_checkpoint_archive_parents(path.parent)
+        try:
+            for archive in sorted(archives, key=lambda item: item["modifiedAt"]):
+                if remaining_bytes <= target_bytes:
+                    break
+                if archive["checkpointId"] in protected_ids:
+                    continue
+                path = archive["path"]
+                try:
+                    path.unlink()
+                except OSError as exc:
+                    self._ports.append_audit(
+                        {
+                            "event": "checkpoint_archive_prune_failed",
+                            "path": str(path),
+                            "error": str(exc),
+                        }
+                    )
+                    continue
+                deleted.append({"path": str(path), "checkpointId": archive["checkpointId"], "sizeBytes": archive["sizeBytes"]})
+                remaining_bytes -= archive["sizeBytes"]
+                cleanup_checkpoint_evidence(self, archive["checkpointId"])
+                self._remove_empty_checkpoint_archive_parents(path.parent)
+        finally:
+            if deleted:
+                self._record_checkpoint_archive_cleanup(max_size_mb=normalized_max, deleted=deleted)
 
         summary = {
             "ok": True,
             "schema": "vrcforge.checkpoint_archive_prune.v1",
             "directory": str(self._ports.checkpoint_store_dir()),
             "maxSizeMb": normalized_max,
-            "maxCount": max_count,
-            "countLimitEnabled": max_count > 0,
-            "overCountLimit": max_count > 0 and remaining_count > max_count,
             "limitEnabled": True,
             "initialBytes": total_bytes,
             "remainingBytes": max(0, remaining_bytes),
@@ -4439,7 +4448,6 @@ class AgentCheckpointRecoveryService:
         *,
         include_recent: bool = False,
         archives: list[dict[str, Any]] | None = None,
-        include_grace: bool = True,
     ) -> set[str]:
         protected: set[str] = set()
         for recovery in self._archive_retaining_apply_recoveries():
@@ -4458,20 +4466,14 @@ class AgentCheckpointRecoveryService:
         if include_recent:
             candidates = archives if archives is not None else self._checkpoint_archive_files()
             # A third successful edit must not evict the first step's rollback
-            # point while the user is still composing the operation. Automatic
-            # byte-quota cleanup gets a 15-minute grace period. Count retention
-            # skips that grace while keeping referenced and newest restore points;
-            # explicit user deletion and active-recovery protection are unchanged.
+            # point while the user is still composing the operation.
             cutoff = time.time() - 15 * 60
-            if include_grace:
-                protected.update(
-                    str(archive["checkpointId"])
-                    for archive in candidates
-                    if archive["modifiedAt"] >= cutoff
-                )
-            max_count = normalize_checkpoint_archive_max_count(self._ports.ensure_config().checkpoint_archive_max_count)
-            recent_count = min(CHECKPOINT_ARCHIVE_PROTECTED_RECENT_COUNT, max_count) if max_count else CHECKPOINT_ARCHIVE_PROTECTED_RECENT_COUNT
-            for archive in sorted(candidates, key=lambda item: item["modifiedAt"], reverse=True)[:recent_count]:
+            protected.update(
+                str(archive["checkpointId"])
+                for archive in candidates
+                if archive["modifiedAt"] >= cutoff
+            )
+            for archive in sorted(candidates, key=lambda item: item["modifiedAt"], reverse=True)[:CHECKPOINT_ARCHIVE_PROTECTED_RECENT_COUNT]:
                 protected.add(str(archive["checkpointId"]))
         return protected
 
