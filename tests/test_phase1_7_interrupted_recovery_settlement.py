@@ -79,6 +79,36 @@ def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path)
     assert result["status"] == "unknown" and "Unity disconnected" in result["why"]
 
 
+def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(tmp_path, monkeypatch):
+    project = _make_project(tmp_path)
+    gateway = _make_gateway(tmp_path)
+    service = gateway.approval_transactions
+    tool = "vrcforge_save_new_scene"
+    scene = "Assets/NewScene.unity"
+    reason = "An approved additional asset could not be verified."
+    receipt = {"ok": False, "status": "partial", "code": "asset_save_unverified", "error": reason,
+               "committed": True, "commitState": "committed", "mutationStarted": True, "mutationApplied": True,
+               "saved": True, "scenePath": scene, "sceneGuid": "a" * 32, "readbackVerified": False}
+    service.register_write_handler(tool, "Save a new scene", "medium", lambda _: receipt)
+    monkeypatch.setattr(ds, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
+
+    _approve_and_apply(gateway, tool, {"projectRoot": str(project), "arguments": {"scenePath": scene}})
+    recovery = gateway.checkpoint_recovery._active_apply_recoveries()[0]
+    assert recovery["status"] == "partial" and recovery["resultSummary"]["saved"] is True
+    probe = ds._probe_interrupted_apply_recovery_readback(recovery)
+    assert probe["status"] == "unknown"
+
+    settled = service.reconcile_apply_recovery(recovery, probe_result=probe)
+    assert settled["status"] == "partial"
+    assert settled["resolution"] == "write_partial_failure"
+    assert settled["needsUserAttention"] is True
+    assert settled["resultSummary"] == recovery["resultSummary"]
+    assert settled["writeFailure"] == recovery["writeFailure"]
+    assert settled["autoReconcileStatus"] == "undetermined"
+    assert settled["error"] == reason
+    assert service.reconcile_apply_recovery(settled, probe_result=probe) is None
+
+
 def test_domain_reload_records_unknown_and_settles_on_reconnect_without_blocking(tmp_path: Path) -> None:
     project = _make_project(tmp_path)
     gateway = _make_gateway(tmp_path)

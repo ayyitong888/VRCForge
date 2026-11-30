@@ -1962,7 +1962,7 @@
     },
     "interruptedWrites": "中断的写入",
     "noInterruptedWrites": "没有中断的写入。",
-    "recoveryAttentionTitle": "有 {{count}} 项中断写入未能自动核对或回滚失败",
+    "recoveryAttentionTitle": "有 {{count}} 项写入需要核对",
     "recoveryAttentionSubtitle": "其余写入可照常进行；请核对受影响的目标，按需恢复检查点或标记为已解决。",
     "recoveryAttentionTargets": "受影响目标：{{targets}}",
     "recoveryAttentionOpen": "查看详情",

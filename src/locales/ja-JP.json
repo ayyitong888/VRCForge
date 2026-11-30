@@ -1957,7 +1957,7 @@
     },
     "interruptedWrites": "中断された書き込み",
     "noInterruptedWrites": "中断された書き込みはありません。",
-    "recoveryAttentionTitle": "{{count}} 件の中断された書き込みを自動確認できないか、ロールバックに失敗しました",
+    "recoveryAttentionTitle": "確認が必要な書き込み: {{count}} 件",
     "recoveryAttentionSubtitle": "他の書き込みは通常通り続行できます。影響対象を確認し、必要に応じてチェックポイント復元または解決済みにしてください。",
     "recoveryAttentionTargets": "影響対象: {{targets}}",
     "recoveryAttentionOpen": "詳細を開く",

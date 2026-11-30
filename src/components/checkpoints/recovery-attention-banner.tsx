@@ -54,7 +54,8 @@ export function RecoveryAttentionBanner({
             Array.isArray(recovery.affectedTargets) && recovery.affectedTargets.length > 0
               ? recovery.affectedTargets.join(", ")
               : recovery.targetTool || recovery.id;
-          const detail = recovery.autoReconcileReason || recovery.why || recovery.error || "";
+          const detail = (recovery.status === "partial" ? recovery.error : "")
+            || recovery.autoReconcileReason || recovery.why || recovery.error || "";
           return (
             <div
               key={recovery.id}

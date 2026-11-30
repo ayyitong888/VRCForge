@@ -4759,21 +4759,26 @@ class AgentApprovalTransactionService:
             or probe.get("error")
             or f"Auto-readback could not confirm the state of {target_label}."
         ).strip()
+        # A probe can be inconclusive about the remaining work even when the
+        # write receipt already proved a partial commit.
+        partial = status_now == "partial"
         if (
-            status_now == "unknown"
+            status_now in {"unknown", "partial"}
             and recovery.get("needsUserAttention") is True
             and str(recovery.get("autoReconcileReason") or "") == reason
         ):
             return None
         saved = self._finish_apply_recovery(
             {**recovery, **({"affectedTargets": affected} if affected else {})},
-            status="unknown",
-            resolution=str(probe.get("resolution") or "auto_readback_undetermined"),
+            status="partial" if partial else "unknown",
+            resolution=recovery["resolution"] if partial else str(probe.get("resolution") or "auto_readback_undetermined"),
             error=str(recovery.get("error") or reason),
             note=reason,
-            result_summary=summarize_params(readback_payload or dict(probe)),
+            result_summary=ensure_dict(recovery.get("resultSummary")) if partial else summarize_params(readback_payload or dict(probe)),
+            write_failure=ensure_dict(recovery.get("writeFailure")) if partial else None,
             readback=readback_payload,
-            what=str(probe.get("what") or f"Could not determine result of interrupted write on {target_label}."),
+            what=str(probe.get("what") or (f"Write partially completed on {target_label}." if partial
+                                         else f"Could not determine result of interrupted write on {target_label}.")),
             why=str(probe.get("why") or reason),
             next_step=probe.get("next") or "Inspect the affected target(s) in Unity and restore checkpoint or mark resolved. Other writes can proceed normally.",
             needs_user_attention=True,

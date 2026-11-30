@@ -73,6 +73,9 @@ namespace VRCForge.Editor
                     if (package.StartsWith("com.vrchat.", StringComparison.Ordinal)
                         || manifest?["locked"]?[package] != null || manifest?["dependencies"]?[package] != null)
                         row["reason"] = "VPM 包资产保留在内存中，按 GUID 保存会绕过包的保存保护。";
+                    else if (UnityEditor.PackageManager.PackageInfo.FindForAssetPath(path)?.source
+                        == UnityEditor.PackageManager.PackageSource.BuiltIn)
+                        row["reason"] = "Unity 内置包资产不可保存。";
                 }
                 rows.Add(row);
             }

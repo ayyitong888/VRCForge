@@ -1043,6 +1043,45 @@ ENDCG } } }");
             Assert.IsFalse(EditorUtility.IsDirty(material));
         }
 
+        [Test]
+        public void SaveNewScene_DoesNotSaveDirtyBuiltInPackageAsset()
+        {
+            const string builtInPath = "Packages/com.unity.ugui/Runtime/EventSystem/EventSystem.cs";
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(builtInPath);
+            Assert.AreEqual(UnityEditor.PackageManager.PackageSource.BuiltIn, package?.source);
+            var script = AssetDatabase.LoadAssetAtPath<MonoScript>(builtInPath);
+            Assert.IsNotNull(script);
+            var wasDirty = EditorUtility.IsDirty(script);
+            if (!wasDirty) EditorUtility.SetDirty(script);
+            try
+            {
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var scenePath = _tempAssetDir + "/Approved.unity";
+                var request = new JObject { ["scenePath"] = scenePath, ["preview"] = true };
+                var preview = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
+                Assert.IsTrue(preview.IsSuccessful, preview.Message);
+                var facts = JObject.FromObject(preview.Payload);
+                var dirtyAsset = System.Linq.Enumerable.Single((JArray)facts["dirtyAssets"], row =>
+                    (string)row["path"] == builtInPath);
+
+                request["previewSceneHandle"] = facts["sceneHandle"];
+                request["preview"] = false;
+                request["targetAssetGuids"] = new JArray(dirtyAsset["guid"]);
+                var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
+                Assert.IsTrue(result.IsSuccessful, result.Message);
+                Assert.IsNotEmpty((string)dirtyAsset["reason"]);
+                var receipt = JObject.FromObject(result.Payload);
+                Assert.IsTrue(receipt.Value<bool>("verified"));
+                Assert.IsEmpty((JArray)receipt["savedAssets"]);
+                Assert.IsTrue(EditorUtility.IsDirty(script));
+                Assert.IsTrue(File.Exists(Path.Combine(_projectRoot, scenePath)));
+            }
+            finally
+            {
+                if (!wasDirty) EditorUtility.ClearDirty(script);
+            }
+        }
+
         [TestCase("first", true)]
         [TestCase("current", false)]
         [TestCase("save", false)]
