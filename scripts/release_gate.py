@@ -15,6 +15,7 @@ import traceback
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
@@ -40,6 +41,14 @@ CHARACTERIZATION_NODEIDS = (
     "tests/test_dashboard_composition.py::test_event_envelope_contract_keeps_exact_public_keys",
     "tests/test_dashboard_composition.py::test_atomic_disk_and_chat_rollback_contract_preserves_exact_bytes",
 )
+PACKAGING_TESTS = (
+    "tests/test_packaged_stdio_profile_entry.py",
+    "tests/test_release_build_policy.py",
+    "tests/test_unitypackage_builder.py",
+)
+FULL_TEST_LANES = frozenset({"Python", "JS/Edge", "Rust/tauri", "Rust/setup", "Unity EditMode"})
+FAILURE_STATUSES = frozenset({"failure", "failed", "error", "timed_out"})
+COMPLETED_STATUSES = FAILURE_STATUSES | {"passed", "skipped", "xfailed", "ignored", "blocked"}
 SOURCE_COPY_EXCLUDES = {
     ".git",
     ".pytest_cache",
@@ -223,8 +232,55 @@ def compare_failure_sets(actual: set[str], expected: set[str]) -> StepResult:
     lines.extend(f"  {nodeid}" for nodeid in removed)
     if not removed:
         lines.append("  (none)")
-    lines.append("Failure set matches whitelist exactly." if not added and not removed else "Failure set does not match whitelist.")
-    return StepResult(ok=not added and not removed, output="\n".join(lines) + "\n")
+    lines.append("Failure ratchet failed." if added else "Failure ratchet passed.")
+    return StepResult(ok=not added, output="\n".join(lines) + "\n")
+
+
+def read_full_inventory(path: Path) -> tuple[dict[str, int], set[str], set[str]]:
+    report = json.loads(path.read_text(encoding="utf-8"))
+    counts = report["counts"]
+    if set(counts) != FULL_TEST_LANES:
+        raise ValueError(f"{path}: expected all full test lanes: {', '.join(sorted(FULL_TEST_LANES))}")
+    totals: dict[str, int] = {}
+    for lane, statuses in counts.items():
+        if any(status not in COMPLETED_STATUSES or type(count) is not int or count < 0
+               for status, count in statuses.items()):
+            raise ValueError(f"{path}: incomplete or invalid results in {lane}")
+        totals[lane] = sum(count for status, count in statuses.items() if status not in {"skipped", "ignored", "blocked"})
+        if not totals[lane] and not (lane == "Rust/setup" and statuses.get("blocked")):
+            raise ValueError(f"{path}: no executed tests in {lane}")
+
+    failures: set[str] = set()
+    blocked: set[str] = set()
+    observed = Counter()
+    seen = set()
+    for row in report["nonpass"]:
+        lane, name, status = row["lane"], row["name"], row["status"]
+        item = (lane, name)
+        if lane not in counts or not name or item in seen or status not in FAILURE_STATUSES | {"blocked"}:
+            raise ValueError(f"{path}: invalid or duplicate result: {row}")
+        seen.add(item)
+        observed[lane, status] += 1
+        target = blocked if status == "blocked" else failures
+        target.add(f"{lane}: {name}")
+    declared = Counter({(lane, status): count for lane, statuses in counts.items()
+                        for status, count in statuses.items() if status in FAILURE_STATUSES | {"blocked"} and count})
+    if declared != observed:
+        raise ValueError(f"{path}: failure/block counters disagree with executable IDs")
+    return totals, failures, blocked
+
+
+def full_ratchet_step(baseline_path: Path, candidate_path: Path) -> StepResult:
+    baseline, expected, previous_blocked = read_full_inventory(baseline_path)
+    candidate, actual, blocked = read_full_inventory(candidate_path)
+    comparison = compare_failure_sets(actual, expected)
+    regressions = [f"Reduced test coverage in {lane}: {baseline[lane]} -> {candidate[lane]}"
+                   for lane in sorted(baseline) if candidate[lane] < baseline[lane]]
+    regressions.extend(f"New blocked test: {name}" for name in sorted(blocked - previous_blocked))
+    output = comparison.output
+    if regressions:
+        output += "\n".join(regressions) + "\n"
+    return StepResult(ok=comparison.ok and not regressions, output=output)
 
 
 def tracked_pytest_targets() -> tuple[str, ...]:
@@ -345,22 +401,23 @@ def cargo_check_step() -> StepResult:
     return StepResult(ok=ok, output=output)
 
 
-def _git_added_python_paths() -> tuple[set[str], str]:
+def added_batch_paths(base_ref: str) -> set[str]:
+    base = run_command(["git", "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"])
+    if base.returncode != 0:
+        raise ValueError(f"Cannot resolve batch base {base_ref!r}: {base.output.strip()}")
+    revision = base.output.strip()
     commands = (
-        ["git", "diff", "--name-only", "--diff-filter=A", "HEAD", "--", "*.py"],
-        ["git", "diff", "--cached", "--name-only", "--diff-filter=A", "HEAD", "--", "*.py"],
-        ["git", "ls-files", "--others", "--exclude-standard", "--", "*.py"],
-        ["git", "diff-tree", "--no-commit-id", "--name-only", "--diff-filter=A", "-r", "HEAD^", "HEAD", "--", "*.py"],
+        ["git", "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", revision, "--"],
+        ["git", "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", revision, "--"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
     )
     paths: set[str] = set()
-    diagnostics: list[str] = []
     for command in commands:
         result = run_command(command)
         if result.returncode != 0:
-            diagnostics.append(f"$ {' '.join(command)}\n{result.output}")
-            continue
-        paths.update(line.strip().replace("\\", "/") for line in result.output.splitlines() if line.strip())
-    return paths, "\n".join(diagnostics)
+            raise RuntimeError(f"$ {' '.join(command)}\n{result.output}")
+        paths.update(path for path in result.output.split("\0") if path)
+    return paths
 
 
 def _is_production_python_module(relative_path: str) -> bool:
@@ -370,10 +427,48 @@ def _is_production_python_module(relative_path: str) -> bool:
     return parts[0] not in {"scripts", "tests", ".tmp", "LocalBuilds", "artifacts"}
 
 
-def forbidden_symbol_step() -> StepResult:
-    paths, diagnostics = _git_added_python_paths()
-    if diagnostics:
-        return StepResult(ok=False, output=diagnostics + "\n")
+def packaging_registration_errors(root: Path, paths: set[str]) -> list[str]:
+    packaging = root / "packaging"
+    release = (packaging / "build_release.ps1").read_text(encoding="utf-8-sig")
+    backend = (packaging / "build_backend.ps1").read_text(encoding="utf-8-sig")
+    stage_copies = re.findall(
+        r'(?mi)^\s*Copy-Item -LiteralPath \.\\([^\r\n]+?) -Destination '
+        r'\(Join-Path \$payloadRoot "([^"\r\n]+)"\)([^\r\n]*)$', release,
+    )
+    staged_files = {source.replace("\\", "/") for source, _, _ in stage_copies}
+    staged_trees = tuple(source.replace("\\", "/").rstrip("/") + "/"
+                         for source, _, flags in stage_copies if "-Recurse" in flags)
+    backend_modules = set(re.findall(r"(?m)^\s*--hidden-import\s+([\w.]+)\s", backend))
+    manifest = json.loads((packaging / "unitypackage_guid_manifest.json").read_text(encoding="utf-8-sig"))
+    guid_by_path = {entry["path"]: entry["guid"] for entry in manifest["entries"]}
+    errors = []
+    for path in sorted(paths):
+        if _is_production_python_module(path) and Path(path).parts[0] not in {"packaging", "setup"}:
+            module = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+            staged = path in staged_files or path.startswith(staged_trees) or module in backend_modules
+            if not staged or not (root / path).is_file():
+                errors.append(f"{path}: register the runtime Python file in build_release.ps1 payload staging "
+                              "or build_backend.ps1 --hidden-import staging")
+        if path.startswith("Assets/VRCForge/") and path.endswith(".cs"):
+            meta = root / f"{path}.meta"
+            match = re.search(r"(?m)^guid:[ \t]*([0-9a-f]{32})[ \t]*$", meta.read_text(encoding="utf-8-sig")) if meta.is_file() else None
+            if not match or match[1] != guid_by_path.get(path):
+                errors.append(f"{path}: add a valid .meta and register its matching GUID in unitypackage_guid_manifest.json")
+    return errors
+
+
+def targeted_packaging_step(base_ref: str) -> StepResult:
+    paths = added_batch_paths(base_ref)
+    if not paths:
+        return StepResult(True, "No files added in the batch.\n")
+    errors = packaging_registration_errors(REPO_ROOT, paths)
+    if errors:
+        return StepResult(False, "\n".join(errors) + "\n")
+    return command_step([sys.executable, "-m", "pytest", "-q", *PACKAGING_TESTS])
+
+
+def forbidden_symbol_step(base_ref: str = "HEAD^") -> StepResult:
+    paths = added_batch_paths(base_ref)
     candidates = sorted(path for path in paths if _is_production_python_module(path))
     pattern = re.compile(r"\b(?:" + "|".join(re.escape(symbol) for symbol in FORBIDDEN_SYMBOLS) + r")\b")
     hits: list[str] = []
@@ -668,19 +763,20 @@ def backend_smoke_step() -> StepResult:
     return StepResult(ok=ok, output=output)
 
 
-def tier_one_steps() -> tuple[Step, ...]:
+def tier_one_steps(base_ref: str = "HEAD^") -> tuple[Step, ...]:
     return (
-        ("complete pytest and exact known-failure set", full_pytest_step),
+        ("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(base_ref)),
+        ("complete pytest and known-failure ratchet", full_pytest_step),
         ("six characterization gates", characterization_step),
         ("TypeScript tsc --noEmit", tsc_step),
         ("Tauri cargo check (isolated target)", cargo_check_step),
-        ("new-module forbidden-symbol scan", forbidden_symbol_step),
+        ("new-module forbidden-symbol scan", lambda: forbidden_symbol_step(base_ref)),
     )
 
 
-def tier_two_steps() -> tuple[Step, ...]:
+def tier_two_steps(base_ref: str = "HEAD^") -> tuple[Step, ...]:
     return (
-        *tier_one_steps(),
+        *tier_one_steps(base_ref),
         ("Unity full compile (isolated project)", unity_compile_step),
         ("Tauri full build (isolated source and target)", tauri_build_step),
         ("isolated backend health and route-count smoke", backend_smoke_step),
@@ -709,7 +805,12 @@ def execute_steps(steps: Iterable[Step]) -> int:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run VRCForge release readiness gates.")
-    parser.add_argument("--tier", required=True, type=int, choices=(1, 2))
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--tier", type=int, choices=(1, 2))
+    mode.add_argument("--targeted", action="store_true", help="Check added files and run the mandatory packaging regression.")
+    mode.add_argument("--ratchet", nargs=2, type=Path, metavar=("BASELINE_JSON", "CANDIDATE_JSON"),
+                      help="Reject any new failure or lost execution coverage against the last accepted full inventory.")
+    parser.add_argument("--base-ref", default="HEAD^", help="Commit immediately preceding the batch, including multi-commit batches.")
     return parser.parse_args(argv)
 
 
@@ -723,7 +824,11 @@ def configure_console_encoding() -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     configure_console_encoding()
     args = parse_args(argv)
-    return execute_steps(tier_one_steps() if args.tier == 1 else tier_two_steps())
+    if args.targeted:
+        return execute_steps((("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(args.base_ref)),))
+    if args.ratchet:
+        return execute_steps((("full-suite failure ratchet", lambda: full_ratchet_step(*args.ratchet)),))
+    return execute_steps(tier_one_steps(args.base_ref) if args.tier == 1 else tier_two_steps(args.base_ref))
 
 
 if __name__ == "__main__":

@@ -715,3 +715,9 @@ Regression: `tests/test_planner_tool_description_integrity.py`, `tests/test_plan
 - Root navigation must not emit a global tool-name directory. Expanding a selected category must retain the exact names of tools in its immediate leaf groups so callers can request a subset without first loading every schema.
 - Browsing never loads tools; preserve whole-group and exact-subset loading, complete definitions and append-only exposure.
 - Regression: `tests/test_tool_leaf_name_discovery.py`, `tests/test_internal_tool_blocks.py`, `tests/test_exact_tool_loading_review.py`.
+
+## Local batch acceptance
+
+Run `python scripts/release_gate.py --targeted --base-ref <commit-before-batch>` before accepting a batch. The gate inspects additions across the whole batch, including staged and untracked files. A new runtime Python file must be picked up by the portable staging copies or explicitly registered as a backend hidden import. Unity sources under `Assets/VRCForge` require a source `.meta` with the same GUID registered in the Unity package manifest. Test and build-only sources are outside the shipped-file rules. Any added file still triggers the standalone MCP payload and Unity package tests. The Windows release builder runs the same gate and accepts the multi-commit base via `-RegressionBase`.
+
+Until the test backlog reaches zero, use `python scripts/release_gate.py --ratchet <last-accepted-full-inventory.json> <candidate-full-inventory.json>` for batch acceptance. Both inventories must include Python, JS/Edge, Tauri Rust, installer Rust and project Unity EditMode. The gate compares actual failure IDs and rejects new failures even when the count drops. It also rejects incomplete inventories, reduced coverage and newly blocked tests. Use the accepted candidate inventory as the next baseline and remove recovered Python IDs from `tests/known_failures.txt`.

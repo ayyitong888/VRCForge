@@ -4,6 +4,7 @@ param(
     [string]$UvRuntimeLicensePath = "third_party\uv-runtime",
     [string]$UnityPackagePath = "",
     [string]$BackendDirectory = "",
+    [string]$RegressionBase = "HEAD^",
     [string]$PayloadDownloadUrl = "",
     [string]$UvDownloadUrl = "https://github.com/astral-sh/uv/releases/download/0.9.17/uv-x86_64-pc-windows-msvc.zip",
     [string]$UvDownloadSha256 = "ebc76197bf3e1a58f9dac6f70f49b0ebd3e6907ab35289ce228bce5ba8a3f201",
@@ -497,6 +498,12 @@ try {
     Push-Location $repoRoot
     $locationPushed = $true
 
+    $pythonExe = Resolve-PythonExe
+    & $pythonExe .\scripts\release_gate.py --targeted --base-ref=$RegressionBase
+    if ($LASTEXITCODE -ne 0) {
+        throw "Added-file release registration or targeted packaging tests failed."
+    }
+
     $strictSourceBuild = -not ($AllowDirty -or $AllowUnpushed -or $AllowVersionMismatch)
     $strictReleaseBuild = $strictSourceBuild
     if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -560,7 +567,6 @@ try {
     }
 
     $dotnetExe = Resolve-DotNetExe
-    $pythonExe = Resolve-PythonExe
     & $pythonExe .\packaging\check_core_product_version.py --repo-root $repoRoot
     if ($LASTEXITCODE -ne 0) {
         throw "Core product version consistency gate failed. No release payload was built."
