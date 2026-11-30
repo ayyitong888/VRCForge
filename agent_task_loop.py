@@ -2573,6 +2573,27 @@ class AgentTaskLoop:
     def has_running_actions(self) -> bool:
         return any(_status(action.get("status")) == "running" for action in self._actions.values())
 
+    def reconcile_write_notice(self, notice: Mapping[str, Any]) -> tuple[str, dict] | None:
+        status = notice.get("autoReconcileStatus")
+        if (status not in {"done", "not_executed"} or status != notice.get("status")
+                or not notice.get("executionId") or not notice.get("readback")):
+            return None
+        for action_id, action in self._actions.items():
+            previous = action["outcome"]
+            if (action["kind"] != "write" or action["status"] != "unknown"
+                    or action["tool"] != notice.get("targetTool")
+                    or previous.get("executionId") != notice["executionId"]):
+                continue
+            outcome = normalize_agent_tool_result({
+                "ok": status == "done", "status": status, "readbackVerified": True,
+                "executionId": notice["executionId"], "readback": notice["readback"],
+                "summary": notice.get("what"), "checkpointRecoveryRequired": False,
+                **({"checkpointId": previous["checkpointId"]} if previous.get("checkpointId") else {}),
+            }, write=True, fallback_summary="Read back the affected write.")
+            action.update(status="completed" if status == "done" else "failed", outcome=_bounded_outcome(outcome))
+            return action_id, action["outcome"]
+        return None
+
     def action_blocks_completion(self, action_id: str) -> bool:
         """Keep obligations authoritative while retaining failed native observations."""
         action = self._actions.get(action_id)

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from pathlib import Path
 
 import agent_gateway
 import dashboard_server
 import unity_mcp_tool_contract
+from agent_approval_transactions import _build_recovery_readback_hint
+from agent_gateway import AgentGateway
 
 
 def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
@@ -165,3 +168,205 @@ def test_remap_preserves_current_and_target_skinning_metrics_verbatim(monkeypatc
     assert observed["preserve_tool_error"] is True
     assert result["currentSkinningMetrics"] is metrics
     assert result["targetSkinningMetrics"]["translationMagnitude"] == 0.25
+
+
+def _remap_recovery(
+    tmp_path: Path,
+    *,
+    game_object_path: str,
+    mesh_name: str,
+    bone_index: int,
+    old_path: str,
+    target_path: str,
+    current_path: str,
+) -> dict:
+    return {
+        "projectRoot": str(tmp_path),
+        "targetTool": "vrcforge_remap_skinned_mesh_bone",
+        # This is the shape of the original stored recoveries: readbackHint is
+        # sparse, while target and argumentsSummary retain the exact receipt.
+        "readbackHint": {"projectPath": str(tmp_path), "gameObjectPath": game_object_path, "componentIndex": 0},
+        "target": {
+            "projectPath": str(tmp_path), "gameObjectPath": game_object_path,
+            "expectedCurrentBonePath": old_path, "targetBonePath": target_path,
+        },
+        "argumentsSummary": {
+            "projectPath": str(tmp_path), "gameObjectPath": game_object_path,
+            "componentIndex": 0, "boneIndex": bone_index, "expectedMeshName": mesh_name,
+            "expectedCurrentBonePath": old_path, "targetBonePath": target_path,
+        },
+        "currentPath": current_path,
+    }
+
+
+def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(monkeypatch, tmp_path: Path) -> None:
+    (tmp_path / "Assets").mkdir()
+    monkeypatch.setattr(dashboard_server, "UNITY_STATUS", SimpleNamespace(
+        build_unity_status_snapshot=lambda project_root: {"connected": True}))
+    monkeypatch.setattr(dashboard_server, "get_gameobject_sync", lambda params: {
+        "ok": True, "gameObjectPath": params["gameObjectPath"],
+        "scenePath": "Assets/Avatar.unity", "globalObjectId": "object-tail",
+        "componentIdentities": [{"type": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0,
+                                  "globalObjectId": "component-1"}],
+    })
+
+    def inspect_tail(params):
+        assert params["minimumWeight"] == 0.0
+        return {
+            "ok": True, "gameObjectPath": params["gameObjectPath"], "componentIndex": 0,
+            "meshName": "Tail Mesh", "allUsedBonesResolved": False,
+            "usedBones": [{"index": 183, "gameObjectPath": "Avatar/Armature/Hips/New_Tail_Rig/Tail.001/Tail.002/Tail.003/Tail.004/Tail.005/Tail.006"}],
+        }
+    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", inspect_tail)
+    recovery = _remap_recovery(
+            tmp_path,
+            game_object_path="Avatar/Tail",
+            mesh_name="Tail Mesh",
+            bone_index=183,
+            old_path="Donor/Armature/Hips/Tail/Tail.001/Tail.002/Tail.003/Tail.004/Tail.005/Tail.006",
+            target_path="Avatar/Armature/Hips/New_Tail_Rig/Tail.001/Tail.002/Tail.003/Tail.004/Tail.005/Tail.006",
+            current_path="Avatar/Armature/Hips/New_Tail_Rig/Tail.001/Tail.002/Tail.003/Tail.004/Tail.005/Tail.006",
+        )
+    recovery["argumentsSummary"].update({
+        "scenePath": "Assets/Avatar.unity",
+        "globalObjectId": "object-tail",
+        "componentGlobalObjectId": "component-1",
+    })
+    recovery["executionTarget"] = {
+        "scene": {"assetPath": "Assets/Avatar.unity"},
+        "object": {"exactHierarchyPath": "Avatar/Tail", "globalObjectId": "object-tail"},
+        "component": {"type": "UnityEngine.SkinnedMeshRenderer", "globalObjectId": "component-1"},
+    }
+    result = dashboard_server._probe_interrupted_apply_recovery_readback(recovery)
+    assert result["status"] == "done"
+    assert result["needsUserAttention"] is False
+    assert result["readback"]["boneIndex"] == 183
+
+
+def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypatch, tmp_path: Path) -> None:
+    (tmp_path / "Assets").mkdir()
+    monkeypatch.setattr(dashboard_server, "UNITY_STATUS", SimpleNamespace(
+        build_unity_status_snapshot=lambda project_root: {"connected": True}))
+    monkeypatch.setattr(dashboard_server, "get_gameobject_sync", lambda params: {
+        "ok": True, "gameObjectPath": params["gameObjectPath"],
+        "componentIdentities": [{"type": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0}],
+    })
+
+    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
+        "ok": True, "gameObjectPath": params["gameObjectPath"], "componentIndex": 0,
+        "meshName": "Ear Mesh", "allUsedBonesResolved": True,
+        "usedBones": [{"index": 145, "gameObjectPath": "Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot"}],
+    })
+    not_executed = dashboard_server._probe_interrupted_apply_recovery_readback(
+        _remap_recovery(
+            tmp_path,
+            game_object_path="Avatar/Ears",
+            mesh_name="Ear Mesh",
+            bone_index=145,
+            old_path="Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot",
+            target_path="Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig",
+            current_path="Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot",
+        ))
+    assert not_executed["status"] == "not_executed"
+    assert not_executed["needsUserAttention"] is False
+    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
+        "ok": True, "gameObjectPath": params["gameObjectPath"], "componentIndex": 0,
+        "meshName": "Ear Mesh", "allUsedBonesResolved": True,
+        "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig"}],
+    })
+    done = dashboard_server._probe_interrupted_apply_recovery_readback(
+        _remap_recovery(
+            tmp_path,
+            game_object_path="Avatar/Ears",
+            mesh_name="Ear Mesh",
+            bone_index=145,
+            old_path="Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot",
+            target_path="Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig",
+            current_path="Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig",
+        ))
+    assert done["status"] == "done"
+    assert done["needsUserAttention"] is False
+    monkeypatch.setattr(dashboard_server, "inspect_skinned_mesh_bone_usage_sync", lambda params: {
+        "ok": True, "gameObjectPath": params["gameObjectPath"], "componentIndex": 0,
+        "meshName": "Ear Mesh", "allUsedBonesResolved": True,
+        "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/Unexpected"}],
+    })
+    unresolved = dashboard_server._probe_interrupted_apply_recovery_readback(
+        _remap_recovery(
+            tmp_path,
+            game_object_path="Avatar/Ears",
+            mesh_name="Ear Mesh",
+            bone_index=145,
+            old_path="Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot",
+            target_path="Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig",
+            current_path="Avatar/Armature/Hips/Spine/Chest/Neck/Head/Unexpected",
+        ))
+    assert unresolved["status"] == "unknown"
+    assert unresolved["needsUserAttention"] is True
+
+
+def test_new_remap_recovery_hint_retains_exact_slot_and_path_receipt(tmp_path: Path) -> None:
+    hint = _build_recovery_readback_hint("vrcforge_remap_skinned_mesh_bone", {
+        "projectPath": str(tmp_path), "gameObjectPath": "Avatar/Ears",
+        "componentIndex": 0, "boneIndex": 145,
+        "expectedCurrentBonePath": "Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot",
+        "targetBonePath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig",
+        "expectedMeshName": "Ear Mesh",
+    })
+    assert {key: hint[key] for key in (
+        "componentIndex", "boneIndex", "expectedCurrentBonePath", "targetBonePath", "expectedMeshName"
+    )} == {
+        "componentIndex": 0, "boneIndex": 145,
+        "expectedCurrentBonePath": "Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot",
+        "targetBonePath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig",
+        "expectedMeshName": "Ear Mesh",
+    }
+
+
+def test_terminal_remap_recovery_keeps_arguments_summary_for_restart_probe(tmp_path: Path) -> None:
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
+    recovery = {
+        "id": "fixture-remap-restart",
+        "approvalId": "approval-fixture-remap",
+        "targetTool": "vrcforge_remap_skinned_mesh_bone",
+        "projectRoot": str(tmp_path),
+        "checkpointId": "checkpoint-fixture-remap",
+        "argumentsSummary": {
+            "gameObjectPath": "Avatar/Ears",
+            "componentIndex": 0,
+            "boneIndex": 145,
+            "expectedMeshName": "Ear Mesh",
+            "expectedCurrentBonePath": "Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot",
+            "targetBonePath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig",
+        },
+    }
+    saved = gateway.approval_transactions._finish_apply_recovery(  # noqa: SLF001
+        recovery,
+        status="needs_recovery",
+        resolution="write_failed_after_checkpoint",
+        auto_reconcile_status="undetermined",
+        auto_reconcile_reason="readback unavailable",
+    )
+    assert saved["argumentsSummary"]["boneIndex"] == 145
+    assert saved["argumentsSummary"]["targetBonePath"].endswith("New_Ear_Rig")
+
+
+def test_legacy_terminal_row_rehydrates_original_remap_receipt_for_refresh_probe(tmp_path: Path) -> None:
+    gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
+    initial = {
+        "id": "legacy-fixture-remap",
+        "status": "applying",
+        "targetTool": "vrcforge_remap_skinned_mesh_bone",
+        "projectRoot": str(tmp_path),
+        "argumentsSummary": {"boneIndex": 183, "expectedMeshName": "Tail Mesh"},
+        "target": {"gameObjectPath": "Avatar/Tail"},
+        "readbackHint": {"componentIndex": 0},
+    }
+    gateway.checkpoint_recovery._append_apply_recovery_entry(initial)  # noqa: SLF001
+    gateway.checkpoint_recovery._append_apply_recovery_entry({  # noqa: SLF001
+        "id": initial["id"], "status": "unknown", "targetTool": initial["targetTool"],
+        "projectRoot": str(tmp_path), "needsUserAttention": True,
+    })
+    active = gateway.checkpoint_recovery._active_apply_recoveries()  # noqa: SLF001
+    assert active[0]["argumentsSummary"]["boneIndex"] == 183
+    assert active[0]["readbackHint"]["componentIndex"] == 0

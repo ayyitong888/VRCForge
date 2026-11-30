@@ -7990,6 +7990,11 @@ class AgentGateway:
                 )
                 if settled_recoveries:
                     planner_observe["settledRecoveries"] = settled_recoveries
+                    for notice in settled_recoveries:
+                        if resolved := task_loop.reconcile_write_notice(notice):
+                            action_id, current_outcome = resolved
+                            if action_id in unresolved_completion_action_keys:
+                                unresolved_completion_outcomes[unresolved_completion_action_keys[action_id]] = current_outcome
             if pending_legacy_steer_ids:
                 consumed_steer_input_ids.extend(pending_legacy_steer_ids)
                 self._settle_async_question_steers(

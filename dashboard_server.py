@@ -72,6 +72,7 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError, model_validat
 from mcp_resource_registry import McpResourceError
 from chat_resource_image import read_chat_scene_image_resource
 from camera_evidence_contract import validate_camera_evidence
+from skinned_mesh_recovery import probe_remap_recovery_readback
 
 from dashboard_foundation import (
     app_auth_disabled_for_test_process,
@@ -31988,6 +31989,14 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
 
     base_params: dict[str, Any] = {"projectPath": project_root} if project_root else {}
 
+    if target_tool == "vrcforge_remap_skinned_mesh_bone" and project_root:
+        return probe_remap_recovery_readback(
+            recovery,
+            project_root=project_root,
+            read_gameobject=get_gameobject_sync,
+            inspect_usage=inspect_skinned_mesh_bone_usage_sync,
+        )
+
     if (recovery.get("importOperation") or target_tool == "vrcforge_import_outfit_package") and job_id:
         try:
             settings = load_dashboard_settings(build_agent_connection_request(base_params))
@@ -32162,8 +32171,11 @@ def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict
                     "reason": str(prop_read.get("error") or f"Could not read back {comp_type}.{prop_path} on '{go_path}'."),
                     "readback": prop_read,
                 }
-            actual_val = prop_read.get("value")
-            if actual_val == hint["value"]:
+            if "propertyValue" not in prop_read or prop_read.get("valueIncomplete") or prop_read.get("valueTruncated"):
+                return {"status": "unknown", "needsUserAttention": True,
+                        "reason": "Unity did not return a complete property value.", "readback": prop_read}
+            actual_val = prop_read["propertyValue"]
+            if actual_val == hint["value"] and isinstance(actual_val, bool) == isinstance(hint["value"], bool):
                 return {"status": "done", "readback": prop_read}
             return {
                 "status": "unknown",

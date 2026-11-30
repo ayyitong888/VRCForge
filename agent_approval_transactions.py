@@ -857,6 +857,10 @@ def _build_recovery_readback_hint(target_tool: str, arguments: Mapping[str, Any]
         *_ASSET_PATH_KEYS,
         *_OBJECT_TARGET_KEYS,
         "componentType", "componentIndex", "propertyPath", "serializedPropertyPath",
+        # Preserve the complete remap receipt so an interrupted write can be
+        # reconciled after a process restart. Older records may not have these
+        # in readbackHint; the probe also reads argumentsSummary and target.
+        "boneIndex", "expectedCurrentBonePath", "targetBonePath", "expectedMeshName",
         "jobId", "job_id", "active", "isActive", "name", "newName",
         "shaderName", "value", "enabled",
     )
@@ -4117,7 +4121,7 @@ class AgentApprovalTransactionService:
             "affectedTargets": list(ensure_string_list(recovery.get("affectedTargets"))),
             "needsUserAttention": bool(recovery.get("needsUserAttention")),
         }
-        for key in ("sessionId", "what", "why", "next", "autoReconcileStatus", "autoReconcileReason", "readback"):
+        for key in ("sessionId", "executionId", "what", "why", "next", "autoReconcileStatus", "autoReconcileReason", "readback"):
             if recovery.get(key) not in (None, "", []):
                 summary[key] = copy.deepcopy(recovery[key])
         with self._settled_recovery_notices_lock:
@@ -4299,6 +4303,10 @@ class AgentApprovalTransactionService:
             "sessionId",
             "jobId",
             "target",
+            # Keep the original bounded receipt on terminal/uncertain records.
+            # A process restart must be able to re-probe an old recovery even
+            # when the final append only carries status and readback fields.
+            "argumentsSummary",
             "affectedTargets",
             "readbackHint",
             "restoreAttemptCount",
