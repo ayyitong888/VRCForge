@@ -17834,6 +17834,10 @@ class _RuntimePlannerModel:
             or f"provider-plan-{secrets.token_hex(8)}"
         )
         owner = _RuntimePlannerProviderCall(owner_id=owner_id)
+        request_phase = (
+            "approval_review" if _review else "compaction" if _deadline is not None
+            else "native" if native_request is not None else "planner"
+        )
         request_context: dict[str, Any] = {
             "sessionId": context.get("sessionId") or "",
             "turnId": context.get("turnId") or "",
@@ -17842,6 +17846,7 @@ class _RuntimePlannerModel:
             "provider": config.provider,
             "model": str(config.model or ""),
             "requestOrdinal": request_index,
+            "runtimePhase": request_phase,
         }
         if _review:
             request_context["phase"] = "审批"
@@ -17907,7 +17912,7 @@ class _RuntimePlannerModel:
                     "provider": config.provider,
                     "model": str(config.model or ""),
                     "requestIndex": request_index,
-                    "phase": "approval_review" if _review else "compaction" if _deadline is not None else "native" if native_request is not None else "planner",
+                    "phase": request_phase,
                     "metrics": metrics,
                 })
                 return

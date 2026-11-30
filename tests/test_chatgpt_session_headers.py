@@ -39,24 +39,32 @@ def test_headers_survive_new_adapter_followup_and_token_refresh():
     headers = first["extra_headers"]
     assert set(headers) == {"session-id", "thread-id", "x-client-request-id"}
     assert len(set(headers.values())) == 1
+    assert first["prompt_cache_key"] == followup["prompt_cache_key"] == headers["thread-id"]
     assert session not in headers["session-id"]
     assert "fixture-account" not in headers["session-id"]
 
 
 def test_accounts_and_conversations_have_distinct_routing():
     session = str(uuid4())
-    first = capture(session)["extra_headers"]
-    assert first != capture(str(uuid4()))["extra_headers"]
-    assert first != capture(session, account_id="other-account")["extra_headers"]
+    parent = capture(session)
+    child = capture("sub-session-fixture-child")
+    sibling = capture("sub-session-fixture-sibling")
+    other_account = capture(session, account_id="other-account")
+    for request in (parent, child, sibling, other_account):
+        assert request["prompt_cache_key"] == request["extra_headers"]["thread-id"]
+    assert len({request["prompt_cache_key"] for request in (parent, child, sibling, other_account)}) == 4
+    assert capture("sub-session-fixture-child", token="refreshed-token")["prompt_cache_key"] == child["prompt_cache_key"]
 
 
-def test_headers_do_not_change_request_body_or_history():
+def test_session_routing_changes_only_the_headers_and_cache_key():
     messages = [{"role": "system", "content": "fixed"}, {"role": "user", "content": "hello"}]
     before = deepcopy(messages)
     original = capture("", messages=messages)
     routed = capture(str(uuid4()), messages=messages)
     assert "extra_headers" not in original
+    assert "prompt_cache_key" not in original
     routed.pop("extra_headers")
+    routed.pop("prompt_cache_key")
     assert original == routed
     assert messages == before
 

@@ -24,6 +24,65 @@ def _response_client(response, calls=None):
     )
 
 
+def test_cache_usage_weights_token_pairs_and_separates_request_roles(tmp_path):
+    ledger = ProviderRequestLedger(tmp_path / "provider-requests.jsonl")
+
+    def record(session, phase, input_tokens, cached_tokens):
+        usage = {"input_tokens": input_tokens, "input_tokens_details": {"cached_tokens": cached_tokens},
+                 "output_tokens": 900, "reasoning_tokens": 1000, "total_tokens": 4000}
+        with ledger_scope(ledger, {"sessionId": session, "runtimePhase": phase}):
+            metrics = RequestMetrics(lambda _event: None, {"model": "fixture", "input": []})
+            metrics.finish(usage, success=True)
+
+    record("parent", "native", 20, 0)
+    record("parent", "native", 100, 10)
+    record("child-a", "native", 50, 0)
+    record("parent", "native", 300, 240)
+    record("child-a", "native", 120, 60)
+    record("parent", "compaction", 40, 0)
+    record("parent", "native", 80, 20)
+    record("child-b", "planner", 150, 20)
+    record("unrelated", "native", 1000, 1000)
+
+    report = ledger.read_cache_usage(parent_session_id="parent", child_session_ids={"child-a", "child-b"})
+    assert report["parentSteady"] == {
+        "requestCount": 2, "coveredRequestCount": 2,
+        "inputTokens": 400, "cacheReadTokens": 250, "hitRate": 250 / 400,
+    }
+    assert report["childColdStart"]["hitRate"] == 20 / 200
+    assert report["childWithinRun"]["hitRate"] == 60 / 120
+    assert report["parentWindowStart"]["hitRate"] == 20 / 100
+    assert report["compaction"]["hitRate"] == 0
+    assert report["all"]["hitRate"] == 350 / 860
+
+    record("parent", "native", 30, None)
+    partial = ledger.read_cache_usage(parent_session_id="parent", child_session_ids={"child-a", "child-b"})
+    assert partial["parentSteady"]["requestCount"] == 3
+    assert partial["parentSteady"]["coveredRequestCount"] == 2
+    assert partial["parentSteady"]["hitRate"] is None
+    assert partial["all"]["hitRate"] is None
+
+
+def test_cache_usage_reads_compaction_boundaries_in_legacy_rows(tmp_path):
+    ledger = ProviderRequestLedger(tmp_path / "provider-requests.jsonl")
+    native = {"model": "fixture", "input": []}
+    compact = {"model": "fixture", "input": [{"role": "user", "content": (
+        "Create a continuity-preserving context summary from the REDACTED entries below."
+        "\nREDACTED_ENTRIES=[]"
+    )}]}
+    for payload, context in ((native, {"nativeComposition": {"requestOverhead": {"bytes": 1}}}),
+                             (compact, {"phase": "恢复"}),
+                             (native, {"nativeComposition": {"requestOverhead": {"bytes": 1}}})):
+        with ledger_scope(ledger, {"sessionId": "parent", **context}):
+            metrics = RequestMetrics(lambda _event: None, payload)
+            metrics.finish({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 0}}, success=True)
+
+    report = ledger.read_cache_usage(parent_session_id="parent")
+    assert report["compaction"]["requestCount"] == 1
+    assert report["parentWindowStart"]["requestCount"] == 2
+    assert report["parentSteady"]["requestCount"] == 0
+
+
 def test_single_physical_request_persists_authoritative_id_and_task_binding(tmp_path):
     path = tmp_path / "audit" / "provider-requests.jsonl"
     ledger = ProviderRequestLedger(path)

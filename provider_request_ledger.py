@@ -14,11 +14,12 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 
 
 LEDGER_SCHEMA = "vrcforge.provider_request.v1"
 PHASES = ("找工具", "绑定", "预览", "审批", "恢复")
+_RUNTIME_PHASES = ("native", "planner", "compaction", "approval_review")
 _SAFE_METADATA = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
 _ACTIVE_SCOPE: ContextVar[dict[str, Any] | None] = ContextVar("vrcforge_provider_request_ledger", default=None)
 
@@ -126,6 +127,9 @@ def safe_context(value: Mapping[str, Any] | None) -> dict[str, Any]:
     ordinal = source.get("requestOrdinal", source.get("request_ordinal"))
     if type(ordinal) is int and ordinal > 0:
         result["requestOrdinal"] = ordinal
+    runtime_phase = source.get("runtimePhase")
+    if runtime_phase in _RUNTIME_PHASES:
+        result["runtimePhase"] = runtime_phase
     phase = source.get("phase") or source.get("primaryPhase")
     if isinstance(phase, str) and phase in PHASES:
         result["primaryPhase"] = phase
@@ -213,6 +217,24 @@ def classify_request_phases(tool_calls: Any, context: Mapping[str, Any] | None =
     return phases, phases[0]
 
 
+def _cache_usage_summary(rows: list[dict[str, Any]]) -> dict[str, int | float | None]:
+    pairs = []
+    for row in rows:
+        usage = usage_row(row.get("tokenUsage") or row.get("usage"))
+        input_tokens, cached_tokens = usage["inputTokens"], usage["cacheReadTokens"]
+        if input_tokens is not None and cached_tokens is not None and cached_tokens <= input_tokens:
+            pairs.append((input_tokens, cached_tokens))
+    total_input = sum(pair[0] for pair in pairs)
+    total_cached = sum(pair[1] for pair in pairs)
+    return {
+        "requestCount": len(rows),
+        "coveredRequestCount": len(pairs),
+        "inputTokens": total_input,
+        "cacheReadTokens": total_cached,
+        "hitRate": total_cached / total_input if total_input and len(pairs) == len(rows) else None,
+    }
+
+
 class ProviderRequestLedger:
     """Append-only physical-request rows with fsync and idempotent event IDs."""
 
@@ -284,3 +306,46 @@ class ProviderRequestLedger:
             by_row[row_id] = {**by_row[row_id], **value}
         rows = [by_row[row_id] for row_id in order]
         return rows if limit <= 0 else rows[-max(1, min(int(limit), 2000)) :]
+
+    def read_cache_usage(
+        self, *, parent_session_id: str, child_session_ids: Collection[str] = (),
+    ) -> dict[str, dict[str, int | float | None]]:
+        """Summarize terminal physical requests for an explicit parent and its children.
+
+        Parent steady state starts after the first planner request of each context
+        window. Child cold start is the first planner request of each child session.
+        Input and cache counts cover only requests with a valid pair of counters.
+        """
+        actors = {parent_session_id, *child_session_ids} - {""}
+        buckets: dict[str, list[dict[str, Any]]] = {key: [] for key in (
+            "all", "parentWindowStart", "parentSteady", "childColdStart", "childWithinRun", "compaction", "other",
+        )}
+        parent_window = None
+        started_children = set()
+        for row in self.read_rows():
+            session = row.get("sessionId")
+            if not isinstance(session, str) or session not in actors or row.get("requestPhase") != "terminal":
+                continue
+            buckets["all"].append(row)
+            phase = row.get("runtimePhase")
+            if not phase and row.get("nativeComposition"):
+                phase = "native"
+            metrics = row.get("payloadMetrics")
+            # Older rows have structured compaction measurements on the start
+            # event. The terminal event's tool phase can overwrite its label.
+            if not phase and isinstance(metrics, Mapping) and metrics.get("compactionInputSections"):
+                phase = "compaction"
+            if phase in ("native", "planner"):
+                if session == parent_session_id:
+                    window = (row.get("provider"), row.get("model"))
+                    bucket = "parentSteady" if parent_window == window else "parentWindowStart"
+                    parent_window = window
+                else:
+                    bucket = "childWithinRun" if session in started_children else "childColdStart"
+                    started_children.add(session)
+            else:
+                bucket = "compaction" if phase == "compaction" else "other"
+                if session == parent_session_id and phase != "approval_review":
+                    parent_window = None
+            buckets[bucket].append(row)
+        return {key: _cache_usage_summary(rows) for key, rows in buckets.items()}

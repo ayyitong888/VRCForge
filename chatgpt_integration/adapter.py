@@ -264,6 +264,8 @@ class ChatGPTResponsesAdapter:
                 headers["x-codex-turn-state"] = token
         if headers:
             payload = {**payload, "extra_headers": headers}
+            if thread_id := headers.get("thread-id"):
+                payload["prompt_cache_key"] = thread_id
         return _stream_native_response(
             client,
             payload,

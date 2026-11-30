@@ -156,6 +156,62 @@ def test_sixth_model_response_drains_all_tool_calls_before_budget_pause(tmp_path
         assert wire(current)[:len(wire(previous))] == wire(previous)
 
 
+def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path):
+    from chatgpt_integration.adapter import _namespace_tools
+    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+    from tests.test_native_fixed_dispatch import Catalog
+    from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
+
+    class ProgressCatalog(Catalog):
+        def read(self, layer, *, project_context_active=True):
+            catalog = super().read(layer, project_context_active=project_context_active)
+            progress = PlannerTool("vrcforge_progress_update", "Update owned progress.", "plan/preview", effect="session")
+            return PlannerCatalogSnapshot(visible_tools=(*catalog.visible_tools, progress),
+                                          routable_tools=(*catalog.routable_tools, progress))
+
+    gateway, model, _ = setup_gateway(tmp_path, [
+        call("load-reader", "load_internal_tool_block", {"block": "fixture/read", "tools": ["read_one"]}),
+        call("read-first", "read_one", {"path": "first.txt"}),
+        call("update-todo", "vrcforge_progress_update", {"id": "inspect-fixture", "status": "completed"}),
+        call("read-second", "read_one", {"path": "second.txt"}),
+        finish,
+    ])
+    gateway.runtime_planner._catalog = ProgressCatalog()
+    gateway.replace_agent_progress({"sessionId": "native-session", "projectRoot": str(tmp_path),
+                                    "items": [{"id": "inspect-fixture", "title": "Inspect fixture"}]})
+
+    def load_reader(arguments):
+        gateway.runtime_sessions.load_internal_tool_block_selected(arguments["sessionId"], arguments["block"], arguments["tools"])
+        return {"ok": True, "status": "loaded", "block": arguments["block"],
+                "selectedTools": arguments["tools"], "exposureLayer": "planning"}
+
+    gateway.register_tool("vrcforge_load_internal_tool_block", "Load an exact fixture tool.",
+                          "read/debug", load_reader, effect="session")
+    paths = []
+    gateway.register_tool("read_one", "Read fixture.", "read/debug",
+                          lambda args: paths.append(args["path"]) or {"text": "fixture"}, write=False)
+    gateway.register_tool("vrcforge_progress_update", "Update owned progress.", "plan/preview",
+                          lambda args: gateway.update_agent_progress(args["id"], args), effect="session")
+
+    assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
+    assert paths == ["first.txt", "second.txt"] and len(model.requests) == 5
+
+    def serialized(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    for previous, current in zip(model.requests, model.requests[1:]):
+        previous_input, current_input = wire(previous), wire(current)
+        assert serialized(_namespace_tools(current["tools"])) == serialized(_namespace_tools(previous["tools"]))
+        assert serialized(current_input[:len(previous_input)]) == serialized(previous_input)
+
+    load_suffix = wire(model.requests[1])[len(wire(model.requests[0])):]
+    assert b'loadedToolDefinitions' in serialized(load_suffix)
+    todo_suffix = wire(model.requests[3])[len(wire(model.requests[2])):]
+    todo = [json.loads(row["content"].split(": ", 1)[1])["activeTodo"] for row in todo_suffix
+            if row.get("role") == "developer" and '"activeTodo"' in row.get("content", "")]
+    assert todo[0][0]["status"] == "completed"
+
+
 def test_runtime_state_validation_rejects_prose_and_pending_tool_insertion():
     state, planner, model, turn = fixture(prior=False, limit=500_000)
     plan(planner, turn)
