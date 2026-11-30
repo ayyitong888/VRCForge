@@ -75,6 +75,28 @@ def test_child_uses_real_runtime_loop_for_two_readonly_tools_then_final(tmp_path
     assert result["stepCount"] <= 4
 
 
+def test_unity_child_can_inspect_a_renderer_on_its_first_model_turn(tmp_path, monkeypatch):
+    name = "vrcforge_get_gameobject"
+    project = tmp_path / "project"
+    for folder in ("Assets", "ProjectSettings", "Packages"):
+        (project / folder).mkdir(parents=True)
+    gateway, model, reads = _child_gateway(tmp_path, [
+        call("inspect-renderer", "unity_get_gameobject",
+             {"projectPath": str(project), "gameObjectPath": "Donor/Tail"}),
+        _finish,
+    ])
+    original = server.AGENT_GATEWAY._tools[name]
+    gateway.register_tool(name, original.description, original.category,
+                          lambda args: reads.append(args) or {"ok": True}, write=False)
+    monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    gateway.runtime_planner._catalog = server._RuntimePlannerCatalog()
+    result = _run(gateway, tmp_path, project_path=str(project), max_steps=5)
+    assert [args["gameObjectPath"] for args in reads] == ["Donor/Tail"]
+    assert result["ok"] and len(model.requests) == 2
+    first = model.requests[0]
+    assert any('"name":"unity_get_gameobject"' in str(msg.get("content")) for msg in first["messages"])
+
+
 @pytest.mark.parametrize("source", ["parent_agent", "user", "retry"])
 def test_child_input_credits_its_author_and_keeps_selected_materials_separate(tmp_path, source):
     gateway, model, _ = _child_gateway(tmp_path, [{"role": "assistant", "content": "Reviewed."}])

@@ -113,17 +113,18 @@ RUNTIME_TASK_WORKFLOW_INSTRUCTION = (
     "If completionPending says completion_checks_required, use progress_update to bind completionChecks for that item "
     "to the exact tool and observed result selectors. Earlier matching receipts in the current turn are replayed. "
     "For completion_receipt_missing, read progress_list after receipt replay and verify any remaining checks. "
-    "A successful progress write only confirms its saved status. Keep unfinished items pending or blocked and reconcile the list before delivery. "
+    "After updating progress, call the next authorized tool in the same turn. Mark an item blocked only when an observed obstacle prevents further work. "
 )
 RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
     "Give a brief opening before the first tool call explaining the immediate work. "
     "Let the visible list and tool activity show routine progress. Update the user for a changed direction, material finding or blocker. "
     "Lead with the actual result and deliverable in a concise, self-contained final answer. "
-    "Include material assumptions and unverified work; identify the observed blocker and the specific next action. "
+    "Include material assumptions. If an obstacle prevents all further authorized work, identify the observed blocker and the specific next action. "
     "Report the exact state verified by the tool for the affected project. A Core handshake, backend status or successful "
     "write does not show what the App rendered. Describe a sidebar, indicator or other UI state only when you actually "
     "observed that UI. If asked about an unobserved display, report what the tool verified and say the display is unverified. "
     "Use plain language. Omit repeated assurances, defensive commentary and private reasoning. "
+    "Answer status nudges briefly in commentary, then perform the next available step in the same turn. "
 )
 RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Use ask_user for a missing decision only the user can supply. Set blocking=false and continue independent work; "
@@ -169,7 +170,7 @@ RUNTIME_CONTEXT_INSTRUCTION = (
 )
 RUNTIME_TOOL_USAGE_INSTRUCTION = (
     "Use available tools for requested actions and for facts that depend on current state. Start with a suitable visible tool. "
-    "Answer directly when the user wants an explanation and the evidence is already sufficient.\n"
+    "Answer an explanation-only request directly when the evidence is sufficient. A nudge to continue an active task calls for action.\n"
     "Compose the smallest tool workflow that achieves the result. Search for the unresolved step by operation and target when a tool is missing. "
     "Load needed definitions and Skills on demand, and reuse those already loaded. "
     "Pass exact paths, IDs, and cursors from prior results to the calls that need them. "
@@ -181,6 +182,8 @@ RUNTIME_TOOL_USAGE_INSTRUCTION = (
     "For an application the user wants to keep open, use its project launcher or an authorized desktop launch. "
     "Shell processes belong to their command session. A launch receipt confirms startup; "
     "use the target's readiness check when the next step depends on it.\n"
+    "A start, dispatch, progress-update, or prerequisite receipt is not completion; continue with the next required tool call. "
+    "Do not repeat a status-only reply when the task still has an eligible next step.\n"
 )
 RUNTIME_EVIDENCE_COMPLETION_INSTRUCTION = (
     "When a complete canonical read directly answers every requested fact, reply immediately using its evidence. "
@@ -260,13 +263,17 @@ RUNTIME_CHECKPOINT_PROTOCOL_INSTRUCTION = (
 )
 RUNTIME_COMPLETION_PROTOCOL_INSTRUCTION = (
     "Completion contract: after tools, use action=reply with completion_claim.satisfied=true only for verified requested outcomes. "
+    "Do not use action=reply merely because a tool returned a start/dispatch receipt, because an operation is still running, "
+    "or because a prerequisite was checked. Keep working with the next tool call in the same response until every requested "
+    "operation has a terminal observation, unless a real approval/question or other terminal blocker is now recorded. "
     f"For the reply field, follow this format. {REPLY_FORMAT_DESCRIPTION} "
     "Cite the completed actionIds that establish the requested outcomes in completion_claim.evidence_action_ids. "
     "When questionTask is present, recover the remaining outcomes from the objective, the related prior answers "
     "and the latest user direction. Earlier answers in this data do not grant new permissions. "
     "Follow newer user instructions when they change the scope. Continue outstanding authorized actions, "
     "or request the specific approval or input required to proceed. Prerequisite checks do not finish requested changes. "
-    'For unresolved work include "completion_claim":{"satisfied":false}. '
+    "For unresolved work, use completion_claim.satisfied=false only for a real objective blocker: "
+    "a submitted approval, a decision requested through ask_user or call_user, or a tool-confirmed obstacle with no available next step. Honor user stops and handoffs. "
     "Unrelated successes do not clear failures; for supersededBy, assess the replacement's outcome. "
     "For a requested report of an expected read-only Unity preview rejection with commitState=not_started, "
     "use satisfied=false and cite only that preview's actionId. The host verifies the full task and outstanding requirements.\n"
@@ -293,6 +300,11 @@ RUNTIME_NATIVE_TOOL_PROTOCOL = (
     "These references stay within the same session and project. Page replacementRef when returned; "
     "otherwise rescan an expired scope as needed. Other references expire with their turn.\n"
     "Use vrcforge_runtime_action for shell, enter_execution, correct and final reply. "
+    "Do not send a final reply while any dispatched operation is still running or missing its required readback. "
+    "When approval or a user question is genuinely pending, stop with an honest incomplete reply naming the decision needed; do not claim completion. "
+    "A start/dispatch receipt is evidence to continue or poll, not evidence that the requested work finished. "
+    "The only early terminal replies are a normal no-tool answer or a real terminal exception; in the latter case use "
+    "completion_claim.satisfied=false and identify the exact blocker. "
     "When the final answer relies on a labeled memory, use vrcforge_runtime_action with action=reply and "
     "the exact IDs of only the memories used in memory_ids. Use the latest snapshot for summary IDs. "
     "Keep those IDs out of the visible reply.\n"
@@ -313,6 +325,9 @@ RUNTIME_JSON_TOOL_PROTOCOL = (
     'Poll an existing shell session with the advertised shell_process tool and its poll arguments.\n'
     'Expose write tools: {"action":"enter_execution","summary":"<authorized change>"}\n'
     'Final answer: {"action":"reply","reply":"<answer>"}\n'
+    "Do not choose action=reply after a start/dispatch receipt, while work is running, or while required readback is pending. "
+    "If approval or a user question is genuinely pending, use action=reply with completion_claim.satisfied=false and name the decision needed; "
+    "otherwise continue with the next tool call.\n"
     "If the final answer relies on labeled memories, put only their exact IDs in memory_ids. "
     "Keep those IDs out of the visible reply.\n"
     "action is skill, write, shell, enter_execution or reply; use exact visible tool names in skill_tool/write_tool. "
@@ -5788,6 +5803,12 @@ class RuntimePlannerService:
             return observation_prefix(observation_limit)
 
     @staticmethod
+    def _child_project_reads(observe, project_context_active):
+        if project_context_active and observe.get("childReadOnly") is True:
+            return {"vrcforge_list_avatars", "vrcforge_get_gameobject", "vrcforge_get_property"}
+        return ()
+
+    @staticmethod
     def _select_plan_tools(catalog, internal_tool_blocks, observe, *, project_context_active=False, preloaded=False):
         selected_blocks = None
         if internal_tool_blocks is not None and not preloaded:
@@ -5801,6 +5822,7 @@ class RuntimePlannerService:
         selections = {} if preloaded else ensure_dict(observe.get("internalToolSelections"))
         selected = []
         read_only = bool(_read_only_runtime_constraint(observe))
+        child_project_reads = RuntimePlannerService._child_project_reads(observe, project_context_active)
         for tool in catalog.visible_tools:
             if tool.runtime_name == "vrcforge_list_internal_tool_blocks" and any(
                 candidate.runtime_name == "vrcforge_load_internal_tool_block" for candidate in catalog.visible_tools
@@ -5810,11 +5832,12 @@ class RuntimePlannerService:
                 continue
             if observe.get("childReadOnly") is True and tool.runtime_name in SUB_AGENT_TASK_TOOLS:
                 continue
-            if selected_blocks is not None and tool.block not in selected_blocks:
-                continue
-            selection = selections.get(tool.block)
-            if tool.block != "core" and isinstance(selection, list) and tool.name not in selection:
-                continue
+            if tool.runtime_name not in child_project_reads:
+                if selected_blocks is not None and tool.block not in selected_blocks:
+                    continue
+                selection = selections.get(tool.block)
+                if tool.block != "core" and isinstance(selection, list) and tool.name not in selection:
+                    continue
             if tool.requires_user_activation and not catalog.computer_use_model_invocable:
                 continue
             selected.append(tool)
@@ -5979,10 +6002,13 @@ class RuntimePlannerService:
         # new tool result. Permission-dependent core definitions stay out of the
         # fixed prefix, so Plan never introduces write/activation-only schemas.
         resident_names = {definition["name"] for definition in resident_definitions}
+        child_project_reads = self._child_project_reads(observe, project_context_active)
         activated = [{"name": tool.name,
                       "description": planner_tool_usage_description(tool.name, tool.description, write=tool.write),
                       "parameters": deepcopy(dict(tool.input_schema))}
-                     for tool in selected if tool.block == "core" and tool.name not in resident_names
+                     for tool in selected if (tool.block == "core" or tool.runtime_name in child_project_reads
+                                              or self._role_tool_names.get() is not None)
+                     and tool.name not in resident_names
                      and tool.runtime_name not in {"vrcforge_list_internal_tool_blocks", "vrcforge_load_internal_tool_block",
                                                    "vrcforge_unload_internal_tool_block"}]
         # Stable reference data (derived summary, explicit memories, goals,

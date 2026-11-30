@@ -167,13 +167,13 @@ def test_completion_prompt_separates_success_claim_from_honest_failure_reply() -
             }
         ],
     )
-    assert 'For unresolved work include "completion_claim":{"satisfied":false}' in prompt
+    assert "For unresolved work, use completion_claim.satisfied=false only for a real objective blocker" in prompt
     assert "Unrelated successes do not clear failures" in prompt
     tail = prompt[prompt.index("Completion contract:"):]
     assert "only for verified requested outcomes" in tail
     assert "after tools, use action=reply with completion_claim.satisfied=true" in tail
+    assert "Do not use action=reply merely because a tool returned a start/dispatch receipt" in tail
     assert "The host verifies the full task and outstanding requirements" in tail
-    assert '"completion_claim":{"satisfied":false}' in prompt
 
 
 def test_completion_prompt_stops_when_a_complete_canonical_read_answers_the_question() -> None:
@@ -239,7 +239,7 @@ def test_prompt_does_not_surface_host_owned_remaining_model_turns() -> None:
     )
     assert prompt == service()._build_llm_plan_prompt("继续诊断", [], observe={})
     assert "Runtime-owned model-turn budget" not in prompt
-    assert '"completion_claim":{"satisfied":false}' in prompt
+    assert "For unresolved work, use completion_claim.satisfied=false only for a real objective blocker" in prompt
 
 
 def test_unrelated_success_does_not_hide_an_unresolved_tool_failure() -> None:
@@ -743,6 +743,10 @@ def test_native_instructions_require_public_updates_without_user_prompt_or_host_
     assert 'phase="commentary" only when the protocol supports it' in instructions
     assert "include the next tool call in the same response" in instructions
     assert "Do not use action=reply for a progress update" in instructions
+    assert "After updating progress, call the next authorized tool in the same turn" in instructions
+    assert "Do not send a final reply while any dispatched operation is still running" in instructions
+    assert "When approval or a user question is genuinely pending" in instructions
+    assert "The only early terminal replies are a normal no-tool answer or a real terminal exception" in instructions
     assert "Keep routine calls quiet" not in instructions
     assert "Non-final action commentary is optional" not in instructions
     assert not plan.get("publicMessages")  # Instructions do not manufacture model output.

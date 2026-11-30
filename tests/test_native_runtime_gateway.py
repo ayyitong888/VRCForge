@@ -928,6 +928,76 @@ def test_native_prose_done_on_modification_goal_mints_no_verified_completion(tmp
     assert followup["plan"]["reply"] == "还没改,现在开始。"
 
 
+def test_native_incomplete_reply_continues_and_drops_rejected_candidate(tmp_path):
+    candidate = call("bad-final", "vrcforge_runtime_action", {
+        "action": "reply", "reply": "Premature summary",
+        "completion_claim": {"satisfied": False},
+    })
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        candidate,
+        call("read", "vrcforge_read_text_file", {"path": "a.txt"}),
+        {"role": "assistant", "content": "Different verified summary."},
+    ])
+    result = run(gateway, tmp_path, maxAgenticTurns=5)
+    assert len(model.requests) == 3 and len(invoked) == 1
+    assert result["plan"]["reply"] == "Different verified summary."
+    assert "Premature summary" not in json.dumps(result["plan"])
+    assert all("Premature summary" not in event["payload"].get("summary", "")
+               for event in result["timeline"] if event.get("kind") == "assistant")
+    assert any(any(message.get("tool_calls") for message in request["messages"])
+               for request in model.requests[1:])
+
+
+@pytest.mark.parametrize("update_first", [False, True])
+def test_native_pure_text_with_active_todo_gets_bounded_continuation(tmp_path, update_first):
+    pending = {"items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}]}
+    bookkeeping = [call("todo-start", "vrcforge_progress_replace", pending)] if update_first else []
+    gateway, model, invoked = setup_gateway(tmp_path, [*bookkeeping,
+        {"role": "assistant", "content": "Premature plain-text final."},
+        call("read", "vrcforge_read_text_file", {"path": "a.txt"}),
+        call("todo-done", "vrcforge_progress_replace", {
+            "items": [{"id": "todo", "title": "Finish the read", "status": "completed"}],
+        }),
+        {"role": "assistant", "content": "The read is complete."},
+    ])
+    gateway.register_tool(
+        "vrcforge_progress_replace", "When to use: update TODO. When NOT to use: perform writes.",
+        "plan/preview", gateway.replace_agent_progress, effect="session",
+    )
+    gateway.replace_agent_progress({
+        "sessionId": "native-session", "projectRoot": str(tmp_path),
+        "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
+    })
+    result = run(gateway, tmp_path, maxAgenticTurns=6)
+    assert len(model.requests) == 4 + len(bookkeeping) and len(invoked) == 1
+    assert result["plan"]["reply"] == "The read is complete."
+    assert "Premature plain-text final." not in json.dumps(result["plan"])
+    assert all("Premature plain-text final." not in event["payload"].get("summary", "")
+               for event in result["timeline"] if event.get("kind") == "assistant")
+
+
+def test_native_incomplete_reply_cap_stays_explicitly_incomplete(tmp_path):
+    candidates = [
+        call(f"bad-final-{index}", "vrcforge_runtime_action", {
+            "action": "reply", "reply": f"Premature summary {index}",
+            "completion_claim": {"satisfied": False},
+        })
+        for index in range(3)
+    ]
+    gateway, model, _ = setup_gateway(tmp_path, candidates)
+    gateway.replace_agent_progress({
+        "sessionId": "native-session", "projectRoot": str(tmp_path),
+        "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
+    })
+    result = run(gateway, tmp_path, maxAgenticTurns=5)
+
+    assert len(model.requests) == 3
+    assert result["plan"]["nextStep"] == "paused"
+    assert result["plan"]["task"]["status"] == "paused"
+    assert result["plan"]["completionClaim"] == {"satisfied": False}
+    assert result["plan"]["completionGate"]["reason"] == "native_incomplete_reply_limit"
+
+
 @pytest.mark.parametrize("blocked", ["failed", "pending", "unverified", "missing_requirement"])
 def test_natural_final_cannot_override_unfinished_action(blocked):
     from agent_task_loop import AgentTaskLoop

@@ -6575,6 +6575,56 @@ class AgentGateway:
         def assess_task_terminal(plan: Mapping[str, Any]) -> dict[str, Any]:
             return task_loop.gate_terminal(plan, read_continuation_allowed=read_continuation_allowed)
 
+        native_incomplete_reply_continuations = 0
+        native_incomplete_reply_limit = 2
+
+        def native_incomplete_reply_reason(
+            plan: Mapping[str, Any], assessment: Mapping[str, Any],
+            *, active_todo: object, zero_progress: bool,
+        ) -> str:
+            """Return a bounded continuation reason for a premature native final."""
+            if not native_binding or plan.get("outputTruncation"):
+                return ""
+            if any(plan.get(key) for key in ("shellNeeded", "writeNeeded", "skillNeeded")):
+                return ""
+            if plan.get("plannerFailed") or plan.get("scopeDenied"):
+                return ""
+            next_step = str(plan.get("nextStep") or assessment.get("nextStep") or "").strip()
+            if next_step in {"cancelled", "context_compaction_required", "loop_suppressed", "paused", "planner_failed"}:
+                return ""
+            gate = ensure_dict(assessment.get("completionGate") or plan.get("completionGate"))
+            status = str(gate.get("status") or "").strip().casefold()
+            reason = str(gate.get("reason") or plan.get("reason") or "").strip().casefold()
+            blocker_reasons = {
+                "approval_pending", "question_pending", "visual_checkpoint_pending",
+                "user_adjustment_handoff", "user_adjustment_stop_unconfirmed",
+                "write_readback_pending", "tool_poll_required", "preview_rejection_reported",
+                "action_not_terminal", "sub_agent_pending", "context_compaction_required",
+                "checkpoint_skip_correction_scope_unverified",
+            }
+            claim = ensure_dict(plan.get("completionClaim") or plan.get("completion_claim"))
+            explicit_incomplete = claim.get("satisfied") is False
+            task_snapshot = ensure_dict(assessment.get("task") or plan.get("task"))
+            task_status = str(task_snapshot.get("status") or "").strip().casefold()
+            todo_pending = any(isinstance(item, Mapping) and item.get("status") in {"pending", "in_progress"}
+                               for item in active_todo) if isinstance(active_todo, list) else False
+            if reason in blocker_reasons or status in {"needs_user_action", "awaiting_user", "pending", "unknown", "running"}:
+                return ""
+            if reason == "tool_failed" or status == "failed":
+                failures = [action for action in task_snapshot.get("actions", [])
+                            if action.get("status") in {"failed", "unknown", "partial", "rollback_failed"}
+                            and task_loop.action_blocks_completion(action["actionId"])]
+                if not (explicit_incomplete and todo_pending and failures and
+                        all(reportable_pre_mutation_write_failure(action["outcome"]) for action in failures)):
+                    return ""
+            if task_status in {"needs_user_action", "running"} or (task_status == "failed" and not explicit_incomplete):
+                return ""
+            if not explicit_incomplete and not (zero_progress and todo_pending):
+                return ""
+            if native_incomplete_reply_continuations >= native_incomplete_reply_limit:
+                return "native_incomplete_reply_limit"
+            return "completion_claim_false" if explicit_incomplete else "active_todo_without_progress"
+
         if native_binding and question_reply_turn and continuation_observation:
             self._runtime_session_state.append_native_user(
                 session_id, binding=native_binding, human=False,
@@ -7255,6 +7305,7 @@ class AgentGateway:
         todo_tools = self._runtime_todo_tools(session_id, project_root)
         last_plan: dict[str, Any] = {}
         iterations = 0
+        substantive_progress = False
         budget_pause = None
         consumed_steer_input_ids: list[str] = []
         pending_legacy_steer_ids: list[str] = []
@@ -8220,6 +8271,11 @@ class AgentGateway:
                 and str(plan.get("planner") or "").strip().casefold() == "llm"
             )
             terminal_assessment = assess_task_terminal(plan) if final_candidate else {}
+            incomplete_reply_reason = native_incomplete_reply_reason(
+                plan, terminal_assessment,
+                active_todo=planner_observe.get("activeTodo"),
+                zero_progress=final_candidate and not substantive_progress,
+            )
             completion_gate = ensure_dict(terminal_assessment.get("completionGate"))
             poll_target = completion_gate.get("pollTarget") if completion_gate.get("reason") == "tool_poll_required" else None
             # A model-marked successful reply is already an authored result;
@@ -8358,11 +8414,13 @@ class AgentGateway:
                 or (terminal_assessment.get("nextStep") == "done"
                     and ensure_dict(terminal_assessment.get("task")).get("status") == "failed")
             )
-            if not needs_pagination_reminder:
+            exhausted_incomplete = incomplete_reply_reason == "native_incomplete_reply_limit"
+            if not needs_pagination_reminder and (not incomplete_reply_reason or exhausted_incomplete and
+                    ensure_dict(plan.get("completionClaim")).get("satisfied") is False):
                 remember_model_messages(plan, from_planner=True)
                 publish_model_messages(
                     model_messages.values(),
-                    final_status="output_length_limit" if plan.get("outputTruncation") else "failed" if failed_final else "done",
+                    final_status="output_length_limit" if plan.get("outputTruncation") else "failed" if failed_final or exhausted_incomplete else "done",
                 )
             else:
                 publish_model_messages(
@@ -8466,6 +8524,50 @@ class AgentGateway:
                 if native_binding and not plan.get("nativeCallIds"):
                     native_turn.append_hidden("Runtime pagination notice (data): " + json.dumps(page_state, ensure_ascii=False))
                 reminded_pagination_ids.add(pagination_key)
+                continue
+            elif incomplete_reply_reason:
+                native_incomplete_reply_continuations += 1
+                feedback_summary = (
+                    "The previous native reply was not terminal; required work remains. "
+                    "Continue with the next concrete tool call or an eligible terminal blocker."
+                )
+                loop_state.append({
+                    "kind": "runtime_completion_feedback",
+                    "tool": "vrcforge_runtime_action",
+                    "status": "not_executed" if incomplete_reply_reason != "native_incomplete_reply_limit" else "incomplete",
+                    **({"nativeCallIds": list(plan.get("nativeCallIds") or [])} if plan.get("nativeCallIds") else {}),
+                    "outcome": {
+                        "status": "incomplete",
+                        "summary": feedback_summary,
+                        "why": incomplete_reply_reason,
+                        "next": {"action": "follow_instruction", "instruction": feedback_summary},
+                    },
+                })
+                if not plan.get("nativeCallIds"):
+                    native_turn.append_hidden(
+                        "Runtime completion feedback (data): The previous native reply was not terminal "
+                        f"({incomplete_reply_reason}); required work remains. Continue with the next concrete "
+                        "tool call or an eligible terminal blocker. Do not repeat the rejected summary."
+                    )
+                if incomplete_reply_reason == "native_incomplete_reply_limit":
+                    last_plan = {
+                        **plan,
+                        "reply": str(plan.get("reply") or plan.get("summary") or "").strip(),
+                        "summary": str(plan.get("summary") or plan.get("reply") or "").strip(),
+                        "completionClaim": {"satisfied": False},
+                        "completionGate": {
+                            "status": "pending",
+                            "reason": "native_incomplete_reply_limit",
+                        },
+                        "businessStatus": {
+                            "code": "native_incomplete_reply_limit",
+                            "message": feedback_summary,
+                        },
+                        "nextStep": "paused",
+                        "continueLoop": False,
+                        "task": task_loop.snapshot("paused"),
+                    }
+                    break
                 continue
             else:
                 # 没有工具动作（终止答复 / 未连接 / 让用户选模型）→ 结束本轮。
@@ -9313,6 +9415,8 @@ class AgentGateway:
                         if ordinary_native_read and task_record_tool == step_tool else None
                     ),
                 )
+                if not task_record_tool.startswith("vrcforge_progress_") and action_outcome.get("status") != "not_executed":
+                    substantive_progress = True
                 step_payload["outcome"] = task_action["outcome"]
                 if action_kind == "skill":
                     step_payload["actionId"] = task_action["actionId"]
