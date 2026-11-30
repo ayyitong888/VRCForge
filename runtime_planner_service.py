@@ -119,6 +119,7 @@ RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
     "Give a brief opening before the first tool call explaining the immediate work. "
     "Let the visible list and tool activity show routine progress. Update the user for a changed direction, material finding or blocker. "
     "Lead with the actual result and deliverable in a concise, self-contained final answer. "
+    "End every user turn with a short summary paragraph covering what you did, the actual result, and what remains, including when paused or blocked. "
     "Include material assumptions. If an obstacle prevents all further authorized work, identify the observed blocker and the specific next action. "
     "Report the exact state verified by the tool for the affected project. A Core handshake, backend status or successful "
     "write does not show what the App rendered. Describe a sidebar, indicator or other UI state only when you actually "

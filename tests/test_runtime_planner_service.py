@@ -813,6 +813,7 @@ def test_native_instructions_require_public_updates_without_user_prompt_or_host_
     )
     instructions = model.requests[0]["instructions"]
     assert instructions.count(RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION) == 1
+    assert "End every user turn with a short summary paragraph covering what you did, the actual result, and what remains" in instructions
     assert "ordinary public assistant content" in instructions
     assert 'phase="commentary" only when the protocol supports it' in instructions
     assert "include the next tool call in the same response" in instructions
@@ -3799,6 +3800,7 @@ def test_schema_projection_keeps_absent_or_invalid_schema_compatibility():
 def test_legacy_prompt_uses_shared_public_behavior_with_json_action_format(layer):
     prompt = service()._build_llm_plan_prompt("inspect project", [], exposure_layer=layer)
     assert prompt.count(RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION) == 1
+    assert "End every user turn with a short summary paragraph covering what you did, the actual result, and what remains" in prompt
     assert "reply field of the same JSON action object and continue that action" in prompt
     assert "do not add a preamble outside the JSON object" in prompt
     assert "Reserve action=reply for the final answer" in prompt
