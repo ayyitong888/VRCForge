@@ -7,6 +7,7 @@ from collections.abc import Mapping
 import re
 from typing import Any
 
+from agent_question_service import project_user_action_summary
 from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES
 
@@ -246,6 +247,16 @@ def is_sub_agent_wait(plan: Mapping[str, Any]) -> bool:
     )
 
 
+def runtime_user_action_summary(plan: Mapping[str, Any]) -> dict[str, str]:
+    notice = plan.get("businessStatus")
+    if (
+        plan.get("nextStep") == "needs_user_action" and isinstance(notice, Mapping)
+        and notice.get("code") == "question_pending" and _planner_failure_identifier(notice.get("questionId"))
+    ):
+        return project_user_action_summary(notice.get("userActionSummary"))
+    return {}
+
+
 def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """Expose only the chat-owned fields for a parked turn or terminal receipt."""
 
@@ -261,6 +272,8 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
     plan = payload.get("plan")
     plan = plan if isinstance(plan, Mapping) else {}
     delegated_wait = is_sub_agent_wait(plan)
+    user_action_summary = runtime_user_action_summary(plan)
+    waiting = bool(delegated_wait or user_action_summary)
     if delegated_wait:
         source = "sub_agent_waiting"
     elif source == "sub_agent_waiting":
@@ -299,7 +312,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
     # projection/reconnect time. Waiting boundaries do not supply this field.
     for field in ("completedAt", "startedAt"):
         timestamp = payload.get(field)
-        if isinstance(timestamp, str) and timestamp.strip() and not (delegated_wait and field == "completedAt"):
+        if isinstance(timestamp, str) and timestamp.strip() and not (waiting and field == "completedAt"):
             result[field] = timestamp.strip()[:80]
     for key in ("provider", "providerLabel", "model", "projectRoot"):
         bounded = _text(payload.get(key), 1000 if key == "projectRoot" else 160)
@@ -318,7 +331,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
              **({"phase": item["phase"]} if item.get("phase") in {"commentary", "final_answer"} else {})}
             for item in public_messages
             if isinstance(item, Mapping) and isinstance(item.get("text"), str)
-            and (not delegated_wait or item.get("phase") == "commentary")
+            and (not waiting or item.get("phase") == "commentary")
         ]
     for field in ("businessStatus", "hardError"):
         notice = plan.get(field)
@@ -329,6 +342,8 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         result["plan"][field] = {key: notice[key] for key in (
             "schema", "code", "message", "detail", "retryable", "next", "pollTarget", "questionId",
         ) if key in notice}
+        if field == "businessStatus" and user_action_summary:
+            result["plan"][field]["userActionSummary"] = user_action_summary
     pause = plan.get("pauseStatus")
     if (plan.get("nextStep") == "paused" and isinstance(pause, Mapping)
             and pause.get("reason") == "model_turn_budget_exhausted"
@@ -354,6 +369,8 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
         result["status"] = "blocked" if completion.get("status") == "waiting_user" else "interrupted"
         if reason := _planner_failure_identifier(plan.get("reason")):
             result["plan"]["reason"] = reason
+    if user_action_summary:
+        result["status"] = "blocked"
     if planner_failure is not None:
         result["plan"]["plannerFailure"] = planner_failure
     rejected_action = plan.get("unresolvedArgumentValidation")
@@ -402,7 +419,7 @@ def project_runtime_turn_event(payload: Mapping[str, Any] | None) -> dict[str, A
             if not isinstance(raw, Mapping):
                 continue
             raw_payload = raw.get("payload")
-            if (delegated_wait and raw.get("kind") == "assistant" and isinstance(raw_payload, Mapping)
+            if (waiting and raw.get("kind") == "assistant" and isinstance(raw_payload, Mapping)
                     and raw_payload.get("phase") == "final_answer"):
                 continue
             item = {

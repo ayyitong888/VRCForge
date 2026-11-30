@@ -17,7 +17,7 @@ import { useTranslation } from "react-i18next";
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue } from "../../lib/chat-timeline-presentation";
+import { chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
@@ -35,6 +35,7 @@ import { ChatImagePreview } from "./chat-image-preview";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
+import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatDeepLink } from "./chat-deep-link";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import { ComposerToolLabel } from "./composer-tool-label";
@@ -94,6 +95,7 @@ export function ConversationCard({
   questionAlreadyShown,
   hidePendingApproval = false,
   pendingQuestions = [],
+  inlineActionQuestionIds,
   renderQuestionEntry,
   onOpenChatById,
   lookupChatTitle,
@@ -145,6 +147,7 @@ export function ConversationCard({
   onSaveOperationAsSkill?: (summary: PathToSkillOperationSummary) => void;
   questionAlreadyShown?: boolean;
   pendingQuestions?: AgentQuestion[];
+  inlineActionQuestionIds?: ReadonlySet<string>;
   renderQuestionEntry?: (question: AgentQuestion, showPrompt: boolean) => ReactNode;
   /** Opens another conversation in this project scope by chat id. */
   onOpenChatById?: (chatId: string) => void;
@@ -156,14 +159,16 @@ export function ConversationCard({
   const questionRows = timelineQuestions?.map(({ kind, answer, timestamp }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
+      const businessStatus = item.type === "agent" ? item.response.plan.businessStatus : undefined;
+      const actionSummary = businessStatus?.questionId === answer.questionId ? businessStatus.userActionSummary : undefined;
       const timeline = item.type === "agent" ? item.timeline || item.response.timeline
         : item.type === "streaming" ? item.timeline : undefined;
-      const alreadyInProcess = timeline?.some(event => event.kind === "assistant" && event.payload?.phase !== "final_answer"
+      const alreadyInProcess = !actionSummary && timeline?.some(event => event.kind === "assistant" && event.payload?.phase !== "final_answer"
         && Date.parse(event.timestamp || "") <= Date.parse(timestamp) && includesQuestionText(event.payload?.summary || "", prompt));
       return {
         id: `ask-${answer.questionId}`, timestamp, alreadyInProcess,
         row: <div data-chat-question-prompt={answer.questionId} className="px-1 text-chat-body" data-chat-quote-content>
-          <ChatMarkdown text={prompt} />
+          {actionSummary ? <UserActionSummaryDetails summary={actionSummary} /> : <ChatMarkdown text={prompt} />}
         </div>,
       };
     }
@@ -187,7 +192,8 @@ export function ConversationCard({
   );
   const unplacedQuestions = new Set(pendingQuestions);
   const renderQuestionActions = pendingQuestions.length && renderQuestionEntry ? (reply: string) => {
-    const entries = [...unplacedQuestions].filter((question) => includesQuestionText(reply, question.question || ""));
+    const entries = [...unplacedQuestions].filter((question) => !inlineActionQuestionIds?.has(question.questionId)
+      && includesQuestionText(reply, question.question || ""));
     for (const question of entries) unplacedQuestions.delete(question);
     return entries.length ? entries.map((question) => renderQuestionEntry(question, false)) : null;
   } : undefined;
@@ -575,6 +581,12 @@ export function ConversationCard({
   }
 
   const response = projectRuntimeResponseForDisplay(item.response, (key) => t(key), retiredLoopPause);
+  const pendingQuestionId = runtimePendingQuestionId(response);
+  const ownsQuestionCard = pendingQuestionId && pendingQuestions.some((question) => question.questionId === pendingQuestionId
+    && inlineActionQuestionIds?.has(question.questionId));
+  const showsQuestionHistory = pendingQuestionId && timelineQuestions?.some(
+    ({ kind, answer }) => kind === "ask" && answer.questionId === pendingQuestionId,
+  );
   const sessionId = response.sessionId || response.session_id;
   const clientTurnId = response.clientTurnId || "";
   const resourceImageContext = chatResourceImageContext && sessionId && clientTurnId
@@ -603,7 +615,11 @@ export function ConversationCard({
     && (Number.isFinite(completedAtMs) || turnStates.some(status => ENDED_TURN_STATES.has(status)))
     && publicFinalDialogue(response);
   const timelineRows = buildAgentTimelineRows({
-    response,
+    response: ownsQuestionCard || showsQuestionHistory ? {
+      ...response,
+      terminalNotice: response.terminalNotice?.code === "question_pending" ? undefined : response.terminalNotice,
+      businessNotice: response.businessNotice?.code === "question_pending" ? undefined : response.businessNotice,
+    } : response,
     shell,
     vision,
     skill,

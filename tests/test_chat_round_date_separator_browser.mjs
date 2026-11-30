@@ -16,6 +16,8 @@ const taskReplayPath = process.env.VRCFORGE_TASK_REPLAY_PATH;
 const taskReplay = taskReplayPath ? JSON.parse(readFileSync(taskReplayPath, "utf8")) : null;
 const questionOwnerReplayPath = process.env.VRCFORGE_QUESTION_OWNER_REPLAY_PATH;
 const questionOwnerReplay = questionOwnerReplayPath ? JSON.parse(readFileSync(questionOwnerReplayPath, "utf8")) : null;
+const actionWaitReplayPath = process.env.VRCFORGE_ACTION_WAIT_REPLAY_PATH;
+const actionWaitReplay = actionWaitReplayPath ? JSON.parse(readFileSync(actionWaitReplayPath, "utf8")) : null;
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const css = (await postcss([tailwindcss(resolve(root, "tailwind.config.ts"))]).process(
   readFileSync(resolve(root, "src/styles.css"), "utf8").replace(
@@ -69,6 +71,7 @@ function Fixture() {
     onDismissQuestion={(id) => { setDismissedQuestionIds(new Set([id])); setReviewQuestionReveal(null); }}
     onReopenQuestion={(questionId) => { setDismissedQuestionIds(new Set()); setReviewQuestionReveal({ questionId }); }}
     onAnswerQuestion={(id, option, value) => {
+      window.answerCalls = [...(window.answerCalls || []), { id, option, value }];
       const answered = { ...questions.find((question) => question.questionId === id), status: "answered", selectedOptionId: option };
       setQuestions([answered]);
       setConversation((items) => [...items, questionAnswerItem(answered, value)]);
@@ -136,6 +139,7 @@ try {
   };
   await page.waitForFunction(() => typeof window.setConversation === "function");
   const event = (id, kind, payload) => ({ id, kind, sequence: 1, timestamp: start, payload });
+  if (process.env.VRCFORGE_ACTION_WAIT_ONLY !== "1") {
   const parked = agent("parked", start, "waiting_for_tool", "root");
   parked.response.plan.completionGate = { reason: "action_not_terminal" };
   parked.response.timeline = [event("progress-1", "assistant", { phase: "commentary", summary: "Before tool wait" })];
@@ -408,7 +412,76 @@ try {
     }
   }
   assert.deepEqual(errors, [], "real ChatWorkspace renders without browser errors");
-  console.log("PASS full-task date boundaries, question/approval continuation, unknown timestamps, and canonical replay");
+  }
+  const actionSummary = {
+    completedWork: "Prepared the target scene.",
+    userAction: "Apply the settings in the editor window.",
+    afterUserAction: "Verify the updated bindings.",
+  };
+  const actionTurn = agent("action-wait", undefined, "needs_user_action", "action-turn");
+  Object.assign(actionTurn.response, {
+    turnId: "action-runtime", sessionId: "question-replay", status: "blocked",
+    timeline: [event("action-progress", "assistant", { phase: "commentary", summary: "The editor window is open." })],
+  });
+  actionTurn.response.plan.reply = "";
+  actionTurn.response.plan.businessStatus = {
+    code: "question_pending", questionId: "action-q", message: actionSummary.userAction, userActionSummary: actionSummary,
+  };
+  actionTurn.response.plan.completionGate = { status: "needs_user_action", reason: "question_pending", questionId: "action-q" };
+  const actionReplay = actionWaitReplay || {
+    items: [user("original-action", start, "action-turn"), actionTurn],
+    question: { questionId: "action-q", sessionId: "question-replay", originClientTurnId: "action-turn",
+      originTurnId: "action-runtime", status: "pending", sourceTool: "call_user", kind: "decision", createdAt: later,
+      question: actionSummary.userAction, userActionSummary: actionSummary,
+      options: [{ id: "done", label: "Done", value: "settings-applied" }, { id: "blocked", label: "Something went wrong" }] },
+    expectedAnswer: { id: "action-q", option: "done", value: "settings-applied" },
+  };
+  const actionPage = await browser.newPage({ locale: actionReplay.locale || "en-US", viewport: { width: 540, height: 720 } });
+  actionPage.on("pageerror", (error) => errors.push(error.message));
+  actionPage.setDefaultTimeout(6000);
+  await actionPage.goto(`http://127.0.0.1:${server.address().port}`);
+  const waiting = actionPage.locator("[data-chat-user-action]");
+  const done = waiting.getByRole("button", { name: actionReplay.doneLabel || "Done", exact: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt) await actionPage.reload();
+    await actionPage.waitForFunction(() => typeof window.setConversation === "function");
+    await actionPage.evaluate(items => window.setConversation(items), actionReplay.items);
+    if (!actionWaitReplay) {
+      await actionPage.locator("[data-chat-user-action-awaiting-receipt]").waitFor();
+      assert.equal(await done.count(), 0, "only a loaded question receipt can answer a waiting turn");
+    }
+    await actionPage.evaluate(question => window.setQuestions([question]), actionReplay.question);
+    await waiting.waitFor();
+    assert.equal(await waiting.count(), 1, "a waiting action appears once, including after reload");
+    assert.equal(await actionPage.locator("[data-chat-question-dock], [data-vrcforge-terminal-status=question_pending]").count(), 0);
+    assert.equal(await done.count(), 1, "there is one completion button");
+    if (!actionWaitReplay) {
+      assert.deepEqual(await waiting.locator("dd").allTextContents(), Object.values(actionSummary));
+      assert.equal(await waiting.getByRole("button", { name: /Something went wrong/ }).count(), 1,
+        "semantic alternatives remain available");
+    }
+  }
+  if (process.env.VRCFORGE_ACTION_WAIT_EVIDENCE) {
+    await waiting.screenshot({ path: process.env.VRCFORGE_ACTION_WAIT_EVIDENCE });
+  }
+  await done.click();
+  await actionPage.locator("[data-question-answer]").first().waitFor();
+  assert.deepEqual(await actionPage.evaluate(() => window.answerCalls), [actionReplay.expectedAnswer]);
+  assert.equal(await waiting.count(), 0, "the answered action stops waiting");
+  const completed = agent("normal-turn", later);
+  completed.response.status = "completed";
+  completed.response.timeline = [event("normal-final", "assistant", {
+    phase: "final_answer", messageId: "normal-final", summary: "Verified normally",
+  })];
+  await actionPage.evaluate(item => { window.setQuestions([]); window.setConversation([item]); }, completed);
+  await actionPage.getByText("Verified normally", { exact: true }).waitFor();
+  assert.equal(await actionPage.locator("[data-chat-user-action], [data-chat-user-action-awaiting-receipt]").count(), 0,
+    "normal completion does not show a user-action card");
+  await actionPage.close();
+  assert.deepEqual(errors, []);
+  console.log(process.env.VRCFORGE_ACTION_WAIT_ONLY === "1"
+    ? "PASS user-action closing card, refresh, answer, and normal completion"
+    : "PASS full-task date boundaries, question/approval continuation, user-action closing card, and canonical replay");
 } finally {
   await browser?.close();
   server.closeAllConnections();

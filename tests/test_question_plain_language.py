@@ -9,13 +9,19 @@ from agent_output_truncation import OutputTruncation
 from runtime_planner_service import planner_tool_input_schema
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 from tests.native_planner_fixture import NativePlannerFixture
+from tests.test_agent_question_service import HANDOFF
 from tests.test_runtime_planner_service import NativeModel, service
 
 
 @pytest.mark.parametrize("tool", ["vrcforge_ask_user", "vrcforge_call_user"])
 def test_question_and_choices_explain_the_human_task(tool):
-    fields = planner_tool_input_schema(tool)["properties"]
-    assert canonical_unity_read_tool_input_schema(tool)["properties"] == fields
+    schema = planner_tool_input_schema(tool)
+    fields = schema["properties"]
+    projected = canonical_unity_read_tool_input_schema(tool)
+    assert projected["properties"] == fields and projected["required"] == schema["required"]
+    if tool == "vrcforge_call_user":
+        assert set(HANDOFF) <= set(schema["required"])
+        assert all(fields[name]["type"] == "string" for name in HANDOFF)
     instruction = fields["question"]["description"]
     assert "everyday language" in instruction
     assert "why the user's help is needed" in instruction

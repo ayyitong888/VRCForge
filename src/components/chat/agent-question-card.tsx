@@ -1,16 +1,33 @@
-import { ChevronLeft, ChevronRight, HelpCircle, Pencil, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Hand, HelpCircle, Pencil, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AgentQuestion } from "../../lib/api";
+import type { AgentQuestion, UserActionSummary } from "../../lib/api";
 import { cn, formatCount } from "../../lib/utils";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
-import { ChatCaptureThumbnail, ChatResourceImageContext } from "./chat-markdown";
+import { ChatCaptureThumbnail, ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
 import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
 import type { QuestionCapturePreview } from "../../lib/chat-timeline-presentation";
 
+export function isManualActionQuestion(question: AgentQuestion): boolean {
+  return question.sourceTool === "call_user" && question.kind !== "visual_checkpoint";
+}
+
+export function UserActionSummaryDetails({ summary }: { summary: UserActionSummary }) {
+  const { t } = useTranslation();
+  return <dl className="grid gap-2.5 px-2" data-user-action-summary>
+    {(["completedWork", "userAction", "afterUserAction"] as const).map((field) => (
+      <div key={field} className="min-w-0">
+        <dt className="text-xs font-medium text-muted-foreground">{t(`questionCard.actionSummary.${field}`)}</dt>
+        <dd className="break-words text-sm text-foreground" data-chat-quote-content><ChatMarkdown text={summary[field]} /></dd>
+      </div>
+    ))}
+  </dl>;
+}
+
 export function AgentQuestionCard({
   questions,
+  inlineAction = false,
   reveal,
   onAnswerQuestion,
   onDismissQuestion,
@@ -21,6 +38,7 @@ export function AgentQuestionCard({
   resourceImageContextForQuestion,
 }: {
   questions: AgentQuestion[];
+  inlineAction?: boolean;
   reveal?: { questionId: string };
   onAnswerQuestion: (questionId: string, optionId: string, value: string) => void | Promise<void>;
   onDismissQuestion: (questionId: string) => void;
@@ -67,7 +85,14 @@ export function AgentQuestionCard({
     return null;
   }
 
-  const options = question.options || [];
+  const isManualAction = inlineAction || (question.needsUserAction === true && isManualActionQuestion(question));
+  const doneLabel = t("questionCard.actionDone");
+  const doneOption = isManualAction ? question.options?.find(
+    (option) => option.label.trim().toLocaleLowerCase() === doneLabel.toLocaleLowerCase(),
+  ) : undefined;
+  const options = (question.options || []).filter((option) => option !== doneOption);
+  const actionSummary = question.userActionSummary;
+  const title = t(isManualAction ? "questionCard.waitingForAction" : "questionCard.title");
   const continuationStatus = String(question.runtimeContinuation?.status || "").toLowerCase();
   const continuationDisplay = questionContinuationDisplay(question);
   const continuationActive = continuationDisplay === "active";
@@ -107,12 +132,14 @@ export function AgentQuestionCard({
   };
 
   const content = (
-    <section ref={cardRef} tabIndex={-1} data-chat-question-dock
-      className="app-scrollbar mb-2 max-h-[48vh] overflow-y-auto rounded-xl border border-border bg-background px-3 py-3 outline-none"
-      aria-label={t("questionCard.label")}>
-      <div className="mb-3 flex min-w-0 items-center gap-2 px-2 text-sm text-muted-foreground">
-        <HelpCircle className="h-4 w-4 shrink-0" />
-        <span className="min-w-0 flex-1 font-normal">{t("questionCard.title")}</span>
+    <section ref={cardRef} tabIndex={-1} data-chat-question-dock={!inlineAction || undefined}
+      data-chat-user-action={isManualAction ? question.questionId : undefined}
+      className={cn("rounded-xl border bg-background px-3 py-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring",
+        inlineAction ? "my-1" : "app-scrollbar mb-2 max-h-[48vh] overflow-y-auto", isManualAction ? "border-primary/35" : "border-border")}
+      aria-label={isManualAction ? title : t("questionCard.label")}>
+      <div className={cn("mb-3 flex min-w-0 items-center gap-2 px-2 text-sm", isManualAction ? "text-foreground" : "text-muted-foreground")}>
+        {isManualAction ? <Hand className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" /> : <HelpCircle className="h-4 w-4 shrink-0" aria-hidden="true" />}
+        <span className={cn("min-w-0 flex-1", isManualAction ? "font-semibold" : "font-normal")}>{title}</span>
         {pendingQuestions.length > 1 ? (
           <div className="flex shrink-0 items-center gap-1">
             <button
@@ -136,10 +163,14 @@ export function AgentQuestionCard({
             </button>
           </div>
         ) : null}
-        <button type="button" className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-50" aria-label={t("common.close")} data-app-tooltip={t("common.close")} onClick={() => onDismissQuestion(question.questionId)} disabled={Boolean(busyChoice)}><X className="h-4 w-4" /></button>
+        {!inlineAction ? <button type="button" className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-50" aria-label={t("common.close")} data-app-tooltip={t("common.close")} onClick={() => onDismissQuestion(question.questionId)} disabled={Boolean(busyChoice)}><X className="h-4 w-4" /></button> : null}
       </div>
 
-      {!continuationActive && !continuationSettled ? <div className="app-scrollbar mb-2 max-h-[20vh] overflow-y-auto whitespace-pre-wrap break-words px-2 text-sm font-semibold text-foreground">
+      {!continuationActive && !continuationSettled && actionSummary ? (
+        <div className="mb-3"><UserActionSummaryDetails summary={actionSummary} /></div>
+      ) : !continuationActive && !continuationSettled && isManualAction ? (
+        <div data-chat-quote-content className="mb-3 break-words px-2 text-sm"><ChatMarkdown text={question.question || question.questionId} /></div>
+      ) : !continuationActive && !continuationSettled ? <div className="app-scrollbar mb-2 max-h-[20vh] overflow-y-auto whitespace-pre-wrap break-words px-2 text-sm font-semibold text-foreground">
         {question.question || question.questionId}
       </div> : null}
 
@@ -196,6 +227,15 @@ export function AgentQuestionCard({
       ) : null}
 
       {!continuationActive && !continuationSettled ? <><div className="grid gap-1.5">
+        {isManualAction ? (
+          <button type="button"
+            className="mx-2 mb-1 inline-flex w-fit items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50"
+            onClick={() => void answer(doneOption?.id || "custom", doneOption ? doneOption.value || doneOption.label : doneLabel)}
+            disabled={Boolean(busyChoice)}>
+            <Check className="h-4 w-4" aria-hidden="true" />
+            {doneLabel}
+          </button>
+        ) : null}
         <div className="app-scrollbar grid max-h-48 gap-1 overflow-y-auto">
         {options.map((option, optionIndex) => {
           const value = isVisualCheckpoint ? optionAnswer(option) : option.value || option.label;

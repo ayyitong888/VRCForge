@@ -121,7 +121,7 @@ from agent_runtime_followup_queue import (
     AGENT_RELAY_INPUT_PREFIX, AgentRuntimeFollowupQueue, FollowupQueuePorts, cross_session_wake_chain,
 )
 from agent_runtime_run_ledger import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
-from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
+from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary
 from request_usage_reconciliation import reconcile_request_usage
 from agent_runtime_skill_executor import (
     AgentRuntimeSkillExecutor,
@@ -1856,9 +1856,9 @@ class AgentGateway:
     def call_user(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Create a scope-bound user checkpoint through the existing Question service.
 
-        ``vrcforge_ask_user`` remains the compatibility name.  This alias is
-        deliberately a method rather than a second state machine so internal
-        and external callers share persistence, answer gating, and replay.
+        The closing handoff is validated by the Question service. Internal
+        and external callers share persistence, answer gating, and replay
+        with the ordinary ``vrcforge_ask_user`` decision tool.
         Runtime continuation fields are accepted only through the same trusted
         task-link authority as the legacy entry point.
         """
@@ -10149,7 +10149,10 @@ class AgentGateway:
         if pending_question_boundary:
             question = ensure_dict(ensure_dict(pending_question.get("result")).get("question"))
             prompt = str(question.get("question") or "").strip()
-            top_plan = pending_question_plan(top_plan, prompt, str(question.get("questionId") or ""))
+            top_plan = pending_question_plan(
+                top_plan, prompt, str(question.get("questionId") or ""),
+                user_action_summary=question.get("userActionSummary"),
+            )
         if pending_question:
             self.questions.refresh_pending_runtime_tasks(session_id=session_id, client_turn_id=client_turn_id,
                 task_seed=runtime_approval_seed(
@@ -10204,15 +10207,17 @@ class AgentGateway:
                     "reply", "summary", "publicMessages", "outputTruncation",
                 ) if field in last_plan})
         delegated_wait = is_sub_agent_wait(top_plan)
-        remember_model_messages(top_plan, include_finals=not delegated_wait)
-        final_message = next((item for item in reversed(model_messages.values())
-                              if item.get("phase") != "commentary"), None)
-        if delegated_wait:
+        user_action_wait = bool(runtime_user_action_summary(top_plan))
+        remember_model_messages(top_plan, include_finals=not (delegated_wait or user_action_wait))
+        if delegated_wait or user_action_wait:
             for message_id in [key for key, item in model_messages.items() if item.get("phase") != "commentary"]:
                 model_messages.pop(message_id)
-            top_plan.update(reply="", summary="")
             top_plan.pop("publicMessages", None)
+        if delegated_wait:
+            top_plan.update(reply="", summary="")
         else:
+            final_message = next((item for item in reversed(model_messages.values())
+                                  if item.get("phase") != "commentary"), None)
             top_plan["reply"] = final_message["text"] if final_message else (
                 next(reversed(model_messages.values()))["text"] if model_messages else ""
             )
@@ -10314,7 +10319,7 @@ class AgentGateway:
                 "goalDeliveryId": goal_delivery_id,
             }
         )
-        run_status = self._runtime_run_ledger.turn_run_status(
+        run_status = "blocked" if user_action_wait else self._runtime_run_ledger.turn_run_status(
             top_plan=top_plan,
             shell_payload=shell_payload,
             skill_payload=skill_payload,
@@ -10356,7 +10361,8 @@ class AgentGateway:
         )
         terminal_record = self._runtime_run_ledger.append(
             {**self._runtime_run_ledger.build_run_from_turn(
-                event="runtime_turn_parked" if delegated_wait else "runtime_turn_completed",
+                event=("runtime_turn_parked" if delegated_wait else
+                       "runtime_turn_waiting_user" if user_action_wait else "runtime_turn_completed"),
                 status=run_status,
                 agent_name=agent_name,
                 session_id=session_id,
@@ -10391,6 +10397,7 @@ class AgentGateway:
             "task": ensure_dict(top_plan.get("task")) or task_loop.snapshot(),
             "modelReplyCount": task_loop.model_turns_used,
             **({"status": "parked"} if delegated_wait else {}),
+            **({"status": "blocked"} if user_action_wait else {}),
             **memory_attribution,
             **stop_flags,
         }

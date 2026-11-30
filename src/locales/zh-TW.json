@@ -2214,6 +2214,13 @@
     "recordedResponse": "提問回覆",
     "skippedConfirmation": "已跳過確認",
     "userAction": "待使用者操作",
+    "waitingForAction": "等你操作",
+    "actionDone": "已完成",
+    "actionSummary": {
+      "completedWork": "已完成",
+      "userAction": "請你操作",
+      "afterUserAction": "接下來 Agent 會"
+    },
     "visualCheckpoint": {
       "label": "待驗收",
       "options": {

@@ -17,7 +17,7 @@ from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_a
 
 
 _COMPLETED_RUN_STATUSES = frozenset({"completed", "failed", "denied", "cancelled"})
-_RUN_BOUNDARIES = frozenset({"runtime_turn_completed", "runtime_turn_parked"})
+_RUN_BOUNDARIES = frozenset({"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user"})
 _RUN_NOTIFICATION_FIELDS = (
     "sessionId", "clientTurnId", "turnId", "status", "startedAt", "createdAt", "updatedAt",
     "agent", "projectRoot", "completedAt", "nextStep", "reason", "cancellationReason", "messageSummary", "shellStatus",
@@ -827,7 +827,7 @@ class AgentRuntimeRunLedger:
             if event.get("event") == "runtime_turn_cancel_requested":
                 # A cancellation request can arrive after execution has finished.
                 # Keep that request in events without reopening the completed run.
-                if previous.get("event") == "runtime_turn_completed":
+                if previous.get("event") in {"runtime_turn_completed", "runtime_turn_waiting_user"}:
                     merged = dict(previous)
                     if previous.get("status") == "cancelled" and not previous.get("cancellationReason"):
                         reason = event.get("cancellationReason") or event.get("reason")
@@ -1329,6 +1329,8 @@ class AgentRuntimeRunLedger:
             record["cancellationReason"] = cancellation_reason
         if top_plan.get("nextStep") == "waiting_for_tool" and top_plan.get("reason"):
             record["reason"] = top_plan["reason"]
+        if event == "runtime_turn_waiting_user":
+            record["reason"] = _ensure_dict(top_plan.get("completionGate")).get("reason") or "question_pending"
         if usage_reconciliation:
             record["usageReconciliation"] = usage_reconciliation
         if context_compaction:

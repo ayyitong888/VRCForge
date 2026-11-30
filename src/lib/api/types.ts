@@ -612,12 +612,19 @@ export type RuntimeHardError = { code: string; message: string };
 
 type RuntimeReadback = { tool?: string; arguments?: Record<string, unknown> };
 
+export type UserActionSummary = {
+  completedWork: string;
+  userAction: string;
+  afterUserAction: string;
+};
+
 export type RuntimeBusinessStatus = {
   code: string;
   message?: string;
   next?: RuntimeReadback & { action?: string; instruction?: string };
   pollTarget?: RuntimeReadback | string;
   questionId?: string;
+  userActionSummary?: UserActionSummary;
 };
 
 /** User-visible page coverage without the model's continuation arguments. */
@@ -1146,6 +1153,7 @@ export type AgentQuestion = {
   notifyOnCreate?: boolean;
   /** Server-derived authority that this question currently blocks its agent run. */
   needsUserAction?: boolean;
+  userActionSummary?: UserActionSummary;
   retiredLoopPause?: boolean;
   answer?: string;
   selectedOptionId?: string;

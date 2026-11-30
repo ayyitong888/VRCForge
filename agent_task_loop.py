@@ -16,6 +16,7 @@ import json
 import re
 from typing import Any
 
+from agent_question_service import project_user_action_summary
 from agent_tool_result_contract import (
     TERMINAL_JOB_STATUSES,
     completion_gate_plan,
@@ -343,12 +344,18 @@ def _mapping_views(value: Any) -> list[Mapping[str, Any]]:
     return result
 
 
-def pending_question_plan(plan: Mapping[str, Any], prompt: str, question_id: str = "") -> dict[str, Any]:
+def pending_question_plan(
+    plan: Mapping[str, Any], prompt: str, question_id: str = "", *, user_action_summary: object = None,
+) -> dict[str, Any]:
     text = prompt or "The tool action needs user input before it can continue."
     question = {"questionId": question_id} if question_id else {}
+    handoff = project_user_action_summary(user_action_summary)
     return {
         **plan, "continueLoop": False, "nextStep": "needs_user_action",
-        "businessStatus": {"code": "question_pending", "message": text, **question},
+        "businessStatus": {
+            "code": "question_pending", "message": text, **question,
+            **({"userActionSummary": handoff} if handoff else {}),
+        },
         "completionGate": {
             "status": "needs_user_action", "reason": "question_pending", **question,
         },
@@ -2021,6 +2028,8 @@ class AgentTaskLoop:
                     effective["summary"] = str(question["question"])
                     if question.get("questionId"):
                         effective["questionId"] = str(question["questionId"])
+                    if tool == "vrcforge_call_user" and (summary := project_user_action_summary(question.get("userActionSummary"))):
+                        effective["userActionSummary"] = summary
                     break
         # Process controls return a snapshot of the target process. Its lifetime
         # belongs to the original launch, including after stdin is delivered.
@@ -2835,7 +2844,10 @@ class AgentTaskLoop:
                     and item.get("tool") in {"vrcforge_ask_user", "vrcforge_call_user"}):
                 outcome = item["outcome"]
                 return {
-                    **pending_question_plan(gated, outcome.get("summary") or "", outcome.get("questionId") or ""),
+                    **pending_question_plan(
+                        gated, outcome.get("summary") or "", outcome.get("questionId") or "",
+                        user_action_summary=outcome.get("userActionSummary"),
+                    ),
                     "task": self.snapshot(),
                 }
         for action in actions:

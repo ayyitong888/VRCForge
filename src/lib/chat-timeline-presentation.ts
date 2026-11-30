@@ -359,11 +359,19 @@ export type RuntimeTerminalNotice = {
   hardError?: true;
   next?: RuntimeBusinessStatus["next"];
   pollTarget?: RuntimeBusinessStatus["pollTarget"];
+  userActionSummary?: RuntimeBusinessStatus["userActionSummary"];
 };
 export type RuntimeDisplayResponse = AgentRuntimeResponse & {
   terminalNotice?: RuntimeTerminalNotice;
   businessNotice?: RuntimeTerminalNotice;
 };
+
+export function runtimePendingQuestionId(response: AgentRuntimeResponse): string | undefined {
+  const { businessStatus, completionGate, nextStep } = response.plan;
+  if (nextStep !== "needs_user_action" && completionGate?.status !== "needs_user_action") return undefined;
+  if (businessStatus?.code === "question_pending" && businessStatus.questionId) return businessStatus.questionId;
+  return completionGate?.reason === "question_pending" ? completionGate.questionId : undefined;
+}
 
 /** Project app-owned terminal messages while preserving model dialogue and execution evidence. */
 export function projectRuntimeResponseForDisplay(
@@ -387,6 +395,7 @@ export function projectRuntimeResponseForDisplay(
   if (hardError || businessStatus?.message) {
     const businessNotice = businessStatus?.message ? {
       code: businessStatus.code, text: businessStatus.message, next: businessStatus.next, pollTarget: businessStatus.pollTarget,
+      userActionSummary: businessStatus.userActionSummary,
     } : undefined;
     const hardNotice: RuntimeTerminalNotice | undefined = hardError && {
       code: hardError.code, text: hardError.message, hardError: true,

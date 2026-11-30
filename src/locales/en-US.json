@@ -2222,6 +2222,13 @@
     "recordedResponse": "Question response",
     "skippedConfirmation": "Skipped confirmation",
     "userAction": "User action required",
+    "waitingForAction": "Waiting for your action",
+    "actionDone": "Done",
+    "actionSummary": {
+      "completedWork": "Completed",
+      "userAction": "What you need to do",
+      "afterUserAction": "What the agent will do next"
+    },
     "visualCheckpoint": {
       "label": "Visual review",
       "options": {

@@ -18,6 +18,12 @@ from agent_question_service import (
     RuntimeQuestionResolutionPort,
 )
 
+HANDOFF = {
+    "completedWork": "Opened the setup window.",
+    "userAction": "Select Apply once.",
+    "afterUserAction": "Verify the resulting setup.",
+}
+
 
 def _summarize(value: str, limit: int) -> str:
     return " ".join(value.split())[:limit]
@@ -132,7 +138,7 @@ def test_question_notification_uses_the_requesting_agent(tmp_path: Path, source,
     question = service.create({
         "question": "Keep the current outfit?", "sessionId": "session",
         "blocking": False, "sourceTool": source, "_runtimeTaskSeed": seed,
-        "notifyOnCreate": not notify,
+        "notifyOnCreate": not notify, **HANDOFF,
     })["question"]
     assert question["notifyOnCreate"] is notify
 
@@ -141,7 +147,7 @@ def test_question_notification_urgency_comes_from_runtime_wait_not_caller_label(
     service = _service(tmp_path, threading.RLock(), [])
     ordinary = service.create({
         "question": "Optional feedback", "sessionId": "external-session",
-        "sourceTool": "call_user", "needsUserAction": True,
+        "sourceTool": "call_user", "needsUserAction": True, **HANDOFF,
     })["question"]
     assert ordinary["needsUserAction"] is False
     blocked = service.create({
@@ -286,6 +292,7 @@ def test_goal_visual_defer_closes_question_and_delivers_without_accepting(tmp_pa
         "projectRoot": "D:/ProjectA",
         "goalDeliveryId": "visual-delivery",
         "sourceTool": "call_user",
+        **HANDOFF,
     }
     created = service.create(values)
     duplicate = service.create(values)
@@ -474,13 +481,29 @@ def test_visual_checkpoint_settle_only_records_superseded_fail_without_dispatch(
 
 def test_question_dedup_is_call_user_scoped_and_persists_source(tmp_path: Path) -> None:
     service = _service(tmp_path, threading.RLock(), [])
-    params = {"question": "Confirm once", "sessionId": "s", "sourceTool": "call_user"}
+    params = {"question": "Confirm once", "sessionId": "s", "sourceTool": "call_user", **HANDOFF}
     first = service.create(params)
     second = service.create(params)
     legacy = service.create({"question": "Confirm once", "sessionId": "s"})
     assert second["deduplicated"] is True
     assert legacy["question"]["questionId"] != first["question"]["questionId"]
     assert '"sourceTool": "call_user"' in (tmp_path / "agent-questions.jsonl").read_text(encoding="utf-8")
+
+
+def test_reposting_an_old_pending_handoff_keeps_its_question_id(tmp_path: Path) -> None:
+    service = _service(tmp_path, threading.RLock(), [])
+    legacy = {
+        "event": "question_created", "questionId": "old-question", "status": "pending",
+        "sourceTool": "call_user", "question": "Confirm once", "sessionId": "s",
+    }
+    service._persistence.append(legacy)
+    stored = service.list(session_id="s")["questions"][0]
+    assert stored["questionId"] == "old-question" and "userActionSummary" not in stored
+
+    result = service.create({"sourceTool": "call_user", "question": "Confirm once", "sessionId": "s", **HANDOFF})
+    assert result["deduplicated"] is True
+    assert result["question"]["questionId"] == "old-question"
+    assert _service(tmp_path, threading.RLock(), []).list(session_id="s")["questions"][0]["userActionSummary"] == HANDOFF
 
 
 def test_visual_feedback_attachment_reaches_runtime_without_resolving_acceptance(tmp_path: Path) -> None:
@@ -504,6 +527,7 @@ def test_visual_feedback_attachment_reaches_runtime_without_resolving_acceptance
         "kind": "visual_checkpoint", "sourceTool": "call_user",
         "question": "Inspect the preview", "sessionId": "s", "projectRoot": "D:/P",
         "_runtimeTaskSeed": {"sessionId": "s", "taskId": "task-1"},
+        **HANDOFF,
     })
     feedback = service.answer(created["question"]["questionId"], {
         "sessionId": "s", "projectRoot": "D:/P", "answer": "Please inspect this image.",
@@ -557,11 +581,11 @@ def test_runtime_retry_for_one_question_does_not_interrupt_other_claimed_questio
     )
     question_a = service.create({
         "kind": "visual_checkpoint", "sourceTool": "call_user", "question": "A?",
-        "sessionId": "s", "projectRoot": "P", "_runtimeTaskSeed": {"taskId": "A"},
+        "sessionId": "s", "projectRoot": "P", "_runtimeTaskSeed": {"taskId": "A"}, **HANDOFF,
     })["question"]
     question_b = service.create({
         "kind": "visual_checkpoint", "sourceTool": "call_user", "question": "B?",
-        "sessionId": "s", "projectRoot": "P", "_runtimeTaskSeed": {"taskId": "B"},
+        "sessionId": "s", "projectRoot": "P", "_runtimeTaskSeed": {"taskId": "B"}, **HANDOFF,
     })["question"]
     service.answer(question_a["questionId"], {"sessionId": "s", "answer": "more detail"})
     service.answer(question_b["questionId"], {"sessionId": "s", "answer": "more detail"})
@@ -608,7 +632,9 @@ def test_question_preserves_multiline_choices_and_has_model_schema(tmp_path):
     schema = planner_tool_input_schema('vrcforge_ask_user')
     call_user_schema = planner_tool_input_schema('vrcforge_call_user')
     assert 'question' in schema['properties']
-    assert call_user_schema == schema
+    assert set(call_user_schema["required"]) == {"question", *HANDOFF}
+    assert schema["required"] == ["question"]
+    assert all(call_user_schema["properties"][name] == fields for name, fields in schema["properties"].items())
     assert 'options' in schema['properties']
     option_schema = schema['properties']['options']['items']['anyOf'][1]
     assert {'id','label','description','value'} <= set(option_schema['properties'])

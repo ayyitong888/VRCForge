@@ -2214,6 +2214,13 @@
     "recordedResponse": "質問への回答",
     "skippedConfirmation": "確認をスキップしました",
     "userAction": "ユーザー操作待ち",
+    "waitingForAction": "操作をお待ちしています",
+    "actionDone": "完了",
+    "actionSummary": {
+      "completedWork": "完了した作業",
+      "userAction": "お願いしたい操作",
+      "afterUserAction": "次にエージェントが行うこと"
+    },
     "visualCheckpoint": {
       "label": "目視確認待ち",
       "options": {

@@ -33,6 +33,7 @@ from external_mcp_result_projection import project_result
 from execution_target import canonical_namespace, project_identity
 from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
 from tests.external_mcp_approval_support import review_external_proposal
+from tests.test_agent_question_service import HANDOFF
 
 
 def _gateway(tmp_path: Path) -> AgentGateway:
@@ -52,6 +53,7 @@ def test_call_user_binds_external_question_to_gateway_authority(tmp_path: Path) 
             "sessionId": "trusted-session",
             "projectRoot": str(tmp_path / "Project"),
         },
+        **HANDOFF,
     })
     assert result["ok"] is True
     assert captured[0]["sessionId"] == "trusted-session"
@@ -62,6 +64,7 @@ def test_call_user_binds_external_question_to_gateway_authority(tmp_path: Path) 
         "question": "Confirm the screenshot",
         "sessionId": "trusted-session",
         "projectRoot": str(tmp_path / "Project"),
+        **HANDOFF,
     })
     assert visual["ok"] is True
     assert [item["id"] for item in captured[1]["options"]] == ["pass", "fail", "uncertain", "later"]
@@ -74,6 +77,7 @@ def test_call_user_binds_external_question_to_gateway_authority(tmp_path: Path) 
                 "sessionId": "trusted-session",
                 "projectRoot": str(tmp_path / "Project"),
             },
+            **HANDOFF,
         })
 
 

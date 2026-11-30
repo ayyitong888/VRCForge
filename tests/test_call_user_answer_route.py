@@ -7,6 +7,7 @@ import pytest
 from agent_gateway import AgentGateway
 from dashboard_api_models import AgentQuestionAnswerRequest
 import dashboard_server as server
+from tests.test_agent_question_service import HANDOFF
 
 
 def test_goal_question_skip_settles_occurrence_without_queuing_model(tmp_path):
@@ -39,7 +40,7 @@ def test_question_answer_route_preserves_visual_verdict_and_attachment(tmp_path,
     monkeypatch.setattr(server.EVENT_BUS, "broadcast", broadcast)
     question = gateway.call_user({
         "question": "Inspect this synthetic test preview", "kind": "visual_checkpoint",
-        "sessionId": "fixture-chat", "projectRoot": str(tmp_path),
+        "sessionId": "fixture-chat", "projectRoot": str(tmp_path), **HANDOFF,
     })["question"]
     attachment = {
         "id": "fixture-image", "name": "preview.png", "type": "image/png",
@@ -56,7 +57,7 @@ def test_question_answer_route_preserves_visual_verdict_and_attachment(tmp_path,
     assert broadcasts[-1][0] == "agentQuestions"
     another_question = gateway.call_user({
         "question": "Inspect the updated preview", "kind": "visual_checkpoint",
-        "sessionId": "fixture-chat", "projectRoot": str(tmp_path),
+        "sessionId": "fixture-chat", "projectRoot": str(tmp_path), **HANDOFF,
     })["question"]
     result = asyncio.run(server.app_answer_agent_question(another_question["questionId"],
         AgentQuestionAnswerRequest.model_validate({
@@ -76,6 +77,7 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
     gateway, first, question, prompts, results, completed = _scripted_question(
         tmp_path, question_params={
             "kind": "visual_checkpoint", "sourceTool": "call_user",
+            **HANDOFF,
             "options": [{"id": option, "label": option.title(), "resolution": option}
                         for option in ("pass", "fail", "uncertain", "later")],
         },

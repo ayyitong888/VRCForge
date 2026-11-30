@@ -235,7 +235,7 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     if journal is None:
         host_steps = []
         for event in _host_entries(runtime_path, context["actionId"]):
-            if event.get("event") not in {"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_failed",
+            if event.get("event") not in {"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user", "runtime_turn_failed",
                                           "runtime_turn_cancelled", "runtime_turn_interrupted"}:
                 continue
             if event.get("sessionId") != context["sessionId"] or event.get("turnId") != context["turnId"]:

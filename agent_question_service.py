@@ -48,6 +48,8 @@ CALL_USER_USAGE_INSTRUCTION = (
     "For any requested appearance or motion edit, show the user the actual result in Unity or a current screenshot and use a visual_checkpoint before accepting it. "
     "Continue dependent work when the user accepts. If a position needs adjustment, use vrcforge_select_scene_object to select the exact movable object in Unity, then hand it to the user. "
     "Pause edits to that target while the user adjusts it. On handback, read the current transform and bindings, preserve the user adjustment, and finish the remaining approved work and review. "
+    "Make the handoff the closing message when the run has to wait. Fill completedWork with the work actually finished, "
+    "userAction with what the user must do, and afterUserAction with what you will do when they respond. "
     "For a decision that permits independent work, set blocking=false and continue that work while the user responds. "
     "Existing approval and checkpoint requirements remain authoritative. "
 )
@@ -94,6 +96,35 @@ QUESTION_INPUT_SCHEMA = {
         },
     },
 }
+_CALL_USER_SUMMARY_LIMIT = 1000
+_CALL_USER_SUMMARY_DESCRIPTIONS = {
+    "completedWork": "State what the Agent finished and verified before handing off. Say what is known if work is still incomplete.",
+    "userAction": "Give the concrete action or judgment the user must perform, using exact names of visible controls when relevant.",
+    "afterUserAction": "Explain what the Agent will read back, verify or continue after the user responds.",
+}
+CALL_USER_INPUT_SCHEMA = {
+    **QUESTION_INPUT_SCHEMA,
+    "required": [*QUESTION_INPUT_SCHEMA["required"], *_CALL_USER_SUMMARY_DESCRIPTIONS],
+    "properties": {
+        **QUESTION_INPUT_SCHEMA["properties"],
+        **{field: {
+            "type": "string", "minLength": 1, "maxLength": _CALL_USER_SUMMARY_LIMIT, "pattern": r"\S",
+            "description": description + " Use the user's language.",
+        } for field, description in _CALL_USER_SUMMARY_DESCRIPTIONS.items()},
+    },
+}
+
+
+def project_user_action_summary(value: object) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        return {}
+    summary = {}
+    for field in _CALL_USER_SUMMARY_DESCRIPTIONS:
+        text = value.get(field)
+        if not isinstance(text, str) or not 0 < len(text.strip()) <= _CALL_USER_SUMMARY_LIMIT:
+            return {}
+        summary[field] = text.strip()
+    return summary
 
 
 class AgentQuestionServiceError(RuntimeError):
@@ -339,6 +370,13 @@ class AgentQuestionService:
     def create(self, params: Mapping[str, object] | None = None) -> dict[str, object]:
         values = dict(params or {})
         source_tool = str(values.get("sourceTool") or values.get("source_tool") or "").strip().lower()
+        action_summary = {}
+        if source_tool == "call_user":
+            for field in _CALL_USER_SUMMARY_DESCRIPTIONS:
+                value = values.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    raise AgentQuestionServiceError(f"call_user requires a nonblank {field}.", status_code=400)
+                action_summary[field] = _question_text(value, field, _CALL_USER_SUMMARY_LIMIT)
         kind = str(values.get("kind") or values.get("questionKind") or "decision").strip().lower()
         runtime_seed = values.get("_runtimeTaskSeed")
         tool_loop_pause = (
@@ -406,6 +444,8 @@ class AgentQuestionService:
         }
         if source_tool:
             event["sourceTool"] = source_tool
+        if action_summary:
+            event["userActionSummary"] = action_summary
         event["blocking"] = blocking
         if isinstance(runtime_seed, Mapping) and runtime_seed:
             event["runtimeTaskSeed"] = dict(runtime_seed)
@@ -427,6 +467,12 @@ class AgentQuestionService:
                         and self._scope.normalize_path(str(existing.get("projectRoot") or ""))
                         == self._scope.normalize_path(project_root)
                     ):
+                        if not project_user_action_summary(existing.get("userActionSummary")):
+                            self._persistence.append({
+                                "event": "question_handoff_recorded", "questionId": existing["questionId"],
+                                "userActionSummary": action_summary,
+                            })
+                            existing = self._project(include_answered=False)[str(existing["questionId"])]
                         return {"ok": True, "question": self._redact(existing), "deduplicated": True}
             self._persistence.append(event)
             created = self._project(include_answered=True).get(question_id)
@@ -901,6 +947,14 @@ class AgentQuestionService:
             str(answer_text if answer_text is not None else values.get("answer") or "").strip()
         )
         selected_option_id = str(values.get("selectedOptionId") or "").strip()
+        handoff = project_user_action_summary(values.get("userActionSummary"))
+        handoff_context = ""
+        if handoff:
+            handoff_context = (
+                f"Completed before asking: {self._sanitize_answer_for_model(handoff['completedWork'])}\n"
+                f"Requested user action: {self._sanitize_answer_for_model(handoff['userAction'])}\n"
+                f"Announced follow-up after the answer: {self._sanitize_answer_for_model(handoff['afterUserAction'])}\n"
+            )
         guidance = "Resume the unfinished work under the existing constraints and do not repeat completed steps."
         if values.get("kind") == "visual_checkpoint":
             resolution = str(values.get("resolution") or "")
@@ -915,7 +969,7 @@ class AgentQuestionService:
         return (
             "Continue the same task after the user answered a pending question.\n"
             f"Question: {question_text}\n"
-            f"User answer: {answer or selected_option_id or 'No text provided.'}\n{guidance}"
+            f"{handoff_context}User answer: {answer or selected_option_id or 'No text provided.'}\n{guidance}"
         )
 
     @staticmethod

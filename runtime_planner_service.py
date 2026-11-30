@@ -685,8 +685,8 @@ def planner_tool_input_schema(name: str, *, tool_block_ids: list[str] | None = N
     if name == "vrcforge_request_project_selection":
         return {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
     if name in {"vrcforge_ask_user", "vrcforge_call_user"}:
-        from agent_question_service import QUESTION_INPUT_SCHEMA
-        return deepcopy(QUESTION_INPUT_SCHEMA)
+        from agent_question_service import CALL_USER_INPUT_SCHEMA, QUESTION_INPUT_SCHEMA
+        return deepcopy(CALL_USER_INPUT_SCHEMA if name == "vrcforge_call_user" else QUESTION_INPUT_SCHEMA)
     from agent_tool_result_reader import INPUT_SCHEMA as result_reader_schema, TOOL_NAME as result_reader_tool
     if name == result_reader_tool:
         return deepcopy(result_reader_schema)

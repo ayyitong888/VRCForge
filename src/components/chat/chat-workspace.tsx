@@ -14,7 +14,7 @@ import type {
   ConversationItem,
 } from "../../lib/chat-types";
 import { Composer } from "./composer";
-import { AgentQuestionCard } from "./agent-question-card";
+import { AgentQuestionCard, isManualActionQuestion } from "./agent-question-card";
 import { projectAgentQuestionContinuation, questionContinuationCancelTarget, questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
 import { BackgroundGoalCatchUpCard } from "./background-goal-catch-up-card";
 import { ConversationCard, MessageDateSeparator, StreamingPhaseStatus } from "./conversation-card";
@@ -36,7 +36,7 @@ import type { AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { projectConversationTasks } from "../../lib/chat-task-projection";
 import { conversationItemStart, projectProcessRounds } from "../../lib/chat-process-rounds";
-import { capturePreviewsForQuestion } from "../../lib/chat-timeline-presentation";
+import { capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
 import { ChatPositionRail, type ChatPositionMarker } from "./chat-position-rail";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
 import { automaticTurnWaitStage, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
@@ -443,7 +443,6 @@ export function ChatWorkspace({
   );
   const pendingReplyQuestion = pendingQuestionPrompts.find((question) => question.questionId === pendingReplyQuestionId);
   const approvalBlocksSubmission = !pendingReplyQuestion && scopedPendingApprovals.some((approval) => approval.status === "pending");
-  const dockQuestions = pendingQuestionPrompts.filter((question) => !dismissedQuestionIds?.has(question.questionId));
   const questionReveal = reviewQuestionReveal ?? undefined;
   const [questionCardVisible, setQuestionCardVisible] = useState(false);
   const replyBanner = pendingReplyQuestion ? (
@@ -504,14 +503,28 @@ export function ChatWorkspace({
   };
   const liveQuestions = pendingQuestionPrompts.filter(question => isLiveTurn(questionOrigin(question)));
   const pendingQuestionsByOrigin = new Map<ConversationItem, AgentQuestion[]>();
+  const inlineActionQuestionIds = new Set<string>();
   for (const question of pendingQuestionPrompts) {
     const origin = questionOrigin(question);
-    if (!origin) continue;
+    if (!origin || origin.forkInherited) continue;
+    const response = origin.type === "agent" ? origin.response : undefined;
+    const isPendingReceipt = response && runtimePendingQuestionId(response) === question.questionId;
+    if (isManualActionQuestion(question) && (question.needsUserAction === true || isPendingReceipt)) {
+      inlineActionQuestionIds.add(question.questionId);
+    }
     const questions = pendingQuestionsByOrigin.get(origin) || [];
-    questions.push(question);
+    const receiptSummary = isPendingReceipt ? response.plan.businessStatus?.userActionSummary : undefined;
+    questions.push(receiptSummary && !question.userActionSummary ? { ...question, userActionSummary: receiptSummary } : question);
     pendingQuestionsByOrigin.set(origin, questions);
   }
-  const renderQuestionEntry = (question: AgentQuestion, showPrompt: boolean) => (
+  const dockQuestions = pendingQuestionPrompts.filter((question) => !inlineActionQuestionIds.has(question.questionId)
+    && !dismissedQuestionIds?.has(question.questionId));
+  const renderQuestionEntry = (question: AgentQuestion, showPrompt: boolean) => inlineActionQuestionIds.has(question.questionId) ? (
+    <AgentQuestionCard key={question.questionId} inlineAction questions={[question]}
+      reveal={questionReveal} onAnswerQuestion={onAnswerQuestion} onDismissQuestion={onDismissQuestion}
+      onReplyInChat={onReplyInChat} capturePreviewsForQuestion={questionCapturePreviews}
+      resourceImageContextForQuestion={questionResourceImageContext} />
+  ) : (
     <div key={question.questionId} className="mt-2 space-y-2 text-sm" data-chat-question-prompt={question.questionId}>
       {question.question && showPrompt ? (
         <div data-chat-quote-content><ChatMarkdown text={question.question} /></div>
@@ -1058,6 +1071,7 @@ export function ChatWorkspace({
                 runtimeActive={itemRuntimeActive}
                 questionAlreadyShown={questionAlreadyShown}
                 pendingQuestions={item.forkInherited ? undefined : pendingQuestionsByOrigin.get(item)}
+                inlineActionQuestionIds={inlineActionQuestionIds}
                 renderQuestionEntry={renderQuestionEntry}
                 onOpenChatById={onOpenChatById}
                 lookupChatTitle={lookupChatTitle}

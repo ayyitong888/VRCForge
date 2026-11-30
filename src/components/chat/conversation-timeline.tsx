@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, ExternalLink, Eye, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, ExternalLink, Eye, Hand, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
 import { createContext, Fragment, ReactNode, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
@@ -43,6 +43,7 @@ import { SubAgentStartRow } from "../subagents/sub-agent-start-row";
 import { ChatCaptureResourcePreview, ChatCaptureThumbnail, ChatMarkdown } from "./chat-markdown";
 import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
 import { asDirectoryResult, DirectoryToolResult } from "./directory-tool-result";
+import { UserActionSummaryDetails } from "./agent-question-card";
 
 export const ToolDiagnosticsContext = createContext(false);
 
@@ -197,8 +198,8 @@ export function buildAgentTimelineRows({
   ] : rows;
   const finishStatusRows = (rows: ReactNode[]): ReactNode[] => [
     ...finishTurnState(rows),
-    ...(response.businessNotice ? [renderRuntimeTerminalStatus(response.businessNotice)] : []),
-    ...(response.terminalNotice ? [renderRuntimeTerminalStatus(response.terminalNotice)] : []),
+    ...(response.businessNotice ? [renderRuntimeTerminalStatus(response.businessNotice, t)] : []),
+    ...(response.terminalNotice ? [renderRuntimeTerminalStatus(response.terminalNotice, t)] : []),
     ...(truncation ? [
       <div key="output-truncated" data-agent-output-truncated role="status" className="flex items-start gap-1.5 px-1 text-xs text-muted-foreground">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -750,7 +751,17 @@ function renderFinalAssistantRow(entry: Extract<TimelinePresentationEntry, { typ
   );
 }
 
-function renderRuntimeTerminalStatus(notice: RuntimeTerminalNotice): ReactNode {
+function renderRuntimeTerminalStatus(notice: RuntimeTerminalNotice, t: typeof i18n.t): ReactNode {
+  if (notice.code === "question_pending" && notice.userActionSummary) {
+    return <section key="runtime-waiting-user" role="status" data-chat-user-action-awaiting-receipt
+      className="my-1 rounded-xl border border-primary/35 bg-background p-3" aria-label={t("questionCard.waitingForAction")}>
+      <div className="mb-3 flex items-center gap-2 px-2 text-sm font-semibold">
+        <Hand className="h-4 w-4 text-primary" aria-hidden="true" />
+        {t("questionCard.waitingForAction")}
+      </div>
+      <UserActionSummaryDetails summary={notice.userActionSummary} />
+    </section>;
+  }
   const target = typeof notice.pollTarget === "object" ? notice.pollTarget : notice.next;
   const lookup = typeof notice.pollTarget === "string" ? notice.pollTarget : target?.tool;
   const ids = ["jobId", "resultRef", "messageId", "jsonPointer", "avatarPath"].flatMap(key => {
